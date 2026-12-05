@@ -3,7 +3,7 @@
    on."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.core.turn :as turn]
+            [canvas.platform.launch :as launch]
             [fukan.common.typing.malli]))
 
 (Module record-turns
@@ -11,12 +11,13 @@
    conversation it ran in and when each of its runs was launched, last wrote and asked.
 
    HIDES that a turn's ownership and outcome are read from the core's state through core-client
-   while its runs and conversation are read from its directory through core-turn; a reader gets
+   while what was kept of its runs is read through platform-launch's kept-record; a reader gets
    one fact per turn and never opens either."
   (Operation turns
     "Every turn of a workstream — or, given none, of every workstream and every trigger's run —
      with the stream it belongs to (a workstream's id, or a run's id and trigger), its id, unit
-     (nil for the conductor's), its status or outcome as the core holds it, and run-facts."
+     (nil for the conductor's), its status or outcome as the core holds it, and each run's
+     kept-record."
     {:signature [:=> [:catn [:ws [:? [:maybe :string]]]]
                  [:vector [:map
                            [:stream [:multi {:dispatch :kind}
@@ -26,4 +27,4 @@
                            [:turn :string] [:unit [:maybe :string]]
                            [:status :keyword] [:conversation [:maybe :string]] [:runs [:vector :map]]
                            [:unreadable [:vector :map]]]]]
-     :delegates [turn/run-facts]}))
+     :delegates [launch/kept-record]}))

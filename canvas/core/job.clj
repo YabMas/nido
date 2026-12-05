@@ -1,0 +1,257 @@
+(ns canvas.core.job
+  "Self-spec: `nido.core.job` — the Job, the one primitive for work nido executes, and the
+   one state machine every Job type shares (the factory design, ws-20261205-0d3cbd).
+
+   A Job has a STATIC goal and a typed input/output contract; it is owned before it exists, flows
+   through the Pipeline of its type, and runs as one or more Attempts. Pure: the core's rules
+   decide over it, the dispatcher admits it, the launcher runs its Attempts."
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [fukan.common.typing.malli]))
+
+(Kind Owner
+  "Who a Job or an Enclosure belongs to: a WorkStream, a UnitOfWork, a Job, a Session, or the
+   operator — whose Owner a core store holds from its opening. Recorded before what it owns
+   exists, by a program that reaches the core, and confirmed by the launcher's recorder port
+   before any process starts under it; what it owns ends when it ends."
+  [:map {:closed true}
+   [:kind [:enum :workstream :unit-of-work :job :session :operator]]
+   [:id :string]])
+
+(Kind JobState
+  "The one state machine every Job type shares. :pending (opened, not yet considered), :starved
+   (waiting on capacity — a resource it requests does not fit), :running (an Attempt holds its
+   execution resources), :held (waiting on the person — execution resources released, its
+   environment kept), and the terminal :succeeded, :failed, :aborted (a budget, deadline or
+   heartbeat ran out) and :cancelled. A terminal Job never leaves its state."
+  [:enum :pending :starved :running :held :succeeded :failed :aborted :cancelled])
+
+(Kind BoundedTimeouts
+  "The clocks of a Job that must end, each milliseconds and each counted from times committed
+   events carry. :budget, always present, is the time the Job may spend admitted — summed over
+   its admissions, each from its committed admission to its next Hold or its end — so time
+   Pending, Starved or Held spends none of it. It is fixed when the Job is opened — a trigger's
+   :budget for a Job its fire starts to do its work, else its JobType's default or one its opener
+   names — and no clock of its opener's cuts it: a Job owned by another Job is bounded by its
+   owner, ending when its owner ends [one-terminal-row] [owner-ends-enclosure-ends].
+   :schedule-to-start, optional, bounds the wait from the Job's opening to its first admission.
+   :start-to-close (one Attempt, from its committed start) and :heartbeat (the longest silence an
+   Attempt may keep) are optional and are the launcher's watch."
+  [:map {:closed true}
+   [:budget :int]
+   [:schedule-to-start {:optional true} :int]
+   [:start-to-close {:optional true} :int]
+   [:heartbeat {:optional true} :int]])
+
+(Kind ServiceLifetime
+  "The lifetime of a session service's Job: no clock, it runs until its Session goes down or its
+   process ends."
+  [:map {:closed true} [:until [:= :session-down]]])
+
+(Kind Timeouts
+  "A Job's Timeouts: BoundedTimeouts, or — for a session service's Job alone, as its JobType
+   declares — ServiceLifetime."
+  [:or BoundedTimeouts ServiceLifetime])
+
+(Kind Request
+  "A Job's claim on one countable resource of the catalogue — memory, a test slot, PG
+   connections of a cluster, a pipeline's WIP, a trigger's in-flight count — by name and amount.
+   Tokens are never requested: they are metered only."
+  [:map {:closed true} [:resource :string] [:amount :int]])
+
+(Kind TerminalState
+  "The states a Job ends in and never leaves."
+  [:enum :succeeded :failed :aborted :cancelled])
+
+(Kind JobType
+  "A kind of work with a static goal: its input and output schemas, its executor (agent, command,
+   service bring-up, a session service, or the person), its default Timeouts and Requests, and the Enclosure drivers
+   it may run under. A Dispose JobType's :input is core-recipe's DisposeInput, whose :transitions
+   are the closed set its output must name one of.
+
+   A :person Job runs no Attempt: it is Held from the moment it is admitted until the person
+   answers, and their answer, validated against :output, is its output.
+
+   :input and :output are malli schemas, and they are the trust boundary: an input is validated
+   against :input when the command opening the Job is decided, and an executor's output against
+   :output by the executor before the outcome is submitted. An output that fails it ends the
+   Attempt :failed; nothing unvalidated reaches a Job's :output or a Recipe's advance.
+
+   A :service JobType's Timeouts are ServiceLifetime, every other's BoundedTimeouts, and a Job
+   opened of it carries Timeouts of the same alternative, checked when the opening command is
+   decided."
+  [:or
+   [:map {:closed true}
+    [:name :keyword]
+    [:input :any] [:output :any]
+    [:executor [:enum :agent :command :bring-up :person]]
+    [:timeouts BoundedTimeouts]
+    [:requests [:vector Request]]
+    [:enclosures [:vector :keyword]]]
+   [:map {:closed true}
+    [:name :keyword]
+    [:input :any] [:output :any]
+    [:executor [:= :service]]
+    [:timeouts ServiceLifetime]
+    [:requests [:vector Request]]
+    [:enclosures [:vector :keyword]]]])
+
+(Kind Launcher
+  "The process that started an Attempt through platform-launch and awaits its outcome — the core,
+   or a process outside it that opened the Job (a verb, the dashboard, a review): its host, its
+   pid and that process's own start time, so a pid reused by another process is not read as the
+   launcher alive."
+  [:map {:closed true} [:host :string] [:pid :int] [:process-started :int]])
+
+(Kind Binding
+  "What a live Attempt's life is bound to, one of two. A session service Job's Attempt is bound to
+   its Session: the program bringing the Session up starts it and exits, so the reaper ends it by
+   its Session and by the members of its own Enclosure, as the service-jobs claim states, never by
+   that program, and learns how it ended from the exit its wrapper kept (platform-launch's
+   exit-of). Every other Attempt is bound to its Launcher, and the reaper ends its Job once
+   that Launcher no longer runs, whatever the Attempt's process."
+  [:or
+   [:map {:closed true} [:launcher Launcher]]
+   [:map {:closed true} [:session :string]]])
+
+(Kind Attempt
+  "One execution of a Job: its number, its Enclosure, what it is bound to, when it started, its
+   executor state (an agent's conversation, which a later Attempt may continue), and — only once
+   it has ended — when and how. A live Attempt carries neither; an ended one carries both, and,
+   where its process's end was observed, :exit — the code it exited with, or :unrecorded where it
+   went with none written (a SIGKILL or an out-of-memory kill), as platform-launch's exit-of reads
+   a service Attempt's."
+  [:or
+   [:map {:closed true}
+    [:n :int] [:enclosure :string] [:bound Binding] [:started-at :int]
+    [:executor-state {:optional true} :map]]
+   [:map {:closed true}
+    [:n :int] [:enclosure :string] [:bound Binding] [:started-at :int]
+    [:executor-state {:optional true} :map]
+    [:ended-at :int]
+    [:ended [:enum :succeeded :failed :aborted :cancelled :held]]
+    [:exit {:optional true} [:or [:map {:closed true} [:code :int]]
+                                 [:map {:closed true} [:unrecorded [:= true]]]]]]])
+
+(Kind Admission
+  "One interval a Job held its admission: from the commit time of the event admitting it to the
+   commit time of the event that Held or ended it, absent while it still holds it."
+  [:map {:closed true} [:from :int] [:to {:optional true} :int]])
+
+(Kind Job
+  "One owned piece of work: id, type, Owner, the Recipe stage it serves (when it serves one),
+   typed input, Requests, Timeouts, when it was opened, its Admissions, state and Attempts; a
+   :succeeded Job alone carries its typed output, and no other state does. :opened-at is the
+   time the event opening it was committed, folded from that event, and is the origin of
+   schedule-to-start; its Admissions, folded from the events that admit, hold and end it, are
+   what its :budget is counted over.
+
+   Stored normalised: the core records a Job only as the events that open, admit, start, hold and
+   end it and its Attempts, and the store folds them to one row per Job and one per Attempt; this
+   value is read back from those rows, and its AccountingRow is folded once, when it terminates."
+  [:or
+   [:map {:closed true}
+    [:id :string] [:type :keyword] [:owner Owner]
+    [:stage {:optional true} :keyword]
+    [:input :any] [:requests [:vector Request]] [:timeouts Timeouts] [:opened-at :int]
+    [:admissions [:vector Admission]]
+    [:state [:= :succeeded]] [:attempts [:vector Attempt]]
+    [:output :any]]
+   [:map {:closed true}
+    [:id :string] [:type :keyword] [:owner Owner]
+    [:stage {:optional true} :keyword]
+    [:input :any] [:requests [:vector Request]] [:timeouts Timeouts] [:opened-at :int]
+    [:admissions [:vector Admission]]
+    [:state [:enum :pending :starved :running :held :failed :aborted :cancelled]]
+    [:attempts [:vector Attempt]]]])
+
+(Kind Pipeline
+  "The queue in front of one JobType: its WIP limit and the resources its Jobs are admitted
+   against, in arrival order. Where Starved is decided and queue wait is measured."
+  [:map {:closed true} [:job-type :keyword] [:wip :int]])
+
+(Kind Resource
+  "One countable resource of the catalogue: its name, its scope (:machine — held through
+   Platform's cross-process mechanisms, because several clutches share a machine — or :clutch —
+   a counter the core keeps), its capacity, and who holds a unit of it once granted: the Job
+   (:job — released when the Job is Held or terminal), the UnitOfWork the Job serves
+   (:unit-of-work — released when that UnitOfWork ends, whether or not it has a workstream, and
+   while its active Job is Held, taken again before that Job runs once more) or
+   the workstream the Job serves (:workstream — released when that workstream closes, and by
+   nothing else). A later Job of a UnitOfWork or workstream that already holds a unit is
+   admitted on that unit."
+  [:map {:closed true} [:name :string] [:scope [:enum :machine :clutch]] [:capacity :int]
+   [:held-by [:enum :job :unit-of-work :workstream]]])
+
+(Kind AccountingRow
+  "One of two alternatives, told apart by which identity it names: a terminal Job's row, naming
+   the Job under :job with its JobType's name as :type (never :session), or a downed Session's
+   row, naming the Session under :session with :type :session — its chat's tokens, since each of its
+   services is a Job with a row of its own. Either carries: owner chain,
+   Recipe stage, requests, queue wait (opened to its first Attempt running — pending and starved
+   together) and, within it, starved time, held and running milliseconds, Attempts, terminal
+   outcome, tokens by model and kind, and peak memory, CPU and I/O where its Enclosure driver
+   measured them, each marked partial where it could not. This is the value core-job's
+   accounting-row and session-row return; how the store persists it is the store's."
+  [:or
+   [:map {:closed true}
+    [:job :string] [:type [:and :keyword [:not= :session]]] [:owners [:vector Owner]]
+    [:stage {:optional true} :keyword]
+    [:outcome TerminalState]
+    [:requests [:vector Request]]
+    [:queue-ms :int] [:starved-ms :int] [:held-ms :int] [:running-ms :int] [:attempts :int]
+    [:tokens [:map-of :string [:map-of :keyword :int]]]
+    [:usage [:map-of :keyword [:map [:value [:maybe :int]] [:partial :boolean]]]]]
+   [:map {:closed true}
+    [:session :string] [:type [:= :session]] [:owners [:vector Owner]]
+    [:stage {:optional true} :keyword]
+    [:outcome TerminalState]
+    [:requests [:vector Request]]
+    [:queue-ms :int] [:starved-ms :int] [:held-ms :int] [:running-ms :int] [:attempts :int]
+    [:tokens [:map-of :string [:map-of :keyword :int]]]
+    [:usage [:map-of :keyword [:map [:value [:maybe :int]] [:partial :boolean]]]]]])
+
+(Kind UnitOfWork
+  "The smallest aggregate that imposes a change: follows one Recipe instance, holds a Session,
+   owns its Jobs. The core's former 'unit', its name restored. One with no workstream is a fire
+   of a :run? trigger — the core's former run stream — and ends when its Recipe is done."
+  [:map {:closed true} [:id :string] [:workstream {:optional true} :string] [:recipe :map]
+   [:session {:optional true} :string]])
+
+(Module core-job
+  "The Job's rules, pure: which transitions of JobState are legal and what each requires, whether
+   a Job's Requests fit what the catalogue has free, which Timeout has run out, a JobType's
+   memory Request from its measured rows, and the one AccountingRow a terminal Job or a downed
+   Session yields.
+
+   HIDES the transition table of JobState — which state a launch Outcome, with what its executor
+   reports, moves a Job to — the fit computation over the catalogue, the measured Request, and
+   how an AccountingRow is folded from Attempts and an Enclosure's measurements."
+  {:child [Owner JobState TerminalState BoundedTimeouts ServiceLifetime Timeouts Request JobType Launcher Binding Attempt Admission Job Pipeline Resource AccountingRow UnitOfWork]}
+  (Operation transition
+    "A Job moved by an event to its next state, or a refusal naming why the move is illegal."
+    {:signature [:=> [:catn [:job Job] [:event :map]] [:or Job [:map [:refused :keyword]]]]})
+  (Operation fits?
+    "Whether every Request of a Job fits what the catalogue has free now."
+    {:signature [:=> [:catn [:requests [:vector Request]] [:free [:map-of :string :int]]] :boolean]})
+  (Operation expired
+    "The Job clock a Job has run out at time `now`, or nil: schedule-to-start, counted from its
+     :opened-at, while it has never been admitted; :budget, once its Admissions — an open one
+     counted to `now` — sum to it. Nil for a Job whose Timeouts are ServiceLifetime. An Attempt's
+     own clocks, start-to-close and heartbeat, are the launcher's watch, which ends the Attempt
+     with a :clock Outcome."
+    {:signature [:=> [:catn [:job Job] [:now :int]]
+                 [:maybe [:enum :schedule-to-start :budget]]]})
+  (Operation accounting-row
+    "The one AccountingRow of a terminal Job."
+    {:signature [:=> [:catn [:job Job] [:measured :map]] AccountingRow]})
+  (Operation measured-request
+    "A JobType's memory Request, given its AccountingRows of the last fourteen days, which the
+     dispatcher reads from committed state: the 95th-percentile measured peak once five rows
+     measured one, else the static cost table's figure, which its JobType's default Requests carry."
+    {:signature [:=> [:catn [:job-type JobType] [:rows [:vector AccountingRow]]] Request]})
+  (Operation session-row
+    "The one AccountingRow of a Session's Enclosure, folded when a down of the Session is
+     committed: what its chat was metered at."
+    {:signature [:=> [:catn [:session :string] [:owners [:vector Owner]] [:measured :map]] AccountingRow]}))

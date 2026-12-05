@@ -1,0 +1,200 @@
+(ns canvas.claims.factory
+  "The claims the factory design (ws-20261205-0d3cbd) commits nido to: one Job primitive, owned
+   before it exists, admitted against one resource catalogue, placed in an Enclosure, metered into
+   one AccountingRow and reaped when its owner ends; Recipes the core advances; the one process
+   seam.
+
+   Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
+   it is about — the same three the design record states, which the landing check compares."
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.platform.admission :as admission]
+            [canvas.coordinator.agent :as agent]
+            [canvas.core.buffer :as buffer]
+            [canvas.core.domain :as domain]
+            [canvas.platform.enclosure :as enclosure]
+            [canvas.core.job :as job]
+            [canvas.platform.launch :as launch]
+            [canvas.coordinator.view.machine :as machine]
+            [canvas.review.passes :as passes]
+            [canvas.review.record :as review-record]
+            [canvas.tasks.nido-review :as nido-review]
+            [canvas.core.recipe :as recipe]
+            [canvas.core.reconcile :as reconcile]
+            [canvas.core.turn :as turn]
+            [canvas.metrology.sample :as sample]
+            [canvas.session.service :as service]
+            [canvas.coordinator.view.spend :as spend]
+            [canvas.core.store :as store]
+            [canvas.platform.kept-run :as kept-run]
+            [canvas.platform.desk :as desk]
+            [canvas.coordinator.record.triggers :as triggers]))
+
+(Claim one-spawn-seam
+  "Only nido.platform.launch starts an operating-system process; every other namespace that needs one has it started through it, whoever owns the process and whatever ends it — a Job's Attempt, an owned process, a bounded call or the desk's tethered process [desk-owned-by-its-lifetime] — and the SpawnSeam law job-launch is the only seam declared."
+  {:about [launch/platform-launch] :evidence "law"})
+
+(Claim owned-before-it-exists
+  "No process nido starts for a Job or an Enclosure starts until the launcher's recorder port has answered that its Owner is durable in the core store; a launch the core refused, or could not be reached for, is refused, never run unrecorded. Exempt by name: the command a person types to set up a clutch, which nido does not start and which may run before that clutch's store exists; and, on a machine that holds no clutch only, every process the desk starts [desk-owned-by-its-lifetime]."
+  {:about [launch/platform-launch job/core-job job/Owner] :evidence "round"})
+
+(Claim one-terminal-row
+  "Every Job reaches exactly one terminal state and yields exactly one AccountingRow, including a Job whose process was killed or, for any Job but a session service's, whose launcher died, which the reconciler moves to a terminal state on its next pass; a session service's Job is bound to its Session instead and ends when the Session goes down."
+  {:about [job/core-job job/AccountingRow reconcile/core-reconcile] :evidence "round"})
+
+(Claim owner-ends-enclosure-ends
+  "On every reconciler pass, and at core start, every live Enclosure whose Owner is terminal or no longer exists is ended through its driver, whatever the driver."
+  {:about [reconcile/core-reconcile enclosure/platform-enclosure] :evidence "round"})
+
+(Claim owner-ends-state-ends
+  "The session state directories, worktrees and database clones an Owner holds are removed by the first reconciler pass that finds that Owner terminal or no longer existing, after its Enclosures are ended."
+  {:about [reconcile/core-reconcile job/Owner] :evidence "round"})
+
+(Claim one-job-machine
+  "Every Job type moves through the one JobState machine, in which Held (waiting on the person), Starved (waiting on capacity) and Aborted (a budget, deadline or heartbeat ran out) are distinct states, and a terminal Job never leaves its state."
+  {:about [job/core-job job/JobState] :evidence "round"})
+
+(Claim held-releases-execution
+  "A Held Job holds no execution resource — no memory, WIP or in-flight count — and keeps its Enclosure's environment, so its next Attempt resumes where it stopped."
+  {:about [job/core-job] :evidence "round"})
+
+(Claim whole-request-admission
+  "A Job leaves Starved only when every one of its Requests fits at once; capacity gates are resources of one catalogue — machine-scope ones (memory, the test slot) held through Platform's cross-process mechanisms because several clutches share a machine, clutch-scope ones (pipeline WIP, a trigger's in-flight count, conductor wakes, PG connections, the review claim) counted by the core."
+  {:about [job/core-job buffer/core-buffer admission/platform-admission] :evidence "round"})
+
+(Claim measured-admission-costs
+  "A Job type's memory Request is the 95th-percentile peak its AccountingRows measured over the last fourteen days once at least five rows measured one, and the static cost table's figure before that."
+  {:about [job/core-job admission/platform-admission] :evidence "round"})
+
+(Claim tokens-metered-only
+  "Tokens are recorded on every AccountingRow and never requested: no admission, dispatch or abort decision reads a token count."
+  {:about [job/core-job job/AccountingRow] :evidence "round"})
+
+(Claim core-advances-recipes
+  "The core takes every stage transition of a UnitOfWork from core-recipe's advance over the terminal Job that served the stage; no core path runs `bb nido:owed` or any subprocess to learn what comes next."
+  {:about [recipe/core-recipe buffer/core-buffer] :evidence "round"})
+
+(Claim dispose-is-closed
+  "The conductor's judgement is a Dispose Job whose output must name one of the transitions its input declares; an output naming none Holds the UnitOfWork for the person instead of taking a transition."
+  {:about [recipe/core-recipe job/JobType] :evidence "round"})
+
+(Claim trigger-budget-bounds-jobs
+  "A trigger's :limits :budget is the :budget Timeout of every Job its fire starts to do its work — every one but the service Jobs of a Session it brings up — so such a Job is Aborted once it has been admitted for that long."
+  {:about [triggers/record-triggers job/Timeouts] :evidence "round"})
+
+(Claim max-in-flight-at-dispatch
+  "A trigger's :max-in-flight is the capacity of that trigger's in-flight resource, a unit of which the UnitOfWork a fire opens holds from its first Job's admission until that UnitOfWork ends, except while its active Job is Held, when the unit is released and taken again as that Job resumes, Starved where none is free; so for every trigger a fire past the cap is Starved at dispatch and kept waiting, never turned away, and the trigger's waiting fires are admitted without being fired again, in the order they arrived, as units of its in-flight resource free."
+  {:about [triggers/record-triggers buffer/core-buffer] :evidence "round"})
+
+(Claim judges-are-child-jobs
+  "A review loop runs as a Job — the Job that started it, or, for a review a person runs by hand in no Job, a review Job its verb opens through job-client under the Owner it names and runs the loop as that Job's Attempt — and its judges, wardens, fixers and amenders are Jobs owned by that review's own Job, so the core admits, counts, accounts for and reaps them like any other Job."
+  {:about [passes/review-launch passes/review-stages review-record/review-record passes/review-verdict
+           nido-review/nido-review agent/coordinator-agent] :evidence "round"})
+
+(Claim host-protections-kept
+  "The host protections the landed claims in canvas/claims/core_oom.clj and canvas/claims/run_scopes.clj state hold over the Enclosure and its drivers rather than over a core run and platform-process placement, kernel-enforced only where the systemd driver encloses [darwin-is-honest]; of them, a run's owner read back from its scope's name and a detached service outliving its run's cancel are retired."
+  {:about [enclosure/platform-enclosure enclosure/enclosure-systemd enclosure/enclosure-darwin] :evidence "round"})
+
+(Claim accounting-is-the-read
+  "Spend and Machine are read models over AccountingRows; an Enclosure's id is the unit name metrology records its usage under, so metrology still measures named units and knows no work."
+  {:about [spend/view-spend machine/view-machine sample/metrology-sample] :evidence "round"})
+
+(Claim darwin-is-honest
+  "The macOS driver reports its enforcement as :watchdog and its membership as :reconstructed, and nothing reads a macOS Enclosure's cap as kernel-enforced."
+  {:about [enclosure/enclosure-darwin enclosure/Capabilities] :evidence "round"})
+
+(Claim container-is-opt-in
+  "A Job runs under the container driver only when its JobType lists it, and a Session's Enclosure never does."
+  {:about [enclosure/enclosure-container job/JobType] :evidence "round"})
+
+(Claim session-enclosure
+  "A person's chat in a Session runs in an Enclosure owned by the Session, opened by the Session's bring-up Job and ended when the Session goes down; the chat is metered there and is never a Job."
+  {:about [enclosure/platform-enclosure job/Owner] :evidence "round"})
+
+(Claim service-jobs
+  "Each service a Session declares that starts a program of its own runs as its own Job of a service JobType, owned by the Session, its Attempt started through job-launch in an Enclosure of its own; it carries no :budget, is bound by no trigger's budget, and runs until the Session goes down, which ends it :succeeded, and its process exiting while the Session is up ends it :failed; a service that starts no program of its own — a generated config file, a form run in another service's REPL, its Session's database in a project-wide cluster Sessions share, the shared cluster or the test cluster, which is the project's and no Session's even when that Session's bring-up starts it — is set up by the Session's bring-up Job and is no Job of its own."
+  {:about [job/JobType job/Owner service/session-service] :evidence "round"})
+
+(Claim history-folds
+  "Events committed before this change fold into the new state — a unit's events as a UnitOfWork's, a turn's runs as a Job's Attempts — and the store's history is never rewritten."
+  {:about [domain/core-domain store/core-store] :evidence "round"})
+
+(Claim factory-vocabulary
+  "The core's commands, events, store and API name Job, Attempt, Recipe, Pipeline and UnitOfWork; neither Run nor Turn names a core entity."
+  {:about [domain/core-domain job/core-job] :evidence "round"})
+
+(Claim spawn-law-on-main
+  "With the job-launch SpawnSeam law in force, `bb nido:design:check` passes on main when this change lands."
+  {:about [launch/platform-launch] :evidence "round"})
+
+(Claim killed-job-accounted
+  "A test kills a running Job's process and shows that Job reach a terminal state with exactly one AccountingRow."
+  {:about [job/core-job reconcile/core-reconcile] :evidence "round"})
+
+(Claim trigger-limits-tested
+  "One test shows a Job started by a trigger's fire Aborted when the trigger's :budget runs out, another shows at least two fires past a trigger's :max-in-flight Starved at dispatch and then started, neither fired again, in the order they arrived as running fires of that trigger end and free units one at a time, and no docstring under src/ cites runs/in-progress-count-by-trigger."
+  {:about [triggers/record-triggers buffer/core-buffer] :evidence "round"})
+
+(Claim sigkill-leaves-nothing
+  "A scripted check, run on this Mac and on the Linux devbox, SIGKILLs the core and, separately, the dashboard while Jobs they started, a Session's service Jobs and a landing started through start-owned! run, and once the reconciler's next pass has run asserts both halves: no process whose Owner is gone is alive [owner-ends-enclosure-ends], and every process whose Owner is still alive is — a Session's service Jobs while the Session is up [service-launch-unawaited], a landing or core update started through start-owned! in the operator Enclosure [kept-verb-outlives-starter]."
+  {:about [reconcile/core-reconcile enclosure/platform-enclosure] :evidence "round"})
+
+(Claim flow-snapshot-and-lookback
+  "Before this change lands, a dated snapshot of cycle time per recipe, hand-off-to-person rate, review rounds, tokens per landed change, orphaned processes and job queue wait is recorded on this workstream, and a look-back comparing the same figures is scheduled for about two weeks after the landing."
+  {:about [spend/view-spend] :evidence "round"})
+
+(Claim container-measured
+  "One judge Job and one test-suite Job are each run under the OrbStack container driver and natively, and their wall clock, peak memory and failure modes, with the decision they lead to, are recorded on this workstream."
+  {:about [enclosure/enclosure-container] :evidence "round"})
+
+(Claim vocabulary-grep
+  "A grep over src/nido/core finds no run or turn entity."
+  {:about [domain/core-domain job/core-job] :evidence "round"})
+
+(Claim bounded-call-in-caller-enclosure
+  "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime] — and is ended with every descendant it has at its deadline."
+  {:about [launch/platform-launch] :evidence "round"})
+
+(Claim spawn-classified
+  "fukan's effect classifier attributes :spawn to every babashka.process function that starts a process, to clojure.java.shell, to ProcessBuilder construction and to Runtime.exec, and a fixture shows the job-launch law naming an offender of each of those four kinds outside the seam."
+  {:about [launch/platform-launch] :evidence "round"})
+
+(Claim jobs-by-type
+  "Agent judges, fukan checks, test suites, session bring-ups, session services that start a program of their own, landings and the core's own agent work each run as Jobs of a named JobType; a bounded call is a short command such as a jj, git, gh, psql or sysctl call, and none of those seven is made as one."
+  {:about [job/JobType launch/platform-launch turn/core-turn agent/coordinator-agent] :evidence "round"})
+
+(Claim session-row
+  "When a down of a Session is committed [service-launch-unawaited], its Enclosure yields exactly one AccountingRow, folded at that commit, of type :session and owned by the Session, carrying what was metered in it — its chat's tokens — while each of its services that starts a program is accounted on its own Job's row."
+  {:about [job/core-job job/AccountingRow service/session-service] :evidence "round"})
+
+(Claim exclusive-not-capacity
+  "The improvement sweep's one slot, one recovery per cause and the merge lane's one landing at a time are clutch-scope resources of the catalogue; the sweep's slot is held by the workstream its Job serves and released only when that workstream closes, while the other two are held by the Job; one active Job per UnitOfWork and one running Dispose Job per workstream are not capacity gates but the core store's uniqueness constraints on one aggregate's own Jobs, so a second is refused, never Starved."
+  {:about [job/core-job buffer/core-buffer store/core-store] :evidence "round"})
+
+(Claim legacy-names-upcast
+  "The event kinds, stream keys and projection tables that named a turn or a run before this change are named only in one upcasting table kept as data outside src/nido/core, which core-store applies as it reads each stored event, so folding sees only Job, Attempt and UnitOfWork events and no stored event is rewritten; a run stream's events read as those of a UnitOfWork with no workstream, and a review claim's :run-id as the loop it names."
+  {:about [store/core-store domain/core-domain] :evidence "round"})
+
+(Claim operator-enclosure
+  "On a machine that holds a clutch, a process nido runs in no Job's or Session's Enclosure — the core, intake and dashboard services, a person's verb other than the one that sets up a clutch (the desk among them), an upgrade's rebuild or decode, a project-wide Postgres cluster Sessions share — has as its Enclosure one owned by the :operator Owner its clutch's core store records when it is first opened, its clutch's operator Enclosure or, for a project-wide cluster, a :session Enclosure of its own [service-jobs], so a bounded call it makes runs there; the verb a person types to set up a clutch is exempt from that Owner and may run before that store exists, but it opens that store before it starts any of the clutch's services or helpers or makes any bounded call, and each of those runs in the operator Enclosure. On a machine that holds no clutch the desk runs in no Enclosure [desk-owned-by-its-lifetime]."
+  {:about [enclosure/platform-enclosure job/Owner launch/platform-launch] :evidence "round"})
+
+
+(Claim budget-counts-admitted-time
+  "A Job's :budget runs only while the Job is admitted — from the commit time of each event admitting it to that of the event that Holds or ends it, summed — so time it spends Pending, Starved or Held spends none of it; that wait is bounded only by a schedule-to-start its JobType declares, and is recorded as queue-ms, starved-ms and held-ms on its AccountingRow. A Job is admitted only after the event opening it under its Owner is committed, and an Attempt's start-to-close counts from the Attempt's start, committed through the recorder port before its process begins; a core or launcher that restarts arms each clock again from those committed times, and no clock is counted from a launcher's own reading of the time or from a process's first output."
+  {:about [job/core-job job/Timeouts] :evidence "round"})
+
+(Claim service-launch-unawaited
+  "start-service! starts a session service Job's Attempt only once that Job is committed under its Session's Owner and admitted and the recorder port has committed the Attempt, in an Enclosure of its own under the exit-keeping wrapper, and returns without awaiting it or arming any clock. The reconciler ends it from committed state [reap-converges]: on the pass that finds a down of its Session committed since the Job was opened it ends the Enclosure, whatever it still holds, and, once end! has answered it ended, commits the Job :succeeded; on a pass whose reading of its Enclosure's members answers none while no such down is committed it commits the Job :failed, its Attempt carrying the exit exit-of reads, or none where the process went without one. The Job's one AccountingRow is folded when that terminal event is committed, from what its Enclosure's samples measured. A Session's down is an event the composition-root program bringing it down commits on the Session's :session Owner through job-client, without ending that Owner, before it stops any of the Session's service processes."
+  {:about [launch/platform-launch reconcile/core-reconcile job/AccountingRow] :evidence "round"})
+
+(Claim kept-verb-outlives-starter
+  "A landing or core update the dashboard starts is started by platform-kept-run through platform-launch's start-owned! in its clutch's operator Enclosure, ending with that Enclosure rather than its starter, its output and exit line kept in the file the dashboard names, so it lives until it exits or that Enclosure is ended, whatever becomes of the dashboard or the core; a landing Job that landing opens through job-client has the landing's own process as its Launcher, so neither the dashboard's end nor a core restart the landing performs ends that Job."
+  {:about [kept-run/platform-kept-run launch/platform-launch] :evidence "round"})
+
+(Claim desk-owned-by-its-lifetime
+  "On a machine that holds no clutch, every process the desk starts — itself or through an effect it performs there — is owned by the desk process's lifetime, and nothing records its owner: one that lives on is started through platform-launch's start-tethered!, which asks no recorder port, places it in no Enclosure and ends it with every process under it when the desk ends, as the desk's ssh connection ends today [desk-connection-ends-with-desk]; any other is a bounded call under a deadline in no Enclosure. start-tethered! has no caller but the desk, which on a machine that holds a clutch starts nothing through it. No ownership store, clutch or core is set up on a machine that holds no clutch for the desk. On a machine that holds a clutch, the desk starts its connection through start-owned! in its clutch's operator Enclosure [operator-enclosure], ending with the desk."
+  {:about [desk/platform-desk launch/platform-launch] :evidence "round"})
+
+(Claim reap-converges
+  "A reconciler pass completes only once every live or members reading it makes has answered and every end! it makes has answered :ended true: a reading answered Unavailable, or an end not confirmed, is made again within that pass, never read as an empty Enclosure or an ended one, and until it is answered the pass commits no terminal state and removes no on-disk state that rests on it; the next pass starts only once this one completes. The Enclosures a pass ends are every live one whose Owner is terminal or gone, and every one a Session's chat or service Job holds that was opened before a down of that Session the pass finds committed. A test has the Enclosure port answer Unavailable, then end! answer :ended false, and shows the pass commit nothing and remove nothing resting on that Enclosure until the port answers, then end it, commit and complete."
+  {:about [reconcile/core-reconcile enclosure/platform-enclosure] :evidence "round"})

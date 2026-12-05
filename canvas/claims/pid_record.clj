@@ -1,20 +1,25 @@
 (ns canvas.claims.pid-record
-  "The claims the pid-record design commits nido to, declared where they live on.
+  "The claims the pid-record design commits nido to, declared where they live on. Restated by the
+   factory design (ws-20261205-0d3cbd) over the service Attempt: a :process service's program runs
+   in the foreground of the launcher's exit-keeping wrapper as its service Job's Attempt, in a
+   :session Enclosure of its own, and the pid file names that Attempt's process; the detaching
+   start it retires is [service-detached-unwatched], which that design breaks.
 
    Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.platform.launch :as launch]
             [canvas.session.service :refer [start-service! stop-service! stop-recorded!]]
             [canvas.session.provisioning :refer [stop-session!]]
             [canvas.session.lifecycle :refer [destroy!]]
             [canvas.session.state :refer [pid-file pid-files]]))
 
-(Claim pid-recorded-as-it-detaches
-  "The :process start-service! has the shell command that detaches the process write that process's pid to the instance's pid file, and takes the pid it uses from that file, so no check of the shell's exit or output stands between the detach and the write."
-  {:about [start-service! pid-file] :evidence "test"})
+(Claim pid-recorded-as-the-attempt-starts
+  "The :process start-service! starts its program as its service Job's Attempt through platform-launch's start-service!, in the exit-keeping wrapper's foreground and never detached from it, so the exit the wrapper keeps is the program's own; the instance's pid file names that Attempt's process."
+  {:about [start-service! launch/start-service! pid-file] :evidence "test"})
 
 (Claim one-recorded-process-per-service
-  "When a :process start-service! spawns, no process its instance's pid file named on entry and that started no later than the file was written is still running; if one cannot be stopped, the start throws without spawning."
+  "When a :process start-service! starts its service Attempt, no process its instance's pid file named on entry and that started no later than the file was written is still running; if one cannot be stopped, the start throws without starting it."
   {:about [start-service! pid-file] :evidence "test"})
 
 (Claim ownership-before-signal
@@ -26,7 +31,7 @@
   {:about [stop-service! stop-recorded! pid-file] :evidence "test"})
 
 (Claim down-reaches-the-record
-  "stop-session! stops each process a declared :process service's pid file names that is shown to be this instance's own, whether or not session.edn exists and whether or not session.edn's saved pid is the one the file names; a named process whose ownership cannot be shown, or that survives its stop, is left running with its pid file kept and the failure reported."
+  "stop-session! is run for a Session's down only once that down is committed [service-launch-unawaited], and stops each process a declared :process service's pid file names that is shown to be this instance's own, whether or not session.edn exists and whether or not session.edn's saved pid is the one the file names; a named process whose ownership cannot be shown, or that survives its stop, is left running with its pid file kept and the failure reported."
   {:about [stop-session!] :evidence "test"})
 
 (Claim destroy-keeps-a-live-record

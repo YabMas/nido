@@ -9,7 +9,8 @@
    ssh and performs them there."
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
-            [fukan.common.vocab.code.operation :refer [Operation]]))
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.launch :as launch]))
 
 (Kind Effect
   "One person-facing effect, as a closed map of one of three kinds: {:kind :terminal :dir :command
@@ -70,9 +71,13 @@
   (Operation run!
     "On the person's machine: hold an ssh connection to nido's host that streams its effects and
      forwards the dashboard's loopback port and every port the stream announces; perform each
-     effect that parses, here. Reconnects after a lost connection."
+     effect that parses, here. Reconnects after a lost connection. The connection ends with the
+     desk: started through start-tethered! on a machine that holds no clutch, and through
+     start-owned! in its clutch's operator Enclosure, ending with its caller, on one that holds a
+     clutch; a start either answers refused is logged with its reason and retried as a lost
+     connection is. Each forward is added or cancelled by a bounded call."
     {:signature [:=> [:catn [:opts :map]] :any]
-     :delegates [parse localize perform!]})
+     :delegates [parse localize perform! launch/start-tethered! launch/start-owned! launch/call!]})
   (Operation perform!
     "Parse one effect and carry it out on this machine, through platform-desktop; false when it
      does not parse or the machine refused it. An effect from another host reaches it localized."

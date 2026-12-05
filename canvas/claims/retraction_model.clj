@@ -7,7 +7,7 @@
             [canvas.coordinator.lane.drive :refer [lane-pipeline of]]
             [canvas.coordinator.lane.reentry :refer [lane-reentry]]
             [canvas.coordinator.record.standing :refer [of-baseline of-design of-intent]]
-            [canvas.strata :refer [record-status workstream-position]]))
+            [canvas.strata :refer [record-status]]))
 
 (Claim retraction-unseats-what-rests-on-it
   "A design does not stand while its own seq, its cited baseline's seq, or its cited intent's seq is named by any retraction on the workstream; a baseline is not verified while its own seq or its cited intent's seq is. Which retraction is newest, and whether others follow, does not matter."
@@ -30,8 +30,8 @@
   {:about [of] :evidence "test"})
 
 (Claim readers-stratified-over-standing
-  "Standing is declared as the record-status stratum resting on the ledger; the pipeline and re-entry as workstream-position resting on record-status and the ledger; the review programs rest on record-status. design:check refuses any dependency between their modules no edge declares."
-  {:about [record-status workstream-position] :evidence "law"})
+  "Standing is declared as the record-status stratum resting on the ledger; the review programs rest on record-status. design:check refuses any dependency between their modules no edge declares."
+  {:about [record-status] :evidence "law"})
 
 (Claim no-live-workstream-reseated
   "Every workstream on disk when this lands keeps the position it had under the parent change — brian ws-20260921-82071b included: its retracted intent 57 is cited by no baseline or design, so it unseats nothing, and its retracted baseline 73 is not what its current design stands on."

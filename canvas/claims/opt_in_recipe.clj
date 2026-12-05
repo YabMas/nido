@@ -10,11 +10,11 @@
             [canvas.coordinator.lane.start :as start]
             [canvas.coordinator.record.workstream :refer [activate!]]
             [canvas.coordinator.work :as work]
-            [canvas.coordinator.agent :refer [capped-budget-ms]]
+            [canvas.coordinator.agent :refer [launch!]]
             [canvas.platform.process :refer [wait-within!]]
             [canvas.tasks.nido-activate :refer [nido-activate]]
             [canvas.ui.surface :refer [ui-tui]]))
 
 (Claim review-runs-inside-a-wall-clock
-  "Every review judge launch is killed at its budget — 30m by default, cut to the enclosing loop's deadline by capped-budget-ms — and a launch past the deadline is not started; a killed launch is :timed-out, never retried, never stood in for, and records no verdict. A review loop given a wall clock (2h by default from the review tasks) stops at the top of the first round past it with status :timed-out, which the pipeline escalates to the person."
-  {:about [capped-budget-ms wait-within!] :evidence "test"})
+  "Every review judge launch is Aborted at its :budget — 30m by default — and ends when the review Job owning it ends [judges-are-child-jobs]; an Aborted launch is :timed-out, never retried, never stood in for, and records no verdict. A review loop given a wall clock (2h by default from the review tasks) stops at the top of the first round past it with status :timed-out, which the pipeline escalates to the person."
+  {:about [launch! wait-within!] :evidence "test"})

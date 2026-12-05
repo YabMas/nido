@@ -49,5 +49,5 @@
   {:about [domain/code-held domain/decide buffer/brief] :evidence "round"})
 
 (Claim first-turn-waits-for-the-rebase
-  "first-turns-owed names no unit that rebases-owed names, so a unit's automatic first turn — the instructions a trigger opened it with — is not started while the unit owes a rebase. A turn started as that rebase is not the unit's first turn: once the unit owes no rebase, first-turns-owed names it again, and its first turn starts on the main it was brought onto."
-  {:about [domain/first-turns-owed] :evidence "round"})
+  "first-jobs-owed names no unit that rebases-owed names, so a unit's automatic first Job — the instructions a trigger opened it with — is not started while the unit owes a rebase. A Job started as that rebase is not the unit's first Job: once the unit owes no rebase, first-jobs-owed names it again, and its first Job starts on the main it was brought onto."
+  {:about [domain/first-jobs-owed] :evidence "round"})

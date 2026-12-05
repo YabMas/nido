@@ -12,6 +12,7 @@
             [canvas.platform.core :as core]
             [canvas.platform.jj :as jj]
             [canvas.platform.process :as proc]
+            [canvas.platform.enclosure :as enclosure]
             [canvas.coordinator.daemon.lifecycle :as lifecycle]
             [fukan.common.typing.malli]))
 
@@ -71,11 +72,12 @@
      :delegates [release/current-release release/with-upgrade-lock jj/rebase-onto-main! jj/fetch-origin! jj/jj! release/release-source]})
   (Operation adopt-live-sessions!
     "Move every process a live session claims, with its descendants, out of the clutch's services
-     an upgrade restarts into a session scope of its own, owned as the record claiming it names it,
-     so the restart does not end it. Answers, per service tried, the pids it moved and those it
-     could not, each with why; one it could not move stays where it was."
+     an upgrade restarts into a :session Enclosure of its own through the Enclosure port's adopt!,
+     owned as the record claiming it names it, so the restart does not end it. Answers, per service
+     tried, the pids it moved and those it could not, each with why; one it could not move stays
+     where it was."
     {:signature [:=> [:catn [:ps :map]] [:sequential :map]]
-     :delegates [release/session-claims proc/adopt! clutch/service-name]})
+     :delegates [release/session-claims enclosure/adopt! clutch/service-name]})
   (Operation memory-floor-line
     "What the core's memory floor buys on this host now, for the core running in the given cgroup,
      as the kernel derives it down its ancestors: nil where it runs in none."

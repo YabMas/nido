@@ -174,7 +174,11 @@
   "The verbs: pickup, promote, spawn, drive, ship, resume, intake, and the housekeeping
    reconciliations. Each lane advances a workstream from one state to the next."
   {:prefix ["nido.coordinator.lane."]
-   :may-depend [Platform Integration Session Record Source View Report Agent]})
+   ;; Core, for nido.core.recipe and nido.core.client: the recipe arc's stage table moved into
+   ;; the core so the core can advance it (the factory design, ws-20261205-0d3cbd), and a
+   ;; workstream's position is its Recipe instance, read as committed state through the client,
+   ;; rather than a second copy here.
+   :may-depend [Platform Integration Session Record Source View Report Agent Core]})
 
 (Band Control
   "`nido.coordinator.control` — daemon control, as its callers ask for it: is the coordinator

@@ -1,0 +1,167 @@
+(ns canvas.platform.launch
+  "Self-spec: `nido.platform.launch` — the one place nido starts an operating-system process (the
+   factory design, ws-20261205-0d3cbd). Its SpawnSeam is the only one declared."
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.vocab.launch :refer [SpawnSeam]]
+            [canvas.platform.enclosure :as enclosure]
+            [fukan.common.typing.malli]))
+
+(SpawnSeam job-launch
+  "The job launcher is the only namespace that starts a process."
+  {:names ["nido.platform.launch"]})
+
+(Kind Recorded
+  "What the recorder port answers when the launcher asks the core to commit an Attempt's record,
+   or asks whether an owned process's Owner is durable, one of three: committed, refused by the
+   core with its reason, or the core unreachable. Only :committed lets a process start; it carries
+   the commit time of the record it committed or of the Owner it confirmed, which for an Attempt's
+   record is that Attempt's committed start."
+  [:or
+   [:map {:closed true} [:recorded [:= :committed]] [:position :int] [:committed-at :int]]
+   [:map {:closed true} [:recorded [:= :refused]] [:reason :keyword]]
+   [:map {:closed true} [:recorded [:= :unreachable]] [:cause :string]]])
+
+(Kind Started
+  "What start-attempt! answers: the started Attempt's handle, carrying its committed start — the
+   :committed-at the recorder port answered for its record — or why nothing started: its record
+   was not committed, its Enclosure could not be made, or the host refused to start its process."
+  [:or
+   [:map {:closed true} [:started [:= true]] [:job :string] [:attempt :int] [:enclosure :string]
+    [:started-at :int]]
+   [:map {:closed true} [:started [:= false]] [:refused [:enum :unrecorded :enclosure-failed :host-refused]]
+    [:because :string]]])
+
+(Kind KeptRecord
+  "What the launcher kept of one Attempt, read back for a reader of how it went: when it started,
+   when its output was last written, the last its stderr carried, its whole stderr, the forks the
+   host refused it while it ran — what its own Enclosure refused it, as the wrapper kept it, with the
+   rise in refusals at the launcher's cgroup and its ancestors from a count kept just before its
+   launch to its end, where the launcher saw its end; nil where nothing was counted — and every path
+   of the record that could not be read, with why. Its conversation and whether it asked are the
+   executor's, carried on the committed Attempt."
+  [:map {:closed true}
+   [:started-ms [:maybe :int]] [:last-write-ms [:maybe :int]] [:stderr-tail [:maybe :string]]
+   [:stderr [:maybe :string]] [:forks-refused [:maybe :int]]
+   [:unreadable [:vector [:map [:file :string] [:why :string]]]]])
+
+(Kind Outcome
+  "The one outcome a started Attempt ends with, as a process ended and nothing more: it exited
+   with a code, a clock the launcher watches ran out, or it was ended on request. Which JobState
+   that means is core-job's, never the launcher's."
+  [:or
+   [:map {:closed true} [:ended [:= :exited]] [:exit :int]]
+   [:map {:closed true} [:ended [:= :clock]] [:clock [:enum :start-to-close :heartbeat]]]
+   [:map {:closed true} [:ended [:= :on-request]]]])
+
+(Kind Streams
+  "How an owned process's standard streams are connected, each one of three: kept by the
+   launcher's wrapper in the file beside its exit (:kept — for :in, nothing to read), piped back to
+   the caller, which speaks to the process over it for as long as it lives (:pipe), or the caller's
+   own, inherited (:inherit)."
+  [:map {:closed true}
+   [:in [:enum :kept :pipe :inherit]]
+   [:out [:enum :kept :pipe :inherit]]
+   [:err [:enum :kept :pipe :inherit]]])
+
+(Kind Spawned
+  "What start-owned! answers: the started process's Enclosure and pid, with each stream its
+   Streams pipe back to the caller, or why nothing started — the recorder port answered that the
+   Enclosure's Owner is not durable, or that the core could not be reached, the Enclosure could
+   not be made, or the host refused to start its process."
+  [:or
+   [:map {:closed true} [:started [:= true]] [:enclosure :string] [:pid :int]
+    [:in {:optional true} :any] [:out {:optional true} :any] [:err {:optional true} :any]]
+   [:map {:closed true} [:started [:= false]]
+    [:refused [:enum :unowned :unreachable :enclosure-failed :host-refused]]
+    [:because :string]]])
+
+(Kind Tethered
+  "What start-tethered! answers: the started process's pid, with each stream its Streams pipe back
+   to the caller, or that the host refused to start it, and why."
+  [:or
+   [:map {:closed true} [:started [:= true]] [:pid :int]
+    [:in {:optional true} :any] [:out {:optional true} :any] [:err {:optional true} :any]]
+   [:map {:closed true} [:started [:= false]] [:refused [:= :host-refused]] [:because :string]]])
+
+(Kind CallResult
+  "What a bounded call answers: its exit and output, that its deadline ended it, or that it could
+   not be started and why."
+  [:or
+   [:map {:closed true} [:exit :int] [:out :string] [:err :string]]
+   [:map {:closed true} [:timed-out [:= true]]]
+   [:map {:closed true} [:not-started [:= true]] [:message :string]]])
+
+(Kind Exit
+  "How a process no launcher awaits ended, read from the exit record the launcher's wrapper keeps
+   for it: its exit code once it has ended, :running while it still runs, or :unrecorded when it
+   went with no exit written — a SIGKILL or an out-of-memory kill, the only ends the wrapper
+   cannot record."
+  [:or
+   [:map {:closed true} [:exit :int]]
+   [:map {:closed true} [:running [:= true]]]
+   [:map {:closed true} [:unrecorded [:= true]]]])
+
+(Module platform-launch
+  "Starts processes, and nothing else does. Every process it starts sits on two independent axes,
+   and each entry point is one point on them.
+
+   WHOSE it is. A recorded Owner: the start asks first through the recorder port each process's
+   composition root binds — the core daemon to its writer; the verb that sets up a clutch, for what
+   it starts before its core answers, and an upgrade and its restore, for what they start while the
+   core they stopped is down, to a read of the store they open; every other process to the core
+   client — starts nothing on any answer but :committed, and places the process in that Owner's
+   Enclosure (a bounded call in its caller's). Or, for the desk alone on a machine that holds no
+   clutch, the desk's own lifetime, unrecorded and in no Enclosure.
+
+   WHAT ENDS it. Its Launcher, awaiting it to one Outcome: a one-shot Attempt, started by
+   start-attempt! once its Job's record is durable and the dispatcher admitted it, given its run
+   directory and watched against its start-to-close and heartbeat clocks, each counted from the
+   Attempt's committed start. Its Session: a session service's Attempt, started by start-service!
+   on the same conditions, awaited by none and watched against no clock. Its Enclosure, and its
+   caller's process where the caller asks: an owned process that is no Job's Attempt — a Session's
+   chat, a clutch's service, a kept landing, the desk's connection on a machine that holds a
+   clutch — started by start-owned!, each of its standard streams kept by the wrapper, piped back
+   to its caller or inherited from it, as its caller's Streams say. The desk's end: the tethered
+   process start-tethered! starts, unrecorded, with its tree. Its deadline: a bounded call — a
+   short jj, git, gh, psql or sysctl command — run synchronously and ended with its descendants at
+   the deadline. Every command an Enclosure driver runs is such a bounded call, handed to the
+   driver's operation by its caller, so the drivers start nothing and need no edge back to this
+   module.
+
+   A service Attempt and an owned process both run under the launcher's exit-keeping wrapper, which
+   writes the process's exit beside its output once it ends, on every way it ends but SIGKILL;
+   exit-of reads it back, which is how the reaper learns how a service Attempt ended.
+
+   HIDES the launch order on each pair of axes, the run directory protocol, the deadline and heartbeat
+   watch, the exit-keeping wrapper and its record, and the process API."
+  {:child [Recorded Started KeptRecord Streams Spawned Tethered Outcome Exit CallResult]}
+  (Operation start-attempt!
+    "Start a one-shot Job's admitted Attempt in its Enclosure once its record is durable, bound to the calling process as its Launcher; answers the Attempt's handle, or why nothing started."
+    {:signature [:=> [:catn [:job :map] [:enclosure :map]] Started]
+     :delegates [enclosure/wrap]})
+  (Operation await-outcome!
+    "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its committed start, the :started-at its Started carries; its one Outcome."
+    {:signature [:=> [:catn [:started Started]] Outcome]})
+  (Operation kept-record
+    "What the launcher kept of an Attempt, read from its run directory, which no other module reads."
+    {:signature [:=> [:catn [:job :string] [:attempt :int]] KeptRecord]})
+  (Operation start-service!
+    "Start a session service Job's admitted Attempt in its Enclosure once its record is durable, bound to its Session, its program in the exit-keeping wrapper's foreground and never detached from it; answers its handle at once, or why nothing started. Nothing awaits it and no clock is armed on it: its Job's Timeouts are ServiceLifetime."
+    {:signature [:=> [:catn [:job :map] [:enclosure :map]] Started]
+     :delegates [enclosure/wrap]})
+  (Operation start-owned!
+    "Start a process that is no Job's Attempt in an Enclosure once the recorder port answers that its Owner is durable, under the exit-keeping wrapper, its standard streams connected as `streams` says; it ends when it exits or its Enclosure is ended, and, when `ends` is :caller, also with its tree when the calling process ends. Answers its pid and the streams piped back to the caller, or why nothing started, the host's refusal among them."
+    {:signature [:=> [:catn [:enclosure :map] [:argv [:sequential :string]] [:streams Streams]
+                     [:ends [:enum :enclosure :caller]]] Spawned]
+     :delegates [enclosure/wrap]})
+  (Operation start-tethered!
+    "Start a process tied to the calling process's lifetime, with no recorder port asked and in no Enclosure, ended with every process under it when the caller ends; offered to the desk alone, on a machine that holds no clutch. Answers its pid and the streams piped back to the caller, or that the host refused to start it."
+    {:signature [:=> [:catn [:argv [:sequential :string]] [:streams Streams]] Tethered]})
+  (Operation exit-of
+    "How a service Attempt or an owned process ended, from the exit record its wrapper kept."
+    {:signature [:=> [:catn [:kept :string]] Exit]})
+  (Operation call!
+    "Run a short command to its end or its deadline, inside the caller's enclosure."
+    {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]}))

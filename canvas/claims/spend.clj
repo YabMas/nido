@@ -9,7 +9,7 @@
             [canvas.metrology.sample :as sample]
             [canvas.metrology.store :as store]
             [canvas.coordinator.daemon.collector :as collector]
-            [canvas.core.turn :as turn]
+            [canvas.platform.launch :as launch]
             [canvas.coordinator.record.turns :as rturns]
             [canvas.coordinator.record.records :as records]
             [canvas.review.passes :as passes]
@@ -42,8 +42,8 @@
   {:about [vs/gather vs/model passes/run-reviewer!] :evidence "round"})
 
 (Claim turns-name-their-conversation
-  "record-turns answers every core turn, each naming the stream it belongs to — a workstream's turn its workstream, a trigger run's turn its run id and trigger, and never both — and its unit (nil for the conductor's), status or outcome, the conversation its executor ran it in, and each run's launch time, last write and whether it ended asking. It reads the core's state through core-client and the turn's directory through run-facts."
-  {:about [rturns/turns turn/run-facts] :evidence "round"})
+  "record-turns answers every core turn, each naming the stream it belongs to — a workstream's turn its workstream, a trigger run's turn its run id and trigger, and never both — and its unit (nil for the conductor's), status or outcome, the conversation its executor ran it in, and each run's launch time, last write and whether it ended asking. It reads the core's state through core-client and what was kept of each run through platform-launch's kept-record."
+  {:about [rturns/turns launch/kept-record] :evidence "round"})
 
 (Claim loop-launches-recorded
   "Every agent launch a review loop makes — a reviewer's through run-reviewer!, and every one-shot launch the loop's stages make directly, an amender's, a warden's, a fixer's and a verdict's among them — is handed to coordinator-agent's launch! as the loop launch it is: its loop, stage, round and review role, from the loop that makes it, and which attempt it is, from the launcher that makes that attempt — run-reviewer! for its first launch, its transient retries, its relaunches after a stall and its stand-ins, which it alone decides, and a stage for each launch it makes directly. launch! appends one :agent-launch record to that loop's stream, taken from that launch's own report as it ends and before any later attempt starts, so a transient retry over the same log, a relaunch after a stall and a stand-in each get a record of their own. The record names the conversation its provider started, the stage and round that launched it, the review role it ran as, whether it was a retry, a relaunch or a stand-in, when it started and ended, and how it ended. owner-of joins a loop launch's conversation by that record, never by reading the launch's log. run-reviewer! keeps no record itself: it hands launch! the loop launch its caller handed it together with which attempt that launch is, and a launch no loop makes, the review probe's among them, is handed none and keeps none."

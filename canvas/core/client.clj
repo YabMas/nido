@@ -71,21 +71,21 @@
   (Operation ws-key
     "The core's name for a workstream of a project."
     {:signature [:=> [:catn [:project :any] [:ws-id :string]] :string]})
-  (Operation run-key
-    "The core's name for a run of a project: `run:<project>/<run-id>`, filed under no project's
-     workstreams."
-    {:signature [:=> [:catn [:project :any] [:run-id :string]] :string]})
-  (Operation run-key?
-    "Whether a core key names a run rather than a workstream."
+  (Operation unit-of-work-key
+    "The core's name for a project's UnitOfWork with no workstream — one fire of a :run? trigger —
+     filed under no project's workstreams."
+    {:signature [:=> [:catn [:project :any] [:id :string]] :string]})
+  (Operation unit-of-work-key?
+    "Whether a core key names a UnitOfWork with no workstream rather than a workstream."
     {:signature [:=> [:catn [:k :any]] :boolean]})
   (Operation journal-key
     "The core's name for a project's named journal, which no read of its workstreams or runs
      returns."
     {:signature [:=> [:catn [:project :any] [:jname :string]] :string]})
   (Operation workstream-key?
-    "Whether a core key names a workstream — neither a run nor a journal."
+    "Whether a core key names a workstream — neither a UnitOfWork with no workstream nor a journal."
     {:signature [:=> [:catn [:k :any]] :boolean]
-     :delegates [run-key?]})
+     :delegates [unit-of-work-key?]})
   (Operation split-key
     "The project and workstream id of a core key, or nil — a run's or a journal's key included."
     {:signature [:=> [:catn [:k :string]] [:maybe [:tuple :string :string]]]})
@@ -93,7 +93,7 @@
     "The project any core key names — a workstream's, a run's or a journal's — or nil: the one
      reading of a key's project, for whatever sorts keys by project."
     {:signature [:=> [:catn [:k :string]] [:maybe :string]]
-     :delegates [run-key?]})
+     :delegates [unit-of-work-key?]})
   (Operation socket
     "The daemon's command socket."
     {:signature [:=> [:catn] :string]})
@@ -145,10 +145,10 @@
      ReadReply — what a reader keeping states re-reads only the moved ones by."
     {:signature [:=> [:catn [:project :any]] ReadReply]
      :delegates [request!]})
-  (Operation runs
-    "The summary of every run of a project, by run id, as a ReadReply."
+  (Operation units-of-work
+    "The summary of every UnitOfWork with no workstream of a project, by its id, as a ReadReply."
     {:signature [:=> [:catn [:project :any]] ReadReply]
-     :delegates [run-key request!]})
+     :delegates [unit-of-work-key request!]})
   (Operation records
     "The records of a run or a journal, in append order, each with its seq, as a ReadReply."
     {:signature [:=> [:catn [:k :string] [:opts [:? :map]]] ReadReply]

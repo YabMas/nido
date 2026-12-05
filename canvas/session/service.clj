@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
+            [canvas.platform.launch :as launch]
             [fukan.common.typing.malli]))
 
 (Module session-service
@@ -16,9 +17,17 @@
    default of stop-recorded!."
   (Operation start-service!
     "Bring one declared service up, contributing whatever the rest of the session may reference.
-     A :process service is placed as a session — a scope of its own in nido-sessions.slice at
-     rank 200, uncapped — whatever process started it, through platform-process."
-    {:signature [:=> [:catn [:service-def :map] [:ctx :map] [:opts :any]] :map]})
+     A service that starts a process of its own — :process and private-mode :postgresql among
+     them — runs as the Attempt of its own Job, owned by the Session, started through
+     platform-launch's start-service! in a :session Enclosure of its own, never a :job one; that
+     Job is opened through job-client by the composition-root program bringing the Session up and
+     handed in admitted. A service that makes its Session's database in a project-wide cluster
+     Sessions share — shared-mode :postgresql and :test-pg — is set up by the Session's bring-up
+     Job, and the cluster, the project's and no Session's, runs in a :session Enclosure of its own
+     owned by its clutch's :operator Owner; where the systemd driver encloses, that class places it
+     in nido-sessions.slice at oom_score_adj 200 with no memory cap."
+    {:signature [:=> [:catn [:service-def :map] [:ctx :map] [:opts :any]] :map]
+     :delegates [launch/start-service!]})
   (Operation stop-service!
     "Bring one declared service down, given what starting it saved."
     {:signature [:=> [:catn [:service-def :map] [:saved-state :any]] :any]})

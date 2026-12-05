@@ -7,16 +7,16 @@
 
 (Module core-buffer
   "The workstream's one conductor, as the core runs it. Every outcome of any of
-   its units' turns, in any project, and every outside event that bears on them
+   its UnitOfWorks' Jobs, in any project, and every outside event that bears on them
    (a merge, a premise moved) comes to it, and it directs the arc: the
-   unit's next turn, a new unit proposed for the person to grant, or an
+   UnitOfWork's next Job, a new unit proposed for the person to grant, or an
    operator ask, which binds the pending calls of the units' asks it raises or,
-   where no unit's call is pending, its own conductor turn's call [conductor-asks-go-to-the-person]. Each ask
-   a unit's turn raises that no hold on its unit has taken over, it
+   where no unit's call is pending, its own Dispose Job's call [conductor-asks-go-to-the-person]. Each ask
+   a UnitOfWork's Job raises that no hold on its unit has taken over, it
    answers, returns for further exploration, or raises in an operator ask, alone or consolidated
    with asks from sibling units, bound to their pending calls; it withdraws an operator
-   ask whose premise changed, including by a sibling unit — one binding a conductor
-   turn's own call among them — which answers no call it binds. It runs
+   ask whose premise changed, including by a sibling unit — one binding a Dispose
+   Job's own call among them — which answers no call it binds. It runs
    asleep — woken per outcome or event — or resident, while a person chats
    with it.
 
@@ -26,7 +26,7 @@
     "The keyed commands the rules issue for a workstream at a committed state, each admitted by the domain against the state the ones before it leave."
     {:signature [:=> [:catn [:opts :map] [:ws :string] [:state :map] [:pos :int]] [:sequential :map]]})
   (Operation brief
-    "What a conductor turn is told: its role, what it has not yet heard, and the workstream now —
+    "What a Dispose Job is told: its role, what it has not yet heard, and the workstream now —
      past a cleared design, what the recipe owes next, as the pipeline places it."
     {:signature [:=> [:catn [:ws :string] [:state :map] [:items [:sequential :map]] [:owed [:? [:maybe :map]]]] :string]})
   (Operation drain-brief-reader
@@ -38,22 +38,22 @@
      is not the core's to require."
     {:signature [:=> [:catn [:opts :map]] fn?]})
   (Operation call-tool
-    "Run one conductor tool for a conductor turn; answers what the agent reads back. Each is a core
+    "Run one conductor tool for a Dispose Job; answers what the agent reads back. Each is a core
      command or a read of core state, through core-api, but send_back, which runs nido's send-back
      verb as a subprocess and is the one conductor tool that reaches the ledger."
-    {:signature [:=> [:catn [:conn :any] [:ws :string] [:turn :string] [:tool :string] [:args :map] [:opts [:? :map]]] :string]})
+    {:signature [:=> [:catn [:conn :any] [:ws :string] [:job :string] [:tool :string] [:args :map] [:opts [:? :map]]] :string]})
   (Operation send-back-argv
     "The argv send_back runs: nido's send-back verb in the nido checkout, for one workstream, with
      the person's words and the asks it withdraws."
     {:signature [:=> [:catn [:opts :map] [:ws :string] [:args :map]] [:vector :string]]})
   (Operation respond
-    "The MCP response to one message, for the conductor tools of one turn."
+    "The MCP response to one message, for the conductor tools of one Dispose Job."
     {:signature [:=> [:catn [:ctx :map] [:msg :map]] [:maybe :map]]})
   (Operation mcp-server
     "The conductor tools as an MCP server entry an executor hands its agent."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation conductor-spec-fn
-    "The spec of a conductor turn as the daemon runs it: the brief, in the workstream's directory, with its tools. A drain's turn is told its coordinator brief, read through the injected brief reader, in place of the generic role and the Rules for conducting units, keeping the Rules on asking the person and on chat; with no brief the spec is nil and the wake is withheld."
+    "The spec of a Dispose Job as the daemon runs it: the brief, in the workstream's directory, with its tools. A drain's Dispose Job is told its coordinator brief, read through the injected brief reader, in place of the generic role and the Rules for conducting units, keeping the Rules on asking the person and on chat; with no brief the spec is nil and the wake is withheld."
     {:signature [:=> [:catn [:opts :map]] fn?]})
   (Operation start
     "Start applying the rules to committed changes."
@@ -68,15 +68,15 @@
     "Whether a state's inbox holds a person's input."
     {:signature [:=> [:catn [:state :map]] :boolean]})
   (Operation background-running
-    "How many of a state's conductor turns run hearing no person's input."
+    "How many of a state's Dispose Jobs run hearing no person's input."
     {:signature [:=> [:catn [:state :map]] :int]})
   (Operation wake-owed?
     "Whether a state owes its conductor a wake: its inbox holds items, it is not closed, no
-     conductor turn runs or waits to resume, and it is not stopped."
+     Dispose Job runs or waits to resume, and it is not stopped."
     {:signature [:=> [:catn [:state :map] [:max-failures :int]] :boolean]})
   (Operation wakes
     "The conductor wakes to issue across every workstream: a wake for a person's input at once, the
-     rest only while fewer than the wake cap of background conductor turns run, in the order they
+     rest only while fewer than the wake cap of background Dispose Jobs run, in the order they
      became owed. Nothing runs while idle."
     {:signature [:=> [:catn [:opts :map] [:states [:map-of :string :map]] [:owed-order [:sequential :string]]]
                  [:sequential :map]]})

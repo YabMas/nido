@@ -4,6 +4,8 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.job :as job]
+            [canvas.core.recipe :as recipe]
             [fukan.common.typing.malli]))
 
 (Kind Watch
@@ -30,37 +32,29 @@
    [:lapses-at :int]])
 
 (Module core-domain
-  "The rules a workstream and its units of work change by. A unit of
-   work is one goal and its argument — intent, baseline, design, their judgements —
-   in exactly one project, on a ledger of its own; a workstream is the
-   arc composing its units, with its conductor, its halts and decisions (each naming the
-   unit it concerns, or none for the whole workstream), its landing order and its
-   landings. A command is decided against its whole workstream: a pure decision from current
-   state and command to events or a refusal, a pure fold of an
-   event into state, and pure readings of that state for its callers.
+  "The rules a workstream and its UnitOfWorks change by. A UnitOfWork is one goal and its
+   argument — intent, baseline, design, their judgements — in exactly one project, following one
+   Recipe instance and owning its Jobs; a workstream is the arc composing its UnitOfWorks, with
+   its halts and decisions (each naming the UnitOfWork it concerns, or none for the whole
+   workstream), its landing order and its landings. A command is decided against its whole
+   workstream: a pure decision from current state and command to events or a refusal, a pure fold
+   of an event into state, and pure readings of that state for its callers.
 
-   HIDES the transition rules — which commands a state admits and what each yields —
-   so that an illegal state (an open ask whose turn is not asked, two
-   active turns on one unit, a workstream landed before its units) has no command
-   that produces it. A workstream's identity and its ledger of work records are part of its
-   state: an entry is appended only after the seq its author read, so a ledger that moved
-   under an author refuses the append rather than numbering past it.
+   HIDES how a command against current state becomes events or a refusal and how events fold into
+   state, so that an illegal state (an open ask whose Job is not Held, a workstream landed before
+   its UnitOfWorks) has no command that produces it. A Job's transitions and whether its Requests
+   fit it takes from core-job, and a UnitOfWork's next stage from core-recipe's advance; it holds
+   neither rule. A workstream's identity and its ledger of work records are part of its state: an
+   entry is appended only after the seq its author read, so a ledger that moved under an author
+   refuses the append rather than numbering past it.
 
-   A run is the second kind of stream: autonomous work nido does behind the scenes — one fire of a
-   trigger, with exactly one unit, its first turn and the session profile it names, and no ledger,
-   conductor, inbox, chat or ask. A run admits only that unit's mechanics and the records of what
-   it did, and is over once its turn ends or its session fails to come up.
+   A UnitOfWork with no workstream is the second kind of stream: one fire of a :run? trigger, with
+   no ledger, inbox, chat or ask, over once its Recipe is done or its Session fails to come up.
 
-   A journal is the third: records kept across runs, and nothing else. A record is one
+   A journal is the third: records kept across fires, and nothing else. A record is one
    polymorphic shape, a map with a keyword :kind, which is all the core reads of it; each kind's
    fields are its writer's to check. Records are only ever appended, each after the record seq its
    author read.
-
-   Among a workstream's commands, :record-waiting is core-turn's report that a turn's current run
-   has started or stopped waiting for the host's memory gate to admit it (platform-admission). It
-   is decided against the turn's own state alone — refused for a turn whose run is not awaited, or
-   for a run that is no longer current — and folds to the run's waiting mark, read only while that
-   run is the turn's current one and its end is still awaited.
 
    It publishes ask-problems, the question-form problems of an ask's content, which its admission
    applies and the ask tool's hook applies before the ask reaches decide."
@@ -68,7 +62,8 @@
     "Decide a command against the whole workstream: the events it yields, or a refusal naming
      why, which changes nothing."
     {:signature [:=> [:catn [:state :map] [:command :map]]
-                 [:or [:map [:events [:vector :map]]] [:map [:refused :map]]]]})
+                 [:or [:map [:events [:vector :map]]] [:map [:refused :map]]]]
+     :delegates [job/transition job/fits? recipe/advance]})
   (Operation ask-problems
     "The question-form problems of an ask's content — its question and each entry of its questions
      — each an instruction naming its field; none when every question is well formed."
@@ -83,46 +78,44 @@
     "Decide a command and fold what it yields: the new state and its events, or the old state and
      the refusal."
     {:signature [:=> [:catn [:state :map] [:command :map]] :any]})
-  (Operation run-unknown-key
-    "The unknown a turn's run leaves on its unit when what the run did cannot be known."
-    {:signature [:=> [:catn [:turn :string] [:run :int]] :string]})
+  (Operation attempt-unknown-key
+    "The unknown an Attempt leaves on its UnitOfWork when what it did cannot be known."
+    {:signature [:=> [:catn [:job :string] [:attempt :int]] :string]})
   (Operation awaiting-person
     "The asks awaiting the person: exactly the open operator asks."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation concerns-open-ask?
-    "Whether an open operator ask holds a unit still: one naming it, one naming no unit, or one
-     binding a call of its turns."
+    "Whether an open operator ask holds a UnitOfWork still: one naming it, one naming none, or one
+     binding a call of its Jobs."
     {:signature [:=> [:catn [:state :map] [:unit-id :any]] :any] :delegates [awaiting-person]})
   (Operation machine-ask?
     "Whether an open ask is a failure the machine raised about itself — its conductor stopped —
      rather than a question: the person's move on it is a recovery, and no surface lists it as
      needing them."
     {:signature [:=> [:catn [:ask :map]] :boolean]})
-  (Operation run-status
-    "Where a run stands — :starting, :running, :done, :failed or :cancelled — or nil on a
-     workstream."
+  (Operation unit-of-work-status
+    "Where a UnitOfWork with no workstream stands — :starting, :running, :done, :failed or
+     :cancelled — or nil on a workstream."
     {:signature [:=> [:catn [:state :map]] [:maybe :keyword]]})
   (Operation activity
     "What the core is doing on a workstream, or nothing: an ask awaiting the person — :failed? when
-     one is a machine failure, :failure-only? when every one is — a turn stuck, a turn
-     :waiting-memory (launched, and its run still waiting for the memory gate, per
-     :record-waiting, so nothing of its agent runs yet), a unit's turn working, the conductor
-     deciding, or a session starting — the move it owes between turns named as well as the turn
-     running. An ask carries a stuck run it outranks, set independently
-     of :failed?: a reader of an ask accepts both."
+     one is a machine failure, :failure-only? when every one is — an Attempt stuck, a Job Starved
+     for capacity, a Job running, a Dispose Job deciding, or a Session starting — the move it owes
+     between Jobs named as well as the Job running. An ask carries a stuck Attempt it outranks, set
+     independently of :failed?: a reader of an ask accepts both."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]
-     :delegates [awaiting-person machine-ask? stuck-run]})
-  (Operation run-awaited?
-    "Whether the core still awaits the end of a turn's current run: the turn runs or was
-     cancelled, and no exit of that run is recorded — every recorded outcome records one."
-    {:signature [:=> [:catn [:turn :map]] :boolean]})
+     :delegates [awaiting-person machine-ask? stuck-attempt]})
+  (Operation attempt-awaited?
+    "Whether the core still awaits the end of a Job's current Attempt: the Job runs or was
+     cancelled, and no end of that Attempt is recorded — every recorded outcome records one."
+    {:signature [:=> [:catn [:job :map]] :boolean]})
   (Operation stuck?
-    "Whether a turn's current run is stuck: reported alive past its kill grace after the runner
-     ended it, and its exit not recorded (run-awaited?) — whatever the turn's status or the
+    "Whether a Job's current Attempt is stuck: reported alive past its kill grace after it was
+     ended, and its end not recorded (attempt-awaited?) — whatever the Job's state or the
      workstream's closure."
-    {:signature [:=> [:catn [:turn :map]] :boolean]})
-  (Operation stuck-run
-    "The workstream's stuck run, or nothing: the one reading every stuck mark comes from."
+    {:signature [:=> [:catn [:job :map]] :boolean]})
+  (Operation stuck-attempt
+    "The workstream's stuck Attempt, or nothing: the one reading every stuck mark comes from."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
   (Operation violations
     "Every invariant a state breaks, as data; empty when the state is legal."
@@ -138,16 +131,16 @@
     "Every provisioning attempt recorded and not yet resolved."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation code-held
-    "Why a unit's turn may not change code, or nil when it may: the recipe runs on the workstream
-     and no design of it stands cleared. A turn started while it holds runs read-only, save the turn
-     started as the rebase on a unit that owes one [code-held-admits-the-rebase]."
+    "Why a UnitOfWork's Jobs may not change code, or nil when they may: the recipe runs on the
+     workstream and no design of it stands cleared. A Job started while it holds runs read-only,
+     save the Job started as the rebase on a UnitOfWork that owes one [code-held-admits-the-rebase]."
     {:signature [:=> [:catn [:state :map]] [:maybe :keyword]]})
   (Operation rebases-owed
     "The open units that owe a rebase, as [rebase-owed-is-state] says."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
-  (Operation first-turns-owed
-    "The first turns owed: each open unit opened with a first turn that no turn of it but its rebase
-     has started yet, whose session is ready, and that owes no rebase
+  (Operation first-jobs-owed
+    "The first Jobs owed: each open UnitOfWork opened with a first Job that no Job of it but its
+     rebase has started yet, whose Session is ready, and that owes no rebase
      [first-turn-waits-for-the-rebase]."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation latest-seq
@@ -164,12 +157,13 @@
     {:signature [:=> [:catn [:state :map]] :map]
      :delegates [awaiting-person refused-sessions]})
   (Operation exhausted?
-    "Whether a turn's ending detail says the host refused its run resources. Such a conductor run
-     is no failure — it counts toward no stop ask — but defers the next wake."
+    "Whether an Attempt's ending detail says the host refused it resources. Such an Attempt of a
+     conductor's Dispose Job is no failure — it counts toward no stop ask — but defers the next
+     wake."
     {:signature [:=> [:catn [:detail :map]] :boolean]})
   (Operation exhaustion-backoff-ms
-    "How long the conductor waits before its next wake after its nth consecutive exhausted turn:
-     doubling, bounded."
+    "How long the conductor waits before its next wake after its nth consecutive exhausted Dispose
+     Attempt: doubling, bounded."
     {:signature [:=> [:catn [:n :int]] :int]})
   (Operation record-count
     "How many records a stream's state holds; a state stored before streams counted their records
