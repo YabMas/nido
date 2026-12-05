@@ -70,7 +70,8 @@
      a process that holds it already, or one whose environment carries the hold its live holder
      handed down to the children it runs, runs it under that hold, and a lock whose holder is gone
      is taken. The lock is read, reclaimed, made and released only under a guard the kernel
-     releases with its holder, so two reclaimers of one dead holder's lock never both hold it."
+     releases with its holder, so two reclaimers of one dead holder's lock never both hold it.
+     Taking or releasing it never throws: a lock that cannot be taken answers {:refused <why>}."
     {:signature [:=> [:catn [:paths :map] [:f :any]] :any]})
   (Operation serving?
     "Whether the daemon answers on its socket within `timeout-ms`, as the named release when given."

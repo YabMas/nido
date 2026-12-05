@@ -336,8 +336,11 @@
     (do (line! (str "core upgrade FAILED — " (:why r) " — previous " (:unrestored r) " not restored")) 1)
 
     :else
-    (let [prev (or (some-> (release/current-release ps) fs/file-name str) "none")]
-      (if-let [down (serves-now ps)]
+    (let [prev (or (try (some-> (release/current-release ps) fs/file-name str) (catch Exception _ nil)) "none")
+          down (try (serves-now ps)
+                    (catch Exception e (str "whether the services serve could not be read: "
+                                            (or (ex-message e) (str (class e))))))]
+      (if down
         (line! (str "core upgrade FAILED — " (:refused r) "; " down " — previous " prev " not restored"))
         (line! (str "core upgrade REFUSED — " (:refused r) " — restored " prev)))
       1)))
@@ -406,53 +409,74 @@
              (remove str/blank? (str/split-lines (str out))))))
 
 (defn- update*
-  "The update's steps, under the upgrade lock: answers the exit code."
+  "The update's steps, under the upgrade lock: answers the exit code. No step's throw escapes it:
+   one before the rebase is a refusal that changed nothing; one from the rebase says the checkout
+   was NOT put back, its state unknown; one starting the upgrade is an upgrade that did not succeed,
+   so the rebase is put back."
   [source]
-  (let [refuse (fn [why] (line! (str "update REFUSED · " why)) 1)]
+  (let [refuse (fn [why] (line! (str "update REFUSED · " why)) 1)
+        why    #(or (ex-message %) (str (class %)))]
     (update-step "checkout " source)
-    (cond
-      (not (jj/repo? source))
-      (refuse (str source " is not a jj repository"))
-
-      :else
-      (do
-        (update-step "fetching origin")
-        (let [{:keys [exit err]} (jj/fetch-origin! source)]
-          (if-not (zero? exit)
-            (refuse (str "origin could not be fetched: " err))
-            (let [main  (:out (jj/jj! source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))
-                  own   (try (own-copied-changes source) (catch Exception e (ex-message e)))]
-              (cond
-                (str/blank? main) (refuse "the checkout knows no main@origin")
-                (string? own)     (refuse own)
-                (seq own)         (refuse (str "the checkout's own changes above origin's main touch what a release copies: "
-                                               (str/join ", " own)))
-                :else
-                (do
-                  (update-step "rebasing onto origin's main " (subs main 0 12))
-                  (let [{:keys [op op-unknown failed not-undone]} (jj/rebase-onto-main! source main)]
-                    (if failed
-                      (do (when not-undone
-                            (update-step "checkout NOT put back · its failed rebase could not be undone"))
-                          (refuse failed))
-                      (do
-                        (update-step "upgrading from " source)
-                        (let [{code :exit} (p/shell {:dir source :continue true :extra-env (clutch/child-env)}
-                                                    "bb" "--config" (str source "/bb.edn") "nido:core:upgrade")]
-                          (when-not (zero? code)
+    (let [[main threw] (try
                             (cond
-                              op-unknown
-                              (update-step "checkout NOT put back · its rebase " op-unknown)
-
-                              (nil? op)
-                              (update-step "checkout put back · the rebase recorded no operation to revert")
+                              (not (jj/repo? source))
+                              [nil (str source " is not a jj repository")]
 
                               :else
-                              (let [{:keys [exit err]} (jj/jj! source "op" "revert" op)]
-                                (if (zero? exit)
-                                  (update-step "checkout put back · reverted its rebase " op)
-                                  (update-step "checkout NOT put back · reverting its rebase " op " failed: " err)))))
-                          code)))))))))))))
+                              (do
+                                (update-step "fetching origin")
+                                (let [{:keys [exit err]} (jj/fetch-origin! source)]
+                                  (if-not (zero? exit)
+                                    [nil (str "origin could not be fetched: " err)]
+                                    (let [main (:out (jj/jj! source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))
+                                          own  (try (own-copied-changes source) (catch Exception e (ex-message e)))]
+                                      (cond
+                                        (str/blank? main) [nil "the checkout knows no main@origin"]
+                                        (string? own)     [nil own]
+                                        (seq own)         [nil (str "the checkout's own changes above origin's main touch what a release copies: "
+                                                                    (str/join ", " own))]
+                                        :else             [main nil]))))))
+                            (catch Exception e [nil (str "the update failed before its rebase: " (why e))]))]
+      (if threw
+        (refuse threw)
+        (do
+          (update-step "rebasing onto origin's main " (subs main 0 12))
+          (let [{:keys [op op-unknown failed not-undone threw]}
+                (try (jj/rebase-onto-main! source main)
+                     (catch Exception e {:threw (str "the rebase failed: " (why e))}))]
+            (cond
+              threw
+              (do (update-step "checkout NOT put back · " threw ", so what it holds is not known")
+                  (refuse threw))
+
+              failed
+              (do (when not-undone
+                    (update-step "checkout NOT put back · its failed rebase could not be undone"))
+                  (refuse failed))
+
+              :else
+              (do
+                (update-step "upgrading from " source)
+                (let [code (try (:exit (p/shell {:dir source :continue true :extra-env (clutch/child-env)}
+                                                "bb" "--config" (str source "/bb.edn") "nido:core:upgrade"))
+                                (catch Exception e
+                                  (line! (str "update · the upgrade could not be started: " (why e)))
+                                  1))]
+                  (when-not (zero? code)
+                    (cond
+                      op-unknown
+                      (update-step "checkout NOT put back · its rebase " op-unknown)
+
+                      (nil? op)
+                      (update-step "checkout put back · the rebase recorded no operation to revert")
+
+                      :else
+                      (let [{:keys [exit err]} (try (jj/jj! source "op" "revert" op)
+                                                    (catch Exception e {:exit -1 :err (why e)}))]
+                        (if (zero? exit)
+                          (update-step "checkout put back · reverted its rebase " op)
+                          (update-step "checkout NOT put back · reverting its rebase " op " failed: " err)))))
+                  code)))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} update
   "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
@@ -467,9 +491,12 @@
   (let [ps (release/paths)
         r  (release/with-upgrade-lock
             ps
-            #(let [cur    (release/current-release ps)
-                   source (some-> cur release/release-source)]
+            #(let [[cur source threw] (try (let [cur (release/current-release ps)]
+                                             [cur (some-> cur release/release-source) nil])
+                                           (catch Exception e
+                                             [nil nil (or (ex-message e) (str (class e)))]))]
                (cond
+                 threw         (do (line! (str "update REFUSED · the release could not be read: " threw)) 1)
                  (nil? cur)    (do (line! "update REFUSED · no release is installed: core/current names none") 1)
                  (nil? source) (do (line! (str "update REFUSED · the release " cur " records no source checkout")) 1)
                  :else         (update* source))))]

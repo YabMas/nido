@@ -463,9 +463,15 @@
    the hold is handed down to every process the holder starts — runs `f` under that hold, and a
    lock whose holder is gone, or that names none, is taken. The lock is a file under the home's
    core/ naming its holder; it is read, reclaimed, made and removed only under `under-guard`, so
-   two processes reclaiming one dead holder's lock cannot both end up holding it."
+   two processes reclaiming one dead holder's lock cannot both end up holding it.
+
+   Taking the lock never throws: a lock or guard that cannot be read or made answers
+   {:refused <why>} without running `f`, which is a refusal before anything was stopped. Nor does
+   releasing it: a release that fails leaves the file naming this process, which a later taker
+   reclaims once it has ended, and answers what `f` answered."
   [ps f]
-  (let [decision (under-guard
+  (let [decision (try
+                  (under-guard
                   ps
                   #(let [pid (holder ps)]
                      (cond
@@ -482,12 +488,15 @@
                        (do (.delete (lock-file ps))
                            (if (take-lock! ps)
                              {:hold :taken}
-                             {:refused "the upgrade lock could not be taken" :held-by (holder ps)})))))]
+                             {:refused "the upgrade lock could not be taken" :held-by (holder ps)})))))
+                  (catch Exception e
+                    {:refused (str "the upgrade lock could not be taken: " (or (ex-message e) (str (class e))))}))]
     (case (:hold decision)
       :handed (f)
       :taken (try (f)
                   (finally
-                    (under-guard ps #(when (= (this-pid) (holder ps)) (.delete (lock-file ps))))))
+                    (try (under-guard ps #(when (= (this-pid) (holder ps)) (.delete (lock-file ps))))
+                         (catch Exception _ nil))))
       decision)))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string] :string] :boolean]} fold-changed?

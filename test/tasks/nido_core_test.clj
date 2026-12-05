@@ -230,6 +230,16 @@
     (is (= [1 "core upgrade FAILED — installing failed; dashboard does not serve — previous r1 not restored"]
            (verdict {:refused "installing failed"} "dashboard does not serve")))))
 
+(deftest a-refusal-whose-serving-cannot-be-read-still-prints-its-verdict
+  (let [code (atom nil)
+        out  (with-redefs [nido-core/serves-now (fn [_] (throw (ex-info "socket unreadable" {})))
+                           release/current-release (constantly "/h/core/releases/r1")]
+               (with-out-str (reset! code (#'nido-core/verdict! {} {:refused "the upgrade lock could not be taken: x"} []))))]
+    (is (= 1 @code))
+    (is (re-find #"^core upgrade FAILED — the upgrade lock could not be taken: x; .*socket unreadable — previous r1 not restored$"
+                 (str/trim out))
+        out)))
+
 (deftest every-verdict-is-one-line-whatever-its-reason-carries
   (let [why "rebuilding failed: Exception in thread \"main\"\n\tat clojure.main\r\nCaused by: x"]
     (doseq [r [{:restored "r1" :why why} {:unrestored "r1" :why why} {:refused why}]]
@@ -355,3 +365,18 @@
                              (run-update co 0))]
     (is (= 1 code))
     (is (str/includes? out "update · checkout NOT put back") out)))
+
+(deftest an-update-step-that-throws-ends-in-its-refusal
+  (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})]
+    (testing "before the rebase: a refusal that changed nothing"
+      (let [{:keys [out code]} (with-redefs [nido.platform.jj/fetch-origin! (fn [& _] (throw (ex-info "jj vanished" {})))]
+                                 (run-update co 0))]
+        (is (= 1 code))
+        (is (re-find #"(?m)^update REFUSED · .*jj vanished$" out) out)
+        (is (not (str/includes? out "checkout NOT put back")) out)))
+    (testing "from the rebase: refused, and the checkout said NOT put back"
+      (let [{:keys [out code]} (with-redefs [nido.platform.jj/rebase-onto-main! (fn [& _] (throw (ex-info "jj died" {})))]
+                                 (run-update co 0))]
+        (is (= 1 code))
+        (is (str/includes? out "update · checkout NOT put back") out)
+        (is (re-find #"(?m)^update REFUSED · .*jj died$" out) out)))))

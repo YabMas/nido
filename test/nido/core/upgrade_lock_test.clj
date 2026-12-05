@@ -45,3 +45,15 @@
         (is (seq lines))
         (is (every? #(= ["in" "out"] %) (partition 2 lines))
             (str "bodies overlapped: " lines))))))
+
+(deftest a-lock-that-cannot-be-taken-is-a-refusal-not-a-throw
+  (let [ps    (home-with-lock! nil)
+        guard (fs/path (:core ps) "upgrade.lock.guard")
+        ran   (atom false)]
+    (spit (str guard) "")
+    (.setWritable (.toFile guard) false)
+    (try
+      (let [r (release/with-upgrade-lock ps #(reset! ran true))]
+        (is (str/starts-with? (str (:refused r)) "the upgrade lock could not be taken") (pr-str r))
+        (is (false? @ran)))
+      (finally (.setWritable (.toFile guard) true)))))
