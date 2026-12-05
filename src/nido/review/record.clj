@@ -3660,7 +3660,9 @@
    A finding naming a premise's id refutes it, whatever the judge ruled beside it: a ruling is the
    judge's word, a finding is what it found. Whatever repair it is filed for, too — a finding marked
    for a person names the premise as surely as one for an amender, and the survey is repaired
-   before anyone is asked over it — so it is read through `named-ids`, never `refuted-ids`. These
+   before anyone is asked over it — so it is read through `named-ids`, never `refuted-ids`. A
+   relation-honest finding names an id to say the design breaks it and :breaks does not list it:
+   it argues the declared relation over a premise it takes as true, and refutes nothing. These
    rulings are the ONE reading of which premises a round refuted: the recommendation, the proceed,
    the stage's routing and the re-survey's narrowing all read them. `findings` are the judge's as it
    returned them (`normalize-findings`), before `routing-attributed`, `cite-paired` or
@@ -3680,7 +3682,9 @@
                            (let [id (when (map? e) (slug (:id e)))]
                              (if (or (str/blank? id) (contains? acc id)) acc (assoc acc id e))))
                          {} (if (sequential? raw) raw []))
-        found    (into #{} (comp (remove #(or (:blocks %) (:unsettled %))) (mapcat named-ids)) findings)]
+        found    (into #{} (comp (remove #(or (:blocks %) (:unsettled %) (= :relation-honest (:check %))))
+                                 (mapcat named-ids))
+                       findings)]
     (mapv (fn [id]
             (let [e      (get by-id id)
                   ruling (keyword (str (:ruling e)))

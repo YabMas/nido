@@ -5389,6 +5389,22 @@
     (is (= :refuted (:ruling (first (:premise-rulings r)))))
     (is (= :resurvey (:recommend r)))))
 
+(deftest a-premise-a-relation-honest-finding-names-is-not-refuted
+  ;; Watched (design-loop 6646ff4a, 86b3eb36, 58d92254): a finding that the design breaks a baseline
+  ;; id :breaks omits names that id, and the judge's :amend became a re-survey of a premise it had
+  ;; confirmed.
+  (let [r (record/parse-design-decision
+           (json/generate-string {:recommend "amend" :reason "r" :asks ""
+                                  :checks [{:check "relation_honest" :status "broken" :note "n"}]
+                                  :findings [{:claim-id "agg-sums" :check "relation_honest"
+                                              :claim ":breaks omits agg-sums" :cites ["src/b.clj:9"]}]
+                                  :premise_rulings [{:id "agg-sums" :ruling "confirmed" :reason "r"
+                                                     :evidence ["src/a.clj:3"]}]})
+           4 any-era nil nil nil ["agg-sums"])]
+    (is (= :confirmed (:ruling (first (:premise-rulings r)))) "the judge's ruling stands")
+    (is (= :amend (:recommend r)) "the round amends the design")
+    (is (report/validate-event :design-decision r))))
+
 (deftest a-decision-that-ruled-no-premise-is-judged-again
   ;; A decision from before premises were ruled says nothing a re-survey could be narrowed to.
   (let [citing (assoc design :seq 5 :invariants ["the total is summed on [c1]"])
