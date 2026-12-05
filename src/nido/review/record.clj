@@ -247,9 +247,9 @@
    A judge reading a record cold has reversed its own held/broken on text nobody touched, and the
    reversal was recorded as if nothing had been said before. Shown, a confirmation is judged
    against the finding it overturns. Shown as a finding and not as a verdict: it may be the one
-   that was wrong, so the judge is told to look, not to defer. Whether what it found against was
-   restated since — the subject, one the finding cites, and for a relation-honest finding the id's
-   place under :breaks — is said, and how it was is not — the judge still reads the record as it stands
+   that was wrong, so the judge is told to look, not to defer. Whether the record was
+   restated anywhere since — any subject, or its relation to its baseline and :breaks — is said,
+   and how it was is not — the judge still reads the record as it stands
    (`judged-alone`)."
   [prior]
   (when (seq prior)
@@ -262,7 +262,7 @@
           "\n\n"
           (for [[id {n :seq :keys [finding restated?]}] (sort-by key prior)]
             (str "- [" id "] found at entry " n
-                 (if restated? " — what it found against has been restated since" " — what it found against reads the same now")
+                 (if restated? " — the record has been restated since" " — the record reads the same now")
                  "\n  it found: " (:claim finding)
                  (when (seq (:cites finding)) (str "\n  citing: " (str/join ", " (:cites finding))))
                  (when (seq (:evidence finding)) (str "\n  evidence: " (str/join ", " (:evidence finding)))))))
@@ -8906,8 +8906,8 @@
 
 (defn- with-readings
   "`record` — what the judge returned, before it is appended — carrying :overturns, each earlier
-   run's finding (`prior`) against an id it read, with :restated? saying whether what the finding
-   was against has been restated since, and :answered? where it was not but its intent was, or a
+   run's finding (`prior`) against an id it read, with :restated? saying whether the record has been
+   restated anywhere since, and :answered? where it was not but its intent was, or a
    person answered (`settled/prior-findings`) — a confirmation of the same words is the judges
    disagreeing, of new ones a repair confirmed, of answered ones neither; :overrides-settled, the confirmation that
    settled (`settled`) each id it was shown as outside its checks and refuted anyway; :splits and

@@ -3252,9 +3252,9 @@
    settlement alone would let one clean reading of it hold. It stops the judgement holding, and
    the round reads the record again.
    :overturns names each earlier run's finding against an id this judgement confirmed or held :owed: the
-   reversal, recorded where it was made. :restated? on it says what the finding was about — the
-   claim, a subject it cites, or the id's place under :breaks — has been reworded since: a
-   confirmed repair, not judges disagreeing. Absent on a row recorded before it was carried, which
+   reversal, recorded where it was made. :restated? on it says the record — any subject, or its
+   relation to its baseline and :breaks — has been reworded since the finding: a confirmed
+   repair, not judges disagreeing. Absent on a row recorded before it was carried, which
    says neither. :answered? says the words stand but the design's intent was restated or a person
    answered since, which is not judges disagreeing either. :overrides-settled is its mirror: each id this judgement
    was shown as settled and found against anyway, naming the confirmation that had settled it —

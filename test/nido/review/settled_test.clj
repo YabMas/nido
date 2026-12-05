@@ -841,7 +841,7 @@
   ;; A :breaks-membership finding fixed by an amendment was shown as `reads the same now`, because
   ;; only the element was compared, and the judge re-reported it as instructed.
   (let [m1        {:id "m1" :sort :module :hides "summing order"}
-        overclaim {:claim-id "m1" :check :relation-honest :cites ["Declared :breaks includes m1"]
+        overclaim {:claim-id "m1" :check :relation-honest :cites ["[m1] Declared :breaks includes it"]
                    :claim "m1 stands, so listing it under :breaks claims too much"}
         found     (decision 4 3 :recommend :amend :run-id "old" :findings [overclaim])
         l         (fn [& ds] (ledger :designs [(design 3 ["m1"])] :decisions (into [found] ds)))]
@@ -850,7 +850,7 @@
     (is (false? (get-in (settled/prior-findings [(l)] :design (design 5 ["m1"]) "now") ["m1" :restated?])))
     (is (true? (get-in (settled/prior-findings [(l)] :design (assoc-in (design 5 ["m1"]) [:baseline :relation] :extends) "now")
                        ["m1" :restated?]))
-        "the relation the finding read beside the id is part of what it cited")
+        "the relation the record declares is part of the record")
     (testing "a later ruling the record's :breaks agrees with answers it"
       (is (= {} (settled/prior-findings
                  [(ledger :designs [(design 3 ["m1"]) (design 5 [])]
@@ -863,25 +863,44 @@
                       :design (design 7 ["m1"]) "now")
                      "m1")))))
 
-;; Watched: a finding against every-turn-transformed cited across-shape#3, the shape was rewritten
-;; in answer, and four judges confirming the claim counted as judges disagreeing.
-(deftest a-finding-is-restated-when-a-subject-it-cites-is
-  (let [restated? (fn [cites & [now]]
+;; Watched: repairs landed in an element the finding never cited (lane/establish.clj, entry 26 of
+;; design-loop-365dbd06), and the confirmations after them counted as judges disagreeing.
+(deftest a-finding-is-restated-when-anything-in-the-record-is
+  (let [restated? (fn [cites now]
                     (get-in (settled/prior-findings
                              [(ledger :designs [(design 3 [] c1)]
                                       :decisions [(decision 4 3 :run-id "old"
                                                             :findings [{:claim-id "c1" :cites cites :claim "y"}])])]
-                             :design (or now (assoc (design 5 [] c1) :shape "another shape")) "now")
-                            ["c1" :restated?]))
-        element   (assoc-in (design 5 [] c1) [:model :elements 0 :hides] "reworded")]
-    (is (true? (restated? ["across-shape#1" "c1#1"])) "a cross-ruled clause is its subject's words")
-    (is (true? (restated? ["shape#2"])))
-    (is (true? (restated? ["[shape] one path"])))
-    (is (true? (restated? ["across-m1#1"] element)) "an element's reading as the shape's")
-    (is (true? (restated? ["m1: 'summing order'"] element)))
-    (is (false? (restated? ["across-m1#1"])) "the shape moved, and the finding cites another subject")
-    (is (false? (restated? ["Goal: 'the shape of each record is kept'"]))
-        "a word of a quoted sentence is not a cite of the subject it spells")))
+                             :design now "now")
+                            ["c1" :restated?]))]
+    (is (true? (restated? ["across-shape#1"] (assoc (design 5 [] c1) :shape "another shape"))))
+    (is (true? (restated? ["Goal: 'the shape of each record is kept'"]
+                          (assoc-in (design 5 [] c1) [:model :elements 0 :hides] "reworded")))
+        "a repair in an element the finding never cited is a repair")
+    (is (true? (restated? ["c1#1"] (design 5 ["b1"] c1))) "a moved :breaks is a moved record")
+    (is (false? (restated? ["c1#1"] (design 5 [] c1))) "a byte-identical record is the judges disagreeing")))
+
+;; Watched: design-loop-2ca20fd6 entry 5 filed `:breaks does not match` under the design claim it
+;; was read beside, citing the baseline id; a ruling on that id agreeing with the amended :breaks
+;; left it shown as a reversal two rounds running.
+(deftest a-relation-honest-finding-is-answered-by-rulings-on-the-baseline-ids-it-cites
+  (let [omitted {:claim-id "c1" :check :relation-honest
+                 :cites ["[b1] 'a label for a click'" "c1#1 requires the chosen label"]
+                 :claim ":breaks does not match the per-id rulings — ruled breaks, absent from :breaks: b1"}
+        found   (decision 4 3 :recommend :amend :run-id "old" :findings [omitted])
+        prior   (fn [ruling breaks]
+                  (settled/prior-findings
+                   [(ledger :designs [(design 3 [] c1) (design 5 breaks c1)]
+                            :decisions [found (decision 6 5 :relation-rulings [{:id "b1" :ruling ruling}])])]
+                   :design (design 7 breaks c1) "now"))]
+    (is (= {} (prior :breaks ["b1"])) "ruled breaks, and :breaks now lists it")
+    (is (contains? (prior :breaks []) "c1") "ruled breaks, and :breaks still omits it")
+    (is (contains? (settled/prior-findings
+                    [(ledger :designs [(design 3 [] c1) (design 5 ["b1"] c1)]
+                             :decisions [found (decision 6 5 :relation-rulings [{:id "b2" :ruling :stands}])])]
+                    :design (design 7 ["b1"] c1) "now")
+                   "c1")
+        "a ruling on an id the finding does not cite answers nothing")))
 
 (deftest a-finding-whose-words-stand-is-answered-by-a-moved-intent-or-a-persons-answer
   ;; Watched: overturns citing a restated intent and the person's answers were counted as judges

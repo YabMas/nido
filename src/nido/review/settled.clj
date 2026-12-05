@@ -795,31 +795,14 @@
   [judgement]
   (into #{} (filter #(checked? judgement %)) (:confirmed judgement)))
 
-(defn- relation-of
-  "What a relation-honest finding about `id` read of `record` besides the subject itself: the
-   relation the record declares to its baseline, and whether its :breaks lists `id`
-   (`report/break-id`, so an entry carrying its reason still names it)."
-  [record id]
+(defn- relation
+  "What `record` declares of its relation to its baseline: the relation, and the ids its :breaks
+   lists (`report/break-id`, so an entry carrying its reason still names it)."
+  [record]
   [(get-in record [:baseline :relation])
-   (boolean (some #(= id (report/break-id %))
-                  (get-in record [:baseline :breaks])))])
+   (into #{} (map report/break-id) (get-in record [:baseline :breaks]))])
 
 (defn- relation? [finding] (= :relation-honest (:check finding)))
-
-(defn- answers?
-  "Whether `judgement`, over `record`, answers `finding` against `id`. A relation-honest finding is
-   about where :breaks puts the id, which no confirmation of the subject speaks to; it is answered
-   by a ruling on the id that the judged record's :breaks agrees with. Any other finding is answered
-   by a confirmation of the id, or an :owed ruling on it, that says where it read it: both are a
-   judge's word that the claim is sound."
-  [judgement record finding id]
-  (if (relation? finding)
-    (let [listed? (second (relation-of record id))]
-      (boolean (some #(and (= id (str (:id %)))
-                           (#{:breaks :stands} (keyword (name (:ruling %))))
-                           (= listed? (= :breaks (keyword (name (:ruling %))))))
-                     (:relation-rulings judgement))))
-    (boolean (or (checked? judgement id) (held-owed? judgement id)))))
 
 (def cross-mark
   "What opens the id a shape's or an element's cross-ruled clauses are keyed under, before the
@@ -841,18 +824,32 @@
                                     (conj (subs id (count cross-mark))))))))
         (:cites finding)))
 
+(defn- answers?
+  "Whether `judgement`, over `record`, answers `finding` against `id`. A relation-honest finding is
+   about where :breaks puts the baseline ids it cites, which no confirmation of the subject it is
+   filed under speaks to: it is answered when it cites an id `judgement` ruled on, and every such
+   ruling agrees with whether the judged record's :breaks lists that id. Any other finding is
+   answered by a confirmation of the id, or an :owed ruling on it, that says where it read it: both
+   are a judge's word that the claim is sound."
+  [judgement record finding id]
+  (if (relation? finding)
+    (let [ruled  (into {}
+                       (keep #(let [r (keyword (name (:ruling %)))]
+                                (when (#{:breaks :stands} r) [(str (:id %)) r])))
+                       (:relation-rulings judgement))
+          cited  (cited-ids (set (keys ruled)) finding)
+          breaks (second (relation record))]
+      (boolean (and (seq cited)
+                    (every? #(= (contains? breaks %) (= :breaks (ruled %))) cited))))
+    (boolean (or (checked? judgement id) (held-owed? judgement id)))))
+
 (defn- restated?
-  "Whether `record` words what `finding`, made against `id` of `judged`, was about differently: the
-   subject, one its cites name (`cited-ids`), or, for a relation-honest finding, the id's place
-   under the record's relation to its baseline."
-  [record judged finding id]
-  (let [now  (subjects record)
-        then (subjects judged)]
-    (boolean
-     (or (some #(not= (get now %) (get then %))
-               (conj (cited-ids (into (set (keys now)) (keys then)) finding) id))
-         (and (relation? finding)
-              (not= (relation-of record id) (relation-of judged id)))))))
+  "Whether `record` differs from `judged` in any subject or in its relation to its baseline. Read of
+   the record whole, not of what a finding cites: a repair is often placed in an element the finding
+   never named, and a confirmation after it is the repair confirmed, not judges disagreeing."
+  [record judged]
+  (not= [(subjects record) (relation record)]
+        [(subjects judged) (relation judged)]))
 
 (defn ^{:malli/schema [:function
                        [:=> [:cat [:maybe [:vector :map]] [:enum :baseline :design] :map [:maybe :string]] :map]
@@ -862,7 +859,7 @@
    against its id by a judgement of another run than `run-id` over a record of the same kind, on
    any of `ledgers`, at any content or key, that no later judgement of that kind has answered — as
    `{id {:ws-id :seq :finding :restated? :answered?}}`, :restated? true when the record that
-   judgement read differed in what the finding is about (`restated?`). :answered? is true, and
+   judgement read differs from `record` anywhere (`restated?`). :answered? is true, and
    otherwise absent, where the words read the same but what they are judged against moved: a design
    cites another intent than the one judged, or a person answered after the finding. Which finding
    a person's answer was about is not read, so any later one counts.
@@ -902,7 +899,7 @@
                      (reduce (fn [p f]
                                (let [id (some-> (:claim-id f) str not-empty)]
                                  (if (contains? now id)
-                                   (let [moved (restated? record (:record m) f id)]
+                                   (let [moved (restated? record (:record m))]
                                      (assoc p id (cond-> {:ws-id ws-id :seq (:seq j) :finding f
                                                           :restated? moved}
                                                    (and (not moved) (answered? m))
