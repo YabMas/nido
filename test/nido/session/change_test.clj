@@ -419,6 +419,34 @@
           (is (= theirs (rev other "@")) "the other workspace's commit is neither abandoned nor moved")
           (is (= parent (rev other "@-")) "and still stands where it stood"))))))
 
+(deftest an-abandoned-rebase-brings-back-the-layer-above-under-another-workspace-s-commit
+  ;; [rebase-is-undoable]: another workspace stacking on the rebased upper layer keeps that layer's
+  ;; rewrite alive, and the undo still brings back the arc's own layer above the working copy
+  (with-wt [wt]
+    (with-home [_]
+      (let [layer (rev wt "@")]
+        (jj wt "new")
+        (spit (str (fs/path wt "b.txt")) "b\n")
+        (jj wt "describe" "-m" "Write b")
+        (jj wt "bookmark" "create" "layer-b" "-r" "@")
+        (let [above (rev wt "@")
+              other (str (fs/path (fs/parent wt) "upper"))]
+          (jj wt "edit" layer)
+          (let [m (move-main! wt "m.txt" "m\n")]
+            (change/rebase-onto! :nido "s" m)
+            (jj wt "workspace" "add" "--name" "upper" "-r" "layer-b" other)
+            (spit (str (fs/path other "s.txt")) "s\n")
+            (jj other "describe" "-m" "stacked on the rebased upper layer")
+            (let [theirs (rev other "@")
+                  parent (rev other "@-")]
+              (is (= {:restored m} (change/abandon-rebase! :nido "s")))
+              (is (= layer (rev wt "@")) "the working copy is its old commit again")
+              (is (= above (rev wt (str "visible_heads() & " above)))
+                  "the layer above the working copy is its old commit again, visible")
+              (is (= above (rev wt "layer-b")) "and its bookmark is back on it")
+              (is (= theirs (rev other "@")) "the other workspace's commit is neither abandoned nor moved")
+              (is (= parent (rev other "@-")) "and still stands where it stood"))))))))
+
 (deftest an-abandoned-rebase-gives-back-a-workspace-already-stacked-on-the-arc
   (with-wt [wt]
     (with-home [_]

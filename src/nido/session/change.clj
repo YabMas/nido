@@ -399,14 +399,17 @@
    Return `session`'s arc to the commits it had before its last `rebase-onto!`: in a jj workspace
    the working copy is put back on its old commit — which brings its arc back with it — another
    workspace the rebase carried along, still standing where the rebase put it, is put back on the
-   commit it had, the arc's old heads and the bookmarks on what is abandoned are brought back, and
-   every commit the rebase made of the arc is abandoned, save one another workspace's working copy
-   or a commit outside them still stands on; in a git worktree a rebase still under way is
-   aborted and the branch reset to its old commit, its index and tracked edits as they were before
-   the rebase. No other workspace or worktree of the repository changes. Throws when no rebase of
-   the session is recorded — once it is abandoned, with that commit as the ex-data's `:abandoned` —
-   and when the arc does not stand on the commit it had before the rebase once it is done, keeping
-   the record so that a call again can finish it."
+   commit it had, every old head of the arc is brought back — its layers above the working copy
+   included, even where another workspace's commit keeps the rebase's rewrite of one alive — and
+   so is each bookmark the rebase moved and nothing has moved since, and every commit the rebase
+   made of the arc is abandoned, save one another workspace's working copy or a commit outside
+   them still stands on, since abandoning it would move that commit; in a git worktree a rebase
+   still under way is aborted and the branch reset to its old commit, its index and tracked edits
+   as they were before the rebase. No other workspace or worktree of the repository changes.
+   Throws when no rebase of the session is recorded — once it is abandoned, with that commit as
+   the ex-data's `:abandoned` — and when, once it is done, the arc does not stand on the commit it
+   had before the rebase or an old head of it is not visible again, keeping the record so that a
+   call again can finish it."
   [project session]
   (let [dir  (worktree project session)
         session (session-name session)
@@ -448,23 +451,21 @@
                                        (str y " ~ ::(" y ":: ~ " y ") ~ ::(working_copies() ~ @)")
                                        "-T" "commit_id ++ \"\\n\"")))
                          made)
-              made-set (set made)
-              ;; a bookmark is put back only where the undo would otherwise take it: on a commit it
-              ;; abandons; one moved since onto a commit it keeps stays
-              on-made  (if (seq made)
-                         (set (lines (jj! dir "log" "--no-graph" "-r" (str/join "|" made) "-T"
+              ;; a bookmark is put back where the rebase left it: on a commit it abandons, or on a
+              ;; rewrite of the arc's changes that another workspace's commit keeps alive; one moved
+              ;; since onto any other commit stays
+              rewrote  (str/join "|" (concat made (map #(str "present(change_id(" % "))") (:changes kept))))
+              on-made  (if (seq rewrote)
+                         (set (lines (jj! dir "log" "--no-graph" "-r" (str "(" rewrote ") ~ ::" before) "-T"
                                           "local_bookmarks.map(|b| b.name() ++ \"\\n\").join(\"\")")))
                          #{})
               tmp  (str "nido-rebase-undo-" (random-uuid))]
           (jj! dir "edit" before)
           ;; the rewrite hid the arc's old heads; a bookmark set on one makes it visible again, and
-          ;; it stays so once the bookmark is gone — unless a commit of its change outlives the undo,
-          ;; which bringing it back would only make divergent
-          (doseq [h heads
-                  :let [ch (jj! dir "log" "--no-graph" "-r" h "-T" "change_id")]
-                  :when (every? #(or (= h %) (made-set %))
-                                (lines (jj! dir "log" "--no-graph" "-r" (str "change_id(" ch ")")
-                                            "-T" "commit_id ++ \"\\n\"")))]
+          ;; it stays so once the bookmark is gone. Every one is brought back: a rewrite of it that
+          ;; another workspace's commit keeps alive is that workspace's to keep, not a reason to
+          ;; leave the arc without its own layer
+          (doseq [h heads]
             (jj! dir "bookmark" "set" tmp "-r" h "--allow-backwards")
             (jj! dir "bookmark" "delete" tmp))
           (doseq [[b id] bookmarks :when (on-made b)]
@@ -487,7 +488,17 @@
       (when-not (= before now)
         (throw (ex-info (str "the arc of " session " stands on " now " after the undo, not on " before
                              ", the commit it had before the rebase")
-                        {:session session :before before :now now}))))
+                        {:session session :before before :now now})))
+      ;; and, in a jj workspace, only once every head the arc had — its layers above the working
+      ;; copy — is visible again
+      (when-let [hidden (and (= :jj vcs) (seq heads)
+                             (seq (remove (set (lines (jj! dir "log" "--no-graph" "-r"
+                                                           (str "(" (str/join "|" heads) ") & ::visible_heads()")
+                                                           "-T" "commit_id ++ \"\\n\"")))
+                                          heads)))]
+        (throw (ex-info (str "the arc of " session " lacks " (str/join ", " hidden)
+                             " after the undo, of the commits it had before the rebase")
+                        {:session session :before before :hidden (vec hidden)}))))
     ;; what is kept is only the commit the abandoned rebase was made onto, and the one the last
     ;; attempt tried, for a failure recorded after it
     (spit (str rec) (pr-str {:onto onto :tried (or (:tried kept) onto)}))
