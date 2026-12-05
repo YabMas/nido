@@ -5,6 +5,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.daemon.supervisor :as supervisor]
    [nido.coordinator.daemon.systemd :as sd]
+   [nido.coordinator.control.release]
    [nido.core.release :as release]
    [nido.platform.clutch :as clutch]
    [nido.platform.process]
@@ -238,6 +239,14 @@
     (is (= 1 @code))
     (is (re-find #"^core upgrade FAILED — the upgrade lock could not be taken: x; .*socket unreadable — previous r1 not restored$"
                  (str/trim out))
+        out)))
+
+(deftest a-failure-with-no-previous-release-reads-unrestored
+  (let [[code out] (verdict {:unrestored nil :why "dashboard did not serve"} nil)]
+    (is (= 1 code))
+    (is (= {:outcome :unrestored :log "/l" :release nil :why "dashboard did not serve" :checkout-back false}
+           (#'nido.coordinator.control.release/read-outcome
+            "/l" {:lines ["update · upgrading from /c" out "update exited · 1"] :exit 1 :running false}))
         out)))
 
 (deftest every-verdict-is-one-line-whatever-its-reason-carries

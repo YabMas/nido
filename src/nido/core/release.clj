@@ -566,8 +566,10 @@
   "Put the previous release `old` back after a failed swap to `new`: stop the core, convert the store
    back when the swap brought it to a later format, rebuild the old fold when it changed, relink
    `old`, start the core on it unless the conversion failed, and put the others back. Every step
-   runs even when one before it threw. Answers the steps that did not come back, empty when the
-   core serves as `old` again and :restore-others! answered nil."
+   runs even when one before it threw — the check that the core serves included — and the others
+   are put back whether or not there is a previous release; with none, current is unlinked rather
+   than left on `new`. Answers the steps that did not come back, empty when the core serves as
+   `old` again and :restore-others! answered nil."
   [ps old new {:keys [stop! start! rebuild! decode-store! restore-others! timeout-ms]} {:keys [rebuild? decode?]}]
   (let [failed (atom [])
         step!  (fn [what f] (try (f) true
@@ -576,19 +578,23 @@
     (let [decoded? (or (not decode?) (step! "converting the store back" #(decode-store! new)))]
       (when (and rebuild? old) (step! "rebuilding the previous fold" #(rebuild! old)))
       (if-not old
-        (swap! failed conj "there is no previous release to restore")
+        (do (swap! failed conj "there is no previous release for the core to serve as")
+            (step! "unlinking the failed release" #(relink! (:current ps) nil)))
         (do
           (step! "relinking the previous release" #(relink! (:current ps) old))
           (if-not decoded?
             (swap! failed conj "the previous core was not started, since its store could not be converted back")
             (when (step! "starting the previous core" start!)
-              (when-not (serving? (assoc ps :rev (.getName (io/file old))) timeout-ms)
-                (swap! failed conj (str "the previous release " (.getName (io/file old))
-                                        " did not serve within " (quot timeout-ms 1000) "s")))))
-          (let [again (try (restore-others!)
-                           (catch Exception e (str "it threw: " (message e))))]
-            (when again
-              (swap! failed conj (str "restarting the intake host and the dashboard on the previous release: " again)))))))
+              (let [served (atom nil)]
+                (when (step! "checking that the previous core serves"
+                             #(reset! served (serving? (assoc ps :rev (.getName (io/file old))) timeout-ms)))
+                  (when-not @served
+                    (swap! failed conj (str "the previous release " (.getName (io/file old))
+                                            " did not serve within " (quot timeout-ms 1000) "s")))))))))
+      (let [again (try (restore-others!)
+                       (catch Exception e (str "it threw: " (message e))))]
+        (when again
+          (swap! failed conj (str "restarting the intake host and the dashboard on the previous release: " again)))))
     @failed))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} upgrade!

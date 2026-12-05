@@ -333,7 +333,7 @@
     (do (line! (str "core upgrade REFUSED — " (:why r) " — restored " (:restored r))) 1)
 
     (contains? r :unrestored)
-    (do (line! (str "core upgrade FAILED — " (:why r) " — previous " (:unrestored r) " not restored")) 1)
+    (do (line! (str "core upgrade FAILED — " (:why r) " — previous " (or (:unrestored r) "none") " not restored")) 1)
 
     :else
     (let [prev (or (try (some-> (release/current-release ps) fs/file-name str) (catch Exception _ nil)) "none")
