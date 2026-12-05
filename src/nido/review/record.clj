@@ -7545,8 +7545,9 @@
   "Launch an amender on `first-message` over the round's code tree, and say what it did: `:trespass`
    is `stages/amender-trespass` over a reading of that tree either side, with `permitted` as the
    dirs its writes are allowed in, plus `:left` (`stages/amender-left`), what each path under
-   `permitted` it wrote holds by its own writes, and `:launched-over`, what every path under
-   `permitted` held as it launched, and `:launch` is how the agent itself ended (`amender-launch`).
+   `permitted` it wrote holds by its own writes, and `:launched-over`, every path under
+   `permitted` as it launched, by the `hash` of what it held — identity only, since the trespass
+   is kept in the run's report and the declaration's text would be most of it — and `:launch` is how the agent itself ended (`amender-launch`).
 
    Confined by `stages/amender-tools`: it may write `out-path` and under `permitted`, and its
    shell runs only reads and `check-cmd` (the command string, or nil). That confinement is what
@@ -7592,7 +7593,7 @@
                                                   :permitted permitted})
                         :left (stages/amender-left {:transcript transcript :cwd code-cwd
                                                     :permitted permitted :before files})
-                        :launched-over files)})))
+                        :launched-over (update-vals files hash))})))
 
 (defn- amendment-state
   "What the answer file at `out-path` held, for a round that will not append it: `:absent`,
@@ -13556,7 +13557,7 @@
                                              expected (if prior (:content prior) (get canvas-before p))]
                                          (assoc l p {:content (get (:left trespass) p)
                                                      :mine?   (and (:mine? prior true)
-                                                                   (= expected (get (:launched-over trespass) p)))})))
+                                                                   (= (some-> expected hash) (get (:launched-over trespass) p)))})))
                                      l (:wrote trespass)))))
         ;; Whether the declaration the amender's writes leave stands beside the amendment: nil when
         ;; nothing under it moved, {:listing reading} when it lists, {:err refusal} for the amender

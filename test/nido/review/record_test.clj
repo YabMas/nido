@@ -5062,6 +5062,15 @@
     (is (= (renamed canvas-module) canvas) "the edit stays exactly as the amender left it")
     (is (nil? (:canvas-put-back out)))))
 
+(deftest the-report-names-what-the-amender-launched-over-by-identity-not-text
+  ;; The trespass reading is kept in the run's report; the declaration's text would be most of it.
+  (let [{:keys [out]}
+        (canvas-round {:amend (fn [wt _ _]
+                                (spit (str (fs/path wt "canvas/review/core.clj")) (renamed canvas-module))
+                                amended)})]
+    (is (= {"canvas/review/core.clj" (hash canvas-module)}
+           (get-in out [:amend-tree :launched-over])))))
+
 (deftest a-canvas-only-answer-is-kept-and-judged-as-an-amendment
   ;; review-analysis-8012462d, a6ad56a7, f140ad31: an amender whose whole repair was in canvas/
   ;; answered with no :record, and the round put its edit back and ended :amend-noop as though it
