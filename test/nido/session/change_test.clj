@@ -639,11 +639,13 @@
 
 (deftest a-conflict-below-the-working-copy-in-another-workspace-s-commit-is-not-the-arc-s
   ;; [rebase-is-undoable]: the exclusion holds below the working copy as above it — a commit the
-  ;; arc's working copy sits on, and another workspace's working copy stands on, is that workspace's
+  ;; arc's working copy sits on that is another workspace's working-copy commit is that workspace's
   (with-wt [wt]
     (with-home [_]
-      (let [other (str (fs/path (fs/parent wt) "below"))]
+      (let [other (str (fs/path (fs/parent wt) "below"))
+            a     (rev wt "@")]
         (jj wt "workspace" "add" "--name" "below" "-r" "@" other)
+        (jj other "edit" a)
         (jj wt "new" "-m" "the arc's own layer")
         (let [m1 (move-main! wt "a.txt" "a, by main\n")]
           (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m1))
@@ -656,6 +658,23 @@
           (let [m2 (move-main! wt "n.txt" "n\n")]
             (is (= {:conflicts []} (change/rebase-onto! :nido "s" m2))
                 "and the other workspace's conflict does not hold the arc's next rebase")))))))
+
+(deftest the-arc-s-own-commit-under-another-workspace-s-is-still-the-arc-s
+  ;; [rebase-is-undoable]: only the commit another workspace's working copy stands on is that
+  ;; workspace's — the arc's own commit beneath it, conflicted by main, stays the arc's
+  (with-wt [wt]
+    (with-home [_]
+      (let [other (str (fs/path (fs/parent wt) "stacked"))]
+        (jj wt "workspace" "add" "--name" "stacked" "-r" "@" other)
+        (spit (str (fs/path other "b.txt")) "b\n")
+        (jj other "describe" "-m" "stacked on the arc's working copy")
+        (let [m1 (move-main! wt "a.txt" "a, by main\n")]
+          (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m1))
+              "the working copy's own conflict is named though another workspace stands above it")
+          (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m1)) "and once the commit is held")
+          (let [m2 (move-main! wt "n.txt" "n\n")]
+            (is (re-find #"still holds conflicts in a\.txt" (str (:failed (change/rebase-onto! :nido "s" m2))))
+                "and it holds the arc's next rebase, keeping the undo")))))))
 
 (deftest a-working-copy-recorded-at-a-path-is-the-one-acted-on
   ;; a unit's recorded cwd — an adopted checkout outside the worktrees dir included — is its working

@@ -247,9 +247,10 @@
   "The revset of `arc`'s own commits [rebase-is-undoable]: those the working copy sits on and its
    layers above it — `arc` holds both — save any commit another workspace's working copy stands on,
    below the working copy as above it: that commit is the other workspace's, and so are its
-   conflicts."
+   conflicts. Only that commit itself: the commits under it are still this arc's, whoever stacks
+   on them."
   [arc]
-  (str "(" arc ") ~ ::(working_copies() ~ @)"))
+  (str "(" arc ") ~ (working_copies() ~ @)"))
 
 (defn- rebase-record-path
   "Where the commits the arc of the working copy at `dir` had before its last `rebase-onto!` are
