@@ -420,8 +420,18 @@
   (loop [h (.orElse (.parent (java.lang.ProcessHandle/current)) nil) acc #{}]
     (if h (recur (.orElse (.parent ^java.lang.ProcessHandle h) nil) (conj acc (.pid ^java.lang.ProcessHandle h))) acc)))
 
-(defn- holder [ps]
-  (try (:pid (edn/read-string (slurp (lock-file ps)))) (catch Exception _ nil)))
+(defn- holder
+  "The pid the lock file names, or nil when there is no lock file or what it holds names no pid —
+   a write that never finished, since every writer names itself under the guard and gives up
+   rather than holding it with a partial record. A lock file that exists but cannot be read
+   THROWS: whether it names a live holder is unknown, and only a known absence may be taken as
+   permission to reclaim it."
+  [ps]
+  (let [f (lock-file ps)]
+    (when (.exists f)
+      (let [text (slurp f)]
+        (try (let [pid (:pid (edn/read-string text))] (when (int? pid) pid))
+             (catch Exception _ nil))))))
 
 (defn- take-lock!
   "Create the lock file naming this process, atomically; true when this call made it."

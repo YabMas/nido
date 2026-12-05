@@ -57,3 +57,16 @@
         (is (str/starts-with? (str (:refused r)) "the upgrade lock could not be taken") (pr-str r))
         (is (false? @ran)))
       (finally (.setWritable (.toFile guard) true)))))
+
+(deftest a-lock-that-cannot-be-read-is-never-reclaimed
+  (let [proc (p/process ["sleep" "30"])
+        ps   (home-with-lock! (pr-str {:pid (.pid ^Process (:proc proc))}))
+        lock (fs/path (:core ps) "upgrade.lock")
+        ran  (atom false)]
+    (.setReadable (.toFile lock) false)
+    (try
+      (let [r (release/with-upgrade-lock ps #(reset! ran true))]
+        (is (:refused r) (pr-str r))
+        (is (false? @ran) "the body never runs beside a holder that may be live")
+        (is (fs/exists? lock) "the live holder's lock is left in place"))
+      (finally (.setReadable (.toFile lock) true) (p/destroy proc)))))
