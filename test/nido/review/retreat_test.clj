@@ -871,6 +871,37 @@
     (is (= "FU-353" (:ref r)))
     (is (re-find #"FU-353.*a different story" (:detail r)))))
 
+(deftest a-breaks-drop-a-finding-cites-by-id-is-ordered
+  ;; Seen live (design-loop-d870071f round 1): relation-honest named the overclaimed id only in its
+  ;; cites, under no claim-id; the removal it demanded headlined as the run's one weakening.
+  (let [prev (assoc model-design :baseline {:seq 1 :relation :revisit :breaks ["content-keyed" "s-facts"]})
+        curr (assoc-in prev [:baseline :breaks] ["content-keyed"])
+        at   (fn [cites] (retreat/design-retreats prev curr [{:check :relation-honest :claim-ids []
+                                                              :cites cites :claim "s-facts is overclaimed"}]))]
+    (is (= [] (retreat/unasked (at ["[s-facts] the fact producers still read it"])))
+        "the judge prompt's bracketed subject")
+    (is (= [] (retreat/unasked (at ["s-facts"])))
+        "nido's own :breaks-vs-rulings finding, which cites the ids it is about bare")
+    (is (= ["s-facts is overclaimed"] (:finding (first (at ["s-facts"])))))
+    (is (= 1 (count (retreat/unasked (at ["[content-keyed] still keyed by content"]))))
+        "a finding about another id orders nothing")))
+
+(deftest a-deferred-route-is-keyed-on-its-health-id
+  (let [curr (assoc base-design :routes [{:health-id "h1" :to :declined :why "w"}
+                                         {:health-id "h2" :to :fix-here}])
+        defer #(retreat/design-retreats base-design curr %)]
+    (is (= ["h1"] (map :id (defer nil))))
+    (testing "a finding at the route's health-id orders it, whatever its check"
+      (is (= [] (retreat/unasked (defer [{:check :goal-served :claim-id "h1" :claim "route h1 away"}])))))
+    (testing "the amender's sweep attributing it to the finding that demanded it orders it"
+      ;; Seen live (design-loop-3933b29e round 4): goal-served on a claim asked for the route to be
+      ;; declined; the sweep listed the route under that finding and it still read as unasked.
+      (let [findings [{:check :goal-served :claim-id "c-goal" :claim "route h1 to declined"}]]
+        (is (= [] (retreat/unasked (retreat/attributed (defer findings) findings
+                                                       [{:finding 1 :amended ["h1"]}] {}))))))
+    (testing "a broken routing-coherent naming no id still orders it"
+      (is (= [] (retreat/unasked (defer [{:check :routing-coherent :cites ["x"] :claim "c"}])))))))
+
 (deftest a-health-observation-the-judge-refuted-is-dropped-at-its-request
   (let [curr (update base-baseline :health (comp vec rest))
         [r]  (retreat/baseline-retreats base-baseline curr {"h1" "the function is absent"}

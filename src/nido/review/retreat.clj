@@ -65,14 +65,28 @@
    repair, never called one past it."
   #"(?i)\b(?:either|instead|rather than|limit|restrict|narrow|qualif|stricter|split)")
 
+(defn- cited-ids
+  "The ids `finding`'s :cites name as ids: bracketed (`[id] …`, the way the judge prompt renders a
+   subject), or opening the cite alone, before a colon or as a clause key `id#n` — the way nido's
+   own :breaks-vs-rulings finding lists the ids it is about. A word of a quoted sentence is no cite
+   of its subject. A cite opening with a file path yields the path, which no subject is keyed by."
+  [finding]
+  (into [] (comp (mapcat #(re-seq #"\[([^\]\s]+)\]|^([^\s\[\]:#]+)(?:#\d+)?(?=:|$)" (str %)))
+                 (mapcat rest)
+                 (remove nil?)
+                 (distinct))
+        (let [c (:cites finding)] (if (sequential? c) c [c]))))
+
 (defn- asks
   "What `findings` — the round's judge findings the amendment answers — asked of the record:
    `:at`, each subject id a finding named mapped to the finding's `:claim` texts; `:needs`, each
    id to the repairs its findings asked for; `:cites`, each id to the places its findings pointed
    at (`:evidence` and `:cites`); `:checks`, every check a finding was filed under, which a
    finding is only when that check broke; and each finding as `answered` reads it — `:found` by
-   the ids it names, `:under` by its check — with its `:claim`, `:needs`, `:repair` (its `:needs`,
-   or else a claim that states one, `repair-stated`), `:ids` and all its `:text`."
+   the ids it names or its :cites name (`cited-ids`), `:under` by its check — with its `:claim`,
+   `:needs`, `:repair` (its `:needs`, or else a claim that states one, `repair-stated`), `:ids` and
+   all its `:text`. A finding filed under no id, its subject only in what it cites, is found at
+   that subject; the other maps keep to the ids it is filed under."
   [findings]
   (let [texts (fn [v] (keep #(when-not (str/blank? (str %)) (str %)) (if (sequential? v) v [v])))
         add   (fn [m ids vs] (reduce #(update %1 %2 (fnil (comp vec distinct into) []) vs) m ids))]
@@ -89,7 +103,7 @@
                             (update :at add ids (texts (:claim f)))
                             (update :needs add ids (texts (:needs f)))
                             (update :cites add ids (concat (texts (:evidence f)) (texts (:cites f))))
-                            (update :found add ids [said]))
+                            (update :found add (distinct (concat ids (cited-ids f))) [said]))
                   (:check f) (-> (update :checks conj (:check f))
                                  (update-in [:under (:check f)] (fnil conj []) said)))))
             {:at {} :needs {} :cites {} :found {} :under {} :checks #{}}
@@ -915,8 +929,10 @@
    that kept its id and lost a disjunct or gained an exception claims less.
 
    `findings` are the decision round's findings the amendment answers. A retreat
-   at an id a finding named, or on a field a broken check judges
-   (`check-orders`), is the one the round asked for (`answered`)."
+   at a subject id — a dropped claim, a deferred route's health-id, an id leaving
+   :breaks — is the one the round asked for when a finding names that id
+   (`answered`); `check-orders`, a broken check judging the field, is what orders
+   a retreat no finding names an id for."
   ([prev curr] (design-retreats prev curr nil))
   ([prev curr findings]
    (let [asked   (asks findings)
@@ -945,12 +961,14 @@
        (for [[hid {:keys [to why ref]}] (sort-by key croutes)
              :let [was (proutes hid)]
              :when (and was (= :fix-here was) (not= :fix-here to))]
-         (order (cond-> (retreat :route-deferred
-                                 (str hid ": :fix-here → " to
-                                      (when ref (str " (" ref ")"))
-                                      (when-not (str/blank? (str why)) (str " — " why))))
-                  ref (assoc :ref ref)
-                  (not (str/blank? (str why))) (assoc :why why))))
+         (answered (cond-> (assoc (retreat :route-deferred
+                                           (str hid ": :fix-here → " to
+                                                (when ref (str " (" ref ")"))
+                                                (when-not (str/blank? (str why)) (str " — " why))))
+                                  :id hid)
+                     ref (assoc :ref ref)
+                     (not (str/blank? (str why))) (assoc :why why))
+                   asked hid :route-deferred))
        ;; :breaks lists what the design stops being true. An id leaving it is the design newly
        ;; claiming that property holds, which quiets relation-honest exactly as softening the
        ;; relation does — and the judge re-rules it only because its membership moved. Under a
