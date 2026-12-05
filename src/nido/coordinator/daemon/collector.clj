@@ -134,7 +134,9 @@
    (`(:cadence opts)` overrides it) from now — the :agents pass only where `store/agents-clutch?`
    says this clutch reads the machine's agent conversations (`(:agents? opts)` overrides it). A
    pass still running when its next is due makes that one skipped, never queued; a pass that
-   throws or fails is warned of and appends nothing. Answers a function that stops every thread."
+   throws or fails is warned of and appends nothing. Answers a function that stops every thread
+   and waits, up to five seconds each, for a pass still running to end — so nothing it writes
+   lands after the stop returns."
   [opts]
   (let [running (atom true)
         agents? (if (contains? opts :agents?)
@@ -155,4 +157,5 @@
                          (.start))))]
     (fn stop! []
       (reset! running false)
-      (doseq [^Thread t threads] (.interrupt t)))))
+      (doseq [^Thread t threads] (.interrupt t))
+      (doseq [^Thread t threads] (.join t 5000)))))
