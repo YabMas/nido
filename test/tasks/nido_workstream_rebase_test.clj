@@ -2,10 +2,15 @@
   "The unit's seat verb for its owed rebase [rebase-recorded-by-the-unit]: what it records, for whom,
    and what it refuses to record. The core and the working copy are stood in for; how a rebase is
    made and undone is session-change's, tested there."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [nido.core.client :as core-client]
             [nido.core.domain :as d]
+            [nido.platform.core :as core]
             [nido.session.change :as change]
+            [nido.test.repos :as repos]
             [tasks.nido-workstream :as nw]))
 
 (def ^:private env {"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_UNIT" "u1"})
@@ -29,8 +34,9 @@
 
 (defmacro with-turn
   "Run `body` with the core answering `st` for the turn's workstream, `wc` an atom of the working
-   copy {:holds #{commit} :conflicts [path] :rebased-onto c :abandoned? b}, and `sent` an atom of
-   every command committed."
+   copy {:holds #{commit} :conflicts [path] :rebased-onto c :abandoned? b :tried c :fails why} —
+   :tried the commit the last rebase tried, kept however it ended, :fails a rebase's failure before
+   it changed anything — and `sent` an atom of every command committed."
   [[st wc sent] & body]
   `(let [~wc (atom {:holds #{"c1"} :conflicts []})
          ~sent (atom [])]
@@ -40,11 +46,16 @@
                                             (if r# {:refused r#} {:events [{}]})))
                    change/holds?       (fn [p# s# c# & _#] (is (= ["p" {:name "u1" :path "/wt/u1"}] [p# s#])) {:holds? (contains? (:holds @~wc) c#)})
                    
-                   change/rebase-onto! (fn [_# _# c#] (swap! ~wc assoc :rebased-onto c# :holds #{"c1" c#})
-                                         {:conflicts (:conflicts @~wc)})
+                   change/rebase-onto! (fn [_# _# c#]
+                                         (swap! ~wc assoc :tried c#)
+                                         (if-let [f# (:fails @~wc)]
+                                           {:failed f#}
+                                           (do (swap! ~wc assoc :rebased-onto c# :abandoned? false :holds #{"c1" c#})
+                                               {:conflicts (:conflicts @~wc)})))
                    change/abandon-rebase! (fn [_# _#] (swap! ~wc assoc :abandoned? true :holds #{"c1"})
                                             {:restored (:rebased-onto @~wc)})
-                   change/rebase-standing (fn [_# _#] {:onto (when-not (:abandoned? @~wc) (:rebased-onto @~wc))})]
+                   change/rebase-standing (fn [_# _#] {:onto  (when-not (:abandoned? @~wc) (:rebased-onto @~wc))
+                                                     :tried (:tried @~wc)})]
        ~@body)))
 
 (deftest it-runs-only-in-a-unit-s-turn
@@ -83,7 +94,7 @@
 (deftest a-failure-is-recorded-only-once-the-rebase-is-abandoned
   (testing "abandoned with a reason: the arc is restored, then the failure recorded onto the commit tried"
     (with-turn [(state :base "c1") wc sent]
-      (swap! wc assoc :holds #{"c2"} :rebased-onto "c2")
+      (swap! wc assoc :holds #{"c2"} :rebased-onto "c2" :tried "c2")
       (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "main's checks fail"} env)))
       (is (:abandoned? @wc))
       (is (= [{:command :record-rebase-failed :unit "u1" :onto "c2" :reason "main's checks fail"}]
@@ -104,26 +115,31 @@
       (with-redefs [change/rebase-standing (fn [_ _] {:failed "unreadable"})]
         (is (= :failed (outcome (rebase {:abandon true :reason "x"} env))))
         (is (empty? @sent)))))
-  (testing "abandoned by an earlier call: the failure is recorded onto the commit owed, which it tried"
+  (testing "abandoned by an earlier call: the failure is recorded onto the commit that call's rebase tried"
     (with-turn [(state :base "c1") wc sent]
-      (swap! wc assoc :rebased-onto "c2" :abandoned? true)
-      (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "no rebase of u1 is recorded" :abandoned "c2"})]
+      (swap! wc assoc :rebased-onto "c2" :abandoned? true :tried "c2")
+      (with-redefs [change/abandon-rebase! (fn [_ _] (throw (ex-info "nothing stands to abandon" {})))]
         (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "x"} env)))
         (is (= [{:command :record-rebase-failed :onto "c2"}] (map #(select-keys % [:command :onto]) @sent))))))
+  (testing "abandoned by an earlier call, main moved since: no failure is recorded onto the newer main"
+    (with-turn [(assoc (state :base "c1") :mains {"p" {:commit "c3" :observed-at 2}}) wc sent]
+      (swap! wc assoc :rebased-onto "c2" :abandoned? true :tried "c2")
+      (is (= :refused (outcome (rebase {:abandon true :reason "x"} env))))
+      (is (empty? @sent))))
   (testing "a working copy still holding the commit tried records no failure"
     (with-turn [(state :base "c1") wc sent]
       (with-redefs [change/abandon-rebase! (fn [_ _] {:restored "c2"})]
-        (swap! wc assoc :holds #{"c2"})
+        (swap! wc assoc :holds #{"c2"} :rebased-onto "c2" :tried "c2")
         (is (= :refused (outcome (rebase {:abandon true :reason "x"} env))))
         (is (empty? @sent)))))
   (testing "main moved past the attempt: no failure is recorded, never onto c3, which no rebase tried"
     (with-turn [(assoc (state :base "c1") :mains {"p" {:commit "c3" :observed-at 2}}) wc sent]
-      (swap! wc assoc :rebased-onto "c2" :holds #{"c1" "c2"})
+      (swap! wc assoc :rebased-onto "c2" :tried "c2" :holds #{"c1" "c2"})
       (is (= :refused (outcome (rebase {:abandon true :reason "x"} env))))
       (is (empty? @sent))))
   (testing "a unit owing nothing records no failure"
     (with-turn [(state :base "c1" :failed "c2") wc sent]
-      (swap! wc assoc :rebased-onto "c2")
+      (swap! wc assoc :rebased-onto "c2" :tried "c2")
       (is (= :refused (outcome (rebase {:abandon true :reason "x"} env))))
       (is (empty? @sent)))))
 
@@ -171,9 +187,10 @@
 (deftest a-rebase-refused-before-it-changed-anything-has-its-failure-recorded
   ;; [rebase-turn-contract]: a unit that cannot finish records the failure, so it is not directed onto
   ;; the same commit again — also when the rebase was refused before it changed the arc
-  (testing "nothing was recorded to abandon: the failure is recorded onto the commit owed"
+  (testing "nothing was recorded to abandon: the failure is recorded onto the commit the attempt tried"
     (with-turn [(state :base "c1") wc sent]
-      (with-redefs [change/rebase-onto! (fn [_ _ _] {:failed "jj git fetch failed: origin unreachable"})]
+      (swap! wc assoc :fails "jj git fetch failed: origin unreachable")
+      (do
         (is (= :failed (outcome (rebase {} env))))
         (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "main unreachable"} env)))
         (is (not (:abandoned? @wc)) "nothing was abandoned")
@@ -181,8 +198,8 @@
                (map #(select-keys % [:command :unit :onto :reason]) @sent))))))
   (testing "the rebase standing is the one the unit was recorded brought onto: it is kept, never undone"
     (with-turn [(state :base "c1") wc sent]
-      (swap! wc assoc :rebased-onto "c1")
-      (with-redefs [change/rebase-onto! (fn [_ _ _] {:failed "commit c2 is not known to the repository"})]
+      (swap! wc assoc :rebased-onto "c1" :tried "c1" :fails "commit c2 is not known to the repository")
+      (do
         (rebase {} env)
         (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "c2 cannot be fetched"} env)))
         (is (not (:abandoned? @wc)) "the recorded rebase onto c1 stands")
@@ -196,9 +213,124 @@
                      (if fetch?
                        {:failed "jj git fetch failed: origin unreachable"}
                        {:holds? (contains? (:holds @wc) c)}))]
-      (with-redefs [change/rebase-onto! (fn [_ _ _] {:failed "jj git fetch failed: origin unreachable"})
-                    change/holds?       fetching]
+      (swap! wc assoc :fails "jj git fetch failed: origin unreachable")
+      (with-redefs [change/holds? fetching]
         (is (= :failed (outcome (rebase {} env))))
         (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "origin unreachable"} env)))
         (is (= [{:command :record-rebase-failed :unit "u1" :onto "c2" :reason "origin unreachable"}]
                (map #(select-keys % [:command :unit :onto :reason]) @sent)))))))
+
+;; ── against a real working copy ──────────────────────────────────────────────
+
+(defn- sh! [dir & args]
+  (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} args)]
+    (when-not (zero? exit) (throw (ex-info (str (str/join " " args) ": " err) {})))
+    (str/trim out)))
+
+(defn- jj [dir & args] (apply sh! dir "jj" args))
+
+(defn- rev [dir r] (jj dir "log" "--no-graph" "-r" r "-T" "commit_id"))
+
+(defn- build-repo!
+  "At `root`: a bare origin, and a worktree `wt` whose origin's main is one commit and whose
+   working copy writes a.txt."
+  [root]
+  (let [bare (str (fs/path root "origin.git"))
+        wt   (str (fs/path root "wt"))]
+    (sh! root "git" "init" "--bare" "-q" bare)
+    (sh! root "jj" "git" "init" wt)
+    (spit (str (fs/path wt "base.txt")) "base\n")
+    (jj wt "describe" "-m" "base")
+    (jj wt "bookmark" "create" "main" "-r" "@")
+    (jj wt "new")
+    (jj wt "git" "remote" "add" "origin" bare)
+    (jj wt "git" "push" "-b" "main")
+    (spit (str (fs/path wt "a.txt")) "a\n")
+    (jj wt "describe" "-m" "Write a")))
+
+(defn- move-main!
+  "Another workspace pushes a commit to origin's main writing `path`; answers it."
+  [wt path]
+  (let [other (str (fs/path (fs/parent wt) (str "mover-" (random-uuid))))]
+    (jj wt "workspace" "add" "--name" (str (fs/file-name other)) "-r" "main@origin" other)
+    (spit (str (fs/path other path)) (str path "\n"))
+    (jj other "describe" "-m" (str "main writes " path))
+    (jj other "bookmark" "set" "main" "-r" "@")
+    (jj other "git" "push" "-b" "main")
+    (rev other "@")))
+
+(defmacro ^:private with-real-turn
+  "Run `body` with `wt` a real jj worktree that unit u1 of project nido works in, `st` an atom of the
+   workstream's state as the core holds it — nido's main noted at `wt`'s main, u1's base that — whose
+   commands step it, `sent` every command committed, and the home a temporary directory."
+  [[wt st sent] & body]
+  `(let [root# (repos/copy! ::repo build-repo!)
+         home# (str (fs/create-temp-dir {:prefix "rebase-verb-home"}))
+         ~wt   (str (fs/path root# "wt"))
+         m0#   (rev ~wt "main@origin")
+         ~st   (atom {:units {"u1" {:id "u1" :project "nido" :status :open :base m0#
+                                    :session {:status :ready :cwd ~wt}}}
+                      :mains {"nido" {:commit m0# :observed-at 1}}})
+         ~sent (atom [])]
+     (try
+       (with-redefs [core/nido-root        (constantly home#)
+                     core-client/state    (fn [_#] {:state @~st})
+                     core-client/command! (fn [_# _# c#]
+                                            (swap! ~sent conj c#)
+                                            (let [[s# _# r#] (d/step (assoc @~st :identity {:project :nido}) c#)]
+                                              (if r# {:refused r#} (do (reset! ~st (dissoc s# :identity)) {:events [{}]}))))]
+         ~@body)
+       (finally (fs/delete-tree root#) (fs/delete-tree home#)))))
+
+(defn- note-main!
+  "The core notes nido's main moved to `commit`."
+  [st commit]
+  (swap! st update-in [:mains "nido"] (fn [{:keys [observed-at]}] {:commit commit :observed-at (inc observed-at)})))
+
+(deftest an-abandoned-attempt-keeps-its-commit-when-main-moves-on
+  ;; [rebase-recorded-by-the-unit]: one attempt per main commit — a failure is recorded only onto the
+  ;; commit the unit's attempt tried, never onto a newer main no attempt was made onto
+  (testing "rebased onto c2, abandoned with no reason, main moves to c3: no failure is recorded onto c3"
+    (with-real-turn [wt st sent]
+      (let [c2 (move-main! wt "a.txt")]
+        (note-main! st c2)
+        (is (= {:conflicts ["a.txt"]} (rebase {} env)))
+        (is (= {:restored c2} (rebase {:abandon true} env)))
+        (let [c3 (move-main! wt "n.txt")]
+          (note-main! st c3)
+          (is (= :refused (outcome (rebase {:abandon true :reason "main's checks fail"} env))))
+          (is (empty? @sent) "c3 was never tried")
+          (is (= [{:unit "u1" :project "nido" :onto c3}] (d/rebases-owed @st)) "and is still owed")))))
+  (testing "...and once c3 is tried and abandoned, its failure is recorded onto c3"
+    (with-real-turn [wt st sent]
+      (let [c2 (move-main! wt "a.txt")]
+        (note-main! st c2)
+        (rebase {} env)
+        (rebase {:abandon true} env)
+        (let [c3 (move-main! wt "n.txt")]
+          (note-main! st c3)
+          (is (= {:conflicts ["a.txt"]} (rebase {} env)))
+          (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "main's checks fail"} env)))
+          (is (= [{:command :record-rebase-failed :onto c3}] (map #(select-keys % [:command :onto]) @sent)))
+          (is (empty? (d/rebases-owed @st)))))))
+  (testing "an attempt refused before it changed anything keeps its commit too: main moves past it, nothing is recorded"
+    (with-real-turn [wt st sent]
+      (let [unknown "0123456789abcdef0123456789abcdef01234567"]
+        (note-main! st unknown)
+        (is (= :failed (outcome (rebase {} env))) "the commit cannot be found, even after a fetch")
+        (let [c3 (move-main! wt "n.txt")]
+          (note-main! st c3)
+          (is (= :refused (outcome (rebase {:abandon true :reason "main cannot be fetched"} env))))
+          (is (empty? @sent))))))
+  (testing "...and recorded onto the commit it tried while that is still owed"
+    (with-real-turn [wt st sent]
+      (let [unknown "0123456789abcdef0123456789abcdef01234567"]
+        (note-main! st unknown)
+        (rebase {} env)
+        (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "main cannot be fetched"} env)))
+        (is (= [{:command :record-rebase-failed :onto unknown}] (map #(select-keys % [:command :onto]) @sent))))))
+  (testing "no attempt at all: nothing is recorded"
+    (with-real-turn [wt st sent]
+      (note-main! st (move-main! wt "n.txt"))
+      (is (= :refused (outcome (rebase {:abandon true :reason "x"} env))))
+      (is (empty? @sent)))))

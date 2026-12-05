@@ -151,7 +151,8 @@
      rebase-onto! of the session is not abandoned and its own commits still hold conflicts it
      left, a rebase onto a commit the working copy does not hold answers {:failed reason},
      changing nothing and keeping the record of that earlier rebase. Never onto origin's main by
-     another name: the commit it is handed is the one it rebases onto."
+     another name: the commit it is handed is the one it rebases onto, and it is kept as the one
+     the session's last attempt tried however the attempt ends, a failed fetch included."
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
                  [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]})
   (Operation abandon-rebase!
@@ -163,11 +164,13 @@
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
                  [:or [:map [:restored :string]] [:map [:failed :string]]]]})
   (Operation rebase-standing
-    "The commit the session's last rebase-onto! was made onto while it is not abandoned — {:onto
-     commit} — {:onto nil} when no rebase of it stands to abandon, or {:failed reason} when that
-     could not be read, never a throw. Changes nothing."
+    "What is kept of the session's rebases — {:onto commit :tried commit} — :onto the commit its
+     last rebase that changed the arc was made onto while it is not abandoned, else nil; :tried the
+     commit its last rebase-onto! tried, however that attempt ended — rebased, refused before it
+     changed anything, failed while fetching, or abandoned since — nil when none was; or {:failed
+     reason} when that could not be read, never a throw. Changes nothing."
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
-                 [:or [:map [:onto [:maybe :string]]] [:map [:failed :string]]]]})
+                 [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]]] [:map [:failed :string]]]]})
   (Operation revert!
     "Throw the session's unlanded change away, leaving its working copy empty on origin's main."
     {:signature [:=> [:catn [:project :any] [:session :string]] :any]})

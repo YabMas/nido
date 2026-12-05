@@ -683,11 +683,11 @@
               m2 (move-main! wt2 "n.txt" "n\n")]
           (is (= {:conflicts []} (change/rebase-onto! :nido s1 m1)))
           (is (= {:conflicts []} (change/rebase-onto! :nido s2 m2)))
-          (is (= {:onto m1} (change/rebase-standing :nido s1)))
+          (is (= m1 (:onto (change/rebase-standing :nido s1))))
           (is (= {:restored m1} (change/abandon-rebase! :nido s1)) "the first's own rebase is undone")
           (is (= b1 (rev wt1 "@")) "back on the commit it had")
-          (is (= {:onto nil} (change/rebase-standing :nido s1)))
-          (is (= {:onto m2} (change/rebase-standing :nido s2)) "the second's record is untouched")
+          (is (nil? (:onto (change/rebase-standing :nido s1))))
+          (is (= {:onto m2 :tried m2} (change/rebase-standing :nido s2)) "the second's record is untouched")
           (is (= {:restored m2} (change/abandon-rebase! :nido s2)))
           (is (= b2 (rev wt2 "@")))))
       (finally (fs/delete-tree (fs/parent wt1)) (fs/delete-tree (fs/parent wt2))))))
@@ -701,3 +701,23 @@
       (is (:failed (change/holds? :nido "s" unknown)) "the fetching read fails on the unreachable origin")
       (is (= {:holds? false} (change/holds? :nido "s" unknown {:fetch? false})))
       (is (= {:holds? true} (change/holds? :nido "s" (rev wt "@-") {:fetch? false}))))))
+
+(deftest every-attempt-keeps-the-commit-it-tried
+  ;; [rebase-recorded-by-the-unit]: a failure is recorded onto the commit an attempt tried, so what
+  ;; was tried is kept however the attempt ends — never read back from the main owed now
+  (with-wt [wt]
+    (with-home [_]
+      (is (= {:onto nil :tried nil} (change/rebase-standing :nido "s")) "nothing tried yet")
+      (let [m1 (move-main! wt "a.txt" "a, by main\n")]
+        (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m1)))
+        (is (= {:onto m1 :tried m1} (change/rebase-standing :nido "s")) "a rebase that stands")
+        (let [m2 (move-main! wt "n.txt" "n\n")]
+          (is (:failed (change/rebase-onto! :nido "s" m2)) "refused while m1's conflicts remain")
+          (is (= {:onto m1 :tried m2} (change/rebase-standing :nido "s"))
+              "the refused attempt is the one tried; the rebase standing is still m1's")
+          (is (= {:restored m1} (change/abandon-rebase! :nido "s")))
+          (is (= {:onto nil :tried m2} (change/rebase-standing :nido "s")) "kept through the abandon"))
+        (let [unknown "0123456789abcdef0123456789abcdef01234567"]
+          (jj wt "git" "remote" "set-url" "origin" (str (fs/path (fs/parent wt) "gone.git")))
+          (is (re-find #"fetch" (str (:failed (change/rebase-onto! :nido "s" unknown)))) "a fetch that fails")
+          (is (= {:onto nil :tried unknown} (change/rebase-standing :nido "s")) "is an attempt tried too"))))))

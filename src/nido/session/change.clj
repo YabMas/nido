@@ -267,6 +267,14 @@
   [rec]
   (when (fs/exists? rec) (edn/read-string (slurp (str rec)))))
 
+(defn- note-tried!
+  "Keep `commit` in the record at `rec` as the one the last `rebase-onto!` tried, before anything
+   of the attempt can fail — a fetch included — and whatever it then does: a failure is recorded
+   onto the commit an attempt tried, which nothing else can tell once main has moved."
+  [rec commit]
+  (fs/create-dirs (fs/parent rec))
+  (spit (str rec) (pr-str (assoc (rebase-record rec) :tried commit))))
+
 (defn- git-conflicts [dir]
   (vec (remove str/blank? (str/split-lines (git! dir "diff" "--name-only" "--diff-filter=U")))))
 
@@ -279,6 +287,7 @@
   [project session commit]
   (let [dir     (worktree project session)
         session (session-name session)]
+    (note-tried! (rebase-record-path project dir) commit)
     (fetch-unknown! dir commit)
     (when-not (known? dir commit)
       (throw (ex-info (str "commit " commit " is not known to the repository, even after a fetch")
@@ -329,11 +338,12 @@
           rec    (rebase-record-path project dir)
           prior  (when (fs/exists? rec) (slurp (str rec)))
           refused! (fn [e]
-                     ;; a rebase that never happened leaves the record as it found it
+                     ;; a rebase that never happened leaves the record as it found it — the commit
+                     ;; it tried included, noted before it began
                      (if prior (spit (str rec) prior) (fs/delete-if-exists rec))
                      (throw e))]
       (fs/create-dirs (fs/parent rec))
-      (spit (str rec) (pr-str (cond-> {:before before :onto commit :vcs (if jj? :jj :git)}
+      (spit (str rec) (pr-str (cond-> {:before before :onto commit :tried commit :vcs (if jj? :jj :git)}
                                 stash         (assoc :stash stash)
                                 (seq heads)   (assoc :heads heads)
                                 (seq marks)   (assoc :bookmarks marks)
@@ -370,7 +380,8 @@
    throw. In a jj workspace the arc is rebased whole, dropping commits `commit`'s content empties,
    and a conflict stays in its commits for the agent to resolve; in a git worktree the branch is
    rebased, a conflict stopping the rebase where it stands. The arc's commits before the rebase are
-   kept, so `abandon-rebase!` can bring them back. A working copy that already holds `commit` is
+   kept, so `abandon-rebase!` can bring them back, and `commit` is kept as the one the last attempt
+   tried, whatever the attempt then does (`rebase-standing`). A working copy that already holds `commit` is
    rebased no further: it answers the conflicts still left in the arc's own commits — the layers
    above the working copy included — a git rebase stopped part-way, resolved and not continued, as
    one entry saying so, since what it has yet to replay is not on the branch. It fails, having
@@ -476,8 +487,9 @@
         (throw (ex-info (str "the arc of " session " stands on " now " after the undo, not on " before
                              ", the commit it had before the rebase")
                         {:session session :before before :now now}))))
-    ;; what is kept is only the commit the abandoned rebase tried, for a failure recorded after it
-    (spit (str rec) (pr-str {:onto onto}))
+    ;; what is kept is only the commit the abandoned rebase was made onto, and the one the last
+    ;; attempt tried, for a failure recorded after it
+    (spit (str rec) (pr-str {:onto onto :tried (or (:tried kept) onto)}))
     onto))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]]]
@@ -493,14 +505,16 @@
        (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]]]
-                        [:or [:map [:onto [:maybe :string]]] [:map [:failed :string]]]]}
+                        [:or [:map [:onto [:maybe :string]] [:tried [:maybe :string]]] [:map [:failed :string]]]]}
   rebase-standing
-  "The commit the last `rebase-onto!` of `session` was made onto, while it is not abandoned — {:onto
-   commit} — {:onto nil} when no rebase of it stands to abandon, or {:failed reason} when that
-   could not be read; never a throw. Changes nothing."
+  "What is kept of `session`'s rebases — {:onto commit :tried commit} — :onto the commit its last
+   rebase that changed the arc was made onto, while that rebase is not abandoned, else nil; :tried
+   the commit its last `rebase-onto!` tried, whether that attempt rebased, was refused before it
+   changed anything, failed while fetching, or was abandoned since; nil when none was tried. Or
+   {:failed reason} when that could not be read; never a throw. Changes nothing."
   [project session]
-  (try (let [{:keys [before onto]} (rebase-record (rebase-record-path project (worktree project session)))]
-         {:onto (when before onto)})
+  (try (let [{:keys [before onto tried]} (rebase-record (rebase-record-path project (worktree project session)))]
+         {:onto (when before onto) :tried (or tried onto)})
        (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}
