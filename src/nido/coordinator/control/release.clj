@@ -147,7 +147,9 @@
 
       (not started?)
       {:outcome :refused :log log
-       :why (or (second (find refused-line)) (str "the update exited " exit " before any upgrade started"))}
+       :why (or (second (find refused-line)) (str "the update exited " exit " before any upgrade started"))
+       ;; A refusal whose rebase could not be undone left the checkout changed; any other did not.
+       :checkout-back (not (some #(str/starts-with? % "update · checkout NOT put back") lines))}
 
       :else
       (if-let [[_ rel] (find upgraded-line)]

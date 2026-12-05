@@ -35,4 +35,10 @@
                                   {:outcome :unrestored :log "/l" :release "r1" :why "dashboard did not serve" :checkout-back false})]
     (is (str/includes? f "could not be brought back to serving"))
     (is (str/includes? f "NOT put back")))
-  (is (str/includes? (views/release-fragment read-standing {:outcome :upgraded :log "/l" :release "r2"}) "release r2 is live")))
+  (is (str/includes? (views/release-fragment read-standing {:outcome :upgraded :log "/l" :release "r2"}) "release r2 is live"))
+  (testing "a refusal says it changed nothing only while the checkout is where it stood"
+    (is (str/includes? (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w" :checkout-back true})
+                       "changed nothing"))
+    (let [f (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w" :checkout-back false})]
+      (is (not (str/includes? f "changed nothing")) f)
+      (is (str/includes? f "left its checkout changed") f))))

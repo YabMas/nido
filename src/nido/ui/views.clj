@@ -3020,7 +3020,10 @@
       :restored   (str "The upgrade did not keep the new release; " release " serves again (" why "); " back ".")
       :unrestored (str "The upgrade failed and the previous release " (or release "—") " could not be brought back to serving ("
                        why "); " back ". Run bb nido:core:status in a terminal.")
-      :refused    (str "The update changed nothing: " why ".")
+      :refused    (if checkout-back
+                    (str "The update changed nothing: " why ".")
+                    (str "The update was refused and left its checkout changed — its rebase could not be undone: "
+                         why ". Repair the checkout in a terminal."))
       :unknown    (str "How the update ended is not known: " why ".")
       nil)))
 

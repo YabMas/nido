@@ -230,6 +230,15 @@
     (is (= [1 "core upgrade FAILED — installing failed; dashboard does not serve — previous r1 not restored"]
            (verdict {:refused "installing failed"} "dashboard does not serve")))))
 
+(deftest every-verdict-is-one-line-whatever-its-reason-carries
+  (let [why "rebuilding failed: Exception in thread \"main\"\n\tat clojure.main\r\nCaused by: x"]
+    (doseq [r [{:restored "r1" :why why} {:unrestored "r1" :why why} {:refused why}]]
+      (let [[_ out] (verdict r nil)]
+        (is (= 1 (count (str/split-lines out))) out)
+        (is (re-find #"^core upgrade (REFUSED|FAILED) — .* — (restored|previous) r1( not restored)?$" out) out)))
+    (is (= "update REFUSED · a ⏎ b"
+           (str/trim (with-out-str (#'nido-core/line! "update REFUSED · a\nb")))))))
+
 (deftest a-preparation-that-throws-is-a-refusal-not-an-escape
   (let [root (str (babashka.fs/create-temp-dir {:prefix "rel-"}))
         printed (atom nil) exited (atom nil)]
@@ -338,3 +347,11 @@
     (is (= 1 code))
     (is (str/includes? out "update · checkout NOT put back") out)
     (is (not (str/includes? out "update · checkout put back")) out)))
+
+(deftest an-update-whose-rebase-is-not-undone-says-the-checkout-was-not-put-back
+  (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
+        {:keys [out code]} (with-redefs [nido.platform.jj/rebase-onto-main!
+                                         (fn [_ _] {:failed "rebasing conflicts — NOT undone: e" :not-undone true})]
+                             (run-update co 0))]
+    (is (= 1 code))
+    (is (str/includes? out "update · checkout NOT put back") out)))

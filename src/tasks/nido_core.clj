@@ -310,6 +310,14 @@
     (when-let [all (seq (concat core (map #(str (name %) " does not serve") down)))]
       (str/join "; " all))))
 
+(defn- line!
+  "Print `s` as one physical line — every line break in it, as an error from a child's stderr
+   carries, folded to ` ⏎ ` — and flush: an update's verdict is read from its kept output line by
+   line [update-reported-after-the-restart], so a reason that broke its line would lose it."
+  [s]
+  (println (str/replace (str s) #"[ \t]*(?:\r\n|\r|\n)[ \t]*" " ⏎ "))
+  (flush))
+
 (defn- verdict!
   "Print the upgrade's one verdict line for answer `r` and answer the verb's exit code. A {:refused}
    answer — a failure before the core was stopped — reads restored only when everything serves on
@@ -317,21 +325,21 @@
   [ps r tried]
   (cond
     (:live r)
-    (do (println "core upgraded: release" (:live r) "is live, with the intake host and the dashboard")
+    (do (line! (str "core upgraded: release " (:live r) " is live, with the intake host and the dashboard"))
         (report-ended! tried)
         0)
 
     (contains? r :restored)
-    (do (println "core upgrade REFUSED —" (:why r) "— restored" (:restored r)) 1)
+    (do (line! (str "core upgrade REFUSED — " (:why r) " — restored " (:restored r))) 1)
 
     (contains? r :unrestored)
-    (do (println "core upgrade FAILED —" (:why r) "— previous" (:unrestored r) "not restored") 1)
+    (do (line! (str "core upgrade FAILED — " (:why r) " — previous " (:unrestored r) " not restored")) 1)
 
     :else
     (let [prev (or (some-> (release/current-release ps) fs/file-name str) "none")]
       (if-let [down (serves-now ps)]
-        (println "core upgrade FAILED —" (str (:refused r) "; " down) "— previous" prev "not restored")
-        (println "core upgrade REFUSED —" (:refused r) "— restored" prev))
+        (line! (str "core upgrade FAILED — " (:refused r) "; " down " — previous " prev " not restored"))
+        (line! (str "core upgrade REFUSED — " (:refused r) " — restored " prev)))
       1)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
@@ -387,7 +395,7 @@
    the release an update installs."
   ["bb.edn" "deps.edn" "src/" "resources/"])
 
-(defn- update-step [& xs] (println (apply str "update · " xs)) (flush))
+(defn- update-step [& xs] (line! (apply str "update · " xs)))
 
 (defn- own-copied-changes
   "The paths the checkout's own commits above main@origin change that a release copies."
@@ -400,7 +408,7 @@
 (defn- update*
   "The update's steps, under the upgrade lock: answers the exit code."
   [source]
-  (let [refuse (fn [why] (println (str "update REFUSED · " why)) 1)]
+  (let [refuse (fn [why] (line! (str "update REFUSED · " why)) 1)]
     (update-step "checkout " source)
     (cond
       (not (jj/repo? source))
@@ -422,9 +430,11 @@
                 :else
                 (do
                   (update-step "rebasing onto origin's main " (subs main 0 12))
-                  (let [{:keys [op op-unknown failed]} (jj/rebase-onto-main! source main)]
+                  (let [{:keys [op op-unknown failed not-undone]} (jj/rebase-onto-main! source main)]
                     (if failed
-                      (refuse failed)
+                      (do (when not-undone
+                            (update-step "checkout NOT put back · its failed rebase could not be undone"))
+                          (refuse failed))
                       (do
                         (update-step "upgrading from " source)
                         (let [{code :exit} (p/shell {:dir source :continue true :extra-env (clutch/child-env)}
@@ -460,11 +470,11 @@
             #(let [cur    (release/current-release ps)
                    source (some-> cur release/release-source)]
                (cond
-                 (nil? cur)    (do (println "update REFUSED · no release is installed: core/current names none") 1)
-                 (nil? source) (do (println (str "update REFUSED · the release " cur " records no source checkout")) 1)
+                 (nil? cur)    (do (line! "update REFUSED · no release is installed: core/current names none") 1)
+                 (nil? source) (do (line! (str "update REFUSED · the release " cur " records no source checkout")) 1)
                  :else         (update* source))))]
     (cond
-      (map? r) (do (println (str "update REFUSED · " (:refused r))) (System/exit 1))
+      (map? r) (do (line! (str "update REFUSED · " (:refused r))) (System/exit 1))
       (pos? r) (System/exit r))))
 
 (defn- gib [n] (format "%.1fG" (/ (double n) 1024 1024 1024)))

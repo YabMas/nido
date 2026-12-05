@@ -32,7 +32,9 @@
    started; :unknown with why, when the file cannot be read, the run's process ended without an
    exit line, or the run exited after its upgrade started without any of the upgrade's verdict lines — never read as
    upgraded. A :restored or :unrestored outcome also says, as :checkout-back, whether the update
-   put its checkout back where it stood before [update-puts-its-checkout-back]."
+   put its checkout back where it stood before [update-puts-its-checkout-back]; a :refused one says
+   as :checkout-back whether the checkout is where it stood — false only when its rebase failed and
+   could not be undone."
   [:or
    [:map {:closed true} [:outcome [:= :running]] [:log :string]]
    [:map {:closed true} [:outcome [:= :upgraded]] [:log :string] [:release :string]]
@@ -40,7 +42,7 @@
     [:checkout-back :boolean]]
    [:map {:closed true} [:outcome [:= :unrestored]] [:log :string] [:release [:maybe :string]] [:why :string]
     [:checkout-back :boolean]]
-   [:map {:closed true} [:outcome [:= :refused]] [:log :string] [:why :string]]
+   [:map {:closed true} [:outcome [:= :refused]] [:log :string] [:why :string] [:checkout-back :boolean]]
    [:map {:closed true} [:outcome [:= :unknown]] [:log :string] [:why :string]]])
 
 (Module control-release

@@ -127,7 +127,11 @@
   (is (= :running (:outcome (outcome-of ["update · fetching origin"] nil true))))
   (is (= :unknown (:outcome (outcome-of ["update · fetching origin"] nil false)))
       "a process that ended without its exit line is never read as running")
-  (is (= {:outcome :refused :log "/u/x.log" :why "origin could not be fetched: denied"}
+  (is (= {:outcome :refused :log "/u/x.log" :why "a — NOT undone: x" :checkout-back false}
+         (outcome-of ["update · rebasing onto origin's main abc" "update · checkout NOT put back · its failed rebase could not be undone"
+                      "update REFUSED · a — NOT undone: x" "update exited · 1"] 1 false))
+      "a refusal whose rebase was not undone says the checkout is not where it stood")
+  (is (= {:outcome :refused :log "/u/x.log" :why "origin could not be fetched: denied" :checkout-back true}
          (outcome-of ["update · fetching origin" "update REFUSED · origin could not be fetched: denied" "update exited · 1"] 1 false)))
   (is (= {:outcome :upgraded :log "/u/x.log" :release "r2"}
          (outcome-of ["update · upgrading from /c" "core upgraded: release r2 is live, with the intake host and the dashboard" "update exited · 0"] 0 false)))
