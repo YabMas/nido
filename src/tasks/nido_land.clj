@@ -903,7 +903,8 @@
 
 (defn- rebase-checkout!
   "Rebase `checkout` onto origin's main through `jj/rebase-onto-main!`: nil once it holds `landed`
-   cleanly, else {:failed :way-out} with the rebase undone, so nothing is upgraded."
+   cleanly, else {:failed :way-out} with the rebase undone, or its why saying it was NOT undone,
+   so nothing is upgraded."
   [checkout landed]
   (when-let [why (:failed (jj/rebase-onto-main! checkout landed))]
     {:failed  (str why ", so nothing is upgraded")
@@ -943,8 +944,8 @@
    nido:core:upgrade is run. Returns {:upgraded <commit>}, {:skipped <why>} or {:failed <why>},
    each with the way out when there is one.
 
-   A rebase that fails, conflicts or leaves the checkout without the landing is undone and upgrades
-   nothing — a release copied from a conflicted tree carries conflict markers. A turn the core
+   A rebase that fails, conflicts or leaves the checkout without the landing is undone (or said not
+   to be) and upgrades nothing — a release copied from a conflicted tree carries conflict markers. A turn the core
    runs survives the upgrade: the new release takes it back at start.
 
    It holds the clutch's upgrade lock from before the rebase through the upgrade, which runs under

@@ -40,9 +40,11 @@
      it, and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
      when it recorded none — once the checkout holds the commit it must hold cleanly, so a caller
      can revert that rebase later; otherwise undo that rebase — reverting its own operation, never
-     restoring the repository — and answer {:failed <why>}."
+     restoring the repository — and answer {:failed <why>}; or {:failed <why> :not-undone true}
+     when that undo did not land, so the checkout may still hold the rebase."
     {:signature [:=> [:catn [:dir Path] [:must-hold :string]]
-                 [:or [:map {:closed true} [:op [:maybe :string]]] [:map {:closed true} [:failed :string]]]]
+                 [:or [:map {:closed true} [:op [:maybe :string]]]
+                      [:map {:closed true} [:failed :string] [:not-undone {:optional true} :boolean]]]]
      :delegates [jj!]})
   (Operation current-change-id
     "The change id of the working copy."

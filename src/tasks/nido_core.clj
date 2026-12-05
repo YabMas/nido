@@ -409,7 +409,7 @@
       :else
       (do
         (update-step "fetching origin")
-        (let [{:keys [exit err]} (jj/jj! source "git" "fetch")]
+        (let [{:keys [exit err]} (jj/jj! source "git" "fetch" "--remote" "origin")]
           (if-not (zero? exit)
             (refuse (str "origin could not be fetched: " err))
             (let [main  (:out (jj/jj! source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))
@@ -448,7 +448,15 @@
    the checkout holds again what it held before. Prints one `update · ` line per step, whether the
    checkout was put back among them, and exits non-zero on any refusal or a failed upgrade."
   [& _]
-  (let [r (release/with-upgrade-lock (release/paths) #(update* (core/nido-source-dir)))]
+  (let [ps (release/paths)
+        r  (release/with-upgrade-lock
+            ps
+            #(let [cur    (release/current-release ps)
+                   source (some-> cur release/release-source)]
+               (cond
+                 (nil? cur)    (do (println "update REFUSED · no release is installed: core/current names none") 1)
+                 (nil? source) (do (println (str "update REFUSED · the release " cur " records no source checkout")) 1)
+                 :else         (update* source))))]
     (cond
       (map? r) (do (println (str "update REFUSED · " (:refused r))) (System/exit 1))
       (pos? r) (System/exit r))))

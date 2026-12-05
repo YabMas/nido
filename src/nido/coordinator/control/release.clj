@@ -14,7 +14,6 @@
             [clojure.string :as str]
             [nido.core.release :as release]
             [nido.platform.clutch :as clutch]
-            [nido.platform.core :as core]
             [nido.platform.jj :as jj]
             [nido.platform.kept-run :as kept-run]))
 
@@ -49,13 +48,23 @@
   (let [{:keys [exit out err]} (apply jj/jj! dir "--ignore-working-copy" args)]
     (if (zero? exit) out (throw (ex-info (if (str/blank? err) (str "jj exited " exit) err) {})))))
 
+(defn- fetched-origin?
+  "Whether an operation described by `description` is a fetch that fetched origin: jj describes
+   one as `fetch from git remote(s) <remote>,<remote>…`."
+  [description]
+  (boolean (some-> (re-find #"^fetch from git remote\(s\) (\S+)" (str description))
+                   second (str/split #",") set (contains? "origin"))))
+
 (defn- op-log-fetched-at
   "When jj last recorded a fetch from origin that changed something in `source` — a fetch that
-   changes nothing records no operation — or nil."
+   changes nothing records no operation, and a fetch of another remote alone is none — or nil."
   [source]
   (try (some->> (jj-read source "op" "log" "--no-graph" "-n" "500" "-T"
-                         "if(description.starts_with(\"fetch from git remote\"), time.end().format(\"%s\") ++ \"\\n\")")
-                str/split-lines (remove str/blank?) first str/trim parse-long (* 1000))
+                         "time.end().format(\"%s\") ++ \"\\t\" ++ description.first_line() ++ \"\\n\"")
+                str/split-lines
+                (keep #(let [[at description] (str/split % #"\t" 2)]
+                         (when (fetched-origin? description) (some-> at str/trim parse-long))))
+                first (* 1000))
        (catch Exception _ nil)))
 
 (defn- fetch-in-background!
@@ -67,7 +76,7 @@
     (when (> (- now started) fresh-ms)
       (note-fetch! source :started now)
       (future
-        (try (let [{:keys [exit]} (jj/jj! source "--ignore-working-copy" "git" "fetch")]
+        (try (let [{:keys [exit]} (jj/jj! source "--ignore-working-copy" "git" "fetch" "--remote" "origin")]
                (when (zero? exit) (note-fetch! source :succeeded (System/currentTimeMillis))))
              (catch Exception _ nil))))))
 
@@ -86,43 +95,46 @@
    minutes, whether or not it succeeded, it starts one in the background and answers without
    waiting for it."
   []
-  (try
-    (let [dir (release/current-release (release/paths))
-          rel (some-> dir fs/file-name str)]
-      (cond
-        (nil? rel) (unreadable :release "no release is installed: core/current names none")
-        :else
-        (let [base (release/release-base dir)]
-          (if-not base
-            (unreadable :base "the release recorded no base — it was installed before releases recorded one" rel)
-            (let [source (core/nido-source-dir)]
-              (if-not (and source (jj/repo? source))
-                (unreadable :source (str "the release's source " source " is not a jj checkout") rel)
-                (let [success (max (or (:succeeded (fetch-record source)) 0) (or (op-log-fetched-at source) 0))
-                      success (when (pos? success) success)
-                      _       (fetch-in-background! source success)
-                      main    (try (jj-read source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id")
-                                   (catch Exception e (str "!" (ex-message e))))]
-                  (cond
-                    (str/starts-with? main "!")
-                    (unreadable :main (str "origin's main could not be read in " source ": " (subs main 1)) rel)
+  (let [why  #(or (ex-message %) (str (class %)))
+        step (fn [f] (try (f) (catch Exception e {::threw (why e)})))
+        dir  (step #(release/current-release (release/paths)))]
+    (cond
+      (::threw dir) (unreadable :release (str "the release could not be read: " (::threw dir)))
+      (nil? dir)    (unreadable :release "no release is installed: core/current names none")
+      :else
+      (let [rel  (str (fs/file-name dir))
+            base (step #(release/release-base dir))]
+        (cond
+          (::threw base) (unreadable :base (str "the release's base could not be read: " (::threw base)) rel)
+          (nil? base)    (unreadable :base "the release recorded no base — it was installed before releases recorded one" rel)
+          :else
+          (let [source (step #(release/release-source dir))]
+            (cond
+              (::threw source) (unreadable :source (str "the release's source could not be read: " (::threw source)) rel)
+              (nil? source)    (unreadable :source "the release records no source checkout" rel)
+              (not (jj/repo? source)) (unreadable :source (str "the release's source " source " is not a jj checkout") rel)
+              :else
+              (let [success (max (or (:succeeded (fetch-record source)) 0) (or (op-log-fetched-at source) 0))
+                    success (when (pos? success) success)
+                    _       (step #(fetch-in-background! source success))
+                    main    (step #(jj-read source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))]
+                (cond
+                  (::threw main)
+                  (unreadable :main (str "origin's main could not be read in " source ": " (::threw main)) rel)
 
-                    (str/blank? main)
-                    (unreadable :main (str source " knows no main@origin") rel)
+                  (str/blank? main)
+                  (unreadable :main (str source " knows no main@origin") rel)
 
-                    :else
-                    (let [behind (try (count (remove str/blank? (str/split-lines
+                  :else
+                  (let [behind (step #(count (remove str/blank? (str/split-lines
                                                                  (jj-read source "log" "--no-graph" "-r" (str base "..main@origin")
-                                                                          "-T" "commit_id ++ \"\\n\""))))
-                                      (catch Exception e (ex-message e)))]
-                      (if (string? behind)
-                        (unreadable :base (str "the base " base " the release records is not known to " source ": " behind) rel)
-                        {:reading :read :release rel :base base :source source :main main
-                         :fetched-at success
-                         :fresh (boolean (and success (<= (- (System/currentTimeMillis) success) fresh-ms)))
-                         :behind behind}))))))))))
-    (catch Exception e
-      (unreadable :release (str "the release could not be read: " (or (ex-message e) (str (class e))))))))
+                                                                          "-T" "commit_id ++ \"\\n\"")))))]
+                    (if (::threw behind)
+                      (unreadable :base (str "the base " base " the release records is not known to " source ": " (::threw behind)) rel)
+                      {:reading :read :release rel :base base :source source :main main
+                       :fetched-at success
+                       :fresh (boolean (and success (<= (- (System/currentTimeMillis) success) fresh-ms)))
+                       :behind behind})))))))))))
 
 ;; ── the update ───────────────────────────────────────────────────────────────
 
@@ -191,7 +203,8 @@
                                        java.time.ZoneOffset/UTC)
                             (java.time.Instant/now))
             log    (str (fs/path dir (str stamp ".log")))
-            source (core/nido-source-dir)]
+            source (or (some-> (release/current-release (release/paths)) release/release-source)
+                       (throw (ex-info "the current release records no source checkout" {})))]
         (fs/create-dirs dir)
         (fs/create-file log)
         (doseq [old (drop-last kept (kept-updates))]

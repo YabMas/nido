@@ -57,3 +57,14 @@
   (let [{:keys [co]} (repo! "mine\n" "other.txt")
         r (jj/rebase-onto-main! co "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef")]
     (is (:failed r))))
+
+(deftest a-rebase-whose-undo-fails-says-it-was-not-undone
+  (let [{:keys [co main]} (repo! "mine\n" "own.txt")
+        real jj/jj!
+        r (with-redefs [jj/jj! (fn [dir & args]
+                                 (if (= ["op" "revert"] (take 2 args))
+                                   {:exit 1 :out "" :err "refused"}
+                                   (apply real dir args)))]
+            (jj/rebase-onto-main! co main))]
+    (is (:not-undone r) (pr-str r))
+    (is (str/includes? (str (:failed r)) "NOT undone") (pr-str r))))

@@ -5,7 +5,6 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.release :as release]
-            [canvas.platform.core :as core]
             [canvas.platform.jj :as jj]
             [canvas.platform.kept-run :as kept-run]
             [fukan.common.typing.malli]))
@@ -60,13 +59,13 @@
      no fetch of origin there was started within the staleness bound, whether or not it succeeded,
      it starts one in the background and answers without waiting for it."
     {:signature [:=> [:catn] ReleaseStanding]
-     :delegates [release/paths release/current-release release/release-base core/nido-source-dir jj/jj!]})
+     :delegates [release/paths release/current-release release/release-base release/release-source jj/jj!]})
   (Operation update!
     "Start bb nido:core:update for the current clutch as a kept run, its output kept with the
      newest ten under the home's updates/, and answer {:log <file>}; or {:refused <why>}, starting
      nothing, while an update kept there still runs."
     {:signature [:=> [:catn] [:or [:map {:closed true} [:log :string]] [:map {:closed true} [:refused :string]]]]
-     :delegates [kept-run/start! core/nido-source-dir]})
+     :delegates [kept-run/start! release/paths release/current-release release/release-source]})
   (Operation last-update
     "How the newest kept update went, as an UpdateOutcome read through kept-run's outcome — its
      verdict from that file's lines alone, whether it still runs from the process kept-run recorded

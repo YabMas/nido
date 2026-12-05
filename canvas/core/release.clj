@@ -56,6 +56,10 @@
      A release already installed is left as it is."
     {:signature [:=> [:catn [:paths :map] [:from-dir :string] [:rev :string] [:base [:? [:maybe :string]]]] :string]
      :delegates [core/mark-source!]})
+  (Operation release-source
+    "The checkout a release records it was copied from — the mark mark-source! wrote at install —
+     or nil when it records none."
+    {:signature [:=> [:catn [:release-dir :string]] [:maybe :string]]})
   (Operation release-base
     "The newest commit of nido's main a release's tree contains, as the release recorded it at
      install, or nil when it recorded none."
@@ -65,7 +69,8 @@
      {:refused <why> :held-by <pid>} without running it while another live process holds the lock;
      a process that holds it already, or one whose environment carries the hold its live holder
      handed down to the children it runs, runs it under that hold, and a lock whose holder is gone
-     is taken."
+     is taken. The lock is read, reclaimed, made and released only under a guard the kernel
+     releases with its holder, so two reclaimers of one dead holder's lock never both hold it."
     {:signature [:=> [:catn [:paths :map] [:f :any]] :any]})
   (Operation serving?
     "Whether the daemon answers on its socket within `timeout-ms`, as the named release when given."

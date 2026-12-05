@@ -48,14 +48,17 @@
     (str base)))
 
 (defn ^{:malli/schema [:=> [:cat :Path :string]
-                        [:or [:map {:closed true} [:op [:maybe :string]]] [:map {:closed true} [:failed :string]]]]}
+                        [:or [:map {:closed true} [:op [:maybe :string]]]
+                             [:map {:closed true} [:failed :string] [:not-undone {:optional true} :boolean]]]]}
   rebase-onto-main!
   "Rebase the working copy's arc of checkout `dir` onto origin's main, as the checkout last fetched
    it, and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
    when it recorded none — once the checkout holds commit `must-hold` cleanly, so a caller can
    revert that rebase later; otherwise undo that rebase — reverting its own operation, never
    restoring the repository, which would also revert what another workspace of the shared store
-   recorded meanwhile — and answer {:failed <why>}."
+   recorded meanwhile — and answer {:failed <why>}; or {:failed <why> :not-undone true} when that
+   undo did not land — its revert failed, or the rebase landed and its operation could not be
+   found — so the checkout may still hold the rebase."
   [dir must-hold]
   (let [mark   (str "nido.landing-rebase=" (random-uuid))
         {:keys [exit err]} (jj! dir "rebase" "-b" "@" "-d" "main@origin" "--config" mark)
@@ -67,12 +70,18 @@
                  (and (zero? exit) (not (str/blank? out))))]
     (if (and (zero? exit) (str/blank? conflicted) holds?)
       {:op op}
-      (do (when op (jj! dir "op" "revert" op))
-          {:failed (str "rebasing " dir " onto origin's main "
-                        (cond (not (zero? exit)) (str "failed: " err)
-                              (not (str/blank? conflicted)) "conflicts"
-                              :else (str "left it without " must-hold))
-                        " — undone")}))))
+      (let [undo (cond op            (let [r (jj! dir "op" "revert" op)]
+                                         (when-not (zero? (:exit r))
+                                           (str "reverting its operation " op " failed: " (:err r))))
+                       (zero? exit) "its operation could not be found to revert"
+                       :else        nil)
+            why  (str "rebasing " dir " onto origin's main "
+                      (cond (not (zero? exit)) (str "failed: " err)
+                            (not (str/blank? conflicted)) "conflicts"
+                            :else (str "left it without " must-hold)))]
+        (if undo
+          {:failed (str why " — NOT undone: " undo) :not-undone true}
+          {:failed (str why " — undone")})))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
   current-change-id

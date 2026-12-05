@@ -5,7 +5,6 @@
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.control.release :as control-release]
             [nido.core.release :as release]
-            [nido.platform.core :as core]
             [nido.platform.kept-run :as kept-run]))
 
 (defn- sh! [dir & args]
@@ -52,7 +51,7 @@
     (fs/create-dirs (:core ps))
     (fs/create-sym-link (:current ps) rel)
     (with-redefs [release/paths       (fn ([] ps) ([h] (paths h)))
-                  core/nido-source-dir (constantly co)]
+                  release/release-source  (fn [dir] (when (= (str dir) (str rel)) co))]
       (f))))
 
 (deftest a-release-behind-main-reads-how-far
@@ -93,6 +92,23 @@
     (with-release (assoc s :co (str (fs/create-temp-dir)) :home (str (fs/create-temp-dir))) "abc"
       (fn [] (is (= :source (:part (control-release/standing))))))))
 
+(deftest the-part-that-threw-is-the-one-named
+  (let [s (source! 0)]
+    (with-release s "abc"
+      (fn []
+        (with-redefs [release/release-base (fn [_] (throw (ex-info "base unreadable" {})))]
+          (is (= {:reading :unreadable :part :base :release "r1"} (dissoc (control-release/standing) :why))))
+        (with-redefs [release/release-source (fn [_] (throw (ex-info "mark unreadable" {})))]
+          (is (= {:reading :unreadable :part :source :release "r1"} (dissoc (control-release/standing) :why))))))))
+
+(deftest only-a-fetch-of-origin-is-evidence-origin-was-fetched
+  (let [f #'control-release/fetched-origin?]
+    (is (f "fetch from git remote(s) origin"))
+    (is (f "fetch from git remote(s) upstream,origin"))
+    (is (not (f "fetch from git remote(s) upstream")))
+    (is (not (f "fetch from git remote(s) originals")))
+    (is (not (f "rebase commit abc")))))
+
 (defn- outcome-of [lines exit running]
   (#'control-release/read-outcome "/u/x.log" {:lines lines :exit exit :running running}))
 
@@ -117,7 +133,8 @@
   (let [home (str (fs/create-temp-dir {:prefix "upd-home"}))
         started (atom [])]
     (with-redefs [release/paths        (fn ([] (paths home)) ([h] (paths h)))
-                  core/nido-source-dir (constantly "/src/nido")
+                  release/current-release (constantly "/rel/r1")
+                  release/release-source   (fn [dir] (when (= "/rel/r1" dir) "/src/nido"))
                   kept-run/start!      (fn [spec] (swap! started conj spec) (spit (:log spec) "update · fetching origin\n") nil)
                   kept-run/outcome     (fn [_ _] {:lines ["update · fetching origin"] :exit nil :running true})]
       (let [{:keys [log]} (control-release/update!)]

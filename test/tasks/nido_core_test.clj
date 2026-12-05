@@ -317,3 +317,15 @@
     (is (= 1 code))
     (is (str/includes? out "is not a jj repository"))
     (is (nil? upgraded-in))))
+
+(deftest an-update-acts-on-the-source-the-current-release-records
+  (let [home (str (babashka.fs/create-temp-dir {:prefix "upd-src"}))
+        ps   (nido.core.release/paths home)
+        seen (atom nil)]
+    (with-redefs [nido.core.release/paths           (fn ([] ps) ([h] (nido.core.release/paths h)))
+                  nido.core.release/current-release (constantly "/rel/r1")
+                  nido.core.release/release-source  (fn [dir] (when (= "/rel/r1" dir) "/src/recorded"))
+                  nido.platform.core/nido-source-dir (constantly "/src/invoking")
+                  nido-core/update*                 (fn [source] (reset! seen source) 0)]
+      (nido-core/update)
+      (is (= "/src/recorded" @seen) "never the checkout the invoking code was loaded from"))))

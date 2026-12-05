@@ -392,6 +392,13 @@
         (.renameTo tmp dest)))
     (str dest)))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} release-source
+  "The checkout release `release-dir` records it was copied from — the mark platform-core's
+   mark-source! wrote at install — or nil when it records none."
+  [release-dir]
+  (let [f (io/file release-dir ".nido-source")]
+    (when (.isFile f) (not-empty (str/trim (slurp f))))))
+
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} release-base
   "The newest commit of nido's main release `release-dir`'s tree contains, as the release recorded
    it at install, or nil when it recorded none — a release installed before releases recorded one,
@@ -429,36 +436,59 @@
          true
          (catch java.nio.file.FileAlreadyExistsException _ false))))
 
+(defonce ^:private guard-monitor (Object.))
+
+(defn- under-guard
+  "Run `g` holding the lock file's guard: an OS file lock on core/upgrade.lock.guard, which the
+   kernel releases when its process ends, so no holder of it is ever stale. Every reading of the
+   lock file that decides to take, reclaim or release it runs under the guard, so no process can
+   delete a lock another made after it decided its holder was gone."
+  [ps g]
+  (let [f (io/file (:core ps) "upgrade.lock.guard")]
+    (io/make-parents f)
+    (locking guard-monitor
+      (with-open [ch (java.nio.channels.FileChannel/open
+                      (.toPath f)
+                      ^"[Ljava.nio.file.OpenOption;"
+                      (into-array java.nio.file.OpenOption
+                                  [java.nio.file.StandardOpenOption/CREATE
+                                   java.nio.file.StandardOpenOption/WRITE]))]
+        (.lock ch)
+        (g)))))
+
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]} with-upgrade-lock
   "Run thunk `f` holding the current clutch's upgrade lock, answering what it answers, or
    {:refused <why> :held-by <pid>} without running it while another live process holds the lock.
    A process that holds it already, or one its live holder runs as a child (or further down) —
    the hold is handed down to every process the holder starts — runs `f` under that hold, and a
-   lock whose holder is gone is taken. The lock is a file under the home's core/, created with
-   CREATE_NEW and naming its holder in that same write, so no instant shows it held by nobody."
+   lock whose holder is gone, or that names none, is taken. The lock is a file under the home's
+   core/ naming its holder; it is read, reclaimed, made and removed only under `under-guard`, so
+   two processes reclaiming one dead holder's lock cannot both end up holding it."
   [ps f]
-  (loop [tries 0]
-    (let [pid (holder ps)]
-      (cond
-        (and pid (or (= pid (this-pid)) (and (alive? pid) (contains? (ancestors-of-this) pid))))
-        (f)
+  (let [decision (under-guard
+                  ps
+                  #(let [pid (holder ps)]
+                     (cond
+                       (and pid (or (= pid (this-pid))
+                                    (and (alive? pid) (contains? (ancestors-of-this) pid))))
+                       {:hold :handed}
 
-        (and pid (alive? pid))
-        {:refused (str "another upgrade of this clutch runs (pid " pid ")") :held-by pid}
+                       (and pid (alive? pid))
+                       {:refused (str "another upgrade of this clutch runs (pid " pid ")") :held-by pid}
 
-        (take-lock! ps)
-        (try (f) (finally (when (= (this-pid) (holder ps)) (.delete (lock-file ps)))))
-
-        (< tries 5)
-        ;; A dead holder's lock, or one that still names nobody once a writer would have named
-        ;; itself: it holds nothing.
-        (do (Thread/sleep 50)
-            (let [h (holder ps)]
-              (when (or (nil? h) (not (alive? h))) (.delete (lock-file ps))))
-            (recur (inc tries)))
-
-        :else
-        {:refused "the upgrade lock could not be taken" :held-by (holder ps)}))))
+                       :else
+                       ;; A dead holder's lock, or one naming nobody — every writer names itself
+                       ;; under the guard, so nobody is mid-write: it holds nothing.
+                       (do (.delete (lock-file ps))
+                           (if (take-lock! ps)
+                             {:hold :taken}
+                             {:refused "the upgrade lock could not be taken" :held-by (holder ps)})))))]
+    (case (:hold decision)
+      :handed (f)
+      :taken (try (f)
+                  (finally
+                    (under-guard ps #(when (= (this-pid) (holder ps)) (.delete (lock-file ps))))))
+      decision)))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string] :string] :boolean]} fold-changed?
   "Whether release `b` folds events differently from release `a`: their domains differ."
