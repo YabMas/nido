@@ -5543,6 +5543,12 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
     (str "repair history: the class of " class " has " (count members)
          " earlier swept members (" (str/join ", " members) ").")))
 
+(def escalated-park
+  "The sentence `with-repair-history` closes an escalated finding's `because` with: the
+   warden's count, not a reading of the code. A design verdict that classifies the finding
+   as implementation has read the code and answered it the other way."
+  "A design question, not one more repair.")
+
 (defn ^{:malli/schema [:=> [:cat :any :any] :map]}
   with-repair-history
   "Escalate every `fix` or `park` ruling whose `repair-history` is met:
@@ -5564,7 +5570,7 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                              :repair-history h
                              :because (str/join " " (remove str/blank?
                                                             [(:because f) (str "Its " (history-sentence h))
-                                                             "A design question, not one more repair."])))
+                                                             escalated-park])))
                       f))
                   ruled)]
     {:findings  out

@@ -1794,9 +1794,10 @@
   ;; The two original branches both discard the remedy: one declines findings the
   ;; verdict had already worked out how to fix, the other throws away a record it
   ;; had just found sound. Neither is what the run concluded.
-  (let [b (t/parked-blocker [{:disposition :park :title "socket ownership"}]
+  (let [b (t/parked-blocker [{:disposition :park :title "socket ownership"
+                             :because "fork the scope before opening the socket"}]
                             {:verdict :strained
-                             :needs "fork the scope before opening the socket"})
+                             :needs "re-run the replay before landing"})
         third (last (:options b))]
     (is (= 3 (count (:options b))))
     (is (= "fork the scope before opening the socket" (:summary third))
@@ -1896,8 +1897,9 @@
   ;; direct answer to "is the remedy another patch?" — and the two ground
   ;; branches can only say "try again" and "stop trying".
   (let [b (t/parked-blocker
-           [{:disposition :park :title "start races the socket" :same-as "aeee857f" :attempts 2}]
-           {:verdict :strained :needs "let the server's start claim own transport liveness"})
+           [{:disposition :park :title "start races the socket" :same-as "aeee857f" :attempts 2
+             :because "let the server's start claim own transport liveness"}]
+           {:verdict :strained :needs "run the full suite before landing"})
         third (last (:options b))]
     (is (= 3 (count (:options b))))
     (is (= "let the server's start claim own transport liveness" (:summary third))
@@ -2990,7 +2992,8 @@
                [prior]))
         "a park the standing blocker does not hold is a new question")
     (is (nil? (t/already-asked
-               (t/parked-blocker rows {:verdict :strained :needs "fork the scope"})
+               (t/parked-blocker (mapv #(assoc % :because "fork the scope") rows)
+                                 {:verdict :strained :needs "fork the scope"})
                [prior]))
         "a verdict that adds a branch changes what the person can answer")
     (is (= (dissoc prior :parks)
@@ -3052,10 +3055,41 @@
     (is (= b (report/validate-event :blocker b))))
   (testing "a park the verdict calls implementation still gets the repair"
     (let [b (t/parked-blocker [{:disposition :park :id "a1" :title "t"}]
-                              {:verdict :sound :needs "guard the nil"
+                              {:verdict :sound :needs "run the suite first"
+                               :pressure "guard the nil where the row is read"
                                :findings-classified [{:finding "a1" :as :implementation}]})]
       (is (= 3 (count (:options b))))
-      (is (= "guard the nil" (:summary (last (:options b))))))))
+      (is (= "guard the nil where the row is read" (:summary (last (:options b))))))))
+
+(deftest the-repair-branch-never-carries-the-verdicts-advice
+  ;; ws-20261203-6b819e, blockers 64, 68 and 73: the branch labelled as the verdict's repair
+  ;; carried its :needs — re-run the replay, run the full suite — while the repair it named
+  ;; sat in :pressure. The person took the branch three times and the class came back each time.
+  (let [needs    "Before landing: re-run the live replay and the full suite (see pressure)."
+        pressure "Decide the stop's outcome once and write it once."
+        rows     [{:id "56510786" :disposition :park :title "stop writes its outcome twice"
+                   :because (str "The class has come back. " stages/escalated-park)}]
+        implemented {:verdict :strained :needs needs :pressure pressure
+                     :findings-classified [{:finding "56510786" :as :implementation}]}]
+    (testing "parks the verdict classes as implementation take the repair from :pressure"
+      (let [b (t/parked-blocker rows implemented)]
+        (is (= pressure (:summary (last (:options b)))))
+        (is (not-any? #(str/includes? (str (:summary %)) "Before landing") (:options b)))
+        (is (not (str/includes? (:summary b) stages/escalated-park))
+            "the verdict read the code and called it implementation; the card says one thing")
+        (is (= b (report/validate-event :blocker b)))))
+    (testing "otherwise from the parks' own reason"
+      (let [b (t/parked-blocker rows (dissoc implemented :findings-classified))]
+        (is (= (str "The class has come back. " stages/escalated-park)
+               (:summary (last (:options b)))))
+        (is (str/includes? (:summary b) stages/escalated-park)
+            "a verdict that classified nothing has overridden nothing")))
+    (testing "with neither, there is no repair branch"
+      (let [b (t/parked-blocker [{:id "56510786" :disposition :park :title "t"}]
+                                {:verdict :strained :needs needs})]
+        (is (= 2 (count (:options b))))
+        (is (not-any? #(= "Take the repair the verdict names" (:label %)) (:options b)))
+        (is (= b (report/validate-event :blocker b)))))))
 
 (deftest a-halt-the-generation-before-left-asks-nothing-of-this-one
   ;; The position reads blockers over the current span, so a new generation's halt is appended even

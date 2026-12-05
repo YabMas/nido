@@ -416,6 +416,17 @@
   (boolean (and (seq (:findings-classified verdict))
                 (every? #(= :implementation (classified-as verdict %)) parked))))
 
+(defn- own-because
+  "The warden's `because` for parking `p`, without `stages/escalated-park` where `verdict`
+   classifies `p` as implementation: that sentence is the escalation's count calling it a
+   design question, and the verdict read the code and called it otherwise. Left in, the
+   gate says both. Nil when nothing is left."
+  [verdict p]
+  (let [b (cond-> (str/trim (str (:because p)))
+            (= :implementation (classified-as verdict p))
+            (-> (str/replace stages/escalated-park "") str/trim))]
+    (when-not (str/blank? b) b)))
+
 (defn- parked-detail
   "The parked findings as the gate shows them — each title with the warden's own
    sentence for stopping there.
@@ -428,12 +439,12 @@
    An inherited park is dated by `creport/raised-mark`: its `because` is the
    reading of the run that raised it, kept as it was, and a person shown it
    undated took a premise a later verdict had refuted as current."
-  [parked]
+  [parked verdict]
   (str/join "\n"
-            (for [{:keys [title because] :as p} parked]
+            (for [{:keys [title] :as p} parked]
               (str "- **" (or title "(untitled finding)") "**"
                    (when-let [m (creport/raised-mark p)] (str " _(" m ")_"))
-                   (when-not (str/blank? because) (str " — " because))))))
+                   (when-let [because (own-because verdict p)] (str " — " because))))))
 
 (defn- returned-repairs
   "How many landed repairs the recurrence parks in `parked` came back from, in
@@ -520,68 +531,85 @@
         rest      (remove #{q} sentences)]
     [q (when (seq rest) (str/join " " rest))]))
 
+(defn- named-repair
+  "The repair the third branch hands a fixer, or nil when nothing names one.
+
+   `:pressure` when `verdict` classifies every park as implementation — where the verdict
+   says which structure the parks are symptoms of, and so what to change. Otherwise the
+   parks' own `because`, the warden's reading of each. Never the verdict's `:needs`: that
+   is its advice to a person, already shown as the run's design asks, and it is as often
+   what to do before landing as what to repair: under the repair label, a person choosing
+   the repair orders the chores."
+  [verdict parked]
+  (let [pressure (str/trim (str (:pressure verdict)))]
+    (if (and (implementation-only? parked verdict) (not (str/blank? pressure)))
+      pressure
+      (some->> (seq (keep #(own-because verdict %) parked))
+               (str/join "\n\n")))))
+
 (defn- gate-options
   "The branches, in the order the gate letters them.
 
    Two from the ground, plus a third when the verdict names a repair — the
    answer neither of the first two can express, since on either ground they are
-   `leave it as it is` and `stop patching it`. Its summary is the repair
+   `leave it as it is` and `stop patching it`. Its summary is `named-repair`
    verbatim: `option-input` replays a chosen branch in full, so that is how the
-   remedy survives the click.
+   remedy survives the click. With no repair to name there is no third branch.
 
    On `:amend` there is no third branch: the verdict's `:needs` is a change to
    the record, which is the second branch's move, so it is that branch —
    recommended, carrying the verdict's words — rather than a repair promising
    the record stays untouched."
   [ground supports verdict parked]
-  (cond-> (case ground
-            :design
-            [(recommend
-              {:label "The design stands"
-               :summary "The findings are answered by the design as written."
-               :consequence (str "They are declined on the record and stop being "
-                                 "re-raised. If that is wrong, the next round has "
-                                 "no way to tell.")}
-              (= :stands supports))
-             (recommend
-              {:label "The design is wrong"
-               :summary (if (= :amend supports)
-                          (str "Amend the design record as this run's design verdict "
-                               "names, then re-run the review:\n\n" (:needs verdict))
-                          "Supersede the design record, then re-run the review.")
-               :consequence (str "Everything judged against the old record is "
-                                 "judged again, including work already fixed.")}
-              (contains? #{:supersede :amend} supports))]
+  (let [repair (when (= :repair supports) (named-repair verdict parked))]
+    (cond-> (case ground
+              :design
+              [(recommend
+                {:label "The design stands"
+                 :summary "The findings are answered by the design as written."
+                 :consequence (str "They are declined on the record and stop being "
+                                   "re-raised. If that is wrong, the next round has "
+                                   "no way to tell.")}
+                (= :stands supports))
+               (recommend
+                {:label "The design is wrong"
+                 :summary (if (= :amend supports)
+                            (str "Amend the design record as this run's design verdict "
+                                 "names, then re-run the review:\n\n" (:needs verdict))
+                            "Supersede the design record, then re-run the review.")
+                 :consequence (str "Everything judged against the old record is "
+                                   "judged again, including work already fixed.")}
+                (contains? #{:supersede :amend} supports))]
 
-            :recurrence
-            [{:label "It is still a repair"
-              :summary (str "Hand it back with the reason above and let a fixer make "
-                            "another attempt.")
-              :consequence (let [n (returned-repairs parked)]
-                             (str (str/upper-case (subs n 0 1)) (subs n 1)
-                                  " already came back. Another attempt differs from "
-                                  "what came back only by what the reason above says "
-                                  "it missed."))}
-             (recommend
-              {:label "It is a decision, not a patch"
-               :summary (str "Settle what the code should do here, then re-run the "
-                             "review against that.")
-               :consequence (str "The defect stays on the branch until the decision "
-                                 "lands, and the rounds already spent narrowing it "
-                                 "bought nothing.")}
-              (contains? #{:supersede :amend} supports))])
-    (= :repair supports)
-    (conj {:label "Take the repair the verdict names"
-           :summary (:needs verdict)
-           :consequence (case ground
-                          :design     (str "The design record is untouched, so nothing "
-                                           "already fixed is judged again — but the "
-                                           "findings stay open until the repair lands.")
-                          :recurrence (str "It is the one move no attempt made, so "
-                                           "it is another attempt with something behind "
-                                           "it — but the findings stay open until it "
-                                           "lands."))
-           :recommended? true})))
+              :recurrence
+              [{:label "It is still a repair"
+                :summary (str "Hand it back with the reason above and let a fixer make "
+                              "another attempt.")
+                :consequence (let [n (returned-repairs parked)]
+                               (str (str/upper-case (subs n 0 1)) (subs n 1)
+                                    " already came back. Another attempt differs from "
+                                    "what came back only by what the reason above says "
+                                    "it missed."))}
+               (recommend
+                {:label "It is a decision, not a patch"
+                 :summary (str "Settle what the code should do here, then re-run the "
+                               "review against that.")
+                 :consequence (str "The defect stays on the branch until the decision "
+                                   "lands, and the rounds already spent narrowing it "
+                                   "bought nothing.")}
+                (contains? #{:supersede :amend} supports))])
+      repair
+      (conj {:label "Take the repair the verdict names"
+             :summary repair
+             :consequence (case ground
+                            :design     (str "The design record is untouched, so nothing "
+                                             "already fixed is judged again — but the "
+                                             "findings stay open until the repair lands.")
+                            :recurrence (str "It is the one move no attempt made, so "
+                                             "it is another attempt with something behind "
+                                             "it — but the findings stay open until it "
+                                             "lands."))
+             :recommended? true}))))
 
 (def ^:private park-statuses
   "The statuses a run ends on BECAUSE of what it is holding — the ones a
@@ -643,7 +671,7 @@
                 :summary (str "The review loop is holding " (count parked)
                               (if (= 1 (count parked)) " finding" " findings")
                               " it has no move for:\n\n"
-                              (parked-detail parked)
+                              (parked-detail parked verdict)
                               (when reason (str "\n\n" reason))
                               (when (and status (not (park-statuses status)))
                                 (str "\n\nThe run itself ended `" (name status)
