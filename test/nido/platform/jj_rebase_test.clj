@@ -68,3 +68,23 @@
             (jj/rebase-onto-main! co main))]
     (is (:not-undone r) (pr-str r))
     (is (str/includes? (str (:failed r)) "NOT undone") (pr-str r))))
+
+(deftest a-rebase-whose-operation-cannot-be-found-says-so
+  (let [{:keys [co main]} (repo! "mine\n" "other.txt")
+        real jj/jj!
+        r (with-redefs [jj/jj! (fn [dir & args]
+                                 (if (= ["op" "log"] (take 2 args))
+                                   {:exit 1 :out "" :err "op log unreadable"}
+                                   (apply real dir args)))]
+            (jj/rebase-onto-main! co main))]
+    (is (string? (:op-unknown r)) (pr-str r))
+    (is (not (contains? r :op)) "never read as a rebase that recorded nothing")))
+
+(deftest a-fetch-of-origin-that-changes-nothing-is-recorded
+  (let [{:keys [co]} (repo! "mine\n" "other.txt")
+        before (System/currentTimeMillis)
+        r (jj/fetch-origin! co)
+        {:keys [started succeeded]} (jj/origin-fetch co)]
+    (is (zero? (:exit r)) (pr-str r))
+    (is (and started (>= started before)))
+    (is (and succeeded (>= succeeded started)))))

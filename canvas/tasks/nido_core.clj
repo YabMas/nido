@@ -68,7 +68,7 @@
      step, whether the checkout was put back among them, and exits non-zero on any refusal or a
      restored upgrade."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/current-release release/with-upgrade-lock jj/rebase-onto-main! jj/jj! release/release-source]})
+     :delegates [release/current-release release/with-upgrade-lock jj/rebase-onto-main! jj/fetch-origin! jj/jj! release/release-source]})
   (Operation adopt-live-sessions!
     "Move every process a live session claims, with its descendants, out of the clutch's services
      an upgrade restarts into a session scope of its own, owned as the record claiming it names it,

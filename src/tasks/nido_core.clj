@@ -409,7 +409,7 @@
       :else
       (do
         (update-step "fetching origin")
-        (let [{:keys [exit err]} (jj/jj! source "git" "fetch" "--remote" "origin")]
+        (let [{:keys [exit err]} (jj/fetch-origin! source)]
           (if-not (zero? exit)
             (refuse (str "origin could not be fetched: " err))
             (let [main  (:out (jj/jj! source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))
@@ -422,7 +422,7 @@
                 :else
                 (do
                   (update-step "rebasing onto origin's main " (subs main 0 12))
-                  (let [{:keys [op failed]} (jj/rebase-onto-main! source main)]
+                  (let [{:keys [op op-unknown failed]} (jj/rebase-onto-main! source main)]
                     (if failed
                       (refuse failed)
                       (do
@@ -430,8 +430,14 @@
                         (let [{code :exit} (p/shell {:dir source :continue true :extra-env (clutch/child-env)}
                                                     "bb" "--config" (str source "/bb.edn") "nido:core:upgrade")]
                           (when-not (zero? code)
-                            (if-not op
+                            (cond
+                              op-unknown
+                              (update-step "checkout NOT put back · its rebase " op-unknown)
+
+                              (nil? op)
                               (update-step "checkout put back · the rebase recorded no operation to revert")
+
+                              :else
                               (let [{:keys [exit err]} (jj/jj! source "op" "revert" op)]
                                 (if (zero? exit)
                                   (update-step "checkout put back · reverted its rebase " op)

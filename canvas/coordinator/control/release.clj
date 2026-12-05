@@ -59,7 +59,7 @@
      no fetch of origin there was started within the staleness bound, whether or not it succeeded,
      it starts one in the background and answers without waiting for it."
     {:signature [:=> [:catn] ReleaseStanding]
-     :delegates [release/paths release/current-release release/release-base release/release-source jj/jj!]})
+     :delegates [release/paths release/current-release release/release-base release/release-source jj/jj! jj/fetch-origin! jj/origin-fetch]})
   (Operation update!
     "Start bb nido:core:update for the current clutch as a kept run, its output kept with the
      newest ten under the home's updates/, and answer {:log <file>}; or {:refused <why>}, starting

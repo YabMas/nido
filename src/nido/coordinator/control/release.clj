@@ -10,7 +10,6 @@
    Every jj call reads the checkout with --ignore-working-copy: the checkout is a person's, and a
    reading of it must never snapshot what they are editing."
   (:require [babashka.fs :as fs]
-            [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.core.release :as release]
             [nido.platform.clutch :as clutch]
@@ -27,19 +26,6 @@
   10)
 
 (defn- updates-dir [] (str (fs/path (:home (release/paths)) "updates")))
-
-(defn- fetch-record-path [] (str (fs/path (updates-dir) "fetch.edn")))
-
-(defn- fetch-record
-  "What this home recorded of the fetches it started in `source`: {:started ms :succeeded ms}."
-  [source]
-  (get (try (edn/read-string (slurp (fetch-record-path))) (catch Exception _ nil)) source))
-
-(defn- note-fetch! [source k at]
-  (locking fetch-record-path
-    (let [all (try (edn/read-string (slurp (fetch-record-path))) (catch Exception _ nil))]
-      (fs/create-dirs (updates-dir))
-      (spit (fetch-record-path) (pr-str (assoc-in (or all {}) [source k] at))))))
 
 (defn- jj-read
   "`args` run in `dir` without snapshotting its working copy: the trimmed output, or a throw naming
@@ -69,16 +55,11 @@
 
 (defn- fetch-in-background!
   "Start a fetch of origin in `source` unless one was started there within the bound, failed or
-   not; answer at once."
-  [source last-success]
-  (let [now     (System/currentTimeMillis)
-        started (max (or (:started (fetch-record source)) 0) (or last-success 0))]
-    (when (> (- now started) fresh-ms)
-      (note-fetch! source :started now)
-      (future
-        (try (let [{:keys [exit]} (jj/jj! source "--ignore-working-copy" "git" "fetch" "--remote" "origin")]
-               (when (zero? exit) (note-fetch! source :succeeded (System/currentTimeMillis))))
-             (catch Exception _ nil))))))
+   not — `started` is when the last one that nido made (`jj/fetch-origin!`) or jj recorded was —
+   and answer at once."
+  [source started]
+  (when (> (- (System/currentTimeMillis) (or started 0)) fresh-ms)
+    (jj/fetch-origin! source {:ignore-working-copy? true :async? true})))
 
 (defn- unreadable [part why & [rel]]
   (cond-> {:reading :unreadable :part part :why why} rel (assoc :release rel)))
@@ -114,9 +95,10 @@
               (nil? source)    (unreadable :source "the release records no source checkout" rel)
               (not (jj/repo? source)) (unreadable :source (str "the release's source " source " is not a jj checkout") rel)
               :else
-              (let [success (max (or (:succeeded (fetch-record source)) 0) (or (op-log-fetched-at source) 0))
+              (let [record  (jj/origin-fetch source)
+                    success (max (or (:succeeded record) 0) (or (op-log-fetched-at source) 0))
                     success (when (pos? success) success)
-                    _       (step #(fetch-in-background! source success))
+                    _       (step #(fetch-in-background! source (max (or (:started record) 0) (or success 0))))
                     main    (step #(jj-read source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))]
                 (cond
                   (::threw main)

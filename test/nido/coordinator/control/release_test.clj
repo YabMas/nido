@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.control.release :as control-release]
             [nido.core.release :as release]
+            [nido.platform.jj :as jj]
             [nido.platform.kept-run :as kept-run]))
 
 (defn- sh! [dir & args]
@@ -80,6 +81,16 @@
               (when (and (not (:fresh (control-release/standing))) (< (System/currentTimeMillis) deadline))
                 (Thread/sleep 100) (recur))))
           (is (true? (:fresh (control-release/standing))))))))))
+
+(deftest a-fetch-of-origin-made-anywhere-in-nido-makes-the-reading-fresh
+  (let [{:keys [co] :as s} (source! 0)
+        main (commit-id co "main@origin")]
+    (with-release s main
+      (fn []
+        (with-redefs [control-release/op-log-fetched-at (constantly nil)]
+          (testing "a fetch that changed nothing, as the update makes, records no jj operation"
+            (is (zero? (:exit (jj/fetch-origin! co))))
+            (is (true? (:fresh (control-release/standing))))))))))
 
 (deftest the-first-part-that-cannot-be-read-is-named
   (let [s (source! 0)]

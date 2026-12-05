@@ -329,3 +329,12 @@
                   nido-core/update*                 (fn [source] (reset! seen source) 0)]
       (nido-core/update)
       (is (= "/src/recorded" @seen) "never the checkout the invoking code was loaded from"))))
+
+(deftest an-update-whose-rebase-operation-is-unknown-says-it-did-not-put-it-back
+  (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
+        {:keys [out code]} (with-redefs [nido.platform.jj/rebase-onto-main!
+                                         (fn [_ _] {:op-unknown "its operation could not be found: x"})]
+                             (run-update co 1))]
+    (is (= 1 code))
+    (is (str/includes? out "update · checkout NOT put back") out)
+    (is (not (str/includes? out "update · checkout put back")) out)))

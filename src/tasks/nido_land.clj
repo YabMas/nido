@@ -531,7 +531,7 @@
     (if-not ws-id
       (unrecorded (str cwd " belongs to no nido session, so there is no workstream to record a landing on")
                   "run it from the worktree of the session whose work landed")
-      (let [fetched (jj/jj! cwd "git" "fetch")
+      (let [fetched (jj/fetch-origin! cwd)
             ;; The worktree's own tip: the nearest change at or below @ that carries content, since
             ;; a push leaves an empty working copy on top of what it pushed.
             tip    (or (some-> (:commit opts) str)
@@ -855,7 +855,7 @@
   [cwd rev target]
    (let [named?  (some? rev)
          _       (step "fetching origin")
-         fetched (jj/jj! cwd "git" "fetch")]
+         fetched (jj/fetch-origin! cwd)]
      (cond
        (not (zero? (:exit fetched)))
        {:refused (str "origin could not be fetched: " (:err fetched)) :way-out "check the network, then run it again"}

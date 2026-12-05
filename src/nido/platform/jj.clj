@@ -34,6 +34,50 @@
   (let [{:keys [exit out]} (jj! (str dir) "--ignore-working-copy" "git" "root")]
     (when (zero? exit) (not-empty out))))
 
+(defn- origin-fetch-mark
+  "The file under the git store behind `dir` holding when nido last `k`ed (:started, :succeeded) a
+   fetch of origin there, or nil when `dir` has no store jj names."
+  [dir k]
+  (some-> (git-store dir) (fs/path (str "nido-origin-fetch." (name k))) str))
+
+(defn- note-origin-fetch! [dir k at]
+  (when-let [f (origin-fetch-mark dir k)]
+    (let [tmp (str f "." (random-uuid))]
+      (spit tmp (str at))
+      (fs/move tmp f {:replace-existing true :atomic-move true}))))
+
+(defn ^{:malli/schema [:=> [:cat :Path [:? [:map [:ignore-working-copy? {:optional true} :boolean]
+                                                    [:async? {:optional true} :boolean]]]]
+                        [:maybe :ShellResult]]}
+  fetch-origin!
+  "Fetch origin in checkout `dir`, as `jj git fetch --remote origin` does, recording at the
+   repository's git store when it started and, when it succeeded, when it did — whether or not it
+   changed anything, which jj's operation log records only when it did. The one way nido fetches
+   origin, so `origin-fetch` is the record of every fetch it made in that repository, from any of
+   its workspaces. With :ignore-working-copy? it reads the checkout without snapshotting what is
+   being edited there. Returns {:exit :out :err}; with :async? it records the start, runs the
+   fetch in the background and returns nil at once."
+  [dir & [{:keys [ignore-working-copy? async?]}]]
+  (try (note-origin-fetch! dir :started (System/currentTimeMillis)) (catch Exception _ nil))
+  (let [fetch (fn []
+                (let [r (apply jj! dir (concat (when ignore-working-copy? ["--ignore-working-copy"])
+                                               ["git" "fetch" "--remote" "origin"]))]
+                  (when (zero? (:exit r))
+                    (try (note-origin-fetch! dir :succeeded (System/currentTimeMillis)) (catch Exception _ nil)))
+                  r))]
+    (if async?
+      (do (future (try (fetch) (catch Exception _ nil))) nil)
+      (fetch))))
+
+(defn ^{:malli/schema [:=> [:cat :Path] [:map [:started [:maybe :int]] [:succeeded [:maybe :int]]]]}
+  origin-fetch
+  "When nido last started a fetch of origin in the repository behind `dir`, and when one last
+   succeeded (`fetch-origin!`), in epoch ms — each nil when none is recorded."
+  [dir]
+  (let [read (fn [k] (try (some-> (origin-fetch-mark dir k) slurp str/trim parse-long)
+                          (catch Exception _ nil)))]
+    {:started (read :started) :succeeded (read :succeeded)}))
+
 (defn ^{:malli/schema [:=> [:cat :any] :string]}
   base-revset
   "`base` widened to its remote-tracking copy on origin, as a revset: what a branch counts as
@@ -49,12 +93,14 @@
 
 (defn ^{:malli/schema [:=> [:cat :Path :string]
                         [:or [:map {:closed true} [:op [:maybe :string]]]
+                             [:map {:closed true} [:op-unknown :string]]
                              [:map {:closed true} [:failed :string] [:not-undone {:optional true} :boolean]]]]}
   rebase-onto-main!
   "Rebase the working copy's arc of checkout `dir` onto origin's main, as the checkout last fetched
    it, and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
    when it recorded none — once the checkout holds commit `must-hold` cleanly, so a caller can
-   revert that rebase later; otherwise undo that rebase — reverting its own operation, never
+   revert that rebase later, or {:op-unknown <why>} when it holds it but the operation log could not
+   be read to find that operation, so nothing can revert it; otherwise undo that rebase — reverting its own operation, never
    restoring the repository, which would also revert what another workspace of the shared store
    recorded meanwhile — and answer {:failed <why>}; or {:failed <why> :not-undone true} when that
    undo did not land — its revert failed, or the rebase landed and its operation could not be
@@ -62,14 +108,17 @@
   [dir must-hold]
   (let [mark   (str "nido.landing-rebase=" (random-uuid))
         {:keys [exit err]} (jj! dir "rebase" "-b" "@" "-d" "main@origin" "--config" mark)
-        op     (not-empty (:out (jj! dir "op" "log" "--ignore-working-copy" "--no-graph" "-T"
-                                     (str "if(attributes.contains(\"" mark "\") && description.starts_with(\"rebase\"), id ++ \"\\n\")"))))
+        oplog  (jj! dir "op" "log" "--ignore-working-copy" "--no-graph" "-T"
+                    (str "if(attributes.contains(\"" mark "\") && description.starts_with(\"rebase\"), id ++ \"\\n\")"))
+        op     (when (zero? (:exit oplog)) (not-empty (:out oplog)))
         conflicted (:out (jj! dir "log" "--no-graph" "-r" "(main@origin..@) & conflicts()" "-T" "change_id.short()"))
         holds? (let [{:keys [exit out]} (jj! dir "log" "--no-graph" "-r" (str "present(" must-hold ") & ::@")
                                              "-T" "commit_id")]
                  (and (zero? exit) (not (str/blank? out))))]
     (if (and (zero? exit) (str/blank? conflicted) holds?)
-      {:op op}
+      (if (zero? (:exit oplog))
+        {:op op}
+        {:op-unknown (str "its operation could not be found: " (:err oplog))})
       (let [undo (cond op            (let [r (jj! dir "op" "revert" op)]
                                          (when-not (zero? (:exit r))
                                            (str "reverting its operation " op " failed: " (:err r))))

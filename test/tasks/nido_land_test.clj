@@ -68,7 +68,7 @@
                              (cond
                                (= ["git" "remote" "list"] (vec args))
                                {:exit 0 :out "origin git@github.com:YabMas/nido.git\n"}
-                               (= ["git" "fetch"] (vec args))
+                               (= ["git" "fetch" "--remote" "origin"] (vec args))
                                (if fetch-fails? {:exit 1 :err "Error: failed to connect"} {:exit 0 :out ""})
                                (= "log" (first args)) {:exit 0 :out "feat: land it\n"}
                                :else {:exit 0 :out ""}))

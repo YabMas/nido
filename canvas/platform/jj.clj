@@ -30,6 +30,19 @@
     "The git store behind a jj repository or any workspace of it, as jj names it, or nil when jj
      answers none."
     {:signature [:=> [:catn [:dir Path]] [:maybe :string]] :delegates [jj!]})
+  (Operation fetch-origin!
+    "Fetch origin in a checkout, recording at the repository's git store when it started and, when
+     it succeeded, when it did — whether or not it changed anything. The one way nido fetches
+     origin. With :async? it records the start, fetches in the background and answers nil."
+    {:signature [:=> [:catn [:dir Path] [:opts [:? [:map [:ignore-working-copy? {:optional true} :boolean]
+                                                         [:async? {:optional true} :boolean]]]]]
+                 [:maybe ShellResult]]
+     :delegates [jj! git-store]})
+  (Operation origin-fetch
+    "When nido last started a fetch of origin in a repository, and when one last succeeded, in
+     epoch ms — each nil when none is recorded."
+    {:signature [:=> [:catn [:dir Path]] [:map [:started [:maybe :int]] [:succeeded [:maybe :int]]]]
+     :delegates [git-store]})
   (Operation base-revset
     "A base named by a bare bookmark, widened to its copy on origin — what a branch counts as
      already on its base, so a local bookmark behind origin cannot make others' merged work read
@@ -39,11 +52,13 @@
     "Rebase the working copy's arc of a checkout onto origin's main, as the checkout last fetched
      it, and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
      when it recorded none — once the checkout holds the commit it must hold cleanly, so a caller
-     can revert that rebase later; otherwise undo that rebase — reverting its own operation, never
+     can revert that rebase later, or {:op-unknown <why>} when it holds it but its operation could
+     not be found, so nothing can revert it; otherwise undo that rebase — reverting its own operation, never
      restoring the repository — and answer {:failed <why>}; or {:failed <why> :not-undone true}
      when that undo did not land, so the checkout may still hold the rebase."
     {:signature [:=> [:catn [:dir Path] [:must-hold :string]]
                  [:or [:map {:closed true} [:op [:maybe :string]]]
+                      [:map {:closed true} [:op-unknown :string]]
                       [:map {:closed true} [:failed :string] [:not-undone {:optional true} :boolean]]]]
      :delegates [jj!]})
   (Operation current-change-id

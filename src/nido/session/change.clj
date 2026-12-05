@@ -26,6 +26,7 @@
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.jj :as jj]
             [nido.platform.kept-run :as kept-run]
             [nido.session.lifecycle :as lifecycle]))
 
@@ -202,7 +203,13 @@
   "Fetch from origin when the repository at `dir` does not know `commit`."
   [dir commit]
   (when-not (known? dir commit)
-    (if (jj-dir? dir) (jj! dir "git" "fetch") (git! dir "fetch" "origin"))))
+    (if (jj-dir? dir)
+      ;; Through jj/fetch-origin!, so the fetch is on the record every fetch of origin nido makes
+      ;; writes — what a release's standing reads as when origin was last fetched.
+      (let [{:keys [exit err]} (jj/fetch-origin! dir)]
+        (when-not (zero? exit)
+          (throw (ex-info (str "jj git fetch --remote origin failed: " (str/trim (str err))) {:exit exit :err err}))))
+      (git! dir "fetch" "origin"))))
 
 (defn- contains-commit? [dir commit]
   (if (jj-dir? dir)
