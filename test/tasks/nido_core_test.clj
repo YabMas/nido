@@ -380,3 +380,17 @@
         (is (= 1 code))
         (is (str/includes? out "update · checkout NOT put back") out)
         (is (re-find #"(?m)^update REFUSED · .*jj died$" out) out)))))
+
+(deftest a-clutch-that-cannot-be-resolved-still-ends-each-verb-in-its-line
+  (let [exited (atom nil)
+        run    (fn [verb]
+                 (with-redefs [release/paths  (fn [& _] (throw (ex-info "NIDO_HOME names no clutch" {})))
+                               nido-core/exit! (fn [c] (reset! exited c))]
+                   (str/trim (with-out-str (verb)))))]
+    (let [out (run nido-core/upgrade)]
+      (is (= 1 @exited))
+      (is (re-find #"^core upgrade FAILED — .*NIDO_HOME names no clutch — previous unknown not restored$" out) out))
+    (reset! exited nil)
+    (let [out (run nido-core/update)]
+      (is (= 1 @exited))
+      (is (re-find #"^update REFUSED · .*NIDO_HOME names no clutch$" out) out))))

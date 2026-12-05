@@ -345,24 +345,9 @@
         (line! (str "core upgrade REFUSED — " (:refused r) " — restored " prev)))
       1)))
 
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
-  "One gated restart of all three services onto a release of this checkout, through
-   release/upgrade!, given the reinstall of the intake host and the dashboard as its :start-others!:
-   the release is kept only once the core serves and both others serve on it; otherwise the
-   previous release is restored, the core started on it and the others put back on it
-   (`restore-others!`, with the definitions read before anything changed), and the verb exits 1. Acts on the
-   current clutch's services alone, under its upgrade lock: a second upgrade of the clutch is
-   refused, naming the process holding it, and changes nothing. Every start writes the service's
-   unit as it renders now and reloads the manager first. Before it stops the core it tries to adopt
-   every live session's process out of the units and run scopes the stop and the restarts reach
-   (`adopt-live-sessions!`), and names each process it could not, and each one a restart then
-   ended.
-
-   It prints one verdict line: `core upgraded: release <rev> is live…`; `core upgrade REFUSED —
-   <why> — restored <previous>` when the previous release serves again, or a failure before the
-   stop left everything serving on it; `core upgrade FAILED — <why> — previous <previous> not
-   restored` otherwise. It exits 1 for both of the latter."
-  [& _]
+(defn- upgrade*
+  "upgrade's steps, from resolving the clutch's paths to the verdict: answers the exit code."
+  []
   (let [ps (release/paths)
         tried (atom [])
         r (release/with-upgrade-lock
@@ -387,8 +372,37 @@
                                       :rebuild! rebuild!
                                       :decode-store! decode-store!
                                       :start-others! start-others!
-                                      :restore-others! #(restore-others! before)}))))))
-        code (verdict! ps r @tried)]
+                                      :restore-others! #(restore-others! before)}))))))]
+    (verdict! ps r @tried)))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
+  "One gated restart of all three services onto a release of this checkout, through
+   release/upgrade!, given the reinstall of the intake host and the dashboard as its :start-others!:
+   the release is kept only once the core serves and both others serve on it; otherwise the
+   previous release is restored, the core started on it and the others put back on it
+   (`restore-others!`, with the definitions read before anything changed), and the verb exits 1. Acts on the
+   current clutch's services alone, under its upgrade lock: a second upgrade of the clutch is
+   refused, naming the process holding it, and changes nothing. Every start writes the service's
+   unit as it renders now and reloads the manager first. Before it stops the core it tries to adopt
+   every live session's process out of the units and run scopes the stop and the restarts reach
+   (`adopt-live-sessions!`), and names each process it could not, and each one a restart then
+   ended.
+
+   It prints one verdict line: `core upgraded: release <rev> is live…`; `core upgrade REFUSED —
+   <why> — restored <previous>` when the previous release serves again, or a failure before the
+   stop left everything serving on it; `core upgrade FAILED — <why> — previous <previous> not
+   restored` otherwise. It exits 1 for both of the latter. No throw escapes it, its clutch's
+   resolution included: one the steps below did not answer prints the FAILED line, naming the
+   release `current` names when that can still be read [upgrade-refuses-before-it-stops]."
+  [& _]
+  (let [code (try (upgrade*)
+                  (catch Exception e
+                    (let [prev (or (try (some-> (release/current-release (release/paths)) fs/file-name str)
+                                        (catch Exception _ nil))
+                                   "unknown")]
+                      (line! (str "core upgrade FAILED — the upgrade failed: " (or (ex-message e) (str (class e)))
+                                  " — previous " prev " not restored"))
+                      1)))]
     (when (pos? code) (exit! code))))
 
 ;; ── the person's update ──────────────────────────────────────────────────────
@@ -478,16 +492,9 @@
                           (update-step "checkout NOT put back · reverting its rebase " op " failed: " err)))))
                   code)))))))))
 
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} update
-  "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
-   release records — onto origin's main and upgrade the clutch from it: under the upgrade lock,
-   fetch origin there, refuse while the checkout is no jj repository or its own changes above
-   origin's main touch a part a release copies, rebase its working copy onto main@origin
-   (`jj/rebase-onto-main!`, which undoes itself when it fails), then run nido:core:upgrade in it as
-   a child, under the hold. When that upgrade exits non-zero, revert the rebase's own operation, so
-   the checkout holds again what it held before. Prints one `update · ` line per step, whether the
-   checkout was put back among them, and exits non-zero on any refusal or a failed upgrade."
-  [& _]
+(defn- update-cmd*
+  "update's steps, from resolving the clutch's paths to its last line: answers the exit code."
+  []
   (let [ps (release/paths)
         r  (release/with-upgrade-lock
             ps
@@ -500,9 +507,27 @@
                  (nil? cur)    (do (line! "update REFUSED · no release is installed: core/current names none") 1)
                  (nil? source) (do (line! (str "update REFUSED · the release " cur " records no source checkout")) 1)
                  :else         (update* source))))]
-    (cond
-      (map? r) (do (line! (str "update REFUSED · " (:refused r))) (System/exit 1))
-      (pos? r) (System/exit r))))
+    (if (map? r)
+      (do (line! (str "update REFUSED · " (:refused r))) 1)
+      r)))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} update
+  "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
+   release records — onto origin's main and upgrade the clutch from it: under the upgrade lock,
+   fetch origin there, refuse while the checkout is no jj repository or its own changes above
+   origin's main touch a part a release copies, rebase its working copy onto main@origin
+   (`jj/rebase-onto-main!`, which undoes itself when it fails), then run nido:core:upgrade in it as
+   a child, under the hold. When that upgrade exits non-zero, revert the rebase's own operation, so
+   the checkout holds again what it held before. Prints one `update · ` line per step, whether the
+   checkout was put back among them, and exits non-zero on any refusal or a failed upgrade. No
+   throw escapes it, its clutch's resolution included: one its steps did not answer prints an
+   `update REFUSED · ` line [update-reported-after-the-restart]."
+  [& _]
+  (let [code (try (update-cmd*)
+                  (catch Exception e
+                    (line! (str "update REFUSED · the update failed: " (or (ex-message e) (str (class e)))))
+                    1))]
+    (when (pos? code) (exit! code))))
 
 (defn- gib [n] (format "%.1fG" (/ (double n) 1024 1024 1024)))
 
