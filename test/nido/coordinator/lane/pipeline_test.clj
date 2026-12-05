@@ -367,6 +367,19 @@
           (is (nil? (:next r)))
           (is (re-find #"does not read" (:why r))))))))
 
+(deftest a-rebase-record-leaves-a-young-workstream-placeable
+  ;; :rebased and :rebase-failed record a unit's base, not the work: a ledger holding only them is
+  ;; as empty of the work as one holding none [rebase-owed-is-state]
+  (with-tmp
+    (fn [_]
+      (doseq [[kind body] [[:rebased {:format :rebased :unit "u1" :onto "c2"}]
+                           [:rebase-failed {:format :rebase-failed :unit "u1" :onto "c2" :reason "main is broken"}]]]
+        (let [[id add!] (ledger)]
+          (add! kind body)
+          (let [r (p/of :brian id)]
+            (is (= :intake (:at r)) (str kind " alone is not illegible"))
+            (is (some? (:next r)))))))))
+
 (deftest an-absent-workstream-refuses-by-name
   (with-tmp
     (fn [_]

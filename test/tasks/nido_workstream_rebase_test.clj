@@ -43,7 +43,8 @@
                    change/rebase-onto! (fn [_# _# c#] (swap! ~wc assoc :rebased-onto c# :holds #{"c1" c#})
                                          {:conflicts (:conflicts @~wc)})
                    change/abandon-rebase! (fn [_# _#] (swap! ~wc assoc :abandoned? true :holds #{"c1"})
-                                            {:restored (:rebased-onto @~wc)})]
+                                            {:restored (:rebased-onto @~wc)})
+                   change/rebase-standing (fn [_# _#] {:onto (when-not (:abandoned? @~wc) (:rebased-onto @~wc))})]
        ~@body)))
 
 (deftest it-runs-only-in-a-unit-s-turn
@@ -92,13 +93,20 @@
       (swap! wc assoc :holds #{"c1" "c2"} :rebased-onto "c2")
       (is (= {:restored "c2"} (rebase {:abandon true} env)))
       (is (empty? @sent))))
-  (testing "no rebase abandoned: no attempt names a commit, so no failure is recorded"
+  (testing "a restoration that failed: the rebase still stands, so no failure is recorded"
     (with-turn [(state :base "c1") wc sent]
-      (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "no rebase of u1 is recorded"})]
+      (swap! wc assoc :holds #{"c2"} :rebased-onto "c2")
+      (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "the arc of u1 stands on x after the undo"})]
         (is (= :failed (outcome (rebase {:abandon true :reason "x"} env))))
         (is (empty? @sent)))))
-  (testing "abandoned by an earlier call: the failure is recorded onto the commit that call tried"
+  (testing "the standing rebase cannot be read: no failure is recorded"
     (with-turn [(state :base "c1") wc sent]
+      (with-redefs [change/rebase-standing (fn [_ _] {:failed "unreadable"})]
+        (is (= :failed (outcome (rebase {:abandon true :reason "x"} env))))
+        (is (empty? @sent)))))
+  (testing "abandoned by an earlier call: the failure is recorded onto the commit owed, which it tried"
+    (with-turn [(state :base "c1") wc sent]
+      (swap! wc assoc :rebased-onto "c2" :abandoned? true)
       (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "no rebase of u1 is recorded" :abandoned "c2"})]
         (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "x"} env)))
         (is (= [{:command :record-rebase-failed :onto "c2"}] (map #(select-keys % [:command :onto]) @sent))))))
@@ -159,3 +167,23 @@
                   change/rebase-onto!   (fn [_ s _] (swap! asked conj s) {:conflicts []})]
       (rebase {} env)
       (is (= [{:name "nido" :path "/home/me/Code/nido"}] @asked)))))
+
+(deftest a-rebase-refused-before-it-changed-anything-has-its-failure-recorded
+  ;; [rebase-turn-contract]: a unit that cannot finish records the failure, so it is not directed onto
+  ;; the same commit again — also when the rebase was refused before it changed the arc
+  (testing "nothing was recorded to abandon: the failure is recorded onto the commit owed"
+    (with-turn [(state :base "c1") wc sent]
+      (with-redefs [change/rebase-onto! (fn [_ _ _] {:failed "jj git fetch failed: origin unreachable"})]
+        (is (= :failed (outcome (rebase {} env))))
+        (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "main unreachable"} env)))
+        (is (not (:abandoned? @wc)) "nothing was abandoned")
+        (is (= [{:command :record-rebase-failed :unit "u1" :onto "c2" :reason "main unreachable"}]
+               (map #(select-keys % [:command :unit :onto :reason]) @sent))))))
+  (testing "the rebase standing is the one the unit was recorded brought onto: it is kept, never undone"
+    (with-turn [(state :base "c1") wc sent]
+      (swap! wc assoc :rebased-onto "c1")
+      (with-redefs [change/rebase-onto! (fn [_ _ _] {:failed "commit c2 is not known to the repository"})]
+        (rebase {} env)
+        (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "c2 cannot be fetched"} env)))
+        (is (not (:abandoned? @wc)) "the recorded rebase onto c1 stands")
+        (is (= [{:command :record-rebase-failed :onto "c2"}] (map #(select-keys % [:command :onto]) @sent)))))))

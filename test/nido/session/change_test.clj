@@ -671,3 +671,23 @@
             (is (= {:restored m} (change/abandon-rebase! :nido s)))
             (is (false? (:holds? (change/holds? :nido s m))) "and undone there"))))
       (finally (fs/delete-tree (fs/parent wt))))))
+
+(deftest two-working-copies-of-one-name-keep-their-own-undo
+  ;; [rebase-is-undoable]: the record of a rebase is the working copy's, never shared by name
+  (let [wt1 (repo!) wt2 (repo!)]
+    (try
+      (with-home [_]
+        (let [s1 {:name "work" :path wt1} s2 {:name "work" :path wt2}
+              b1 (rev wt1 "@") b2 (rev wt2 "@")
+              m1 (move-main! wt1 "m.txt" "m\n")
+              m2 (move-main! wt2 "n.txt" "n\n")]
+          (is (= {:conflicts []} (change/rebase-onto! :nido s1 m1)))
+          (is (= {:conflicts []} (change/rebase-onto! :nido s2 m2)))
+          (is (= {:onto m1} (change/rebase-standing :nido s1)))
+          (is (= {:restored m1} (change/abandon-rebase! :nido s1)) "the first's own rebase is undone")
+          (is (= b1 (rev wt1 "@")) "back on the commit it had")
+          (is (= {:onto nil} (change/rebase-standing :nido s1)))
+          (is (= {:onto m2} (change/rebase-standing :nido s2)) "the second's record is untouched")
+          (is (= {:restored m2} (change/abandon-rebase! :nido s2)))
+          (is (= b2 (rev wt2 "@")))))
+      (finally (fs/delete-tree (fs/parent wt1)) (fs/delete-tree (fs/parent wt2))))))

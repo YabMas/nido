@@ -160,6 +160,12 @@
      commits again, else {:failed reason}, never a throw."
     {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
                  [:or [:map [:restored :string]] [:map [:failed :string]]]]})
+  (Operation rebase-standing
+    "The commit the session's last rebase-onto! was made onto while it is not abandoned — {:onto
+     commit} — {:onto nil} when no rebase of it stands to abandon, or {:failed reason} when that
+     could not be read, never a throw. Changes nothing."
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
+                 [:or [:map [:onto [:maybe :string]]] [:map [:failed :string]]]]})
   (Operation revert!
     "Throw the session's unlanded change away, leaving its working copy empty on origin's main."
     {:signature [:=> [:catn [:project :any] [:session :string]] :any]})

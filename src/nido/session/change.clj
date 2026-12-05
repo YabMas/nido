@@ -248,10 +248,15 @@
   (str "(" arc ") ~ ::(working_copies() ~ @)"))
 
 (defn- rebase-record-path
-  "Where the commits `session`'s arc had before its last `rebase-onto!` are kept: under the home,
-   outside every worktree."
-  [project session]
-  (fs/path (core/nido-root) "rebases" (name project) (str session ".edn")))
+  "Where the commits the arc of the working copy at `dir` had before its last `rebase-onto!` are
+   kept: under the home, outside every worktree, keyed by that working copy's canonical path — so
+   two sessions of one name at different paths never share a record."
+  [project dir]
+  (let [wc  (str (fs/canonicalize dir))
+        sha (->> (.digest (java.security.MessageDigest/getInstance "SHA-256") (.getBytes wc "UTF-8"))
+                 (map #(format "%02x" (bit-and % 0xff)))
+                 (apply str))]
+    (fs/path (core/nido-root) "rebases" (name project) (str (fs/file-name wc) "-" (subs sha 0 16) ".edn"))))
 
 (defn- rebase-record
   "What the record at `rec` keeps, or nil when there is none."
@@ -291,7 +296,7 @@
           ;; record is the only way back to the arc before it unresolved, so it is never replaced —
           ;; the way out is abandoning it, or resolving them
           _      (when jj?
-                   (let [{:keys [before onto]} (rebase-record (rebase-record-path project session))]
+                   (let [{:keys [before onto]} (rebase-record (rebase-record-path project dir))]
                      (when-let [left (and before onto (seq (conflicts dir (own (arc-over onto)))))]
                        (throw (ex-info (str "the rebase of " session " onto " onto " still holds conflicts in "
                                             (str/join ", " left)
@@ -317,7 +322,7 @@
           changes (when jj? (lines (jj! dir "log" "--no-graph" "-r" arc "-T" "change_id ++ \"\\n\"")))
           ;; the other workspaces' working copies, so the ones the rewrite carries along are known
           wcs    (when jj? (other-workspaces dir))
-          rec    (rebase-record-path project session)
+          rec    (rebase-record-path project dir)
           prior  (when (fs/exists? rec) (slurp (str rec)))
           refused! (fn [e]
                      ;; a rebase that never happened leaves the record as it found it
@@ -389,7 +394,7 @@
   [project session]
   (let [dir  (worktree project session)
         session (session-name session)
-        rec  (rebase-record-path project session)
+        rec  (rebase-record-path project dir)
         {:keys [before onto vcs stash heads bookmarks] :as kept}
         (when (fs/exists? rec) (edn/read-string (slurp (str rec))))]
     (when-not before
@@ -481,6 +486,17 @@
    rebase is abandoned already fails, naming the commit it tried as `:abandoned`."
   [project session]
   (try {:restored (abandon-rebase* project session)}
+       (catch Exception e (failed e))))
+
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]]]
+                        [:or [:map [:onto [:maybe :string]]] [:map [:failed :string]]]]}
+  rebase-standing
+  "The commit the last `rebase-onto!` of `session` was made onto, while it is not abandoned — {:onto
+   commit} — {:onto nil} when no rebase of it stands to abandon, or {:failed reason} when that
+   could not be read; never a throw. Changes nothing."
+  [project session]
+  (try (let [{:keys [before onto]} (rebase-record (rebase-record-path project (worktree project session)))]
+         {:onto (when before onto)})
        (catch Exception e (failed e))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :any]}

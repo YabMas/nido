@@ -83,13 +83,14 @@
 (def status-kinds
   "Entry kinds that record a decision about a workstream's status — settled, reopened, put at a
    stage, findings resolved, born a one-off, the pipeline activated, a Notion status seen, a
-   conductor's answer to a hand-back — rather than a record of the work. They are the ledger's copy of what used to be overwritten in place.
+   conductor's answer to a hand-back, a unit brought onto a moved main or failing to be — rather
+   than a record of the work. They are the ledger's copy of what used to be overwritten in place.
 
    Kept apart because the work's own records are what everything asking `what happened last`
    means: a close appended after a completed implementation must not become the answer to
    `how did the merge run end`."
   #{:closed :reopened :stage-set :findings-resolved :scratch :activated :deactivated :paused :resumed :notion-status
-    :conduct-decision :drain :slice})
+    :conduct-decision :drain :slice :rebased :rebase-failed})
 
 (defn ^{:malli/schema [:=> [:cat :Workstream] [:maybe :map]]}
   newest-record
