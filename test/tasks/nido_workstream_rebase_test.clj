@@ -13,6 +13,11 @@
 (defn- rebase [opts e]
   (binding [nw/*rebase-env* e] (nw/rebase* opts)))
 
+(defn- outcome
+  "The kind of outcome `o` is: the one key the verb's answer is tagged by."
+  [o]
+  (some #(when (contains? o %) %) [:conflicts :restored :recorded :refused :failed]))
+
 (defn- state
   "A workstream with unit u1 in project p, p's main noted at c2, and u1's base `base`, its failed
    attempt `failed`."
@@ -42,35 +47,35 @@
        ~@body)))
 
 (deftest it-runs-only-in-a-unit-s-turn
-  (is (= 2 (rebase {} {})))
-  (is (= 2 (rebase {} {"NIDO_CORE_WS" "nido/ws-1"}))))
+  (is (= :refused (outcome (rebase {} {}))))
+  (is (= :refused (outcome (rebase {} {"NIDO_CORE_WS" "nido/ws-1"})))))
 
 (deftest it-rebases-onto-the-commit-owed
   (with-turn [(state :base "c1") wc sent]
-    (is (= 0 (rebase {} env)))
+    (is (= {:conflicts []} (rebase {} env)))
     (is (= "c2" (:rebased-onto @wc)))
     (is (empty? @sent) "a rebase records nothing by itself")))
 
 (deftest a-rebase-that-was-refused-is-not-reported-as-one
   (with-turn [(state :base "c1") wc sent]
     (with-redefs [change/rebase-onto! (fn [_ _ _] {:failed "git rebase onto c2 was refused"})]
-      (is (= 1 (rebase {} env)))
+      (is (= :failed (outcome (rebase {} env))))
       (is (empty? @sent)))))
 
 (deftest a-record-needs-the-owed-commit-held-with-no-conflict
   (testing "not held"
     (with-turn [(state :base "c1") wc sent]
-      (is (= 1 (rebase {:record true} env)))
+      (is (= :refused (outcome (rebase {:record true} env))))
       (is (empty? @sent))))
   (testing "held, conflicts remain"
     (with-turn [(state :base "c1") wc sent]
       (swap! wc assoc :holds #{"c2"} :conflicts ["a.txt"])
-      (is (= 1 (rebase {:record true} env)))
+      (is (= :refused (outcome (rebase {:record true} env))))
       (is (empty? @sent))))
   (testing "held and clean: :record-rebase for the turn's unit onto the noted main"
     (with-turn [(state :base "c1") wc sent]
       (swap! wc assoc :holds #{"c2"})
-      (is (= 0 (rebase {:record true} env)))
+      (is (= {:recorded :record-rebase} (rebase {:record true} env)))
       (is (= [{:command :record-rebase :unit "u1" :onto "c2"}]
              (map #(select-keys % [:command :unit :onto]) @sent))))))
 
@@ -78,39 +83,40 @@
   (testing "abandoned with a reason: the arc is restored, then the failure recorded onto the commit tried"
     (with-turn [(state :base "c1") wc sent]
       (swap! wc assoc :holds #{"c2"} :rebased-onto "c2")
-      (is (= 0 (rebase {:abandon true :reason "main's checks fail"} env)))
+      (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "main's checks fail"} env)))
       (is (:abandoned? @wc))
       (is (= [{:command :record-rebase-failed :unit "u1" :onto "c2" :reason "main's checks fail"}]
              (map #(select-keys % [:command :unit :onto :reason]) @sent)))))
   (testing "abandoned without a reason records nothing (the unit asks the person instead)"
     (with-turn [(state :base "c1") wc sent]
-      (is (= 0 (rebase {:abandon true} env)))
+      (swap! wc assoc :holds #{"c1" "c2"} :rebased-onto "c2")
+      (is (= {:restored "c2"} (rebase {:abandon true} env)))
       (is (empty? @sent))))
   (testing "no rebase abandoned: no attempt names a commit, so no failure is recorded"
     (with-turn [(state :base "c1") wc sent]
       (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "no rebase of u1 is recorded"})]
-        (is (= 1 (rebase {:abandon true :reason "x"} env)))
+        (is (= :failed (outcome (rebase {:abandon true :reason "x"} env))))
         (is (empty? @sent)))))
   (testing "abandoned by an earlier call: the failure is recorded onto the commit that call tried"
     (with-turn [(state :base "c1") wc sent]
       (with-redefs [change/abandon-rebase! (fn [_ _] {:failed "no rebase of u1 is recorded" :abandoned "c2"})]
-        (is (= 0 (rebase {:abandon true :reason "x"} env)))
+        (is (= {:recorded :record-rebase-failed} (rebase {:abandon true :reason "x"} env)))
         (is (= [{:command :record-rebase-failed :onto "c2"}] (map #(select-keys % [:command :onto]) @sent))))))
   (testing "a working copy still holding the commit tried records no failure"
     (with-turn [(state :base "c1") wc sent]
       (with-redefs [change/abandon-rebase! (fn [_ _] {:restored "c2"})]
         (swap! wc assoc :holds #{"c2"})
-        (is (= 1 (rebase {:abandon true :reason "x"} env)))
+        (is (= :refused (outcome (rebase {:abandon true :reason "x"} env))))
         (is (empty? @sent)))))
   (testing "main moved past the attempt: no failure is recorded, never onto c3, which no rebase tried"
     (with-turn [(assoc (state :base "c1") :mains {"p" {:commit "c3" :observed-at 2}}) wc sent]
       (swap! wc assoc :rebased-onto "c2" :holds #{"c1" "c2"})
-      (is (= 1 (rebase {:abandon true :reason "x"} env)))
+      (is (= :refused (outcome (rebase {:abandon true :reason "x"} env))))
       (is (empty? @sent))))
   (testing "a unit owing nothing records no failure"
     (with-turn [(state :base "c1" :failed "c2") wc sent]
       (swap! wc assoc :rebased-onto "c2")
-      (is (= 1 (rebase {:abandon true :reason "x"} env)))
+      (is (= :refused (outcome (rebase {:abandon true :reason "x"} env))))
       (is (empty? @sent)))))
 
 (deftest a-main-that-returns-to-a-commit-is-recorded-anew
@@ -120,5 +126,26 @@
       (with-turn [(assoc-in (state :base "c1") [:mains "p" :observed-at] observed) wc sent]
         (swap! wc assoc :holds #{"c2"})
         (with-redefs [core-client/command! (fn [_ k _] (swap! keys conj k) {:events [{}]})]
-          (is (= 0 (rebase {:record true} env))))))
+          (is (= {:recorded :record-rebase} (rebase {:record true} env))))))
     (is (= 2 (count (distinct @keys))) "each observation of c2 is its own record")))
+
+(deftest every-failure-is-answered-never-thrown
+  (testing "the core refuses the record: answered as refused, by the core"
+    (with-turn [(state :base "c1") wc sent]
+      (swap! wc assoc :holds #{"c2"})
+      (with-redefs [core-client/command! (fn [_ _ _] {:refused {:reason :unit-not-open}})]
+        (is (= :refused (outcome (rebase {:record true} env)))))))
+  (testing "the core gives no answer: answered as failed"
+    (with-turn [(state :base "c1") wc sent]
+      (swap! wc assoc :holds #{"c2"})
+      (with-redefs [core-client/command! (fn [_ _ _] {:error "socket closed"})]
+        (is (= :failed (outcome (rebase {:record true} env)))))))
+  (testing "the read of the working copy fails: no record, answered as failed"
+    (with-turn [(state :base "c1") wc sent]
+      (with-redefs [change/holds? (fn [_ _ _] {:failed "fetch refused"})]
+        (is (= :failed (outcome (rebase {:record true} env))))
+        (is (empty? @sent)))))
+  (testing "anything that throws underneath is answered as failed, never thrown"
+    (with-turn [(state :base "c1") wc sent]
+      (with-redefs [change/rebase-onto! (fn [_ _ _] (throw (ex-info "boom" {})))]
+        (is (= :failed (outcome (rebase {} env))))))))

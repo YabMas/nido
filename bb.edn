@@ -809,7 +809,8 @@
   nido:workstream:rebase
   {:doc "The unit's seat verb for the rebase its workstream owes it onto a moved main, run in a unit's turn the core started: rebase onto the owed commit and print the conflicted paths; [:abandon true] return the arc to its commits before the rebase, and with [:reason <why>] record the failed attempt so it is not tried onto that commit again; [:record true] record the rebase once the working copy holds the noted main with no conflict left."
    :requires ([tasks.nido-workstream :as nido-workstream] [nido.platform.task-args :as task-args])
-   :task (System/exit (nido-workstream/rebase* (second (task-args/split-args *command-line-args* #{:reason}))))}
+   :task (System/exit (let [o (nido-workstream/rebase* (second (task-args/split-args *command-line-args* #{:reason})))]
+                        (if (or (:failed o) (:refused o)) 1 0)))}
 
   nido:workstream:show
   {:requires ([tasks.nido-workstream :as nido-workstream])

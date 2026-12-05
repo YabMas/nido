@@ -1104,81 +1104,124 @@
   [{:keys [key unit observed]} command what]
   (core-client/command! key (str "rebase/" key "/" unit "/" observed "/" (:onto command) "/" what) command))
 
-(defn- say-outcome! [o done]
+(defn- recorded
+  "The outcome of committing a record: {:recorded kind} once the core accepts it, {:refused why}
+   when it refuses it, {:failed why} when it gives no answer."
+  [o kind]
   (cond
-    (contains? o :events)  (do (println done) 0)
-    (contains? o :refused) (do (println "refused by the core:" (pr-str (:refused o))) 1)
-    :else                  (do (println "the core gave no answer:" (pr-str (or (:error o) o))) 1)))
+    (contains? o :events)  {:recorded kind}
+    (contains? o :refused) {:refused (str "refused by the core: " (pr-str (:refused o)))}
+    :else                  {:failed (str "the core gave no answer: " (pr-str (or (:error o) o)))}))
+
+(defn- say!
+  "Print `done` when `outcome` is a success — a failure is printed once, by `rebase*`; answer it."
+  [outcome done]
+  (when-not (or (:failed outcome) (:refused outcome)) (println done))
+  outcome)
 
 (def ^:dynamic ^:private *rebase-env*
   "The environment `rebase*` reads the turn it runs in from: the process's, which a test rebinds."
   (System/getenv))
 
-(defn ^{:malli/schema [:=> [:cat :map] :any]}
+(defn- rebase-record!
+  "`:record true`: :record-rebase onto the noted main, only once the working copy holds it with no
+   conflict left in the arc's own commits."
+  [{:keys [project session noted unit] :as t}]
+  (if (nil? noted)
+    {:refused (str "nothing to record: no main is noted for " project)}
+    (let [h (change/holds? project session noted)]
+      (cond
+        (:failed h) {:failed (str "not recorded: " (:failed h))}
+        (not (:holds? h))
+        {:refused (str "not recorded: the working copy does not hold " noted " — run the rebase first")}
+        :else
+        ;; held already, so this rebases nothing: it answers the conflicts still left in the arc's
+        ;; own commits — another workspace's are its own to resolve
+        (let [r (change/rebase-onto! project session noted)]
+          (cond
+            (:failed r)          {:failed (str "not recorded: " (:failed r))}
+            (seq (:conflicts r)) {:refused (str "not recorded: conflicts remain — " (str/join ", " (:conflicts r)))}
+            :else
+            (say! (recorded (rebase-command! t {:command :record-rebase :unit unit :onto noted
+                                                :at (clock/now-iso)} "record")
+                            :record-rebase)
+                  (str "recorded: " unit " rebased onto " noted))))))))
+
+(defn- rebase-abandon!
+  "`:abandon true`, with `:reason` the failure's record: the failure is recorded onto the commit the
+   abandoned rebase tried, and only while that is still the commit owed — main may have moved since,
+   and no attempt was made onto the newer — and once the arc is restored."
+  [{:keys [project session owed unit] :as t} reason]
+  (let [{:keys [restored abandoned] :as a} (change/abandon-rebase! project session)
+        ;; abandoned already, by an earlier call: the commit it tried
+        tried (or restored abandoned)]
+    (when restored (println "abandoned: the arc is back on the commits it had before the rebase"))
+    (cond
+      (str/blank? (str reason)) a
+      ;; a restoration that failed, or no rebase to abandon: no failure is recorded over it
+      (nil? tried)
+      {:failed (str "no failure recorded: " (:failed a))}
+      (not= tried owed)
+      {:refused (str "no failure recorded: the rebase tried " tried " but the unit owes " (or owed "no rebase") " now")}
+      :else
+      (let [h (change/holds? project session tried)]
+        (cond
+          (:failed h) {:failed (str "no failure recorded: " (:failed h))}
+          (:holds? h)
+          {:refused (str "no failure recorded: the working copy still holds " tried " — the rebase is still applied")}
+          :else
+          (say! (recorded (rebase-command! t {:command :record-rebase-failed :unit unit :onto tried
+                                              :reason (str reason) :at (clock/now-iso)} "failed")
+                          :record-rebase-failed)
+                (str "recorded: the rebase onto " tried " failed — not tried onto it again")))))))
+
+(defn- rebase-run!
+  "No flag: rebase the unit's arc onto the commit owed, naming the conflicts left."
+  [{:keys [project session noted owed unit]}]
+  (if-not owed
+    {:refused (str "no rebase owed: " unit " is on " (or noted "its project's main") " already, or its attempt on it failed")}
+    (let [r (change/rebase-onto! project session owed)]
+      (cond
+        (:failed r) {:failed (str "not rebased: " (:failed r))}
+        (seq (:conflicts r))
+        (do (println (str "rebased onto " owed " — conflicted, resolve each:\n  " (str/join "\n  " (:conflicts r))))
+            r)
+        :else
+        (do (println "rebased onto" owed "— no conflicts. Run the project's checks, then record it with :record true.")
+            r)))))
+
+(defn ^{:malli/schema [:=> [:catn [:opts :map]]
+                        [:or [:map [:conflicts [:vector :string]]]
+                             [:map [:restored :string]]
+                             [:map [:recorded :keyword]]
+                             [:map [:refused :string]]
+                             [:map [:failed :string]]]]}
   rebase*
   "The unit's one seat verb for a rebase onto the main its workstream owes it, for the workstream
-   and unit of the core turn it runs in [rebase-recorded-by-the-unit]. Answers the exit code.
+   and unit of the core turn it runs in [rebase-recorded-by-the-unit]. One step a call, answering
+   and printing its outcome — {:conflicts paths}, {:restored commit}, {:recorded kind}, or a
+   {:refused why} for a record it did not issue or the core refused, {:failed why} for a fetch,
+   rebase or restoration that failed; never a throw.
      (no flag)                  rebase the unit's arc onto the owed commit and print the conflicted paths
      :abandon true              return the arc to the commits it had before the rebase
      :abandon true :reason <s>  ...and record the failed attempt — :record-rebase-failed onto the commit
                                 the abandoned rebase tried, with that reason — once the arc no longer
                                 holds it, so it is not tried onto that commit again
      :record true               record the rebase — :record-rebase onto the noted main — only once the
-                                working copy holds it with no conflict left"
+                                working copy holds it with no conflict left in the arc's own commits"
   [{:keys [abandon reason record]}]
-  (let [env *rebase-env*]
-   (if-let [{:keys [project session noted owed] :as t} (rebase-turn env)]
-     (cond
-       record
-       (cond
-         (nil? noted)
-         (do (println "nothing to record: no main is noted for" project) 1)
-         (not (:holds? (change/holds? project session noted)))
-         (do (println "not recorded: the working copy does not hold" noted "— run the rebase first") 1)
-         ;; held already, so this rebases nothing: it answers the conflicts still left
-         (seq (:conflicts (change/rebase-onto! project session noted)))
-         (do (println "not recorded: conflicts remain —" (str/join ", " (:conflicts (change/rebase-onto! project session noted)))) 1)
-         :else
-         (say-outcome! (rebase-command! t {:command :record-rebase :unit (:unit t) :onto noted
-                                           :at (clock/now-iso)} "record")
-                       (str "recorded: " (:unit t) " rebased onto " noted)))
-
-       abandon
-       ;; the failure is recorded onto the commit the abandoned rebase tried, and only while that is
-       ;; still the commit owed: main may have moved since, and no attempt was made onto the newer
-       (let [{:keys [restored] :as a} (change/abandon-rebase! project session)
-             tried (if restored
-                     (do (println "abandoned: the arc is back on the commits it had before the rebase")
-                         restored)
-                     (do (println (:failed a))
-                         ;; abandoned already, by an earlier call: the commit it tried
-                         (:abandoned a)))]
-           (cond
-             (str/blank? (str reason)) 0
-             (nil? tried)
-             (do (println "no failure recorded: no rebase was abandoned, so no attempt names a commit") 1)
-             (not= tried owed)
-             (do (println "no failure recorded: the rebase tried" tried "but the unit owes" (or owed "no rebase") "now") 1)
-             (:holds? (change/holds? project session tried))
-             (do (println "no failure recorded: the working copy still holds" tried "— the rebase is still applied") 1)
-             :else
-             (say-outcome! (rebase-command! t {:command :record-rebase-failed :unit (:unit t) :onto tried
-                                               :reason (str reason) :at (clock/now-iso)} "failed")
-                           (str "recorded: the rebase onto " tried " failed — not tried onto it again"))))
-
-       :else
-       (if-not owed
-         (do (println "no rebase owed:" (:unit t) "is on" (or noted "its project's main") "already, or its attempt on it failed") 0)
-         (if-let [paths (let [r (change/rebase-onto! project session owed)]
-                          (when (:failed r) (println "not rebased:" (:failed r)))
-                          (:conflicts r))]
-           (do (if (seq paths)
-                 (println (str "rebased onto " owed " — conflicted, resolve each:\n  " (str/join "\n  " paths)))
-                 (println "rebased onto" owed "— no conflicts. Run the project's checks, then record it with :record true."))
-               0)
-           1)))
-     (do (println "nido:workstream:rebase runs only in a unit's turn the core started (NIDO_CORE_WS and NIDO_CORE_UNIT)")
-         2))))
+  (let [outcome (try
+                  (if-let [t (rebase-turn *rebase-env*)]
+                    (cond
+                      record  (rebase-record! t)
+                      abandon (rebase-abandon! t reason)
+                      :else   (rebase-run! t))
+                    {:refused "nido:workstream:rebase runs only in a unit's turn the core started (NIDO_CORE_WS and NIDO_CORE_UNIT)"})
+                  (catch Exception e
+                    {:failed (str "the rebase verb could not run: " (or (ex-message e) (str (class e))))}))]
+    (when-let [why (or (:failed outcome) (:refused outcome))]
+      (println why))
+    outcome))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   show-cmd [& args]
