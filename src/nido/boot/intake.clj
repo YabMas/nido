@@ -547,7 +547,7 @@
 (defn- rebase-workstreams
   "Every open core workstream with an open unit in `project` — whichever project the workstream
    itself is filed under, registered or not: the projects are read from the core's own keys — with
-   those units and their sessions' names: what lane-rebase notes a moved main on."
+   those units and their sessions' working copies: what lane-rebase notes a moved main on."
   [project]
   (let [p     (name project)
         filed (->> (core-client/value! (core-client/workstreams) :workstreams)
@@ -560,7 +560,11 @@
                :let [units (for [u (sort-by :id (vals (:units st)))
                                  :when (and (= :open (:status u)) (= p (str (:project u))))]
                              {:unit (:id u)
-                              :session (provision/session-name {:unit (:id u) :cwd (get-in u [:session :cwd])})})]
+                              ;; the unit's working copy where its cwd is recorded — an adopted
+                              ;; checkout's included — never rebuilt from the session's name
+                              :session (let [cwd (get-in u [:session :cwd])]
+                                         (cond-> {:name (provision/session-name {:unit (:id u) :cwd cwd})}
+                                           cwd (assoc :path cwd)))})]
                :when (seq units)]
            {:ws k :units (vec units)}))))
 

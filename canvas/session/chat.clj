@@ -136,8 +136,11 @@
   (Operation holds?
     "Whether the session's working copy already contains `commit`, fetching it first when the
      repository does not know it — {:holds? b}, or {:failed reason} when the fetch or the read
-     fails, never a throw."
-    {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]]
+     fails, never a throw. The session is named, or given as {:name :path} when its working copy
+     is recorded at :path — a unit's recorded cwd, an adopted checkout's included — which is then
+     the working copy the three rebase operations act on, never rebuilt from the project's
+     worktrees directory."
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
                  [:or [:map [:holds? :boolean]] [:map [:failed :string]]]]})
   (Operation rebase-onto!
     "Bring the session's unlanded arc onto the named commit — in a jj workspace or a plain git
@@ -147,7 +150,7 @@
      left, a rebase onto a commit the working copy does not hold answers {:failed reason},
      changing nothing and keeping the record of that earlier rebase. Never onto origin's main by
      another name: the commit it is handed is the one it rebases onto."
-    {:signature [:=> [:catn [:project :any] [:session :string] [:commit :string]]
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]] [:commit :string]]
                  [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]})
   (Operation abandon-rebase!
     "Return the session's arc to the commits it had before its last rebase-onto!, and put each
@@ -155,7 +158,7 @@
      rebase put it, back on the commit it had; it changes no other workspace or worktree of the
      repository — {:restored commit}, the commit that rebase tried, only once the arc holds those
      commits again, else {:failed reason}, never a throw."
-    {:signature [:=> [:catn [:project :any] [:session :string]]
+    {:signature [:=> [:catn [:project :any] [:session [:or :string [:map [:name :string] [:path {:optional true} :string]]]]]
                  [:or [:map [:restored :string]] [:map [:failed :string]]]]})
   (Operation revert!
     "Throw the session's unlanded change away, leaving its working copy empty on origin's main."

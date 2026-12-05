@@ -656,3 +656,18 @@
           (let [m2 (move-main! wt "n.txt" "n\n")]
             (is (= {:conflicts []} (change/rebase-onto! :nido "s" m2))
                 "and the other workspace's conflict does not hold the arc's next rebase")))))))
+
+(deftest a-working-copy-recorded-at-a-path-is-the-one-acted-on
+  ;; a unit's recorded cwd — an adopted checkout outside the worktrees dir included — is its working
+  ;; copy: never rebuilt from the session's name
+  (let [wt (repo!)]
+    (try
+      (with-home [_]
+        (let [s {:name "not-under-the-worktrees-dir" :path wt}]
+          (is (= {:holds? true} (change/holds? :nido s (rev wt "main@origin"))))
+          (let [m (move-main! wt "m.txt" "m\n")]
+            (is (= {:conflicts []} (change/rebase-onto! :nido s m)))
+            (is (:holds? (change/holds? :nido s m)) "the rebase was made in that working copy")
+            (is (= {:restored m} (change/abandon-rebase! :nido s)))
+            (is (false? (:holds? (change/holds? :nido s m))) "and undone there"))))
+      (finally (fs/delete-tree (fs/parent wt))))))

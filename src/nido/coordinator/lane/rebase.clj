@@ -5,7 +5,7 @@
    its conductor directs the unit onto it [every-open-workstream-noted]. Which units already hold
    the new main is asked of each unit's working copy (`session-change/holds?`), never assumed. It
    reaches the core only through the functions boot hands it:
-     :workstreams (fn [project]) -> [{:ws core-key :units [{:unit id :session name}]}], every open
+     :workstreams (fn [project]) -> [{:ws core-key :units [{:unit id :session s}]}], every open
                   core workstream with an open unit in the project, and those units
      :note!       (fn [ws event-id command]) -> the core's answer to `command` on `ws`, keyed by
                   the event and the workstream, so a run again commits nothing twice"

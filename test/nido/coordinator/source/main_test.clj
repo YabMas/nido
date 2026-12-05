@@ -86,7 +86,10 @@
         (let [moved (sh! seed "git" "rev-parse" "HEAD")
               refs  (sh! co "git" "show-ref")]
           (is (= {:commit moved} (#'src/read-tip co)) "the remote's main, newer than the checkout knows")
-          (is (= refs (sh! co "git" "show-ref")) "no ref of the checkout moved")))
+          (is (= refs (sh! co "git" "show-ref")) "no ref of the checkout moved")
+          (sh! co "git" "remote" "set-url" "origin" "../origin.git")
+          (is (= {:commit moved} (#'src/read-tip co))
+              "a remote named relative to the checkout is read from the checkout, not the daemon's cwd")))
       (is (= :no-checkout (:error (#'src/read-tip nil))))
       (finally (fs/delete-tree root)))))
 

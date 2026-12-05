@@ -639,9 +639,11 @@
                                                                  "u2" (unit "u2" "brian" :merged)})
                                         "brian/ws-b" (st :units {"u3" (unit "u3" "nido" :open)})
                                         "brian/ws-c" (st :closed? true :units {"u4" (unit "u4" "brian" :open)})}
-                               "nido"  {"nido/ws-d" (st :units {"u5" (unit "u5" "brian" :open)})}
+                               ;; an adopted unit: its working copy is the checkout recorded as its cwd
+                               "nido"  {"nido/ws-d" (st :units {"u5" (assoc-in (unit "u5" "brian" :open)
+                                                                                [:session :cwd] "/home/me/Code/nido")})}
                                "gone"  {"gone/ws-e" (st :units {"u6" (unit "u6" "brian" :open)})})})]
-      (is (= [{:ws "brian/ws-a" :units [{:unit "u1" :session "u1"}]}
-              {:ws "gone/ws-e" :units [{:unit "u6" :session "u6"}]}
-              {:ws "nido/ws-d" :units [{:unit "u5" :session "u5"}]}]
+      (is (= [{:ws "brian/ws-a" :units [{:unit "u1" :session {:name "u1" :path "/wt/u1"}}]}
+              {:ws "gone/ws-e" :units [{:unit "u6" :session {:name "u6" :path "/wt/u6"}}]}
+              {:ws "nido/ws-d" :units [{:unit "u5" :session {:name "nido" :path "/home/me/Code/nido"}}]}]
              (#'intake/rebase-workstreams :brian))))))

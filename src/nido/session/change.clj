@@ -41,8 +41,21 @@
   [rev]
   (str "heads(::(" rev ") ~ (" hollow "))"))
 
-(defn- worktree [project session]
-  (:wt-path (lifecycle/session-coords session {:project (name project)})))
+(defn- worktree
+  "The working copy of `session` — a session's name, or {:name :path} for one whose working copy
+   is recorded at `:path` (a unit's recorded cwd, an adopted checkout's included), which is then
+   the working copy itself, never rebuilt from the project's worktrees dir."
+  [project session]
+  (if (map? session)
+    (:wt-path (lifecycle/session-coords (:name session)
+                                        (cond-> {:project (name project)}
+                                          (:path session) (assoc :path (:path session)))))
+    (:wt-path (lifecycle/session-coords session {:project (name project)}))))
+
+(defn- session-name
+  "The name of `session`, as `worktree` takes it."
+  [session]
+  (if (map? session) (:name session) session))
 
 (defn- jj! [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir dir :continue true :out :string :err :string}
@@ -200,12 +213,13 @@
   (cond-> {:failed (or (ex-message e) (str (class e)))}
     (:abandoned (ex-data e)) (assoc :abandoned (:abandoned (ex-data e)))))
 
-(defn ^{:malli/schema [:=> [:cat :any :string :string]
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
                         [:or [:map [:holds? :boolean]] [:map [:failed :string]]]]}
   holds?
   "Whether `session`'s working copy already contains `commit`, fetching it first when the
    repository does not know it — {:holds? b} — or {:failed reason} when the fetch or the read
-   failed; never a throw."
+   failed; never a throw. `session` is a name, or {:name :path} for a working copy recorded at
+   `:path` (`worktree`), as for `rebase-onto!` and `abandon-rebase!`."
   [project session commit]
   (try (let [dir (worktree project session)]
          (fetch-unknown! dir commit)
@@ -254,7 +268,8 @@
 (defn- rebase-onto*
   "`rebase-onto!`'s work: the conflicted paths, or a throw naming why it could not."
   [project session commit]
-  (let [dir (worktree project session)]
+  (let [dir     (worktree project session)
+        session (session-name session)]
     (fetch-unknown! dir commit)
     (when-not (known? dir commit)
       (throw (ex-info (str "commit " commit " is not known to the repository, even after a fetch")
@@ -337,7 +352,7 @@
             :else (refused! (ex-info (str "git rebase onto " commit " was refused: " (str/trim (str err)))
                                      {:commit commit :exit exit :err err})))))))))
 
-(defn ^{:malli/schema [:=> [:cat :any :string :string]
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]] :string]
                         [:or [:map [:conflicts [:vector :string]]] [:map [:failed :string]]]]}
   rebase-onto!
   "Bring `session`'s unlanded arc onto `commit` — the commit named, fetched first when the
@@ -373,6 +388,7 @@
    the record so that a call again can finish it."
   [project session]
   (let [dir  (worktree project session)
+        session (session-name session)
         rec  (rebase-record-path project session)
         {:keys [before onto vcs stash heads bookmarks] :as kept}
         (when (fs/exists? rec) (edn/read-string (slurp (str rec))))]
@@ -455,7 +471,7 @@
     (spit (str rec) (pr-str {:onto onto}))
     onto))
 
-(defn ^{:malli/schema [:=> [:cat :any :string]
+(defn ^{:malli/schema [:=> [:cat :any [:or :string [:map [:name :string] [:path {:optional true} :string]]]]
                         [:or [:map [:restored :string]] [:map [:failed :string]]]]}
   abandon-rebase!
   "Return `session`'s arc to the commits it had before its last `rebase-onto!`, and put each other

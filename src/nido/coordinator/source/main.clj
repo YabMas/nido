@@ -41,7 +41,7 @@
     (if-let [store (first (project/stores dir))]
       (try
         (let [p    (process/process ["git" "--git-dir" store "ls-remote" "origin" main-ref]
-                                    {:out :string :err :string})
+                                    {:dir (str dir) :out :string :err :string})
               done (deref p read-timeout-ms ::timeout)]
           (cond
             (= ::timeout done)          (do (process/destroy-tree p) {:error :network :detail "ls-remote timed out"})

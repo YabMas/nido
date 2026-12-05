@@ -1092,7 +1092,11 @@
         (when u
           {:key k :ws-id ws-id :unit unit :state st
            :project (:project u)
-           :session (provision/session-name {:unit unit :cwd (get-in u [:session :cwd])})
+           ;; the unit's working copy where its cwd is recorded — an adopted checkout's included —
+           ;; never rebuilt from the session's name
+           :session (let [cwd (get-in u [:session :cwd])]
+                      (cond-> {:name (provision/session-name {:unit unit :cwd cwd})}
+                        cwd (assoc :path cwd)))
            :noted   (get-in st [:mains (:project u) :commit])
            :observed (get-in st [:mains (:project u) :observed-at])
            :owed    (:onto (first (filter #(= unit (:unit %)) (d/rebases-owed st))))})))))

@@ -38,7 +38,7 @@
                    core-client/command! (fn [k# key# c#] (is (= "nido/ws-1" k#)) (swap! ~sent conj c#)
                                           (let [[_# _# r#] (d/step (assoc ~st :identity {:project :nido}) c#)]
                                             (if r# {:refused r#} {:events [{}]})))
-                   change/holds?       (fn [p# s# c#] (is (= ["p" "u1"] [p# s#])) {:holds? (contains? (:holds @~wc) c#)})
+                   change/holds?       (fn [p# s# c#] (is (= ["p" {:name "u1" :path "/wt/u1"}] [p# s#])) {:holds? (contains? (:holds @~wc) c#)})
                    
                    change/rebase-onto! (fn [_# _# c#] (swap! ~wc assoc :rebased-onto c# :holds #{"c1" c#})
                                          {:conflicts (:conflicts @~wc)})
@@ -149,3 +149,13 @@
     (with-turn [(state :base "c1") wc sent]
       (with-redefs [change/rebase-onto! (fn [_ _ _] (throw (ex-info "boom" {})))]
         (is (= :failed (outcome (rebase {} env))))))))
+
+(deftest an-adopted-unit-is-rebased-in-the-working-copy-recorded-as-its-cwd
+  ;; a unit the cut-over adopted works in a checkout outside the worktrees dir: the verb acts on
+  ;; that checkout, never on one rebuilt from the session's name
+  (let [st    (assoc-in (state :base "c1") [:units "u1" :session :cwd] "/home/me/Code/nido")
+        asked (atom [])]
+    (with-redefs [core-client/state     (fn [_] {:state st})
+                  change/rebase-onto!   (fn [_ s _] (swap! asked conj s) {:conflicts []})]
+      (rebase {} env)
+      (is (= [{:name "nido" :path "/home/me/Code/nido"}] @asked)))))
