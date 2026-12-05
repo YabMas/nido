@@ -636,3 +636,23 @@
           (let [m2 (move-main! wt "n.txt" "n\n")]
             (is (= {:conflicts []} (change/rebase-onto! :nido "s" m2))
                 "and it does not hold the arc's next rebase")))))))
+
+(deftest a-conflict-below-the-working-copy-in-another-workspace-s-commit-is-not-the-arc-s
+  ;; [rebase-is-undoable]: the exclusion holds below the working copy as above it — a commit the
+  ;; arc's working copy sits on, and another workspace's working copy stands on, is that workspace's
+  (with-wt [wt]
+    (with-home [_]
+      (let [other (str (fs/path (fs/parent wt) "below"))]
+        (jj wt "workspace" "add" "--name" "below" "-r" "@" other)
+        (jj wt "new" "-m" "the arc's own layer")
+        (let [m1 (move-main! wt "a.txt" "a, by main\n")]
+          (is (= {:conflicts ["a.txt"]} (change/rebase-onto! :nido "s" m1))
+              "the working copy inherits the conflict, and it is the arc's own")
+          (spit (str (fs/path wt "a.txt")) "a, resolved\n")
+          (is (not= "" (jj wt "log" "--no-graph" "-r" "(::@ ~ @) & conflicts()" "-T" "commit_id"))
+              "the commit below, another workspace's, still holds its conflict")
+          (is (= {:conflicts []} (change/rebase-onto! :nido "s" m1))
+              "once resolved in the working copy, none is left in the arc's own commits")
+          (let [m2 (move-main! wt "n.txt" "n\n")]
+            (is (= {:conflicts []} (change/rebase-onto! :nido "s" m2))
+                "and the other workspace's conflict does not hold the arc's next rebase")))))))
