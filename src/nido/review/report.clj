@@ -624,27 +624,46 @@
 (defn ^{:malli/schema [:=> [:cat [:maybe [:sequential :map]] [:maybe [:sequential :map]]] [:vector :map]]}
   per-refutation
   "A judge phase's finding `rows`, one per refutation the judgement made: a row standing for a
-   broken check — it has a :status, which only a check row does — becomes one row for each of the
-   judgement's own `findings` filed under that check on the same side of the person's question,
-   carrying the check, its status and note, and that finding's claim, cites and evidence. A row
-   with nothing filed under it, and every other row, stays as it is. The loop hands a broken check
-   on as one row, keyed on the check so no amendment can move it, so without this four refutations
-   of three claims read as one finding, and a reader cannot tell which claims an amendment answered
-   nor weigh a refutation resting on documentation apart from one resting on the code."
+   broken check — it has a :status, which only a check row does — becomes one row for each of its
+   own filings among the judgement's `findings`, carrying the check, its status and note, and that
+   finding's claim, cites and evidence. A row with nothing filed under it, and every other row,
+   stays as it is.
+
+   A row's own filings are those under its check on the same side of the person's question that
+   it names: the person's half is one row and owns every filing on its side; on the derivable side
+   a row naming claims (:claim-ids) owns the filings of those claims, and a row naming none owns
+   one claimless filing, the first not yet taken whose evidence is the row's. The design round
+   hands the derivable half on as one row per claim and one per claimless filing, so a row
+   expanded into every filing of its check would report n filings as n² rows."
   [rows findings]
-  (into []
-        (mapcat (fn [row]
-                  (let [filed (when (and (:check row) (:status row))
-                                (filter #(and (= (:check row) (:check %))
-                                              (= (boolean (:for-person row)) (boolean (:for-person %))))
-                                        findings))]
-                    (if (seq filed)
-                      (for [f filed]
-                        (-> (dissoc row :evidence)
-                            (merge (select-keys f [:claim-id :claim :cites :evidence]))
-                            (assoc :claim-ids (into [] (keep (comp not-empty str)) [(:claim-id f)]))))
-                      [row]))))
-        rows))
+  (let [indexed (map-indexed vector findings)
+        claim   #(not-empty (str (:claim-id %)))
+        own     (fn [row taken]
+                  (let [side (filter (fn [[_ f]]
+                                       (and (= (:check row) (:check f))
+                                            (= (boolean (:for-person row)) (boolean (:for-person f)))))
+                                     indexed)
+                        ids  (set (keep (comp not-empty str) (:claim-ids row)))]
+                    (cond
+                      (:for-person row) side
+                      (seq ids)         (filter (fn [[_ f]] (contains? ids (claim f))) side)
+                      :else             (take 1 (filter (fn [[i f]]
+                                                          (and (nil? (claim f)) (not (taken i))
+                                                               (= (vec (distinct (:evidence f)))
+                                                                  (vec (:evidence row)))))
+                                                        side)))))]
+    (first
+     (reduce (fn [[out taken] row]
+               (let [filed (when (and (:check row) (:status row)) (own row taken))]
+                 (if (seq filed)
+                   [(into out (for [[_ f] filed]
+                                (-> (dissoc row :evidence)
+                                    (merge (select-keys f [:claim-id :claim :cites :evidence]))
+                                    (assoc :claim-ids (into [] (keep (comp not-empty str)) [(:claim-id f)])))))
+                    (into taken (map first) filed)]
+                   [(conj out row) taken])))
+             [[] #{}]
+             rows))))
 
 (defn- claim-rows
   "A design judge phase's finding `rows` with each that is a claim refutation — it names no check,
@@ -781,7 +800,7 @@
       ;; else on the phase is that entry's, not this run's. :append-refused is what the ledger said
       ;; when it would not take the judgement (`nido.review.record/refusal`) — a judged round with
       ;; neither seq and no refusal was never offered to a ledger.
-      ;; A broken check is one row per finding filed under it — see `per-refutation`.
+      ;; A broken check is one row per finding it owns — see `per-refutation`.
       ;; :veto is what the stall check was handed for a round repeating the last one's findings
       ;; (`nido.review.record/record-round-veto`): per repeated identity whether it moved, the sites
       ;; both rounds share and the anchors taken out first, and which spent subjects made it yield.

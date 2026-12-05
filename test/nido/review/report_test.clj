@@ -918,6 +918,34 @@
     (is (= handed (report/per-refutation handed []))
         "a broken check nothing was filed under is still one row: its note is the defect")))
 
+(deftest a-split-check-row-expands-only-into-the-filings-it-names
+  ;; The design round hands a broken check's derivable half on as one row per claim and one per
+  ;; claimless filing; design-loop-14c38bbf made 3 goal-served findings and reported 9 rows.
+  (let [check  {:check :goal-served :status :broken :note "n"}
+        made   [{:check :goal-served :claim-id "a" :claim "a holds"}
+                {:check :goal-served :claim-id "b" :claim "b holds"}
+                {:check :goal-served :claim-id "b" :claim "b holds, again"}
+                {:check :goal-served :evidence ["x.clj:1"]}
+                {:check :goal-served :evidence ["y.clj:2"]}
+                {:check :goal-served :claim-id "p" :for-person true}
+                {:check :goal-served :for-person true :evidence ["z.clj:3"]}]
+        handed [(assoc check :claim-ids ["a"]) (assoc check :claim-ids ["b"])
+                (assoc check :claim-ids [] :evidence ["x.clj:1"])
+                (assoc check :claim-ids [] :evidence ["y.clj:2"])
+                (assoc check :claim-ids ["p"] :for-person true :evidence ["z.clj:3"])]
+        rows   (report/per-refutation handed made)]
+    (is (= 7 (count rows)) "one row per filing, never a filing under every row of its check")
+    (is (= [["a"] ["b"] ["b"] [] [] ["p"] []] (map :claim-ids rows)))
+    (is (= [["x.clj:1"] ["y.clj:2"]] (map :evidence (subvec rows 3 5)))
+        "each claimless row keeps the one filing it was split from")
+    (is (= 2 (count (report/per-refutation [(assoc check :claim-ids [] :evidence ["x.clj:1"])
+                                            (assoc check :claim-ids [] :evidence ["x.clj:1"])]
+                                           [{:check :goal-served :evidence ["x.clj:1"]}
+                                            {:check :goal-served :evidence ["x.clj:1"]}])))
+        "two claimless filings citing the same code are one row each")
+    (is (true? (every? :for-person (subvec rows 5)))
+        "the person's half is one row and owns every filing on its side")))
+
 (deftest a-record-round-names-the-entries-it-judged-and-appended
   (let [r  (-> (report/init {:run-id "r" :cwd "/w" :base nil :started-at "t0"})
                (report/apply-event {:event :phase-started :iter 1 :phase :judge :at "t1"} nil)
