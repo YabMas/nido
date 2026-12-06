@@ -149,7 +149,7 @@ The phases above say what is built; these say who builds it, where, and in what 
 | W0 | **Record now.** Trail records name the claims they bear on; a decision records what it skipped as settled; nido's fukan dependency is pinned | mothership, nido | nothing | `fabric-w0-record-now.md` |
 | W1 | **Kernel identity and digests** (phase 1) | mothership, fukan | W0's pin | `fabric-w1-kernel-identity.md` |
 | W2 | **Whole-record checks on paper** (phase 1b): what each derived check and relation ruling reads, and which become a justification per claim | local, on the phase 0 data | nothing | done; `fabric-w2-whole-record-checks.md` |
-| W3 | **`fukan.fabric`: liveness and three levels** (phase 2 as revised: intent, design, implementation) | mothership, fukan | W1; W2 bounds its scope | to write after W1 |
+| W3 | **`fukan.fabric`: liveness and three levels** (phase 2 as revised: intent, design, implementation) | mothership, fukan | W1; W2 bounds its scope | brief `fabric-w3-fabric-tier.md`; starts after W1 lands |
 | W4 | **Levels authoring test:** one new design written in levels from the start, recording per amendment which level changed and what the round read | local, experiment | nothing | two runs done; `fabric-w4-levels-authoring.md`, `fabric-w4b-design-loop.md` |
 | W5 | **nido in shadow** (phase 3): new designs in the fabric's shape; canvas claims split, then owned | mothership, nido | W3, W4 | to write after W3 |
 
