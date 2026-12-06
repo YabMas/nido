@@ -12589,7 +12589,7 @@
         out (if survey-cwd
               (survey survey-cwd)
               (tree/with-reading! cwd reading nested-id
-                                  (str (tree/resurvey-tree (cstate/run-dir run-id) nested-id)) survey))
+                                  (str (tree/resurvey-tree (cstate/run-trees-dir run-id) nested-id)) survey))
         reviews (nested-reviews nested-id [project ws-id])
         remainder (when-not (= :sufficient (:status out))
                     (resurvey-remainder out refuted cited reviews))

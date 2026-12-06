@@ -53,20 +53,20 @@
                             [:opts [:? [:map [:remove? {:optional true} :boolean]]]]] :any]})
   (Operation resurvey-tree
     "Where a baseline re-survey run inside a design review has its reading tree produced: under
-     that review's run directory, since the tree is read for that review's run."
-    {:signature [:=> [:catn [:run-dir Path] [:nested-id :string]] Path]})
+     that review's trees directory, since the tree is read for that review's run."
+    {:signature [:=> [:catn [:trees Path] [:nested-id :string]] Path]})
   (Operation remove-reading!
     "Remove a tree a reading left behind — the repo's workspace of the given name — from the repo,
      run in any working copy of it, and off the disk; throws when jj will not, keeping the
      directory."
     {:signature [:=> [:catn [:worktree Path] [:ws-name :string] [:dir Path]] :any]})
   (Operation reap-ended!
-    "Remove the produced tree of every run under a runs directory — its own, and each re-survey's
+    "Remove the produced tree of every run under a trees directory — its own, and each re-survey's
      read for it — once the core holds the run's loop stream ended and no unexpired claim names
      the run: the one removal a loop's reading tree has. A running stream, or none, is left
      whatever its age; a tree jj no longer lists has its working-copy commit abandoned before it
      is deleted."
-    {:signature [:=> [:catn [:runs-dir Path]]
+    {:signature [:=> [:catn [:trees-dir Path]]
                  [:map [:reaped [:sequential :string]]
                        [:failed [:sequential [:tuple :string :string]]]]]})
   (Operation surveyed-at

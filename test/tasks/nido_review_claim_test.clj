@@ -10,6 +10,7 @@
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
+   [nido.coordinator.record.state :as cstate]
    [nido.coordinator.view.activity :as act]
    [nido.test.claims :as claims]
    [nido.platform.core :as core]
@@ -363,6 +364,23 @@
             {:code-cwd "/produced" :survey-cwd nil}
             {:code-cwd "/named" :survey-cwd "/named"}]
            @handed))))
+
+(deftest a-record-judge-reads-a-tree-whose-parent-holds-no-earlier-round
+  ;; The judge's cwd is the produced tree, and its parent is the first directory it lists: were the
+  ;; tree inside the run directory, every earlier round's prompt and answer would sit beside it,
+  ;; and a second judge reading its peer's verdict is no independent reading.
+  (let [dir (atom nil) run-id (atom nil)]
+    (with-redefs [review/claiming    (fn [_ f] (f))
+                  tree/reading       (fn [_ _ _ _] {:rev "abc" :overlay []})
+                  tree/with-reading! (fn [_ _ id d _] (reset! run-id id) (reset! dir d) :ok)]
+      (with-out-str
+        (#'review/record-loop-cmd* {:kind "design" :pipeline [] :finding-key identity} {:cwd "/wt"})))
+    (let [run    (str (cstate/run-dir @run-id))
+          parent (str (fs/parent @dir))]
+      (is (some? @dir))
+      (is (not (str/starts-with? (str @dir) (str run "/"))) "the tree is not inside the run directory")
+      (is (not (str/starts-with? (str run "/") (str parent "/")))
+          "nor is its parent the run directory or any directory holding it"))))
 
 (deftest a-round-whose-record-names-a-revision-jj-cannot-produce-launches-nothing
   ;; The record's revision is what the round reads, so one jj cannot produce is a refusal: no

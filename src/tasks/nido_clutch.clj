@@ -846,7 +846,7 @@
   "Every file and directory the source `home` keeps for `projects` alone, which split moves whole: their
    definitions, templates, clusters, chats, caches, per-instance state, links,
    profiles, session MCP files, preview records, run directories (each by its core run where the
-   core has one, `core-runs`), turn and workstream
+   core has one, `core-runs`) and their runs' reading trees, turn and workstream
    directories, source state, waiting and fired envelopes, side chats, session event logs and
    unsettled kept failures. The settled ones stay, kept settled. Their session homes are not
    among them: split removes those first (`remove-session-homes!`), as session:up writes them again.
@@ -870,8 +870,12 @@
           f (fs/list-dir root)
           :when (of-project? known projects (str (fs/strip-ext (fs/file-name f))))]
       f)
+    ;; a run directory, with the reading trees produced for its run beside it
     (when (fs/directory? (fs/path home "runs"))
-      (for [d (fs/list-dir (fs/path home "runs")) :when (run-dir-project? known projects roots core-runs d)] d))
+      (for [d (fs/list-dir (fs/path home "runs")) :when (run-dir-project? known projects roots core-runs d)
+            f [d (fs/path home "review-trees" (fs/file-name d))]
+            :when (fs/exists? f)]
+        f))
     ;; a turn directory is named for its core key, URL-encoded; a workstream directory for its project
     (for [[kind project-of] [["core/turns" client/key-project] ["core/workstreams" identity]]
           :let [root (fs/path home kind)] :when (fs/directory? root)

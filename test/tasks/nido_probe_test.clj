@@ -30,6 +30,12 @@
                                     :report {:run-id "design-loop-1" :target {:code-cwd tree :cwd wt}}}])
           (is (nil? (#'probe/worktree-of {"design-loop-1" k} "design-loop-1"))
               "the tree produced for the run, named by its id, whatever home it was made in"))
+        (let [moved (str (fs/create-dirs (fs/path tmp ".nido-mothership" "review-trees" "design-loop-3" "tree")))
+              k     (records/open-loop! :nido "design-loop-3" {:ws "nido/ws-1" :kind :design-round})]
+          (records/append-loop! k [{:kind :report-opened
+                                    :report {:run-id "design-loop-3" :target {:code-cwd moved :cwd wt}}}])
+          (is (nil? (#'probe/worktree-of {"design-loop-3" k} "design-loop-3"))
+              "nor the tree produced beside the run's directory"))
         (let [k (records/open-loop! :nido "design-loop-2" {:ws "nido/ws-1" :kind :design-round})]
           (records/append-loop! k [{:kind :report-opened
                                     :report {:run-id "design-loop-2" :target {:code-cwd wt :cwd wt}}}])

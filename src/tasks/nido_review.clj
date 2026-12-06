@@ -2832,7 +2832,7 @@
       :render-fn (fn [report now] (render/record-frame report now {:title title}))}
      (fn []
        (tree/with-reading!
-        cwd reading run-id (str (fs/path (cstate/run-dir run-id) "tree"))
+        cwd reading run-id (str (fs/path (cstate/run-trees-dir run-id) "tree"))
         (fn [dir]
           ;; Healed first, since a stale copy refuses the read that stamps the tree. Once per run:
           ;; a copy that goes stale mid-run is healed, or explained, round by round as its

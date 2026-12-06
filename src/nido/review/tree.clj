@@ -362,7 +362,7 @@
    jj workspace named `ws-name` at `dir`, checked out at the revision, with the worktree's
    overlay dirs copied over the revision's. `dir` must not exist; its parent is created when
    missing, because jj adds no workspace under a parent that does not exist and a round's tree
-   sits in a run directory nothing has written yet. Throws when the workspace cannot be added,
+   sits in a directory nothing has written yet. Throws when the workspace cannot be added,
    before `f` is called: a round has no tree to fall back to that would not be the wrong one. A
    plan that `reading` refused throws before `f` is called, naming why: no other tree stands in.
 
@@ -432,24 +432,26 @@
   (or unread? (contains? run-ids run-id)))
 
 (def ^:private resurvey-trees
-  "The directory, in a design review's run directory, holding the reading trees of the baseline
+  "The directory, in a design review's trees directory, holding the reading trees of the baseline
    re-surveys run inside it."
   "resurvey-trees")
 
 (defn ^{:malli/schema [:=> [:cat :Path :string] :Path]}
   resurvey-tree
-  "Where re-survey `nested-id`, run inside the design review whose run directory is `run-dir`,
-   has its reading tree produced: under that review's run, which it reads for, so the tree is
-   reaped once that review's loop stream has ended and no claim names it (`reap-ended!`). The
-   workspace keeps the re-survey's own name, so it never collides with the review's own tree."
-  [run-dir nested-id]
-  (fs/path run-dir resurvey-trees nested-id))
+  "Where re-survey `nested-id`, run inside the design review whose trees directory is `trees`,
+   has its reading tree produced: beside that review's own tree, since it reads for that run, so
+   the tree is reaped once that review's loop stream has ended and no claim names it
+   (`reap-ended!`). The workspace keeps the re-survey's own name, so it never collides with the
+   review's own tree."
+  [trees nested-id]
+  (fs/path trees resurvey-trees nested-id))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:map [:reaped [:sequential :string]]
                                          [:failed [:sequential [:tuple :string :string]]]]]}
   reap-ended!
-  "Remove the produced tree of every run under `runs-dir` whose loop stream the core holds ended —
-   its own, and each of the re-surveys run inside it (`resurvey-tree`) — answering the workspace
+  "Remove the produced tree of every run under `trees-dir` — each run's at `<run-id>/tree` —
+   whose loop stream the core holds ended: its own, and each of the re-surveys run inside it
+   (`resurvey-tree`), answering the workspace
    names reaped (a run's own tree is named for its run) and, for each one jj would not remove,
    why.
 
@@ -466,8 +468,8 @@
    from inside the tree itself, since the worktree the round was produced for may be gone. A
    tree jj no longer lists has its working-copy commit abandoned, read from the tree itself, and
    is deleted."
-  [runs-dir]
-  (let [runs   (when (fs/directory? runs-dir) (fs/list-dir runs-dir))
+  [trees-dir]
+  (let [runs   (when (fs/directory? trees-dir) (fs/list-dir trees-dir))
         claims (delay (held-claims))
         ended  (delay (ended-loops))]
     (reduce

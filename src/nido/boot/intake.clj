@@ -969,7 +969,9 @@
     ;; streams has one only once it is imported.
     (try (loop-import/import-all! (cstate/runs-dir))
          (catch Exception e (println "nido intake: importing the old review loops failed:" (ex-message e))))
-    (review-tree/reap-ended! (cstate/runs-dir))
+    ;; A run directory can still hold a tree a round produced in it, so runs/ is reaped too.
+    (doseq [trees [(cstate/review-trees-dir) (cstate/runs-dir)]]
+      (review-tree/reap-ended! trees))
     (reclaim/forget-dangling-everywhere!))
   (when (due? :settle-reviews now-ms (:review-settle-interval-ms defaults))
     (review-reconcile/settle-abandoned! {})

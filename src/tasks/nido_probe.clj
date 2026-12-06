@@ -43,12 +43,14 @@
   "The worktree loop `run-id` judged, off the report its whole stream folds to — the target a
    later record amended (`report/with-judged-tree` adds :code-cwd after the stream opened)
    included — or nil. Never the tree produced for the run itself, which the report names by where
-   it was made: recognised by the run's id, `<runs>/<run-id>/tree`, whatever home it was made in,
-   as reap-ended! derives it from the run directory."
+   it was made: recognised by the run's id, `<review-trees>/<run-id>/tree` or, for a tree a round
+   produced in its run directory, `<runs>/<run-id>/tree`, whatever home it was made in, as
+   reap-ended! derives it."
   [loop-keys run-id]
   (let [r (some-> (loop-keys run-id) (as-> k (try (frontend/read-report k) (catch Exception _ nil))))
         w (or (get-in r [:target :code-cwd]) (get-in r [:target :cwd]))]
-    (when (and w (not (str/ends-with? (str w) (str "/runs/" run-id "/tree")))
+    (when (and w (not-any? #(str/ends-with? (str w) (str "/" % "/" run-id "/tree"))
+                           ["runs" "review-trees"])
                (fs/directory? w))
       w)))
 

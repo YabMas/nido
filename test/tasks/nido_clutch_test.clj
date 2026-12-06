@@ -482,6 +482,8 @@
         (put-file! h "session-events" "e4.edn" (pr-str {:cwd {:home-relative "sessions/a/s2"} :event :session-start}))
         ;; a review run at the project's checkout itself, and its analysis waiting in the queue
         (put-file! h "runs" "review-root" "report.json" (cheshire.core/generate-string {:target {:cwd dir-a}}))
+        ;; what its run left beside the run directory, where a round's reading trees are produced
+        (put-file! h "review-trees" "review-root" "resurvey-trees" "x" "{}")
         (put-file! h "coordinator" "queue" "an-a.edn"
                    (pr-str {:target {:project :a :trigger :review-analysis}
                             ;; as analysis/payload names its evidence: home-relatively
@@ -669,6 +671,9 @@
             (testing "a review run at the checkout itself and the project's bench output move"
               (is (fs/exists? (fs/path x "runs" "review-root")))
               (is (not (fs/exists? (fs/path h "runs" "review-root"))))
+              (is (fs/exists? (fs/path x "review-trees" "review-root" "resurvey-trees" "x"))
+                  "with the reading trees produced for it")
+              (is (not (fs/exists? (fs/path h "review-trees" "review-root"))))
               (is (fs/exists? (fs/path x "state" "bench" "a" "x")))
               (is (not (fs/exists? (fs/path h "state" "bench" "a")))))
             (testing "a waiting analysis is fired again in the new clutch, naming its evidence there"

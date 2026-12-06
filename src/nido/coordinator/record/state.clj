@@ -84,6 +84,19 @@
   run-dir [run-id]
   (str (fs/path (runs-dir) run-id)))
 
+(defn ^{:malli/schema [:=> [:cat] :Path]}
+  review-trees-dir
+  "Where every review run's reading trees live, beside the runs rather than in them: a judge's cwd
+   is one of these trees, and nothing an earlier round wrote is in its parent."
+  []
+  (str (fs/path (nido-root) "review-trees")))
+
+(defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
+  run-trees-dir
+  "One review run's reading trees: its own at `tree`, and those of the re-surveys run inside it."
+  [run-id]
+  (str (fs/path (review-trees-dir) run-id)))
+
 (defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
   run-status-path [run-id]
   (str (fs/path (run-dir run-id) "_run-status.edn")))
