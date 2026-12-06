@@ -21,7 +21,8 @@
           "reach",
           "contradicts",
           "code_location",
-          "repair_files"
+          "repair_files",
+          "claims"
         ],
         "properties": {
           "title": {
@@ -83,6 +84,12 @@
             ]
           },
           "repair_files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "claims": {
             "type": "array",
             "items": {
               "type": "string"

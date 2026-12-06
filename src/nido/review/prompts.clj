@@ -2069,7 +2069,11 @@
                    "`contradicts` field — the bracketed slug, without the brackets. The\n"
                    "field is checked against these ids, and an id cannot be restated wider\n"
                    "the way copied wording can. A citation that names no claim is refused\n"
-                   "and the finding arrives as though you had named nothing.\n")
+                   "and the finding arrives as though you had named nothing.\n"
+                   "Separately, put in the finding's `claims` the ids of every claim above\n"
+                   "the finding contradicts or puts at risk, [] when none: it is how the\n"
+                   "workstream's record says which of the design's claims a finding bore\n"
+                   "on. An id not listed above is dropped.\n")
               (str "Where the code departs from one, put THAT invariant in the finding's\n"
                    "`contradicts` field, copied VERBATIM and whole. Verbatim because the\n"
                    "field is checked against this list, and because a restated invariant\n"

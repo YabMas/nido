@@ -54,6 +54,12 @@
   (into [] (comp (map #(str/trim (str %))) (remove str/blank?) (distinct))
         (when (sequential? xs) xs)))
 
+(defn- claim-ids
+  "The claim ids a finding's `claims` answer names, trimmed, blank and repeated ones dropped."
+  [xs]
+  (into [] (comp (map #(str/trim (str %))) (remove str/blank?) (distinct))
+        (when (sequential? xs) xs)))
+
 (defn ^{:malli/schema [:=> [:cat :map] :Finding]}
   normalize-finding
   "Codex native finding (keyword keys) -> normalized finding.
@@ -82,6 +88,10 @@
       ;; reason: a reviewer holding no invariant answers "" as readily as null.
       (not (str/blank? (str (:contradicts raw))))
       (assoc :contradicts (str/trim (str (:contradicts raw))))
+      ;; The ids of the displayed claims the finding contradicts or puts at risk, as given —
+      ;; cut to the design's own only where a row is written (`verdict/cut-row-claims`).
+      (seq (claim-ids (:claims raw)))
+      (assoc :claims (claim-ids (:claims raw)))
       (seq (repair-files (:repair_files raw)))
       (assoc :repair-files (repair-files (:repair_files raw)))
       (:kind raw)         (assoc :kind (keyword (:kind raw)))

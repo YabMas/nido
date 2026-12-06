@@ -241,10 +241,15 @@ disproved.
   start the next one in the same turn:
 
   ```bash
-  bb nido:workstream:layer:complete :layer <n> :of <N> :bookmark <session>--<slug>
+  bb nido:workstream:layer:complete :layer <n> :of <N> :bookmark <session>--<slug> \
+    :claims <claim-id>,<claim-id>
   ```
 
-  `:of` is the cut you drew for this design; repeat it on every layer. When
+  `:of` is the cut you drew for this design; repeat it on every layer.
+  `:claims` names the claims of that design the layer works toward — their ids
+  as the design record gives them, comma-separated. Say them: the ledger keeps
+  which claims each layer bore on, which nothing can reconstruct later, and it
+  refuses an id the design does not hold. When
   the workstream holds more than one design, add `:design <seq>` — the one the
   layer was built under; the command refuses rather than guess the newest. The
   board reads these entries to show which layer is done and which is owed, and

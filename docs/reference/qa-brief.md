@@ -68,6 +68,14 @@ refused when it is recorded, naming the step or the role. A `:none` plan
 declares none. Plans recorded before roles stay readable, and render as they
 always did.
 
+Each step also says which of the design's claims it exercises:
+`:claims ["<claim-id>" …]`, the ids the design the plan cites gives its claims.
+It is recorded, not rendered — the brief reads the same with or without it —
+and it is the one record of which claim a reviewer's step was there to check.
+An id the cited design does not hold is refused when the plan is recorded; a
+step that exercises none of them leaves `:claims` out rather than writing
+`[]`.
+
 A walk records its **cast** — `:cast [{:role :account}]`: which account in the
 walked environment played each role. A walk missing a role some step uses,
 naming a role the plan does not declare, or casting a role twice is refused,

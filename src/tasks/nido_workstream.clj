@@ -754,9 +754,11 @@
    <seq>, else the workstream's only design. NEVER the newest of several: a design appended while
    the layer was being built is one it was never built under, so with more than one the caller
    names it. A seat's layer names its :seat, and :layer and :of are then its position and count
-   within that seat. Recording it again under the same design and seat appends nothing and
-   answers the entry already there."
-  [{:keys [layer of bookmark commit seat] :as opts}]
+   within that seat. :claims, comma-separated, are the ids of the design's claims the builder
+   says the layer works toward, recorded as the entry's :claims; the ledger refuses one the design
+   does not hold. Recording it again under the same design and seat appends nothing and answers
+   the entry already there."
+  [{:keys [layer of bookmark commit seat claims] :as opts}]
   (let [[p id]  (here opts)
         designs (filterv #(= :design (:kind %)) (:entries (ws/read-ws p id)))
         n       (some-> (:design opts) str parse-long)
@@ -771,14 +773,17 @@
                   :else
                   (throw (ex-info (str "This workstream holds " (count designs) " designs — name the one"
                                        " the layer was built under with :design <seq>")
-                                  {:ws-id id :designs (mapv :seq designs)})))]
+                                  {:ws-id id :designs (mapv :seq designs)})))
+        ids     (into [] (comp (map str/trim) (remove str/blank?) (distinct))
+                      (str/split (str claims) #","))]
     (some val (ws/append-entry-once!
                p id {:kind :layer-completed}
                (pr-str (cond-> {:format :layer-completed :design {:seq (:seq design)}
                                 :layer layer :of of}
                          bookmark (assoc :bookmark (str bookmark))
                          commit   (assoc :commit (str commit))
-                         seat     (assoc :seat (str seat))))
+                         seat     (assoc :seat (str seat))
+                         (seq ids) (assoc :claims ids)))
                #(and (= (:seq design) (-> % :design :seq)) (= layer (:layer %))
                      (= (some-> seat str) (:seat %)))))))
 
@@ -1067,7 +1072,7 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   tell-cmd [& args] (run* tell* args #{:text :images}))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  layer-complete-cmd [& args] (run* layer-complete* args #{:bookmark :commit :seat}))
+  layer-complete-cmd [& args] (run* layer-complete* args #{:bookmark :commit :seat :claims}))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   blocker-answer-cmd [& args] (run* blocker-answer* args #{:answer}))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

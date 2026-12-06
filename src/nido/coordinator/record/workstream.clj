@@ -1256,6 +1256,85 @@
       (cites! w r [:design :seq] #{:design}
               (str (str/capitalize (name kind)) " :design")))))
 
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :int]] [:set :string]]}
+  design-claim-ids
+  "The claim ids of the design at `design-seq` on `w`, as its effective model holds them — the
+   design laid over the baseline it cites, what it declares broken taken out
+   (`report-model/effective`). The one set a trail record's :claims may name from. Empty when
+   `design-seq` is nil, names no design, or the design's model holds no claims."
+  [w design-seq]
+  (let [design (when (and w design-seq) (read-entry-at w design-seq))]
+    (if-not (= :design (:format design))
+      #{}
+      (let [baseline (some->> (get-in design [:baseline :seq]) (read-entry-at w))
+            laid     (fn [r] (assoc (or (report-model/model r) {})
+                                        :elements (report-model/elements r)
+                                        :claims (report-model/claims r)))]
+        (into #{} (keep :id)
+              (:claims (report-model/effective (laid baseline) (laid design)
+                                               (report/broken-ids design))))))))
+
+(def ^:private claims-kinds
+  "The records that may name the claims of the design they cite they bear on, each read here
+   for every place on it a :claims can sit."
+  #{:review :review-settled :layer-completed :implementation-completed :qa-plan})
+
+(defn- named-claims
+  "Every claim id record `r` of `kind` names — on itself, its finding rows or its steps."
+  [kind r]
+  (case kind
+    (:review :review-settled)       (mapcat :claims (concat (:open r) (:kept r)))
+    (:layer-completed
+     :implementation-completed)     (:claims r)
+    :qa-plan                        (mapcat :claims (:steps r))
+    nil))
+
+(defn- check-trail-claims!
+  "A trail record names only claims of the design it cites: every id in its :claims, its rows'
+   and its steps', is a claim id of that design's effective model (`design-claim-ids`). A record
+   citing no design — a slice's QA plan cites a recipe — may name none.
+
+   An :implementation-completed names none of its own: its :claims is derived from its layers and
+   stamped by the ledger (`stamp-implementation-claims`), so one supplied is refused."
+  [w kind payload]
+  (when (contains? claims-kinds kind)
+    (let [r (edn/read-string payload)]
+      (when (and (= :implementation-completed kind) (contains? r :claims))
+        (throw (ex-info (str "An implementation-completed's :claims is derived from the :claims of its"
+                             " design's layers and stamped by the ledger — supply none")
+                        {:kind kind :claims (:claims r)})))
+      (when-let [named (seq (distinct (named-claims kind r)))]
+        (let [n       (get-in r [:design :seq])
+              allowed (design-claim-ids w n)
+              unknown (vec (remove allowed named))]
+          (when (seq unknown)
+            (throw (ex-info (str "A " (name kind) " names claims "
+                                 (str/join ", " unknown)
+                                 (if n
+                                   (str ", which are not claims of the design it cites, entry " n
+                                        (when (seq allowed)
+                                          (str " — its claims are " (str/join ", " (sort allowed)))))
+                                   " — it cites no design, so it may name none"))
+                            {:kind kind :design n :unknown unknown}))))))))
+
+(defn- stamp-implementation-claims
+  "`payload`, an :implementation-completed, carrying the union of the :claims of the
+   :layer-completed entries on `w` citing the same design — when there is at least one and every
+   one of them names some. Any other payload, and one whose layers do not all name claims, is
+   returned as it is."
+  [w kind payload]
+  (if-not (= :implementation-completed kind)
+    payload
+    (let [r      (edn/read-string payload)
+          n      (get-in r [:design :seq])
+          layers (when n
+                   (into [] (comp (keep #(read-entry-at w (:seq %)))
+                                  (filter #(= n (get-in % [:design :seq]))))
+                         (span-of w :layer-completed)))]
+      (if (and (seq layers) (every? (comp seq :claims) layers))
+        (second (report/entry-payload kind (pr-str (assoc r :claims (vec (distinct (mapcat :claims layers)))))))
+        payload))))
+
 (def ^:private stands-on
   "Which citation on each kind reaches the record it stands on.
 
@@ -2050,6 +2129,7 @@
   (check-intent-says-its-goal! w kind payload)
   (check-goal-is-live! w kind payload)
   (check-trail-attribution! w kind payload)
+  (check-trail-claims! w kind payload)
   (check-one-root! w kind payload)
   (check-seam-phase-ref! kind payload)
   (check-implementation-approved! w kind payload)
@@ -2106,8 +2186,9 @@
    is where it is read from."
   ([project ws-id w entry content] (append-locked! project ws-id w entry content nil))
   ([project ws-id w entry content how]
-   (let [[ext payload] (report/entry-payload (:kind entry) content)]
-     (check-append! project w (:kind entry) payload)
+   (let [[ext payload] (report/entry-payload (:kind entry) content)
+         _       (check-append! project w (:kind entry) payload)
+         payload (stamp-implementation-claims w (:kind entry) payload)]
      (commit-entry! project ws-id w (index-row entry payload ext) payload how))))
 
 (defn- record-status!
@@ -2247,6 +2328,7 @@
                 _     (check-intent-says-its-goal! w (:kind entry) payload)
                 _     (check-goal-is-live! w (:kind entry) payload)
                 _     (check-trail-attribution! w (:kind entry) payload)
+                _     (check-trail-claims! w (:kind entry) payload)
                 _     (check-one-root! w (:kind entry) payload)
                 _     (check-seam-phase-ref! (:kind entry) payload)
                 _     (check-implementation-approved! w (:kind entry) payload)
@@ -2254,6 +2336,7 @@
                 _     (check-generation-ids! w (:kind entry) payload)
                 _     (check-first-design-supersedes! w (:kind entry) payload)
                 _     (check-clearance-earned! w (:kind entry) payload latest)
+                payload (stamp-implementation-claims w (:kind entry) payload)
                 row   (index-row entry payload ext)]
             (commit-entry! project ws-id w row payload nil)))))))
 

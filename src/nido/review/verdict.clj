@@ -1340,7 +1340,7 @@
   [handed findings]
   (into []
         (map (fn [{:keys [id handle title file line-start disposition because same-as
-                          owner-layer from-layer attempts belongs-in] :as f}]
+                          owner-layer from-layer attempts belongs-in claims] :as f}]
                (cond-> {:title (str (or title "(untitled finding)"))}
                  (or handle id) (assoc :id (str (or handle id)))
                  (and handle id (not= (str handle) (str id))) (assoc :aka (str id))
@@ -1351,7 +1351,8 @@
                  (or owner-layer from-layer) (assoc :layer (str (or owner-layer from-layer)))
                  (handed? handed f) (assoc :handed true)
                  (and attempts (pos? attempts)) (assoc :attempts attempts)
-                 (not (str/blank? (str belongs-in))) (assoc :belongs-in (str belongs-in)))))
+                 (not (str/blank? (str belongs-in))) (assoc :belongs-in (str belongs-in))
+                 (seq claims) (assoc :claims (mapv str claims)))))
         findings))
 
 (def ledger-row-keys
@@ -1359,7 +1360,23 @@
    `ReviewFinding` keys. The carry adds what the run used it for, and none of
    that is a fact about the branch."
   [:id :aka :title :where :disposition :because :same-as :layer :attempts :inherited
-   :belongs-in :raised :moved])
+   :belongs-in :raised :moved :claims])
+
+(defn ^{:malli/schema [:=> [:cat :map [:set :string]] :map]}
+  cut-row-claims
+  "`entry`, a :review or :review-settled about to be written, with every finding row's :claims —
+   :open and :kept, its own and inherited or carried ones alike — cut to `allowed`, the claim ids
+   of the design the entry cites (`record.workstream/design-claim-ids`). A row left naming none
+   carries no :claims. So a reviewer's attribution never causes the ledger to refuse the entry:
+   the ledger holds :claims to the same set, and a review entry's append is best-effort, where a
+   refusal would lose it whole."
+  [entry allowed]
+  (let [cut (fn [row]
+              (let [kept (filterv (set allowed) (:claims row))]
+                (if (seq kept) (assoc row :claims kept) (dissoc row :claims))))]
+    (cond-> entry
+      (seq (:open entry)) (update :open #(mapv cut %))
+      (seq (:kept entry)) (update :kept #(mapv cut %)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   owed-rows

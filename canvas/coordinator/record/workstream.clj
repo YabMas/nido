@@ -424,6 +424,11 @@
      and gets back what it cited rather than what has since been written."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:seq-n :int]] [:maybe LedgerEntry]]
      :delegates [read-ws report/parse-event]})
+  (Operation design-claim-ids
+    "The claim ids of the design at a position, as its effective model holds them — the one set a
+     trail record's :claims may name from, which the append checks and a review entry's writer
+     both read. Empty for no design, or one whose model holds no claims."
+    {:signature [:=> [:catn [:w :map] [:design-seq [:maybe :int]]] [:set :string]]})
   (Operation amended-seqs
     "The positions of the entries a review loop's amender wrote, read off the index stamp the loop
      alone sets — how a reader tells an amender's rewrite from a person's reply."

@@ -322,18 +322,21 @@
             r (get-in final [:design :recipe])]
         (if r
           (do (ws/append-entry! project ws-id {:kind :review}
-                                (pr-str (assoc (review-event final report) :recipe r)))
+                                (pr-str (verdict/cut-row-claims
+                                         (assoc (review-event final report) :recipe r) #{})))
               {:ledger :appended :ws-id ws-id})
         (if (and (nil? d) (ws/holds-design? (ws/read-ws project ws-id)))
           {:ledger  :no-design :ws-id ws-id
            :because (str "no round of the run captured a design, and the workstream holds one,"
                          " so there is no design this judgement was made under")}
           (do (ws/append-entry! project ws-id {:kind :review}
-                                (pr-str (if d
-                                          (assoc (review-event final report)
-                                                 :design {:seq d})
-                                          (assoc (review-event final report)
-                                                 :yardstick :none))))
+                                (pr-str (verdict/cut-row-claims
+                                         (if d
+                                           (assoc (review-event final report)
+                                                  :design {:seq d})
+                                           (assoc (review-event final report)
+                                                  :yardstick :none))
+                                         (ws/design-claim-ids (ws/read-ws project ws-id) d))))
               {:ledger :appended :ws-id ws-id}))))
       (catch Exception e
         {:ledger :refused :ws-id ws-id :because (refusal-reason e)}))

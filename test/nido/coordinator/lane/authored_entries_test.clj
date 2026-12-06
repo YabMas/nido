@@ -296,3 +296,22 @@
         (layer {:seat "canvas.strata/ledger"})
         (is (= 2 (count (seats))) "recording a seat's layer again appends nothing")
         (is (= {:seq d} (:design (last (ws/entries-of :brian id :layer-completed)))))))))
+
+(deftest a-layer-records-the-claims-its-builder-names
+  (with-tmp
+    (fn []
+      (let [id   (:id (ws/create! :brian {:stage :in-progress}))
+            add! (fn [kind record]
+                   (ws/append-entry! :brian id {:kind kind} (pr-str record))
+                   (:seq (last (:entries (ws/read-ws :brian id)))))
+            _    (add! :intent {:format :intent :goal "g" :done-when ["d"]})
+            _    (add! :design (a-design (add! :baseline a-baseline)))
+            done #(:claims (last (ws/entries-of :brian id :layer-completed)))]
+        (t/layer-complete* {:project "brian" :ws-id id :layer 1 :of 2 :claims "one-summing-path, c1"})
+        (is (= ["one-summing-path" "c1"] (done)) "each id the builder named, as named")
+        (t/layer-complete* {:project "brian" :ws-id id :layer 2 :of 2})
+        (is (nil? (done)) "a layer naming none carries none")
+        (is (thrown-with-msg? Exception #"names claims nope"
+                              (t/layer-complete* {:project "brian" :ws-id id :layer 3 :of 3
+                                                  :claims "nope"}))
+            "an id the design does not hold is refused")))))

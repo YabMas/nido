@@ -441,7 +441,11 @@
                          " so there is no design its rulings were made under")}
 
           :else
-          (do (ws/append-entry! project reviewed-ws-id {:kind :review-settled} (pr-str entry))
+          (do (ws/append-entry! project reviewed-ws-id {:kind :review-settled}
+                                (pr-str (verdict/cut-row-claims
+                                         entry
+                                         (ws/design-claim-ids (ws/read-ws project reviewed-ws-id)
+                                                              (get-in entry [:design :seq])))))
               {:ledger :appended :ws-id reviewed-ws-id}))
         (catch Exception e
           {:ledger :refused :ws-id reviewed-ws-id :because (ex-message e)})))))

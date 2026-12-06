@@ -302,7 +302,8 @@
         (is (re-find #"A step that needs the Student App is not walked and recorded :blocked: the unit first records a newer :qa-plan citing the same design without that step, and walks that plan" walk))
         (testing "the planner declares the roles and their state, every step names one"
           (is (re-find #":roles \(\{:id :kind :needs\}" plan))
-          (is (re-find #":steps \(\{:id :role :action :expected\}" plan))
+          (is (re-find #":steps \(\{:id :role :action :expected :claims\}" plan))
+          (is (re-find #":claims the ids of the design's claims the step exercises" plan))
           (is (re-find #"Declare every role the plan's steps are performed as, with the state each needs, and give every step its role" plan))
           (is (re-find #"name roles as the project's docs/reference/qa-roles\.md \(in its worktree\) does, where the project has one" plan)))
         (testing "the walker casts every role before walking, and asks rather than stand an account in"

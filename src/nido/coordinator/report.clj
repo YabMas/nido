@@ -1809,6 +1809,14 @@
    [:effort    Effort]
    [:steps     {:optional true} [:vector string?]]])
 
+(def ClaimIds
+  "The claims of the cited design a trail record bears on — a review finding row, a finished
+   layer, a finished implementation, a QA plan step — as their ids, one or more. Absent means the
+   record did not say; an empty vector says nothing and is refused. Which ids may be named is the
+   ledger's to check at append (`record.workstream`): only the claims of the design the record
+   cites, which a schema seeing one record cannot know."
+  [:vector {:min 1} [:string {:min 1}]])
+
 (def DesignDelta
   "Did what landed match what the design record said? Asked once, at ship time,
    while the author still holds the whole change — a week later it costs a re-read.
@@ -1842,6 +1850,9 @@
                             [:url  {:optional true} string?]]]]
    [:design-delta {:optional true} DesignDelta]
    [:open         {:optional true} [:vector string?]]
+   ;; Derived, never authored: the union of the :claims its design's layers name, stamped by
+   ;; the ledger at append (`record.workstream`), which refuses one supplied.
+   [:claims       {:optional true} ClaimIds]
    ;; The design this work was done under. OPTIONAL in the schema and REQUIRED at
    ;; the append boundary whenever the workstream holds a design, because the rule
    ;; is conditional on the ledger and a schema sees one record. Absent on every
@@ -2371,7 +2382,10 @@
                                    [:patch-hash {:optional true} string?]]]
    ;; Whether that layer's patch differs from `:raised`'s, as the run writing the
    ;; entry last read it; absent when either hash is unknown.
-   [:moved       {:optional true} boolean?]])
+   [:moved       {:optional true} boolean?]
+   ;; The claims of the cited design the finding contradicts or puts at risk, as its
+   ;; reviewer named them, cut to the design's own before the row is written.
+   [:claims      {:optional true} ClaimIds]])
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
   raised-mark
@@ -4448,7 +4462,9 @@
     [:of       pos-int?]
     [:seat     {:optional true} [:string {:min 1}]]
     [:bookmark {:optional true} string?]
-    [:commit   {:optional true} string?]]
+    [:commit   {:optional true} string?]
+    ;; The claims of the cited design the layer works toward, as its builder named them.
+    [:claims   {:optional true} ClaimIds]]
    [:fn {:error/message "a layer's index is at most the number of layers the cut planned"}
     (fn [{:keys [layer of]}] (<= layer of))]])
 
@@ -4473,12 +4489,13 @@
 (def QaStep
   "One step of a QA plan: one action a reviewer takes, and what they should see. :id is the
    plan's own name for the step, which a walk's result cites; :role the id of the plan's role the
-   step is performed as."
+   step is performed as; :claims the ids of the cited design's claims the step exercises."
   [:map {:closed true}
    [:id       [:string {:min 1}]]
    [:role     {:optional true} [:string {:min 1}]]
    [:action   [:string {:min 1}]]
-   [:expected [:string {:min 1}]]])
+   [:expected [:string {:min 1}]]
+   [:claims   {:optional true} ClaimIds]])
 
 (defn- qa-plan-role-problems
   "What is wrong with the roles of QA plan `plan`, one sentence each naming the step or role — []

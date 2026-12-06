@@ -209,6 +209,11 @@
      gate count, so the remainder a person scans and the one they open cannot disagree."
     {:signature [:=> [:catn [:final :map]] :any]
      :delegates [still-owed handed-to-a-fixer ledger-findings]})
+  (Operation cut-row-claims
+    "A review entry about to be written, every finding row's :claims cut to the claim ids of the
+     design it cites, a row left naming none carrying none — so a reviewer's attribution never
+     causes the ledger to refuse the entry."
+    {:signature [:=> [:catn [:entry :map] [:allowed [:set :string]]] :map]})
   (Operation still-answers?
     "Whether a standing verdict is still this run's answer, so no agent need be launched at all.
 

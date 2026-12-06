@@ -1986,3 +1986,20 @@
       (is (= :unresolved (:status (verdict/settled {:status :clean :iter 2 :findings []
                                                     :design-undecided gap}
                                                    {})))))))
+
+(deftest a-review-entry-names-only-the-cited-designs-claims
+  (let [entry {:format :review-report
+               :open [{:title "a" :claims ["c1" "gone"]} {:title "b" :claims ["gone"]}
+                      {:title "c" :inherited true :claims ["c2"]}]
+               :kept [{:title "d" :claims ["c2" "c1"]}]}
+        cut   (verdict/cut-row-claims entry #{"c1" "c2"})]
+    (is (= [["c1"] nil ["c2"]] (mapv :claims (:open cut)))
+        "each row cut to the design's ids, inherited rows too")
+    (is (not (contains? (second (:open cut)) :claims)) "a row left naming none carries no :claims")
+    (is (= [["c2" "c1"]] (mapv :claims (:kept cut))))
+    (is (every? #(not (contains? % :claims)) (:open (verdict/cut-row-claims entry #{})))
+        "an entry citing no design names none")))
+
+(deftest a-ledger-row-keeps-the-claims-its-finding-named
+  (is (= ["c1"] (:claims (first (verdict/ledger-findings #{} [{:id "f" :title "t" :claims ["c1"]}])))))
+  (is (not (contains? (first (verdict/ledger-findings #{} [{:id "f" :title "t"}])) :claims))))

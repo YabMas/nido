@@ -138,6 +138,19 @@
       (is (not (contains? (out v) :repair-files))
           (str v " names no repair site, so the finding has no such key")))))
 
+(deftest a-finding-carries-the-claims-it-bears-on-only-when-it-names-one
+  (let [out (fn [v]
+              (-> (str "{\"findings\":[{\"title\":\"t\",\"body\":\"b\","
+                       "\"code_location\":{\"absolute_file_path\":\"/w/a.clj\","
+                       "\"line_range\":{\"start\":1,\"end\":1}},"
+                       "\"claims\":" v "}],\"overall_correctness\":\"correct\"}")
+                  pass/parse-output :findings first))]
+    (is (= ["c1" "c2"] (:claims (out "[\" c1 \",\"c2\",\"\",\"c1\"]")))
+        "trimmed, blanks and repeats dropped, in the order named")
+    (doseq [v ["[]" "null" "[\"  \"]"]]
+      (is (not (contains? (out v) :claims))
+          (str v " names no claim, so the finding has no such key")))))
+
 (deftest parse-output-drops-the-priority-the-title-repeats
   ;; The reviewer states its priority twice — `[P1]` on the title and the
   ;; `priority` field — and every reader renders the field. A title that keeps

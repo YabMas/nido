@@ -16,6 +16,8 @@ Mark "structural" honestly rather than forcing a call. It is not the weaker answ
 
 Set "contradicts" to the design invariant this finding departs from, copied verbatim from the list below — the claim's bracketed id, without the brackets, where the list gives one — or null when it departs from none. Most findings depart from none. "structural" and "contradicts" answer different questions and are not alternatives: one says the design is SILENT here, the other says the design SPEAKS and the code disagrees.
 
+Set "claims" to the ids of the claims, among those the design below lists with a bracketed id, that this finding contradicts or puts at risk — each id without the brackets, exactly as listed; [] when it bears on none of them, or the list gives no ids. Unlike "contradicts" it is not a statement that the design is in question: a defect that merely threatens what a claim promises names that claim here too. An id the list does not hold is dropped.
+
 Set "repair_files" to the absolute path of every file the repair must edit when that is not only the file in "code_location" — the test whose expectation the fix changes, the caller that has to follow — and include the cited file itself when it is edited too; [] when the repair edits the cited file alone. The loop gives the repair to a layer allowed to edit these files, and a repair site it is not told of is one it places by guessing.
 
 This is a STATIC branch review under a read-only sandbox. The diff is NOT inlined — you are given the base branch and the list of changed files below, and you EXPLORE the working directory yourself:
