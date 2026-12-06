@@ -3965,6 +3965,49 @@
         (is (str/includes? (:summary b) "NOT cleaned up"))
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))))))))
 
+(deftest an-invalidating-stop-amends-what-its-question-does-not-govern
+  ;; review-analysis-2bff268b/1.0: the stop asked and repaired nothing, and the seat hand-wrote the
+  ;; repairs of claims the question never touched. Once asked, they go to one amender; the run
+  ;; still ends asking, over the record it asked.
+  (let [entries (atom {}) reads (atom 0) handed (atom nil)
+        go      (fn [asking]
+                  (reset! entries {24 {:format :design :seq 24}}) (reset! reads 0) (reset! handed nil)
+                  (on-ledger entries
+                             #(reconciling reads [{:settled [] :ordered []
+                                                   :kept [{:questions ["q1"] :claim "pool-in-scope"
+                                                           :text "Is the pool in scope?"}]}]
+                                (fn []
+                                  (with-redefs [record/newest-design (fn [_ _] (get @entries 24))
+                                                record/design-decision! (fn [_] asking)
+                                                record/amend-design!
+                                                (fn [c recommend _]
+                                                  (reset! handed {:c c :recommend recommend
+                                                                  :blockers (count (blockers entries))})
+                                                  (assoc c :amended? true :control :next-round
+                                                         :history [{:iter 1 :appended-seq 31}]))]
+                                    (run record/design-judge-stage (ctx)))))))]
+    (testing "a derivable finding under a claim the question is not about is amended after the ask"
+      (let [out (go (weighed-ask :invalidating two-questions))
+            {:keys [c recommend blockers]} @handed]
+        (is (= 1 blockers) "the question is asked before the amender runs")
+        (is (= ["routes"] (mapcat :claim-ids (:findings c))) "only the finding the question does not govern")
+        (is (= ["pool-in-scope" "routes"] (mapv :claim-id (get-in c [:record :findings])))
+            "the amender sees the person's finding as theirs, and no other derivable filing")
+        (is (= :ask recommend))
+        (is (= [:asked :escalate] [(:status out) (:control out)]) "the run still ends asking")
+        (is (= ["pool-in-scope" "routes"] (sort (mapcat :claim-ids (:findings out))))
+            "over the findings it asked over")
+        (is (= {:claims ["routes"] :seq 31} (:amended-before-ask out)))))
+    (testing "a derivable finding under a claim the question is about waits for the answer"
+      (let [out (go (assoc (weighed-ask :invalidating two-questions) :asks-about ["routes#1"]))]
+        (is (nil? @handed) "no amender")
+        (is (= :asked (:status out)))
+        (is (nil? (:amended-before-ask out)))))
+    (testing "a detail question's run amends as before, with no stop"
+      (let [out (go (weighed-ask :detail two-questions))]
+        (is (nil? (:status out)))
+        (is (nil? @handed) "the amend stage, not the stop, repairs")))))
+
 (def ^:private pool-choice
   "A judge's ask posing a question, the two answers it offers, and a question in words."
   [{:id "q1" :text "Is the pool in scope?"} {:id "q2" :text "Phase it?"}

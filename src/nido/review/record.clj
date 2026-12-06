@@ -11714,7 +11714,40 @@
           (assoc ctx :status :worktree-outgrew :control :stop
                  :outgrew (select-keys now [:rev :overlay :ahead])))))))
 
-(declare judge-design ledger-asked)
+(defn- independent-of-ask
+  "The findings of `derivable` an amender may repair while the question `asked` puts to the person
+   waits: each filed under claims of which none is one the ask is about — its :asks-about, by claim
+   or clause, and the claims of every finding of `findings` it puts to the person — and none
+   `disputed?`. A finding filed under no claim is never shown independent of the question."
+  [asked findings derivable disputed?]
+  (let [about (into #{} (map (comp first clause-ref))
+                    (concat (ask-ids asked) (mapcat named-ids (filter :for-person findings))))]
+    (filterv #(let [ids (named-ids %)]
+                (and (seq ids) (not-any? about ids) (not (disputed? %))))
+             derivable)))
+
+(defn- amend-before-ask
+  "`asked`, a design round ended :asked over `prev`, after `amend!` has run over it holding only
+   `fs` (`independent-of-ask`) — the amender shown the record's derivable filings under their claims
+   alone. The run still ends :asked on the record and findings it asked over; the amendment rides as
+   :amended-before-ask — the claims it was handed, the entry it appended, or the status it ended on."
+  [asked fs prev amend!]
+  (let [ids (into #{} (mapcat named-ids) fs)
+        rec (:record asked)
+        out (amend! (-> (dissoc asked :status :error)
+                        (assoc :findings fs :judged-seq (:seq prev))
+                        (assoc-in [:record :findings]
+                                  (filterv #(or (:for-person %) (contains? ids (some-> (:claim-id %) str)))
+                                           (:findings rec)))))]
+    (-> (dissoc out :error)
+        (merge (select-keys asked [:status :control :record :findings :error]))
+        (assoc :amended-before-ask
+               (cond-> {:claims (vec (sort ids))}
+                 (:amended? out) (assoc :seq (:appended-seq (peek (:history out))))
+                 (:status out)   (assoc :status (:status out))
+                 (:error out)    (assoc :error (:error out)))))))
+
+(declare judge-design ledger-asked amend-design!)
 
 (defn- switched-reading
   "`ctx` ended :tree-switched when the run chose its tree once for a revision (`:read-at`, absent
@@ -12027,7 +12060,25 @@
                                           (let [b (append-stop-blocker!
                                                    ledger (stop-blocker rec n run-id (:iter ctx) kept ordered unreconciled?))]
                                             (cond-> c b (assoc :stop-blocker b)))
-                                          c)))]
+                                          c)))
+                            ;; An invalidating question stops the run, but not the repairs it cannot
+                            ;; change: once it is asked, the derivable findings filed only under claims
+                            ;; outside what it is about (`independent-of-ask`) go to one amender, and the
+                            ;; run ends :asked over the amendment — judged by the run that reads the
+                            ;; answer. The amend guard holds every claim the ask is about.
+                            ask!    (if (and (= :invalidating kind)
+                                         (not (get-in ctx [:config :dry-run?]))
+                                         (not= :resurvey (:recommend record))
+                                         (empty? (refuted-premise-ids record)))
+                                      (fn [rec kept ordered unreconciled?]
+                                        (let [c  (ask! rec kept ordered unreconciled?)
+                                              fs (independent-of-ask (:record c) findings derivable disputed?)]
+                                          (if (and (= :asked (:status c)) (seq fs) design)
+                                            (amend-before-ask c fs design
+                                                              #(amend-design! % (:recommend (:record c))
+                                                                              (stages/cited-baseline ledger design)))
+                                            c)))
+                                      ask!)]
                         (cond
                           ;; Every question the chain holds is asked, and recorded on the decision
                           ;; the blocker is over — an amend stage's line and a judge's settlement
