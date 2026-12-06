@@ -284,17 +284,6 @@
               entry)
           entry)))))
 
-(defn- design-root
-  "The worktree `design` was found in: the part of a declaration file's path before the spec-dir
-   it sits under. \".\" when its files say nothing."
-  [{:keys [files spec-dirs]}]
-  (or (first (for [f files
-                   d spec-dirs
-                   :let [i (str/index-of (str f) (str "/" d "/"))]
-                   :when i]
-               (subs (str f) 0 i)))
-      "."))
-
 (defn- checkout-operation
   "The jj operation `root`'s files were last checked out or snapshotted at, read from the
    workspace's own record of it (`.jj/working_copy/checkout`, field 2 of jj's Checkout message),
@@ -321,7 +310,7 @@
               nil)))
         (throw (ex-info (str "the operation " root "'s files were checked out at could not be read") {})))))
 
-(defn ^{:malli/schema [:=> [:cat :DesignConfig] :FukanRevision]}
+(defn ^{:malli/schema [:=> [:cat :DesignConfig :string] :FukanRevision]}
   fukan-revision
   "Which fukan the configured command resolves, read as a check starts: the root that provides
    fukan's main namespace on the command's classpath (`clojure -Spath` over the command's own
@@ -338,11 +327,15 @@
    a copy on a merge, whose tree is no one commit's, included — is said under `:unread`, and the
    check it is carried on answers the same either way.
 
-   The classpath is asked for in the worktree the design was found in — read off its `:files`,
-   each under one of its `:spec-dirs` — so a `:fukan` alias the project's own deps.edn declares
-   is the one resolved."
-  [{:keys [cmd] :as design}]
-  (let [worktree (design-root design)]
+   The classpath is asked for in `worktree`, the very directory the check hands `run-fukan`, by
+   the same executable under the same environment, so it reads every input the command's own
+   resolution reads: the worktree's deps.edn (a `:fukan` alias the project declares), the user's
+   (`CLJ_CONFIG`, else `XDG_CONFIG_HOME`/clojure, else ~/.clojure), and the PATH the executable is
+   found on. Never re-derived from the design's `:files`: a worktree under a directory whose name
+   repeats a spec dir would read another directory's deps than the one fukan ran in. Every other
+   field is read off the root that classpath names."
+  [{:keys [cmd]} worktree]
+  (let [worktree (str worktree)]
    (try
      (let [{:keys [argv main]} (or (classpath-argv cmd)
                                    (throw (ex-info (str "the configured command " (pr-str (vec cmd))
@@ -411,8 +404,9 @@
    (if-not design
      {:status :unmodelled}
      (let [{:keys [src spec-dirs files]} design
-           ;; read as the check starts, so it names the fukan the check is about to run
-           fukan (fukan-revision design)
+           ;; read as the check starts, in the worktree the check is about to run fukan in, so it
+           ;; names the fukan that run resolves
+           fukan (fukan-revision design worktree)
            done (run-fukan design worktree "check"
                            ["--src" src "--spec-dirs" (str/join "," spec-dirs)] check-timeout-ms)
            ;; carried on every modelled answer, not just the ones that print it. A caller that

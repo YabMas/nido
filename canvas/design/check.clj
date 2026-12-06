@@ -164,10 +164,11 @@
                             [:scope [:? [:maybe :any]]]] DesignDocument]
      :delegates [design-of]})
   (Operation fukan-revision
-    "Which fukan the configured command resolves, read as a check starts: the root that provides
-     fukan on the command's classpath and the revision that root's working copy sits on. Reads and
-     never moves it — the pin is advanced only by a person, on purpose."
-    {:signature [:=> [:catn [:design DesignConfig]] FukanRevision]
+    "Which fukan the configured command resolves in `worktree` — the directory the check runs it
+     in — read as a check starts: the root that provides fukan on the command's classpath and the
+     revision that root's working copy sits on. Reads and never moves it — the pin is advanced
+     only by a person, on purpose."
+    {:signature [:=> [:catn [:design DesignConfig] [:worktree :string]] FukanRevision]
      :delegates [project/get-project]})
   (Operation check
     "Run the checker and return what it found — its status, its violations, the files the
