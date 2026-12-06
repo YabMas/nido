@@ -3351,7 +3351,14 @@
                                                         [:clause string?] [:seq int?]
                                                         [:by-inference {:optional true} [:= true]]]]]
    [:spent      {:optional true} [:map-of string? pos-int?]]
-   [:spent-awaiting {:optional true} [:vector string?]]])
+   [:spent-awaiting {:optional true} [:vector string?]]
+   ;; Each subject the round withheld from its judge as settled, and the judgement that settled
+   ;; it — :ws-id when that sits on another ledger. Present only on a record whose judge ran in
+   ;; the round, [] when settlement ran and skipped nothing; recorded, never read back
+   ;; (`nido.review.settled` derives settlement from the judgements themselves).
+   [:settled-skips {:optional true} [:vector [:map {:closed true}
+                                              [:id string?] [:settled-by int?]
+                                              [:ws-id {:optional true} string?]]]]])
 
 (def BaselineReview
   "The verification round over a baseline: is this true, and is it ENOUGH?

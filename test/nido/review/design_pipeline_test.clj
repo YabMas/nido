@@ -9,6 +9,7 @@
    [clojure.edn :as edn]
    [clojure.java.io :as jio]
    [clojure.string :as str]
+   [malli.core :as m]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
@@ -4715,3 +4716,37 @@
           (is (str/includes? prompt (str "q3 at entry 34, ordered by entry 18, applied in design entry 36: " services))))
         (testing "an order on a design no later one has applied is shown as not yet applied"
           (is (= [nil] (mapv :applied-in (#'record/orders-standing [:nido "ws-1"] (assoc (get @entries 32) :seq 32))))))))))
+
+(deftest a-judged-decision-records-what-its-round-skipped-as-settled
+  (testing "settlement ran and skipped nothing: []"
+    (let [appended (atom [])]
+      (judging-a-model-design
+       (decision :proceed :checks [(check :relation-honest :held)]) appended
+       (fn []
+         (run record/design-judge-stage (ctx))
+         (is (= [] (:settled-skips (first @appended))))))))
+  (testing "each skipped subject names the judgement that settled it, and its ledger when another"
+    (let [appended (atom [])]
+      (with-redefs [settled/settled (constantly {"b" {:ws-id "ws-2" :seq 5} "a" {:ws-id "ws-1" :seq 3}})]
+        (judging-a-model-design
+         (decision :proceed :checks [(check :relation-honest :held)]) appended
+         (fn []
+           (run record/design-judge-stage (ctx))
+           (is (= [{:id "a" :settled-by 3} {:id "b" :settled-by 5 :ws-id "ws-2"}]
+                  (:settled-skips (first @appended)))))))))
+  (testing "a malformed skip is refused at write"
+    (is (not (m/validate report/DesignDecision
+                                  (assoc (decision :amend :checks [(check :relation-honest :held)])
+                                         :settled-skips [{:id "a"}]))))))
+
+(deftest only-a-round-whose-judge-ran-records-its-skips
+  (let [skips #'record/with-settled-skips
+        r     {:format :baseline-review :verdict :sufficient}
+        s     {"a" {:ws-id "ws-1" :seq 3}}]
+    (is (= [{:id "a" :settled-by 3}] (:settled-skips (skips r true true s "ws-1"))))
+    (is (not (contains? (skips r false true s "ws-1") :settled-skips)) "reused or lost: no judge ran")
+    (is (not (contains? (skips r true false s "ws-1") :settled-skips)) "settlement did not run")
+    (is (not (contains? (skips (assoc r :carried-from 7) true true s "ws-1") :settled-skips))
+        "a review carried from an earlier one reached no judge")
+    (is (not (contains? (skips {:outcome :no-output} true true s "ws-1") :settled-skips))
+        "no record, nothing to carry it")))

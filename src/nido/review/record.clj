@@ -9512,6 +9512,24 @@
                              (remove #(or (only %) (contains? settled %)))
                              (keys (settled/subjects subject)))))))
 
+(defn- with-settled-skips
+  "`record`, a round's :baseline-review or :design-decision, carrying :settled-skips — each subject
+   the round withheld from its judge as settled, `{:id :settled-by}` naming the judgement that
+   settled it and its :ws-id when that sits on another ledger than `ws-id` — when a judge ran in
+   the round. Taken from `settled`, the same skip set the round's run report lists under :settled
+   (`report/finish-phase`): [] when settlement ran and skipped nothing. `settled?` false — no ledger,
+   or no subject, to settle against — and a record no judge reached this round (lost, reused from
+   the ledger, or carried from an earlier review) are returned as they are."
+  [record judged? settled? settled ws-id]
+  (if (and judged? settled? (:format record) (not (:carried-from record)))
+    (assoc record :settled-skips
+           (into [] (keep (fn [[id {n :seq w :ws-id}]]
+                            (when (int? n)
+                              (cond-> {:id (str id) :settled-by n}
+                                (and w (not= w ws-id)) (assoc :ws-id w)))))
+                 (sort-by key settled)))
+    record))
+
 (defn- run-judge-stage
   [ctx subject]
   (let [{:keys [cwd code-cwd run-id reviewer]} (:config ctx)
@@ -9580,7 +9598,8 @@
                                        :carried (carried-readings ctx subject)
                                        :held (run-held-clauses project ws-id :baseline-review run-id)
                                        :asked asked
-                                       :unread-amendment? (unread-amendment? ctx)})))
+                                       :unread-amendment? (unread-amendment? ctx)})
+                       (with-settled-skips (some? judged) (boolean (and project subject)) settled ws-id)))
         ;; Read before this round's record is appended, and this round added by hand, so it is
         ;; counted exactly once whether or not the best-effort append lands. A reused review is on
         ;; the ledger already, and is not added twice.
@@ -11897,7 +11916,8 @@
                                        :held (run-held-clauses project ws-id :design-decision run-id)
                                        :accepted (:decided decided)
                                        :asked asked
-                                       :unread-amendment? (unread-amendment? ctx)})))
+                                       :unread-amendment? (unread-amendment? ctx)})
+                       (with-settled-skips (some? judged) (boolean (and project design)) settled ws-id)))
         ;; As the baseline round counts it, over the design's own lineage and this decision — which,
         ;; reused, the lineage already holds.
         lineage (if (and project design)
