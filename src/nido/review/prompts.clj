@@ -1278,6 +1278,11 @@
    repaired, and one outside this change is named, cannot be applied by a
    reader never told what this change is.
 
+   It says what is in the change, never what is out of it: a fixer reads
+   \"outside this change\" as a fence on the ruled finding itself, whose repair
+   may edit whatever it needs. Only a sibling outside the change is named
+   instead of repaired, and the sweep rule says so where siblings are.
+
    The list is capped like every file map, so the command that prints it whole
    rides with it: the question this block answers is membership, and a reader
    holding a path past the cap must still be able to settle it."
@@ -1288,8 +1293,8 @@
          (when base-rev
            (str "The whole list: `jj diff --name-only --from " base-rev " --to @`.\n"))
          "A finding's `the repair is written in` line says where its repair\n"
-         "starts, not where your edits must stop. A file outside this list is\n"
-         "outside this change; any file in it is one you may edit.\n\n")))
+         "starts, not where your edits must stop; any file in this list is one\n"
+         "you may edit.\n\n")))
 
 (defn- handoffs-block
   "What fixers below this one said this stage about files this layer touches —

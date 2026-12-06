@@ -785,7 +785,9 @@ layers, it is not yours"))
     (is (str/includes? out "jj diff --name-only --from abc123 --to @")
         "a path past the list's cap can still be settled")
     (is (str/includes? out "starts, not where your edits must stop")
-        "the repair line is a place to start, not a fence"))
+        "the repair line is a place to start, not a fence")
+    (is (not (str/includes? out "A file outside this list"))
+        "the list fences no ruled finding: only a sibling outside it is named"))
   (is (not (str/includes? (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b"}]
                                                 :stack a-toc :layer {:label "core"}
                                                 :files ["a.clj"]})
