@@ -1901,7 +1901,8 @@
              amendment may not change without a person (`grant-held`, `grant-covered`)
      :words  the person's entries, the one definition `person-entries` and `person-words` read:
              every design on the chain a person wrote (by its authorship alone), every approval at
-             its own entry, the intent they rewrote, the findings they filed (:asked-for), and every
+             its own entry, the intent the design cites (its goal and done-when, and as :rewrote
+             what a rewrite of it said), the findings they filed (:asked-for), and every
              note and every answer to a blocker a person wrote in this generation, as
              [{:seq :kind :why}] oldest first, whenever written — before the chain's first
              question as much as after it: a person's entry answers a question whether written
@@ -2053,7 +2054,7 @@
          ;; The person's entries — the one definition every reader of who said what draws on
          ;; (`person-entries`, `person-words`): each design on the chain a person wrote, by its
          ;; authorship alone; each approval, at the approval's own entry; each note; each answer to
-         ;; a blocker that is their own word; the intent they rewrote; and the findings they filed.
+         ;; a blocker that is their own word; the intent the design cites; and the findings they filed.
          ;; Whenever written: what a question is settled against, not what pairs a reply with the
          ;; ask it answers, so no :asked-at bound.
          words     (->> (concat
@@ -2081,8 +2082,18 @@
                                                   (answer-words (entry (:blocker-seq %)) %))]
                                   {:seq (:seq %) :kind :blocker :why w})
                                (this-gen (ws/entries-of project ws-id :blocker-answered)))
-                         (when (and (:seq intent) (get-in intent [:supersedes :why]))
-                           [{:seq (:seq intent) :kind :intent :why (get-in intent [:supersedes :why])}])
+                         ;; The goal is theirs whether or not they rewrote it: a question whether
+                         ;; the design or the goal gives way is set against it. :rewrote is what a
+                         ;; rewrite said, the only part of it the judge, already shown the goal, is
+                         ;; shown here.
+                         (when (= :intent (:format intent))
+                           (let [rewrote (get-in intent [:supersedes :why])]
+                             [(cond-> {:seq (:seq intent) :kind :intent
+                                       :why (str/join "\n" (remove str/blank?
+                                                                   (concat [(str rewrote) (str (:goal intent))]
+                                                                           (when-let [d (seq (:done-when intent))]
+                                                                             (cons "Done when:" (map #(str "- " %) d))))))}
+                                rewrote (assoc :rewrote rewrote))]))
                          (for [{n :seq :keys [note items]} asked-for]
                            {:seq n :kind :findings
                             :why (str/join "\n" (remove str/blank? (cons (str note) (map #(str (or (:summary %) %)) items))))}))
@@ -2338,7 +2349,11 @@
      ;; listed here as well.
      (when-let [more (seq (let [shown (into (if rewritten {(:seq rewritten) (str (:why rewritten))} {})
                                             (map (juxt :seq (comp str :why))) answered-since)]
-                            (remove #(= (shown (:seq %)) (str (:why %))) words)))]
+                            (remove #(= (shown (:seq %)) (str (:why %)))
+                                    (keep #(if (= :intent (:kind %))
+                                             (when-let [w (:rewrote %)] (assoc % :why w))
+                                             %)
+                                          words))))]
        (str "\nWHAT ELSE THE PERSON HAS SAID — the designs they wrote, their approvals, notes,\nblocker answers and filings, written before or\n"
             "after any question here:\n"
             (str/join (for [{n :seq kind :kind why :why} more] (str "  entry " n " (" (name kind) "): " why "\n")))
@@ -4969,7 +4984,11 @@
        "            whose ids are all questions has no options (an empty array).\n"
        "Judge by substance, not wording: an answer settles a question it shares no words with.\n"
        "Only the person's entries below settle or order a question; a design the review loop\n"
-       "wrote is not their word. Account for every id exactly once.\n\n"
+       "wrote is not their word. A question whether the design or the goal gives way — the\n"
+       "intent entry below is the goal — is never settled or ordered by a design entry, even\n"
+       "one of theirs: that design is one side of the conflict, not an answer to it. Only an\n"
+       "entry of theirs that is not a design, saying which gives way, settles or orders it;\n"
+       "else keep it. Account for every id exactly once.\n\n"
        "THE QUESTIONS:\n"
        (str/join (for [{:keys [id claim text]} questions]
                    (str "  " id (when-not (str/blank? (str claim)) (str " [" claim "]")) ": " text "\n")))

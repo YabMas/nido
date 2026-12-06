@@ -2663,6 +2663,35 @@
     (is (contains? (#'record/person-entries a) 14))
     (is (some #(= 14 (:seq %)) (#'record/person-words a)))))
 
+(deftest the-goal-is-among-the-words-a-question-is-reconciled-against
+  ;; A question whether the design or the goal gives way, reconciled without the goal, was settled
+  ;; by the very design it conflicts with (design-loop-c673d831, reconcile round 1 q2): the goal is
+  ;; the person's word whether or not they rewrote it, and no design settles such a question.
+  (let [ledger {2  {:format :intent :seq 2 :goal "Account for every process per Session."
+                    :done-when ["a Session's services are one accounted unit"]}
+                4  (assoc design :seq 4 :intent {:seq 2})
+                6  {:format :design-decision :seq 6 :design-seq 4 :recommend :ask :asks "Reverse it?"}
+                8  (assoc design :seq 8 :intent {:seq 2} :supersedes {:seq 4 :why "kept service Jobs"})}
+        a      (answered-over ledger 8)
+        intent (some #(when (= 2 (:seq %)) %) (#'record/person-words a))
+        prompt (#'record/reconcile-prompt [{:id "q1" :text "Should the goal yield, or the design?"}] a 8)]
+    (is (contains? (#'record/person-entries a) 2) "a settlement may name the goal")
+    (is (= :intent (:kind intent)))
+    (is (str/includes? (:text intent) "Account for every process per Session.\nDone when:\n- a Session's"))
+    (is (str/includes? prompt "entry 2 (intent): Account for every process per Session.")
+        "the reconciling read is shown the goal")
+    (is (str/includes? prompt "is never settled or ordered by a design entry")
+        "and told a design is one side of a goal-or-design question, never its answer")
+    (is (not (str/includes? (record/design-prompt {:design (get ledger 8) :answers a})
+                            "entry 2 (intent)"))
+        "the judge, shown the goal above, is not shown it again among the person's other words")
+    (testing "a rewritten goal reaches the judge by what its rewrite said"
+      (let [a (answered-over (assoc-in ledger [2 :supersedes] {:seq 1 :why "per Session, not per Job"}) 8)]
+        (is (str/includes? (:text (some #(when (= 2 (:seq %)) %) (#'record/person-words a)))
+                           "per Session, not per Job\nAccount for every process"))
+        (is (str/includes? (record/design-prompt {:design (get ledger 8) :answers a})
+                           "entry 2 (intent): per Session, not per Job\n"))))))
+
 (deftest a-design-a-person-wrote-is-shown-by-the-clauses-it-decided
   ;; answered-never-reposed: a design they wrote is among the entries that settle a question, so
   ;; the clauses it added or changed reach the reconciling read and the judge with its entry, not
