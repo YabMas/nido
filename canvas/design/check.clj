@@ -21,6 +21,25 @@
         [:load-cmd {:optional true} [:vector :string]]
         [:files {:optional true} [:vector :string]]])
 
+(Kind FukanRevision
+  "Which fukan answered a check: the root the configured command resolves fukan from, and — where
+   that root is a jj workspace — the commit its working copy sits on and whether the copy holds
+   edits of its own. `:working-copy` is true when the root is the fukan project's registered
+   checkout rather than a pinned workspace. A revision that could not be read says why under
+   `:unread` and never changes what the check answered.
+
+   Three alternatives, tagged by `:kind` so each admits only its own fields: `:unread`, a `:root`
+   that is not a jj workspace, and a jj `:workspace`.
+
+   Recorded because the command names fukan only through the consumer's alias: without it a check
+   cannot say which fukan it ran against, and a fukan being worked on changes every check
+   silently."
+  [:multi {:dispatch :kind}
+   [:unread    [:map {:closed true} [:kind [:= :unread]] [:unread :string]]]
+   [:root      [:map {:closed true} [:kind [:= :root]] [:root :string]]]
+   [:workspace [:map {:closed true} [:kind [:= :workspace]] [:root :string] [:commit :string]
+                [:edited :boolean] [:working-copy :boolean]]]])
+
 (Kind CheckResult
   "What the checker found: a status, the violations behind it, and where the declaration they
    violate is written.
@@ -37,7 +56,8 @@
   [:map [:status [:enum :unmodelled :satisfied :violated :undecidable]]
         [:violations {:optional true} [:vector :any]]
         [:files {:optional true} [:vector :string]]
-        [:error {:optional true} :any]])
+        [:error {:optional true} :any]
+        [:fukan {:optional true} FukanRevision]])
 
 (Kind DesignDocument
   "What the renderer found: the project's declared design, or why there is none to show.
@@ -114,7 +134,7 @@
 
    Every fukan process it starts waits for a lease of the fukan kind from platform-admission, held
    for the process's life; a reading's budget counts that wait."
-  {:child [DesignConfig CheckResult DesignDocument Refusal DesignDiff DeclaredElements]}
+  {:child [DesignConfig FukanRevision CheckResult DesignDocument Refusal DesignDiff DeclaredElements]}
   (Operation design-of
     "A project's design configuration, or nil when it declares none."
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]] [:maybe DesignConfig]]
@@ -143,12 +163,18 @@
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]
                             [:scope [:? [:maybe :any]]]] DesignDocument]
      :delegates [design-of]})
+  (Operation fukan-revision
+    "Which fukan the configured command resolves, read as a check starts: the root that provides
+     fukan on the command's classpath and the revision that root's working copy sits on. Reads and
+     never moves it — the pin is advanced only by a person, on purpose."
+    {:signature [:=> [:catn [:design DesignConfig]] FukanRevision]
+     :delegates [project/get-project]})
   (Operation check
-    "Run the checker and return what it found — its status, its violations, and the files the
-     declaration is written in. Never an exit code."
+    "Run the checker and return what it found — its status, its violations, the files the
+     declaration is written in, and which fukan answered. Never an exit code."
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]
                             [:design [:? [:maybe DesignConfig]]]] CheckResult]
-     :delegates [design-of fukan-argv]})
+     :delegates [design-of fukan-argv fukan-revision]})
   (Operation offender-line
     "One offender row as a line, its columns labelled by the law's own variable names — which is
      what makes a four-name row readable instead of leaving the reader to guess which is which."
