@@ -199,6 +199,185 @@
          {:status :described :document (str/trim (:out done))}))
      {:status :unmodelled})))
 
+(def ^:private revision-timeout-ms
+  "How long reading which fukan answers may take: one classpath resolution, normally cached, and
+   one jj read. Past it the revision is unread and the check runs as it would have."
+  60000)
+
+(defn- run-quietly
+  "Run `argv` in `dir` and answer its {:exit :out :err}, or nil when it did not finish within
+   `revision-timeout-ms` or could not start."
+  ([argv dir] (run-quietly argv dir nil))
+  ([argv dir extra-env]
+   (try
+    (let [proc (process/process (vec argv) (cond-> {:dir (str dir) :out :string :err :string}
+                                             extra-env (assoc :extra-env extra-env)))
+          done (deref proc revision-timeout-ms ::timeout)]
+      (if (= ::timeout done)
+        (do (process/destroy-tree proc) nil)
+        done))
+    (catch Exception _ nil))))
+
+(defn- unread!
+  "Throw that `what` could not be read, with the stderr of `out` when it has one."
+  [what out]
+  (throw (ex-info (str what (when-let [e (not-empty (str/trim (str (:err out))))] (str ": " e))) {})))
+
+(defn- files-differ?
+  "Whether the files under `root` differ from `tree`, the git tree of the commit jj last recorded
+   as its working copy — the edits jj has not snapshotted yet. Read through the git store jj keeps
+   (`git-dir`) over a throwaway index, so neither jj's working copy, its store's refs nor the
+   workspace's files are written: an index read from `tree` is refreshed against the files, and
+   any tracked file changed or gone, or any file git would track that `tree` lacks, is a
+   difference. Throws when the store cannot answer."
+  [root git-dir tree]
+  (let [index (fs/create-temp-file {:prefix "nido-fukan-index"})
+        env   {"GIT_DIR" (str git-dir) "GIT_WORK_TREE" (str root) "GIT_INDEX_FILE" (str index)}
+        git   (fn [& argv] (run-quietly (into ["git"] argv) root env))]
+    (try
+      (let [read (git "read-tree" tree)]
+        (when-not (and read (zero? (long (:exit read))))
+          (unread! (str "git could not read the tree of " root "'s working copy") read))
+        (git "update-index" "-q" "--refresh")
+        (let [changed (git "diff-files" "--quiet")
+              others  (git "ls-files" "--others" "--exclude-standard" "--exclude=/.jj/" "-z")]
+          (when-not (and changed (#{0 1} (long (:exit changed))))
+            (unread! (str "git could not compare the files of " root) changed))
+          (when-not (and others (zero? (long (:exit others))))
+            (unread! (str "git could not list the untracked files of " root) others))
+          (or (= 1 (long (:exit changed))) (not (str/blank? (:out others))))))
+      (finally (fs/delete-if-exists index)))))
+
+(defn- classpath-argv
+  "The argv that prints the classpath the configured `cmd` runs fukan on: its tokens before the
+   main namespace's `-m`, `-Spath` after the executable. nil for a command that is not a
+   `clojure`/`clj` invocation naming a main namespace, whose classpath nido cannot ask for."
+  [cmd]
+  (let [[exe & args] cmd
+        [before after] (split-with #(not= "-m" %) args)]
+    (when (and (#{"clojure" "clj"} (some-> exe fs/file-name str)) (second after))
+      {:argv (into [exe "-Spath"] before)
+       :main (second after)})))
+
+(defn- providing-root
+  "The root of the dependency on `classpath` that provides namespace `main`: the classpath entry
+   holding its source file, walked up to the nearest directory with a deps.edn — the root
+   `:local/root` names — or the jar itself. nil when no entry holds it."
+  [classpath dir main]
+  (let [rel   (str (str/replace (munge main) "." "/") ".clj")
+        entry (some (fn [e]
+                      (let [p (fs/path dir e)]
+                        (cond (and (fs/directory? p) (fs/exists? (fs/path p rel))) p
+                              (and (str/ends-with? e ".jar") (fs/exists? p))
+                              (when (some #(= rel (str %))
+                                          (try (with-open [z (java.util.zip.ZipFile. (str p))]
+                                                 (mapv #(.getName ^java.util.zip.ZipEntry %)
+                                                       (enumeration-seq (.entries z))))
+                                               (catch Exception _ [])))
+                                p))))
+                    (str/split (str/trim (str classpath)) #":"))]
+    (when entry
+      (let [entry (fs/canonicalize entry)]
+        (if (fs/directory? entry)
+          (or (some #(when (fs/exists? (fs/path % "deps.edn")) %)
+                    (take-while some? (iterate fs/parent entry)))
+              entry)
+          entry)))))
+
+(defn- design-root
+  "The worktree `design` was found in: the part of a declaration file's path before the spec-dir
+   it sits under. \".\" when its files say nothing."
+  [{:keys [files spec-dirs]}]
+  (or (first (for [f files
+                   d spec-dirs
+                   :let [i (str/index-of (str f) (str "/" d "/"))]
+                   :when i]
+               (subs (str f) 0 i)))
+      "."))
+
+(defn- checkout-operation
+  "The jj operation `root`'s files were last checked out or snapshotted at, read from the
+   workspace's own record of it (`.jj/working_copy/checkout`, field 2 of jj's Checkout message),
+   as hex. The view jj answers in is the repo's newest operation, which another workspace can have
+   moved past the files on disk — a stale workspace — so it is this operation's @ that names the
+   source fukan runs. Throws when the record cannot be read."
+  [root]
+  (let [bs (try (fs/read-all-bytes (fs/path root ".jj" "working_copy" "checkout"))
+                (catch Exception _ (byte-array 0)))
+        n  (alength ^bytes bs)
+        varint (fn [i] (loop [i i shift 0 v 0]
+                         (when (< i n)
+                           (let [b (bit-and 0xff (aget ^bytes bs i))
+                                 v (bit-or v (bit-shift-left (bit-and b 0x7f) shift))]
+                             (if (< b 0x80) [v (inc i)] (recur (inc i) (+ shift 7) v))))))]
+    (or (loop [i 0]
+          (when-let [[k i] (when (< i n) (varint i))]
+            (case (int (bit-and k 7))
+              0 (when-let [[_ i] (varint i)] (recur i))
+              2 (when-let [[len i] (varint i)]
+                  (if (and (= 2 (bit-shift-right k 3)) (<= (+ i len) n))
+                    (apply str (map #(format "%02x" (bit-and 0xff %)) (java.util.Arrays/copyOfRange ^bytes bs (int i) (int (+ i len)))))
+                    (recur (+ i len))))
+              nil)))
+        (throw (ex-info (str "the operation " root "'s files were checked out at could not be read") {})))))
+
+(defn ^{:malli/schema [:=> [:cat :DesignConfig] :FukanRevision]}
+  fukan-revision
+  "Which fukan the configured command resolves, read as a check starts: the root that provides
+   fukan's main namespace on the command's classpath (`clojure -Spath` over the command's own
+   aliases, in `worktree`) and, where that root is a jj workspace, the commit its working copy
+   sits on, whether the copy holds edits of its own, and whether the root is the fukan project's
+   registered checkout (`:working-copy`) rather than a workspace kept for a pin. Both are read at
+   the operation the files were checked out at (`checkout-operation`), not at jj's newest, so a
+   workspace another one has made stale names the commit its files hold.
+
+   Reads and never moves it: jj is asked with --ignore-working-copy, so not even a snapshot is
+   taken — the pin advances only when a person moves it, on purpose. Whether the copy holds edits
+   is read from both what jj last recorded and the files on disk since (`files-differ?`), since
+   the files are what fukan runs. Whatever cannot be read is said under `:unread`, and
+   the check it is carried on answers the same either way.
+
+   The classpath is asked for in the worktree the design was found in — read off its `:files`,
+   each under one of its `:spec-dirs` — so a `:fukan` alias the project's own deps.edn declares
+   is the one resolved."
+  [{:keys [cmd] :as design}]
+  (let [worktree (design-root design)]
+   (try
+     (let [{:keys [argv main]} (or (classpath-argv cmd)
+                                   (throw (ex-info (str "the configured command " (pr-str (vec cmd))
+                                                        " is no clojure -m invocation whose classpath can be read")
+                                                   {})))
+           cp   (run-quietly argv worktree)
+           _    (when-not (and cp (zero? (long (:exit cp))))
+                  (throw (ex-info (str "the classpath of " (str/join " " argv) " could not be read"
+                                       (when-let [e (not-empty (str/trim (str (:err cp))))] (str ": " e)))
+                                  {})))
+           root (or (providing-root (:out cp) worktree main)
+                    (throw (ex-info (str "no classpath entry of " (str/join " " argv) " provides " main) {})))]
+       (if-not (fs/directory? (fs/path root ".jj"))
+         {:kind :root :root (str root)}
+         (let [jj   (fn [& argv] (run-quietly (into ["jj" "--ignore-working-copy" "--no-pager" "-R" (str root)] argv) root))
+               out  (jj "--at-op" (checkout-operation root) "log" "-r" "@" "--no-graph" "-T"
+                        "commit_id ++ \"\\t\" ++ parents.map(|c| c.commit_id()).join(\",\") ++ \"\\t\" ++ empty")
+               [self parents empty?] (when (and out (zero? (long (:exit out))))
+                                       (str/split (str/trim (str (:out out))) #"\t"))
+               _    (when (str/blank? parents)
+                      (unread! (str "jj could not read the working copy of " root) out))
+               gd   (jj "git" "root")
+               _    (when-not (and gd (zero? (long (:exit gd))) (not (str/blank? (:out gd))))
+                      (unread! (str "jj names no git store for " root ", so its unrecorded edits cannot be read") gd))]
+           {:kind         :workspace
+            :root         (str root)
+            :commit       parents
+            ;; `empty` is jj's last snapshot; the files fukan runs are what is on disk now
+            :edited       (or (not= "true" empty?)
+                              (files-differ? root (str/trim (:out gd)) (str self "^{tree}")))
+            :working-copy (boolean
+                           (when-let [d (:directory (project/get-project "fukan"))]
+                             (and (fs/exists? d) (= (str (fs/canonicalize d)) (str root)))))})))
+     (catch Exception e
+       {:kind :unread :unread (or (ex-message e) (str (class e)))}))))
+
 (defn- parse-report
   "Read the checker's stdout. Unparseable output is UNDECIDABLE rather than clean: stdout is
    the report, and if it is not a report then nothing was decided."
@@ -215,7 +394,8 @@
      {:status :violated    :violations [...]}      laws fired; each carries its named offenders
      {:status :undecidable :error \"…\"}             the check itself did not complete
 
-   Every answer but `:unmodelled` also carries `:files` — where the declaration is written.
+   Every answer but `:unmodelled` also carries `:files` — where the declaration is written — and
+   `:fukan`, which fukan answered (`fukan-revision`), read as the check starts.
    A reading that prints a violation has to name them, and asking for them separately meant
    resolving the same config twice.
 
@@ -227,13 +407,15 @@
    (if-not design
      {:status :unmodelled}
      (let [{:keys [src spec-dirs files]} design
+           ;; read as the check starts, so it names the fukan the check is about to run
+           fukan (fukan-revision design)
            done (run-fukan design worktree "check"
                            ["--src" src "--spec-dirs" (str/join "," spec-dirs)] check-timeout-ms)
            ;; carried on every modelled answer, not just the ones that print it. A caller that
            ;; had to ask for the files separately was re-resolving a config this call already
            ;; holds, and two resolutions of "where is the declaration" can disagree once a
            ;; branch moves the canvas.
-           with-files (fn [m] (cond-> m (seq files) (assoc :files (vec files))))]
+           with-files (fn [m] (cond-> (assoc m :fukan fukan) (seq files) (assoc :files (vec files))))]
        (with-files
          (if (= ::timeout done)
            {:status :undecidable

@@ -399,3 +399,84 @@
                                            ["sh" "-c" "echo boom >&2; exit 1"])]
       (is (= "boom" (#'design/load-error {:load-cmd ["clojure" "-e"]} (str (fs/temp-dir)) "canvas.x"))))
     (is (= [:fukan ["clojure" "-e" "(require 'canvas.x)"]] @wrapped))))
+
+(deftest every-modelled-check-says-which-fukan-answered
+  (let [wt (worktree-with {"canvas/bands.clj" "(ns canvas.bands)"})
+        run (fn [rev]
+              (with-redefs [project/get-project (constantly {:design {:cmd (answering "{:ok true}" 0)}})
+                            design/fukan-revision (fn [& _] rev)]
+                (design/check "p" wt)))]
+    (try
+      (testing "carried on the result, as read"
+        (is (= {:kind :root :root "/f"} (:fukan (run {:kind :root :root "/f"})))))
+      (testing "an unread revision never changes the status"
+        (is (= (:status (run {:kind :root :root "/f"}))
+               (:status (run {:kind :unread :unread "no"})))))
+      (testing "a command whose classpath nido cannot ask for is unread, and the check still answers"
+        (with-redefs [project/get-project (constantly {:design {:cmd (answering "{:ok true}" 0)}})]
+          (let [r (design/check "p" wt)]
+            (is (= :satisfied (:status r)))
+            (is (= :unread (get-in r [:fukan :kind]))))))
+      (finally (fs/delete-tree wt)))))
+
+(defn- sh! [dir & argv]
+  (let [r (babashka.process/sh (vec argv) {:dir (str dir)})]
+    (when-not (zero? (:exit r)) (throw (ex-info (str "failed: " argv " " (:err r)) r)))
+    (str/trim (:out r))))
+
+(deftest the-fukan-revision-is-read-from-the-workspace-the-command-resolves
+  (let [fukan (worktree-with {"deps.edn" "{}" "src/fukan/cli.clj" "(ns fukan.cli)" "README" "fukan"})
+        bin   (worktree-with {"clojure" (str "#!/bin/sh\necho '/nowhere/x.jar:" fukan "/src'\n")})
+        wt    (worktree-with {"canvas/bands.clj" "(ns canvas.bands)"})
+        cmd   [(str (fs/path bin "clojure")) "-M:fukan" "-m" "fukan.cli"]
+        root  (str (fs/canonicalize fukan))
+        cfg   #(hash-map :cmd cmd :spec-dirs ["canvas"] :files [(str (fs/path wt "canvas/bands.clj"))])]
+    (try
+      (fs/set-posix-file-permissions (fs/path bin "clojure") "rwxr-xr-x")
+      (testing "a root that is no jj workspace says only where it is"
+        (is (= {:kind :root :root root} (design/fukan-revision (cfg)))))
+      (sh! fukan "jj" "git" "init")
+      (sh! fukan "jj" "commit" "-m" "fukan")
+      (let [base (sh! fukan "jj" "log" "-r" "@-" "--no-graph" "-T" "commit_id")
+            ops  #(sh! fukan "jj" "op" "log" "--no-graph" "-T" "id ++ \"\\n\"" "--ignore-working-copy")
+            before (ops)]
+        (testing "a pinned workspace: the commit it sits on, not fukan's registered checkout"
+          (with-redefs [project/get-project (constantly {:directory "/elsewhere"})]
+            (is (= {:kind :workspace :root root :commit base :edited false :working-copy false}
+                   (design/fukan-revision (cfg))))))
+        (testing "fukan's registered checkout reads as the working copy"
+          (with-redefs [project/get-project (constantly {:directory (str fukan)})]
+            (is (true? (:working-copy (design/fukan-revision (cfg)))))))
+        (testing "reading it moves nothing: jj records no operation"
+          (is (= before (ops))))
+        (testing "an edit jj has not snapshotted is an edit: fukan runs the files on disk"
+          (spit (str (fs/path fukan "src/fukan/cli.clj")) "(ns fukan.cli) (def edited 1)")
+          (with-redefs [project/get-project (constantly {:directory "/elsewhere"})]
+            (let [rev (design/fukan-revision (cfg))]
+              (is (true? (:edited rev)))
+              (is (= base (:commit rev)))))
+          (is (= before (ops)) "and reading it still snapshots nothing")
+          (spit (str (fs/path fukan "src/fukan/cli.clj")) "(ns fukan.cli)")
+          (with-redefs [project/get-project (constantly {:directory "/elsewhere"})]
+            (is (false? (:edited (design/fukan-revision (cfg)))) "put back, the copy is clean again")))
+        (testing "a new file jj has not recorded, or a removed one, is an edit too"
+          (with-redefs [project/get-project (constantly {:directory "/elsewhere"})]
+            (spit (str (fs/path fukan "src/fukan/new.clj")) "(ns fukan.new)")
+            (is (true? (:edited (design/fukan-revision (cfg)))))
+            (fs/delete (fs/path fukan "src/fukan/new.clj"))
+            (fs/delete (fs/path fukan "README"))
+            (is (true? (:edited (design/fukan-revision (cfg)))))))
+        (is (= before (ops)) "no read along the way recorded a jj operation")
+        (testing "a workspace another one made stale names the commit its files hold, not jj's newest"
+          (fs/delete-tree (fs/path fukan "src/fukan/new.clj"))
+          (spit (str (fs/path fukan "README")) "fukan")
+          (let [other (str (fs/path (fs/temp-dir) (str "fukan-other-" (random-uuid))))]
+            (try
+              (sh! fukan "jj" "workspace" "add" "--name" "other" other)
+              (sh! other "jj" "new" base "-m" "elsewhere")
+              (spit (str (fs/path other "OTHER")) "x")
+              (sh! other "jj" "rebase" "-r" "default@" "-d" "@")
+              (with-redefs [project/get-project (constantly {:directory "/elsewhere"})]
+                (is (= base (:commit (design/fukan-revision (cfg))))))
+              (finally (fs/delete-tree other))))))
+      (finally (fs/delete-tree fukan) (fs/delete-tree bin) (fs/delete-tree wt)))))

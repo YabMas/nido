@@ -386,6 +386,40 @@ omitting the section, because a missing section reads exactly like a project
 with no design at all — which is how nido went unbriefed about its own bands
 without anyone noticing.
 
+### Which fukan answers — the pin
+
+A design check runs fukan through the host's `:fukan` alias, so which fukan
+answers is whatever that alias resolves to. Every check result carries it as
+`:fukan` and `bb nido:design:check` prints it: the root, the commit its jj
+working copy sits on, whether that copy holds edits, and whether the root is
+fukan's registered checkout (`:working-copy true`). nido reads it and never
+moves it.
+
+Pointed at fukan's own checkout, every check follows whatever is being worked
+on there — an uncommitted fukan edit turns checks everywhere undecidable or
+violated. So on the mothership the alias points at a jj workspace of fukan kept
+for the pin, which nobody works in:
+
+```bash
+# once: a workspace of fukan at its main, outside fukan's worktrees
+(cd ~/Code/fukan && jj workspace add --name nido-pin -r main ~/Code/fukan-pin)
+# and in ~/.clojure/deps.edn:
+#   :fukan {:extra-deps {fukan/fukan {:local/root "<home>/Code/fukan-pin"}} …}
+```
+
+**Advancing the pin** is a person's act, on purpose — after fukan lands
+something a check should see:
+
+```bash
+(cd ~/Code/fukan && jj git fetch)
+(cd ~/Code/fukan-pin && jj new main)   # the pin now sits on fukan's newest main
+bb nido:design:check                   # prints the fukan it ran against
+```
+
+A check that prints `fukan's registered checkout, not a pin` is running
+against the working copy; another machine's alias stays wherever its person
+left it.
+
 ### What still applies, and what doesn't
 
 **The decomposition doctrine is unaffected; only its destination changes.**

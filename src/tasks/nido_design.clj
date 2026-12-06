@@ -39,6 +39,17 @@
     [project worktree]
     (when-let [p (project-for-dir cwd)] [p cwd])))
 
+(defn- fukan-line
+  "The one line saying which fukan answered a check, or nil for a check that carries none."
+  [fukan]
+  (case (:kind fukan)
+    :unread    (str "fukan: unread — " (:unread fukan))
+    :root      (str "fukan: " (:root fukan) " (not a jj workspace)")
+    :workspace (str "fukan: " (:root fukan) " @ " (subs (:commit fukan) 0 (min 12 (count (:commit fukan))))
+                    (when (:edited fukan) " · its working copy holds edits")
+                    (when (:working-copy fukan) " · fukan's registered checkout, not a pin"))
+    nil))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   check
   "Report the design status of the worktree at `:cwd` (default: here). Returns the exit code."
@@ -47,6 +58,7 @@
         cwd      (or (:cwd opts) (System/getProperty "user.dir"))]
     (if-let [[project worktree] (coords cwd)]
       (let [result (design/check project worktree)]
+        (when-let [l (fukan-line (:fukan result))] (println (str "design:check · " l)))
         (case (:status result)
           :unmodelled  (do (println (str "design:check ok · " (design/unmodelled-line project)
                                           " — nothing to check"))
