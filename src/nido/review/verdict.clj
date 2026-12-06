@@ -555,15 +555,25 @@
          "\n")))
 
 (defn- repl-clause
-  "Where the judge may run unit tests: the session's nREPL by its port, or — `{:none why}`, or nil
-   when no answer was resolved — that none serves this worktree. Named rather than left to the
-   judge, which otherwise looks for a REPL itself, finds none in a jj worktree or one serving
-   another checkout, and hands every test-settled invariant to a person, each restating why."
+  "Where the judge may run unit tests: the session's nREPL by its port; with none, the shell
+   command `{:none why :tests cmd}` names; or — `{:none why}`, or nil when no answer was resolved —
+   nowhere. Named rather than left to the judge, which otherwise looks for a REPL itself, finds
+   none in a jj worktree or one serving another checkout, and hands every test-settled invariant
+   to a person, each restating why."
   [repl]
-  (if-let [port (:port repl)]
-    (str "  and the unit tests this session's nREPL can load: port " port ", through\n"
-         "  `clj-nrepl-eval -p " port " '<form>'`. Load what this branch changed, from\n"
-         "  this worktree, before you run its tests.\n")
+  (cond
+    (:port repl)
+    (let [port (:port repl)]
+      (str "  and the unit tests this session's nREPL can load: port " port ", through\n"
+           "  `clj-nrepl-eval -p " port " '<form>'`. Load what this branch changed, from\n"
+           "  this worktree, before you run its tests.\n"))
+
+    (:tests repl)
+    (str "  and the unit tests, from the shell in this worktree: `" (:tests repl) "`.\n"
+         "  No REPL serves it (" (:none repl) "), and another checkout's\n"
+         "  does not hold this tree, so never use one.\n")
+
+    :else
     (str "  — but no unit test: no REPL serves this worktree ("
          (or (:none repl) "none was resolved for this run") ").\n"
          "  Do not look for one, nor use another checkout's. That is one fact about\n"

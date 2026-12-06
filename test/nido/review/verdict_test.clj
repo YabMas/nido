@@ -124,6 +124,13 @@
       (is (str/includes? p "no REPL serves this worktree (the session is down)"))
       (is (str/includes? p "Do not look for one"))
       (is (not (str/includes? p "clj-nrepl-eval")))))
+  (testing "no REPL but a shell test command: the command is the reach, and no search is forbidden"
+    (let [p (verdict/build-prompt {:design design :findings [] :history [] :rounds 1
+                                   :repl {:none "the session is down"
+                                          :tests "bb nido:test :namespaces [<ns> …]"}})]
+      (is (str/includes? p "`bb nido:test :namespaces [<ns> …]`"))
+      (is (not (str/includes? p "no unit test")))
+      (is (not (str/includes? p "Do not look for one")))))
   (testing "an unresolved answer reads as none, never as an invitation to search"
     (let [p (verdict/build-prompt {:design design :findings [] :history [] :rounds 1})]
       (is (str/includes? p "no REPL serves this worktree")))))

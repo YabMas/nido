@@ -25,6 +25,7 @@
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state]
    [nido.platform.process]
+   [nido.platform.project]
    [nido.platform.jj :as jj]))
 
 (deftest parse-warden-decision-reads-per-finding-rulings
@@ -1032,6 +1033,31 @@
     (is (contains? (stages/session-repl "/w") :none) "a session with no runtime record"))
   (with-redefs [lifecycle/session-from-cwd (fn [_] nil)]
     (is (= {:none "this worktree is no live nido session's"} (stages/session-repl "/w")))))
+
+(deftest a-run-without-a-repl-names-the-shell-command-that-runs-the-tests
+  ;; With no nREPL a judge was told no unit test could run, and handed every test-settled
+  ;; invariant to a person — while the same run's fixer ran `bb nido:test :namespaces […]`.
+  (with-redefs [lifecycle/session-from-cwd (fn [_] {:project "nido" :instance-id "nido--s" :worktree "/w"})
+                nido.session.state/read-session (fn [_] {:context {:repl {:port 4242}}})
+                nido.platform.process/tcp-open? (fn [_] false)]
+    (is (= "bb nido:test :namespaces [<ns> …]" (:tests (stages/session-repl "/w")))
+        "nido's own narrowed suite runs from its worktree"))
+  (with-redefs [lifecycle/session-from-cwd (fn [_] {:project "p" :instance-id "p--s" :worktree "/w"})
+                nido.session.state/read-session (fn [_] nil)
+                nido.platform.project/test-command (fn [_] ["bb" "test"])]
+    (is (= "bb test" (:tests (stages/session-repl "/w"))) "a project's declared argv"))
+  (with-redefs [lifecycle/session-from-cwd (fn [_] {:project "p" :instance-id "p--s" :worktree "/w"})
+                nido.session.state/read-session (fn [_] nil)
+                nido.platform.project/test-command (fn [_] {:project-command :test})]
+    (is (not (contains? (stages/session-repl "/w") :tests))
+        "a project-command runs through the session's services, which are down"))
+  (with-redefs [lifecycle/session-from-cwd (fn [_] {:project "p" :instance-id "p--s" :worktree "/w"})
+                nido.session.state/read-session (fn [_] nil)
+                nido.platform.project/test-command (fn [_] nil)]
+    (is (= {:none "the session provisions no nREPL, or is down"} (stages/session-repl "/w"))
+        "a project that declares none keeps the plain none"))
+  (is (str/includes? (stages/no-repl-line {:none "down" :tests "bb test"}) "`bb test`")
+      "a fixer is told the same command"))
 
 (deftest a-fixer-is-told-the-runs-repl-answer
   ;; Resolved once per run and carried on the config, so every fixer reads what the verdict

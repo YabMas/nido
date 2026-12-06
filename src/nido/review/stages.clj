@@ -30,7 +30,8 @@
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state :as state]
    [nido.platform.jj :as jj]
-   [nido.platform.process :as proc]))
+   [nido.platform.process :as proc]
+   [nido.platform.project :as project]))
 
 (def stage-statuses
   "Every status these stages end a run on themselves, beside the ones the engine
@@ -6540,34 +6541,53 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
         (throw (ex-info (ex-message e) (assoc (ex-data e) :ctx (with-round-history left)) e))
         (throw e)))))
 
+(defn- shell-tests
+  "The command that runs `project`'s unit tests from a worktree of it with no REPL, or nil when
+   none is known. nido's is its own verb, narrowed to the namespaces named, which runs the tree it
+   is invoked in; any other project's is the argv its registry entry declares as :test-command. A
+   declared project-command runs through the session's services, so it is no reach when those are
+   down."
+  [project]
+  (if (= "nido" project)
+    "bb nido:test :namespaces [<ns> …]"
+    (let [tc (project/test-command project)]
+      (when (vector? tc) (str/join " " tc)))))
+
 (defn ^{:malli/schema [:=> [:cat :Path] :map]}
   session-repl
   "The nREPL serving the session whose worktree is `cwd`: `{:port n}` when the session's runtime
-   recorded one and it answers, else `{:none <why>}`. Read from the registry, as the session's own
-   briefing is, because a judge or fixer left to find a REPL itself finds none in a jj worktree —
-   no `.nrepl-port`, and `--discover-ports` lists other checkouts — or trusts one serving another
-   tree.
+   recorded one and it answers, else `{:none <why>}` — carrying `:tests`, the shell command that
+   runs the project's unit tests from this worktree (`shell-tests`), when one is known. Read from
+   the registry, as the session's own briefing is, because a judge or fixer left to find a REPL
+   itself finds none in a jj worktree — no `.nrepl-port`, and `--discover-ports` lists other
+   checkouts — or trusts one serving another tree.
 
    One answer per run (`run-context` records it on the target), so a fixer and the verdict judge
    are told the same thing about where tests can run."
   [cwd]
   (try
-    (if-let [{:keys [instance-id]} (lifecycle/session-from-cwd cwd)]
-      (let [port (some-> instance-id state/read-session (get-in [:context :repl :port]))]
+    (if-let [{:keys [instance-id] :as s} (lifecycle/session-from-cwd cwd)]
+      (let [port  (some-> instance-id state/read-session (get-in [:context :repl :port]))
+            none  (fn [why]
+                    (let [tests (try (shell-tests (:project s)) (catch Throwable _ nil))]
+                      (cond-> {:none why} tests (assoc :tests tests))))]
         (cond
-          (nil? port)              {:none "the session provisions no nREPL, or is down"}
+          (nil? port)              (none "the session provisions no nREPL, or is down")
           (proc/tcp-open? port)    {:port port}
-          :else                    {:none (str "the session's nREPL (port " port ") is not answering — the session is down")}))
+          :else                    (none (str "the session's nREPL (port " port ") is not answering — the session is down"))))
       {:none "this worktree is no live nido session's"})
     (catch Throwable e {:none (str "the session registry could not be read: " (ex-message e))})))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   no-repl-line
   "What a launch is told when `session-repl` answered `{:none why}`: that no test runs over a
-   REPL here, and that a REPL found elsewhere is not one."
-  [{why :none}]
+   REPL here, that a REPL found elsewhere is not one, and the shell command that runs the tests
+   instead when the answer names one."
+  [{why :none tests :tests}]
   (str "NO SESSION REPL: " why ", so no test runs over an nREPL here. Do not look\n"
-       "for one, and never use another checkout's: it does not hold this tree.\n"))
+       "for one, and never use another checkout's: it does not hold this tree.\n"
+       (when tests
+         (str "Run the unit tests from the shell in this worktree instead: `" tests "`.\n"))))
 
 (defn- fixer-system-prompt
   "The live-session block a fixer is launched with: the session's services, or — when it has
