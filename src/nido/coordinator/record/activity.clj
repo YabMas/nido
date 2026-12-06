@@ -9,14 +9,14 @@
 
    A core that does not answer is a restart to wait out, not a lost claim: while it is stopped
    nobody can be granted the claim, and its start resumes every claim that held at its stop
-   (`nido.core.domain`'s :resume-review-claim). So the holder keeps its claim for as long as its
-   renewals go unanswered, and lapses only when the core refuses one (`:claim-not-held`) or when
-   its own deadline passes with the core answering. The holder reckons that deadline as one lease
-   from the moment it SENT the last take or renewal the core granted, so it never falls after the
-   expiry the core granted however late the answer came. Once the claim lapses the work is
-   stopped — the agents it launched are ended (`on-lapse!`) and `lapsed?` answers true, so no
-   further round runs — and `lapse-cause` says why. One case is accepted outside this: a holder
-   frozen past its lease while agents it launched keep running.
+   (`nido.core.domain`'s :resume-review-claim). So the claim lapses only on the core's answer —
+   a renewal it refuses (`:claim-not-held` when another run took it) — never on the holder's own
+   clock: a renewal that goes unanswered or is answered with an error is asked again, and so is
+   one owed across a pause of the holder itself (a host suspend, a freeze), which the core grants
+   again when no other run took the claim meanwhile. Once the claim lapses the work is stopped —
+   the agents it launched are ended (`on-lapse!`) and `lapsed?` answers true, so no further round
+   runs — and `lapse-cause` says what the heartbeat observed. Accepted outside this: a holder that
+   wakes from a pause after another run took its claim works on until the core's refusal arrives.
 
    The claim's identity is what a reader cannot derive: which activity, which run, and what it
    is judging. What the run is doing and did is its loop stream's, never the claim's."
@@ -61,7 +61,8 @@
 
 (def ^:dynamic *renew-ms*
   "How often a holder renews its claim: a quarter of the lease, so three renewals can go
-   unanswered before the holder's own deadline passes. Also how long one renewal is waited for."
+   unanswered before the lease the core granted runs out. Also how long one renewal is waited
+   for."
   30000)
 
 (def ^:private unanswered-retry-ms
@@ -111,33 +112,25 @@
   (boolean (core-claim project ws-id)))
 
 (def ^:dynamic ^:private *claim*
-  "The claim this thread's work runs under: {:lapsed (atom bool) :deadline (atom epoch-ms)
-   :on-lapse (atom {id fn}) :unanswered-since (atom epoch-ms-or-nil) :cause (atom string-or-nil)},
-   or nil outside one. `:unanswered-since` is when the run of unanswered renewals now going on
-   began, nil while the core answers."
+  "The claim this thread's work runs under: {:lapsed (atom bool) :on-lapse (atom {id fn})
+   :cause (atom string-or-nil)}, or nil outside one."
   nil)
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   lapsed?
-  "Whether the claim the calling work runs under has lapsed: the core refused its renewal, or its
-   holder's own deadline passed with no renewal granted while the core answered. Read from the
-   deadline itself, not only from the heartbeat's mark, so work admitted between the deadline
-   passing and the heartbeat's next look — or under a take granted after its lease had already
-   run out — is refused all the same. Work that asks it before each round runs no round after.
-   False outside a claim."
+  "Whether the claim the calling work runs under has lapsed: the core refused its renewal. Work
+   that asks it before each round runs no round after. False outside a claim."
   []
-  (boolean (when-let [{:keys [lapsed deadline unanswered-since]} *claim*]
-             (or @lapsed (and (>= (now-ms) @deadline) (nil? @unanswered-since))))))
+  (boolean (some-> *claim* :lapsed deref)))
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
   lapse-cause
-  "Why the claim the calling work runs under lapsed, as a clause a report can carry — the core
-   refused its renewal, or its lease ran out with the core answering, either naming when the core
-   had last gone unanswered when it had — or nil when it has not lapsed or there is no claim."
+  "Why the claim the calling work runs under lapsed, as a clause a report can carry: the core's
+   refusal, and what the heartbeat saw since its last granted renewal — the longest pause of its
+   own, the renewals it sent, the error the core last answered with, since when the core went
+   unanswered. nil when it has not lapsed or there is no claim."
   []
-  (when (lapsed?)
-    (or (some-> *claim* :cause deref)
-        "its lease ran out before the heartbeat renewed it, with the core answering")))
+  (when (lapsed?) (some-> *claim* :cause deref)))
 
 (defn ^{:malli/schema [:=> [:cat [:=> [:cat] :any]] [:=> [:cat] :any]]}
   on-lapse!
@@ -154,21 +147,36 @@
 
 (defn- claim-key [run-id what] (str "claim/" run-id "/" what "/" (random-uuid)))
 
-(defn- since-clause [since]
-  (when since (str " after the core went unanswered from " (java.time.Instant/ofEpochMilli since))))
+(defn- seconds [ms] (format "%.0fs" (/ ms 1000.0)))
+
+(defn- observed
+  "What the heartbeat saw since the claim was last granted, as clauses after a refusal: the
+   longest pause of its own, the renewals it sent, the error the core last answered with, and
+   since when the core has gone unanswered."
+  [{:keys [pause pause-from sent error]} unanswered-since]
+  (str (when pause
+         (str "; the holder did not run for " (seconds pause) " from "
+              (java.time.Instant/ofEpochMilli pause-from) " (host suspended or frozen)"))
+       "; " sent (if (= 1 sent) " renewal" " renewals") " sent since the last grant"
+       (when error (str "; the core last answered " (pr-str error)))
+       (when unanswered-since
+         (str "; the core went unanswered from " (java.time.Instant/ofEpochMilli unanswered-since)))))
 
 (defn- heartbeat!
   "Renew `run-id`'s claim every `*renew-ms*` — every `unanswered-retry-ms` while the core does not
-   answer — until `stop?`, and lapse the claim when the core refuses a renewal as no longer held,
-   or when `deadline` (one lease from the last granted take or renewal, as sent) passes with the
-   core answering: mark it, record why in `cause`, and call every `on-lapse` registered. A renewal
-   the core does not answer within `*renew-ms*` — connection refused, or taken and never answered
-   — is one more attempt, never a lapse. Answers the thread."
-  [k run-id deadline {:keys [lapsed on-lapse unanswered-since cause]} stop?]
-  (let [lease *lease-ms* renew *renew-ms*
+   answer — until `stop?`, and lapse the claim when the core refuses a renewal: record why in
+   `cause`, mark it, and call every `on-lapse` registered. A renewal the core does not answer
+   within `*renew-ms*` (connection refused, or taken and never answered) or answers with an error
+   (a command it could not commit) is one more attempt, never a lapse. A pause between two of the
+   heartbeat's own ticks longer than `*renew-ms*` and ten ticks — the host suspended, the process
+   frozen — is a renewal owed, sent at once: no renewal was answered across it. Answers the thread."
+  [k run-id {:keys [lapsed on-lapse cause]} stop?]
+  (let [lease *lease-ms* renew *renew-ms* tick (min 1000 renew)
+        seen  (atom {:sent 0})
         lapse! (fn [why]
-                 (when (compare-and-set! lapsed false true)
+                 (when-not @lapsed
                    (reset! cause why)
+                   (reset! lapsed true)
                    (binding [*out* *err*]
                      (println "nido: the review claim of" run-id "lapsed —" why "— stopping its work"))
                    (doseq [[id f] @on-lapse]
@@ -177,35 +185,43 @@
     (doto (Thread. ^Runnable
            (fn []
             (try
-             (loop [last-try (now-ms)]
+             (loop [last-try (now-ms), last-tick (now-ms), unanswered-since nil]
                (when-not (or @stop? @lapsed)
-                 (Thread/sleep (long (min 1000 renew)))
-                 (let [t (now-ms)]
-                   (cond
-                     (and (>= t @deadline) (nil? @unanswered-since))
-                     (lapse! "its lease ran out unrenewed with the core answering")
-
-                     (>= (- t last-try) (if @unanswered-since (min renew unanswered-retry-ms) renew))
+                 (Thread/sleep (long tick))
+                 (let [t     (now-ms)
+                       gap   (- t last-tick)
+                       pause (> gap (max renew (* 10 tick)))
+                       unanswered-since (if pause (or unanswered-since last-tick) unanswered-since)]
+                   (when (and pause (> gap (or (:pause @seen) 0)))
+                     (swap! seen assoc :pause gap :pause-from last-tick))
+                   (if (or pause
+                           (>= (- t last-try) (if unanswered-since (min renew unanswered-retry-ms) renew)))
                      (let [call (future (client/command! k (claim-key run-id "renew")
                                                          {:command :renew-review-claim :run-id run-id
                                                           :now t :lease-ms lease}))
+                           _    (swap! seen update :sent inc)
                            o    (try (deref call renew nil)
                                      (catch java.util.concurrent.ExecutionException _ nil))]
                        (when-not (realized? call) (future-cancel call))
-                       (if (or (nil? o) (client/unavailable? o))
-                         (swap! unanswered-since #(or % t))
-                         (let [since @unanswered-since]
-                           (reset! unanswered-since nil)
-                           (cond
-                             (:events o) (reset! deadline (+ t lease))
-                             (= :claim-not-held (get-in o [:refused :reason]))
-                             (when-not @stop?
-                               (lapse! (str "the core refused its renewal as no longer held"
+                       (cond
+                         (:events o)
+                         (do (reset! seen {:sent 0}) (recur t (now-ms) nil))
+
+                         (:refused o)
+                         (do (when-not @stop?
+                               (lapse! (str "the core refused its renewal"
+                                            (if (= :claim-not-held (get-in o [:refused :reason]))
+                                              " as no longer held"
+                                              (str " (" (pr-str (get-in o [:refused :reason])) ")"))
                                             (when-let [h (get-in o [:refused :holder :run-id])]
                                               (str " (" h " holds it)"))
-                                            (since-clause since)))))))
-                       (recur t))
-                     :else (recur last-try)))))
+                                            (observed @seen unanswered-since))))
+                             (recur t (now-ms) unanswered-since))
+
+                         :else
+                         (do (when-let [e (:error o)] (swap! seen assoc :error e))
+                             (recur t (now-ms) (or unanswered-since t)))))
+                     (recur last-try t unanswered-since)))))
              ;; Interrupted by the release that ends it.
              (catch InterruptedException _ nil))))
       (.setDaemon true)
@@ -252,11 +268,9 @@
                       {:project project :ws-id ws-id :outcome o}))
 
       :else
-      (let [deadline (atom (+ sent lease))
-            ctx      {:lapsed (atom false) :deadline deadline :on-lapse (atom {})
-                      :unanswered-since (atom nil) :cause (atom nil)}
+      (let [ctx      {:lapsed (atom false) :on-lapse (atom {}) :cause (atom nil)}
             stop?    (atom false)
-            beat     (binding [*lease-ms* lease] (heartbeat! k run-id deadline ctx stop?))
+            beat     (binding [*lease-ms* lease] (heartbeat! k run-id ctx stop?))
             release! (fn []
                        (reset! stop? true)
                        (client/command! k (claim-key run-id "release")

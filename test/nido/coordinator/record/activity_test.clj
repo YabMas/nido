@@ -183,22 +183,48 @@
           (fn []
             (activity/on-lapse! #(deliver stopped :ended))
             (Thread/sleep 600)
-            ;; The core comes back without the claim: its lease ran out and no start resumed it.
+            ;; Its lease ran out, no start resumed it, and another run took the workstream.
+            (held-elsewhere! "ws-4" "other")
             (reset! down? false)
             (is (= :ended (deref stopped 5000 :still-running)))
             (is (true? (activity/lapsed?)))
-            (is (re-find #"refused its renewal as no longer held after the core went unanswered from \d{4}-"
+            (is (re-find #"refused its renewal as no longer held \(other holds it\); \d+ renewals sent since the last grant; the core went unanswered from \d{4}-"
                          (activity/lapse-cause)))))))))
 
-(deftest a-lease-that-runs-out-with-the-core-answering-lapses
-  (let [stopped (promise)]
+(deftest a-renewal-answered-with-an-error-is-asked-again-never-a-lapse
+  ;; What the core answers a command its writer could not commit (SQLITE_BUSY).
+  (let [stopped (promise)
+        busy?   (atom true)
+        real    client/command!]
     (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
-      (with-redefs [client/command! (renewing (constantly {:refused {:reason :claim-needs-the-time}}))]
+      (with-redefs [client/command! (fn [k key c]
+                                      (if (and @busy? (= :renew-review-claim (:command c)))
+                                        {:error "[SQLITE_BUSY] not committed"}
+                                        (real k key c)))]
+        (activity/with-claim :nido "ws-2" base
+          (fn []
+            (activity/on-lapse! #(deliver stopped :ended))
+            (is (= :still-running (deref stopped 1200 :still-running))
+                "three leases of errors stop nothing")
+            (reset! busy? false)
+            (Thread/sleep 600)
+            (is (false? (activity/lapsed?)) "granted again once the core commits")
+            (is (> (:lease-until (core-claim-of "ws-2")) (System/currentTimeMillis)))))))))
+
+(deftest a-refusal-names-the-error-the-core-last-answered
+  (let [stopped (promise)
+        n       (atom 0)]
+    (binding [activity/*lease-ms* 60000 activity/*renew-ms* 100]
+      (with-redefs [client/command! (renewing #(if (= 1 (swap! n inc))
+                                                 {:error "[SQLITE_BUSY] not committed"}
+                                                 {:refused {:reason :claim-not-held
+                                                            :holder {:run-id "other"}}}))]
         (activity/with-claim :nido "ws-2" base
           (fn []
             (activity/on-lapse! #(deliver stopped :ended))
             (is (= :ended (deref stopped 5000 :still-running)))
-            (is (= "its lease ran out unrenewed with the core answering" (activity/lapse-cause)))))))))
+            (is (re-find #"^the core refused its renewal as no longer held \(other holds it\); 2 renewals sent since the last grant; the core last answered \"\[SQLITE_BUSY\] not committed\"; the core went unanswered from \d{4}-"
+                         (activity/lapse-cause)))))))))
 
 (deftest a-renewal-refused-as-not-held-lapses-at-once
   (let [stopped (promise)]
@@ -209,15 +235,55 @@
           (fn []
             (activity/on-lapse! #(deliver stopped :ended))
             (is (= :ended (deref stopped 5000 :still-running)) "long before its own lease ends")
-            (is (= "the core refused its renewal as no longer held (other holds it)"
+            (is (= "the core refused its renewal as no longer held (other holds it); 1 renewal sent since the last grant"
                    (activity/lapse-cause)))))))))
 
-(deftest a-claim-past-its-deadline-reads-lapsed-before-the-heartbeat-looks
-  (binding [activity/*lease-ms* 200 activity/*renew-ms* 60000]
-    (activity/with-claim :nido "ws-8" base
-      (fn []
-        (is (true? (wait-until activity/lapsed? 5000))
-            "admission reads the deadline itself, not only the heartbeat's mark")))))
+(defn- suspending
+  "Run `f` with a `suspend!` of `ms` that holds the heartbeat between two of its ticks while the
+   clock runs on, as a host suspend does: its next look at the clock is the first after the pause.
+   Holds whatever reads the clock meanwhile, so the work reads nothing of the claim until it ends."
+  [f]
+  (let [held (atom nil)
+        real-now @#'activity/now-ms]
+    (with-redefs-fn {#'activity/now-ms (fn [] (some-> @held deref) (real-now))}
+      #(f (fn [ms] (let [p (promise)]
+                     (reset! held p)
+                     (Thread/sleep (long ms))
+                     (reset! held nil)
+                     (deliver p true)))))))
+
+(deftest a-holder-that-slept-past-its-lease-renews-on-waking-and-keeps-its-claim
+  (let [stopped (promise)]
+    (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+      (suspending
+        (fn [suspend!]
+          (activity/with-claim :nido "ws-1" base
+            (fn []
+              (activity/on-lapse! #(deliver stopped :ended))
+              (Thread/sleep 300)
+              (suspend! 1500)
+              (is (nil? (activity/read-live :nido "ws-1")) "the lease ran out while it slept")
+              (is (= :still-running (deref stopped 1000 :still-running))
+                  "a lease run out while the host slept is no lapse")
+              (is (false? (activity/lapsed?)))
+              (is (= "review-abc" (:run-id (activity/read-live :nido "ws-1")))
+                  "the core granted again the holder it still named"))))))))
+
+(deftest a-holder-that-wakes-to-find-its-claim-taken-lapses-and-says-it-slept
+  (let [stopped (promise)]
+    (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
+      (suspending
+        (fn [suspend!]
+          (activity/with-claim :nido "ws-3" base
+            (fn []
+              (activity/on-lapse! #(deliver stopped :ended))
+              (Thread/sleep 300)
+              (let [taker (future (Thread/sleep 1000) (held-elsewhere! "ws-3" "other"))]
+                (suspend! 1500)
+                @taker)
+              (is (= :ended (deref stopped 5000 :still-running)))
+              (is (re-find #"^the core refused its renewal as no longer held \(other holds it\); the holder did not run for [12]s from \d{4}-\S+ \(host suspended or frozen\); 1 renewal sent since the last grant; the core went unanswered from"
+                           (activity/lapse-cause))))))))))
 
 (deftest a-dead-holders-claim-lapses-without-anyone-releasing-it
   (let [k (client/ws-key :nido "ws-5")]

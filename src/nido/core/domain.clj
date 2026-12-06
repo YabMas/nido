@@ -1046,12 +1046,15 @@
                      :claim {:run-id run-id :kind kind :target target
                              :lease-until (+ now lease-ms)}}))))
 
+;; The holder the state still names is granted its renewal even after its lease ran out: nobody
+;; took the claim meanwhile, and a holder whose host slept through its lease is alive. A dead
+;; holder never renews, so the lease still frees the workstream from it.
 (defmethod decide :renew-review-claim [state {:keys [run-id now lease-ms] :as cmd}]
-  (let [held (when (int? now) (review-claim state now))]
-    (cond
-      (claim-command-malformed cmd true)          (refuse (claim-command-malformed cmd true))
-      (not= run-id (:run-id held))                (refuse :claim-not-held :holder held)
-      :else (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)}))))
+  (cond
+    (claim-command-malformed cmd true)           (refuse (claim-command-malformed cmd true))
+    (not= run-id (get-in state [:review-claim :run-id]))
+    (refuse :claim-not-held :holder (review-claim state now))
+    :else (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)})))
 
 ;; The core cannot hear a renewal while it is stopped, so a stop would otherwise end every claim
 ;; whose lease ran out before the core served again, holder alive or not. Its start resumes each
@@ -1983,13 +1986,17 @@
     (decide-append state command)))
 
 ;; A review reading a generation that closes under it judges the wrong record, so the generation
-;; is opened against the same state the claim is held in, at the time the opener stamps on it.
+;; is opened against the same state the claim is held in, at the time the opener stamps on it —
+;; and it ends a claim whose lease ran out, which its holder could otherwise renew on waking.
 (defmethod decide :open-generation [state {:keys [row now] :as command}]
   (cond
     (not= :generation (:kind row)) (refuse :open-generation-appends-a-generation)
     (not (int? now))               (refuse :open-generation-needs-the-time)
     (review-claim state now)       (refuse :review-claim-held :holder (review-claim state now))
-    :else                          (decide-append state command)))
+    :else (let [o (decide-append state command)]
+            (cond-> o
+              (and (:events o) (:review-claim state))
+              (update :events conj {:event :review-claim-released})))))
 
 (def run-commands
   "The commands a run admits: its one unit's mechanics, and the records of what it did. Every

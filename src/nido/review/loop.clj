@@ -514,7 +514,7 @@
                     (cond
                       (activity/lapsed?)
                       [:claim-lapsed (str "the run's review claim lapsed before round " iter " — "
-                                          (or (activity/lapse-cause) "its lease ran out unrenewed"))]
+                                          (or (activity/lapse-cause) "the core refused its renewal"))]
 
                       (and deadline (>= now deadline))
                       [:timed-out (str clock-of " ran out before round " iter)]

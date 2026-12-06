@@ -1196,12 +1196,16 @@
       (is (false? (:same-work? (nth (d/step s (take "r2" :design-round {:base "main"} 1050)) 2)))))
     (testing "the holder taking it again renews it"
       (is (= 1150 (:lease-until (d/review-claim (first (d/step s (take "r1" :diff-review {:base "main"} 1050))) 1050)))))
-    (testing "renewal extends only the holder's unexpired lease"
+    (testing "renewal extends only the holder's lease"
       (let [[s2] (d/step s {:command :renew-review-claim :run-id "r1" :now 1090 :lease-ms 100})]
         (is (= 1190 (:lease-until (d/review-claim s2 1150)))))
-      (is (= :claim-not-held (refusal s {:command :renew-review-claim :run-id "r2" :now 1090 :lease-ms 100})))
-      (is (= :claim-not-held (refusal s {:command :renew-review-claim :run-id "r1" :now 1100 :lease-ms 100}))
-          "a lease that ended is not renewed"))
+      (is (= :claim-not-held (refusal s {:command :renew-review-claim :run-id "r2" :now 1090 :lease-ms 100}))))
+    (testing "a holder whose lease ran out with nobody taking the claim is granted it again"
+      (let [[s2] (d/step s {:command :renew-review-claim :run-id "r1" :now 5000 :lease-ms 100})]
+        (is (= 5100 (:lease-until (d/review-claim s2 5000)))))
+      (let [[s2] (d/step s (take "r2" :design-round {:seq 4} 1100))]
+        (is (= :claim-not-held (refusal s2 {:command :renew-review-claim :run-id "r1" :now 1110 :lease-ms 100}))
+            "but not once another run took it")))
     (testing "a claim not renewed before its lease ends no longer holds"
       (is (nil? (d/review-claim s 1100)))
       (is (nil? (refusal s (take "r2" :design-round {:seq 4} 1100)))))
@@ -1225,6 +1229,10 @@
                                      :target {:seq 2} :now 1000 :lease-ms 100})]
     (is (= :review-claim-held (refusal s (open 1050))))
     (is (nil? (refusal s (open 1100))) "once the lease ended, the generation opens")
+    (is (= :claim-not-held
+           (refusal (first (d/step s (open 1100)))
+                    {:command :renew-review-claim :run-id "r1" :now 1110 :lease-ms 100}))
+        "and the holder of the lease that ran out is not granted it again over the generation")
     (is (= :a-generation-opens-by-its-own-command
            (refusal (claimable) {:command :append-entry :after 0 :row gen-row :content "{}"})))
     (is (= :open-generation-appends-a-generation

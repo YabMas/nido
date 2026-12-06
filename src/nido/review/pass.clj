@@ -351,7 +351,7 @@
           (when lapsed
             (throw (ex-info (str (name (:reviewer judged-by)) " was stopped when the run's review"
                                  " claim lapsed, not on its budget — "
-                                 (or (activity/lapse-cause) "its lease ran out unrenewed"))
+                                 (or (activity/lapse-cause) "the core refused its renewal"))
                             {:reason :claim-lapsed :exit exit :cwd cwd :label label
                              :judged-by judged-by})))
           (when timed-out

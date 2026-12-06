@@ -4011,7 +4011,9 @@
                                   :prompt prompt :budget budget
                                   :loop-launch (some-> launch/*loop-launch* (assoc :role :review-judge))})
             who   (name (:reviewer judged-by))
-            limit (stages/usage-limited "judge" launched)]
+            limit (stages/usage-limited "judge" launched)
+            ;; A judge stopped before it wrote anything leaves no log to send a reader to.
+            see   (when (and ran-log (fs/exists? ran-log)) (str " — see " ran-log))]
         ;; :codex-failed names the outcome whichever reviewer ran: it is the
         ;; lanes' vocabulary for a judge that did not answer, and the detail is
         ;; where the reviewer is named. A judge its vendor would not run is
@@ -4024,11 +4026,11 @@
           lapsed                      {:outcome :claim-lapsed
                                        :detail (str who " was stopped when the run's review claim"
                                                     " lapsed, not on its budget — "
-                                                    (or (activity/lapse-cause) "its lease ran out unrenewed")
-                                                    " — see " ran-log)}
+                                                    (or (activity/lapse-cause) "the core refused its renewal")
+                                                    see)}
           timed-out                   {:outcome :timed-out
                                        :detail (str (or stalled (launch/killed-line who killed-on))
-                                                    " — see " ran-log)}
+                                                    see)}
           ;; Before :reviewer-unavailable, which a refused account also is: re-running before the
           ;; reset meets the same refusal, so the remedy is to wait, not to clear a vendor fault.
           limit                       {:outcome :usage-limited :usage-limit limit
@@ -4039,7 +4041,7 @@
           unavailable                 {:outcome :reviewer-unavailable
                                        :detail (str who " could not be run: " (:message unavailable))}
           (not (zero? exit))          {:outcome :codex-failed
-                                       :detail (str who " exited " exit " — see " ran-log)}
+                                       :detail (str who " exited " exit see)}
           (not (fs/exists? out-path)) {:outcome :no-output
                                        :detail (str who " wrote no answer to " out-path)}
           :else                       (cond-> {:ok (slurp out-path) :log-path ran-log}

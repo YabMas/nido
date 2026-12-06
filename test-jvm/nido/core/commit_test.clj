@@ -241,13 +241,13 @@
                                             :target nil :now 1000 :lease-ms 100})
                               [:events 0 :claim :lease-until]))))
         (reset! clock 1200)
-        (testing "a renewal sent before the lease ended but decided after it does not revive it"
+        (testing "a stale time does not keep refusing another taker"
+          (is (:events (cmd "take2" {:command :take-review-claim :run-id "r2" :kind :design-round
+                                     :target nil :now 1050 :lease-ms 100}))))
+        (testing "a renewal sent before the lease ended but decided after another took it is refused"
           (is (= :claim-not-held
                  (get-in (cmd "renew" {:command :renew-review-claim :run-id "r1" :now 1050 :lease-ms 100})
-                         [:refused :reason]))))
-        (testing "nor does a stale time keep refusing another taker"
-          (is (:events (cmd "take2" {:command :take-review-claim :run-id "r2" :kind :design-round
-                                     :target nil :now 1050 :lease-ms 100}))))))))
+                         [:refused :reason]))))))))
 
 (deftest a-set-watch-is-decided-with-the-sources-the-core-holds-running
   (with-writer [w s db {}]
