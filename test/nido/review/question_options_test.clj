@@ -33,16 +33,18 @@
       (finally (fs/delete-tree tmp)))))
 
 (def ^:private questions
+  "The questions a judge posed: the first a choice whose two answers it offers as q3 and q4."
   [{:id "q1" :claim "pool-in-scope" :text "Is the pool in scope?"}
-   {:id "q2" :claim nil :text "Should it land in phases?"}])
+   {:id "q2" :claim nil :text "Should it land in phases?"}
+   {:id "q3" :claim "pool-in-scope" :text "Keep the pool in scope. The design carries the pool."}
+   {:id "q4" :claim "pool-in-scope" :text "Leave the pool out. The pool is a later change."}])
 
 (def ^:private read-answer
-  "What the stop's reconciling read answers: the first question a choice, the second words."
+  "What the stop's reconciling read answers: the first question a choice, its answers by id, the
+   second words."
   {:settled [] :ordered []
-   :kept [{:questions ["q1"] :claim "pool-in-scope" :text "Is the pool in scope?"
-           :options [{:label "Keep the pool in scope" :summary "The design carries the pool." :recommended true}
-                     {:label "Leave the pool out" :summary "The pool is a later change." :recommended false}]}
-          {:questions ["q2"] :claim "" :text "Should it land in phases?" :options []}]})
+   :kept [{:questions ["q1" "q3" "q4"] :claim "pool-in-scope" :options ["q3" "q4"] :recommended "q3"}
+          {:questions ["q2"] :claim "" :options [] :recommended ""}]})
 
 (defn- stop-blocker
   "The blocker the stop appends over decision entry 26 of run r1, from the read's `answer`."
@@ -112,7 +114,7 @@
   ;; name the question it answers, which is all the next round reads.
   (with-tmp
     (fn []
-      (let [blocker (stop-blocker (update read-answer :kept (comp vec butlast)) (subvec questions 0 1))
+      (let [blocker (stop-blocker (update read-answer :kept (comp vec butlast)) (filterv #(not= "q2" (:id %)) questions))
             id      (:id (ws/create! :brian {:external-refs [] :activated? true}))
             n       (ws/append-entry! :brian id {:kind :blocker} (pr-str blocker))]
         (is (= "Is the pool in scope?" (:needs blocker)))

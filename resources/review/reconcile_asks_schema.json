@@ -63,15 +63,15 @@
     },
     "kept": {
       "type": "array",
-      "description": "What is still the person's to decide. Questions about the same decision are ONE entry, listing every id it merges.",
+      "description": "What is still the person's to decide. Questions about the same decision are ONE entry, listing every id it merges; the person reads each id's own words.",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "questions",
           "claim",
-          "text",
-          "options"
+          "options",
+          "recommended"
         ],
         "properties": {
           "questions": {
@@ -85,36 +85,16 @@
             "type": "string",
             "description": "The id of the claim the decision is about, or the empty string when it is about none."
           },
-          "text": {
-            "type": "string",
-            "description": "The one question, as the person reads it: one sentence of at most 240 characters ending in '?'. What it presupposes is not part of it."
-          },
           "options": {
             "type": "array",
-            "description": "When the question is a choice between answers, its answers — two to six, the one you recommend marked — and the question's sentence asks it without listing them. An empty array when it is not a choice.",
             "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "label",
-                "summary",
-                "recommended"
-              ],
-              "properties": {
-                "label": {
-                  "type": "string",
-                  "description": "The answer this option gives, in a few words that read on their own as the person's reply to the question — never a bare letter or a word that does not say the answer."
-                },
-                "summary": {
-                  "type": "string",
-                  "description": "What taking this answer means for the design, in one sentence."
-                },
-                "recommended": {
-                  "type": "boolean",
-                  "description": "True on the one option you recommend; false on every other. At most one is true."
-                }
-              }
-            }
+              "type": "string"
+            },
+            "description": "The ids, among questions, that are not questions but the answers this entry's question offers — its alternatives, the person clicks one. An empty array when every id is a question."
+          },
+          "recommended": {
+            "type": "string",
+            "description": "The id, among options, that the words shown mark recommended, or the empty string when none does."
           }
         }
       }

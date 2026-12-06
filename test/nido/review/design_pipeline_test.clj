@@ -3965,9 +3965,15 @@
         (is (str/includes? (:summary b) "NOT cleaned up"))
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))))))))
 
-(def ^:private pool-branches
-  [{:label "Keep the pool in scope" :summary "The design carries the pool." :recommended true}
-   {:label "Leave the pool out" :summary "The pool is a later change." :recommended false}])
+(def ^:private pool-choice
+  "A judge's ask posing a question, the two answers it offers, and a question in words."
+  [{:id "q1" :text "Is the pool in scope?"} {:id "q2" :text "Phase it?"}
+   {:id "q3" :text "Keep the pool in scope (recommended). The design carries the pool."}
+   {:id "q4" :text "Leave the pool out. The pool is a later change."}])
+
+(def ^:private pool-kept
+  "The read's kept entry for `pool-choice`'s first question: its ids, its answers by id."
+  {:questions ["q1" "q3" "q4"] :claim "pool-in-scope" :options ["q3" "q4"] :recommended "q3"})
 
 (deftest a-stop-blocker-carries-each-kept-questions-branches
   ;; stop-blocker-carries-options, question-options-acceptance: a reconciled set keeping a choice
@@ -3979,34 +3985,35 @@
                   (on-ledger entries
                              #(reconciling reads answers
                                 (fn []
-                                  (with-redefs [record/design-decision! (fn [_] (weighed-ask :invalidating two-questions))]
+                                  (with-redefs [record/design-decision! (fn [_] (weighed-ask :invalidating pool-choice))]
                                     (run record/design-judge-stage (ctx)))))))]
     (testing "several kept: the branches on their question"
       (go [{:settled [] :ordered []
-            :kept [{:questions ["q1"] :claim "pool-in-scope" :text "Is the pool in scope?" :options pool-branches}
-                   {:questions ["q2"] :claim "" :text "Phase it?" :options []}]}])
+            :kept [pool-kept {:questions ["q2"] :claim "" :options [] :recommended ""}]}])
       (let [[b] (blockers entries)]
         (is (= [{:id "q1" :question "Is the pool in scope?"
-                 :options [{:label "Keep the pool in scope" :summary "The design carries the pool." :recommended? true}
-                           {:label "Leave the pool out" :summary "The pool is a later change."}]}
+                 :options [{:label "Keep the pool in scope (recommended)"
+                            :summary "Keep the pool in scope (recommended). The design carries the pool."
+                            :recommended? true}
+                           {:label "Leave the pool out" :summary "Leave the pool out. The pool is a later change."}]}
                 {:id "q2" :question "Phase it?"}]
                (:questions b)))
         (is (not (contains? b :options)) "no branches beside the questions")
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))) "the ledger takes the blocker")))
     (testing "one kept: its branches beside :needs"
       (go [{:settled [] :ordered [{:id "q2" :answer 26}]
-            :kept [{:questions ["q1"] :claim "pool-in-scope" :text "Is the pool in scope?" :options pool-branches}]}])
+            :kept [pool-kept]}])
       (let [[b] (blockers entries)]
         (is (= "Is the pool in scope?" (:needs b)))
-        (is (= ["Keep the pool in scope" "Leave the pool out"] (mapv :label (:options b))))
+        (is (= ["Keep the pool in scope (recommended)" "Leave the pool out"] (mapv :label (:options b))))
         (is (= [true nil] (mapv :recommended? (:options b))))
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))))))
-    (testing "malformed branches: the question asked in words"
+    (testing "branches that are no choice: the decision asked in words"
       (go [{:settled [] :ordered [{:id "q2" :answer 26}]
-            :kept [{:questions ["q1"] :claim "pool-in-scope" :text "Is the pool in scope?"
-                    :options [{:label "A" :summary "a" :recommended true} {:label "B" :summary "b" :recommended false}]}]}])
+            :kept [(assoc pool-kept :options ["q3"])]}])
       (let [[b] (blockers entries)]
-        (is (= "Is the pool in scope?" (:needs b)))
+        (is (str/includes? (:summary b) "Leave the pool out. The pool is a later change.")
+            "the alternatives asked in the judge's words")
         (is (not (contains? b :options)))))
     (testing "an unreconciled stop puts every question in words"
       (go [nil nil])
