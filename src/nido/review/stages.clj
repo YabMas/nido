@@ -2844,11 +2844,14 @@
                 needs (assoc :needs needs)
                 (and needs (seq (:advice v))) (assoc :advice (:advice v))))))))))
 
+(declare answered-parks)
+
 (defn ^{:malli/schema [:=> [:cat :Path :any] [:maybe :map]]}
   standing-needs
   "What the last verdict left outstanding in the code `files` holds — the
    round's reviewed paths — as `{:round :verdict :needs}`, or nil. `:needs` is
-   the verdict's `:unraised` rows, one `where — what` line each. The verdict is
+   the verdict's `:unraised` rows, one `where — what` line each, then the last
+   run's parks a person has answered since, see `answered-parks`. The verdict is
    the one against this workstream's design record, or failing that the one
    before its last amendment, see `across-amendment`.
 
@@ -2880,11 +2883,18 @@
 
    `:dismissed` is each reviewer set-aside that verdict dismissed, with its
    evidence. A set-aside is ruled only by the verdict, so a reviewer never told
-   of the dismissal raised the same observation again as a fresh finding."
+   of the dismissal raised the same observation again as a fresh finding.
+
+   A park is not a verdict's row — it was raised, so it is never `:unraised` —
+   but once a person has answered it, it is in the same place one is: a located
+   defect no reviewer has been asked about. `prior-open` stops carrying it then,
+   and with no other channel a park answered `take the repair` stood in the code
+   three rounds of the next run and nobody raised it. It rides this one channel,
+   under the same still-true question, rather than a second carry list."
   [cwd files]
   (when-let [design (discover-design-record cwd)]
     (when-let [v (or (discover-prior-verdict cwd design) (across-amendment cwd design))]
-      (let [rows      (cond->> (:unraised v)
+      (let [rows      (cond->> (concat (:unraised v) (answered-parks cwd files))
                         (seq files) (filter #(in-files? files (:where %))))
             dismissed (filterv #(= :dismissed (:ruling %)) (:set-aside-ruled v))]
         (when (and (not (report/verdict-invalidates (:verdict v)))
@@ -2989,6 +2999,32 @@
                              (assoc r :raised (cond-> {:seq (:seq entry)}
                                                 h (assoc :patch-hash h))))))))
             (:open entry)))))
+
+(defn- answered-parks
+  "The parks the last review of this workstream left open that a person has
+   answered since — exactly the parks `prior-open` stops carrying — as verdict
+   rows, `{:where :what}`, for `standing-needs`. `[]` when there are none or cwd
+   maps to no workstream.
+
+   A warden records `:where` as an absolute path in the worktree it ran in; a
+   `files` entry it names stands in for that path, so the reviewer is pointed at
+   its own tree."
+  [cwd files]
+  (or (when-let [[project ws-id] (project+ws-from-cwd cwd)]
+        (let [entry (last-review project ws-id)]
+          (when (answered-by-a-person? project ws-id (:seq entry))
+            (into []
+                  (comp (filter #(= :park (:disposition %)))
+                        (map (fn [{:keys [id title where because]}]
+                               (let [f    (verdict-row-file where)
+                                     path (when f (some #(when (in-files? [%] where) %) files))]
+                                 {:where (if path (str path (subs (str/trim (str where)) (count f))) where)
+                                  :what  (str title
+                                              (when-not (str/blank? (str because)) (str ": " (str/trim (str because))))
+                                              " (parked as " id " by the warden of the run at entry "
+                                              (:seq entry) "; a person has answered since)")}))))
+                  (:open entry)))))
+      []))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :map] [:sequential :map]] [:vector :map]]}
   with-layer-moves

@@ -444,6 +444,8 @@
   standing-needs-block
   "The item an earlier run's design verdict left outstanding, put to the one
    reader that can turn it into work, and the set-asides that verdict dismissed.
+   The outstanding rows include that run's parks a person has answered since —
+   `stages/standing-needs` says why one channel carries both.
 
    A verdict is written after the loop has returned, so it has no reader inside a
    run at all: it names a defect at a file and a line, and the next run's

@@ -5683,6 +5683,56 @@
                                               :reason "implementation details"})]
       (is (nil? (stages/standing-needs "/w" nil))))))
 
+;; ── A park a person answered, back to the reviewer ────────────────────────
+
+(defn- parked-ledger
+  "A ledger whose last review (seq 4) left one park open beside a fixed row,
+   judged by a verdict at seq 5 that named nothing unraised, with `answers` after it."
+  [answers]
+  (let [review  {:seq 4 :kind :review
+                 :open [{:id "56510786" :title "Persist the recommendation before appending the stop"
+                         :where "/Users/me/w/src/nido/review/record.clj:11274"
+                         :disposition :park :because "put! appends the original rec" :layer "stack"}
+                        {:id "aaaa0000" :title "still owed" :where "src/nido/review/record.clj:9"
+                         :disposition :fix :layer "stack"}]}
+        verdict {:seq 5 :kind :design-verdict :verdict :strained :design-seq 3 :round 3
+                 :reason "r" :unraised []}
+        entries (into [{:seq 3 :kind :design} review verdict] answers)]
+    {:latest  (fn [_ _ kind] (case kind :design {:seq 3} :design-verdict verdict :review review nil))
+     :entries entries}))
+
+(deftest a-park-a-person-has-answered-is-put-to-the-next-runs-reviewer
+  ;; Once a person answers, prior-open stops carrying a park, and the verdict
+  ;; carries only rows nobody raised. A park answered `take the repair` stood in
+  ;; the code for three rounds of the next run with no reviewer asked about it.
+  (let [{:keys [latest entries]} (parked-ledger [{:seq 6 :kind :blocker}
+                                                 {:seq 7 :kind :blocker-answered}])]
+    (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                  standing/governing-design (fn [p w] (ws/latest-entry p w :design))
+                  ws/latest-entry latest
+                  ws/read-ws (fn [_ _] {:entries entries})]
+      (let [{:keys [needs]} (stages/standing-needs "/w" ["src/nido/review/record.clj"])]
+        (is (str/starts-with? needs "- src/nido/review/record.clj:11274 — Persist the recommendation")
+            "located in the reviewer's own tree, not the warden's worktree")
+        (is (str/includes? needs "put! appends the original rec")
+            "with the warden's reading of what is wrong")
+        (is (str/includes? needs "56510786"))
+        (is (not (str/includes? needs "still owed"))
+            "a row prior-open still carries is not handed twice"))
+      (is (nil? (stages/standing-needs "/w" ["src/other.clj"]))
+          "out of the range it is a silence, as any verdict row is")
+      (is (seq (prompts/standing-needs-block (stages/standing-needs "/w" nil)))
+          "and it reaches the reviewer through the verdict's own block")))
+
+  (testing "a park nobody has answered stays the warden's and the person's"
+    (let [{:keys [latest entries]} (parked-ledger [{:seq 6 :kind :blocker}])]
+      (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                    standing/governing-design (fn [p w] (ws/latest-entry p w :design))
+                    ws/latest-entry latest
+                    ws/read-ws (fn [_ _] {:entries entries})]
+        (is (= [] (#'stages/answered-parks "/w" nil)))
+        (is (nil? (stages/standing-needs "/w" nil)))))))
+
 ;; ── Which of a verdict's rows a reviewer can act on ────────────────────────
 
 (deftest a-verdict-row-is-in-the-range-only-when-it-names-a-file-the-range-holds
