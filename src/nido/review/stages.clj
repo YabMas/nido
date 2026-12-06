@@ -4028,9 +4028,11 @@
    `no-progress?` and the give-up counter see a promotion that keeps coming back
    as one defect rather than as a fresh one each round.
 
-   `:sweep` is false and not offered. A promoted sibling is by construction what
-   is left of a class a fixer has already swept, so ordering another sweep of it
-   asks for the search that just produced it."
+   `:sweep` and `:class-of` are the warden's, read as a ruling's are: a
+   promotion out of a reviewer's set-aside can open a class no fixer has swept,
+   and its next member can arrive as another promotion, so a promotion with
+   neither field is a recurrence `class-roots` and `repair-history` never
+   count."
   [cwd toc handles findings promotions]
   (select-keys
    (reduce
@@ -4077,11 +4079,16 @@
                 ruled  (assoc f
                               :id          id
                               :same-as     (:same_as p)
+                              ;; As `ruling` and `apply-rulings` read it: never
+                              ;; beside a `same_as`, and only to a handle this
+                              ;; run issued.
+                              :class-of    (when-not (:same_as p)
+                                             (some->> (:sibling_of p) (get handles)))
                               :owner-layer owner
                               :disposition :fix
                               :authority   nil
                               :of          nil
-                              :sweep       false
+                              :sweep       (boolean (:sweep p))
                               :because     (if placed
                                              (str/join " — " (remove str/blank? [(:because p) placed]))
                                              (:because p)))]

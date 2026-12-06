@@ -2388,11 +2388,27 @@
     (is (= "warden" (:from-layer f))
         "and no layer's reviewer reported it, which is what from-layer says")
     (is (= 288 (:line-start f)) "the fixer is told where to go")
-    (is (false? (:sweep f))
-        "a promoted sibling is what a sweep already left; ordering another asks
-         for the search that produced it")
     (is (= (pass/finding-id f) (:id f) (:handle f))
         "identified by what it points at, exactly as a reviewer's finding is")))
+
+(deftest a-promotion-carries-the-class-the-warden-gave-it
+  ;; review-50856689: three promotions out of reviewer set-asides were one
+  ;; class coming back, each `because` said so in prose, and every one went in
+  ;; with class-of null and sweep false — so the class was never swept and the
+  ;; came-back escalation never counted it.
+  (testing "sibling_of resolves through the handles, as a ruling's does"
+    (let [[f] (promoted {"cb2066e7" "cb2066e7"} []
+                        [(promotion {:sibling_of "cb2066e7" :sweep true})])]
+      (is (= "cb2066e7" (:class-of f)))
+      (is (true? (:sweep f)) "the warden may order the class swept")))
+  (testing "a link to an id this run never issued is no link"
+    (is (nil? (:class-of (first (promoted {} [] [(promotion {:sibling_of "nope"})]))))))
+  (testing "never beside a same_as, which already files it under the class"
+    (is (nil? (:class-of (first (promoted {"old1" "old1" "cb2066e7" "cb2066e7"} []
+                                          [(promotion {:same_as "old1"
+                                                       :sibling_of "cb2066e7"})]))))))
+  (testing "an omitted sweep is no sweep"
+    (is (false? (:sweep (first (promoted {} [] [(promotion {})])))))))
 
 (deftest a-promotion-the-loop-cannot-place-is-not-a-finding
   (testing "no title and no file name no place anything read"

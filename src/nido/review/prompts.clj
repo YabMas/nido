@@ -2724,6 +2724,9 @@
             "              \"owner_layer\": \"<layer label from the stack below>\",\n"
             "")
           "              \"body\": \"<what is wrong there, for the fixer>\",\n"
+          "              \"same_as\": \"<as on a finding, or null>\",\n"
+          "              \"sibling_of\": \"<as on a finding, or null>\",\n"
+          "              \"sweep\": <as on a finding>,\n"
           "              \"because\": \"<which account or set-aside named it, and why it\n"
           "                          stands>\"}]}\n"
           "Empty unless "
