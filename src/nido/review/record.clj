@@ -11081,7 +11081,9 @@
    :standing-ask how a repair bears on one. `:asks-repaired` is the asked claims a numbered line
    does hand it, `[{:id :clauses}]`, :clauses the text of each clause the question named when it
    named clauses: it repairs one without changing those, or — named whole — only beside a
-   :standing-ask on it (`asked-moves`). `:by-hand` is the :seq of the design under repair when a
+   :standing-ask on it (`asked-moves`). Both are `amend-holds`' scope, a question an earlier round
+   asked that the ledger still holds included, so either shows the question's block whatever this
+   round's :asks says. `:by-hand` is the :seq of the design under repair when a
    person wrote it, superseding another (`interface-block`). `:secrets-moved` is the decision's: on a
    :recut naming a fixed element's moved secret the amender is told no amendment may move it, not
    that the decomposition is wrong. `:held` is what the amend guard holds of the design, by id:
@@ -11090,7 +11092,10 @@
            check-cmd settled refuted-running resurvey-outcome resurvey-remainder intent refuted-with by-hand restated secrets-moved
            inherited-stale held]}]
   (let [in-area (into #{} (mapcat #(cons (:area %) (:claims %))) restated)
-        spent   (design-spent raised refuted-running)]
+        spent   (design-spent raised refuted-running)
+        ;; A question posed on an earlier round or run holds claims the round's own decision
+        ;; does not ask about (`ledger-asked`), so what is held, not :asks, says one stands.
+        asked?  (or (not (str/blank? (str asks))) (seq asks-about) (seq asks-repaired))]
   (str
    "A read-only judge derived what could be derived about this DESIGN record,\n"
    "before any code is written, and it did not come out clean.\n\n"
@@ -11170,11 +11175,19 @@
    (if-let [g (seq (:granted held))] (str/join ", " (map #(str "[" % "]") g)) "no claim")
    ", which a grant\nholds at its text, or narrows or drops "
    (if-let [a (seq (:authored held))] (str/join ", " (map #(str "[" % "]") a)) "no claim")
-   ", which a person wrote, without declaring it.\nAn amendment seen making one is refused.\n\n"
+   ", which a person wrote, without declaring it.\nAn amendment seen making one is refused.\n"
+   (if (seq (:authored held))
+     (str "Only narrowing or dropping a claim a person wrote is theirs: one a line asks you to\n"
+          "reword, or to state more strongly, is yours to repair like any other claim.\n\n")
+     "\n")
    ;; The guard lets a declared :applies-answer change through on a claim a person wrote as on
    ;; one a grant holds (`answer-applied`), so the amender is told of it for either.
    (when (or (seq (:granted held)) (seq (:authored held)))
-     (str "A CLAUSE A PERSON GRANTED OR WROTE MAY CHANGE ONLY DECLARED. Changing such a\n"
+     (str (cond
+            (empty? (:authored held)) "A CLAUSE A GRANT HOLDS MAY CHANGE ONLY DECLARED. Changing such a\n"
+            (empty? (:granted held))  "A CLAUSE A PERSON WROTE MAY NARROW ONLY DECLARED. Narrowing such a\n"
+            :else (str "A CLAUSE A GRANT HOLDS MAY CHANGE, AND ONE A PERSON WROTE NARROW, ONLY\n"
+                       "DECLARED. Changing or narrowing such a\n"))
           "clause — clause <n> of a claim, from 1, cut at each sentence or semicolon — is\n"
           "allowed where you declare it, one entry per changed clause, under the design's\n"
           ":held-changes:\n"
@@ -11270,8 +11283,9 @@
                 "is new.\n\n"))
          (bounded-block :design (:bounded-by baseline))))
    "\n"
-   (when-not (str/blank? (str asks))
-     (str "\n\nWHAT THE JUDGE LEFT FOR A PERSON — not yours to answer:\n  " asks "\n"
+   (when asked?
+     (str "\n\nWHAT THE JUDGE LEFT FOR A PERSON — not yours to answer:\n  "
+          (if (str/blank? (str asks)) "a question an earlier round asked, still open on the ledger" asks) "\n"
           (when (seq asks-about)
             (let [keyed (keep (fn [k] (let [[id n] (clause-ref k)]
                                         (when-let [t (and n (first (named-clauses design id [n])))]
@@ -11321,7 +11335,7 @@
    "  {:record       <the COMPLETE superseding design — every field, not a diff>\n"
    "   :disputes     [{:finding 1 :because \"...\" :evidence [\"src/x.clj:41\"]}]\n"
    "   :out-of-reach [{:finding 2 :because \"...\"}]"
-   (if (str/blank? (str asks))
+   (if-not asked?
      "}\n\n"
      "\n   :standing-ask [{:id \"<a claim the question is about, if one>\" :because \"...\"}]}\n\n")
    "Omit :record if the design needs no change.\n"
@@ -12652,8 +12666,11 @@
                                 " yours to repair"))
                      (seq mine)
                      (conj (str (ids mine) ", which a numbered line hands you and the"
-                                " person's question is about whole. Put each back exactly as it stands;"
-                                " its line goes to the person with their question"))))
+                                " person's question is about whole. Keep each change only with a"
+                                " :standing-ask on the claim saying how it bears on the question;"
+                                " a line that can only be repaired by answering the question, put"
+                                " back exactly as it stands, and its line goes to the person with"
+                                " their question"))))
          ", and keep the rest of your repair")))
 
 (def ^:private name-re
@@ -13142,25 +13159,36 @@
   (when-let [areas (not-empty (step-back-areas decision :restate))]
     (not-empty (filterv (comp areas :area) (hot-areas prev (lineage-entries project ws-id prev))))))
 
+(defn- amend-holds
+  "What the design amend guard holds of `prev` this round, as one value: `{:scope :answers}`,
+   :scope `asked-scope` with every claim an :ask on the ledger still holds (`ledger-asked`) among
+   the asked, :answers `answered` of `prev` (nil when the ledger cannot be read). The amender's
+   prompt is rendered from it, and its :scope is what the guard file hands the dry-run and what the
+   append holds the amendment to, so the amender is shown every claim it is held to."
+  [ctx prev]
+  (let [[project ws-id] (ledger-of (:config ctx))
+        held (ledger-asked project ws-id prev)]
+    {:scope   (asked-scope (cond-> ctx (seq held) (assoc :ledger-asked held)))
+     :answers (when (and project ws-id) (try (answered project ws-id prev) (catch Exception _ nil)))}))
+
 (defn- design-amend-message
   "What the design amender is told to repair `prev` for this round's `recommend`, shown `baseline`
    beside it and answering into `out-path`, offered `check` as its dry-run — by default the one
-   that reads no guard file."
-  [ctx prev recommend baseline out-path declared? & [check]]
-  (let [[project ws-id :as ledger] (ledger-of (:config ctx))]
+   that reads no guard file. `holds` is `amend-holds` of `prev`, everything it is told is held."
+  [ctx holds prev recommend baseline out-path declared? & [check]]
+  (let [[project ws-id :as ledger] (ledger-of (:config ctx))
+        {{:keys [held repaired clauses]} :scope answers :answers} holds]
     (design-amend-prompt
      {:design prev
       :baseline baseline
       :recommend recommend
       :reason (get-in ctx [:record :reason])
       :asks (get-in ctx [:record :asks])
-      :asks-about (let [{:keys [held clauses]} (asked-scope ctx)]
-                    (into [] (mapcat (fn [id] (if-let [ns (get clauses id)] (map #(str id "#" %) ns) [id])))
-                          held))
-      :asks-repaired (let [{:keys [repaired clauses]} (asked-scope ctx)]
-                       (mapv (fn [id] (cond-> {:id id}
-                                        (get clauses id) (assoc :clauses (named-clauses prev id (get clauses id)))))
-                             repaired))
+      :asks-about (into [] (mapcat (fn [id] (if-let [ns (get clauses id)] (map #(str id "#" %) ns) [id])))
+                        held)
+      :asks-repaired (mapv (fn [id] (cond-> {:id id}
+                                      (get clauses id) (assoc :clauses (named-clauses prev id (get clauses id)))))
+                           repaired)
       :raised (:findings ctx)
       ;; An ask's findings for the person are its question's,
       ;; and the prompt tells the amender that is not its to answer. So are the
@@ -13168,10 +13196,8 @@
       :findings (let [spent (when (seq (:spent-findings ctx)) (set (spent-at-cap ctx)))
                       withheld? #(let [ids (refuted-ids %)] (and spent (seq ids) (every? spent ids)))]
                   (vec (remove #(or (:for-person %) (withheld? %)) (get-in ctx [:record :findings]))))
-      :held (let [answers (when (and project ws-id)
-                            (try (answered project ws-id prev) (catch Exception _ nil)))]
-              {:granted (sort (grant-held (:grant-holds answers) prev))
-               :authored (seq (:authored answers))})
+      :held {:granted (sort (grant-held (:grant-holds answers) prev))
+             :authored (seq (:authored answers))}
       :rulings (get-in ctx [:record :relation-rulings])
       :secrets-moved (get-in ctx [:record :secrets-moved])
       :out-path out-path
@@ -13515,8 +13541,7 @@
         home     (:declaration-home (:config ctx))
         [project ws-id] (ledger-of (:config ctx))
         prev     (or (judged-entry ctx) (newest-design project ws-id))
-        ctx      (let [held (ledger-asked project ws-id prev)]
-                   (cond-> ctx (seq held) (assoc :ledger-asked held)))
+        holds    (amend-holds ctx prev)
         dir      (cstate/run-dir run-id)
         out-path (str (fs/path dir (str "design-amend-round-" (:iter ctx) ".edn")))
         declared (design-check/design-of project code-cwd)
@@ -13592,7 +13617,7 @@
         settling? (atom false)]
     (fs/create-dirs dir)
     (fs/delete-if-exists out-path)
-    (spit guard-path (pr-str (cond-> {:scope (asked-scope ctx) :findings (vec (:findings ctx))
+    (spit guard-path (pr-str (cond-> {:scope (:scope holds) :findings (vec (:findings ctx))
                                       :declared-before (declared-statements canvas-before)}
                                declared (assoc :canvas-before (canvas-digest code-cwd (vec permitted))))))
     (try
@@ -13603,7 +13628,7 @@
                          :permitted permitted
                          :out-path out-path
                          :check-cmd (when check-cmd (check-cmd out-path))
-                         :first-message (design-amend-message ctx prev recommend baseline out-path
+                         :first-message (design-amend-message ctx holds prev recommend baseline out-path
                                                               (some? declared)
                                                               (when check-cmd (check-cmd out-path)))
                          :findings (:findings ctx)
@@ -13634,7 +13659,7 @@
 
         :else
         (let [{:keys [record disputes out-of-reach]} answer
-              scope  (asked-scope ctx)
+              scope  (:scope holds)
               standing (into #{} (keep :id) (:standing-ask answer))
               answers (when (and project ws-id) (try (answered project ws-id prev) (catch Exception _ nil)))
               intent  (discover-intent [project ws-id] prev)
@@ -14085,10 +14110,11 @@
             path     (str (fs/path dir (str "amend-prompt-round-" iter ".md")))
             cwd      (get-in final [:config :cwd])
             message  (if design?
-                       (let [[project ws-id :as ledger] (ledger-of (:config final))]
+                       (let [[project ws-id :as ledger] (ledger-of (:config final))
+                             prev (or (judged-entry final) (newest-design project ws-id))]
                          (design-amend-message
-                          final (or (judged-entry final) (newest-design project ws-id)) (:recommend record)
-                          (stages/cited-baseline ledger (or (judged-entry final) (newest-design project ws-id)))
+                          final (amend-holds final prev) prev (:recommend record)
+                          (stages/cited-baseline ledger prev)
                           out-path
                           (some? (design-check/design-of project (or (get-in final [:config :code-cwd]) cwd)))))
                        (baseline-amend-message final (or (judged-entry final) (under-repair final)) out-path))]

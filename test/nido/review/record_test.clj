@@ -2463,7 +2463,52 @@
         "a rewording is declared only on a clause a grant holds")
     (is (str/includes? granted ":as :keeps-meaning"))
     (is (str/includes? granted ":as :applies-answer :answer <entry>"))
-    (is (not (str/includes? neither "MAY CHANGE ONLY DECLARED")) "nothing held, nothing to declare")))
+    (is (not (str/includes? neither "ONLY DECLARED")) "nothing held, nothing to declare")))
+
+(deftest the-amender-is-told-only-narrowing-a-claim-a-person-wrote-is-theirs
+  ;; review-analysis-afc91c03 (design-loop-cd686ff1): the guard refuses only narrowing or dropping
+  ;; a claim a person wrote, yet the amender put a strengthening of one under :out-of-reach, read
+  ;; from a prompt that said such a clause "may change only declared".
+  (let [prompt  #(record/design-amend-prompt {:design design :recommend :amend :reason "r" :out-path "/o"
+                                             :raised [{:check :stratified :status :broken}] :held %})
+        written (prompt {:authored ["never-kills-to-make-room"]})
+        both    (prompt {:authored ["never-kills-to-make-room"] :granted ["sent-upright"]})]
+    (is (str/includes? written "reword, or to state more strongly, is yours to repair like any other claim"))
+    (is (str/includes? written "A CLAUSE A PERSON WROTE MAY NARROW ONLY DECLARED"))
+    (is (not (str/includes? written "MAY CHANGE ONLY DECLARED"))
+        "a claim a person wrote is not held at its text")
+    (is (str/includes? both "A CLAUSE A GRANT HOLDS MAY CHANGE, AND ONE A PERSON WROTE NARROW, ONLY"))
+    (is (not (str/includes? (prompt {:granted ["sent-upright"]}) "state more strongly"))
+        "with no claim a person wrote there is nothing to say of one")))
+
+(deftest the-amender-is-shown-every-claim-the-guard-holds-for-a-question
+  ;; review-analysis-1458317f (design-loop-3c7dccca): the guard held claims an earlier round's ask
+  ;; still holds on the ledger, while the prompt rendered the hold only from the round's own :asks —
+  ;; the amender was held to a scope it was never shown.
+  (let [ctx    {:config {:ledger ["p" "ws"]}
+                :record {:format :design-decision :recommend :amend :reason "r"}
+                :findings [{:claim-ids ["mended"] :claim "a derivable defect"}]}
+        holds  (with-redefs [record/ledger-asked (fn [& _] ["asked-earlier" "mended"])
+                             record/answered     (fn [& _] {:authored #{"never-kills-to-make-room"}})]
+                 (#'record/amend-holds ctx design))
+        p      (#'record/design-amend-message ctx holds design :amend nil "/o" false "check")]
+    (is (= {:held ["asked-earlier"] :repaired ["mended"] :clauses {}} (:scope holds))
+        "the scope the guard file and the append hold the amender to includes the ledger's asks")
+    (is (str/includes? p "WHAT THE JUDGE LEFT FOR A PERSON"))
+    (is (str/includes? p "a question an earlier round asked, still open on the ledger"))
+    (is (str/includes? p "It is about [asked-earlier]. Leave each of them"))
+    (is (str/includes? p "A numbered line hands you [mended] as well"))
+    (is (str/includes? p ":standing-ask [{:id") "the slot to say the question stands is offered")
+    (is (str/includes? p "narrows or drops [never-kills-to-make-room], which a person wrote")
+        "the authored holds come from the same value")))
+
+(deftest an-asked-refusal-names-the-standing-ask-route-for-a-repaired-claim
+  ;; review-analysis-1458317f: a claim a numbered line hands the amender and the question is about
+  ;; whole is kept changed beside a :standing-ask (`asked-moves`), yet the refusal offered only
+  ;; putting it back, turning a derivable repair into a question for the person.
+  (let [said (#'record/asked-refusal [{:id "mended"}] {:held [] :repaired ["mended"]})]
+    (is (str/includes? said "[mended]"))
+    (is (str/includes? said "only with a :standing-ask on the claim saying how it bears on the question"))))
 
 (deftest the-judge-is-told-when-nobody-will-read-its-ask
   ;; A design clears on a proceed whatever it declares, and a proceed's asks reaches no report,
