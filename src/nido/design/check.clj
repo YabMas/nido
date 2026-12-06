@@ -224,8 +224,8 @@
   (throw (ex-info (str what (when-let [e (not-empty (str/trim (str (:err out))))] (str ": " e))) {})))
 
 (defn- files-differ?
-  "Whether the files under `root` differ from `tree`, the git tree of the commit jj last recorded
-   as its working copy — the edits jj has not snapshotted yet. Read through the git store jj keeps
+  "Whether the files under `root` differ from `tree`, the git tree of the commit the working copy
+   sits on — its edits, snapshotted by jj or not. Read through the git store jj keeps
    (`git-dir`) over a throwaway index, so neither jj's working copy, its store's refs nor the
    workspace's files are written: an index read from `tree` is refreshed against the files, and
    any tracked file changed or gone, or any file git would track that `tree` lacks, is a
@@ -327,15 +327,16 @@
    fukan's main namespace on the command's classpath (`clojure -Spath` over the command's own
    aliases, in `worktree`) and, where that root is a jj workspace, the commit its working copy
    sits on, whether the copy holds edits of its own, and whether the root is the fukan project's
-   registered checkout (`:working-copy`) rather than a workspace kept for a pin. Both are read at
-   the operation the files were checked out at (`checkout-operation`), not at jj's newest, so a
+   registered checkout (`:working-copy`) rather than a workspace kept for a pin. The commit is read
+   at the operation the files were checked out at (`checkout-operation`), not at jj's newest, so a
    workspace another one has made stale names the commit its files hold.
 
    Reads and never moves it: jj is asked with --ignore-working-copy, so not even a snapshot is
    taken — the pin advances only when a person moves it, on purpose. Whether the copy holds edits
-   is read from both what jj last recorded and the files on disk since (`files-differ?`), since
-   the files are what fukan runs. Whatever cannot be read is said under `:unread`, and
-   the check it is carried on answers the same either way.
+   is read from the files on disk against the tree of the commit reported (`files-differ?`), never
+   from jj's record of the copy, since the files are what fukan runs. Whatever cannot be read —
+   a copy on a merge, whose tree is no one commit's, included — is said under `:unread`, and the
+   check it is carried on answers the same either way.
 
    The classpath is asked for in the worktree the design was found in — read off its `:files`,
    each under one of its `:spec-dirs` — so a `:fukan` alias the project's own deps.edn declares
@@ -358,20 +359,23 @@
          {:kind :root :root (str root)}
          (let [jj   (fn [& argv] (run-quietly (into ["jj" "--ignore-working-copy" "--no-pager" "-R" (str root)] argv) root))
                out  (jj "--at-op" (checkout-operation root) "log" "-r" "@" "--no-graph" "-T"
-                        "commit_id ++ \"\\t\" ++ parents.map(|c| c.commit_id()).join(\",\") ++ \"\\t\" ++ empty")
-               [self parents empty?] (when (and out (zero? (long (:exit out))))
-                                       (str/split (str/trim (str (:out out))) #"\t"))
+                        "parents.map(|c| c.commit_id()).join(\",\")")
+               parents (when (and out (zero? (long (:exit out)))) (str/trim (str (:out out))))
                _    (when (str/blank? parents)
                       (unread! (str "jj could not read the working copy of " root) out))
+               ;; a merge's tree is no commit's tree, so there is no one commit to compare the files with
+               _    (when (str/includes? parents ",")
+                      (unread! (str "the working copy of " root " sits on a merge of " parents
+                                    ", so whether its files hold edits cannot be read") nil))
                gd   (jj "git" "root")
                _    (when-not (and gd (zero? (long (:exit gd))) (not (str/blank? (:out gd))))
-                      (unread! (str "jj names no git store for " root ", so its unrecorded edits cannot be read") gd))]
+                      (unread! (str "jj names no git store for " root ", so its edits cannot be read") gd))]
            {:kind         :workspace
             :root         (str root)
             :commit       parents
-            ;; `empty` is jj's last snapshot; the files fukan runs are what is on disk now
-            :edited       (or (not= "true" empty?)
-                              (files-differ? root (str/trim (:out gd)) (str self "^{tree}")))
+            ;; the files fukan runs, against the commit reported — never jj's recorded `empty`,
+            ;; which neither sees an edit since its last snapshot nor one reverted after it
+            :edited       (files-differ? root (str/trim (:out gd)) (str parents "^{tree}"))
             :working-copy (boolean
                            (when-let [d (:directory (project/get-project "fukan"))]
                              (and (fs/exists? d) (= (str (fs/canonicalize d)) (str root)))))})))

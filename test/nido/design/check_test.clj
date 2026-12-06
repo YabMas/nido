@@ -467,6 +467,15 @@
             (fs/delete (fs/path fukan "README"))
             (is (true? (:edited (design/fukan-revision (cfg)))))))
         (is (= before (ops)) "no read along the way recorded a jj operation")
+        (testing "what counts is the files against the commit reported, whatever jj last recorded"
+          (with-redefs [project/get-project (constantly {:directory "/elsewhere"})]
+            (spit (str (fs/path fukan "README")) "fukan")
+            (spit (str (fs/path fukan "src/fukan/cli.clj")) "(ns fukan.cli) (def edited 1)")
+            (sh! fukan "jj" "status")
+            (is (true? (:edited (design/fukan-revision (cfg)))) "a snapshotted edit is an edit")
+            (spit (str (fs/path fukan "src/fukan/cli.clj")) "(ns fukan.cli)")
+            (is (false? (:edited (design/fukan-revision (cfg))))
+                "reverted on disk after jj recorded it, the files are the commit's again")))
         (testing "a workspace another one made stale names the commit its files hold, not jj's newest"
           (fs/delete-tree (fs/path fukan "src/fukan/new.clj"))
           (spit (str (fs/path fukan "README")) "fukan")
