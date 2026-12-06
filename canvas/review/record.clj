@@ -431,9 +431,9 @@
     "The one set of questions a design run puts to the person when it stops for them: every
      question its chain still holds, read against what the person has said, each settled, ordered
      to the amender as applying a person's answer, or kept — kept questions about one decision
-     merged, in the words their judges posed them, and a kept question whose merged ids include
-     the answers it offers carrying those as :options, each the judge's words for it, the
-     recommended one marked. The read names ids and writes no words. A settlement names the person's entry that answers the question and, where the
+     merged, each asked as the question and branches one of its ids' judge posed — :text the
+     question, :context what answering it needs, :options the branches with the recommended one
+     marked — the read naming whose words are asked and writing none of its own. A settlement names the person's entry that answers the question and, where the
      design now carries the change applying it, the design entry carrying it; an order names the
      answer it applies. A read that yields no reconciled set is :unreconciled, never thrown, and
      carries no question."
@@ -444,6 +444,7 @@
                   [:map {:closed true}
                    [:outcome [:= :reconciled]]
                    [:kept [:vector [:map [:questions [:vector :string]] [:claim [:maybe :string]] [:text :string]
+                                    [:context {:optional true} :string]
                                     [:options {:optional true}
                                      [:vector [:map [:label :string] [:summary :string]
                                                [:recommended? {:optional true} :boolean]]]]]]]
