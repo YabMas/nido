@@ -64,6 +64,7 @@
    :intent-retracted  "Intent retracted"
    :design-invalidated "Design invalidated"
    :goal-superseded   "Goal moved"
+   :survey-predates-merge "Merged since survey"
    :qa-owed           "QA walk owed"
    :qa-unplanned      "QA plan owed"
    :qa-failed         "QA failed"

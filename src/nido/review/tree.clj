@@ -31,6 +31,7 @@
    [clojure.edn :as edn]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
+   [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.design.check :as design]
@@ -171,9 +172,25 @@
 
    A baseline superseding another describes the revision its source does, which the round reads
    down the :supersedes chain (`nido.review.record/baseline-revision`): the worktree's @ may by
-   then carry the design's declaration, a tree no survey of the area before the change describes."
+   then carry the design's declaration, a tree no survey of the area before the change describes.
+
+   Throws too when the workstream's own change merged after the survey `body` supersedes was
+   taken (`standing/survey-predates-merge`): a restatement carries its source's reading of the
+   code, which the merge has changed, whatever revision it is stamped with."
   [project ws-id cwd body]
   (let [record (try (edn/read-string body) (catch Exception _ nil))]
+    (when (and (map? record) (:supersedes record))
+      (when-let [w (ws/read-ws (keyword project) ws-id)]
+        (when-let [{:keys [merged surveyed]}
+                   (standing/survey-predates-merge (keyword project) ws-id w
+                                                   (ws/entries-of (keyword project) ws-id :baseline)
+                                                   (dissoc record :seq))]
+          (throw (ex-info (str "this baseline supersedes the survey at entry " surveyed
+                               ", taken before this workstream's own change merged at entry " merged
+                               " — a restatement carries that survey's reading of code the merge has"
+                               " changed. Survey the area again from the session worktree and append"
+                               " it with no :supersedes.")
+                          {:refused :survey-predates-merge :merged merged :surveyed surveyed})))))
     (if (or (not (map? record)) (:surveyed-at record) (:supersedes record))
       body
       (let [worktree (lifecycle/worktree-from-cwd cwd)

@@ -44,7 +44,7 @@
    is blocked will either guess or stop. Each reason has one route back and it
    is short; spelling it at the point of refusal is the difference between a
    gate that teaches the workflow and one that merely enforces it."
-  [{:keys [reason seq replaced-by ids]}]
+  [{:keys [reason seq replaced-by ids merged]}]
   (case reason
     :premise-unconfirmed
     (str "  The design rests on survey claims no design round has confirmed against\n"
@@ -101,6 +101,15 @@
          "     superseding it\n"
          "  2. supersede the design so it cites :intent {:seq " replaced-by "}\n"
          "  3. bb nido:review:design — until it proceeds, which clears it")
+
+    :premise-predates-merge
+    (str "  The baseline this design stands on (entry " seq ") surveys the area as it\n"
+         "  was before this workstream's own change merged (entry " merged "), so the\n"
+         "  design describes code the merge has since changed.\n"
+         "  1. survey the area again from the session worktree: a new :baseline that\n"
+         "     supersedes nothing — restating entry " seq " carries its stale reading\n"
+         "  2. supersede the design so it cites it, then bb nido:review:design,\n"
+         "     until it proceeds")
 
     :goal-retracted
     (str "  The goal this work serves was found untrue — read entry " seq " for\n"

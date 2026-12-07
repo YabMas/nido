@@ -68,6 +68,9 @@
    ;; The goal the newest survey was scoped for was replaced — the survey is
    ;; owed again, before anything that stands on it.
    :goal-superseded
+   ;; The newest survey — or the one it restates — was taken before the workstream's own change
+   ;; merged: a reopened workstream's survey is owed again, written fresh from the worktree.
+   :survey-predates-merge
    ;; QA, in a project that declares it. The newest walk of the plan, recorded since the newest
    ;; build, failed a step: the build is owed a fix, which records a build and so owes a walk
    ;; again — or a re-walk of the same build that passes, which supersedes it.
@@ -750,6 +753,11 @@
     ;; design over it would both stand on a goal nobody holds, and the boundary
     ;; refuses both. Below the judgements somebody derived about the design,
     ;; which `reentry` already lets through first.
+    ;; The same rung reached because the workstream's own change merged after the survey was
+    ;; taken: a reopened workstream surveys the area as its landing left it.
+    (and (= :baseline (:stage re-entry))
+         (#{:survey-predates-merge :premise-predates-merge} (get-in re-entry [:because :reason])))
+    :survey-predates-merge
     (= :baseline (:stage re-entry))      :goal-superseded
 
     ;; QA THAT HOLDS keeps the workstream off every position whose next action is a landing —
@@ -895,6 +903,9 @@
    ;; goal. Both citations it carries are on the position's :re-entry :because —
    ;; :baseline to supersede and :replaced-by to cite — read, never inferred.
    :goal-superseded   {:stage :rebaseline              :mode :authoring}
+   ;; A fresh survey of the area as the workstream's own merge left it, superseding nothing: a
+   ;; restatement of the pre-merge one carries its reading of the code, and stays unseated.
+   :survey-predates-merge {:stage :rebaseline          :mode :authoring}
    ;; A retracted DESIGN wants a new design, not a new survey. The premise was
    ;; never in question — somebody found the commitment untrue.
    :design-retracted  {:stage :design                 :mode :authoring}
@@ -1087,6 +1098,9 @@
    ;; verification or the new design for a re-survey — and never the round again.
    :premise-superseded   :route-back
    :premise-goal-superseded :route-back
+   ;; The design's survey, or the one it restates, predates the workstream's own merge.
+   :premise-predates-merge :route-back
+   :survey-predates-merge :route-back
    :goal-superseded      :route-back
    :goal-retracted       :route-back
    :design-retracted     :route-back

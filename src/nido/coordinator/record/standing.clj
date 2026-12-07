@@ -153,6 +153,58 @@
       (when-let [by (goal-replaced ins goal-seq record-seq)]
         {:replaced-by by}))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:sequential :map] :map]
+                       [:maybe [:map [:merged :int] [:surveyed :int]]]]}
+  survey-predates-merge
+  "{:merged m :surveyed n} when `baseline` describes the area as it stood before this
+   workstream's own change landed: `m` is the newest :merged on `w`, and `n` is a baseline in
+   `baseline`'s :supersedes chain — the baseline itself included — appended before it. nil when
+   `w` holds no :merged, or the whole chain was written after the newest one. `bls` is the
+   workstream's parsed baselines, a link outside them read off the ledger.
+
+   The chain, not the record alone, because a survey restated under a new :seq — a new intent's,
+   an amender's, a person's \"re-stated unchanged\" — carries its source's reading of the code
+   whatever :surveyed-at it is stamped with. After a merge that reading is of a tree the work's
+   own landed change has since moved, so a reopened workstream's next design would build again
+   what is already built. A survey written fresh after the merge has no pre-merge link, and is
+   the way out: it supersedes nothing.
+
+   A fact about the survey, and not yet a defect: what was written BEFORE the merge rests on it
+   as it should — the design that landed, a phased design's later phases. The callers ask it of
+   a record written after the merge (`post-merge-on-pre-merge`)."
+  [project ws-id w bls baseline]
+  (when-let [m (some->> (:entries w) (filter #(= :merged (:kind %))) (map :seq) seq (reduce max))]
+    (let [by-seq (into {} (map (juxt :seq identity)) bls)]
+      (loop [b baseline seen #{}]
+        (when b
+          (let [n (:seq b)
+                p (get-in b [:supersedes :seq])]
+            (cond
+              (and n (< (long n) (long m))) {:merged m :surveyed n}
+              (or (nil? p) (seen p))        nil
+              :else (recur (or (by-seq p)
+                               (let [e (ws/entry-at-seq project ws-id p)]
+                                 (when (= :baseline (:format e)) e)))
+                           (conj seen p)))))))))
+
+(defn- post-merge-on-pre-merge
+  "`survey-predates-merge` of `baseline`, for a record at `record-seq` written after the merge it
+   names — nil for a record written before it, which rests on the survey as it should."
+  [project ws-id w bls baseline record-seq]
+  (when-let [r (survey-predates-merge project ws-id w bls baseline)]
+    (when (> (long record-seq) (long (:merged r))) r)))
+
+(defn- predates-merge-detail
+  "The sentence a :blocked naming `baseline-seq` and its pre-merge survey says."
+  [baseline-seq {:keys [merged surveyed]}]
+  (str "the baseline at entry " baseline-seq
+       (if (= baseline-seq surveyed)
+         " was written"
+         (str " restates the survey at entry " surveyed ", written"))
+       " before this workstream's own change merged at entry " merged
+       " — it describes code the merge has since changed; survey the area again from the"
+       " session worktree as a new :baseline that supersedes nothing"))
+
 (defn- invalidating-verdict
   "The :seq of a verdict that put `design-seq` itself in question and that nobody
    has answered, or nil.
@@ -263,6 +315,8 @@
                          ;; report the survey sound on a ledger where it is not.
                          :goal-replaced-by (goal-moved base-goal)}
                 invalidated (invalidating-verdict vs oks design-seq)
+                pre-merge   (when premise-rec
+                              (post-merge-on-pre-merge project ws-id w bls premise-rec design-seq))
                 blocked (cond
                           ;; A retracted goal nothing replaces: there is no
                           ;; goal to move to, so the intent is what is owed —
@@ -363,7 +417,16 @@
                            :detail (str "the baseline at entry " premise-seq
                                         " was re-surveyed at entry " (:superseded-after premise)
                                         ", after this design was written — the design"
-                                        " stands on a reading nobody holds any more")})
+                                        " stands on a reading nobody holds any more")}
+
+                          ;; The workstream's own change landed after the survey this design
+                          ;; rests on was taken — or after the survey it restates. Last: every
+                          ;; clause above names a repair this one would only bury, and none of
+                          ;; them is answered by a fresh survey alone.
+                          pre-merge
+                          {:reason :premise-predates-merge :seq premise-seq
+                           :merged (:merged pre-merge) :surveyed (:surveyed pre-merge)
+                           :detail (predates-merge-detail premise-seq pre-merge)})
                 ;; What the design rests on of its survey, and how much of it the newest
                 ;; clearance naming it records as confirmed by the design rounds against that
                 ;; same survey. A clearance confirming against another survey confirms nothing
@@ -496,6 +559,7 @@
                              (some #(and (= seq-n (:baseline-seq %))
                                          (report/review-holds? %))
                                    revs))
+                pre-merge   (post-merge-on-pre-merge project ws-id w bls baseline seq-n)
                 blocked     (cond
                               ;; A retracted goal first, as in `of-design`: a
                               ;; survey written now would be scoped for a goal
@@ -529,7 +593,14 @@
                                             " was scoped for the goal at entry " goal-seq
                                             ", superseded at entry " (:replaced-by goal)
                                             " — a baseline under the amended goal cites"
-                                            " entry " (:replaced-by goal))})]
+                                            " entry " (:replaced-by goal))}
+
+                              ;; Last, as in `of-design`: a moved goal or a false survey is the
+                              ;; deeper repair, and a fresh survey written for it answers this too.
+                              pre-merge
+                              {:reason :survey-predates-merge :seq seq-n :baseline seq-n
+                               :merged (:merged pre-merge) :surveyed (:surveyed pre-merge)
+                               :detail (predates-merge-detail seq-n pre-merge)})]
             (cond-> {:seq         seq-n
                      :sufficient? sufficient?
                      :verified?   (and sufficient? (nil? blocked))}

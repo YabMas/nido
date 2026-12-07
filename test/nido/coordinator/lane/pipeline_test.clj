@@ -651,6 +651,7 @@
              :nothing-to-check :no-record :no-workstream
              :premise-unverified :premise-unconfirmed :premise-retracted :design-retracted
              :premise-superseded :premise-goal-superseded :goal-superseded
+             :premise-predates-merge :survey-predates-merge
              :no-premise :unreadable-ledger :dry-run
              :subjects-undeclared :declaration-unreadable :owed-second-reading]]
     (is (contains? @#'p/disposition-of-status s)
@@ -1715,3 +1716,65 @@
       (let [id (:id (ws/create! :nido {:external-refs []}))]
         (ws/close! :nido id :done)
         (is (= :shipped (:at (p/of :nido id))))))))
+
+;; ── A survey from before the workstream's own merge ─────────────────────────
+;; brian ws-20261125-c094c2: the change merged, a findings round reopened it, and every design
+;; written after rested on the pre-merge survey — cited directly, then "re-stated unchanged"
+;; under new seqs with a post-merge :surveyed-at — so a round cleared building again the feature
+;; that had already landed.
+
+(defn- merged-design!
+  "A cleared design over a survey, implemented and merged. Returns [id add! baseline design]."
+  []
+  (let [[id add!] (ledger)]
+    (intent! add!)
+    (let [b (add! :baseline a-baseline)
+          d (add! :design (a-design b))]
+      (decide-and-clear! add! d)
+      (add! :implementation-completed {:format :implementation-completed :summary "s" :artifacts [] :design {:seq d}})
+      (add! :merged {:format :merged :pr "o/r#1" :url "u" :title "t" :design {:seq d}})
+      [id add! b d])))
+
+(deftest a-design-written-after-the-merge-over-the-pre-merge-survey-owes-a-fresh-survey
+  (with-tmp
+    (fn [_]
+      (let [[id add! b d] (merged-design!)
+            d2 (add! :design (assoc (a-design b) :supersedes {:seq d :why "findings"}))
+            st (standing/of-design :brian id (ws/entry-at-seq :brian id d2))
+            r  (p/of :brian id)]
+        (is (= :premise-predates-merge (get-in st [:blocked :reason])))
+        (is (false? (:decidable? st)) "no round may clear it")
+        (is (= :survey-predates-merge (:at r)))
+        (is (= :rebaseline (get-in r [:next :stage])))))))
+
+(deftest a-restated-pre-merge-survey-is-still-the-pre-merge-survey
+  (with-tmp
+    (fn [_]
+      (let [[id add! b d] (merged-design!)
+            b2 (add! :baseline (assoc a-baseline :supersedes {:seq b :why "re-stated unchanged"}
+                                      :surveyed-at "abc1234def"))
+            bst (standing/of-baseline :brian id (ws/entry-at-seq :brian id b2))]
+        (is (= {:reason :survey-predates-merge :surveyed b}
+               (select-keys (:blocked bst) [:reason :surveyed])))
+        (add! :design (assoc (a-design b2) :supersedes {:seq d :why "findings"}))
+        (is (= :survey-predates-merge (:at (p/of :brian id))))))))
+
+(deftest a-fresh-survey-after-the-merge-is-the-way-out
+  (with-tmp
+    (fn [_]
+      (let [[id add! b d] (merged-design!)
+            d2 (add! :design (assoc (a-design b) :supersedes {:seq d :why "findings"}))
+            b2 (add! :baseline a-baseline)]
+        (is (nil? (:blocked (standing/of-baseline :brian id (ws/entry-at-seq :brian id b2)))))
+        (is (= :design (get-in (p/of :brian id) [:next :stage]))
+            "the design still cites the stale survey, so a design over the fresh one is owed — not another survey")
+        (let [d3 (add! :design (assoc (a-design b2) :supersedes {:seq d2 :why "re-surveyed"}))]
+          (is (true? (:decidable? (standing/of-design :brian id (ws/entry-at-seq :brian id d3))))))))))
+
+(deftest the-records-written-before-the-merge-still-stand
+  ;; The design that landed, and a phased design's later phases, rest on the survey as they should.
+  (with-tmp
+    (fn [_]
+      (let [[id _ b d] (merged-design!)]
+        (is (nil? (:blocked (standing/of-design :brian id (ws/entry-at-seq :brian id d)))))
+        (is (nil? (:blocked (standing/of-baseline :brian id (ws/entry-at-seq :brian id b)))))))))

@@ -242,9 +242,22 @@
     ;; the newest survey is the one the design cites: a later survey it does not
     ;; cite unseats nothing, and once one is written over a cited survey the
     ;; work is that survey's, which the record trail already places.
-    (and (#{:goal-superseded :premise-retracted} (get-in bst [:blocked :reason]))
+    ;; A survey taken before the workstream's own change merged is owed again on the same
+    ;; terms: the design over it would build what is already built.
+    (and (#{:goal-superseded :premise-retracted :survey-predates-merge}
+          (get-in bst [:blocked :reason]))
          (or (nil? design) (= (get-in design [:baseline :seq]) (:seq bst))))
     {:stage :baseline :trail #{} :because (:blocked bst)}
+
+    ;; A design written after the workstream's own change merged, over a survey taken before it:
+    ;; the survey is owed — unless one was written fresh since the merge, and then the design
+    ;; owed is the one that cites it. Without the second branch a design over a stale survey
+    ;; would send the arc to a survey that already exists, and back again, for ever.
+    (and design (= :premise-predates-merge (get-in st [:blocked :reason])))
+    (let [merged (get-in st [:blocked :merged])
+          fresh? (and (:seq bst) (> (long (:seq bst)) (long merged))
+                      (not= :survey-predates-merge (get-in bst [:blocked :reason])))]
+      {:stage (if fresh? :design :baseline) :trail #{} :because (:blocked st)})
 
     ;; No design, nothing to be standing on, and nothing to come back to. A
     ;; workstream this early is placed by its record trail exactly as before.

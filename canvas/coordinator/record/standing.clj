@@ -34,7 +34,16 @@
      Cleared only when its clearance records every premise the design rests on as confirmed; no
      baseline round's verdict enters it."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:design :map]] Standing]
-     :delegates [workstream/entries-of generation/current-span model/premises]})
+     :delegates [workstream/entries-of generation/current-span model/premises survey-predates-merge]})
+  (Operation survey-predates-merge
+    "Whether a baseline describes the area as it stood before the workstream's own change landed:
+     the newest :merged, and the baseline in its :supersedes chain appended before it, or nil. A
+     restatement carries its source's reading of the code whatever revision it is stamped with, so
+     a record written after the merge over such a survey no longer stands."
+    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any] [:bls [:sequential :map]]
+                        [:baseline :map]]
+                 [:maybe [:map [:merged :int] [:surveyed :int]]]]
+     :delegates [workstream/entry-at-seq]})
   (Operation governing-design
     "The design that governs a workstream — the one record-generation's current-design names over
      the current span — read whole, or nil. Every reader of the governing design takes it from
@@ -60,7 +69,7 @@
      retracted — and whether a review found it sufficient at its own number, which nothing on the
      arc routes on."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:baseline :map]] :map]
-     :delegates [workstream/entries-of]})
+     :delegates [workstream/entries-of survey-predates-merge]})
   (Operation of-intent
     "Whether an intent is still a goal work may rest on: not retracted, or retracted and replaced
      by an intent superseding it."

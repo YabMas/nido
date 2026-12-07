@@ -84,7 +84,7 @@
   [:intake :intent-stated :baselined :designed :design-decided :design-cleared
    :design-approved :implementing :implemented :reviewed :triage-awaiting :awaiting-gate
    :published :shipped :findings-open :blocked :premise-retracted :design-retracted
-   :intent-retracted :design-invalidated :goal-superseded :unplaceable])
+   :intent-retracted :design-invalidated :goal-superseded :survey-predates-merge :unplaceable])
 
 (defn- rail
   "Several renderings side by side, each under the value that produced it — how a mark vocabulary
