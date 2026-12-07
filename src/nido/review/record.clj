@@ -11605,6 +11605,30 @@
       {:unrecorded (cond-> {:questions (mapv :text (:questions rec))}
                      (:refused written) (assoc :refused (:refused written)))})))
 
+(defn- still-asked
+  "The questions of `chain` that `decision`, the judgement a run ends on, still asks: each one it
+   poses (`posed-questions`) about a claim one of its findings asks the person about (`asked-ids`)
+   or refutes (`refuted-ids`), as the kept entries of a reconciled set. A question is about the
+   claim `decision` maps it to (:question-claims), else every claim its :asks-about names, else
+   the claim `chain` carries for it.
+
+   No judge reads what a run's end reconciles, so a settlement there — or an :applied-in naming a
+   design this judgement still finds the contradiction in — stands unchecked until a later run
+   derives the question again. These reach the person as the judge asked them."
+  [decision chain]
+  (let [live     (into #{} (mapcat #(concat (asked-ids %) (refuted-ids %))) (:findings decision))
+        posed?   (into #{} (map :id) (posed-questions decision))
+        about    (into #{} (map (comp first clause-ref)) (:asks-about decision))
+        claim-of #(get (:question-claims decision) %)
+        ids-of   (fn [{:keys [id claim]}]
+                   (cond (claim-of id)  #{(claim-of id)}
+                         (seq about)    about
+                         :else          (into #{} (remove str/blank?) [claim])))]
+    (into [] (keep (fn [{:keys [id text] :as q}]
+                     (when (and (posed? id) (some live (ids-of q)))
+                       {:questions [id] :claim (or (claim-of id) (question-claim decision)) :text text})))
+          chain)))
+
 (defn- end-of-run-ask!
   "The stop of design run `run-id` at its end `final`, whatever ended it but convergence — a run
    converges holding nothing, and a round whose chain holds a question stops for it
@@ -11615,7 +11639,8 @@
    list of them is kept for one to fall out of. A dry run reads nothing, so it reconciles nothing.
 
    The run's questions are `held-questions` over the decision it operates on (`run-decision`) and
-   the lines its last amend stage could not repair (`amend-questions`): reconciled, and the blocker
+   the lines its last amend stage could not repair (`amend-questions`): those the decision still
+   asks kept as it asks them (`still-asked`), the rest reconciled, and the blocker
    appended — every question marked :unreconciled when two reads yield no set, or the kept ones,
    carrying the ordered ones — unless they already stand before the person (`already-asked?`) or
    the set keeps none. A reconciled set is recorded whether or not a blocker follows: the decision
@@ -11645,10 +11670,15 @@
                          :else        (vec (take-last (count lines) chain)))]
       (when (and decision (seq chain))
         (let [config  (:config final)
-              r       (reconcile-twice chain answers (:design-seq decision)
-                                       {:cwd (or (:code-cwd config) (:cwd config)) :run-id run-id
-                                        :reviewer (:reviewer config) :budget (:budget config)
-                                        :label "reconcile-at-end"})
+              held    (still-asked decision chain)
+              held?   (into #{} (mapcat :questions) held)
+              ;; The reading judges only what the judgement no longer asks (`still-asked`).
+              r       (let [r (reconcile-twice (into [] (remove (comp held? :id)) chain) answers
+                                               (:design-seq decision)
+                                               {:cwd (or (:code-cwd config) (:cwd config)) :run-id run-id
+                                                :reviewer (:reviewer config) :budget (:budget config)
+                                                :label "reconcile-at-end"})]
+                        (cond-> r (= :reconciled (:outcome r)) (update :kept #(into held %))))
               iter    (or (:iter final) 0)
               text-of (into {} (map (juxt :id :text)) chain)]
           (cond

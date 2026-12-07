@@ -4370,6 +4370,53 @@
           (is (zero? @reads) (str (:status final)))
           (is (empty? (blockers entries)) (str (:status final))))))))
 
+(deftest a-question-the-last-judge-still-asks-reaches-the-person-at-the-run-s-end
+  ;; design-loop-73158d71: its last judge posed q4 over claims it still asked the person about, and
+  ;; the reconciling read at the run's end settled q4 by an earlier answer, applied in the design
+  ;; that judge had just found the contradiction in — so nobody was asked and the next run derived
+  ;; it again.
+  (let [asks (assoc (decision :ask :findings [{:cites ["c"] :claim "owned before it exists?" :check :goal-served
+                                               :claim-id "owned" :for-person true}
+                                              {:cites ["c"] :claim "the pool is unrouted" :check :routing-coherent
+                                               :claim-id "routes"}])
+                    :seq 30 :design-seq 24 :run-id "r1" :questions two-questions)
+        end  (fn [d]
+               (let [entries (atom {24 {:format :design :seq 24} 30 d})
+                     seen    (atom nil)]
+                 (on-ledger entries
+                            #(with-redefs [record/run-round! (fn [r] (reset! seen (:prompt r))
+                                                               {:ok (json/generate-string
+                                                                     {:settled (for [q (:questions d)
+                                                                                     :when (str/includes? @seen (:text q))]
+                                                                                 {:id (:id q) :settled_by 26 :applied_in 24
+                                                                                  :by "settled"})
+                                                                      :ordered [] :kept []})})
+                                           record/answered (fn [& _] (let [said [{:seq 26 :kind :note :why "phase it"}]]
+                                                                       {:answered-since said :words said}))]
+                               (record/settle-run-asks! [:nido "ws-1"] "r1" {:status :timed-out :config {:cwd "/w"}})))
+                 {:entries entries :prompt @seen}))]
+    (testing "a question about a claim the judgement asks the person about is asked, never settled"
+      (let [{:keys [entries prompt]} (end (assoc asks :question-claims {"q1" "owned" "q2" "elsewhere"}))
+            [b] (blockers entries)
+            d   (get @entries (get-in b [:design-ask :decision-seq]))]
+        (is (= [["q1"]] (get-in b [:design-ask :questions])))
+        (is (= "Is the pool in scope?" (:needs b)))
+        (is (not (str/includes? prompt "Is the pool in scope?")) "the reading is never handed it")
+        (is (str/includes? prompt "Phase it?") "what the judgement no longer asks is the reading's to judge")
+        (is (not-any? #(= "q1" (:id %)) (:settled-questions d)) "q1 is given no settlement and no :applied-in")
+        (is (= ["q2"] (mapv :id (:settled-questions d))))))
+    (testing "a question about a claim the judgement refutes is kept too"
+      (let [{:keys [entries]} (end (assoc asks :question-claims {"q1" "routes" "q2" "elsewhere"}))]
+        (is (= [["q1"]] (get-in (first (blockers entries)) [:design-ask :questions])))))
+    (testing "without a claim per question, every question about what :asks-about names is kept"
+      (let [{:keys [entries prompt]} (end (assoc asks :asks-about ["owned#1" "pool"]))]
+        (is (nil? prompt) "nothing is left for a reading")
+        (is (= [["q1"] ["q2"]] (get-in (first (blockers entries)) [:design-ask :questions])))))
+    (testing "a question about no claim the judgement finds against is the reading's to settle"
+      (let [{:keys [entries]} (end (assoc asks :asks-about ["elsewhere"]))]
+        (is (empty? (blockers entries)))
+        (is (= #{"q1" "q2"} (into #{} (map :id) (:settled-questions (get @entries 31)))))))))
+
 (deftest every-end-but-convergence-reconciles-what-the-run-holds
   ;; ed5deb74, one-reconciled-ask: an amender killed on its budget ended the run :amend-launch-failed,
   ;; a status no enumerated set of ends held, so its open questions went unreconciled and unasked.
