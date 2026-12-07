@@ -22,6 +22,7 @@
    [nido.coordinator.lane.phase :as lphase]
    [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.source.start-failures :as start-failures]
+   [nido.coordinator.source.registry :as sources]
    [nido.coordinator.report :as report]
    [nido.coordinator.report.ask :as ask]
    [nido.coordinator.lane.drain :as drain-lane]
@@ -3876,15 +3877,28 @@
       (:agent trigger) (assoc :executor (:agent trigger))
       (seq paths)      (assoc :paths paths))))
 
+(defn- trigger-limits
+  "What bounds the jobs of a unit `trigger`'s fire opens in `project`, as the core admits them, or
+   nil: its :max-in-flight as the capacity of the trigger's in-flight resource, and its :limits
+   :budget as each job's :budget."
+  [project trigger]
+  (let [cap    (:max-in-flight trigger)
+        budget (some-> (get-in trigger [:limits :budget]) sources/duration-ms)]
+    (not-empty (cond-> {}
+                 cap    (assoc :resource (str "trigger:" (name project) "/" (name (:name trigger)))
+                               :capacity cap)
+                 budget (assoc :budget-ms budget)))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string :string] :map]}
   fire-unit
   "The :open-unit command a trigger's fire `routed` ({:project :trigger :payload}) opens as `unit`
    toward `goal`: its first turn is the trigger's skill on the rendered payload, run by the
    trigger's agent once the unit's session is up."
   [{:keys [project trigger payload]} unit goal]
-  {:command    :open-unit :unit unit :project (name project) :goal goal
-   :trigger    (name (:name trigger))
-   :first-job {:spec (turn-spec trigger payload)}})
+  (cond-> {:command    :open-unit :unit unit :project (name project) :goal goal
+           :trigger    (name (:name trigger))
+           :first-job {:spec (turn-spec trigger payload)}}
+    (trigger-limits project trigger) (assoc :limits (trigger-limits project trigger))))
 
 ;; ── arrivals: a fire, a pen, a pickup ─────────────────────────────────────────
 
@@ -4003,7 +4017,8 @@
                        :command {:command :start-unit-of-work
                                  :unit-of-work (cond-> {:id id :project (name project) :trigger tname :goal goal
                                                    :payload payload :fired-at (str (java.time.Instant/now))}
-                                            (:session-profile trigger) (assoc :profile (:session-profile trigger)))
+                                            (:session-profile trigger) (assoc :profile (:session-profile trigger))
+                                            (trigger-limits project trigger) (assoc :limits (trigger-limits project trigger)))
                                  :spec    (run-spec trigger payload id)}}))
            ;; A repeated key is answered with the events it admitted: their run is this fire's.
            admitted (some #(get-in % [:unit-of-work :id]) (:events o))]
@@ -5693,11 +5708,12 @@
                   (wcore/act! project ws-id {:command :close-workstream}
                               {:key (str "drain/" (name project) "/" ws-id "/close@"
                                          (hash (wcore/state project ws-id)))}))
-   :open-slice! (fn [project slice-id unit brief]
+   :open-slice! (fn [project slice-id unit brief & [limits]]
                   (let [r (wcore/act! project slice-id
-                                      {:command :open-unit :unit unit :project (name project)
-                                       :goal (str "slice " slice-id)
-                                       :first-job {:spec {:instructions brief}}}
+                                      (cond-> {:command :open-unit :unit unit :project (name project)
+                                               :goal (str "slice " slice-id)
+                                               :first-job {:spec {:instructions brief}}}
+                                        limits (assoc :limits limits))
                                       {:key (str "slice/" (name project) "/" slice-id "/" unit)})]
                     (when-not (wcore/admitted? r)
                       (throw (ex-info (str "the core refused the slice's unit: " (pr-str (or (:refused r) (:error r))))

@@ -76,8 +76,10 @@
     (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
     (is (= {:events [{:event :job-ended :job "t" :outcome :completed :detail {:summary "done"}}]}
-           (store/command-outcome s "outcome/ws/t/1"))
-        "the outcome is a command keyed by its run")))
+           (update-in (store/command-outcome s "outcome/ws/t/1") [:events 0] dissoc :at))
+        "the outcome is a command keyed by its run")
+    (is (= :succeeded (get-in (turn-of s "ws" "t") [:machine :state]))
+        "and the Job's machine, admitted in the commit that opened it, ends it succeeded")))
 
 (deftest a-spec-that-names-no-executor-runs-on-the-runners-default
   (with-core [{:keys [s cmd!]} {:default-executor :fake}]

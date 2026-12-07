@@ -310,7 +310,7 @@
 (def triage-in-flight-engagements
   "Engagement states that occupy a triage slot: waiting at the gate for you, or
    actively running. Everything else in the triage stage is queued backlog waiting
-   for a free slot. Mirrors what runs/in-progress-count-by-trigger counts."
+   for a free slot."
   #{:parked-at-gate :active})
 
 (defn- triage-split

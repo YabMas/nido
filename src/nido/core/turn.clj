@@ -701,7 +701,7 @@
   (doseq [t (vals (:jobs state))
           :let [rdir (run-dir (turn-dir root ws (:id t)) (or (:attempt t) 1))]]
     (cond
-      (and (= :running (:status t)) (not (.exists (io/file rdir))))
+      (and (= :running (:status t)) (d/attempt-awaited? t) (not (.exists (io/file rdir))))
       (launch! runner ws t (:id (:unit-of-work state)))
 
       (and (= :cancelled (:status t)) (:ended-by t) (contains? @live [ws (:id t) (:attempt t)]))

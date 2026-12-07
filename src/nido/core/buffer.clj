@@ -40,6 +40,7 @@
             [clojure.string :as str]
             [nido.core.api :as api]
             [nido.core.domain :as d]
+            [nido.core.job :as job]
             [nido.platform.clutch :as clutch]))
 
 ;; ── the rules ────────────────────────────────────────────────────────────────
@@ -167,6 +168,92 @@
         (if refused
           (recur state more out)
           (recur s more (conj out (assoc c :ws ws))))))))
+
+;; ── the dispatcher ───────────────────────────────────────────────────────────
+;;
+;; Every Job opens Pending under its Owner, and the dispatcher alone moves it on: admitted once
+;; every Request it makes fits what the catalogue has free, Starved — kept waiting, never turned
+;; away — while one does not, and Aborted once a clock core-job keeps has run out. The catalogue's
+;; clutch-scope resources are counted here, over every stream as last committed: a resource's
+;; capacity is what the limits of the unit a Job works for declare — a trigger's :max-in-flight
+;; for its fires' units, a drain's cap for its slices' — and what is held of it is the Jobs
+;; holding it, a Job holding its Requests while it is admitted and running, never while Held.
+;; Waiting Jobs are considered oldest-opened first, so a trigger's waiting fires are admitted in
+;; the order they arrived as units of its resource free, none fired again. A Job that requests
+;; nothing is admitted in the commit that opens it (`nido.core.domain`), so it never waits here.
+
+(defn- capacity [state t]
+  (get-in state [:units (:unit t) :limits :capacity]))
+
+(defn- held-of
+  "{resource amount} held across `states` ({ws {:state}}): every admitted, running Job's Requests."
+  [states]
+  (reduce (fn [acc t] (reduce (fn [a {:keys [resource amount]}] (update a resource (fnil + 0) amount))
+                              acc (get-in t [:machine :requests])))
+          {}
+          (for [{:keys [state]} (vals states) t (vals (:jobs state))
+                :when (= :running (get-in t [:machine :state]))]
+            t)))
+
+(defn- checked
+  "`envelope` when the domain admits its command against `state` at `now`, else nil — a rule never
+   commits a refusal."
+  [state now envelope]
+  (let [[_ _ refused] (d/step state (assoc (:command envelope) :now now))]
+    (when-not refused envelope)))
+
+(defn- dispatch
+  "The admissions, starvations and expiries to issue at `now` over `states` ({ws {:state :pos}}):
+   each waiting Job, oldest-opened first, admitted when every Request fits what is free once those
+   admitted before it are counted, else Starved (once per wait); each Job whose :budget or
+   schedule-to-start has run out, expired."
+  [states now]
+  (let [waiting (sort-by (juxt #(get-in % [1 :machine :opened-at]) first #(get-in % [1 :id]))
+                         (for [[ws {:keys [state]}] states
+                               t (vals (:jobs state))
+                               :when (#{:pending :starved} (get-in t [:machine :state]))]
+                           [ws t]))]
+    (concat
+     (loop [[[ws t] & more] waiting, held (held-of states), out []]
+       (if-not t
+         out
+         (let [state (:state (states ws))
+               reqs  (get-in t [:machine :requests])
+               free  (into {} (for [{:keys [resource]} reqs
+                                    :let [cap (capacity state t)]
+                                    :when cap]
+                                [resource (- cap (get held resource 0))]))
+               k     (str (:id t) "/" (:attempt t))]
+           (if (job/fits? reqs free)
+             (recur more
+                    (reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) held reqs)
+                    (conj out (checked state now {:ws ws :key (str "dispatch/admit/" k)
+                                                  :command {:command :admit-job :job (:id t)}})))
+             (recur more held
+                    (conj out (when (= :pending (get-in t [:machine :state]))
+                                (checked state now {:ws ws :key (str "dispatch/starve/" k)
+                                                    :command {:command :starve-job :job (:id t)}}))))))))
+     (for [[ws {:keys [state]}] states
+           t (vals (:jobs state))
+           :let [clock (some-> (:machine t) (job/expired now))]
+           :when clock]
+       (checked state now {:ws ws :key (str "dispatch/expire/" (:id t) "/" (name clock))
+                           :command {:command :expire-job :job (:id t) :clock clock}})))))
+
+(defn- next-expiry-in
+  "Milliseconds from `now` until the earliest running Job's :budget runs out, or nil when none
+   counts one down — no commit announces a budget running out."
+  [states now]
+  (some->> (for [{:keys [state]} (vals states)
+                 t (vals (:jobs state))
+                 :let [m (:machine t) budget (get-in m [:timeouts :budget])
+                       open (some-> (peek (:admissions m)) (as-> a (when-not (contains? a :to) a)))]
+                 :when (and budget open)]
+             (- budget (reduce + 0 (map (fn [{:keys [from to]}] (- (or to now) from)) (:admissions m)))))
+           seq
+           (apply min)
+           (max 0)
+           (+ 1)))
 
 ;; ── firing watches ───────────────────────────────────────────────────────────
 
@@ -914,6 +1001,8 @@
                                                           ;; a watch's lapse, a :time condition or a
                                                           ;; lease's end, which no commit announces
                                                           (next-watch-in @states decided)
+                                                          ;; a Job's budget running out
+                                                          (next-expiry-in @states decided)
                                                           (when withheld? withheld-retry-ms)]
                                                          (remove nil?) seq (apply min))]
                                        (or (.poll q (long (- ms (- (System/currentTimeMillis) decided)))
@@ -935,6 +1024,10 @@
                                    ;; already holds fires at once.
                                    (doseq [envelope (try (fires-due @states now)
                                                          (catch Throwable e (log! "watches" e) nil))]
+                                     (submit envelope))
+                                   ;; The dispatcher: admit, starve and expire over every stream.
+                                   (doseq [envelope (try (remove nil? (dispatch @states now))
+                                                         (catch Throwable e (log! "dispatch" e) nil))]
                                      (submit envelope))
                                    (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
                                      (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))

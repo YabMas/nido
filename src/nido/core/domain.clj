@@ -66,7 +66,8 @@
    Pure: no clock, no ids minted, no I/O. Ids and times arrive in commands."
   (:require [clojure.edn :as edn]
             [clojure.set :as set]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [nido.core.job :as job]))
 
 ;; ── the state ────────────────────────────────────────────────────────────────
 
@@ -92,6 +93,12 @@
                         ; while the workstream held the :merge grant and its unit had not merged —
                         ; a failed landing, which no later state can recompute (`under-merge`);
                         ; :merge-occurrence beside it names the grant held then.
+                        ; :machine is the Job as core-job holds it — {:state :opened-at :admissions
+                        ; :attempts :requests :timeouts} — moved by core-job's one machine: opened
+                        ; :pending, admitted (`:admit-job`), :starved while a Request does not fit
+                        ; (`:starve-job`), :held while it asks, :aborted when its :budget ran out
+                        ; (`:expire-job`). A job opened before Jobs were admitted has none, and
+                        ; reads as admitted.
                         ; :spec {:executor kw? :instructions str ...} is what the executor runs;
                         ; :attempt counts the job's Attempts, 1 at start and one more per resumption,
                         ; so an outcome names the Attempt it is for and a stale one is refused.
@@ -281,10 +288,14 @@
   "Whether the core still awaits the end of job `t`'s current Attempt: the job runs or was
    cancelled — a store that cancels a running job leaves its Attempt's process to end — and no
    exit of that Attempt is recorded (`:exited`, which every recorded outcome of an Attempt sets).
-   An asked, resolved or finished job recorded its Attempt's exit. These are the Attempts a stuck
-   report concerns, and the ones a starting daemon takes back."
+   An asked, resolved or finished job recorded its Attempt's exit, and a job its machine has not
+   admitted to this Attempt has not begun it. These are the Attempts the runner starts, a
+   stuck report concerns, and a starting daemon takes back."
   [t]
-  (boolean (and (#{:running :cancelled} (:status t)) (not= (:attempt t) (:exited t)))))
+  (boolean (and (#{:running :cancelled} (:status t)) (not= (:attempt t) (:exited t))
+                ;; admitted: the machine began the Attempt the job is on (none before Jobs were
+                ;; admitted) — a job cancelled before it was admitted began none
+                (or (nil? (:machine t)) (>= (count (get-in t [:machine :attempts])) (:attempt t))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} stuck?
   "Whether job `t`'s current Attempt is stuck: the runner ended it and reported it alive past its
@@ -489,7 +500,7 @@
    would have refused is never in a ledger, so evolve does not re-check it."
   (fn [_state event] (:event event)))
 
-(defmethod evolve :unit-opened [state {:keys [unit project goal session-cwd trigger first-job]}]
+(defmethod evolve :unit-opened [state {:keys [unit project goal session-cwd trigger first-job limits]}]
   ;; :session-cwd is no longer admitted; a unit folded from an event that adopted one keeps it.
   (let [noted (get-in state [:mains project :commit])]
     (assoc-in state [:units unit] (cond-> {:id unit :project project :goal goal :status :open
@@ -499,6 +510,7 @@
                                                       {:status :none})}
                                     trigger     (assoc :trigger trigger)
                                     first-job  (assoc :first-job first-job)
+                                    limits     (assoc :limits limits)
                                     ;; opened while its project had a noted main: that main is its
                                     ;; base until it is brought onto another
                                     noted       (assoc :base noted)))))
@@ -549,8 +561,9 @@
 (defmethod evolve :unit-of-work-started [state {uow :unit-of-work spec :spec}]
   (-> state
       (assoc :unit-of-work uow)
-      (evolve {:event :unit-opened :unit (:id uow) :project (:project uow) :goal (:goal uow)
-               :trigger (:trigger uow) :first-job {:spec spec}})
+      (evolve (cond-> {:event :unit-opened :unit (:id uow) :project (:project uow) :goal (:goal uow)
+                       :trigger (:trigger uow) :first-job {:spec spec}}
+                (:limits uow) (assoc :limits (:limits uow))))
       (cond-> (:profile uow) (assoc-in [:units (:id uow) :profile] (:profile uow)))))
 
 (defmethod evolve :unit-finished [state {:keys [unit]}]
@@ -615,35 +628,114 @@
     (assoc state :conductor-exhaustions n
            :conductor-retry-at (some-> (:at detail) (+ (exhaustion-backoff-ms n))))))
 
-(defmethod evolve :job-started [state {:keys [job unit spec hears]}]
+;; ── a job's machine ──────────────────────────────────────────────────────────
+
+(defn- machine-time
+  "The latest time `m` records: what an event committed without one — one cancelling a job as a
+   side effect of another command — is taken to be at, so the machine never moves backwards."
+  [m]
+  (reduce max (or (:opened-at m) 0)
+          (concat (keep :from (:admissions m)) (keep :to (:admissions m)) (keep :started-at (:attempts m)))))
+
+(defn- move
+  "Job `t`'s machine moved by `e` (a core-job event, :at defaulted to `machine-time`); unchanged
+   when it has none, or when core-job refuses the move — decide admits only legal ones."
+  [t e]
+  (if-let [m (:machine t)]
+    (let [r (job/transition m (update e :at #(or % (machine-time m))))]
+      (if (:refused r) t (assoc t :machine r)))
+    t))
+
+(defn- move-in [state job e] (update-in state [:jobs job] move e))
+
+(defn- ended-event
+  "The core-job event a job's recorded `outcome` is: its Attempt ending exited 0 with a completed
+   report, exited non-zero, or the job cancelled."
+  [t outcome at]
+  (case outcome
+    :completed {:event :attempt-ended :at at :n (:attempt t) :outcome {:ended :exited :exit 0}
+                :report {:status :completed :output nil}}
+    :asked     {:event :attempt-ended :at at :n (:attempt t) :outcome {:ended :exited :exit 0}
+                :report {:status :asked}}
+    :cancelled {:event :cancelled :at at}
+    {:event :attempt-ended :at at :n (:attempt t) :outcome {:ended :exited :exit 1}
+     :report {:status :failed}}))
+
+(defn- unit-limits
+  "What bounds the jobs of `unit`: {:resource :capacity :budget-ms}, each optional — a trigger's
+   :max-in-flight as the capacity of its in-flight resource, a drain's cap as its own, a trigger's
+   :limits :budget as each job's :budget."
+  [state unit]
+  (when unit (get-in state [:units unit :limits])))
+
+(defn- job-opening
+  "What a job of `unit` opens with: one unit of its limits' resource as its Requests, and its
+   limits' :budget-ms as its :budget Timeout."
+  [state unit]
+  (let [{:keys [resource budget-ms]} (unit-limits state unit)]
+    {:requests (if resource [{:resource resource :amount 1}] [])
+     :timeouts (if budget-ms {:budget budget-ms} {})}))
+
+(defmethod evolve :job-started [state {:keys [job unit spec hears at requests timeouts]}]
   (let [heard (select-keys (:inbox state) hears)]
     (-> state
         (assoc-in [:jobs job] (cond-> {:id job :unit unit :status :running :spec spec :attempt 1
                                          ;; Its place among the workstream's jobs, by start —
                                          ;; what tells a unit's latest job; jobs are never removed.
                                          :started (count (:jobs state))}
-                                  (nil? unit) (assoc :hears heard)))
+                                  (nil? unit) (assoc :hears heard)
+                                  ;; committed under the writer's clock: a Job core-job moves
+                                  at          (assoc :machine {:id job :state :pending :opened-at at
+                                                               :admissions [] :attempts []
+                                                               :requests (vec requests)
+                                                               :timeouts (or timeouts {})})))
         (update :inbox #(apply dissoc % hears)))))
 
-(defmethod evolve :job-asked [state {:keys [job call]}]
-  (let [{:keys [unit attempt]} (get-in state [:jobs job])]
-    (cond-> (update-in state [:jobs job] assoc :status :asked :call call :exited attempt)
+(defmethod evolve :job-admitted [state {:keys [job at]}]
+  (let [t (get-in state [:jobs job])]
+    (-> state
+        (move-in job {:event :admitted :at at})
+        (move-in job {:event :attempt-started :at at
+                      :attempt {:n (inc (count (get-in t [:machine :attempts]))) :started-at at}}))))
+
+(defmethod evolve :job-starved [state {:keys [job at]}]
+  (move-in state job {:event :starved :at at}))
+
+(defmethod evolve :job-expired [state {:keys [job clock at]}]
+  ;; Its budget ran out: the job is cancelled as a store cancel is — the runner ends its Attempt
+  ;; on reading it — and its unit hears it ended.
+  (let [t (get-in state [:jobs job])
+        unit (:unit t)]
+    (cond-> (-> state
+                (update-in [:jobs job] #(-> % (assoc :status :cancelled :ended-by clock
+                                                     :detail {:reason clock})
+                                            (move {:event :expired :clock clock :at at})))
+                (under-merge job :cancelled))
+      (and unit (:unit-of-work state))       (assoc-in [:units unit :status] :finished)
+      (and unit (not (:unit-of-work state))) (hear-later (job-ended-item t :cancelled false)))))
+
+(defmethod evolve :job-asked [state {:keys [job call at]}]
+  (let [{:keys [unit attempt] :as t} (get-in state [:jobs job])]
+    (cond-> (-> (update-in state [:jobs job] assoc :status :asked :call call :exited attempt)
+                (move-in job (ended-event t :asked at)))
       unit       (hear-later {:kind :job-asked :unit unit :job job :attempt attempt})
       (nil? unit) conductor-settled)))
 
-(defmethod evolve :job-resumed [state {:keys [job]}]
-  (update-in state [:jobs job] #(-> % (assoc :status :running) (update :attempt inc))))
+(defmethod evolve :job-resumed [state {:keys [job at]}]
+  (update-in state [:jobs job] #(-> % (assoc :status :running) (update :attempt inc)
+                                    (move {:event :resumed :at at}))))
 
 (defn ^{:malli/schema [:=> [:cat :string :int] :string]} attempt-unknown-key
   "The unknown a job's Attempt leaves on its unit when what the Attempt did cannot be known."
   [job attempt]
   (str "job " job " attempt " attempt))
 
-(defmethod evolve :job-ended [state {:keys [job outcome detail actions-unknown?]}]
+(defmethod evolve :job-ended [state {:keys [job outcome detail actions-unknown? at]}]
   (let [{:keys [unit attempt hears] :as t} (get-in state [:jobs job])
         disposed? (= :completed outcome)]
     (cond-> (-> state
-                (update-in [:jobs job] #(cond-> (assoc % :status outcome :exited attempt)
+                (update-in [:jobs job] #(cond-> (-> (assoc % :status outcome :exited attempt)
+                                                    (move (ended-event t outcome at)))
                                             detail (assoc :detail detail)))
                 (under-merge job outcome))
       (and actions-unknown? unit)
@@ -684,7 +776,8 @@
         held  (concerned-units state (get-in state [:operator-asks ask]))
         running (filter #(and (contains? held (:unit %)) (= :running (:status %))) (vals (:jobs state)))]
     (reduce (fn [s t] (-> s
-                          (update-in [:jobs (:id t)] assoc :status :cancelled :ended-by :concerned-ask)
+                          (update-in [:jobs (:id t)] #(-> (assoc % :status :cancelled :ended-by :concerned-ask)
+                                                                         (move {:event :cancelled})))
                           (under-merge (:id t) :cancelled)
                           (hear-later (job-ended-item t :cancelled false))))
             state running)))
@@ -759,7 +852,7 @@
         state      (reduce #(close-ask %1 (:id %2) :withdrawn {:refused :taken-over}) state withdrawn)]
     (reduce (fn [s t] (-> s
                           (update-in [:jobs t] #(-> % (assoc :status :cancelled :ended-by :takeover)
-                                                     (dissoc :call)))
+                                                     (dissoc :call) (move {:event :cancelled})))
                           (under-merge t :cancelled)
                           (hear-later (job-ended-item (get-in s [:jobs t]) :cancelled false))))
             (assoc-in state [:units unit :held?] true)
@@ -924,7 +1017,18 @@
   [{:keys [executor instructions]}]
   (and (string? instructions) (or (nil? executor) (keyword? executor))))
 
-(defmethod decide :open-unit [state {:keys [unit project goal session-cwd trigger first-job]}]
+(defn- limits-problem
+  "Why `limits` cannot bound a unit's jobs, or nil: a :resource names a string resource and comes
+   with a positive :capacity, and a :budget-ms is a positive count of milliseconds."
+  [{:keys [resource capacity budget-ms] :as limits}]
+  (cond
+    (nil? limits)                                     nil
+    (not (map? limits))                               :limits-not-a-map
+    (and (some? resource) (not (and (string? resource) (pos-int? capacity)))) :limits-resource-needs-a-capacity
+    (and (some? capacity) (nil? resource))            :limits-capacity-needs-a-resource
+    (and (some? budget-ms) (not (pos-int? budget-ms))) :limits-budget-not-positive))
+
+(defmethod decide :open-unit [state {:keys [unit project goal session-cwd trigger first-job limits]}]
   (cond
     ;; A unit's session is the core's to provision: its cwd is set only by an :up outcome. One
     ;; opened over a working copy the core did not make is one its destroy could not tell apart.
@@ -934,9 +1038,11 @@
     (or (nil? project) (nil? goal))        (refuse :unit-needs-project-and-goal)
     (and first-job (not (spec-admitted? (:spec first-job))))
     (refuse :job-needs-instructions)
+    (limits-problem limits)                (refuse (limits-problem limits))
     :else (accept (cond-> {:event :unit-opened :unit unit :project project :goal goal}
                     trigger     (assoc :trigger trigger)
-                    first-job  (assoc :first-job first-job)))))
+                    first-job  (assoc :first-job first-job)
+                    limits      (assoc :limits limits)))))
 
 (defmethod decide :start-unit-of-work [state {uow :unit-of-work spec :spec}]
   (let [{:keys [id project goal]} uow]
@@ -946,8 +1052,9 @@
       (refuse :unit-of-work-needs-id-project-and-goal)
       (not (spec-admitted? spec))
       (refuse :job-needs-instructions)
+      (limits-problem (:limits uow))          (refuse (limits-problem (:limits uow)))
       :else (accept {:event :unit-of-work-started
-                     :unit-of-work (select-keys uow [:id :project :trigger :goal :profile :payload :fired-at])
+                     :unit-of-work (select-keys uow [:id :project :trigger :goal :profile :payload :fired-at :limits])
                      :spec spec}))))
 
 (defmethod decide :open-journal [state {:keys [journal]}]
@@ -1448,7 +1555,19 @@
        (str/join ", " writable)
        " — the design's own half, which /design has you change — and must keep it loading."))
 
-(defmethod decide :start-job [state {:keys [job unit spec hears rebase?]}]
+(defn- opened
+  "Job `job`'s opening event `e` stamped at the writer's `now`, with what it requests and how long
+   it may run — and, when it requests nothing, the event admitting it in the same commit, since
+   nothing can starve it. Unstamped (a command decided without a clock) it opens as a job did
+   before Jobs were admitted."
+  [state e now]
+  (if-not now
+    [e]
+    (let [{:keys [requests] :as o} (job-opening state (:unit e))]
+      (cond-> [(merge e o {:at now})]
+        (empty? requests) (conj {:event :job-admitted :job (:job e) :at now})))))
+
+(defmethod decide :start-job [state {:keys [job unit spec hears rebase? now]}]
   (cond
     (:closed? state)                       (refuse :workstream-closed)
     (contains? (:jobs state) job)        (refuse :job-exists :job job)
@@ -1458,7 +1577,7 @@
     (cond
       (some #(= :running (:status %)) (active-jobs state nil)) (refuse :conductor-job-running)
       (not-every? (:inbox state) hears) (refuse :not-in-inbox :items (vec (remove (:inbox state) hears)))
-      :else (accept {:event :job-started :job job :unit nil :spec spec :hears (vec (distinct hears))}))
+      :else (apply accept (opened state {:event :job-started :job job :unit nil :spec spec :hears (vec (distinct hears))} now)))
     (seq hears)                            (refuse :only-the-conductor-hears)
     :else
     (if-let [why (or (unit-blocker state unit)
@@ -1473,7 +1592,9 @@
       (let [writable (seq (get-in state [:units unit :session :writable]))
             rebase   (when rebase? (first (filter #(= unit (:unit %)) (rebases-owed state))))
             held     (code-held state)]
-        (accept {:event :job-started :job job :unit unit
+        (apply accept
+         (opened state
+                {:event :job-started :job job :unit unit
                  :spec (cond-> (-> (assoc spec :cwd (get-in state [:units unit :session :cwd]))
                                    ;; never the command's to widen: the session's :up alone says it
                                    (dissoc :writable :rebase-onto))
@@ -1488,9 +1609,10 @@
                                                    (when writable (str " " (writable-preamble writable)))
                                                    "\n\n" (:instructions spec)))
                          (and held (not rebase) writable)
-                         (assoc :writable (vec writable)))})))))
+                         (assoc :writable (vec writable)))}
+                now))))))
 
-(defmethod decide :record-outcome [state {:keys [job attempt outcome call detail actions-unknown?]}]
+(defmethod decide :record-outcome [state {:keys [job attempt outcome call detail actions-unknown? now]}]
   (let [t (get-in state [:jobs job])]
     (cond
       (nil? t)                             (refuse :no-such-job :job job)
@@ -1506,18 +1628,21 @@
       (and attempt (not= attempt (:attempt t)))        (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
       ;; A UnitOfWork has nobody to ask: its job is offered no ask tool, and one that asks anyway failed.
       (and (:unit-of-work state) (= outcome :asked))
-      (accept {:event :job-ended :job job :outcome :failed :detail {:reason :asked-without-a-workstream}})
+      (accept (cond-> {:event :job-ended :job job :outcome :failed :detail {:reason :asked-without-a-workstream}}
+                now (assoc :at now)))
       (and (= outcome :asked) (not (:id call)))
       (refuse :ask-needs-a-call)
       ;; An ask whose question breaks the form never reaches the person: the job that wrote it
       ;; failed, with what was wrong, for its conductor to hear.
       (and (= outcome :asked) (seq (ask-problems call)))
-      (accept {:event :job-ended :job job :outcome :failed
-               :detail {:reason :ask-malformed :problems (ask-problems call)}})
+      (accept (cond-> {:event :job-ended :job job :outcome :failed
+                       :detail {:reason :ask-malformed :problems (ask-problems call)}}
+                now (assoc :at now)))
       (= outcome :asked)
-      (accept {:event :job-asked :job job :call call})
+      (accept (cond-> {:event :job-asked :job job :call call} now (assoc :at now)))
       (#{:completed :failed :cancelled} outcome)
       (let [ended (cond-> {:event :job-ended :job job :outcome outcome}
+                    now              (assoc :at now)
                     detail           (assoc :detail detail)
                     actions-unknown? (assoc :actions-unknown? true))]
         (accept ended))
@@ -1542,18 +1667,58 @@
       (and attempt (not= attempt (:attempt t))) (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
       :else (accept {:event :attempt-waiting :job job :attempt (:attempt t) :waiting? (boolean waiting?)}))))
 
-(defmethod decide :resume-job [state {:keys [job]}]
+(defn- resumed
+  "Job `t` resumed at `now`, admitted in the same commit when it requests nothing."
+  [t now]
+  (cond-> [(cond-> {:event :job-resumed :job (:id t)} now (assoc :at now))]
+    (and now (:machine t) (empty? (get-in t [:machine :requests])))
+    (conj {:event :job-admitted :job (:id t) :at now})))
+
+(defmethod decide :resume-job [state {:keys [job now]}]
   (let [t (get-in state [:jobs job])]
     (cond
       (not= :resolved (:status t))  (refuse :job-not-resolved :job job)
       (conductor-job? t)
       (if (some #(= :running (:status %)) (active-jobs state nil))
         (refuse :conductor-job-running)
-        (accept {:event :job-resumed :job job}))
+        (apply accept (resumed t now)))
       (get-in state [:units (:unit t) :held?])        (refuse :unit-held :unit (:unit t))
       (concerns-open-ask? state (:unit t))            (refuse :unit-has-open-operator-ask :unit (:unit t))
       (seq (get-in state [:units (:unit t) :unknowns])) (refuse :unit-has-unknowns :unit (:unit t))
-      :else (accept {:event :job-resumed :job job}))))
+      :else (apply accept (resumed t now)))))
+
+(defn- waiting-job
+  "Job `job` of `state` while it waits to be admitted, or the refusal saying why it does not."
+  [state job]
+  (let [t (get-in state [:jobs job])]
+    (cond
+      (nil? t)                                  [nil (refuse :no-such-job :job job)]
+      (nil? (:machine t))                       [nil (refuse :job-not-admissible :job job)]
+      (not (#{:pending :starved} (get-in t [:machine :state])))
+      [nil (refuse :job-not-waiting :job job :state (get-in t [:machine :state]))]
+      :else [t nil])))
+
+(defmethod decide :admit-job [state {:keys [job now]}]
+  (let [[_ why] (waiting-job state job)]
+    (cond why        why
+          (nil? now) (refuse :admission-needs-a-clock)
+          :else      (accept {:event :job-admitted :job job :at now}))))
+
+(defmethod decide :starve-job [state {:keys [job now]}]
+  (let [[t why] (waiting-job state job)]
+    (cond why                                       why
+          (nil? now)                                (refuse :admission-needs-a-clock)
+          (= :starved (get-in t [:machine :state])) (refuse :job-already-starved :job job)
+          :else (accept {:event :job-starved :job job :at now}))))
+
+(defmethod decide :expire-job [state {:keys [job clock now]}]
+  (let [t (get-in state [:jobs job])]
+    (cond
+      (nil? t)                         (refuse :no-such-job :job job)
+      (nil? now)                       (refuse :expiry-needs-a-clock)
+      (not (#{:running :asked :resolved} (:status t))) (refuse :job-not-running :job job :status (:status t))
+      (not= clock (some-> (:machine t) (job/expired now))) (refuse :clock-not-run-out :job job :clock clock)
+      :else (accept {:event :job-expired :job job :clock clock :at now}))))
 
 (defn- unit-call-for-buffer
   "The refusal that keeps the conductor from disposing of `job-id`'s call itself, or nil."
@@ -2002,7 +2167,7 @@
   "The commands a UnitOfWork admits: its one unit's mechanics, and the records of what it did. Every
    other command is a workstream's."
   #{:record-provision-attempt :record-provision-outcome :record-session-lost :start-job
-    :record-outcome :append-record})
+    :record-outcome :append-record :admit-job :starve-job :expire-job})
 
 (def loop-commands
   "The commands a loop admits: the records of what it emits, and its end."

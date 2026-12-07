@@ -238,7 +238,9 @@
       :else
       (when-let [p (next-start project w cap)]
         {:adapter adapter :id (str ws-id "/start/" (:seq p))
-         :project (name project) :drain ws-id :kind "start-slice" :plan (:seq p)}))))
+         :project (name project) :drain ws-id :kind "start-slice" :plan (:seq p)
+         ;; the cap the slice's unit is admitted under in the core
+         :cap (or cap (configured-cap project ws-id))}))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :any :any] :any] [:=> [:cat :any :any :any] :any]]}
   poll-once!

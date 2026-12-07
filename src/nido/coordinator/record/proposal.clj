@@ -256,8 +256,9 @@
 
    An attempt is already open. This is the one-at-a-time rule, and it lives HERE
    rather than in the trigger's `:max-in-flight`, which cannot express it:
-   it counts runs in progress or parked for review (runs/in-progress-count-by-trigger), so a
-   run that fails or is halted releases the slot and the next poll starts another
+   it is the capacity of the trigger's in-flight resource, which a Job holds only while it is
+   admitted and running, so a Job that fails, is aborted or is Held releases it and the next fire
+   starts another
    improvement on top of a branch the last one abandoned. An open workstream is
    released by a close and by nothing else.
 

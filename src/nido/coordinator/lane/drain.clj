@@ -618,8 +618,9 @@
 (defn- open-slice!
   "Open slice `slice-id`'s unit in the core, briefed from its drain's recipe, on revision `base`
    when the slice's start already read the work it rests on (nil: read it here, when the slice rests
-   :on-top of slices not yet landed). Answers {:session}."
-  [core project slice-id base]
+   :on-top of slices not yet landed). A `cap` — the drain source's :max-in-flight — bounds the
+   unit's jobs as the capacity of the drain's resource in the core's catalogue. Answers {:session}."
+  [core project slice-id base & [cap]]
   (let [sw   (ws/read-ws project slice-id)
         dw   (ws/read-ws project (drain/drain-of sw))
         plan (first (filter #(= (:plan (drain/slice-birth sw)) (:seq %)) (drain/plans dw)))
@@ -628,7 +629,8 @@
                        (let [bases (rested-on-sessions project dw plan)]
                          (when (seq bases) (rested-base project slice-id bases))))]
       (place-branch! project unit rev))
-    ((:open-slice! core) project slice-id unit (slice-brief! project slice-id))
+    (apply (:open-slice! core) project slice-id unit (slice-brief! project slice-id)
+           (when cap [{:resource (str "drain:" (name project) "/" (:id dw)) :capacity cap}]))
     {:session unit}))
 
 (defn- start-slice!
@@ -641,7 +643,7 @@
    that already started its slice — a start cut off or refused :seat-failed after the slice was
    made, dispatched again — opens that slice's unit, keyed by the slice, rather than another
    slice. Answers {:slice :session}."
-  [core project drain-id plan-seq]
+  [core project drain-id plan-seq & [cap]]
   (when (wake-pending? project drain-id core)
     (refuse! (str drain-id "'s coordinator has not yet heard its newest wake") :wake-pending {:ws-id drain-id}))
   ;; Read before the slice is made, so a plan that cannot be started on what it rests on is
@@ -652,7 +654,7 @@
         slice (or (some #(when (= plan-seq (:plan %)) (:ws-id %)) (drain/slices dw))
                   (drain/start-slice! project drain-id plan-seq :nido))]
     {:slice slice
-     :session (:session (try (open-slice! core project slice base)
+     :session (:session (try (open-slice! core project slice base cap)
                              (catch Exception e
                                (refuse! (str "Started " slice " from plan " plan-seq ", but its unit failed to open: "
                                              (ex-message e))
@@ -679,11 +681,11 @@
    then fires no more, and wakes the coordinator, once per plan, to withdraw or replace it; a
    recording the drain's records do not refuse, or a wake, that fails is thrown, so the fire is
    dispatched again."
-  [core {:keys [kind drain plan cause detail] :as fire}]
+  [core {:keys [kind drain plan cause detail cap] :as fire}]
   (let [project (keyword (:project fire))]
     (try
       (case kind
-        "start-slice"   (start-slice! core project drain plan)
+        "start-slice"   (start-slice! core project drain plan cap)
         "census-failed" (when (has-coordinator? core project drain)
                          (wake! core project drain
                                 {:key (str "wake:" (:id fire))
