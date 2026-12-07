@@ -75,8 +75,9 @@
      neither will say."
     {:signature [:=> [:catn [:dir Path]] [:maybe :string]]})
   (Operation stamp-survey
-    "A baseline's EDN naming the revision it surveys: as written when it names one, else the
-     working-copy commit of the session worktree it was appended from, when that worktree is a
-     session of the workstream; throws when neither names one."
+    "A baseline's EDN naming the revision it surveys: as written when it names one or supersedes
+     another baseline (whose revision its :supersedes chain names), else the working-copy commit of
+     the session worktree it was appended from, when that worktree is a session of the workstream;
+     throws when neither names one."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:cwd Path] [:body :string]]
                  :string]}))

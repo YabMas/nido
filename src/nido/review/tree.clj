@@ -163,14 +163,18 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :Path :string] :string]}
   stamp-survey
   "`body`, the EDN of a :baseline a verb run at `cwd` appends to `project`'s `ws-id`, naming the
-   revision it describes: as written when it already carries :surveyed-at, else with
+   revision it describes: as written when it already carries :surveyed-at or :supersedes, else with
    `surveyed-at` of the worktree `cwd` stands in (or whose session home it is), when that worktree
    is a session of a unit of `ws-id`. Throws, appending nothing, when neither names one: a survey
    whose revision nobody recorded is judged at main's fork point, which describes a build's survey
-   falsely. A body that does not read as EDN is handed back for the ledger to refuse."
+   falsely. A body that does not read as EDN is handed back for the ledger to refuse.
+
+   A baseline superseding another describes the revision its source does, which the round reads
+   down the :supersedes chain (`nido.review.record/baseline-revision`): the worktree's @ may by
+   then carry the design's declaration, a tree no survey of the area before the change describes."
   [project ws-id cwd body]
   (let [record (try (edn/read-string body) (catch Exception _ nil))]
-    (if (or (not (map? record)) (:surveyed-at record))
+    (if (or (not (map? record)) (:surveyed-at record) (:supersedes record))
       body
       (let [worktree (lifecycle/worktree-from-cwd cwd)
             session  (some-> worktree lifecycle/session-from-cwd)

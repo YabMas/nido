@@ -145,6 +145,9 @@
         (is (= {:format :baseline :surveyed-at "abc1234"}
                (read-string (tree/stamp-survey :nido "ws-1" work (pr-str {:format :baseline :surveyed-at "abc1234"}))))
             "a revision its author wrote is kept")
+        (is (= {:format :baseline :supersedes {:seq 9}}
+               (read-string (tree/stamp-survey :nido "ws-1" work (pr-str {:format :baseline :supersedes {:seq 9}}))))
+            "a baseline carried from another names its source's revision through :supersedes, not the worktree's @")
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"worktree of no session of ws-2"
                               (tree/stamp-survey :nido "ws-2" work (pr-str {:format :baseline})))
             "a worktree of another workstream's session names nothing for this one")
