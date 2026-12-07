@@ -1,13 +1,13 @@
 (ns nido.session.engine
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.agent-guidance :as agent-guidance]
    [nido.session.checkout :as checkout]
@@ -33,7 +33,7 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- git-common-project-root [project-dir]
-  (let [result (shell {:continue true :out :string :err :string}
+  (let [result (launch/sh! {:timeout-ms 120000}
                       "git" "-C" project-dir "rev-parse" "--git-common-dir")]
     (when (zero? (:exit result))
       ;; --git-common-dir returns a relative path when discovery walks up
@@ -90,7 +90,7 @@
 (defn- link-path! [source-path target-path]
   (when-let [parent (fs/parent target-path)]
     (fs/create-dirs parent))
-  (let [result (shell {:continue true :out :string :err :string}
+  (let [result (launch/sh! {:timeout-ms 30000}
                       "ln" "-s" source-path target-path)]
     (when-not (zero? (:exit result))
       (throw (ex-info "Failed to create symlink"
@@ -149,6 +149,10 @@
     (doseq [p shared-paths]
       (ensure-shared-link! project-dir source-root p))))
 
+(def ^:private setup-step-ms
+  "The deadline of a project's :shell setup step (an install, a build)."
+  1800000)
+
 (defmethod run-setup-step! :shell
   [step project-dir]
   (let [{:keys [command skip-if-exists]} step]
@@ -156,8 +160,8 @@
       (core/log-step (str "Skipping shell step: " skip-if-exists " already exists"))
       (do
         (core/log-step (str "Running: " command))
-        (let [result (shell {:continue true :out :string :err :string :dir project-dir
-                             :env (proc/project-shell-env nil)}
+        (let [result (launch/sh! {:timeout-ms setup-step-ms :dir project-dir
+                                  :clear-env? true :env (proc/project-shell-env nil)}
                             "bash" "-lc" command)]
           (when-not (zero? (:exit result))
             (core/log-step (str "WARNING: shell step failed: " (:err result)))))))))

@@ -28,7 +28,6 @@
   (:refer-clojure :exclude [reset!])
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.design.check :as design]
    [nido.platform.admission :as admission]
@@ -36,6 +35,7 @@
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.desk :as desk]
+   [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
    [nido.platform.process :as proc]
    [nido.session.engine :as engine]
@@ -187,12 +187,15 @@
 ;; Git worktree primitives
 ;; ---------------------------------------------------------------------------
 
+(def ^:private vcs-ms
+  "The deadline of one git or jj command a session's checkout is made or removed with: a fetch,
+   a worktree or workspace add, a read."
+  600000)
+
 (defn- git!
   "Run a git command in project-dir. Throws on non-zero exit unless :continue?."
   [project-dir args & {:keys [continue?] :or {continue? false}}]
-  (let [opts (cond-> {:out :string :err :string :dir project-dir}
-               continue? (assoc :continue true))
-        result (apply shell opts "git" args)]
+  (let [result (apply launch/sh! {:dir project-dir :timeout-ms vcs-ms} "git" args)]
     (when (and (not continue?) (not (zero? (:exit result))))
       (throw (ex-info (str "git " (str/join " " args) " failed")
                       {:exit (:exit result) :err (:err result)})))
@@ -279,11 +282,9 @@
    guard and abort session creation. Pass `:ignore-wc? false` for a command that MUST
    update a working copy (`jj workspace add`), since jj rejects the flag there."
   [dir args & {:keys [continue? ignore-wc?] :or {continue? false ignore-wc? true}}]
-  (let [opts (cond-> {:out :string :err :string :dir dir}
-               continue? (assoc :continue true))
-        argv (cond->> args
+  (let [argv (cond->> args
                ignore-wc? (cons "--ignore-working-copy"))
-        result (apply shell opts "jj" argv)]
+        result (apply launch/sh! {:dir dir :timeout-ms vcs-ms} "jj" argv)]
     (when (and (not continue?) (not (zero? (:exit result))))
       (throw (ex-info (str "jj " (str/join " " args) " failed")
                       {:exit (:exit result) :err (:err result)})))
@@ -877,30 +878,30 @@
   (state/log-file instance-id (str "boot-" (state/session-key project-name name))))
 
 (defn- spawn-boot!
-  "Run the blocking `up!` for `name` in a bb detached from this process, and
-   return that process's pid. nohup and a log file rather than a pipe, so it
-   outlives a CLI that returns and a TUI that is quit."
+  "Run the blocking `up!` for `name` in a bb this process does not hold, and return that
+   process's pid: an owned process in its clutch's operator Enclosure, started through
+   platform-launch's start-owned!, its output to a log file rather than a pipe, so it outlives a
+   CLI that returns and a TUI that is quit."
   [name {:keys [project-name instance-id]} opts]
   (let [log  (boot-log instance-id project-name name)
         args (concat ["--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
                       "nido:session:up" ":project" project-name name
                       ":wait" "true" ":yes" "true"]
                      (mapcat (fn [k] (when-some [v (get opts k)] [(str k) (pr-str v)]))
-                             boot-opts))
-        cmd  (str "nohup bb " (str/join " " (map proc/quoted args))
-                  " > " (proc/quoted log) " 2>&1 < /dev/null & printf %s $!")]
+                             boot-opts))]
     (fs/create-dirs (state/log-dir instance-id))
     ;; The boot runs from nido's checkout, which may lie outside the home: it is handed the clutch
     ;; this process acts for, or it would resolve none from its cwd.
-    (let [{:keys [exit out err]} (shell {:continue true :out :string :err :string
-                                         :dir (str (core/nido-source-dir)) :shutdown nil
-                                         :extra-env (clutch/child-env)}
-                                        "bash" "-c" cmd)
-          pid (parse-long (str/trim (str out)))]
-      (when-not (and (zero? exit) (pos-int? pid))
+    (let [sp (try (launch/start-owned! (launch/operator-enclosure)
+                                       (launch/argv-in (str (core/nido-source-dir)) (clutch/child-env)
+                                                       (into ["sh" "-c" "exec \"$@\" > \"$0\" 2>&1" (str log) "bb"]
+                                                             args))
+                                       {:in :kept :out :kept :err :kept} :enclosure)
+                  (catch Exception e {:started false :because (or (ex-message e) (str e))}))]
+      (when-not (:started sp)
         (throw (ex-info (str "Failed to start the background boot of " name)
-                        {:session name :error err :output out})))
-      pid)))
+                        {:session name :error (:because sp)})))
+      (:pid sp))))
 
 (defn- runtime-up?
   "Whether runtime `instance-id` is recorded and up, read by `state/session-live?` over the ports

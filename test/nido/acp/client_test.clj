@@ -131,7 +131,9 @@
         r            (await-answer (promise) 200 (constantly false))
         ms           (/ (- (System/nanoTime) t0) 1e6)]
     (is (= ::acp/timeout r))
-    (is (<= 200 ms (+ 300 slack)) (str "a 200ms wait timed out after " ms "ms (host timer slack " slack "ms)"))))
+    ;; Well short of the 1s poll: a process the suite runs detached has its timers coalesced by the
+    ;; host, so a 200ms wait can end some 150ms late — later still where the host's slack measures more.
+    (is (<= 200 ms (max 700 (+ 300 slack))) (str "a 200ms wait timed out after " ms "ms (host timer slack " slack "ms)"))))
 
 (deftest a-request-times-out-on-time
   (let [{:keys [streams]} (fake-agent (constantly nil))]
@@ -142,7 +144,7 @@
             e  (try (acp/connect! {:command ["x"]}) nil (catch clojure.lang.ExceptionInfo e e))
             ms (/ (- (System/nanoTime) t0) 1e6)]
         (is (re-find #"initialize timed out" (str (ex-message e))))
-        (is (<= 200 ms (+ 300 slack)) (str "a 200ms request threw after " ms "ms (host timer slack " slack "ms)"))))))
+        (is (<= 200 ms (max 700 (+ 300 slack))) (str "a 200ms request threw after " ms "ms (host timer slack " slack "ms)"))))))
 
 (deftest a-connect-that-fails-destroys-its-process
   (let [{:keys [streams]} (fake-agent (constantly nil))
@@ -157,7 +159,9 @@
 (deftest an-agent-acts-for-its-clutch-and-records-its-pid-while-it-runs
   (let [tmp (str (java.nio.file.Files/createTempDirectory "acp" (make-array java.nio.file.attribute.FileAttribute 0)))
         pid (str tmp "/chat/conversation.edn.pid")]
-    (with-redefs [clutch/current (constantly [:clutch {:name "x" :home "/m-x" :machine "/m"}])]
+    ;; The clutch it acts for, as its environment names it; the launcher's own records stay where
+    ;; this process keeps them.
+    (with-redefs [clutch/child-env (constantly {"NIDO_HOME" "/m-x" "NIDO_MACHINE" "/m"})]
       (let [{:keys [destroy]} (#'acp/open-process {:command ["sh" "-c" (str "echo \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt; sleep 2")]
                                                    :dir tmp :pid-file pid})]
         (Thread/sleep 500)

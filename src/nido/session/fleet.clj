@@ -24,13 +24,17 @@
    session up."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.host :as host]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as process]
    [nido.session.state :as state]))
 
 ;; ── machine ─────────────────────────────────────────────────────────────────
+
+(def ^:private probe-ms
+  "The deadline of one probe: a sysctl or ps, or an lsof over every process on the machine."
+  120000)
 
 (defn- sh-out
   "Run cmd, returning trimmed stdout, or nil on any failure. Every probe here
@@ -38,7 +42,7 @@
    than one that prints nothing."
   [& cmd]
   (try
-    (let [{:keys [exit out]} (apply shell {:continue true :out :string :err :string} cmd)]
+    (let [{:keys [exit out]} (launch/sh! {:timeout-ms probe-ms} cmd)]
       (when (zero? exit) (str/trim out)))
     (catch Exception _ nil)))
 

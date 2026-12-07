@@ -41,7 +41,8 @@
             [nido.core.api :as api]
             [nido.core.domain :as d]
             [nido.core.job :as job]
-            [nido.platform.clutch :as clutch]))
+            [nido.platform.clutch :as clutch]
+            [nido.platform.launch :as launch]))
 
 ;; ── the rules ────────────────────────────────────────────────────────────────
 
@@ -848,11 +849,10 @@
   "Run `argv` to its end, or for at most `timeout-ms`; answers {:exit n :out str}, the two streams
    together, or {:exit nil :out …} when it did not end in time."
   [argv timeout-ms]
-  (let [p   (.start (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true) (-> .environment (.putAll (clutch/child-env)))))
-        out (future (slurp (.getInputStream p)))]
-    (if (.waitFor p timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)
-      {:exit (.exitValue p) :out (deref out 5000 "")}
-      (do (.destroyForcibly p) {:exit nil :out "did not finish in time"}))))
+  (let [r (launch/call! argv {:timeout-ms timeout-ms :err :out :env (clutch/child-env)})]
+    (cond (:timed-out r)   {:exit nil :out "did not finish in time"}
+          (:not-started r) {:exit nil :out (str "could not start: " (:message r))}
+          :else            (select-keys r [:exit :out]))))
 
 (defn- send-back!
   "Run send_back with `args` on `ws` through nido's verb (`send-back-argv`), and answer what the
@@ -936,16 +936,12 @@
   (fn [ws]
     (try
       (let [[project ws-id] (str/split ws #"/" 2)
-            p (.start (doto (ProcessBuilder. ^java.util.List
-                                             [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:owed"
-                                              ":project" project ":ws-id" ws-id ":edn" "true"])
-                        (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)
-                        (-> .environment (.putAll (clutch/child-env)))))
-            out (future (slurp (.getInputStream p)))]
-        (if (.waitFor p timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)
+            r (launch/call! [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:owed"
+                             ":project" project ":ws-id" ws-id ":edn" "true"]
+                            {:timeout-ms timeout-ms :env (clutch/child-env)})]
+        (when (contains? r :exit)
           (some (fn [line] (try (let [x (edn/read-string line)] (when (map? x) x)) (catch Exception _ nil)))
-                (reverse (str/split-lines (deref out 5000 ""))))
-          (do (.destroyForcibly p) nil)))
+                (reverse (str/split-lines (:out r))))))
       (catch Exception _ nil))))
 
 (defn ^{:malli/schema [:=> [:cat :map] fn?]} drain-brief-reader
@@ -957,16 +953,11 @@
   (fn [ws]
     (try
       (let [[project ws-id] (str/split ws #"/" 2)
-            p (.start (doto (ProcessBuilder. ^java.util.List
-                                             [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:drain:brief"
-                                              ":project" project ":drain" ws-id])
-                        (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)
-                        (-> .environment (.putAll (clutch/child-env)))))
-            out (future (slurp (.getInputStream p)))]
-        (if (.waitFor p timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)
-          (let [b (str/trim (deref out 5000 ""))]
-            (when (and (zero? (.exitValue p)) (seq b)) b))
-          (do (.destroyForcibly p) nil)))
+            r (launch/call! [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn") "nido:drain:brief"
+                             ":project" project ":drain" ws-id]
+                            {:timeout-ms timeout-ms :env (clutch/child-env)})
+            b (str/trim (str (:out r)))]
+        (when (and (= 0 (:exit r)) (seq b)) b))
       (catch Exception _ nil))))
 
 (defn ^{:malli/schema [:=> [:cat :map] fn?]} conductor-spec-fn

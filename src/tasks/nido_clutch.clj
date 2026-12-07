@@ -20,7 +20,6 @@
    files and directories."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.edn :as edn]
    [clojure.pprint]
@@ -39,6 +38,7 @@
    [nido.platform.clutch :as clutch]
    [nido.ui.side-chat :as side-chat]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.platform.phonehome :as phonehome]
    [nido.platform.process :as process]
    [nido.platform.project :as project]
@@ -54,6 +54,16 @@
    [nido.session.state :as sstate]))
 
 ;; ── seams: what touches the machine, redefined by tests ─────────────────────
+
+(def ^:private probe-ms 30000)
+(def ^:private vcs-read-ms 120000)
+(def ^:private vcs-write-ms 600000)
+(def ^:private verb-ms
+  "How long a synchronous bb or clojure child this namespace runs may take."
+  1800000)
+(def ^:private copy-ms
+  "How long a copy or size of a whole home may take."
+  14400000)
 
 (defn- machine
   "The machine directory this process's clutch list lives in."
@@ -84,9 +94,9 @@
    `in` on its stdin, from nido's checkout. Throws when it fails."
   [c form in]
   (let [root (core/nido-source-dir)
-        r    (p/shell {:continue true :dir root :in (or in "") :out :string :err :string
-                       :extra-env (clutch/child-env c)}
-                      "bb" "--config" (str (fs/path root "bb.edn")) "-e" form)]
+        r    (launch/sh! {:timeout-ms verb-ms :dir root :in (or in "")
+                          :env (clutch/child-env c)}
+                         "bb" "--config" (str (fs/path root "bb.edn")) "-e" form)]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "the child acting for " (:home c) " failed: " (str/trim (str (:err r) (:out r))))
                       {:refused :child-failed})))
@@ -102,9 +112,9 @@
 (defn- install-services!
   "nido:core:install run in the nido checkout `dir`, as a child acting for clutch `c`."
   [c dir]
-  (let [r   (p/shell {:continue true :dir dir
-                      :extra-env (clutch/child-env c)}
-                     "bb" "--config" (str (fs/path dir "bb.edn")) "nido:core:install")]
+  (let [r   (launch/sh! {:timeout-ms verb-ms :dir dir :env (clutch/child-env c)
+                         :out :inherit :err :inherit}
+                        "bb" "--config" (str (fs/path dir "bb.edn")) "nido:core:install")]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "nido:core:install for " (:home c) " failed") {:refused :install-failed})))))
 
@@ -132,8 +142,8 @@
                                                      (:moved r#)))))
                                  (finally ((resolve 'nido.core.store/close) f#)
                                           ((resolve 'nido.core.store/close) t#))))))
-        r    (p/shell {:continue true :dir (core/nido-source-dir) :out :string :err :string}
-                      "clojure" "-M" "-e" form)]
+        r    (launch/sh! {:timeout-ms verb-ms :dir (core/nido-source-dir)}
+                         "clojure" "-M" "-e" form)]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "moving the core store's rows failed: " (str/trim (str (:err r))))
                       {:refused :store-move-failed})))
@@ -202,13 +212,21 @@
                                 :submit (fn [~'_] (doto (promise) (deliver {:refused :read-only})))
                                 :open-session #((resolve 'nido.core.feed/session) nil ~db)})
                               @(promise)))
-            proc (p/process {:dir (core/nido-source-dir) :out :string :err :string}
-                            "clojure" "-M" "-e" form)]
+            ;; an owned process in the clutch's operator Enclosure, ended with this one
+            sp   (launch/start-owned! (launch/operator-enclosure)
+                                      (launch/argv-in (str (core/nido-source-dir)) nil
+                                                      ["clojure" "-M" "-e" form])
+                                      {:in :kept :out :kept :err :pipe} :caller)
+            _    (when-not (:started sp)
+                   (throw (ex-info (str "the store reader for " home " could not be started: " (:because sp))
+                                   {:refused :store-read-failed})))
+            h    (.orElse (java.lang.ProcessHandle/of (:pid sp)) nil)
+            err  (future (slurp (:err sp)))]
         (try
           (loop [waited 0]
             (cond
-              (not (p/alive? proc))
-              (throw (ex-info (str "the store reader for " home " exited: " (str/trim (str (:err @proc))))
+              (not (and h (.isAlive ^java.lang.ProcessHandle h)))
+              (throw (ex-info (str "the store reader for " home " exited: " (str/trim (str (deref err 5000 ""))))
                               {:refused :store-read-failed}))
               (and (fs/exists? sock)
                    (try (api/disconnect (api/connect sock)) true (catch Exception _ false)))
@@ -218,7 +236,10 @@
                                     {:refused :store-read-failed}))))
           (f)
           (finally
-            (p/destroy-tree proc)
+            (when h
+              (doseq [^java.lang.ProcessHandle d (cons h (iterator-seq (.iterator (.descendants ^java.lang.ProcessHandle h))))]
+                (.destroy d))
+              (deref (.onExit ^java.lang.ProcessHandle h) 10000 nil))
             (fs/delete-if-exists sock)))))))
 
 ;; ── reading a home ───────────────────────────────────────────────────────────
@@ -455,7 +476,7 @@
   (let [h     (str (canonical home) "/")
         under (fn [root] (str/starts-with? (str (canonical root) "/") h))
         list! (fn [& args]
-                (let [r (apply p/shell {:continue true :dir dir :out :string :err :string} args)]
+                (let [r (apply launch/sh! {:dir (str dir) :timeout-ms 120000} args)]
                   (when-not (zero? (:exit r))
                     (refuse! (str "listing the checkouts " dir " records failed: " (str/trim (str (:err r))))))
                   (:out r)))
@@ -510,8 +531,8 @@
             (cond
               (= "pg-data" (str (fs/file-name d))) :skip-subtree
               (fs/regular-file? jj)
-              (let [r    (p/shell {:continue true :dir (str d) :out :string :err :string}
-                              "jj" "--ignore-working-copy" "workspace" "list"
+              (let [r    (launch/sh! {:timeout-ms vcs-read-ms :dir (str d)}
+                                 "jj" "--ignore-working-copy" "workspace" "list"
                               "-T" "name ++ \"\\t\" ++ self.root() ++ \"\\n\"")
                     here (canonical d)
                     n    (when (zero? (:exit r))
@@ -530,8 +551,8 @@
                   (fs/delete-tree d))
                 :skip-subtree)
               (fs/regular-file? git)
-              (let [r (p/shell {:continue true :dir (str d) :out :string :err :string}
-                               "git" "rev-parse" "--path-format=absolute" "--git-common-dir")]
+              (let [r (launch/sh! {:timeout-ms vcs-read-ms :dir (str d)}
+                                  "git" "rev-parse" "--path-format=absolute" "--git-common-dir")]
                 (when-not (zero? (:exit r))
                   (refuse! (str "the git worktree at " d " names no repository: " (str/trim (str (:err r))))))
                 (fs/delete-tree d)
@@ -545,7 +566,7 @@
   "git worktree prune in repository `dir`, refusing when it fails: the repository would keep its
    record of a checkout that is gone."
   [dir]
-  (let [r (p/shell {:continue true :dir dir :out :string :err :string} "git" "worktree" "prune")]
+  (let [r (launch/sh! {:timeout-ms vcs-write-ms :dir dir} "git" "worktree" "prune")]
     (when-not (zero? (:exit r))
       (refuse! (str "git worktree prune in " dir " failed: " (str/trim (str (:err r))))))))
 
@@ -1162,7 +1183,7 @@
     (or (= d p) (str/starts-with? p (str d "/")))))
 
 (defn- hostname []
-  (str/trim (:out (p/sh "hostname"))))
+  (str/trim (:out (launch/sh! {:timeout-ms probe-ms} "hostname"))))
 
 (defn- rsync!
   "Copy directory `from`'s contents into `to` with rsync, leaving out `excludes`, each a path
@@ -1172,14 +1193,14 @@
     (try
       (spit (str ex) (str/join "\n" (map #(str "/" %) excludes)))
       (fs/create-dirs to)
-      (let [r (p/shell {:continue true :out :string :err :string}
-                       "rsync" "-a" (str "--exclude-from=" ex) (str from "/") (str to "/"))]
+      (let [r (launch/sh! {:timeout-ms copy-ms}
+                          "rsync" "-a" (str "--exclude-from=" ex) (str from "/") (str to "/"))]
         (when-not (zero? (:exit r))
           (refuse! (str "copying " from " failed: " (str/trim (str (:err r)))))))
       (finally (fs/delete-if-exists ex)))))
 
 (defn- du [dir]
-  (some-> (p/shell {:continue true :out :string :err :string} "du" "-sh" (str dir)) :out
+  (some-> (launch/sh! {:timeout-ms copy-ms} "du" "-sh" (str dir)) :out
           str/trim (str/split #"\s+") first))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -1354,8 +1375,8 @@
                        (ex# c# ["PRAGMA wal_checkpoint(TRUNCATE)"])
                        (prn @done#)
                        (finally (.close c#))))))
-        r    (p/shell {:continue true :dir (core/nido-source-dir) :out :string :err :string}
-                      "clojure" "-M" "-e" form)]
+        r    (launch/sh! {:timeout-ms verb-ms :dir (core/nido-source-dir)}
+                         "clojure" "-M" "-e" form)]
     (when-not (zero? (:exit r))
       (refuse! (str "relocating the core store's rows failed: " (str/trim (str (:err r))))))
     (edn/read-string (last (str/split-lines (str/trim (:out r)))))))

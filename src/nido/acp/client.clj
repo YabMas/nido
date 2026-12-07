@@ -15,10 +15,10 @@
    A request answers with the decoded `result`, or throws ex-info carrying the agent's `error`. When
    the process exits, every request still waiting throws, and the handler receives one
    `{:method \"_nido/exited\"}`."
-  (:require [babashka.process :as p]
-            [cheshire.core :as json]
+  (:require [cheshire.core :as json]
             [clojure.java.io :as io]
-            [nido.platform.process :as nprocess]))
+            [nido.platform.clutch :as clutch]
+            [nido.platform.launch :as launch]))
 
 (def ^:private protocol-version 1)
 
@@ -33,16 +33,24 @@
    runs — the record by which a reader of the home (adopt, split) sees an agent still running,
    one its parent's death left behind included — and the file removed once it exits."
   [{:keys [command dir env pid-file]}]
-  (let [proc (p/process command (cond-> {:err :inherit :shutdown nil :env (merge (nprocess/child-env) env)}
-                                  dir (assoc :dir dir)))]
+  (let [sp  (launch/start-owned! (launch/operator-enclosure)
+                                 ;; this process's environment is inherited; only the clutch and `env` are added
+                                 (launch/argv-in dir (merge (clutch/child-env) env) (mapv str command))
+                                 {:in :pipe :out :pipe :err :inherit} :enclosure)
+        _   (when-not (:started sp)
+              (throw (ex-info (str "the agent could not be started: " (:because sp)) sp)))
+        pid (:pid sp)
+        end! #(when-let [h (.orElse (java.lang.ProcessHandle/of pid) nil)]
+                (doseq [^java.lang.ProcessHandle d (cons h (iterator-seq (.iterator (.descendants h))))]
+                  (.destroy d)))]
     (when pid-file
-      (let [^Process jp (:proc proc)]
-        (.thenRun (.onExit jp) #(io/delete-file pid-file true))
-        ;; unrecorded, it is not left running: nothing would hold or wait for it
-        (try (io/make-parents pid-file)
-             (spit pid-file (str (.pid jp)))
-             (catch Throwable e (p/destroy-tree proc) (throw e)))))
-    {:in (:in proc) :out (:out proc) :destroy #(p/destroy-tree proc)}))
+      (when-let [h (.orElse (java.lang.ProcessHandle/of pid) nil)]
+        (.thenRun (.onExit ^java.lang.ProcessHandle h) #(io/delete-file pid-file true)))
+      ;; unrecorded, it is not left running: nothing would hold or wait for it
+      (try (io/make-parents pid-file)
+           (spit pid-file (str pid))
+           (catch Throwable e (end!) (throw e))))
+    {:in (:in sp) :out (:out sp) :destroy end!}))
 
 (defn- write! [{:keys [writer]} msg]
   (locking writer

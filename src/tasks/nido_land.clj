@@ -12,7 +12,6 @@
   (:require
    [babashka.fs :as fs]
    [babashka.http-client :as http]
-   [babashka.process :as p]
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.record.phase :as phase]
@@ -24,7 +23,9 @@
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.daemon.supervisor :as sup]
    [nido.platform.clutch :as clutch]
+   [nido.boot.jobs :as jobs]
    [nido.platform.config :as config]
+   [nido.platform.launch :as launch]
    [nido.platform.core :as core]
    [nido.platform.test-slot :as test-slot]
    [nido.review.layers :as layers]
@@ -644,14 +645,26 @@
    inner bb nido:test so that run starts under the landing's hold rather than waiting behind it."
   {})
 
+(defn- run-job!
+  "Run `argv` in `dir` with `env` added as a Job of JobType `type` — opened through the job-client
+   under the calling Job, else its clutch's operator — its output echoed as it runs; its exit code,
+   -1, saying why, when its Job did not run to an exit."
+  [type dir env argv]
+  (let [r ((jobs/command-runner type) (vec argv) {:dir (str dir) :env env :echo? true
+                                                  :timeout-ms (* 2 60 60 1000)})]
+    (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
+    (cond (:exit r)        (:exit r)
+          (:timed-out r)   (do (println (str (first argv) " ran out of its budget")) -1)
+          :else            (do (println (:message r)) -1))))
+
 (defn- run-tests
-  "bb nido:test as a process in `dir` — narrowed to the test namespaces `tests` when given, the
-   whole suite otherwise — acting for this process's clutch (`dir` lies outside its home, so it
-   would resolve none from its cwd), under the landing's hold of the test slot; its exit code."
+  "bb nido:test in `dir`, as a :test-suite Job — narrowed to the test namespaces `tests` when
+   given, the whole suite otherwise — acting for this process's clutch (`dir` lies outside its
+   home, so it would resolve none from its cwd), under the landing's hold of the test slot; its
+   exit code."
   [dir tests]
-  (:exit (apply p/shell {:dir (str dir) :continue true :extra-env (merge (clutch/child-env) *hold-env*)}
-                "bb" "nido:test"
-                (when tests [":namespaces" (pr-str (vec tests))]))))
+  (run-job! :test-suite dir (merge (clutch/child-env) *hold-env*)
+            (cond-> ["bb" "nido:test"] tests (into [":namespaces" (pr-str (vec tests))]))))
 
 (defn- summary-paths
   "The paths one `jj diff --summary` line names: both sides of a rename or a copy."
@@ -681,7 +694,7 @@
   "bb nido:land:check as a process in `dir`, over `dir`'s files, held to `ws-cwd`'s workstream; its
    exit code. It acts for this process's clutch, as `run-tests` does."
   [dir ws-cwd]
-  (:exit (p/shell {:dir (str dir) :continue true :extra-env (clutch/child-env)} "bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" ws-cwd)))
+  (run-job! :fukan-check dir (clutch/child-env) ["bb" "nido:land:check" ":cwd" (str dir) ":ws-cwd" ws-cwd]))
 
 (defn- landing-workspace!
   "A jj workspace of `cwd`'s repository at origin's main, in a directory of its own: {:name :dir},
@@ -967,8 +980,9 @@
          (release/with-upgrade-lock
           (release/paths)
           #(or (rebase-checkout! checkout landed)
-              (let [{:keys [exit out err]} (p/sh {:dir checkout :extra-env (clutch/child-env)}
-                                           "bb" "--config" (str checkout "/bb.edn") "nido:core:upgrade")]
+              (let [{:keys [exit out err]} (launch/sh! {:dir checkout :env (clutch/child-env)
+                                                        :timeout-ms (* 30 60 1000)}
+                                                       "bb" "--config" (str checkout "/bb.edn") "nido:core:upgrade")]
           (if (zero? exit)
             {:upgraded landed}
             {:failed (str "the core upgrade refused: " (str/trim (str out err)))
@@ -1017,7 +1031,8 @@
   (proc/stop-process! pid)
   (loop [n 0]
     (when (proc/process-alive? pid)
-      (when (and (pos? n) (zero? (mod n 50))) (p/shell {:continue true} "kill" "-9" (str pid)))
+      (when (and (pos? n) (zero? (mod n 50)))
+        (launch/sh! {:timeout-ms 30000 :out :inherit :err :inherit} "kill" "-9" (str pid)))
       (Thread/sleep 100)
       (recur (inc n)))))
 

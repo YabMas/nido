@@ -7,12 +7,12 @@
      bb nido:bench:memory:levers
      bb nido:census [:port 8800] [:loads 3] [:project nido] [:deadline-s 90] [:out census.edn]"
   (:require
-   [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.bench.memory :as bench]
    [nido.coordinator.record.workstream :as cws]
+   [nido.platform.launch :as launch]
    [nido.ui.server :as server]))
 
 (defn- parse-opts [args]
@@ -116,11 +116,11 @@
         ;; the census's deadline does. One value for the session's every command: a command
         ;; with a different environment relaunches the browser, which restores the page it was
         ;; showing — a reload, not the load the census asked for.
-        proc   (p/process cmd {:out :string :err :string
-                               :extra-env {"AGENT_BROWSER_DEFAULT_TIMEOUT" (str timeout-ms)}})
-        r      (deref proc ms ::timed-out)]
+        r      (launch/call! (vec cmd) {:timeout-ms (long ms)
+                                        :env {"AGENT_BROWSER_DEFAULT_TIMEOUT" (str timeout-ms)}})]
     (cond
-      (= ::timed-out r) (do (p/destroy-tree proc) ::timed-out)
+      (:timed-out r)    ::timed-out
+      (:not-started r)  {::failed (str (:message r))}
       (zero? (:exit r)) (str/trim (:out r))
       :else             {::failed (str/trim (str (:err r) (:out r)))})))
 

@@ -11,8 +11,8 @@
    back with whatever conflicts the rebase wrote. A copy is no one's descendant."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
+   [nido.platform.launch :as launch]
    [nido.session.state :as state]))
 
 (defn ^{:malli/schema [:=> [:cat :Path] :boolean]}
@@ -33,12 +33,16 @@
   [instance-id]
   (str "nido-runtime-" (state/file-safe instance-id)))
 
+(def ^:private vcs-ms
+  "The deadline of one jj or git command over a checkout: a read, a workspace add, a merge."
+  600000)
+
 (defn- jj!
   "Run jj in `dir`. `snapshot?` false passes `--ignore-working-copy`, so `dir`'s files are neither
    read nor written. Throws on a non-zero exit, naming the command and its stderr."
   [dir snapshot? & args]
   (let [argv (cond->> args (not snapshot?) (cons "--ignore-working-copy"))
-        r    (apply shell {:dir (str dir) :out :string :err :string :continue true} "jj" argv)]
+        r    (launch/sh! {:dir (str dir) :timeout-ms vcs-ms} "jj" argv)]
     (when-not (zero? (:exit r))
       (throw (ex-info (str "jj " (str/join " " args) " failed in " dir ": " (str/trim (:err r)))
                       {:reason :jj :dir (str dir) :args (vec args) :err (:err r)})))
@@ -125,7 +129,7 @@
     (created dir token)))
 
 (defn- conflicted-paths [dir rev]
-  (let [r (shell {:dir (str dir) :out :string :err :string :continue true}
+  (let [r (launch/sh! {:dir (str dir) :timeout-ms vcs-ms}
                  "jj" "--ignore-working-copy" "resolve" "--list" "-r" rev)]
     (->> (str/split-lines (:out r))
          (keep #(some-> (re-find #"^(\S+)" %) second))
@@ -166,7 +170,7 @@
       (let [copy (jj! at false "log" "-r" (str ws "@") "--no-graph" "-T" "change_id")]
         (jj! at false "workspace" "forget" ws)
         (jj! at false "abandon" copy)))
-    (let [r (shell {:dir (str at) :out :string :err :string :continue true}
+    (let [r (launch/sh! {:dir (str at) :timeout-ms vcs-ms}
                    "git" "--git-dir" (git-dir at) "worktree" "prune")]
       (when-not (zero? (:exit r))
         (throw (ex-info (str "git worktree prune failed for " at ": " (str/trim (:err r)))

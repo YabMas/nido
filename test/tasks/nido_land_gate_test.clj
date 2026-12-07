@@ -273,7 +273,7 @@
                              {:exit 0 :out (if holds? "tip" "") :err ""}
                              :else {:exit 0 :out "op1" :err ""}))
                   layers/resolve-rev (fn [_ _] (when holds? "tip"))
-                  p/sh (fn [opts & argv]
+                  nido.platform.launch/sh! (fn [opts & argv]
                          (reset! upgraded [(:dir opts) (last argv)])
                          {:exit upgrade-exit :out "" :err "refused"})]
       {:result (#'land/restart-daemon! "tip") :calls @calls :upgraded @upgraded})))
@@ -295,7 +295,7 @@
                   nido.platform.clutch/current (constantly [:clutch {:name "mothership" :mothership? true
                                                                      :home "/home/me/.nido-mothership"
                                                                      :machine "/home/me/.nido"}])
-                  p/sh (fn [opts & _] (reset! env (:extra-env opts)) {:exit 0 :out "" :err ""})]
+                  nido.platform.launch/sh! (fn [opts & _] (reset! env (:env opts)) {:exit 0 :out "" :err ""})]
       (#'land/restart-daemon! "tip"))
     (is (= {"NIDO_HOME" "/home/me/.nido-mothership" "NIDO_MACHINE" "/home/me/.nido"} @env)
         "the upgrade child acts for the mothership, with the machine directory registering it,
@@ -490,7 +490,7 @@
                   nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
                   nido.core.release/with-upgrade-lock (fn [_ _] {:refused "another upgrade of this clutch runs (pid 42)" :held-by 42})
                   jj/jj! (fn [_ & args] (swap! calls conj (vec args)) {:exit 0 :out "" :err ""})
-                  p/sh (fn [& _] (swap! calls conj :upgrade) {:exit 0 :out "" :err ""})]
+                  nido.platform.launch/sh! (fn [& _] (swap! calls conj :upgrade) {:exit 0 :out "" :err ""})]
       (let [r (#'land/restart-daemon! "tip")]
         (is (re-find #"pid 42" (:failed r)) "it says which process holds the lock")
         (is (:way-out r))

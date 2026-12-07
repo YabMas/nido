@@ -18,7 +18,6 @@
      bb nido:bench:surfaces :project \"brian\" :synthetic 4000 :runs 7"
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.work :as work]
@@ -27,6 +26,7 @@
    [nido.core.local :as local]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as process]
    [nido.ui.server :as server]
    [nido.ui.tui :as tui]))
@@ -51,7 +51,8 @@
     (fs/create-dirs dest)
     (doseq [f (fs/list-dir home)
             :when (not (contains? uncloned (str (fs/file-name f))))]
-      (p/shell "cp" "-cR" (str f) (str dest "/")))))
+      (launch/sh! {:timeout-ms 14400000 :check? true :out :inherit :err :inherit}
+                  "cp" "-cR" (str f) (str dest "/")))))
 
 (defn- snapshot-path [home] (fs/path home "bench-core.edn"))
 
@@ -176,14 +177,14 @@
    cold open — with `first` :tui-board."
   ([c opts] (child-measure! c opts :inbox))
   ([c opts first]
-   (let [{:keys [out]} (p/shell {:out :string :extra-env (clutch/child-env c)
-                                 :dir (core/nido-source-dir)}
-                                "bb" "--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
-                                "nido:bench:surfaces:measure"
-                                ":project" (pr-str (:project opts))
-                                ":ws" (pr-str (:ws opts))
-                                ":runs" (if (= :inbox first) (str (:runs opts)) "0")
-                                ":first" (str first))]
+   (let [{:keys [out]} (launch/sh! {:timeout-ms 1800000 :check? true :err :inherit
+                                    :env (clutch/child-env c) :dir (core/nido-source-dir)}
+                                   "bb" "--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
+                                   "nido:bench:surfaces:measure"
+                                   ":project" (pr-str (:project opts))
+                                   ":ws" (pr-str (:ws opts))
+                                   ":runs" (if (= :inbox first) (str (:runs opts)) "0")
+                                   ":first" (str first))]
      (edn/read-string (last (str/split-lines out))))))
 
 (defn- measure-store!

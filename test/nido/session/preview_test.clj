@@ -11,7 +11,7 @@
   (let [k ["p" (str "s-" (random-uuid))] released (atom [])
         f (#'pv/pid-file k)]
     (with-redefs [proc/release-ports! (fn [o] (swap! released conj o))]
-      (swap! @#'pv/previews assoc k {:port 4242 :proc nil :code "/x"})
+      (swap! @#'pv/previews assoc k {:port 4242 :pid nil :code "/x"})
       (fs/create-dirs (fs/parent f))
       (spit f (pr-str {:pid 999999999 :port 4242}))
       (#'pv/release! k)
@@ -47,15 +47,15 @@
   ;; The pid record is written after the process is cached; a start that throws in between has
   ;; recorded it nowhere else, so the cleanup must stop the cached one before releasing its port.
   (let [k ["p" (str "s-" (random-uuid))]
-        live (babashka.process/process ["sleep" "30"])]
+        live (.start (ProcessBuilder. ^java.util.List ["sleep" "30"]))]
     (try
       (with-redefs [pv/free-port        (constantly 9125)
                     pv/code-dir         (constantly "/code")
                     pv/start!           (fn [k _ port]
-                                          (swap! @#'pv/previews assoc k {:port port :proc live :code "/code"})
+                                          (swap! @#'pv/previews assoc k {:port port :pid (.pid ^Process live) :code "/code"})
                                           (throw (ex-info "pid file not written" {})))
                     proc/release-ports! (fn [_] nil)]
         (is (thrown? clojure.lang.ExceptionInfo (#'pv/url "p" (second k))))
-        (is (not (babashka.process/alive? live)) "the cached process is stopped")
+        (is (not (.isAlive ^Process live)) "the cached process is stopped")
         (is (nil? (get @@#'pv/previews k))))
-      (finally (babashka.process/destroy-tree live)))))
+      (finally (.destroyForcibly ^Process live)))))

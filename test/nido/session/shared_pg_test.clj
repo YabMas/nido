@@ -4,6 +4,7 @@
    [babashka.process]
    [clojure.string :as str]
    [clojure.test :refer [deftest is use-fixtures]]
+   [nido.platform.launch]
    [nido.platform.process :as proc]
    [nido.session.services.postgresql :as pg]
    [nido.session.state :as state]
@@ -258,7 +259,7 @@
 (deftest advance-is-a-noop-when-shared-is-current
   (with-redefs [shared/shared-applied-history (fn [_] {:versions #{1 263} :rank 261})
                 shared/list-main-migration-files (fn [_] ["V263__x.sql"])
-                babashka.process/shell (fn [& _] (throw (ex-info "must not shell out when nothing is pending" {})))]
+                nido.platform.launch/sh! (fn [& _] (throw (ex-info "must not shell out when nothing is pending" {})))]
     (is (= 0 (shared/advance-shared-to-main!
               {:port 5555 :db-name "brian" :owner-user "user" :schema "brian"
                :source-repo "/Users/x/Code/brian"})))))
@@ -276,7 +277,7 @@
                           "CREATE TABLE brian.foo (id int);\n")
                     filename)
                   pg/find-pg-bin-dir (constantly "/usr/bin")
-                  babashka.process/shell (fn [_opts & args]
+                  nido.platform.launch/sh! (fn [_opts & args]
                                            (swap! shell-calls conj (vec args))
                                            {:exit 0 :out "" :err ""})]
       (let [n   (shared/advance-shared-to-main!
@@ -301,7 +302,7 @@
                     (spit (str (fs/path dest filename)) body)
                     filename)
                   pg/find-pg-bin-dir (constantly "/usr/bin")
-                  babashka.process/shell
+                  nido.platform.launch/sh!
                   (fn [_opts & args]
                     (swap! shell-calls conj (vec args))
                     {:exit 0 :err ""

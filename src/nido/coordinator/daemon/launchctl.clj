@@ -4,8 +4,12 @@
    watchers, no state."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [nido.platform.launch :as launch]))
+
+(def ^:private launchctl-ms
+  "The deadline of one launchctl call (print, bootstrap, bootout, kickstart) or `id -u`."
+  120000)
 
 (defn ^{:malli/schema [:=> [:cat] :Path]}
   launch-agents-dir
@@ -66,7 +70,7 @@
   current-uid
   "Resolve the current numeric user id via `id -u`. Read at call time."
   []
-  (-> (p/sh ["id" "-u"]) :out str/trim))
+  (-> (launch/sh! {:timeout-ms 30000} "id" "-u") :out str/trim))
 
 (defn ^{:malli/schema [:=> [:cat] :string]}
   target
@@ -76,10 +80,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   sh!
-  "Thin wrapper over babashka.process/sh that returns {:exit :out :err}.
+  "Thin wrapper over `launch/sh!` that returns {:exit :out :err}.
    Wrapped so tests can stub launchctl invocations."
   [args]
-  (p/sh args))
+  (launch/sh! {:timeout-ms launchctl-ms} args))
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   loaded?

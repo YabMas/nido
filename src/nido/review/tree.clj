@@ -26,7 +26,6 @@
    workspace (`nido.review.record`'s `:worktree-outgrew`)."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.string :as str]
    [clojure.edn :as edn]
    [nido.coordinator.record.activity :as activity]
@@ -38,7 +37,8 @@
    [nido.review.layers :as layers]
    [nido.review.pass :as pass]
    [nido.session.lifecycle :as lifecycle]
-   [nido.platform.jj :as jj]))
+   [nido.platform.jj :as jj]
+   [nido.platform.launch :as launch]))
 
 (def ^:private base
   "What the fork point is taken with — the diff review's default base, so the tree a baseline
@@ -156,8 +156,8 @@
       (if (zero? (long exit))
         (not-empty (str/trim out))
         (when-not (zero? (long (:exit (jj/jj! dir "root"))))
-          (let [{:keys [exit out]} (p/shell {:dir dir :out :string :err :string :continue true}
-                                            "git" "rev-parse" "HEAD")]
+          (let [{:keys [exit out]} (launch/sh! {:dir dir :timeout-ms 120000}
+                                               "git" "rev-parse" "HEAD")]
             (when (zero? (long exit)) (not-empty (str/trim out)))))))
     (catch Throwable _ nil)))
 

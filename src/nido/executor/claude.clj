@@ -47,9 +47,9 @@
             [clojure.set :as set]
             [clojure.string :as str]
             [nido.core.ask-tool :as ask-tool]
-            [nido.core.domain :as d])
-  (:import [java.lang ProcessHandle]
-           [java.util UUID]))
+            [nido.core.domain :as d]
+            [nido.platform.launch :as launch])
+  (:import [java.util UUID]))
 
 (def ^:private ask-tool-name
   "The ask tool as Claude names it: server `nido`, tool `ask`."
@@ -355,33 +355,22 @@
               (and (= "result" (:type o)) (str/starts-with? (str (:stop_reason o)) "tool_deferred")))
             (catch Exception _ false))))
 
-(defn- end-tree!
-  "End process `ph` and everything it started. The descendants are read first, so none is orphaned
-   out of reach, and `ph` ends first, so none's ending can wake it."
-  [^ProcessHandle ph]
-  (let [ds (vec (iterator-seq (.iterator (.descendants ph))))]
-    (.destroyForcibly ph)
-    (doseq [^ProcessHandle d ds] (.destroyForcibly d))))
-
 (defn ^{:malli/schema [:=> [:cat [:sequential :string]] :int]} supervise
   "Run `argv` with its output passed through to this process's, line by line, and end it with
    everything it started at its first result that stopped at a deferred call: Claude stays alive
    past a deferral while a background task of its runs, and that task's end wakes the agent with
    the deferred call answered as an error. Answers the exit code."
   [argv]
-  (let [p (-> (ProcessBuilder. ^java.util.List (vec argv))
-              (.redirectInput java.lang.ProcessBuilder$Redirect/INHERIT)
-              (.redirectError java.lang.ProcessBuilder$Redirect/INHERIT)
-              .start)]
-    (with-open [r (io/reader (.getInputStream p))]
-      (loop []
-        (when-let [line (.readLine ^java.io.BufferedReader r)]
-          (println line)
-          (flush)
-          (if (deferred-line? line)
-            (end-tree! (.toHandle p))
-            (recur)))))
-    (.waitFor p)))
+  (let [r (launch/call! (vec argv)
+                        ;; A day, only so the call carries a deadline: supervise runs inside a core
+                        ;; Attempt, whose own start-to-close and heartbeat clocks are what bound it.
+                        {:timeout-ms 86400000
+                         :in :inherit :err :inherit
+                         :on-line (fn [line]
+                                    (println line)
+                                    (flush)
+                                    (when (deferred-line? line) :stop))})]
+    (or (:exit r) -1)))
 
 (defn- task-line [{:keys [id type description command]}]
   (str "- " id " (" type "): " description (when command (str " — `" command "`"))))

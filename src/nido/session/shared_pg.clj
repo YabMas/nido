@@ -16,13 +16,20 @@
   (:refer-clojure :exclude [reset!])
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.services.postgresql :as pg]
    [nido.session.state :as state]))
+
+(def ^:private psql-ms 300000)
+(def ^:private jj-ms 120000)
+(def ^:private migrate-ms
+  "The deadline of applying one migration to the shared cluster, which on a large dev cluster can
+   rebuild an index or rewrite a table."
+  14400000)
 
 (def ^:private shared-port-range
   "Shared clusters draw from the same range sessions use, so they never collide
@@ -545,7 +552,7 @@
    non-zero exit with the captured stderr."
   [{:keys [port db-name owner-user]} sql]
   (let [bin-dir (pg/find-pg-bin-dir)
-        result  (shell {:continue true :out :string :err :string}
+        result  (launch/sh! {:timeout-ms psql-ms}
                        (pg/pg-cmd bin-dir "psql")
                        "-h" "127.0.0.1" "-p" (str port) "-U" owner-user "-d" db-name
                        "-v" "ON_ERROR_STOP=1" "-c" sql)]
@@ -595,7 +602,7 @@
                "coalesce(string_agg(version, ',') filter (where version ~ '^[0-9]+$'), ''), "
                "coalesce(max(installed_rank), 0) "
                "from " schema ".flyway_schema_history;")
-        result (shell {:continue true :out :string :err :string}
+        result (launch/sh! {:timeout-ms psql-ms}
                       (pg/pg-cmd bin-dir "psql")
                       "-h" "127.0.0.1" "-p" (str port) "-U" owner-user "-d" db-name
                       "-At" "-F" "|" "-c" q)
@@ -615,7 +622,7 @@
         q       (str "select version, checksum, description from " schema
                      ".flyway_schema_history where version ~ '^[0-9]+$' "
                      "and checksum is not null;")
-        result  (shell {:continue true :out :string :err :string}
+        result  (launch/sh! {:timeout-ms psql-ms}
                        (pg/pg-cmd bin-dir "psql")
                        "-h" "127.0.0.1" "-p" (str port) "-U" owner-user "-d" db-name
                        "-At" "-F" "\u001f" "-c" q)]
@@ -680,7 +687,7 @@
    no per-file `file show`. Fails loud on jj error. (The dir is flat: every
    file lives directly under resources/db/migrations.)"
   [source-repo]
-  (let [res (shell {:continue true :out :string :err :string}
+  (let [res (launch/sh! {:timeout-ms jj-ms}
                    "jj" "--ignore-working-copy" "-R" source-repo
                    "file" "list" "-r" main-rev (str "root:" migrations-subdir))]
     (when-not (zero? (:exit res))
@@ -697,7 +704,7 @@
    Fails loud on jj error. UTF-8 pinned on the write so the checksum round-trip
    is charset-independent."
   [source-repo dest-dir filename]
-  (let [show (shell {:continue true :out :string :err :string}
+  (let [show (launch/sh! {:timeout-ms jj-ms}
                     "jj" "--ignore-working-copy" "-R" source-repo
                     "file" "show" "-r" main-rev
                     (str "root:" migrations-subdir "/" filename))]
@@ -755,7 +762,7 @@
                                        :description desc :script f :checksum checksum
                                        :owner-user owner-user})))
                     bin-dir   (pg/find-pg-bin-dir)
-                    res       (shell {:continue true :out :string :err :string}
+                    res       (launch/sh! {:timeout-ms migrate-ms}
                                      (pg/pg-cmd bin-dir "psql")
                                      "-h" "127.0.0.1" "-p" (str port) "-U" owner-user "-d" db-name
                                      "--single-transaction" "-v" "ON_ERROR_STOP=1"
@@ -775,7 +782,7 @@
   "The lines jj prints for `args`, run in `repo` without touching its working copy. Throws,
    naming `what`, on a non-zero exit."
   [repo what & args]
-  (let [res (apply shell {:dir (str repo) :continue true :out :string :err :string}
+  (let [res (launch/sh! {:dir (str repo) :timeout-ms jj-ms}
                    "jj" "--ignore-working-copy" args)]
     (when-not (zero? (:exit res))
       (throw (ex-info (str "jj " what " failed in " repo ": " (str/trim (:err res)))
@@ -810,13 +817,16 @@
         on-main (set (jj-lines repo "file list" "file" "list" "-r" main-rev dir))
         changed (jj-lines repo "diff" "diff" "--from" main-rev "--to" rev "--name-only" dir)
         bytes   (fn [r path]
-                  (let [res (shell {:dir (str repo) :continue true :out :bytes :err :string}
-                                   "jj" "--ignore-working-copy" "file" "show" "-r" r
-                                   (str "root:" path))]
-                    (when-not (zero? (:exit res))
-                      (throw (ex-info (str "jj file show failed in " repo ": " (str/trim (:err res)))
-                                      {:error (:err res) :repo (str repo) :rev r :path path})))
-                    (:out res)))]
+                  (let [f   (fs/create-temp-file {:prefix "nido-migration-" :suffix ".bytes"})
+                        res (launch/sh! {:dir (str repo) :timeout-ms jj-ms :out-file (str f)}
+                                        "jj" "--ignore-working-copy" "file" "show" "-r" r
+                                        (str "root:" path))]
+                    (try
+                      (when-not (zero? (:exit res))
+                        (throw (ex-info (str "jj file show failed in " repo ": " (str/trim (:err res)))
+                                        {:error (:err res) :repo (str repo) :rev r :path path})))
+                      (fs/read-all-bytes f)
+                      (finally (fs/delete-if-exists f)))))]
     ;; A changed path `rev` does not hold is one it deleted; a rename lists only its new path.
     ;; A path the diff names may differ from main's in its executable bit alone, so a path both
     ;; hold offends only when its bytes differ.

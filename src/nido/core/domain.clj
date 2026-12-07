@@ -556,6 +556,9 @@
 (defmethod evolve :session-opened [state {:keys [session]}]
   (assoc state :session-stream session))
 
+(defmethod evolve :operator-opened [state {:keys [operator]}]
+  (assoc state :operator-stream operator))
+
 (defmethod evolve :session-down [state {:keys [at]}]
   ;; The Session's latest down. It ends nothing here: the reaper ends every service Job opened
   ;; before it, and its Enclosure [service-launch-unawaited]; the Session's Owner stays held, so
@@ -1125,6 +1128,13 @@
     (not (and (string? (:id session)) (string? (:project session)) (string? (:instance-id session))))
     (refuse :session-needs-id-project-and-instance)
     :else (accept {:event :session-opened :session (select-keys session [:id :project :instance-id])})))
+
+(defmethod decide :open-operator [state {:keys [operator now]}]
+  (cond
+    (not= empty-state state) (refuse :stream-not-empty)
+    (not (and (string? (:id operator)) (seq (:id operator)))) (refuse :operator-needs-an-id)
+    :else (accept {:event :operator-opened
+                   :operator (cond-> (select-keys operator [:id]) now (assoc :at now))})))
 
 (defmethod decide :commit-session-down [state {:keys [now]}]
   (cond
@@ -1822,8 +1832,9 @@
 
 (def ^:private owner-kinds
   "The Owners a client Job may be opened under on a stream: a Job of it, or the stream itself — a
-   workstream, a UnitOfWork, or a Session (`:open-session`), whose service Jobs it owns."
-  #{:job :workstream :unit-of-work :session})
+   workstream, a UnitOfWork, a Session (`:open-session`), whose service Jobs it owns, or its
+   clutch's operator (`:open-operator`), which owns the Jobs a person's verb run in no Job opens."
+  #{:job :workstream :unit-of-work :session :operator})
 
 (def ^:private service-lifetime
   "A session service Job's Timeouts: no clock — it runs until its Session goes down or its
@@ -1848,6 +1859,9 @@
       (and (= :session (:kind owner)) (not= (:id owner) (get-in state [:session-stream :id])))
       (refuse :owner-not-held :owner owner)
       (and (:session-stream state) (not= :session (:kind owner))) (refuse :owner-not-held :owner owner)
+      (and (= :operator (:kind owner)) (not= (:id owner) (get-in state [:operator-stream :id])))
+      (refuse :owner-not-held :owner owner)
+      (and (:operator-stream state) (not (#{:operator :job} (:kind owner)))) (refuse :owner-not-held :owner owner)
       (:closed? state)                          (refuse :workstream-closed)
       ;; A session service Job: owned by its Session, budgetless, requesting nothing, so admitted
       ;; in the commit that opens it — its program is started where it is handed.
@@ -2346,6 +2360,12 @@
    ended, and its downs — and its opening again, which it refuses as already recorded."
   #{:open-session :open-job :record-attempt :record-outcome :commit-session-down})
 
+(def operator-commands
+  "The commands a clutch's operator stream admits: its opening, the Jobs a person's verb opens
+   under it — each admitted, starved or expired by the dispatcher, its Attempt recorded and ended."
+  #{:open-operator :open-job :admit-job :starve-job :expire-job :record-attempt :record-stuck
+    :record-waiting :record-outcome})
+
 (defn- not-on-a-unit-of-work
   "Why `command` is refused on UnitOfWork state `state`, or nil when it admits it."
   [state {:keys [command unit]}]
@@ -2364,6 +2384,9 @@
               (:session-stream state)
               (when-not (session-commands (:command command))
                 {:reason :not-a-session-command :command (:command command)})
+              (:operator-stream state)
+              (when-not (operator-commands (:command command))
+                {:reason :not-an-operator-command :command (:command command)})
               (:journal state) (when (not= :append-record (:command command))
                                  {:reason :not-a-journal-command :command (:command command)})
               (:loop state)    (when-not (loop-commands (:command command))

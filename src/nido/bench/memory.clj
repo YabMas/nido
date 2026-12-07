@@ -17,8 +17,6 @@
    Results land at ~/.nido/state/bench/<project>/<timestamp>/results.csv."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
-   [babashka.process]
    [clojure.edn :as edn]
    [clojure.pprint :as pprint]
    [clojure.string :as str]
@@ -27,6 +25,7 @@
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.host :as host]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.engine :as engine]
    [nido.session.lifecycle :as lifecycle]
@@ -159,8 +158,7 @@
 (defn- jcmd
   "Run `jcmd <pid> <args...>`. Returns stdout on success, nil otherwise."
   [pid & args]
-  (let [{:keys [exit out]} (apply shell {:continue true :out :string :err :string}
-                                  "jcmd" (str pid) args)]
+  (let [{:keys [exit out]} (launch/sh! {:timeout-ms 120000} "jcmd" (str pid) args)]
     (when (zero? exit) out)))
 
 (defn- parse-nmt-summary
@@ -233,10 +231,7 @@
                                                    aliases))))
         cmd (cond-> ["clojure" "-Spath"]
               alias-str (conj alias-str))
-        {:keys [exit out]} (apply shell
-                                  {:continue true :out :string :err :string
-                                   :dir project-dir}
-                                  cmd)]
+        {:keys [exit out]} (launch/sh! {:timeout-ms 1800000 :dir project-dir} cmd)]
     (if-not (zero? exit)
       nil
       (->> (str/split (str/trim out) #":")
@@ -509,22 +504,32 @@
         peak
         (do (Thread/sleep (long sample-ms)) (recur peak))))))
 
+(def ^:private sample-timeout-ms
+  "How long one sample may run before it is ended and reads as broken."
+  (* 60 60 1000))
+
 (defn- run-sampled!
   "Run `argv` in `dir` to its end, sampling its tree. Answers `{:peak-bytes :exit :ms}`; an exit
    outside `ok-exits` (default #{0}) is a broken sample and throws. With `wrapped?`, `argv` is an
    admission wrapper's: only what it runs under its own lease is sampled, never the wrapper itself."
   [argv dir & {:keys [ok-exits wrapped?] :or {ok-exits #{0}}}]
   (let [t0    (System/currentTimeMillis)
-        p     (babashka.process/process argv {:dir (str dir) :out :string :err :string})
-        pid   (.pid ^java.lang.Process (:proc p))
+        h     (promise)
+        r     (future (launch/call! (mapv str argv) {:dir (str dir) :timeout-ms sample-timeout-ms
+                                                     :on-start #(deliver h %)}))
+        ^java.lang.ProcessHandle ph (deref h 60000 nil)
+        _     (when-not ph
+                (throw (ex-info (str (first argv) " could not be started: " (:message @r)) {:argv argv})))
+        pid   (.pid ph)
         roots (if wrapped?
-                #(into [] (map (fn [^java.lang.ProcessHandle h] (.pid h)))
-                       (iterator-seq (.iterator (.children (.toHandle ^java.lang.Process (:proc p))))))
+                #(into [] (map (fn [^java.lang.ProcessHandle c] (.pid c)))
+                       (iterator-seq (.iterator (.children ph))))
                 (constantly [pid]))
         ;; The wrapper holds the job's lease: that one is the sample's own.
         own?  (if wrapped? #(= pid (:holder %)) (constantly false))
-        peak  (sampling roots own? #(not (.isAlive ^java.lang.Process (:proc p))))
-        {:keys [exit err]} @p]
+        peak  (sampling roots own? #(realized? r))
+        {:keys [exit err timed-out]} @r
+        exit  (if timed-out :timed-out exit)]
     (when-not (ok-exits exit)
       (throw (ex-info (str (str/join " " (take 4 argv)) "… exited " exit ": " (str/trim (str err)))
                       {:argv argv :exit exit})))

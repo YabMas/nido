@@ -24,11 +24,11 @@
   (:require [babashka.classpath :as cp]
             [org.httpkit.client :as http]
             [babashka.fs :as fs]
-            [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.launch :as launch]
             [nido.platform.process :as proc]
             [nido.session.lifecycle :as lifecycle])
   (:import (java.net Socket)))
@@ -93,31 +93,49 @@
         (fs/delete-if-exists f)
         nil))))
 
-(defn- start! [k dir port]
-  (let [proc (p/process ["bb" "--classpath" (classpath dir) "-e"
-                         (str "(require 'tasks.nido-ui) (tasks.nido-ui/start \":port\" \"" port
-                              "\" \":owner\" " (pr-str (pr-str (port-owner k))) ")")]
-                        {:dir dir :out :discard :err :discard :shutdown nil
-                         :extra-env (assoc (clutch/child-env) preview-env "1")})
+(defn- handle ^java.lang.ProcessHandle [pid]
+  (some-> pid long java.lang.ProcessHandle/of (.orElse nil)))
+
+(defn- alive? [pid] (boolean (some-> (handle pid) .isAlive)))
+
+(defn- end-tree!
+  "End process `pid` and every process below it, and wait up to 5 s for it to exit."
+  [pid]
+  (when-let [h (handle pid)]
+    (doseq [^java.lang.ProcessHandle d (cons h (iterator-seq (.iterator (.descendants h))))]
+      (.destroy d))
+    (deref (.onExit h) 5000 nil)))
+
+(defn- start!
+  "Start the preview of `k` from `dir` on `port`: an owned process in its clutch's operator
+   Enclosure, outliving this dashboard — the next one finds it by its record."
+  [k dir port]
+  (let [sp (launch/start-owned! (launch/operator-enclosure)
+                                (launch/argv-in dir (assoc (clutch/child-env) preview-env "1")
+                                                ["bb" "--classpath" (classpath dir) "-e"
+                                                 (str "(require 'tasks.nido-ui) (tasks.nido-ui/start \":port\" \"" port
+                                                      "\" \":owner\" " (pr-str (pr-str (port-owner k))) ")")])
+                                {:in :kept :out :kept :err :kept} :enclosure)
+        _  (when-not (:started sp)
+             (throw (ex-info (str "The preview could not be started: " (:because sp)) {:dir dir :port port})))
+        pid (:pid sp)
         deadline (+ (System/currentTimeMillis) start-timeout-ms)]
     (loop []
       (cond
         (listening? port) nil
-        (not (p/alive? proc)) (throw (ex-info "The preview process exited while starting"
-                                              {:dir dir :port port}))
-        (> (System/currentTimeMillis) deadline) (do (p/destroy-tree proc)
+        (not (alive? pid)) (throw (ex-info "The preview process exited while starting"
+                                           {:dir dir :port port}))
+        (> (System/currentTimeMillis) deadline) (do (end-tree! pid)
                                                     (throw (ex-info "The preview did not start"
                                                                     {:dir dir :port port})))
         :else (do (Thread/sleep 100) (recur))))
-    (swap! previews assoc k {:port port :proc proc :code dir})
+    (swap! previews assoc k {:port port :pid pid :code dir})
     (fs/create-dirs (fs/parent (pid-file k)))
-    (spit (pid-file k) (pr-str {:pid (.pid ^java.lang.Process (:proc proc)) :port port}))
+    (spit (pid-file k) (pr-str {:pid pid :port port}))
     (str "http://localhost:" port)))
 
 (defn- stop-running! [k]
-  (when-let [proc (:proc (get @previews k))]
-    (p/destroy-tree proc)
-    (deref proc 5000 nil)))
+  (some-> (:pid (get @previews k)) end-tree!))
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   previewing?
@@ -142,9 +160,9 @@
    when it is not running."
   [project session]
   (let [k [(name project) session]
-        {:keys [port proc]} (get @previews k)]
+        {:keys [port pid]} (get @previews k)]
     (locking previews
-      (if (and proc (p/alive? proc) (listening? port))
+      (if (and pid (alive? pid) (listening? port))
         (str "http://localhost:" port)
         (let [dir (do (stop-recorded! k) (code-dir project session))]
           ;; a start that throws leaves no preview running, so its port goes back to the ledger

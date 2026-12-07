@@ -13,9 +13,9 @@
 
    What a moved main means to a workstream is the Lane's (`nido.coordinator.lane.rebase`)."
   (:require
-   [babashka.process :as process]
    [clojure.string :as str]
    [nido.coordinator.source.registry :as sources]
+   [nido.platform.launch :as launch]
    [nido.platform.project :as project]))
 
 (def adapter
@@ -40,11 +40,11 @@
     {:error :no-checkout :detail "the project names no checkout directory"}
     (if-let [store (first (project/stores dir))]
       (try
-        (let [p    (process/process ["git" "--git-dir" store "ls-remote" "origin" main-ref]
-                                    {:dir (str dir) :out :string :err :string})
-              done (deref p read-timeout-ms ::timeout)]
+        (let [done (launch/call! ["git" "--git-dir" store "ls-remote" "origin" main-ref]
+                                 {:dir (str dir) :timeout-ms read-timeout-ms})]
           (cond
-            (= ::timeout done)          (do (process/destroy-tree p) {:error :network :detail "ls-remote timed out"})
+            (:timed-out done)           {:error :network :detail "ls-remote timed out"}
+            (:not-started done)         {:error :network :detail (:message done)}
             (not (zero? (:exit done)))  {:error :network :detail (str/trim (str (:err done)))}
             :else
             (if-let [[_ c] (re-find #"(?m)^([0-9a-f]{40})\s+refs/heads/main$" (:out done))]

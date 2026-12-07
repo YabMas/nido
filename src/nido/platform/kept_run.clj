@@ -2,8 +2,11 @@
   "A verb a long-lived process starts that has to outlive it — a dashboard the verb itself
    restarts — with its output kept where whoever comes next can read how it went.
 
-   HIDES how the command is taken out of its starter's reach (a session and process group of its
-   own, and on Linux under a user systemd manager a transient scope of its own), how its output
+   It starts the command through platform-launch's start-owned! in the Enclosure its caller names,
+   which is what takes it out of its starter's reach: it lives until it exits or that Enclosure is
+   ended.
+
+   HIDES how its output
    reaches a file, the exit line appended to that file once the command ends — on every way it
    ends but SIGKILL, and never while the command still runs — and how the started process is
    recorded beside the file so a later reader can tell whether it still runs.
@@ -11,22 +14,23 @@
    The exit line is the file's contract with its readers: `<label> exited · <code>`, on a line of
    its own, after everything the command wrote."
   (:require [babashka.fs :as fs]
-            [babashka.process :as p]
+            [cheshire.core :as json]
             [clojure.edn :as edn]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [nido.platform.launch :as launch]))
 
-(def ^:private own-session
-  "Becomes a process in a session and process group of its own — so neither a signal to the
-   starter's group nor a supervisor ending the starter's process group reaches it — that runs the
-   command in its argv after the output file's path and the label, waits for it, appends the exit
-   line to that file — on a line of its own, after whatever the command left unfinished — and
-   exits with the command's code. The line is written whether or not the starter still runs, on
-   every way it ends but SIGKILL, and never while a command it started runs: a SIGTERM, SIGHUP or
-   SIGINT it receives never ends it — one that arrives before the command's handle is held is kept
-   and passed on once it is, one after is passed on at once — and the line waits for the command's
-   exit whatever else went wrong. A command that cannot be started, or a signal before its start,
-   writes why and an exit of -1."
-  (str "import os,signal,subprocess,sys\n"
+(def ^:private keeper
+  "Runs the command in its argv after the output file's path, the label, the directory and its
+   added environment (JSON), its output appended to that file, waits for it, appends the exit line
+   to that file — on a line of its own, after whatever the command left unfinished — and exits with
+   the command's code. The line is written whether or not the starter still runs, on every way it
+   ends but SIGKILL, and never while a command it started runs: a SIGTERM, SIGHUP or SIGINT it
+   receives never ends it — one that arrives before the command's handle is held is kept and passed
+   on once it is, one after is passed on at once — and the line waits for the command's exit
+   whatever else went wrong. A command that cannot be started, or a signal before its start, writes
+   why and an exit of -1. The launcher's wrapper it runs under gives it a session and group of its
+   own."
+  (str "import json,os,signal,subprocess,sys\n"
        "p=None\n"
        "pending=[]\n"
        "def fwd(n,_):\n"
@@ -35,24 +39,27 @@
        "  except OSError: pass\n"
        "for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT): signal.signal(s,fwd)\n"
        "code=-1\n"
-       "label=sys.argv[2]\n"
+       "log,label,cwd,env=sys.argv[1],sys.argv[2],sys.argv[3],json.loads(sys.argv[4])\n"
        "try:\n"
-       "  os.setsid()\n"
        "  if pending: raise SystemExit(128+pending[0])\n"
-       "  p=subprocess.Popen(sys.argv[3:])\n"
+       "  e=dict(os.environ)\n"
+       "  for k,v in env.items():\n"
+       "    if v is None: e.pop(k,None)\n"
+       "    else: e[k]=v\n"
+       "  out=open(log,'ab',0)\n"
+       "  p=subprocess.Popen(sys.argv[6:],cwd=cwd,env=e,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT)\n"
        "  for n in pending:\n"
        "    try: p.send_signal(n)\n"
        "    except OSError: pass\n"
        "  code=p.wait()\n"
-       "except BaseException as e:\n"
+       "except BaseException as x:\n"
        "  if p is None:\n"
-       "    sys.stderr.write('The %s could not be started: %r\\n' % (label,e))\n"
-       "    sys.stderr.flush()\n"
+       "    with open(log,'ab') as f: f.write(('The %s could not be started: %r\\n' % (label,x)).encode('utf-8'))\n"
        "finally:\n"
        "  while p is not None and p.returncode is None:\n"
        "    try: code=p.wait()\n"
        "    except Exception: break\n"
-       "  f=open(sys.argv[1],'ab+')\n"
+       "  f=open(log,'ab+')\n"
        "  f.seek(0,2)\n"
        "  n=f.tell()\n"
        "  f.seek(max(n-1,0))\n"
@@ -60,22 +67,6 @@
        "  f.write(nl+('%s exited \\u00b7 %d\\n' % (label,code)).encode('utf-8'))\n"
        "  f.close()\n"
        "sys.exit(code)\n"))
-
-(defn- own-scope
-  "On Linux under a user systemd manager, what to run in front of a command so it is in a transient
-   scope of its own — outside the cgroup of the service that started it, which systemd empties when
-   that service's main process exits; empty where no manager can start one, and on macOS, where a
-   session of its own is what takes it out of the service launchd ends."
-  []
-  (if-let [sr (when (str/starts-with? (str/lower-case (System/getProperty "os.name")) "linux")
-                (some-> (fs/which "systemd-run") str))]
-    (let [argv [sr "--user" "--scope" "--quiet" "--collect" "--"]]
-      (if (try (zero? (:exit (deref (p/process (conj argv "true") {:out :discard :err :discard})
-                                   10000 {:exit -1})))
-               (catch Exception _ false))
-        argv
-        []))
-    []))
 
 (defn- exit-of
   "The exit code `line` records when it is `label`'s exit line, else nil."
@@ -110,41 +101,61 @@
         nl (if (and (pos? (.length f)) (not (str/ends-with? (slurp f) "\n"))) "\n" "")]
     (spit log (str nl text "\n") :append true)))
 
+(defn- settled
+  "A future of the exit code of the process `pid` started for `log` under `label` and kept by the
+   launcher as `kept`, realised once the file holds its exit line or never can: a keeper that
+   never ran, and so could not write one, has the line written for it — exit -1 — while the
+   starter still runs. One ended by SIGKILL (exit ≥ 128, or none the launcher kept) may have left
+   its command running and gets no line it could not vouch for."
+  [kept log label pid]
+  (future
+    (some-> (.orElse (java.lang.ProcessHandle/of pid) nil) .onExit deref)
+    (let [line (some #(exit-of label %) (str/split-lines (slurp log)))
+          code (or line
+                   (loop [n 0]
+                     (let [e (launch/exit-of kept)]
+                       (cond (:exit e) (:exit e)
+                             (and (:running e) (< n 50)) (do (Thread/sleep 100) (recur (inc n)))
+                             :else 137))))]
+      (when (and (nil? line) (< -1 code 128))
+        (append-line! log (str "The " label " could not be started (exit " code ")"))
+        (append-line! log (str label " exited · -1")))
+      code)))
+
 (defn ^{:malli/schema [:=> [:cat [:map [:argv [:vector :string]] [:dir :string] [:log :string]
-                                     [:label :string] [:env {:optional true} [:map-of :string :string]]]]
+                                     [:label :string] [:enclosure :map]
+                                     [:env {:optional true} [:map-of :string :string]]]]
                         :any]}
   start!
-  "Start `:argv` in `:dir` with `:env` added to this process's environment, every byte it writes
-   going to the file `:log` names, and answer the started process, recorded beside the file; once
-   the command ends, `<label> exited · <code>` is appended to the file on a line of its own. A
-   command that cannot be started writes why and an exit of -1, and answers nil.
+  "Start `:argv` in `:dir` with `:env` added to this process's environment (a nil value removing
+   the variable), through platform-launch's start-owned! in the Enclosure `:enclosure` names, ending
+   with that Enclosure rather than its caller, every byte it writes going to the file `:log` names,
+   and answer the started process, recorded beside the file; once the command ends,
+   `<label> exited · <code>` is appended to the file on a line of its own. A command start-owned!
+   answers it started nothing for — whatever refusal its Spawned names, the host's included —
+   writes that refusal and an exit of -1, and answers nil.
 
-   The process answered carries `:settled`, a future of its exit code that is realised only once
-   the file holds its exit line or never can: a wrapper that never ran, and so could not write one,
-   has the line written for it — exit -1 — while the starter still runs. A wrapper ended by
-   SIGKILL (exit ≥ 128) may have left its command running and gets no line it could not vouch for."
-  [{:keys [argv dir log label env]}]
+   The process answered — {:pid :enclosure :settled} — carries `:settled`, a future of its exit
+   code realised only once the file holds its exit line or never can (`settled`)."
+  [{:keys [argv dir log label env enclosure]}]
   (fs/create-dirs (fs/parent (fs/absolutize log)))
   (when-not (fs/exists? log) (fs/create-file log))
   (forget-orphans! (fs/parent (fs/absolutize log)))
-  (let [proc (try (p/process (into (own-scope) (into ["python3" "-c" own-session log label] argv))
-                             {:dir dir :in :inherit :out :append :out-file (fs/file log)
-                              :err :out :extra-env (or env {})})
-                  (catch Exception e
-                    (append-line! log (str "The " label " could not be started: " (or (ex-message e) (str e))))
-                    (append-line! log (str label " exited · -1"))
-                    nil))]
-    (when proc
-      (let [pid (.pid ^Process (:proc proc))]
-        (spit (record-path log) (pr-str {:pid pid :started (started-at pid)})))
-      (assoc proc :settled
-             (future
-               (let [code (:exit @proc)]
-                 (when (and (< -1 code 128)
-                            (not (some #(exit-of label %) (str/split-lines (slurp log)))))
-                   (append-line! log (str "The " label " could not be started (exit " code ")"))
-                   (append-line! log (str label " exited · -1")))
-                 code))))))
+  (let [abs (str (fs/absolutize log))
+        sp  (try (launch/start-owned! enclosure
+                                      (into ["python3" "-c" keeper abs label (str dir)
+                                             (json/generate-string (or env {})) "--"]
+                                            argv)
+                                      {:in :kept :out :kept :err :kept} :enclosure)
+                 (catch Exception e {:started false :because (or (ex-message e) (str e))}))]
+    (if-not (:started sp)
+      (do (append-line! log (str "The " label " could not be started: " (:because sp)))
+          (append-line! log (str label " exited · -1"))
+          nil)
+      (let [pid (:pid sp)]
+        (spit (record-path log) (pr-str {:pid pid :started (started-at pid)}))
+        {:pid pid :enclosure (:enclosure sp)
+         :settled (settled (str (:enclosure sp) "/" pid) log label pid)}))))
 
 (defn- still-runs?
   "Whether the process start! recorded for `log` still runs: the same process — its start time the

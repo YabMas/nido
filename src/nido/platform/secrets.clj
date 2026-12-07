@@ -10,16 +10,20 @@
    today's items, named by the service alone; adopt-legacy-secrets! moves them to the mothership's."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.string :as str]
    [nido.platform.clutch :as clutch]
-   [nido.platform.core :as core]))
+   [nido.platform.core :as core]
+   [nido.platform.launch :as launch]))
+
+(def ^:private security-ms
+  "The deadline of one `security` (or `whoami`) call."
+  30000)
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   sh!
   "Wrapped shell-out so tests can stub the `security` calls."
   [args]
-  (p/sh args))
+  (launch/sh! {:timeout-ms security-ms} args))
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   keychain?
@@ -28,7 +32,7 @@
   (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac"))
 
 (defn- whoami []
-  (str/trim (:out (p/sh ["whoami"]))))
+  (str/trim (:out (launch/sh! {:timeout-ms security-ms} "whoami"))))
 
 (defn- secrets-dir [] (str (fs/path (core/nido-root) "secrets")))
 

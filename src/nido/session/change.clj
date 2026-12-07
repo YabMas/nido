@@ -20,7 +20,6 @@
    Origin's main is read as the last fetch left it, so a change based on an older main still reads
    as only its own commits; publishing fetches for itself."
   (:require [babashka.fs :as fs]
-            [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
@@ -28,6 +27,7 @@
             [nido.platform.core :as core]
             [nido.platform.jj :as jj]
             [nido.platform.kept-run :as kept-run]
+            [nido.platform.launch :as launch]
             [nido.session.lifecycle :as lifecycle]))
 
 (def ^:private unlanded "main@origin..@")
@@ -60,9 +60,12 @@
   [session]
   (if (map? session) (:name session) session))
 
+(def ^:private vcs-ms
+  "The deadline of one jj or git command over a session's change: a read, a rebase, a restore."
+  600000)
+
 (defn- jj! [dir & args]
-  (let [{:keys [exit out err]} (apply p/shell {:dir dir :continue true :out :string :err :string}
-                                      "jj" args)]
+  (let [{:keys [exit out err]} (launch/sh! {:dir dir :timeout-ms vcs-ms} "jj" args)]
     (when-not (zero? exit)
       (throw (ex-info (str "jj " (str/join " " args) " failed: " (str/trim (str err)))
                       {:exit exit :err err})))
@@ -172,8 +175,7 @@
 (defn- lines [out] (vec (remove str/blank? (str/split-lines out))))
 
 (defn- git! [dir & args]
-  (let [{:keys [exit out err]} (apply p/shell {:dir dir :continue true :out :string :err :string}
-                                      "git" args)]
+  (let [{:keys [exit out err]} (launch/sh! {:dir dir :timeout-ms vcs-ms} "git" args)]
     (when-not (zero? exit)
       (throw (ex-info (str "git " (str/join " " args) " failed: " (str/trim (str err)))
                       {:exit exit :err err})))
@@ -183,7 +185,7 @@
   "A git test: true on exit 0, false on exit 1, and a throw for any other exit — git could not
    answer, which is never read as a no."
   [dir & args]
-  (let [{:keys [exit err]} (apply p/shell {:dir dir :continue true :out :string :err :string} "git" args)]
+  (let [{:keys [exit err]} (launch/sh! {:dir dir :timeout-ms vcs-ms} "git" args)]
     (case (int exit)
       0 true
       1 false
@@ -371,8 +373,8 @@
               (when (seq moved)
                 (spit (str rec) (pr-str (assoc (edn/read-string (slurp (str rec))) :workspaces moved)))))
             (conflicts dir (own (arc-over commit))))
-        (let [{:keys [exit err]} (p/shell {:dir dir :continue true :out :string :err :string}
-                                          "git" "rebase" "--autostash" commit)
+        (let [{:keys [exit err]} (launch/sh! {:dir dir :timeout-ms vcs-ms}
+                                             "git" "rebase" "--autostash" commit)
               left (git-conflicts dir)]
           (cond
             (zero? exit)        left
@@ -628,7 +630,8 @@
   [project session rev on-line]
   (let [log  (new-output! project session rev)
         proc (kept-run/start! {:argv ["bb" "nido:land" ":rev" rev] :dir (worktree project session)
-                               :log log :label "publish" :env (clutch/child-env)})]
+                               :log log :label "publish" :env (clutch/child-env)
+                               :enclosure (launch/operator-enclosure)})]
     (if-not proc
       {:exit -1 :log log}
       (do

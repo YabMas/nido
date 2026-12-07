@@ -4,7 +4,7 @@
    (`one-derivation-of-shared-ready-opts`); any other runtime is left untouched
    (`private-runtimes-not-advanced`)."
   (:require
-   [babashka.process]
+   [nido.platform.launch]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.session.engine :as engine]
@@ -56,7 +56,7 @@
                   shared/ensure-up!          (touch :ensure-up)
                   shared/with-lock           (touch :lock)
                   engine/source-project-root (touch :source-repo)
-                  babashka.process/shell     (touch :shell)]
+                  nido.platform.launch/sh!   (touch :shell)]
       (doseq [[label rt] [[":clone" (runtime (assoc shared-def :mode :clone))]
                           [":isolated" (runtime (assoc shared-def :mode :isolated))]
                           ["no :mode (the :clone default)" (runtime (dissoc shared-def :mode))]

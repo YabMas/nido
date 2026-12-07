@@ -1,6 +1,7 @@
 (ns nido.coordinator.lane.landing-test
   (:require
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.agent :as agent]
    [nido.coordinator.lane.landing :as sut]
    [nido.github.client :as github]
    [nido.platform.project :as project]))
@@ -38,20 +39,23 @@
         (is (= :refused (:error (sut/land! :p "ws" {}))) "a push needs the worktree to run in")))))
 
 (defn- fake-run
-  "A finished `bb nido:land` process as babashka.process answers one: it printed `out` and `err`
-   and exited `exit`."
+  "The job-client running a :landing Job of `bb nido:land` that printed `out` and `err` and exited
+   `exit`: its output echoed as the real one echoes it, kept where the call names, answered as the
+   job-client answers."
   [exit out err]
-  (let [stream #(java.io.ByteArrayInputStream. (.getBytes (str %) "UTF-8"))
-        m      {:exit exit :out (stream out) :err (stream err)}]
-    (reify
-      clojure.lang.IDeref (deref [_] m)
-      clojure.lang.ILookup (valAt [_ k] (get m k)) (valAt [_ k d] (get m k d)))))
+  (fn [call]
+    (spit (:out-file call) out)
+    (spit (:err-file call) err)
+    (print out) (flush)
+    (if (zero? exit)
+      {:answer :succeeded :job "landing-1" :output {}}
+      {:answer :ended :job "landing-1" :state :failed :outcome {:ended :exited :exit exit}})))
 
 (defn- push-run
   "What land! answers for a :push-main run that printed `out` and `err` and exited `exit`, and what
    it passed through to this process's output."
   [exit out err]
-  (with-redefs [babashka.process/process (fn [_ _] (fake-run exit out err))]
+  (with-redefs [agent/launch! (fake-run exit out err)]
     (let [seen (java.io.StringWriter.)
           r    (binding [*out* seen *err* seen]
                  (with-landing :push-main #(sut/land! :p "ws" {:dir "/wt"})))]
@@ -89,10 +93,12 @@
   ;; bb nido:land runs in the worktree, outside the home: it is handed the clutch, or resolves none.
   (let [opts (atom nil)]
     (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "m" :home "/tmp/x-m" :machine "/tmp/x"}])
-                  babashka.process/process     (fn [_ o] (reset! opts o) (fake-run 0 "" ""))]
+                  agent/launch!                (fn [call] (reset! opts call) ((fake-run 0 "" "") call))]
       (with-landing :push-main
         #(is (= :ok (:status (sut/land! :p "ws" {:dir "/wt"})))))
-      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:extra-env @opts))))))
+      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:env @opts)))
+      (is (= :landing (:job-type @opts)) "it runs as a :landing Job")
+      (is (true? (:or-operator? @opts)) "owned by the calling Job, else its clutch's operator"))))
 
 ;; ── settling the PR a landing with no :pr lands ─────────────────────────────────────────────
 

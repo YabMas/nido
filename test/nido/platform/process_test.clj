@@ -2,6 +2,7 @@
   (:require
    [babashka.fs :as fs]
    [babashka.process]
+   [nido.platform.launch]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.process :as sut]))
@@ -75,7 +76,7 @@
               {:out (case (last args)
                       "kern.boottime"        (str "{ sec = " @sec ", usec = 971631 } Sat Oct 24 19:02:31 2026")
                       "kern.bootsessionuuid" "7C20755B-EE3A-4A46-B5BB-FA3BD0F0FFA1\n")})]
-    (with-redefs [babashka.process/shell out
+    (with-redefs [nido.platform.launch/sh! out
                   fs/exists?             (constantly false)] ; a host without /proc
       (let [a (sut/host-boot)]
         (swap! sec inc)
@@ -84,7 +85,7 @@
           (is (= "2026-10-24T17:02:31Z" (:began-at a))))))
     (testing "an unreadable boot session is an unknown boot, not one named by its time"
       (with-redefs [fs/exists?             (constantly false)
-                    babashka.process/shell (fn [_ & args]
+                    nido.platform.launch/sh! (fn [_ & args]
                                              {:out (if (= "kern.boottime" (last args))
                                                      "{ sec = 1792861351, usec = 0 }" "")})]
         (is (nil? (sut/host-boot)))))))
@@ -95,7 +96,7 @@
                "/proc/loadavg"                   "0.52 0.58 0.59 1/563 98271\n"}]
     (with-redefs [fs/exists?         (fn [p] (contains? files (str p)))
                   fs/read-all-bytes  (fn [p] (.getBytes ^String (get files (str p)) "UTF-8"))
-                  babashka.process/shell (fn [& _] (throw (ex-info "no sysctl on Linux" {})))]
+                  nido.platform.launch/sh! (fn [& _] (throw (ex-info "no sysctl on Linux" {})))]
       (is (= {:id "a8233b50-fb6b-48ed-8221-ab61a7310362" :began-at "2026-11-18T17:33:26Z"}
              (sut/host-boot)))
       (is (= 0.52 (sut/load-average))))))
@@ -320,7 +321,7 @@
   ;; user@<uid>.service, and the unit's cgroup was not found at all — so status printed no floor.
   (let [core "/user.slice/user-1000.slice/user@1000.service/app.slice/nido-core.service"]
     (with-redefs [sut/cgroup-of (constantly "/user.slice/user-1000.slice/session-3.scope")
-                  babashka.process/shell (fn [_ & argv]
+                  nido.platform.launch/sh! (fn [_ & argv]
                               {:exit 0 :out (if (= "nido-core.service" (last argv)) (str core "\n") "\n")})]
       (is (= core (sut/unit-cgroup "nido-core.service")) "the manager names it, from a login scope too")
       (is (nil? (sut/unit-cgroup "not-running.service")) "a unit with no cgroup has none"))))

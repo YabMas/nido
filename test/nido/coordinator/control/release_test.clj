@@ -6,7 +6,8 @@
             [nido.coordinator.control.release :as control-release]
             [nido.core.release :as release]
             [nido.platform.jj :as jj]
-            [nido.platform.kept-run :as kept-run]))
+            [nido.platform.kept-run :as kept-run]
+            [nido.platform.launch :as launch]))
 
 (defn- sh! [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} args)]
@@ -148,6 +149,7 @@
   (let [home (str (fs/create-temp-dir {:prefix "upd-home"}))
         started (atom [])]
     (with-redefs [release/paths        (fn ([] (paths home)) ([h] (paths h)))
+                  launch/operator-enclosure (constantly {:id "op-1" :class :operator})
                   release/current-release (constantly "/rel/r1")
                   release/release-source   (fn [dir] (when (= "/rel/r1" dir) "/src/nido"))
                   kept-run/start!      (fn [spec] (swap! started conj spec) (spit (:log spec) "update · fetching origin\n") nil)
@@ -156,6 +158,7 @@
         (is (str/starts-with? log (str home "/updates/")))
         (is (= ["bb" "--config" "/src/nido/bb.edn" "nido:core:update"] (:argv (first @started))))
         (is (= "update" (:label (first @started))))
+        (is (= "op-1" (:id (:enclosure (first @started)))) "in its clutch's operator Enclosure")
         (is (= :running (:outcome (control-release/last-update))))
         (is (:refused (control-release/update!)) "a second is refused while the first runs")
         (is (= 1 (count @started)))))))
@@ -164,6 +167,7 @@
   (let [home    (str (fs/create-temp-dir {:prefix "upd-race"}))
         started (atom #{})]
     (with-redefs [release/paths           (fn ([] (paths home)) ([h] (paths h)))
+                  launch/operator-enclosure (constantly {:id "op-1" :class :operator})
                   release/current-release (constantly "/rel/r1")
                   release/release-source  (fn [dir] (when (= "/rel/r1" dir) "/src/nido"))
                   ;; A start that takes a while to record its process, as a real one does.

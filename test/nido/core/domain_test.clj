@@ -1369,3 +1369,32 @@
                             :bound {:launcher {:host "h" :pid 1}} :now 1002})]
     (is (nil? r))
     (is (= [:attempt-recorded] (mapv :event es)))))
+
+;; ── its clutch's operator ───────────────────────────────────────────────────
+
+(def ^:private operator-k "operator:clutch")
+(def ^:private operator-owner {:kind :operator :id operator-k})
+
+(def ^:private operator-opened
+  (steps d/empty-state [{:command :open-operator :operator {:id operator-k} :now 500}]))
+
+(deftest its-clutchs-operator-is-recorded-once-and-owns-a-persons-jobs
+  (is (= {:id operator-k :at 500} (:operator-stream operator-opened)))
+  (testing "a Job a person's verb opens in no Job is owned by the operator, budgeted and dispatched"
+    (let [[s es] (d/step operator-opened (open-job "t" operator-owner))]
+      (is (= [:job-opened] (mapv :event es)) "it waits for the dispatcher, as any budgeted Job does")
+      (is (= :pending (get-in s [:jobs "t" :machine :state])))
+      (let [[s2 es2] (d/step s {:command :admit-job :job "t" :now 1001})]
+        (is (= [:job-admitted] (mapv :event es2)))
+        (is (= :running (get-in s2 [:jobs "t" :machine :state])))
+        (testing "and what runs inside it opens its own Jobs under it"
+          (is (nil? (refusal s2 (open-job "child" {:kind :job :id "t"}))))))))
+  (testing "refused"
+    (is (= :stream-not-empty (refusal operator-opened {:command :open-operator :operator {:id operator-k}})))
+    (is (= :operator-needs-an-id (refusal d/empty-state {:command :open-operator :operator {}})))
+    (is (= :owner-not-held (refusal d/empty-state (open-job "t" operator-owner)))
+        "nothing is owned by an operator not recorded")
+    (is (= :owner-not-held (refusal operator-opened (open-job "t" ws-owner)))
+        "the operator's stream holds its own Jobs alone")
+    (is (= :owner-not-held (refusal operator-opened (open-job "t" {:kind :operator :id "operator:other"}))))
+    (is (= :not-an-operator-command (refusal operator-opened {:command :close-workstream :at "t"})))))

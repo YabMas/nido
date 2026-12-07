@@ -33,10 +33,12 @@
   "Call `f` as a process given no in-process core would, its daemon's socket nowhere: a request
    that reached for the daemon answers `Unavailable`."
   [f]
-  (let [was (client/local?)]
+  (let [was @@#'client/local-core]
     (reset! @#'client/local-core false)
     (try
-      (with-redefs [client/socket (constantly "/nonexistent/nido-core.sock")]
+      ;; nor by its environment, which the suite sets on every child
+      (with-redefs [client/socket        (constantly "/nonexistent/nido-core.sock")
+                    client/local-by-env? (constantly false)]
         (f))
       (finally (reset! @#'client/local-core was)))))
 

@@ -20,7 +20,6 @@
    {:kind start-slice|census-failed :adapter :drain :id … :project :drain …} (`events`), consumed by
    lane-drain; repeating a fire starts nothing twice, because a consumed plan starts no slice."
   (:require
-   [babashka.process :as process]
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.coordinator.record.clock :as clock]
@@ -28,6 +27,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.source.state :as sst]
+   [nido.platform.launch :as launch]
    [nido.platform.project :as project]))
 
 (def adapter
@@ -102,10 +102,10 @@
    :counter-failed when it could not run, exited non-zero or ran past the timeout."
   [dir command]
   (try
-    (let [proc (process/process ["bash" "-lc" command] {:dir dir :out :string :err :string})
-          done (deref proc counter-timeout-ms ::timeout)]
+    (let [done (launch/call! ["bash" "-lc" command] {:dir dir :timeout-ms counter-timeout-ms})]
       (cond
-        (= ::timeout done)         (do (process/destroy-tree proc) {:failed :counter-failed :detail "timed out"})
+        (:timed-out done)          {:failed :counter-failed :detail "timed out"}
+        (:not-started done)        {:failed :counter-failed :detail (:message done)}
         (not (zero? (:exit done))) {:failed :counter-failed :detail (str "exit " (:exit done))}
         :else                      (read-counter (:out done))))
     (catch Exception e

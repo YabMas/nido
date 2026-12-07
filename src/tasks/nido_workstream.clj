@@ -3,7 +3,6 @@
    stage, close a workstream. Resolves the target workstream by id or by Notion
    external ref (BR-####). Used by the triage skill's dual-write and by humans."
   (:require
-   [babashka.process :as process]
    [cheshire.core :as json]
    [clojure.edn :as edn]
    [clojure.string :as str]
@@ -21,6 +20,7 @@
    [nido.session.change :as change]
    [nido.coordinator.record.fork :as fork]
    [nido.review.merge :as unit-merge]
+   [nido.platform.launch :as launch]
    [nido.platform.task-args :as task-args]
    [nido.review.stages :as stages]
    [nido.review.tree :as tree]
@@ -324,8 +324,8 @@
    a line in the brief, not a failed brief."
   [path name]
   (try
-    (let [{:keys [exit out err]} (process/shell {:out :string :err :string :continue true}
-                                                "notion" "file" "upload" path "--name" name "-f" "json")]
+    (let [{:keys [exit out err]} (launch/sh! {:timeout-ms 300000} ; an upload over the network
+                                             "notion" "file" "upload" path "--name" name "-f" "json")]
       (if-not (zero? exit)
         {:error (let [e (str/trim (str err " " out))] (if (str/blank? e) (str "notion exited " exit) e))}
         (if-let [id (or (try (get (json/parse-string out) "id") (catch Exception _ nil))

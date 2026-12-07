@@ -8,10 +8,10 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [babashka.process :as p]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.state :as state]))
 
@@ -141,10 +141,14 @@
                           "Re-run with :force? true to delete."))
             :listed))))))
 
+(def ^:private vcs-ms
+  "The deadline of one jj or git command a sweep runs: a list, a forget, a prune."
+  600000)
+
 (defn- jj-out
   "jj's stdout in `dir` with the working copy left alone, or nil when jj refuses."
   [dir & args]
-  (let [r (apply p/shell {:dir (str dir) :out :string :err :string :continue true}
+  (let [r (launch/sh! {:dir (str dir) :timeout-ms vcs-ms}
                  "jj" "--ignore-working-copy" args)]
     (when (zero? (long (:exit r))) (:out r))))
 
@@ -186,7 +190,7 @@
   (when-let [names (dangling-workspaces repo-dir)]
     (when (or (empty? names) (apply jj-out repo-dir "workspace" "forget" names))
       (when-let [git-dir (some-> (jj-out repo-dir "git" "root") str/trim not-empty)]
-        (p/shell {:dir (str repo-dir) :out :string :err :string :continue true}
+        (launch/sh! {:dir (str repo-dir) :timeout-ms vcs-ms}
                  "git" "--git-dir" git-dir "worktree" "prune"))
       names)))
 

@@ -1,12 +1,17 @@
 (ns nido.platform.process
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
-   [nido.platform.io :as io]))
+   [nido.platform.io :as io]
+   [nido.platform.launch :as launch]))
+
+(def ^:private probe-ms
+  "The deadline of a trivial probe this namespace shells out to (kill, ps, sysctl, busctl,
+   systemctl show)."
+  30000)
 
 (def ^:private live-children
   "Agent processes this JVM started and is still waiting on.
@@ -134,8 +139,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :int] :boolean]}
   process-alive? [pid]
-  (zero? (:exit (shell {:continue true :out :string :err :string}
-                       "kill" "-0" (str pid)))))
+  (zero? (:exit (launch/sh! {:timeout-ms probe-ms} "kill" "-0" (str pid)))))
 
 (defn ^{:malli/schema [:=> [:cat :int] [:or :int [:enum :gone :unknown]]]}
   process-started
@@ -154,11 +158,11 @@
 (defn ^{:malli/schema [:=> [:cat :int] :any]}
   stop-process! [pid]
   (when (process-alive? pid)
-    (shell {:continue true} "kill" (str pid))
+    (launch/sh! {:timeout-ms probe-ms :out :inherit :err :inherit} "kill" (str pid))
     (loop [attempt 0]
       (cond
         (not (process-alive? pid)) :stopped
-        (>= attempt 20) (do (shell {:continue true} "kill" "-9" (str pid)) :killed)
+        (>= attempt 20) (do (launch/sh! {:timeout-ms probe-ms :out :inherit :err :inherit} "kill" "-9" (str pid)) :killed)
         :else (do (Thread/sleep 100) (recur (inc attempt)))))))
 
 (defn- kill-pg!
@@ -167,8 +171,7 @@
    pgid doesn't reach the user's terminal — that condition is normal at
    teardown and is reported via the return value instead."
   [signal pgid]
-  (:exit (shell {:continue true :out :string :err :string}
-                "kill" (str "-" signal) "--" (str "-" pgid))))
+  (:exit (launch/sh! {:timeout-ms probe-ms} "kill" (str "-" signal) "--" (str "-" pgid))))
 
 (defn ^{:malli/schema [:=> [:cat :int] :any]}
   stop-process-group!
@@ -523,8 +526,7 @@
    Returns nil if the pid is missing or ps fails."
   [pid]
   (when (pos-int? pid)
-    (let [{:keys [exit out]} (shell {:continue true :out :string :err :string}
-                                    "ps" "-o" "rss=" "-p" (str pid))]
+    (let [{:keys [exit out]} (launch/sh! {:timeout-ms probe-ms} "ps" "-o" "rss=" "-p" (str pid))]
       (when (zero? exit)
         (some-> out str/trim parse-long (* 1024))))))
 
@@ -557,8 +559,7 @@
     (if-let [proc (read-proc "/proc/loadavg")]
       ;; `0.52 0.58 0.59 1/1234 5678` — the first field.
       (some-> (re-find #"^\d+\.\d+" (str/trim proc)) parse-double)
-      (let [{:keys [exit out]} (shell {:continue true :out :string :err :string}
-                                      "/usr/sbin/sysctl" "-n" "vm.loadavg")]
+      (let [{:keys [exit out]} (launch/sh! {:timeout-ms probe-ms} "/usr/sbin/sysctl" "-n" "vm.loadavg")]
         (when (zero? exit)
           ;; `{ 1.83 2.05 2.11 }` — braces and all, so take the first numeric field.
           (some-> (re-find #"\d+\.\d+" (str out)) parse-double))))
@@ -596,7 +597,7 @@
           {:id id :began-at (str (java.time.Instant/ofEpochSecond (parse-long sec)))}))
       ;; By absolute path: the daemon runs under launchd, whose PATH has no /usr/sbin, and a
       ;; bare `sysctl` there reads as an unknown boot — every reboot then went unrecorded.
-      (let [sysctl (fn [k] (:out (shell {:out :string :err :string} "/usr/sbin/sysctl" "-n" k)))
+      (let [sysctl (fn [k] (:out (launch/sh! {:timeout-ms probe-ms :check? true} "/usr/sbin/sysctl" "-n" k)))
             sec    (second (re-find #"sec = (\d+)" (sysctl "kern.boottime")))
             id     (str/trim (str (sysctl "kern.bootsessionuuid")))]
         (when (and sec (seq id))
@@ -839,7 +840,7 @@
    answered. Through busctl, the manager's own client: nothing here links a D-Bus library."
   [method sig & args]
   (try
-    (zero? (:exit (apply shell {:continue true :out :string :err :string}
+    (zero? (:exit (launch/sh! {:timeout-ms probe-ms}
                          (into ["busctl" "--user" "call" "org.freedesktop.systemd1"
                                 "/org/freedesktop/systemd1" "org.freedesktop.systemd1.Manager"
                                 method sig]
@@ -865,13 +866,8 @@
    (when systemd-run
      (try
        (when (ensure-jobs-slice!)
-         (let [p (-> (ProcessBuilder. ^java.util.List (conj (placement-argv systemd-run :job limits nil) "true"))
-                     (.redirectErrorStream true)
-                     (.redirectOutput java.lang.ProcessBuilder$Redirect/DISCARD)
-                     (.start))]
-           (if (and (.waitFor p 10 java.util.concurrent.TimeUnit/SECONDS) (zero? (.exitValue p)))
-             true
-             (do (.destroyForcibly p) false))))
+         (zero? (:exit (launch/sh! {:timeout-ms 10000 :err :out}
+                                   (conj (placement-argv systemd-run :job limits nil) "true")))))
        (catch Exception _ false)))))
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
@@ -920,8 +916,8 @@
    answers the same from a login session's scope as from inside the manager's own tree."
   [unit]
   (try
-    (let [{:keys [exit out]} (shell {:continue true :out :string :err :string}
-                                    "systemctl" "--user" "show" "-p" "ControlGroup" "--value" unit)
+    (let [{:keys [exit out]} (launch/sh! {:timeout-ms probe-ms}
+                                         "systemctl" "--user" "show" "-p" "ControlGroup" "--value" unit)
           cg (str/trim (str out))]
       (when (and (zero? exit) (str/starts-with? cg "/")) cg))
     (catch Exception _ nil)))

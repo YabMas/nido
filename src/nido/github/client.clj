@@ -2,15 +2,15 @@
   "Thin wrappers over the `gh` CLI. `sh!` is a redef seam so tests stub
    invocations. Uses the machine's existing `gh` auth (no nido-owned token)."
   (:require
-   [babashka.process :as p]
    [cheshire.core :as json]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [nido.platform.launch :as launch]))
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   sh!
   "Shell out to gh. Returns {:exit :out :err}. Wrapped so tests can stub."
   [args]
-  (p/sh args))
+  (launch/sh! {:timeout-ms 120000} args))
 
 (defn- auth-error? [err]
   (boolean (and err (re-find #"(?i)auth" err))))

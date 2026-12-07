@@ -1,10 +1,10 @@
 (ns nido.session.services.postgresql
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.context :as ctx]
    [nido.session.service :as service]
@@ -12,6 +12,14 @@
    [nido.session.state :as state])
   (:import
    [java.util.zip CRC32]))
+
+(def ^:private probe-ms 30000)
+(def ^:private pg-ms
+  "The deadline of a psql, initdb, createdb, dropdb or pg_ctl stop call."
+  300000)
+(def ^:private copy-ms
+  "The deadline of a PGDATA copy (a full one where there is no copy-on-write) or a baseline dump load."
+  14400000)
 
 (defn- keg-bin-dirs
   "The bin directories of Homebrew postgresql kegs under `opt-dir`."
@@ -36,7 +44,7 @@
   "The directory holding initdb: from PATH, else a Homebrew keg, else a Debian-layout
    /usr/lib/postgresql/<major>/bin with the highest major first. Throws when there is none."
   []
-  (let [result (shell {:continue true :out :string :err :string} "which" "initdb")]
+  (let [result (launch/sh! {:timeout-ms probe-ms} "which" "initdb")]
     (if (zero? (:exit result))
       (str (fs/parent (str/trim (:out result))))
       (let [candidates (concat (keg-bin-dirs "/opt/homebrew/opt")
@@ -84,7 +92,7 @@
         sql-path (str (fs/path project-dir file))
         checksum (flyway-checksum sql-path)]
     (core/log-step (str "Loading baseline: " file))
-    (let [result (shell {:continue true :out :string :err :string}
+    (let [result (launch/sh! {:timeout-ms copy-ms}
                         (pg-cmd bin-dir "psql")
                         "-h" "127.0.0.1" "-p" (str pg-port) "-U" db-user "-d" db-name
                         "-f" sql-path)]
@@ -104,7 +112,7 @@
                           " 'V" version "__" description ".sql', "
                           checksum ", '" db-user "', 0, true);")
           sql (str search-path-sql insert-sql)
-          result (shell {:continue true :out :string :err :string}
+          result (launch/sh! {:timeout-ms pg-ms}
                         (pg-cmd bin-dir "psql")
                         "-h" "127.0.0.1" "-p" (str pg-port) "-U" db-user "-d" db-name
                         "-c" sql)]
@@ -125,7 +133,7 @@
   [bin-dir data-dir db-user locale]
   (when-not (fs/exists? (str (fs/path data-dir "PG_VERSION")))
     (core/log-step (str "Initializing PostgreSQL data directory at " data-dir))
-    (let [result (shell {:continue true :out :string :err :string}
+    (let [result (launch/sh! {:timeout-ms pg-ms}
                         (pg-cmd bin-dir "initdb")
                         "-D" data-dir
                         "--auth" "trust"
@@ -155,13 +163,13 @@
    full copy fails."
   [source target]
   (core/log-step "Cloning template PGDATA (copy-on-write)")
-  (let [cow (apply shell {:continue true :out :string :err :string}
+  (let [cow (launch/sh! {:timeout-ms copy-ms}
                    (conj (cow-copy-args) (str source) (str target)))]
     (when-not (zero? (:exit cow))
       (when (fs/exists? target) (fs/delete-tree target))
       (core/log-step (str "Copy-on-write clone unavailable here (" (str/trim (str (:err cow)))
                           "); taking a full copy of PGDATA instead"))
-      (let [full (shell {:continue true :out :string :err :string}
+      (let [full (launch/sh! {:timeout-ms copy-ms}
                         "cp" "-R" (str source) (str target))]
         (when-not (zero? (:exit full))
           (throw (ex-info "Failed to clone PGDATA"
@@ -259,9 +267,11 @@
    ;; Placed as a session (`nido.platform.process/place`): the postmaster pg_ctl forks stays in
    ;; a scope of its own in nido-sessions.slice at rank 200, uncapped, whoever started it, owned
    ;; by the cluster (`cluster-owner`), so its home and id are read back from the scope's name.
-   (let [result (apply shell {:continue true :out :string :err :string :shutdown nil
-                              :extra-env {"LC_ALL" "en_US.UTF-8"
-                                          "LANG"   "en_US.UTF-8"}}
+   ;; pg_ctl itself is a bounded call; the postmaster it forks leaves the call's tree for the
+   ;; scope `place` names, so the call's end never ends it.
+   (let [result (launch/sh! {:timeout-ms (* 5 60 1000)
+                             :env {"LC_ALL" "en_US.UTF-8"
+                                   "LANG"   "en_US.UTF-8"}}
                        (concat (proc/place :session {} (cluster-owner data-dir))
                                [(pg-cmd bin-dir "pg_ctl")
                                 "start" "-D" data-dir
@@ -291,11 +301,6 @@
    PGDATAs (e.g. CI step work-dirs under `~/.nido/state/<…>/runs/<…>/
    steps/<…>/work/pg-data/`); pass `/tmp` (or any short writable dir)
    for those callers.
-
-   :shutdown nil disables the destroy-tree JVM shutdown hook
-   babashka.process/shell registers by default — pg_ctl exits as soon as
-   the postmaster is ready, but that postmaster is meant to outlive bb,
-   and the hook hangs the bb process trying to manage it at exit.
 
    `server-settings` (name → value) are passed as `-c` flags, so they hold for
    this start whatever the cloned postgresql.conf says.
@@ -391,7 +396,7 @@
 (defn- pg-ctl-stop-mode!
   "Run `pg_ctl stop -m <mode>` and wait for the postmaster to exit. True iff it did."
   [bin-dir data-dir mode]
-  (zero? (:exit (shell {:continue true :out :string :err :string}
+  (zero? (:exit (launch/sh! {:timeout-ms pg-ms}
                        (pg-cmd bin-dir "pg_ctl")
                        "stop" "-D" data-dir "-m" mode "-w" "-t" (str stop-wait-secs)))))
 
@@ -492,7 +497,7 @@
    client is connected to db-name."
   [bin-dir pg-port db-user db-name]
   (core/log-step (str "Dropping database '" db-name "' (if exists)..."))
-  (let [result (shell {:continue true :out :string :err :string}
+  (let [result (launch/sh! {:timeout-ms pg-ms}
                       (pg-cmd bin-dir "dropdb")
                       "--if-exists"
                       "-h" "127.0.0.1" "-p" (str pg-port) "-U" db-user db-name)]
@@ -505,7 +510,7 @@
    raw schema/extensions. Skipped when starting from a cloned template."
   [{:keys [bin-dir pg-port db-user db-name schema extensions baseline project-dir]}]
   (core/log-step (str "Creating database '" db-name "'..."))
-  (let [result (shell {:continue true :out :string :err :string}
+  (let [result (launch/sh! {:timeout-ms pg-ms}
                       (pg-cmd bin-dir "createdb")
                       "-h" "127.0.0.1" "-p" (str pg-port) "-U" db-user db-name)]
     (when-not (zero? (:exit result))
@@ -525,7 +530,7 @@
                                      "EXCEPTION WHEN OTHERS THEN RAISE NOTICE '"
                                      ext " not available: %', SQLERRM; END $$;")))
             psql-cmd (str schema-sql ext-sql)
-            result (shell {:continue true :out :string :err :string}
+            result (launch/sh! {:timeout-ms pg-ms}
                           (pg-cmd bin-dir "psql")
                           "-h" "127.0.0.1" "-p" (str pg-port) "-U" db-user "-d" db-name
                           "-c" psql-cmd)]

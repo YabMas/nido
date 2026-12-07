@@ -15,10 +15,10 @@
   (:refer-clojure :exclude [reset!])
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.service :as service]
    [nido.session.services.postgresql :as pg]
@@ -123,7 +123,7 @@
     (start! bin-dir project-name max-connections settings)))
 
 (defn- psql! [port db-user db-name sql]
-  (let [result (shell {:continue true :out :string :err :string}
+  (let [result (launch/sh! {:timeout-ms 300000}
                       (pg/pg-cmd (pg/find-pg-bin-dir) "psql")
                       "-h" "127.0.0.1" "-p" (str port) "-U" db-user "-d" db-name
                       "-v" "ON_ERROR_STOP=1" "-At" "-c" sql)]

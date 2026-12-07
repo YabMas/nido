@@ -161,9 +161,25 @@
   (Operation start-tethered!
     "Start a process tied to the calling process's lifetime, with no recorder port asked and in no Enclosure, ended with every process under it when the caller ends; offered to the desk alone, on a machine that holds no clutch. Answers its pid and the streams piped back to the caller, or that the host refused to start it."
     {:signature [:=> [:catn [:argv [:sequential :string]] [:streams Streams]] Tethered]})
+  (Operation operator-enclosure
+    "Its clutch's operator Enclosure, as the process's composition root gives it — of class :operator, owned by the :operator Owner its clutch's core store records — for an owned process a person's verb or the dashboard starts past itself; refused, by a throw, where no root gave one."
+    {:signature [:=> [:catn] enclosure/Enclosure]})
   (Operation exit-of
     "How a service Attempt or an owned process ended, from the exit record its wrapper kept."
     {:signature [:=> [:catn [:kept :string]] Exit]})
   (Operation call!
     "Run a short command to its end or its deadline, inside the caller's enclosure."
-    {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]}))
+    {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]})
+  (Operation sh!
+    "A bounded call answered as an exit and its output whatever became of it, for a caller that reads nothing else: a deadline that ended it reads exit 124, a start the host refused exit 127, each with why on its stderr; asked to check, any exit but 0 throws."
+    {:signature [:=> [:catn [:opts :map] [:argv [:* :any]]]
+                 [:map [:exit :int] [:out :string] [:err :string]]]
+     :delegates [call!]})
+  (Operation argv-in
+    "The argv that runs `argv` in directory `dir` with `env` added to the environment it inherits (a nil value removing the variable), for a start that takes neither — an owned process's."
+    {:signature [:=> [:catn [:dir [:maybe :string]] [:env [:maybe :map]] [:argv [:sequential :string]]]
+                 [:vector :string]]})
+  (Operation exec!
+    "Replace the calling process with a command run in a directory: no process starts, so it stays in the caller's Enclosure — a person's terminal hand-off to an agent."
+    {:signature [:=> [:catn [:argv [:sequential :string]] [:dir [:maybe :string]]] :any]
+     :delegates [argv-in]}))

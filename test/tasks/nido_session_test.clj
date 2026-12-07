@@ -6,6 +6,7 @@
    [nido.coordinator.record.workstream]
    [nido.coordinator.work :as work]
    [nido.coordinator.record.session-events :as session-events]
+   [nido.platform.launch]
    [nido.session.casualties :as casualties]
    [nido.session.fleet :as fleet]
    [nido.session.lifecycle :as lifecycle]
@@ -214,8 +215,8 @@
                     lifecycle/warp?              (constantly true)
                     lifecycle/up!                (fn [s o] (swap! calls conj [:up s (:project o)]))
                     lifecycle/spawn-tab!         (fn [s o] (swap! calls conj [:tab s o]))
-                    babashka.process/shell       (fn [opts & cmd]
-                                                   {:exit 0 :out (if (str/ends-with? (:dir opts) "conflicted") "xyz" "")})
+                    nido.platform.launch/sh!     (fn [opts & cmd]
+                                                   {:exit 0 :err "" :out (if (str/ends-with? (str (:dir opts)) "conflicted") "xyz" "")})
                     fs/exists?                   (fn [p & _] (or (str/ends-with? (str p) ".jj") (.exists (java.io.File. (str p)))))]
         (with-redefs-fn {#'task/running-conversations (constantly {"c-quiz" {:cwd "/running"}})} f))
       (finally (fs/delete-tree tmp)))))

@@ -4,11 +4,11 @@
    manifest + agent-readable digest to <out-dir>."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.edn :as edn]
    [clojure.string :as str]
    [nido.platform.io :as io]
+   [nido.platform.launch :as launch]
    [nido.notion.client :as notion]
    [nido.transcribe.loom :as loom]))
 
@@ -61,14 +61,15 @@
     (when (= 200 (:status resp))
       (json/parse-string (:body resp) true))))
 
+(def ^:private media-ms
+  "The deadline of a bb task run over a ticket's media (download, ffmpeg, whisper)."
+  14400000)
+
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   shell-bb-task
   "Shell-out to a bb task. Returns {:exit :out :err}. Redef seam."
   [args]
-  (let [proc @(p/process args {:out :string :err :string})]
-    {:exit (:exit proc)
-     :out  (str (:out proc))
-     :err  (str (:err proc))}))
+  (launch/sh! {:timeout-ms media-ms} args))
 
 (defn- short-id [url]
   (let [id (or (loom/extract-video-id url)

@@ -21,7 +21,8 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.core.domain :as d]
-            [nido.platform.clutch :as clutch]))
+            [nido.platform.clutch :as clutch]
+            [nido.platform.launch :as launch]))
 
 (def ^:private default-timeout-ms
   "How long one call of the session verb may take before the attempt is recorded failed. A cold
@@ -58,13 +59,10 @@
 (defn- run-verb!
   "Run `argv`, bounded by `timeout-ms`: {:exit :out}, exit nil when it timed out."
   [argv timeout-ms]
-  (let [pb (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true)
-             (-> .environment (.putAll (clutch/child-env))))
-        p (.start pb)
-        out (future (slurp (.getInputStream p)))
-        done? (.waitFor p timeout-ms java.util.concurrent.TimeUnit/MILLISECONDS)]
-    (when-not done? (.destroyForcibly (.toHandle p)) (.destroyForcibly p))
-    {:exit (when done? (.exitValue p)) :out (deref out 5000 "")}))
+  (let [r (launch/call! argv {:timeout-ms timeout-ms :err :out :env (clutch/child-env)})]
+    (cond (:timed-out r)   {:exit nil :out ""}
+          (:not-started r) (throw (ex-info (str "could not start " (first argv) ": " (:message r)) r))
+          :else            (select-keys r [:exit :out]))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :map]} outcome-command
   "The keyed command recording attempt `a`'s outcome, from the verb's run `r` ({:exit :out})."

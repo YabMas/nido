@@ -18,11 +18,11 @@
    nido drives declare no design at all, and a seam that reported them as broken would be
    switched off within a week — after which it would not be there for the projects that do."
   (:require [babashka.fs :as fs]
-            [babashka.process :as process]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.platform.admission :as admission]
             [nido.platform.clutch :as clutch]
+            [nido.platform.launch :as launch]
             [nido.platform.process :as proc]
             [nido.platform.project :as project])
   (:import [java.nio.channels FileChannel]
@@ -113,6 +113,26 @@
   (concat (proc/place :job {:memory-max fukan-memory-max} {:kind :fukan :parts [(str verb) (str worktree)]})
           cmd [verb] flags))
 
+(def ^:dynamic *runner*
+  "The job port: (fn [argv {:dir :env :timeout-ms}]) running a fukan process to its end as a
+   :fukan-check Job — owned by the calling Job, else its clutch's operator — answered as
+   platform-launch's CallResult. The Design band reaches no job-client, so it arrives here, bound
+   by every composition root that checks a design (bb.edn's :init). Unbound, no fukan process
+   starts: a check never runs as no Job by omission [jobs-by-type]."
+  nil)
+
+(defn- run-check!
+  "Run fukan `argv` in `dir` for at most `timeout-ms` through the job port: its {:exit :out :err},
+   or `::timeout` once its budget ended it. A check that could not be started answers exit -1 with
+   why on :err."
+  [argv dir timeout-ms]
+  (let [r (if-let [f *runner*]
+            (f (vec argv) {:dir (str dir) :timeout-ms timeout-ms})
+            {:not-started true :message "no job port is bound in this process: a fukan check runs only as a Job"})]
+    (cond (:timed-out r)   ::timeout
+          (:not-started r) {:exit -1 :out "" :err (str (:message r))}
+          :else            r)))
+
 (defn- run-fukan
   "Run one fukan verb over `worktree`, once the memory admission gate admits it, or `::timeout`.
    The verb is appended to the configured `:cmd`, so a project that consumes fukan differently
@@ -121,11 +141,8 @@
   [{:keys [cmd]} worktree verb flags timeout-ms]
   ;; Under a lease of the fukan kind, taken inside the launched process: a reading waits there
   ;; for memory measured to fit it, and its budget counts the wait.
-  (let [argv (admission/wrap-command :fukan (vec (fukan-argv cmd (str worktree) verb flags)))
-        proc (process/process argv {:dir (str worktree) :out :string :err :string})
-        done (deref proc timeout-ms ::timeout)]
-    (when (= ::timeout done) (process/destroy-tree proc))
-    (or (and (= ::timeout done) ::timeout) done)))
+  (run-check! (admission/wrap-command :fukan (vec (fukan-argv cmd (str worktree) verb flags)))
+              worktree timeout-ms))
 
 (defn- unrendered-message
   "Why a render that ran out of time did, and what to do about it.
@@ -212,14 +229,9 @@
    `revision-timeout-ms` or could not start."
   ([argv dir] (run-quietly argv dir nil))
   ([argv dir extra-env]
-   (try
-    (let [proc (process/process (vec argv) (cond-> {:dir (str dir) :out :string :err :string}
-                                             extra-env (assoc :extra-env extra-env)))
-          done (deref proc revision-timeout-ms ::timeout)]
-      (if (= ::timeout done)
-        (do (process/destroy-tree proc) nil)
-        done))
-    (catch Exception _ nil))))
+   (let [r (launch/call! (vec argv) (cond-> {:dir (str dir) :timeout-ms revision-timeout-ms}
+                                      extra-env (assoc :env extra-env)))]
+     (when (:exit r) r))))
 
 (defn- unread!
   "Throw that `what` could not be read, with the stderr of `out` when it has one."
@@ -601,10 +613,8 @@
   [design worktree ns-name]
   (when-let [argv (load-cmd design)]
     ;; A fukan process like any reading: started only once a :fukan lease admits it.
-    (let [proc (process/process (admission/wrap-command :fukan (conj (vec argv) (str "(require '" ns-name ")")))
-                                {:dir (str worktree) :out :string :err :string})
-          done (deref proc load-trace-timeout-ms ::timeout)]
-      (when (= ::timeout done) (process/destroy-tree proc))
+    (let [done (run-check! (admission/wrap-command :fukan (conj (vec argv) (str "(require '" ns-name ")")))
+                           worktree load-trace-timeout-ms)]
       (when (and (not= ::timeout done) (not (zero? (long (:exit done)))))
         (let [lines (->> (str/split-lines (str (:err done)))
                          (remove #(str/starts-with? % "WARNING:"))
@@ -790,7 +800,7 @@
     (try
       (spit (str a) before)
       (spit (str b) after)
-      (let [{:keys [exit out]} (process/shell {:out :string :err :string :continue true}
+      (let [{:keys [exit out]} (launch/sh! {:timeout-ms 60000}
                                               "diff" "-u"
                                               "--label" "the design at the base"
                                               "--label" "the design on this branch"

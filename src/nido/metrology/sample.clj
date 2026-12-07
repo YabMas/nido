@@ -21,10 +21,10 @@
    killed at its limit among them — yields no point, never a zero."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.platform.presence :as presence]
    [nido.platform.process :as proc]))
 
@@ -1030,14 +1030,10 @@
    laid over this process's environment; a nil value removes the key."
   [argv & [{:keys [env partial-ok? limit-ms]}]]
   (try
-    (let [env (reduce-kv (fn [m k v] (if (nil? v) (dissoc m k) (assoc m k v)))
-                         (into {} (System/getenv)) (or env {}))
-          pr (p/process argv {:out :string :err :string :env env})
-          r (deref pr (long (or limit-ms 10000)) ::overran)]
-      (if (= ::overran r)
-        (do (p/destroy-tree pr) nil)
-        (when (or (zero? (:exit r)) (and partial-ok? (not (str/blank? (:out r)))))
-          (:out r))))
+    (let [r (launch/call! (mapv str argv) {:timeout-ms (long (or limit-ms 10000)) :env env})]
+      (when (and (:exit r)
+                 (or (zero? (:exit r)) (and partial-ok? (not (str/blank? (:out r))))))
+        (:out r)))
     (catch Exception _ nil)))
 
 (defn- concurrently

@@ -8,6 +8,7 @@
    [nido.coordinator.control.release]
    [nido.core.release :as release]
    [nido.platform.clutch :as clutch]
+   [nido.platform.launch]
    [nido.platform.process]
    [tasks.nido-core :as nido-core]))
 
@@ -305,11 +306,11 @@
 
 (defn- run-update [co upgrade-exit]
   (let [ran (atom nil) code (atom nil)
-        out (with-redefs [babashka.process/shell (let [real babashka.process/shell]
-                                                   (fn [opts & args]
-                                                     (if (some #{"nido:core:upgrade"} args)
-                                                       (do (reset! ran (:dir opts)) {:exit upgrade-exit})
-                                                       (apply real opts args))))]
+        out (with-redefs [nido.platform.launch/sh! (let [real nido.platform.launch/sh!]
+                                                     (fn [opts & args]
+                                                       (if (some #{"nido:core:upgrade"} args)
+                                                         (do (reset! ran (:dir opts)) {:exit upgrade-exit :out "" :err ""})
+                                                         (apply real opts args))))]
               (with-out-str (reset! code (#'nido-core/update* co))))]
     {:out out :code @code :upgraded-in @ran}))
 

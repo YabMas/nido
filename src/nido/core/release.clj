@@ -34,6 +34,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
+            [nido.platform.launch :as launch]
             [nido.platform.process :as proc]))
 
 ;; ── where it lives ───────────────────────────────────────────────────────────
@@ -74,10 +75,7 @@
 ;; ── the health gate ──────────────────────────────────────────────────────────
 
 (defn- answers? [argv]
-  (try (let [p (.start (doto (ProcessBuilder. ^java.util.List argv) (.redirectErrorStream true)
-                         (-> .environment (.putAll (clutch/child-env)))))]
-         (future (slurp (.getInputStream p)))
-         (and (.waitFor p 120 java.util.concurrent.TimeUnit/SECONDS) (zero? (.exitValue p))))
+  (try (= 0 (:exit (launch/call! (vec argv) {:timeout-ms 120000 :err :out :env (clutch/child-env)})))
        (catch Exception _ false)))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} gate
@@ -206,8 +204,8 @@
     (let [f (io/file "/proc/sys/kernel/random/boot_id")
           raw (if (.exists f)
                 (slurp f)
-                (let [p (.start (ProcessBuilder. ^java.util.List ["/usr/sbin/sysctl" "-n" "kern.bootsessionuuid"]))]
-                  (slurp (.getInputStream p))))]
+                (let [r (launch/call! ["/usr/sbin/sysctl" "-n" "kern.bootsessionuuid"] {:timeout-ms 30000})]
+                  (str (:out r))))]
       (not-empty (str/trim raw)))
     (catch Exception _ nil)))
 

@@ -34,12 +34,15 @@
    two running at once in one process would see each other's redefinitions."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.string :as str]
    [clojure.test :as t]
+   [nido.boot.jobs :as jobs]
+   [nido.coordinator.agent :as agent]
    [nido.core.client :as client]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
+   [nido.platform.enclosure :as enclosure]
+   [nido.platform.launch :as launch]
    [nido.platform.io :as io]
    [nido.platform.config :as config]
    [nido.platform.process :as process]
@@ -222,9 +225,12 @@
   "The whole environment a child of the suite in `machine` runs in: this process's, without the
    turn's, with `env` over it — answered whole through test-slot's isolated-env, so it names no
    hold and a slot of its own inside the child's machine directory, and nothing a test runs
-   reaches the machine's slot or this run's hold."
+   reaches the machine's slot or this run's hold. It names the in-process core (`client/local-env`),
+   so no process the child or a test starts — a `bb nido:test` it runs included — speaks to a daemon."
   [machine env]
-  (test-slot/isolated-env (merge (apply dissoc (into {} (System/getenv)) turn-env) env)
+  (test-slot/isolated-env (merge (apply dissoc (into {} (System/getenv)) turn-env)
+                                 {client/local-env "1"}
+                                 env)
                           (str (fs/path machine "test-slot"))))
 
 (def ^:private default-shards
@@ -395,6 +401,37 @@
   (try (fs/delete-tree machine) (catch Exception _ nil))
   (process/release-ports! machine))
 
+(def ^:private suite-budget
+  "How long one child of the suite — a bb shard or the JVM suite — may run as its Job."
+  "2h")
+
+(defn- suite-job!
+  "Run `argv` in `dir` with the whole environment `env` — every variable of this process's it does
+   not name removed — as a :test-suite Job, opened through the job-client under the calling Job,
+   else its clutch's operator, its stdout and stderr into `out`. Answers a future of its exit code
+   (-1 with why written to `out` when its Job did not run to an exit) and a promise delivered the
+   Enclosure its Attempt runs in, which `stop-child!` ends."
+  [argv dir env out]
+  (let [enc  (promise)
+        full (merge (zipmap (keys (System/getenv)) (repeat nil)) env)]
+    {:enclosure enc
+     :run (future
+            (try
+              (let [a (agent/launch! {:argv (mapv str argv) :cwd (str dir) :env full :job-type :test-suite
+                                      :or-operator? true :quiet? true :tell-job? false
+                                      :fresh-log? true :out-file out :err-file (str out ".err")
+                                      :budget suite-budget
+                                      :on-start #(deliver enc (:enclosure %))})
+                    err (try (slurp (str out ".err")) (catch Exception _ ""))]
+                (when (seq err) (spit out err :append true))
+                (case (:answer a)
+                  :succeeded 0
+                  :ended (if (= :exited (get-in a [:outcome :ended]))
+                           (get-in a [:outcome :exit])
+                           (do (spit out (str "\nits Job ended " (name (:state a)) "\n") :append true) -1))
+                  (do (spit out (str "\nits Job did not run: " (pr-str a) "\n") :append true) -1)))
+              (finally (deliver enc nil))))}))
+
 (defn- start-bb-shard!
   "Start one bb shard over `nses` in `child`, its stdout and stderr into one file of its machine
    directory, read whole once it exits."
@@ -403,11 +440,11 @@
         tf  (str (fs/path (:machine child) "timings.edn"))]
     (assoc child
            :out out :timings-file tf :nses nses
-           :proc (p/process {:dir root :env (suite-env (:machine child) (assoc (:env child) timings-out-env tf))
-                             :out :write :out-file (fs/file out) :err :out}
-                            "bb" (str "-Djava.io.tmpdir=" (:tmp child))
-                            "--config" (str (fs/path root "bb.edn")) "nido:test"
-                            ":namespaces" (pr-str (vec nses))))))
+           :proc (suite-job! ["bb" (str "-Djava.io.tmpdir=" (:tmp child))
+                              "--config" (str (fs/path root "bb.edn")) "nido:test"
+                              ":namespaces" (pr-str (vec nses))]
+                             root (suite-env (:machine child) (assoc (:env child) timings-out-env tf))
+                             out))))
 
 (defn- jvm-namespaces
   "What the JVM suite runs: nil for all of it (narrowed by `only` alone), the named namespaces it
@@ -427,12 +464,11 @@
   (let [out (str (fs/path (:machine child) "out.log"))]
     (assoc child
            :out out
-           :proc (apply p/process {:dir root :env (suite-env (:machine child) (:env child))
-                                   :out :write :out-file (fs/file out) :err :out}
-                        "clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"
-                        (cond
-                          nses (mapcat (fn [n] ["-n" (str n)]) nses)
-                          only ["-r" (str "^" (java.util.regex.Pattern/quote only) ".*")])))))
+           :proc (suite-job! (into ["clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"]
+                                   (cond
+                                     nses (mapcat (fn [n] ["-n" (str n)]) nses)
+                                     only ["-r" (str "^" (java.util.regex.Pattern/quote only) ".*")]))
+                             root (suite-env (:machine child) (:env child)) out))))
 
 (defn- counts
   "The tests, assertions, failures and errors a child's output reports, summed over every
@@ -450,18 +486,13 @@
   10000)
 
 (defn- stop-child!
-  "End `proc` and every process below it that is still there, and wait for it to exit: asked
-   first, by force once child-stop-wait-ms has passed. A process its child detached from the tree
-   before this runs is not reached."
+  "End the child Job `proc` — its Enclosure, and with it every process in it — and wait for its
+   Job to end, for at most child-stop-wait-ms past the Enclosure's end."
   [proc]
-  (let [^Process jp (:proc proc)]
-    (when (.isAlive jp)
-      (p/destroy-tree proc))
-    (when-not (.waitFor jp child-stop-wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)
-      (doseq [d (iterator-seq (.iterator (.descendants (.toHandle jp))))]
-        (.destroyForcibly d))
-      (.destroyForcibly jp)
-      (.waitFor jp))))
+  (when-not (realized? (:run proc))
+    (when-let [enc (deref (:enclosure proc) child-stop-wait-ms nil)]
+      (enclosure/end! launch/call! enc))
+    (deref (:run proc) child-stop-wait-ms nil)))
 
 (defn- release!
   "Let go of everything `h` holds, once: end every child process and wait for each to exit, then
@@ -523,8 +554,8 @@
                                        :label "JVM suite")))
                 ;; each child's time is taken as it exits, not as this thread reaches it
                 waits   (mapv (fn [{:keys [proc]}]
-                                (future (let [r (deref proc)]
-                                          {:exit (:exit r) :ms (- (System/currentTimeMillis) t0)})))
+                                (future (let [exit (deref (:run proc))]
+                                          {:exit exit :ms (- (System/currentTimeMillis) t0)})))
                               started)
                 done    (mapv (fn [c w] (merge c @w)) started waits)
                 wall    (- (System/currentTimeMillis) t0)
@@ -685,13 +716,19 @@
 
 (defn- run-argv
   "Run `argv` in `dir` holding the slot, with the hold — and the clutch this process acts for —
-   added to its environment. Answers its exit code."
+   added to its environment, as a :test-suite Job opened through the job-client under the calling
+   Job, else its clutch's operator, its output echoed as it runs. Answers its exit code: -1, saying
+   why, when its Job did not run to an exit."
   [dir argv]
   (holding (who dir (str/join " " argv))
            (fn [hold]
-             (:exit @(apply p/process {:dir (str dir) :inherit true
-                                       :extra-env (merge (clutch/child-env) (test-slot/hold-env hold))}
-                            argv)))))
+             (let [r ((jobs/command-runner :test-suite) (mapv str argv)
+                      {:dir (str dir) :env (merge (clutch/child-env) (test-slot/hold-env hold))
+                       :echo? true :timeout-ms (* 2 60 60 1000)})]
+               (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
+               (cond (:exit r)      (:exit r)
+                     (:timed-out r) (do (println "bb nido:test: its Job ran out of its budget") -1)
+                     :else          (do (println (str "bb nido:test: " (:message r))) -1))))))
 
 (defn- run-declared
   "Run the declared :test-command of the session `s` holding the slot, or refuse by name, running

@@ -19,10 +19,10 @@
    between the publish and the delete is fetched again and skipped by its id."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.edn :as edn]
    [clojure.string :as str]
-   [nido.platform.clutch :as clutch]))
+   [nido.platform.clutch :as clutch]
+   [nido.platform.launch :as launch]))
 
 (def ^:private kinds
   "The kinds of message the mothership takes up — each has a built-in trigger of the nido project."
@@ -109,13 +109,17 @@
 
 (defn- sh-quote [s] (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
+(def ^:private ssh-ms
+  "The deadline of one ssh command against a remote's outbox."
+  300000)
+
 (defn- ssh!
   "Run the command line `command` on ssh host `host` — in that user's login shell, whichever it is —
    answering {:exit :out :err}. Never prompts: a host that would ask for a password or an unknown
    key answers a non-zero exit instead."
   [host command]
-  (p/shell {:continue true :out :string :err :string :in ""}
-           "ssh" "-o" "BatchMode=yes" "-o" "ConnectTimeout=15" host command))
+  (launch/sh! {:timeout-ms ssh-ms :in ""}
+              "ssh" "-o" "BatchMode=yes" "-o" "ConnectTimeout=15" host command))
 
 (defn- remote-sh!
   "Run POSIX shell `script` on ssh host `host`, answering {:exit :out :err}. The script is handed to

@@ -1,10 +1,10 @@
 (ns nido.session.services.eval-test
   (:require
    [babashka.fs :as fs]
-   [babashka.process]
    [bencode.core]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
+   [nido.platform.launch]
    [nido.platform.process]
    [nido.session.services.eval :as eval]))
 
@@ -63,7 +63,7 @@
 ;; stdout content.
 
 (deftest eval-on-repl!-surfaces-flyway-remediation-as-the-thrown-message
-  (with-redefs [babashka.process/shell
+  (with-redefs [nido.platform.launch/sh!
                 (fn [_opts & _args] {:exit 0 :out flyway-out :err ""})]
     (let [ex (try (#'eval/eval-on-repl! "brian--feat-x" "brian" 12345 1000 "(start)")
                   nil
@@ -82,7 +82,7 @@
 ;; nothing actionable. It must, of course, not mis-suggest a cluster reset.
 
 (deftest eval-on-repl!-surfaces-the-cause-for-non-flyway-eval-errors
-  (with-redefs [babashka.process/shell
+  (with-redefs [nido.platform.launch/sh!
                 (fn [_opts & _args] {:exit 0 :out "Execution error (NullPointerException)." :err ""})]
     (let [ex (try (#'eval/eval-on-repl! "brian--feat-x" "brian" 12345 1000 "(start)")
                   nil
@@ -100,7 +100,7 @@
 ;; exit)" — same reason: the TUI renders only ex-message.
 
 (deftest eval-on-repl!-surfaces-the-cause-on-shell-failure
-  (with-redefs [babashka.process/shell
+  (with-redefs [nido.platform.launch/sh!
                 (fn [_opts & _args]
                   {:exit 1 :out "" :err "Connection refused to nREPL on port 12345"})]
     (let [ex (try (#'eval/eval-on-repl! "brian--feat-x" "brian" 12345 1000 "(start)")
@@ -159,7 +159,7 @@
   "{\"level\":\"INFO\",\"message\":\"Running Flyway migrations\",\"ns\":\"brian.server-components.migrations\"}")
 
 (deftest eval-on-repl!-reads-a-thrown-exception-from-stderr
-  (with-redefs [babashka.process/shell
+  (with-redefs [nido.platform.launch/sh!
                 (fn [_opts & _args] {:exit 0 :out boot-log-out :err flyway-err})]
     (let [ex (try (#'eval/eval-on-repl! "brian--feat-x" "brian" 12345 1000 "(start)")
                   nil
@@ -171,7 +171,7 @@
           "stderr travels with the failure"))))
 
 (deftest eval-on-repl!-passes-a-healthy-boot-that-warns-on-stderr
-  (with-redefs [babashka.process/shell
+  (with-redefs [nido.platform.launch/sh!
                 (fn [_opts & _args]
                   {:exit 0
                    :out ":started"
@@ -191,7 +191,7 @@
        "✋ Evaluation interrupted.\n"))
 
 (deftest eval-on-repl!-fails-an-eval-its-timeout-interrupted
-  (with-redefs [babashka.process/shell
+  (with-redefs [nido.platform.launch/sh!
                 (fn [_opts & _args] {:exit 0 :out timed-out-out :err ""})]
     (let [ex (try (#'eval/eval-on-repl! "brian--feat-x" "brian" 12345 180000 "(start)")
                   nil
@@ -214,7 +214,7 @@
    `jj-result` as the answer to any jj command. Returns [thrown jj-called?]."
   [project-dir jj-result]
   (let [jj-called? (atom false)]
-    (with-redefs [babashka.process/shell
+    (with-redefs [nido.platform.launch/sh!
                   (fn [_opts cmd & _args]
                     (if (= "jj" cmd)
                       (do (reset! jj-called? true) jj-result)
@@ -276,14 +276,14 @@
       (fs/set-posix-file-permissions exe "rwxr-xr-x")
       (with-redefs [fs/which (constantly nil)
                     fs/home  (constantly (fs/path home))
-                    babashka.process/shell
+                    nido.platform.launch/sh!
                     (fn [opts & args]
                       (reset! seen {:opts opts :args args})
                       {:exit 0 :out ":started" :err ""})]
         (#'eval/eval-on-repl! nil "brian" 12345 1000 "(start)"))
       (is (= exe (first (:args @seen))) "the script is run by its absolute path")
       (is (some #{(str (fs/parent exe))}
-                (str/split (get-in @seen [:opts :extra-env "PATH"]) #":"))
+                (str/split (get-in @seen [:opts :env "PATH"]) #":"))
           "the child's PATH carries the script's directory")
       (finally (fs/delete-tree home)))))
 

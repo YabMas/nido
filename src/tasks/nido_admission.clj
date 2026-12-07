@@ -19,6 +19,7 @@
    [clojure.pprint]
    [clojure.string :as str]
    [nido.platform.admission :as admission]
+   [nido.platform.launch :as launch]
    [nido.platform.task-args :as task-args]))
 
 (def ^:private wait-file-env "NIDO_ADMISSION_WAIT_FILE")
@@ -46,63 +47,81 @@
     (if (and g (<= 0 g admission/wrapper-end-grace-ms)) g admission/wrapper-end-grace-ms)))
 
 (defn- end-tree!
-  "Stop `p` and everything under it, as the wrapper is stopped: SIGTERM to the whole tree, then,
+  "Stop `h` and everything under it, as the wrapper is stopped: SIGTERM to the whole tree, then,
    past `grace-ms`, a kill to whatever lives on — and return only once none does, so the
    wrapper, whose end ends the lease and any lock it holds, never ends before the command."
-  [^Process p grace-ms]
-  (when (.isAlive p)
-    (let [tree     (cons (.toHandle p) (iterator-seq (.iterator (.descendants (.toHandle p)))))
+  [^java.lang.ProcessHandle h grace-ms]
+  (when (.isAlive h)
+    (let [tree     (cons h (iterator-seq (.iterator (.descendants h))))
           deadline (+ (System/currentTimeMillis) grace-ms)]
-      (doseq [^java.lang.ProcessHandle h tree] (.destroy h))
+      (doseq [^java.lang.ProcessHandle x tree] (.destroy x))
       (loop []
         (when (and (some #(.isAlive ^java.lang.ProcessHandle %) tree)
                    (< (System/currentTimeMillis) deadline))
           (Thread/sleep 100)
           (recur)))
-      (doseq [^java.lang.ProcessHandle h tree :when (.isAlive h)] (.destroyForcibly h))
-      (.waitFor p))))
+      (doseq [^java.lang.ProcessHandle x tree :when (.isAlive x)] (.destroyForcibly x))
+      (deref (.onExit h)))))
+
+(def ^:private unbounded-ms
+  "The deadline the wrapper's call runs under: none it would reach — the command's own bound is
+   its caller's, which ends the wrapper."
+  (* 365 24 3600 1000))
 
 (defn- run-holding!
-  "Run `argv` holding `lease`, with its process covered by it, and answer its exit code. A lease
-   the wrapper `owns?` ends with the command; one adopted from its caller's scope is the scope's
-   to end. A command that cannot be started at all answers 127, its reason as the last line on
-   stderr — what a caller reading the command's output reads as why it failed.
+  "Run `argv` holding `lease`, with its process covered by it, and answer its exit code: a call
+   through platform-launch inside the wrapper's own Enclosure, its streams this process's. A
+   lease the wrapper `owns?` ends with the command; one adopted from its caller's scope is the
+   scope's to end. A command that cannot be started at all answers 127, its reason as the last
+   line on stderr — what a caller reading the command's output reads as why it failed.
 
    The hook that ends the command's tree is in place before the command starts, and the start and
    the hook take one lock: a stop that lands as the command starts still ends it, never leaving it
    running past the wrapper, unleased. A stop before the start starts nothing."
   [lease argv owns? grace-ms]
   (hold-terminal-signals!)
-  (let [pb       (doto (ProcessBuilder. ^java.util.List (vec argv)) (.inheritIO))
-        env      (.environment pb)
-        _        (.remove env wait-file-env)
-        _        (.put env lease-env (:id lease))
-        guard    (Object.)
+  ;; The lock is taken before the call and let go by :on-start, which the call runs on this thread
+  ;; once the command has started: a hook that fires meanwhile waits for the handle, and ends it.
+  (let [guard    (java.util.concurrent.locks.ReentrantLock.)
         started  (volatile! nil)
         stopping (volatile! false)
-        hook     (Thread. ^Runnable (fn [] (locking guard
-                                             (vreset! stopping true)
-                                             (some-> ^Process @started (end-tree! grace-ms)))))
+        hook     (Thread. ^Runnable (fn []
+                                      (when-let [h (do (.lock guard)
+                                                       (try (vreset! stopping true) @started
+                                                            (finally (.unlock guard))))]
+                                        (end-tree! h grace-ms))))
         _        (.addShutdownHook (Runtime/getRuntime) hook)
-        p        (locking guard
-                   (when-not @stopping
-                     (try (vreset! started (.start pb))
-                          (catch java.io.IOException e
-                            (when owns? (admission/release! lease))
-                            (err! (str "could not start " (first argv) ": " (ex-message e)))
-                            nil))))]
-    (if-not p
+        _        (.lock guard)
+        r        (try
+                   (if @stopping
+                     {:stopped true}
+                     (launch/call! (vec argv)
+                                   {:timeout-ms unbounded-ms :in :inherit :out :inherit :err :inherit
+                                    :env {wait-file-env nil lease-env (:id lease)}
+                                    :on-start (fn [^java.lang.ProcessHandle h]
+                                                (vreset! started h)
+                                                (.unlock guard)
+                                                (admission/cover! lease #{(.pid h)}))}))
+                   (finally (when (.isHeldByCurrentThread guard) (.unlock guard))))]
+    (cond
+      (:stopped r)
       (do (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _ nil))
           127)
-      (let [lease (admission/cover! lease #{(.pid ^Process p)})
-            code  (.waitFor ^Process p)]
-        ;; A shutdown under way (the hook already runs, so it cannot be removed) is still stopping
-        ;; what the command left: the lease ends with the wrapper, once `end-tree!` has.
-        (when (and (try (.removeShutdownHook (Runtime/getRuntime) hook)
-                        (catch IllegalStateException _ false))
-                   owns?)
-          (admission/release! lease))
-        code))))
+
+      (:not-started r)
+      (do (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _ nil))
+          (when owns? (admission/release! lease))
+          (err! (str "could not start " (first argv) ": " (:message r)))
+          127)
+
+      ;; A shutdown under way (the hook already runs, so it cannot be removed) is still stopping
+      ;; what the command left: the lease ends with the wrapper, once `end-tree!` has.
+      :else
+      (do (when (and (try (.removeShutdownHook (Runtime/getRuntime) hook)
+                          (catch IllegalStateException _ false))
+                     owns?)
+            (admission/release! lease))
+          (or (:exit r) 1)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run
@@ -206,18 +225,15 @@
                                  :fukan ["sh" "-c" (str "echo START $(date +%s%3N); "
                                                        (str/join " " fukan) " >/dev/null 2>&1; "
                                                        "echo END $(date +%s%3N)")])
-                           pb   (doto (ProcessBuilder. ^java.util.List argv)
-                                  (.directory (java.io.File. dir))
-                                  (.redirectErrorStream true))
-                           _    (.put (.environment pb) "NIDO_ADMISSION_HEADROOM_BYTES" (str headroom))
-                           t0   (System/currentTimeMillis)
-                           p    (.start pb)]
+                           t0   (System/currentTimeMillis)]
                        (future
-                         (let [lines (line-seq (java.io.BufferedReader. (java.io.InputStreamReader. (.getInputStream p))))
+                         (let [r     (launch/call! argv {:dir dir :err :out :timeout-ms (* 60 60 1000)
+                                                         :env {"NIDO_ADMISSION_HEADROOM_BYTES" (str headroom)}})
+                               lines (str/split-lines (str (:out r)))
                                ts    (into {} (keep #(when-let [[_ k v] (re-find #"^(START|END) (\d+)" %)]
                                                        [(keyword (str/lower-case k)) (parse-long v)]))
-                                           (doall lines))]
-                           (assoc ts :job n :launched t0 :exit (.waitFor p)
+                                           lines)]
+                           (assoc ts :job n :launched t0 :exit (if (:timed-out r) :timed-out (:exit r))
                                   :log (vec (remove #(re-find #"^(START|END) " %) lines)))))))
         swap0      (* 1024 (- (meminfo-kib "SwapTotal") (meminfo-kib "SwapFree")))
         oom0       (oom-kills)

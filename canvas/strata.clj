@@ -127,7 +127,11 @@
    ;; log and state their budgets in its vocabulary (stages.clj:4618,6796, record.clj:7577,
    ;; verdict.clj:2027). None of those is what review-language offers, which is a reviewer over a
    ;; prompt and an answer schema; a fixer and an amender write, so neither is one.
-   :rests-on    [review-language job-client record-status ledger record-model record-vocabulary]})
+   ;; job-launch directly: the programs read the tree they review — a stack's layers, a produced
+   ;; tree, a settled run's revisions — through jj and git, each a bounded call in the program's
+   ;; own Enclosure (layers.clj, tree.clj, settled.clj). A bounded call is no Job, so job-client
+   ;; does not offer it; before the launcher took every start they made those calls themselves.
+   :rests-on    [review-language job-client job-launch record-status ledger record-model record-vocabulary]})
 
 ;; ── the dashboard's visual language, floor first ─────────────────────────────
 ;;

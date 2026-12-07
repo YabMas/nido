@@ -174,17 +174,28 @@
 
 ;; ── the Job ──────────────────────────────────────────────────────────────────
 
+(defn- open-operator!
+  "Record its clutch's operator — its stream's key and its Owner's id — once: answers the core's
+   outcome, an operator already recorded read as recorded."
+  []
+  (let [k (client/operator-key)
+        o (client/command! k (str "open/" k) {:command :open-operator :operator {:id k}})]
+    (if (= :stream-not-empty (get-in o [:refused :reason])) {:events []} o)))
+
 (defn- opener
   "The Owner a call's Job is opened under and the stream it is opened on: the Owner the call names
    — `:owner`, a Job owner on the `:stream` it names, any other on its own stream — else the Job
-   this process runs as (`NIDO_CORE_JOB`, on `NIDO_CORE_WS` or `NIDO_CORE_WORK`); nil when neither."
-  [{:keys [owner stream]}]
+   this process runs as (`NIDO_CORE_JOB`, on `NIDO_CORE_WS` or `NIDO_CORE_WORK`), else, for a call
+   that says `:or-operator? true` — a person's verb run in no Job — its clutch's :operator Owner;
+   nil when none."
+  [{:keys [owner stream or-operator?]}]
   (if owner
     (when-let [k (or stream (when (not= :job (:kind owner)) (:id owner)))]
       {:owner owner :stream k})
     (let [job (not-empty (System/getenv "NIDO_CORE_JOB"))
           k   (or (not-empty (System/getenv "NIDO_CORE_WS")) (not-empty (System/getenv "NIDO_CORE_WORK")))]
-      (when (and job k) {:owner {:kind :job :id job} :stream k}))))
+      (cond (and job k)   {:owner {:kind :job :id job} :stream k}
+            or-operator?  (let [k (client/operator-key)] {:owner {:kind :operator :id k} :stream k})))))
 
 (defn- not-reached
   "A core client's answer `o` as the JobAnswer saying the core refused it or was not reached, or
@@ -194,6 +205,51 @@
                                  :cause (str (get-in o [:unavailable :message] "the core did not answer"))}
         (:refused o)            {:answer :core-refused :reason (or (get-in o [:refused :reason]) :refused)}
         (:error o)              {:answer :unreachable :cause (pr-str (:error o))}))
+
+(defn- owner-recorded
+  "The recorder port's answer for whether `owner` is durable in the core store: its clutch's
+   operator, recorded first if it is not yet (`open-operator!`), or a Session already recorded —
+   :committed with the time its stream was opened; any other Owner owns no process that is not a
+   Job's Attempt."
+  [{:keys [kind id] :as owner}]
+  (let [o (case kind
+            :operator (open-operator!)
+            :session  {:events []}
+            nil)]
+    (cond
+      (nil? o)                  {:recorded :refused :reason :not-an-owned-process}
+      (client/unavailable? o)   {:recorded :unreachable :cause (str (get-in o [:unavailable :message]))}
+      (:refused o)              {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
+      :else
+      (let [r  (client/state id)
+            st (:state r)
+            at (case kind
+                 :operator (get-in st [:operator-stream :at])
+                 :session  (when (= id (get-in st [:session-stream :id])) 0))]
+        (cond (client/unavailable? r) {:recorded :unreachable :cause (str (get-in r [:unavailable :message]))}
+              (and (= :operator kind) (not= id (get-in st [:operator-stream :id])))
+              {:recorded :refused :reason :owner-not-held}
+              (nil? at)               {:recorded :refused :reason :owner-not-held}
+              :else                   {:recorded :committed :position 0 :committed-at at})))))
+
+(defn ^{:malli/schema [:=> [:cat] :map]}
+  owner-recorder
+  "The recorder port a process outside the core binds platform-launch to while it starts an owned
+   process that is no Job's Attempt — a landing or core update kept past its starter, the desk's
+   connection — in an Enclosure of its clutch's operator or of a Session: the Owner confirmed
+   durable in the core store first, its clutch's operator recorded if it is not yet
+   [owned-before-it-exists]. It commits no Attempt."
+  []
+  {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
+   :owner   owner-recorded})
+
+(defn ^{:malli/schema [:=> [:cat] :map]}
+  operator-enclosure
+  "Its clutch's operator Enclosure: the :operator-class Enclosure owned by the :operator Owner its
+   clutch's core store records [operator-enclosure], in which a person's verb, or what the
+   dashboard keeps past itself, starts an owned process."
+  []
+  (enclosure/make {:kind :operator :id (client/operator-key)} :operator {}))
 
 (defn ^{:malli/schema [:=> [:cat :string :string] :map]}
   recorder
@@ -212,7 +268,7 @@
                   (:refused o)            {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
                   (:at e)                 {:recorded :committed :position (or (:position o) 0) :committed-at (:at e)}
                   :else                   {:recorded :unreachable :cause (pr-str o)})))
-   :owner   (fn [_] {:recorded :refused :reason :not-an-owned-process})})
+   :owner   owner-recorded})
 
 (def ^:private terminal-statuses #{:completed :failed :cancelled})
 
@@ -420,6 +476,13 @@
      :fresh-log?     start the log empty rather than appending to what earlier calls wrote
      :err-file       where stderr goes, copied from the Attempt's record once it ends
      :env            extra environment, under the adapter's
+     :or-operator?   with no :owner and run in no Job, open it under its clutch's :operator Owner
+                     — what a person's verb does
+     :quiet?         a command's output is not echoed (it is read back from :out-file)
+     :tell-job?      false: a command is not told its Job (NIDO_CORE_JOB and its stream), as a
+                     test suite running over a core of its own must not be
+     :on-start       (fn [started]) called with the Attempt's Started once it runs — its
+                     :enclosure, which a caller that must end it at once ends
      :argv           a command to run instead of an agent: no adapter, its output echoed to this
                      process's stdout (and kept at :out-file where one is named), and the Job it
                      runs as is told it in NIDO_CORE_JOB, so what runs inside it opens its own Jobs
@@ -450,7 +513,8 @@
           (activity/lapsed?) {:answer :core-refused :reason :review-claim-lapsed}
           :else
           (if-let [{:keys [owner stream]} (opener call)]
-            (let [command? (some? (:argv call))
+            (let [_        (when (= :operator (:kind owner)) (open-operator!))
+                  command? (some? (:argv call))
                   caller   (when-not command? (caller-of agent))
                   log-path (or (:out-file call) (when (:run-id call) (cstate/run-agent-log (:run-id call)))
                                (when-not command?
@@ -491,7 +555,7 @@
                                                         ;; A command is the Job: what runs inside
                                                         ;; it opens its own Jobs under it.
                                                         :env (cond-> (call-env (:env call) adapter-env)
-                                                               command?
+                                                               (and command? (not= false (:tell-job? call)))
                                                                (assoc "NIDO_CORE_JOB" job
                                                                       (if (client/unit-of-work-key? stream)
                                                                         "NIDO_CORE_WORK" "NIDO_CORE_WS")
@@ -504,14 +568,16 @@
                                   (do (when-not (= :unrecorded (:refused st)) (end! :failed nil nil))
                                       {:answer :not-started :job job :refused (:refused st)
                                        :because (:because st)})
-                                  (let [degenerate (atom nil)
+                                  (let [_          (when-let [f (:on-start call)] (f st))
+                                        degenerate (atom nil)
                                         cancelled  (atom false)
                                         lapsed     (atom false)
                                         me         (Thread/currentThread)
                                         sink       (fn [^String x]
                                                      (when log-path (spit log-path x :append true))
                                                      ;; a command's output is its caller's to see
-                                                     (when command? (print x) (flush)))
+                                                     (when (and command? (not (:quiet? call)))
+                                                       (print x) (flush)))
                                         {:keys [feed! flush!]} (follower sink (or line identity)
                                                                          (:degenerate caller))
                                         stop-watch (watch! stream job me feed! degenerate cancelled)

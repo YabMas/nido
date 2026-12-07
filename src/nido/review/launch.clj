@@ -14,12 +14,12 @@
    call's readable dirs."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.activity :as activity]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]))
 
@@ -127,8 +127,8 @@
    one of them is named. None when `dir` is no git checkout, or git cannot be run."
   [dir]
   (try
-    (let [{:keys [exit out]} (p/shell {:out :string :err :string :continue true}
-                                      "git" "-C" (str dir) "worktree" "list" "--porcelain")]
+    (let [{:keys [exit out]} (launch/sh! {:timeout-ms 120000}
+                                         "git" "-C" (str dir) "worktree" "list" "--porcelain")]
       (when (zero? exit)
         (keep #(second (re-find #"^worktree (.+)$" %)) (str/split-lines out))))
     (catch Exception _ nil)))

@@ -19,7 +19,6 @@
   (:refer-clojure :exclude [run!])
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.edn :as edn]
    [clojure.java.io :as jio]
    [clojure.string :as str]
@@ -27,7 +26,8 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.desktop :as desktop]
-   [nido.platform.io :as io]))
+   [nido.platform.io :as io]
+   [nido.platform.launch :as launch]))
 
 (def ^:private http-url #"(?i)^https?://\S+$")
 
@@ -253,8 +253,36 @@
    port is taken here."
   [ctl host op port]
   (let [spec (str "127.0.0.1:" port ":127.0.0.1:" port)]
-    (zero? (:exit (p/shell {:continue true :out :string :err :string :in ""}
-                           "ssh" "-S" ctl "-O" op "-L" spec host)))))
+    (zero? (:exit (launch/sh! {:timeout-ms 30000 :in ""} "ssh" "-S" ctl "-O" op "-L" spec host)))))
+
+(defn- holds-clutch?
+  "Whether this machine holds a clutch the desk acts for: a registered one resolves, or the legacy
+   home this machine runs has a core of its own."
+  []
+  (let [[kind v] (clutch/current)]
+    (or (= :clutch kind)
+        (and (= :legacy kind) (fs/exists? (fs/path v "core"))))))
+
+(defn- connect!
+  "Start the desk's ssh connection `cmd`, its stdout piped back to the desk and its stdin and stderr
+   the desk's own, ending with the desk: on a machine that holds a clutch, in its clutch's operator
+   Enclosure through start-owned!; on one that holds none, through start-tethered!, unrecorded and
+   in no Enclosure [desk-owned-by-its-lifetime]. Answers the launcher's Spawned or Tethered, with
+   :kept, where its exit is read from, when it was owned."
+  [cmd]
+  (let [streams {:in :inherit :out :pipe :err :inherit}]
+    (if (holds-clutch?)
+      (let [s (try (launch/start-owned! (launch/operator-enclosure) cmd streams :caller)
+                   (catch Exception e {:started false :because (or (ex-message e) (str e))}))]
+        (cond-> s (:started s) (assoc :kept (str (:enclosure s) "/" (:pid s)))))
+      (launch/start-tethered! cmd streams))))
+
+(defn- exit-of-connection
+  "How the connection `c` ended, once its output has closed: the exit the launcher kept for an owned
+   one, else nil."
+  [c]
+  (some-> (.orElse (java.lang.ProcessHandle/of (:pid c)) nil) .onExit (deref 5000 nil))
+  (when-let [k (:kept c)] (:exit (launch/exit-of k))))
 
 (defn- apply-forwards!
   "Make the connection forward exactly `want` (less `keep-out`, the ports the
@@ -305,18 +333,20 @@
     (loop [wait 1000]
       (log! "connecting to " host " (dashboard on http://localhost:" local ")")
       (let [started (System/currentTimeMillis)
-            ;; :shutdown, so a desk that is stopped takes its connection and the
+            ;; Ending with the desk, so a desk that is stopped takes its connection and the
             ;; port it forwards down with it instead of leaving an orphan holding both.
-            proc    (p/process cmd {:err :inherit :in :inherit :shutdown p/destroy-tree})
+            conn    (connect! cmd)
             fwd     (atom #{})]
-        (with-open [r (jio/reader (:out proc))]
-          (doseq [line (line-seq r)]
-            (if-let [want (read-forward-line line)]
-              (swap! fwd #(apply-forwards! ctl host % want #{local}))
-              (when-let [e (read-line-effect line)]
-                (log! (if (perform! (localize host e)) "performed " "refused by this machine: ")
-                      (name (:kind e)))))))
-        (let [exit (:exit @proc)
+        (if-not (:started conn)
+          (log! "could not start the connection to " host ": " (:because conn))
+          (with-open [r (jio/reader (:out conn))]
+            (doseq [line (line-seq r)]
+              (if-let [want (read-forward-line line)]
+                (swap! fwd #(apply-forwards! ctl host % want #{local}))
+                (when-let [e (read-line-effect line)]
+                  (log! (if (perform! (localize host e)) "performed " "refused by this machine: ")
+                        (name (:kind e))))))))
+        (let [exit (when (:started conn) (exit-of-connection conn))
               wait (if (> (- (System/currentTimeMillis) started) 60000) 1000 (min 30000 (* 2 wait)))]
           (log! "connection to " host " ended (exit " exit "); retrying in " (quot wait 1000) "s")
           (Thread/sleep wait)

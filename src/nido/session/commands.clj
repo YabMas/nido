@@ -5,9 +5,9 @@
    a project's session.edn and resolved by keyword reference."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.platform.lock :as lock]
    [nido.platform.process :as proc]
    [nido.session.context :as ctx]))
@@ -20,6 +20,12 @@
       (throw (ex-info (str "Unknown project-command: " ref)
                       {:ref ref
                        :available (vec (keys commands-map))}))))
+
+(def ^:private probe-ms 30000)
+
+(def ^:private command-ms
+  "The deadline of a project-command whose definition names none: a dump, a restore or a CI run."
+  14400000)
 
 (defn- valid-java-home?
   "A JDK home is usable only if it actually contains bin/java."
@@ -47,11 +53,11 @@
     (if (valid-java-home? env-home)
       env-home
       (or (when (fs/executable? "/usr/libexec/java_home")
-            (let [{:keys [exit out]} (process/sh ["/usr/libexec/java_home"])]
+            (let [{:keys [exit out]} (launch/sh! {:timeout-ms probe-ms} "/usr/libexec/java_home")]
             (when (zero? exit)
               (let [home (str/trim out)]
                 (when (valid-java-home? home) home)))))
-          (let [{:keys [exit out]} (process/sh ["which" "java"])]
+          (let [{:keys [exit out]} (launch/sh! {:timeout-ms probe-ms} "which" "java")]
             (when (zero? exit)
               ;; canonical path is <home>/bin/java → home is its grandparent
               (let [canonical (str (fs/canonicalize (str/trim out)))
@@ -78,6 +84,7 @@
       :env {\"KEY\" \"{{val}}\"}    ; optional env overrides
       :lock \"brian-ci\"            ; optional machine-wide mutex name
       :lock-wait-ms 3600000        ; how long to queue for it (default: forever-ish)
+      :timeout-ms 14400000         ; its deadline once started (default 4h)
       :checkout :committed         ; session commands only: see nido.session.run
       :keep [\"e2e-results\"]}       ; with :checkout, outputs copied back to the worktree
 
@@ -94,7 +101,7 @@
           :or {continue? false out :inherit err :inherit}} opts
          cmd-def (resolve-command commands-map ref)
          resolved (ctx/substitute context cmd-def)
-         {:keys [cmd cwd env lock lock-wait-ms]} resolved]
+         {:keys [cmd cwd env lock lock-wait-ms timeout-ms]} resolved]
      (when-not cmd
        (throw (ex-info "Command has no :cmd" {:ref ref :def cmd-def})))
      (core/log-step (str "Running " ref
@@ -105,15 +112,16 @@
      ;; resolve-java-home). The command's own :env always wins.
      (let [java-home (when-not (get env "JAVA_HOME") (resolve-java-home))
            env       (merge (cond-> env java-home (assoc "JAVA_HOME" java-home)) extra-env)
-           ;; Always :continue, so a failure surfaces as the throw below —
-           ;; which names the command — rather than babashka's own, which
-           ;; carries only the process map.
-           ;; :env, not :extra-env — see proc/project-shell-env for why the
-           ;; caller's BASH_ENV must not reach the command.
-           shell-opts (cond-> {:continue true :out out :err err
-                               :env (proc/project-shell-env env)}
+           ;; Never :check?, so a failure surfaces as the throw below — which
+           ;; names the command.
+           ;; A cleared environment, not an added one — see proc/project-shell-env
+           ;; for why the caller's BASH_ENV must not reach the command.
+           shell-opts (cond-> {:timeout-ms (or timeout-ms command-ms)
+                               :clear-env? true :env (proc/project-shell-env env)}
+                        (= :inherit out) (assoc :out :inherit)
+                        (= :inherit err) (assoc :err :inherit)
                         cwd (assoc :dir cwd))
-           invoke #(shell shell-opts "bash" "-lc" cmd)
+           invoke #(launch/sh! shell-opts "bash" "-lc" cmd)
            result (if lock
                     (lock/with-lock*
                       lock

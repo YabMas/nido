@@ -7,9 +7,10 @@
    commit gate stay the same for every project. The declaration is read through
    `project/landing` and nowhere else."
   (:require
-   [babashka.process :as p]
+   [babashka.fs :as fs]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [nido.coordinator.agent :as agent]
    [nido.github.client :as github]
    [nido.platform.clutch :as clutch]
    [nido.platform.project :as project]))
@@ -65,31 +66,42 @@
                     (str ". Its last lines:\n" (str/join "\n" tail))
                     ", printing nothing")))))))))
 
-(defn- pass-through!
-  "Copy `in`'s lines to `out` as they arrive, keeping each in the `kept` atom."
-  [in ^java.io.Writer out kept]
-  (future
-    (with-open [r (io/reader in)]
-      (doseq [line (line-seq r)]
-        (swap! kept conj line)
-        (locking out (.write out (str line "\n")) (.flush out))))))
+(def ^:private landing-budget
+  "How long a :push-main landing may run as its Job: a fetch, the whole suite and the design check,
+   a push and a core upgrade."
+  "2h")
 
 (defn- push-main!
   "Run `bb nido:land` in `dir` — the worktree's own verb, so the gate that runs is the one the
-   change carries — answering its result (`push-main-answer`). Its output and error output are
-   passed through as they print, and kept, so a refusal is answered in the words it reported. It
-   acts for this process's clutch: the worktree lies outside the home, so it would resolve none
-   from its cwd."
+   change carries — as a :landing Job opened through the job-client under the calling Job, else
+   its clutch's operator, with this process as its Launcher, answering its result
+   (`push-main-answer`). Its output is passed through as it prints and its error output once it
+   ends, and both are kept, so a refusal is answered in the words it reported. It acts for this
+   process's clutch: the worktree lies outside the home, so it would resolve none from its cwd."
   [dir]
   (if (str/blank? (str dir))
     (refusal "a :push-main landing needs the workstream's worktree, and none was given")
-    (let [kept (atom [])
-          proc (p/process ["bb" "nido:land"] {:dir (str dir) :in :inherit
-                                               :extra-env (clutch/child-env)})
-          outs [(pass-through! (:out proc) *out* kept) (pass-through! (:err proc) *err* kept)]
-          {:keys [exit]} @proc]
-      (run! deref outs)
-      (push-main-answer @kept exit))))
+    (let [tmp (fs/create-temp-dir {:prefix "nido-landing-"})
+          out (str (fs/path tmp "out"))
+          err (str (fs/path tmp "err"))]
+      (try
+        (let [a    (agent/launch! {:argv ["bb" "nido:land"] :cwd (str dir) :env (clutch/child-env)
+                                   :job-type :landing :or-operator? true :fresh-log? true
+                                   :out-file out :err-file err :budget landing-budget})
+              text (fn [f] (try (slurp f) (catch Exception _ "")))
+              e    (text err)
+              _    (when (seq e) (binding [*out* *err*] (print e) (flush)))
+              kept (vec (concat (str/split-lines (text out)) (when (seq e) (str/split-lines e))))
+              exit (case (:answer a)
+                     :succeeded 0
+                     :ended     (if (= :exited (get-in a [:outcome :ended])) (get-in a [:outcome :exit]) -1)
+                     -1)]
+          (push-main-answer (cond-> kept
+                              (not (#{:succeeded :ended} (:answer a)))
+                              (conj (str "the landing's Job did not run: " (name (:answer a)) " "
+                                         (or (some-> (:reason a) name) (:cause a) (:because a) ""))))
+                            exit))
+        (finally (try (fs/delete-tree tmp) (catch Exception _ nil)))))))
 
 (defn- parse-ref
   "A :github ref `owner/repo#n` as {:id :repo :n}, or nil when it is not one. :id is the ref as

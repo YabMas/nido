@@ -15,10 +15,10 @@
   (:require
    [babashka.fs :as fs]
    [bencode.core :as bencode]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.context :as ctx]
    [nido.session.service :as service]
@@ -273,7 +273,7 @@
 (defn- eval-on-repl!
   "Send `form` to the nREPL `nrepl` names — a TCP port, or a filesystem socket's path — capturing
    both stdout and stderr. Persists the exchange to the session's eval.log (visible in
-   the UI). Throws if the shell itself failed, if `timeout-ms` elapsed and
+   the UI). Throws if the client itself failed, if `timeout-ms` elapsed and
    the eval was interrupted, OR if the eval returned
    content that looks like a thrown exception — with the first
    meaningful error line attached as :error-msg so callers can surface
@@ -282,12 +282,13 @@
   (let [result (if (string? nrepl)
                  (eval-over-socket nrepl timeout-ms form)
                  (let [{:keys [exe path]} (nrepl-eval-command)]
-                   (shell {:continue true :out :string :err :string
-                           :extra-env {"PATH" path}}
-                          exe
-                          "-p" (str nrepl)
-                          "--timeout" (str timeout-ms)
-                          form)))
+                   ;; The client interrupts the eval at `timeout-ms` itself; the call's own
+                   ;; deadline only ends a client that does not.
+                   (launch/sh! {:timeout-ms (+ timeout-ms 60000) :env {"PATH" path}}
+                               exe
+                               "-p" (str nrepl)
+                               "--timeout" (str timeout-ms)
+                               form)))
         nrepl-port nrepl
         out (:out result)
         err (:err result)
@@ -357,7 +358,7 @@
   [project-dir]
   (boolean
    (when (and project-dir (fs/exists? (fs/path project-dir ".jj")))
-     (let [r (shell {:continue true :out :string :err :string :dir (str project-dir)}
+     (let [r (launch/sh! {:timeout-ms 120000 :dir (str project-dir)}
                     "jj" "log" "-r" "@" "--no-graph" "-T" "\"\"")]
        (and (not (zero? (:exit r)))
             (str/includes? (str (:err r)) "working copy is stale"))))))

@@ -15,16 +15,12 @@
   ;; alias its :task body uses.
   :init (do
           ;; Disable babashka.process/shell's default destroy-tree JVM
-          ;; shutdown hook globally for all nido task code. The hook walks
-          ;; the spawned child's process tree on JVM exit; on macOS / bb
+          ;; shutdown hook. Nido's own code starts no process but through
+          ;; nido.platform.launch; what still calls shell is test code
+          ;; (fixture repositories), run under this same :init. The hook
+          ;; walks the spawned child's tree on JVM exit; on macOS / bb
           ;; 1.12.x it parks indefinitely after the child has already
-          ;; terminated, leaving `bb nido:*` stuck forever in shutdown
-          ;; (work + output complete, but the bb process never returns —
-          ;; pipes don't EOF, outer `timeout` watchdogs hang waiting).
-          ;; The two existing `:shutdown nil` annotations on daemon-
-          ;; spawning shell calls (`process.clj`, `postgresql.clj`)
-          ;; remain explicit so a future reader knows they intentionally
-          ;; orphan their child; everything else now defaults safely.
+          ;; terminated, leaving the bb process stuck in shutdown.
           (require '[babashka.process])
           (alter-var-root
            (var babashka.process/shell)
@@ -42,7 +38,21 @@
           ;; job-client is loaded only by a task that starts or stops a session service.
           (require 'nido.session.service-job)
           (alter-var-root (resolve 'nido.session.service-job/*port*)
-                          (constantly (delay ((requiring-resolve 'nido.boot.jobs/port))))))
+                          (constantly (delay ((requiring-resolve 'nido.boot.jobs/port)))))
+          ;; And the launcher's own ports, for an owned process that is no Job's Attempt: the
+          ;; recorder confirming its Owner durable, and its clutch's operator Enclosure.
+          (require 'nido.platform.launch)
+          (let [ports (delay ((requiring-resolve 'nido.boot.jobs/launcher-ports)))]
+            (alter-var-root (resolve 'nido.platform.launch/*recorder*)
+                            (constantly (delay (:recorder (deref ports)))))
+            (alter-var-root (resolve 'nido.platform.launch/*operator*)
+                            (constantly (fn [] ((:operator (deref ports)))))))
+          ;; A fukan check runs as a :fukan-check Job, opened through the job-client.
+          (require 'nido.design.check)
+          (alter-var-root (resolve 'nido.design.check/*runner*)
+                          (constantly (fn [argv opts]
+                                        (((requiring-resolve 'nido.boot.jobs/command-runner) :fukan-check)
+                                         argv opts)))))
 
   nido:help
   {:requires ([tasks.nido-help :as nido-help])

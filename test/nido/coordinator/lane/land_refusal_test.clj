@@ -417,12 +417,15 @@
        "\nHow to clear it:\n"
        "  jj rebase -b @ -d main@origin in the worktree, resolve the conflicts, then run it again\n"))
 
-(defn- finished-run [exit out]
-  (let [m {:exit exit :out (java.io.ByteArrayInputStream. (.getBytes (str out) "UTF-8"))
-           :err (java.io.ByteArrayInputStream. (byte-array 0))}]
-    (reify
-      clojure.lang.IDeref (deref [_] m)
-      clojure.lang.ILookup (valAt [_ k] (get m k)) (valAt [_ k d] (get m k d)))))
+(defn- finished-run
+  "The job-client running the :landing Job of `bb nido:land` that printed `out` and exited `exit`."
+  [exit out]
+  (fn [call]
+    (spit (:out-file call) out)
+    (spit (:err-file call) "")
+    (if (zero? exit)
+      {:answer :succeeded :job "landing-1" :output {}}
+      {:answer :ended :job "landing-1" :state :failed :outcome {:ended :exited :exit exit}})))
 
 (deftest a-land-refused-on-eight-conflicting-files-is-rebased-and-landed-again
   (with-board
@@ -431,7 +434,7 @@
         (ws/activate! :brian id nil)
         (with-redefs [project/landing              (constantly :push-main)
                       stages/project+ws-from-cwd   (fn [_] [:brian id])
-                      babashka.process/process     (fn [_ _] (finished-run 1 land-output))]
+                      nido.coordinator.agent/launch! (finished-run 1 land-output)]
           (testing "the person presses Land on the release candidate"
             (is (= :release-candidate (get-in (row id) [:position :at])))
             (is (= :granted (:decision (work/resolve-gate! :brian id :land nil)))))

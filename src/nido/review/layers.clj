@@ -22,11 +22,11 @@
    what others merged meanwhile as this stack's commits."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as process]
    [clojure.string :as str]
    [nido.review.digest :as digest]
    [nido.session.lifecycle :as lifecycle]
-   [nido.platform.jj :as jj]))
+   [nido.platform.jj :as jj]
+   [nido.platform.launch :as launch]))
 
 (def ^:private row-template
   "One tab-separated row per commit. Descriptions are deliberately NOT in here:
@@ -983,8 +983,7 @@
                          "GIT_INDEX_FILE" (str (fs/path tmp "index"))}
                     ;; fsmonitor off: a daemon started from this call would
                     ;; outlive it, watching a worktree it was never asked about.
-                    git #(apply process/shell {:dir root :extra-env env :continue true
-                                               :out :string :err :string}
+                    git #(apply launch/sh! {:dir root :env env :timeout-ms 600000}
                                 "git" "-c" "core.fsmonitor=false" %&)]
                 (when (and (zero? (:exit (git "read-tree" from)))
                            ;; --ignore-removal, or a deleted file is staged away

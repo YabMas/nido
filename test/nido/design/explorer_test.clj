@@ -3,9 +3,19 @@
    stands in for `fukan.cli explore` and announces — or fails to — the way it would."
   (:require
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.design.explorer :as explorer]
+   [nido.platform.enclosure :as enclosure]
+   [nido.platform.launch :as launch]
    [nido.platform.project :as project]))
+
+;; The explorer is an owned process in its clutch's operator Enclosure: the Owner confirmed durable,
+;; as the dashboard's recorder port would.
+(use-fixtures :each
+  (fn [t]
+    (binding [launch/*recorder* {:owner (fn [_] {:recorded :committed :position 1 :committed-at 0})}
+              launch/*operator* #(enclosure/make {:kind :operator :id "operator:clutch"} :operator {})]
+      (t))))
 
 (defn- canvas-dir []
   (let [d (fs/create-temp-dir)]
@@ -101,7 +111,7 @@
           (try
             (is (= :serving (:status (settled h))))
             (is (held? ) "held while it serves")
-            (.destroy ^Process (:proc (:proc h)))
+            (some-> (java.lang.ProcessHandle/of (:pid h)) (.orElse nil) .destroy)
             (let [deadline (+ (System/currentTimeMillis) 10000)]
               (while (and (held?) (< (System/currentTimeMillis) deadline)) (Thread/sleep 50)))
             (is (not (held?)) "released once the process ended")

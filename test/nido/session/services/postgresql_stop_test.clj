@@ -1,7 +1,7 @@
 (ns nido.session.services.postgresql-stop-test
   (:require
    [babashka.fs :as fs]
-   [babashka.process]
+   [nido.platform.launch]
    [clojure.test :refer [deftest is]]
    [nido.platform.process :as proc]
    [nido.session.services.postgresql :as pg]))
@@ -16,7 +16,7 @@
         killed (atom [])]
     (spit (str (fs/path dir "postmaster.pid")) "4242\n/x\n0\n7010\n")
     (with-redefs [pg/find-pg-bin-dir         (constantly "/bin")
-                  babashka.process/shell     (fn [_opts & args]
+                  nido.platform.launch/sh!   (fn [_opts & args]
                                                (let [mode (second (drop-while #(not= "-m" %) args))]
                                                  (swap! modes conj mode)
                                                  {:exit (exit-for mode)}))

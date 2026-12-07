@@ -11,27 +11,27 @@
   (:refer-clojure :exclude [run!])
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p])
+   [nido.platform.launch :as launch])
   (:import (java.util.concurrent TimeoutException)))
 
 (defn ^{:malli/schema [:=> [:cat :any :map] :map]}
   sh!
   "Wrapped shell-out. Tests stub this. Returns {:exit :out :err}.
-   When opts contains :timeout-s, the process is killed and
-   TimeoutException is thrown after the limit. Without :timeout-s,
-   blocks until the process exits."
+   When opts contains :timeout-s, the process and its descendants are
+   killed and TimeoutException is thrown after the limit. Without
+   :timeout-s, the limit is 4h."
   [args {:keys [timeout-s]}]
-  (let [proc (p/process args {:out :string :err :string})]
-    (if timeout-s
-      ;; Double-wrap with `future` because `p/process`'s deref isn't time-bounded.
-      (let [timeout-ms (* 1000 timeout-s)
-            result     (deref (future @proc) timeout-ms ::timeout)]
-        (if (= ::timeout result)
-          (do (p/destroy-tree proc)
-              (throw (TimeoutException.
-                       (str "whisper timed out after " timeout-s "s"))))
-          result))
-      @proc)))
+  (let [r (launch/call! (mapv str args)
+                        {:timeout-ms (if timeout-s (* 1000 timeout-s) 14400000)})]
+    (cond
+      (:timed-out r)
+      (throw (TimeoutException.
+               (str "whisper timed out after " (or timeout-s 14400) "s")))
+
+      (:not-started r)
+      {:exit 127 :out "" :err (str (:message r))}
+
+      :else r)))
 
 (defn- vtt-path-for [input out-dir]
   (let [stem (-> input fs/file-name fs/strip-ext)]

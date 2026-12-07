@@ -17,19 +17,27 @@
    commit it was made from, written only once the tree is whole — so a copy whose making was cut
    off is made again rather than answered."
   (:require [babashka.fs :as fs]
-            [babashka.process :as process]
             [clojure.string :as str]
             [nido.platform.core :as core]
             [nido.platform.jj :as jj]
+            [nido.platform.launch :as launch]
             [nido.platform.project :as project]))
 
 (defn- dir-of [project owner]
   (fs/path (core/nido-root) "snapshots" (str project) (str owner)))
 
+(def ^:private read-ms 120000)
+
+(def ^:private copy-ms
+  "The deadline of a step over the whole tree: its archive, its unpacking, a chmod over it."
+  14400000)
+
 (defn- sh
-  "Run `argv` in `dir`, answering {:exit :out :err}; never throws on a non-zero exit."
-  [dir argv]
-  (apply process/shell {:dir (str dir) :out :string :err :string :continue true} argv))
+  "Run `argv` in `dir` under `timeout-ms` (`read-ms` when not given), answering {:exit :out :err};
+   never throws on a non-zero exit."
+  ([dir argv] (sh dir argv read-ms))
+  ([dir argv timeout-ms]
+   (launch/sh! {:dir (str dir) :timeout-ms timeout-ms} argv)))
 
 (defn- git-dir
   "The git store behind the checkout at `dir`, whatever its layout (`project/stores`): the one it
@@ -47,7 +55,7 @@
 
 (defn- writable! [path]
   (when (fs/exists? path)
-    (sh (str (fs/parent path)) ["chmod" "-R" "u+w" (str path)])))
+    (sh (str (fs/parent path)) ["chmod" "-R" "u+w" (str path)] copy-ms)))
 
 (defn- delete! [path]
   (writable! path)
@@ -123,9 +131,9 @@
                   shadow  (str (fs/path base "shadow.git"))
                   r0      (shadow! shadow (git-dir repo))
                   r1      (if (zero? (:exit r0))
-                            (sh base ["git" "--git-dir" shadow "archive" "--format=tar" "-o" archive commit])
+                            (sh base ["git" "--git-dir" shadow "archive" "--format=tar" "-o" archive commit] copy-ms)
                             r0)
-                  r2      (when (zero? (:exit r1)) (sh tree ["tar" "-xf" archive]))]
+                  r2      (when (zero? (:exit r1)) (sh tree ["tar" "-xf" archive] copy-ms))]
               (fs/delete-if-exists archive)
               (when (fs/exists? shadow) (fs/delete-tree shadow))
               (when-not (and r2 (zero? (:exit r2)))
@@ -134,7 +142,7 @@
                                      (str/trim (str (:err r1) (:err r2))))
                                 {:project project :commit commit})))
               (escaping-links! tree)
-              (sh base ["chmod" "-R" "a-w" (str tree)])
+              (sh base ["chmod" "-R" "a-w" (str tree)] copy-ms)
               (spit (str pinned) commit)
               {:dir (str tree) :commit commit})))))))
 

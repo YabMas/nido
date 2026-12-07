@@ -4,10 +4,10 @@
    session start's lease. `pg-ctl-start!` never waits for memory itself."
   (:require
    [babashka.fs :as fs]
-   [babashka.process]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.admission :as admission]
    [nido.platform.io :as io]
+   [nido.platform.launch :as launch]
    [nido.platform.process]
    [nido.session.services.postgresql :as pg]
    [nido.session.shared-pg :as shared]
@@ -22,7 +22,10 @@
     (try
       (with-redefs [admission/admit!   (fn [kind _] (swap! events conj [:admit kind]) (admit))
                     admission/release! (fn [_] (swap! events conj [:release]) nil)
-                    babashka.process/shell (fn [& _] (swap! events conj [:pg_ctl]) {:exit 0})]
+                    launch/sh!         (fn [_ & argv]
+                                         (when (some #(re-find #"pg_ctl$" (str %)) (flatten argv))
+                                           (swap! events conj [:pg_ctl]))
+                                         {:exit 0 :out "" :err ""})]
         (try (f d events)
              (catch clojure.lang.ExceptionInfo e (swap! events conj [:threw (ex-message e)]))))
       @events

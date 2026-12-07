@@ -1,7 +1,7 @@
 (ns nido.session.lifecycle-test
   (:require
    [babashka.fs :as fs]
-   [babashka.process]
+   [nido.platform.launch]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core]
@@ -146,7 +146,7 @@
                     nido.session.state/session-home-dir (fn [_ _] session-home)
                     nido.session.lifecycle/resolve-project
                     (fn [_] [project-name {:directory (str tmp)}])
-                    babashka.process/shell
+                    nido.platform.launch/sh!
                     (fn [& args] (reset! captured (vec args)) nil)]
         (let [ret (lifecycle/spawn-tab! session-name {:project project-name})]
           (is (= session-home ret) "spawn-tab! returns the resolved cwd")
@@ -170,7 +170,7 @@
                     nido.session.state/session-home-dir (fn [_ _] session-home)
                     nido.session.lifecycle/resolve-project
                     (fn [_] ["fakeproj" {:directory (str tmp)}])
-                    babashka.process/shell
+                    nido.platform.launch/sh!
                     (fn [& args] (reset! captured (vec args)) nil)]
         (lifecycle/spawn-tab! "feat-x" {:project "fakeproj" :command "zsh \"k\""})
         (let [uri  (last (remove map? @captured))
@@ -197,7 +197,7 @@
                     nido.session.state/session-home-dir (fn [_ _] session-home)
                     nido.session.lifecycle/resolve-project
                     (fn [_] [project-name {:directory (str tmp)}])
-                    babashka.process/shell
+                    nido.platform.launch/sh!
                     (fn [& args] (reset! captured (vec args)) nil)]
         (lifecycle/spawn-tab! session-name {:project project-name})
         (let [uri (last (remove map? @captured))]
@@ -240,7 +240,7 @@
 
 (deftest jj!-passes-ignore-working-copy-as-a-global-flag
   (let [captured (atom nil)]
-    (with-redefs [babashka.process/shell
+    (with-redefs [nido.platform.launch/sh!
                   (fn [_opts & args]
                     (reset! captured (vec args))
                     {:exit 0 :out "" :err ""})]
@@ -256,7 +256,7 @@
 
 (deftest jj!-includes-ignore-working-copy-by-default
   (let [captured (atom nil)]
-    (with-redefs [babashka.process/shell
+    (with-redefs [nido.platform.launch/sh!
                   (fn [_opts & args]
                     (reset! captured (vec args))
                     {:exit 0 :out "" :err ""})]
@@ -267,7 +267,7 @@
 
 (deftest jj!-omits-ignore-working-copy-when-ignore-wc-false
   (let [captured (atom nil)]
-    (with-redefs [babashka.process/shell
+    (with-redefs [nido.platform.launch/sh!
                   (fn [_opts & args]
                     (reset! captured (vec args))
                     {:exit 0 :out "" :err ""})]
@@ -288,7 +288,7 @@
 
 (deftest jj-worktree-poisoned?-true-when-parent-is-root-commit
   (with-redefs [babashka.fs/exists? (fn [_] true)               ; .jj/ probe → jj-workspace?
-                babashka.process/shell
+                nido.platform.launch/sh!
                 (fn [_opts & _args]
                   {:exit 0 :out "0000000000000000000000000000000000000000\n" :err ""})]
     (is (true? (#'lifecycle/jj-worktree-poisoned? "/wt"))
@@ -296,7 +296,7 @@
 
 (deftest jj-worktree-poisoned?-false-when-parent-is-real-commit
   (with-redefs [babashka.fs/exists? (fn [_] true)
-                babashka.process/shell
+                nido.platform.launch/sh!
                 (fn [_opts & _args]
                   {:exit 0 :out "b3140745aabb1c2d3e4f56789a0b1c2d3e4f5678\n" :err ""})]
     (is (false? (#'lifecycle/jj-worktree-poisoned? "/wt"))
@@ -305,7 +305,7 @@
 (deftest jj-worktree-poisoned?-false-when-not-a-jj-workspace
   (let [jj-called? (atom false)]
     (with-redefs [babashka.fs/exists? (fn [_] false)            ; no .jj/ → not a jj workspace
-                  babashka.process/shell
+                  nido.platform.launch/sh!
                   (fn [_opts & _args]
                     (reset! jj-called? true)
                     {:exit 0 :out "" :err ""})]
@@ -316,7 +316,7 @@
 
 (deftest jj-worktree-poisoned?-false-on-jj-error
   (with-redefs [babashka.fs/exists? (fn [_] true)
-                babashka.process/shell
+                nido.platform.launch/sh!
                 (fn [_opts & _args]
                   {:exit 1 :out "" :err "boom"})]
     (is (false? (#'lifecycle/jj-worktree-poisoned? "/wt"))
@@ -639,6 +639,10 @@
   (let [captured (atom nil)]
     (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "t" :home "/tmp/m-t" :machine "/tmp/m"}])
                   babashka.fs/create-dirs      (fn [& _] nil)
-                  babashka.process/shell       (fn [opts & _] (reset! captured opts) {:exit 0 :out "4242" :err ""})]
+                  nido.platform.launch/operator-enclosure (constantly {:id "operator:clutch"})
+                  nido.platform.launch/start-owned! (fn [enc argv streams ends]
+                                                      (reset! captured {:enc enc :argv argv :ends ends})
+                                                      {:started true :pid 4242})]
       (is (= 4242 (#'lifecycle/spawn-boot! "s" {:project-name "p" :instance-id "i"} {})))
-      (is (= {"NIDO_HOME" "/tmp/m-t" "NIDO_MACHINE" "/tmp/m"} (:extra-env @captured))))))
+      (is (= :enclosure (:ends @captured)) "it outlives the process that started it")
+      (is (= ["env" "NIDO_HOME=/tmp/m-t" "NIDO_MACHINE=/tmp/m"] (subvec (:argv @captured) 0 3))))))

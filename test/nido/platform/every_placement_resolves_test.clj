@@ -1,9 +1,9 @@
 (ns nido.platform.every-placement-resolves-test
   "Every call site of `place` and `adopt!` under src/ hands platform-process an owner whose scope
    name `scope-owner` gives back — so every scope nido places is attributable from its name. The
-   census fails on a call site this file does not know of; each known site is exercised here,
-   except a session service's spawn, which nido.session.services.process-test exercises. A core
-   Job's Attempt is placed by no call site: it starts through platform-launch into an Enclosure."
+   census fails on a call site this file does not know of; each known site is exercised here. A
+   core Job's Attempt and a session service's are placed by no call site: each starts through
+   platform-launch into an Enclosure."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
@@ -18,8 +18,7 @@
 
 (def ^:private known-sites
   "Each file under src/ that calls place or adopt!, and the test that exercises its owner."
-  {"src/nido/session/services/process.clj"    "nido.session.services.process-test"
-   "src/nido/session/services/postgresql.clj" "this file: a cluster in each home"
+  {"src/nido/session/services/postgresql.clj" "this file: a cluster in each home"
    "src/nido/design/check.clj"                "this file: fukan-argv"
    "src/tasks/nido_core.clj"                  "this file: the upgrade's adopt"})
 
@@ -45,7 +44,7 @@
         seen (atom [])]
     (try
       (with-redefs [proc/place (fn [placement _ owner] (swap! seen conj [placement owner]) [])
-                    babashka.process/shell (fn [& _] {:exit 0 :out "" :err ""})
+                    nido.platform.launch/sh! (fn [& _] {:exit 0 :out "" :err ""})
                     core/log-step (constantly nil)
                     ;; admitted as a session start's own postmaster is; admission is
                     ;; postgresql-start-lease-test's subject, not this one's

@@ -30,7 +30,8 @@
 
    HIDES the launch order on each pair of axes, the run directory protocol, the deadline,
    heartbeat and watchdog watch, the wrapper and its record, and the process API."
-  (:require [clojure.edn :as edn]
+  (:require [babashka.process :as process]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.platform.core :as core]
@@ -48,8 +49,26 @@
   "The recorder port, bound by each process's composition root: a map of
    :attempt — (fn [{:job :attempt :enclosure :bound}]) committing an Attempt's record — and
    :owner — (fn [owner]) answering whether an Owner is durable — each answering a Recorded. nil
-   until bound, which every start reads as the core unreachable."
+   until bound, which every start reads as the core unreachable. A composition root may bind it to
+   a delay of that map, made on first use."
   nil)
+
+(def ^:dynamic *operator*
+  "The operator port, bound by each composition root that starts an owned process for its clutch:
+   (fn []) answering a fresh Enclosure of its clutch's operator — of class :operator, owned by the
+   :operator Owner its clutch's core store records. nil until bound."
+  nil)
+
+(defn ^{:malli/schema [:=> [:cat] :Enclosure]}
+  operator-enclosure
+  "Its clutch's operator Enclosure, as this process's composition root gives it (`*operator*`), for
+   an owned process a person's verb, or the dashboard, starts past itself. Throws when no root
+   bound one: such a process never starts in no Enclosure by omission."
+  []
+  (if-let [f *operator*]
+    (f)
+    (throw (ex-info "No operator port is bound in this process: an owned process starts only in its clutch's operator Enclosure"
+                    {:reason :no-operator-port}))))
 
 ;; ── the wrapper ──────────────────────────────────────────────────────────────
 
@@ -212,7 +231,7 @@
   "What the recorder port answers for `op` called with `arg`: its Recorded, or :unreachable when no
    recorder is bound or it threw."
   [op arg]
-  (if-let [f (get *recorder* op)]
+  (if-let [f (get (let [r *recorder*] (if (delay? r) @r r)) op)]
     (try (or (f arg) {:recorded :unreachable :cause "the recorder answered nothing"})
          (catch Throwable t {:recorded :unreachable :cause (or (ex-message t) (str t))}))
     {:recorded :unreachable :cause "no recorder port is bound in this process"}))
@@ -350,6 +369,25 @@
           (= :pipe (:out streams)) (assoc :out (.getInputStream p))
           (= :pipe (:err streams)) (assoc :err (.getErrorStream p)))))))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] [:maybe :map] [:sequential :string]] [:vector :string]]}
+  argv-in
+  "The argv that runs `argv` in directory `dir` with `env` added to the environment it inherits (a
+   nil value removing the variable), for a start that takes neither — start-owned!'s."
+  [dir env argv]
+  (let [unset (for [[k v] env :when (nil? v)] ["-u" (str k)])
+        sets  (for [[k v] env :when (some? v)] (str k "=" v))]
+    (cond-> (vec argv)
+      dir         (->> (into ["sh" "-c" "cd \"$0\" && exec \"$@\"" (str dir)]))
+      (seq env)   (->> (into (-> ["env"] (into (apply concat unset)) (into sets)))))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] [:maybe :string]] :any]}
+  exec!
+  "Replace this process with `argv`, run in `dir` (this one's when nil): no new process starts, so
+   it stays in whatever Enclosure this one runs in — a person's terminal hand-off to an agent.
+   Never returns."
+  [argv dir]
+  (process/exec (mapv str (argv-in dir nil argv))))
+
 ;; ── a bounded call ───────────────────────────────────────────────────────────
 
 (defn- kill-tree!
@@ -360,35 +398,99 @@
     (.destroyForcibly ph)
     (doseq [^java.lang.ProcessHandle c ds] (.destroyForcibly c))))
 
+(defn- stream-lines!
+  "Read `in` line by line, handing each to `on-line`; once it answers :stop, deliver `stop` and read
+   no further. Answers \"\": what the caller reads of a stream it took line by line."
+  [^java.io.InputStream in on-line stop]
+  (with-open [r (io/reader in :encoding "UTF-8")]
+    (loop []
+      (when-let [line (.readLine ^java.io.BufferedReader r)]
+        (if (= :stop (on-line line))
+          (deliver stop true)
+          (recur)))))
+  "")
+
 (defn ^{:malli/schema [:=> [:cat [:sequential :string] :map] :CallResult]}
   call!
   "Run a short command to its end or its deadline, inside the caller's enclosure: `opts` carries
    :timeout-ms, required — a call without one does not start — and optionally :dir, :env (added to
-   this process's) and :in (a string written to its stdin). Answers its exit and output, that its
-   deadline ended it and every descendant it had, or that it could not be started and why."
-  [argv {:keys [timeout-ms dir env in]}]
+   this process's, or, with :clear-env?, to none; a nil value removes the variable) and :in (a
+   string written to its stdin, or :inherit, this process's own; else it reads nothing). Its output is answered as strings unless `opts` says otherwise: :out
+   :inherit and :err :inherit pass a stream through to this process's own, :err :out merges
+   stderr into stdout, :out-file sends stdout to that file, and :on-line takes stdout line by line
+   — a line it answers :stop for ends the call and every descendant it has, as its deadline would,
+   answered as the exit it then has. :on-start is handed the started process's ProcessHandle
+   before it is waited for. A stream not answered as a string reads \"\". Answers its
+   exit and output, that its deadline ended it and every descendant it had, or that it could not
+   be started and why."
+  [argv {:keys [timeout-ms dir env clear-env? in out err out-file on-line on-start]}]
   (if-not (and (int? timeout-ms) (pos? timeout-ms))
     {:not-started true :message "a bounded call runs only under a positive :timeout-ms deadline"}
     (let [p (try
               (let [pb (ProcessBuilder. ^java.util.List (mapv str argv))]
-                (when dir (.directory pb (io/file dir)))
-                (let [e (.environment pb)] (doseq [[k v] env] (.put e (str k) (str v))))
-                (when-not in (.redirectInput pb (ProcessBuilder$Redirect/from (io/file "/dev/null"))))
+                (when dir (.directory pb (io/file (str dir))))
+                (let [e (.environment pb)]
+                  (when clear-env? (.clear e))
+                  (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v)))))
+                (cond (nil? in)        (.redirectInput pb (ProcessBuilder$Redirect/from (io/file "/dev/null")))
+                      (= :inherit in)  (.redirectInput pb ProcessBuilder$Redirect/INHERIT))
+                (cond out-file         (.redirectOutput pb (ProcessBuilder$Redirect/to (io/file (str out-file))))
+                      (= :inherit out) (.redirectOutput pb ProcessBuilder$Redirect/INHERIT))
+                (case err
+                  :inherit (.redirectError pb ProcessBuilder$Redirect/INHERIT)
+                  :out     (.redirectErrorStream pb true)
+                  nil)
                 (.start pb))
               (catch Exception e {:not-started (or (ex-message e) (str e))}))]
       (if-let [why (:not-started p)]
         {:not-started true :message why}
         (let [^Process p p
-              out (future (slurp (.getInputStream p) :encoding "UTF-8"))
-              err (future (slurp (.getErrorStream p) :encoding "UTF-8"))]
-          (when in
+              _    (when on-start (on-start (.toHandle p)))
+              stop (promise)
+              o    (future (cond (or out-file (= :inherit out)) ""
+                                 on-line (stream-lines! (.getInputStream p) on-line stop)
+                                 :else   (slurp (.getInputStream p) :encoding "UTF-8")))
+              e    (future (if (#{:inherit :out} err) "" (slurp (.getErrorStream p) :encoding "UTF-8")))
+              deadline (+ (System/currentTimeMillis) (long timeout-ms))]
+          (when (string? in)
             (future (try (with-open [w (io/writer (.getOutputStream p) :encoding "UTF-8")] (.write w ^String in))
                          (catch Exception _ nil))))
-          (if (.waitFor p (long timeout-ms) TimeUnit/MILLISECONDS)
-            {:exit (.exitValue p) :out @out :err @err}
-            (do (kill-tree! (.toHandle p))
-                (.waitFor p 5 TimeUnit/SECONDS)
-                {:timed-out true})))))))
+          (loop []
+            (cond
+              (.waitFor p 50 TimeUnit/MILLISECONDS)
+              {:exit (.exitValue p) :out @o :err @e}
+
+              (realized? stop)
+              (do (kill-tree! (.toHandle p))
+                  (.waitFor p 5 TimeUnit/SECONDS)
+                  {:exit (if (.isAlive p) -1 (.exitValue p)) :out @o :err (deref e 5000 "")})
+
+              (> (System/currentTimeMillis) deadline)
+              (do (kill-tree! (.toHandle p))
+                  (.waitFor p 5 TimeUnit/SECONDS)
+                  {:timed-out true})
+
+              :else (recur))))))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:* :any]] [:map [:exit :int] [:out :string] [:err :string]]]}
+  sh!
+  "`call!` of `argv` under `opts`, answered as an exit and its output whatever became of it, for a
+   caller that reads nothing else: a call its deadline ended reads exit 124 and :timed-out true, one
+   that could not be started exit 127, each with why on :err. With :check? in `opts`, any exit
+   but 0 throws instead, carrying the answer as its data. `argv`'s parts are made strings."
+  [opts & argv]
+  (let [argv (mapv str (flatten argv))
+        r    (call! argv opts)
+        a    (cond (:timed-out r)   {:exit 124 :out "" :err (str (first argv) " did not end within "
+                                                                  (:timeout-ms opts) " ms")
+                                     :timed-out true}
+                   (:not-started r) {:exit 127 :out "" :err (str (:message r))}
+                   :else            r)]
+    (when (and (:check? opts) (not= 0 (:exit a)))
+      (throw (ex-info (str (str/join " " argv) " exited " (:exit a)
+                           (when-let [e (not-empty (str/trim (:err a)))] (str ": " e)))
+                      (assoc a :argv argv))))
+    a))
 
 ;; ── reading what was kept ────────────────────────────────────────────────────
 

@@ -15,6 +15,7 @@
    [nido.core.images]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
+   [nido.platform.launch]
    [nido.platform.process :as process]
    [nido.platform.secrets :as secrets]
    [nido.session.checkout :as checkout]
@@ -107,7 +108,7 @@
                       sup/with-service          (constantly {:ok? true})
                       nc/services-running       (constantly [])
                       nc/run-child!             (constantly (pr-str [:moved {:moved [] :failed {}}]))
-                      babashka.process/shell    (fn [opts & args] (swap! shelled conj [(:dir opts) (:extra-env opts) (vec args)]) {:exit 0})
+                      nido.platform.launch/sh!  (fn [opts & args] (swap! shelled conj [(:dir opts) (:env opts) (vec args)]) {:exit 0 :out "" :err ""})
                       nc/exit!                  (fn [c] (throw (ex-info "exited" {:code c})))]
           (nc/adopt)
           (let [[dir env args] (last @shelled)]

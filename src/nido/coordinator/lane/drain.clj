@@ -48,7 +48,6 @@
    record-drain's cap, and closes the drain once its exit holds."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as process]
    [clojure.string :as str]
    [nido.coordinator.lane.establish :as establish-lane]
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -59,6 +58,7 @@
    [nido.coordinator.report :as report]
    [nido.coordinator.source.drain :as source-drain]
    [nido.platform.jj :as jj]
+   [nido.platform.launch :as launch]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]))
 
@@ -76,9 +76,10 @@
   (jj/repo? dir))
 
 (defn- sh
-  "Run `argv` in `dir`, answering {:exit :out :err}; never throws on a non-zero exit."
+  "Run `argv` in `dir`, answering {:exit :out :err}; never throws on a non-zero exit. Under a
+   mutation's deadline: a slice's base is snapshotted and merged through here, not only read."
   [dir argv]
-  (apply process/shell {:dir (str dir) :out :string :err :string :continue true} argv))
+  (launch/sh! {:dir (str dir) :timeout-ms 600000} argv))
 
 (defn- commit-held?
   "Whether the project's repository holds commit `id` — an id or a prefix of one, not a ref name."

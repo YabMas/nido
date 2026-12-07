@@ -14,10 +14,10 @@
    that cannot fold the stream reads whole. An imported loop holds that one record.
    `read-report` is that fold, and `follow!` paints it as it grows."
   (:require
-   [babashka.process :as process]
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.coordinator.record.records :as records]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as nprocess]
    [nido.review.report :as report]
    [nido.review.render :as render])
@@ -312,8 +312,8 @@
    terminal the block is being painted on."
   []
   (try
-    (let [{:keys [exit out]} (process/shell {:out :string :err :string :continue true}
-                                            "sh" "-c" "stty size < /dev/tty")]
+    (let [{:keys [exit out]} (launch/sh! {:timeout-ms 30000}
+                                               "sh" "-c" "stty size < /dev/tty")]
       (when (zero? exit)
         (let [[rows cols] (keep parse-long (str/split (str/trim out) #"\s+"))]
           (when (and rows cols (pos? rows) (pos? cols))

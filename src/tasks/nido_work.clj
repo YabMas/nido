@@ -4,12 +4,12 @@
    Session is resolved from cwd (session-from-cwd) or explicit args."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [cheshire.core :as json]
    [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state :as state]
    [nido.platform.admission :as admission]
+   [nido.platform.launch :as launch]
    [nido.platform.task-args :as task-args]))
 
 (defn- toml-value [v]
@@ -113,4 +113,4 @@
     (when home (launcher/ensure-worktree-baseline! dir home))
     ;; Hand off to the interactive agent in the worktree (inherit the terminal).
     ;; The agent waits for memory in the terminal it runs in, under an agent-run lease.
-    (p/exec (admission/wrap-command :agent-run (mapv str cmd)) {:dir dir})))
+    (launch/exec! (admission/wrap-command :agent-run (mapv str cmd)) (some-> dir str))))

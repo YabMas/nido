@@ -32,7 +32,6 @@
    in the core, answering the core's outcome — {:events ...} once admitted}."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as process]
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
@@ -42,6 +41,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]
    [nido.platform.jj :as jj]
+   [nido.platform.launch :as launch]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]))
 
@@ -69,7 +69,7 @@
 (defn- sh
   "Run `argv` in `dir`, answering {:exit :out :err}; never throws on a non-zero exit."
   [dir argv]
-  (apply process/shell {:dir (str dir) :out :string :err :string :continue true} argv))
+  (launch/sh! {:dir (str dir) :timeout-ms 120000} argv))
 
 (defn- commit-id?
   "Whether `id` is written as a commit id or a prefix of one — hex, seven characters or more — so

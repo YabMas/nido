@@ -33,7 +33,6 @@
      bb nido:session:list    :project brian"
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.coordinator.record.workstream :as cws]
@@ -41,6 +40,7 @@
    [nido.coordinator.work :as work]
    [nido.platform.core :as core]
    [nido.platform.admission :as admission]
+   [nido.platform.launch :as launch]
    [nido.platform.process :as process]
    [nido.platform.project :as project]
    [nido.platform.task-args :as task-args]
@@ -253,14 +253,14 @@
   (try
     (cond
       (fs/exists? (fs/path worktree ".jj"))
-      (let [{:keys [exit out]} (p/shell {:dir worktree :out :string :err :string :continue true}
-                                        "jj" "--ignore-working-copy" "log" "--no-graph"
-                                        "-r" "@ & conflicts()" "-T" "change_id")]
+      (let [{:keys [exit out]} (launch/sh! {:timeout-ms 120000 :dir worktree}
+                                           "jj" "--ignore-working-copy" "log" "--no-graph"
+                                           "-r" "@ & conflicts()" "-T" "change_id")]
         (cond (not (zero? exit)) :unknown (str/blank? out) :none :else :conflicted))
 
       (fs/exists? (fs/path worktree ".git"))
-      (let [{:keys [exit out]} (p/shell {:dir worktree :out :string :err :string :continue true}
-                                        "git" "diff" "--name-only" "--diff-filter=U")]
+      (let [{:keys [exit out]} (launch/sh! {:timeout-ms 120000 :dir worktree}
+                                           "git" "diff" "--name-only" "--diff-filter=U")]
         (cond (not (zero? exit)) :unknown (str/blank? out) :none :else :conflicted))
 
       :else :unknown)
@@ -323,7 +323,7 @@
   "Every conversation Claude Code lists with a live process (`claude agents --json --all`), keyed
    by its session id; empty when the listing cannot be read."
   []
-  (try (into {} (for [r (json/parse-string (:out (p/sh "claude" "agents" "--json" "--all")) true)
+  (try (into {} (for [r (json/parse-string (:out (launch/sh! {:timeout-ms 30000} "claude" "agents" "--json" "--all")) true)
                       :when (:pid r)]
                   [(:sessionId r) r]))
        (catch Exception _ {})))

@@ -76,11 +76,25 @@
   [k]
   (str/starts-with? (str k) session-prefix))
 
-(defn ^{:malli/schema [:=> [:cat :any] :boolean]} workstream-key?
-  "Whether `k` names a workstream — neither a UnitOfWork with no workstream, a journal, a loop nor
-   a Session."
+(def ^:private operator-stream "operator:clutch")
+
+(defn ^{:malli/schema [:=> [:cat] :string]} operator-key
+  "The core's name for its clutch's operator — one per core store, so one per clutch: the stream
+   holding the Jobs a person's verb run in no Job opens, which no read of a project's workstreams,
+   units of work, journals, loops or Sessions returns. It is also the id of the :operator Owner."
+  []
+  operator-stream)
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} operator-key?
+  "Whether `k` names its clutch's operator."
   [k]
-  (not (or (unit-of-work-key? k) (loop-key? k) (session-key? k)
+  (= operator-stream (str k)))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} workstream-key?
+  "Whether `k` names a workstream — neither a UnitOfWork with no workstream, a journal, a loop, a
+   Session nor its clutch's operator."
+  [k]
+  (not (or (unit-of-work-key? k) (loop-key? k) (session-key? k) (operator-key? k)
            (str/starts-with? (str k) journal-prefix))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :string :string]]]} split-key
@@ -112,6 +126,14 @@
 (defonce ^:private local-core
   (atom false))
 
+(def ^{:malli/schema :string} local-env
+  "The environment variable whose presence (any non-empty value) gives a process an in-process
+   core from its start, as `use-local!` would: set by the bb test suite on every child, so every
+   process a test starts is answered by one too."
+  "NIDO_CORE_LOCAL")
+
+(defn- local-by-env? [] (boolean (not-empty (System/getenv local-env))))
+
 (defn ^{:malli/schema [:=> [:cat] :nil]} use-local!
   "Answer every request of this process from an in-process core (`nido.core.local`) rather than
    the daemon. For the bb test suite and the surface bench's measuring child only, each over a
@@ -121,9 +143,9 @@
   nil)
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]} local?
-  "Whether this process speaks to an in-process core."
+  "Whether this process speaks to an in-process core: given one by `use-local!`, or by `local-env`."
   []
-  @local-core)
+  (or @local-core (local-by-env?)))
 
 (defn- in-a-test?
   "Whether a clojure.test test is running on this thread (or one it conveyed its bindings to)."
@@ -137,7 +159,7 @@
    `bb nido:test`, would otherwise write its fixtures into the person's core — where every one
    showed up on the board as a workstream nobody started."
   []
-  (and (not @local-core)
+  (and (not (local?))
        (= (str (core/nido-root)) (:home (release/paths)))
        (not (in-a-test?))))
 

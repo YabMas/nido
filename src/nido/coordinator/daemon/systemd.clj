@@ -7,8 +7,8 @@
    it exits — which is how a landing's owed restart is paid."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [nido.platform.launch :as launch]))
 
 (defn ^{:malli/schema [:=> [:cat] :Path]}
   unit-dir
@@ -62,9 +62,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   sh!
-  "babashka.process/sh, returning {:exit :out :err}. Wrapped so tests can stub systemctl."
+  "`launch/sh!` of `args` under the deadline of a systemctl start/stop/daemon-reload, returning
+   {:exit :out :err}. Wrapped so tests can stub systemctl."
   [args]
-  (p/sh args))
+  (launch/sh! {:timeout-ms 120000} args))
 
 (defn- systemctl! [& args]
   (sh! (into ["systemctl" "--user"] args)))

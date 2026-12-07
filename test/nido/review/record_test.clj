@@ -4989,6 +4989,9 @@
                         (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                               (pr-str {:record record})))
                       {:num-turns 2 :exit-code 0}))]
+        ;; fukan's check runs as a bounded call here: `agent/launch!` above stands in for the
+        ;; amender alone, and a check's Job would be handed to it.
+        (binding [nido.design.check/*runner* (fn [argv o] (nido.platform.launch/call! argv o))]
         (let [config (if home-wt
                        (let [h (record/declaration-home home-wt wt ["canvas"])]
                          (when home-edit (home-edit home-wt))
@@ -5006,7 +5009,7 @@
                                                "canvas/review/core.clj")]
                                 (when (fs/exists? f) (slurp (str f))))}
             (::thrown out)       (assoc :thrown (::thrown out))
-            (not (::thrown out)) (assoc :out out))))
+            (not (::thrown out)) (assoc :out out)))))
       (finally (fs/delete-tree wt) (fs/delete-tree root) (some-> home-wt fs/delete-tree)))))
 
 (def ^:private amended (assoc design :effort :L))

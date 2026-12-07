@@ -1,11 +1,11 @@
 (ns nido.platform.project
   (:require [babashka.fs :as fs]
-            [babashka.process :as process]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.config :as config]
             [nido.platform.core :as core]
-            [nido.platform.jj :as jj]))
+            [nido.platform.jj :as jj]
+            [nido.platform.launch :as launch]))
 
 (defn- nido-refusal
   "Why registering (`:add`) or removing (`:remove`) the nido project is refused in the clutch this
@@ -177,8 +177,8 @@
     (jj/repo? dir)
     (vec (remove nil? [(jj/git-store dir)]))
     :else
-    (let [r (process/shell {:dir (str dir) :out :string :err :string :continue true}
-                           "git" "rev-parse" "--path-format=absolute" "--git-common-dir" "--git-dir")]
+    (let [r (launch/sh! {:dir (str dir) :timeout-ms 120000}
+                        "git" "rev-parse" "--path-format=absolute" "--git-common-dir" "--git-dir")]
       (if (zero? (:exit r))
         (vec (distinct (remove str/blank? (str/split-lines (:out r)))))
         []))))

@@ -5,15 +5,19 @@
    Not every jj call in nido comes through here — several session, lane and daemon namespaces
    still shell to jj themselves. New jj calls belong here."
   (:require [babashka.fs :as fs]
-            [babashka.process :refer [shell]]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [nido.platform.launch :as launch]))
+
+(def ^:private jj-ms
+  "The deadline of one jj command: the mutation's (rebase, workspace add, op revert), since `jj!`
+   runs those as well as reads."
+  600000)
 
 (defn ^{:malli/schema [:=> [:cat :Path [:* :any]] :ShellResult]}
   jj!
   "Run a jj command in the given directory. Returns {:exit :out :err}."
   [dir & args]
-  (let [result (apply shell {:dir dir :continue true :out :string :err :string}
-                      "jj" args)]
+  (let [result (apply launch/sh! {:dir dir :timeout-ms jj-ms} "jj" args)]
     {:exit (:exit result)
      :out (str/trim (:out result))
      :err (str/trim (:err result))}))

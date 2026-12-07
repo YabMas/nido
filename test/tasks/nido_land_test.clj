@@ -551,7 +551,7 @@
   (let [seen (atom [])]
     (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "mothership" :home "/tmp/m-mothership"
                                                                      :machine "/tmp/m"}])
-                  babashka.process/shell       (fn [opts & _] (swap! seen conj (:extra-env opts)) {:exit 0})]
+                  nido.boot.jobs/command-runner (fn [_] (fn [_ opts] (swap! seen conj (:env opts)) {:exit 0 :out "" :err ""}))]
       (#'tasks.nido-land/run-tests "/tmp/land-tree" nil)
       (#'tasks.nido-land/run-check "/tmp/land-tree" "/tmp/ws")
       (is (= [{"NIDO_HOME" "/tmp/m-mothership" "NIDO_MACHINE" "/tmp/m"}

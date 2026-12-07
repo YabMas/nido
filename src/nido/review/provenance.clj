@@ -21,9 +21,9 @@
    first line."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.java.io :as io]
-   [clojure.string :as str])
+   [clojure.string :as str]
+   [nido.platform.launch :as launch])
   (:import
    (java.security MessageDigest)))
 
@@ -48,6 +48,10 @@
 (def ^:private machinery-fileset
   (str/join " | " (map pr-str machinery-paths)))
 
+(def ^:private jj-ms
+  "The deadline of one jj read."
+  120000)
+
 (defn- jj
   "jj's trimmed stdout in `dir`, or nil when it failed or said nothing.
 
@@ -56,7 +60,7 @@
    snapshot is a write. So `@` is the last recorded working-copy commit, and
    what the disk holds beyond it is `:dirty?`'s question, not jj's."
   [dir & args]
-  (let [{:keys [exit out]} (apply p/shell {:dir dir :continue true :out :string :err :string}
+  (let [{:keys [exit out]} (apply launch/sh! {:dir dir :timeout-ms jj-ms}
                                   "jj" "--ignore-working-copy" args)
         out (str/trim (str out))]
     (when (and (zero? exit) (not (str/blank? out))) out)))
@@ -93,12 +97,15 @@
    nil when jj could not answer."
   [repo rev files hash]
   (when-let [listed (apply jj repo "file" "list" "-r" rev machinery-paths)]
-    (let [{:keys [exit out]} (apply p/shell {:dir repo :continue true :out :bytes :err :string}
+    (let [shown (fs/create-temp-file {:prefix "nido-provenance" :suffix ".bytes"})]
+      (try
+        (let [{:keys [exit]} (apply launch/sh! {:dir repo :timeout-ms jj-ms :out-file (str shown)}
                                     "jj" "--ignore-working-copy" "file" "show" "-r" rev
                                     machinery-paths)]
-      (when (zero? exit)
-        (or (not= (vec files) (sort (str/split-lines listed)))
-            (not= hash (sha256 out)))))))
+          (when (zero? exit)
+            (or (not= (vec files) (sort (str/split-lines listed)))
+                (not= hash (sha256 (fs/read-all-bytes shown))))))
+        (finally (fs/delete-if-exists shown))))))
 
 (defn- lag
   "How the checkout's `@` stands to the local `main` bookmark — the one landing

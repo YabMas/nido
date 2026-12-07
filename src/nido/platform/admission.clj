@@ -44,7 +44,8 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.platform.clutch :as clutch]
-   [nido.platform.host :as host])
+   [nido.platform.host :as host]
+   [nido.platform.launch :as launch])
   (:import
    [java.io File]
    [java.nio.channels FileChannel]
@@ -170,12 +171,10 @@
   []
   (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
     (try
-      (let [p   (.start (doto (ProcessBuilder. ^java.util.List
-                                               ["/usr/sbin/sysctl" "-n" "hw.memsize" "kern.memorystatus_level"
-                                                "kern.memorystatus_vm_pressure_level"])
-                          (.redirectErrorStream false)))
-            out (slurp (.getInputStream p))]
-        (when (zero? (.waitFor p)) (darwin-reading out)))
+      (let [{:keys [exit out]} (launch/sh! {:timeout-ms 30000}
+                                           "/usr/sbin/sysctl" "-n" "hw.memsize" "kern.memorystatus_level"
+                                           "kern.memorystatus_vm_pressure_level")]
+        (when (zero? exit) (darwin-reading out)))
       (catch Exception _ nil))))
 
 (def ^:private host-root

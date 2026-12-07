@@ -89,11 +89,19 @@
   (Operation session-key?
     "Whether a core key names a Session."
     {:signature [:=> [:catn [:k :any]] :boolean]})
+  (Operation operator-key
+    "The core's name for its clutch's operator — one per core store: the stream holding the Jobs a
+     person's verb run in no Job opens, and the :operator Owner's id — filed under no project's
+     workstreams."
+    {:signature [:=> [:catn] :string]})
+  (Operation operator-key?
+    "Whether a core key names its clutch's operator."
+    {:signature [:=> [:catn [:k :any]] :boolean]})
   (Operation workstream-key?
     "Whether a core key names a workstream — neither a UnitOfWork with no workstream, a journal,
-     a loop nor a Session."
+     a loop, a Session nor its clutch's operator."
     {:signature [:=> [:catn [:k :any]] :boolean]
-     :delegates [unit-of-work-key? session-key?]})
+     :delegates [unit-of-work-key? session-key? operator-key?]})
   (Operation split-key
     "The project and workstream id of a core key, or nil — a run's or a journal's key included."
     {:signature [:=> [:catn [:k :string]] [:maybe [:tuple :string :string]]]})
@@ -114,7 +122,7 @@
      bench's measuring child only."
     {:signature [:=> [:catn] :nil]})
   (Operation local?
-    "Whether this process speaks to an in-process core."
+    "Whether this process speaks to an in-process core: given one by use-local!, or by NIDO_CORE_LOCAL in its environment, which the test suite sets on every child."
     {:signature [:=> [:catn] :boolean]})
   (Operation request!
     "Send a request to the core and answer its reply, or Unavailable when the daemon does not answer."

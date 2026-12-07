@@ -14,7 +14,8 @@
             [nido.core.release :as release]
             [nido.platform.clutch :as clutch]
             [nido.platform.jj :as jj]
-            [nido.platform.kept-run :as kept-run]))
+            [nido.platform.kept-run :as kept-run]
+            [nido.platform.launch :as launch]))
 
 (def ^:private fresh-ms
   "How long a successful fetch of origin keeps a reading fresh, and how long after one was started
@@ -225,7 +226,8 @@
         (doseq [old (drop-last kept (kept-updates))]
           (try (fs/delete-if-exists old) (catch Exception _ nil)))
         (kept-run/start! {:argv ["bb" "--config" (str source "/bb.edn") "nido:core:update"]
-                          :dir source :log log :label "update" :env (clutch/child-env)})
+                          :dir source :log log :label "update" :env (clutch/child-env)
+                          :enclosure (launch/operator-enclosure)})
         {:log log})
       (catch Exception e
         {:refused (str "the update could not be started: " (or (ex-message e) (str (class e))))}))))

@@ -91,6 +91,16 @@
      that Session, whose Owner it records first — and answer it once the core admits it, or with
      the core's refusal or unreachability, as a value."
     {:signature [:=> [:catn [:opts :map]] Handed]})
+  (Operation owner-recorder
+    "The recorder port a process outside the core binds platform-launch to while it starts an owned
+     process that is no Job's Attempt, in an Enclosure of its clutch's operator or of a Session: its
+     Owner confirmed durable in the core store first, its clutch's operator recorded if it is not
+     yet [owned-before-it-exists]; it commits no Attempt."
+    {:signature [:=> [:catn] :map]})
+  (Operation operator-enclosure
+    "Its clutch's operator Enclosure: of class :operator, owned by the :operator Owner its clutch's
+     core store records [operator-enclosure]."
+    {:signature [:=> [:catn] :map]})
   (Operation recorder
     "The recorder port a process outside the core binds platform-launch to while it starts an
      Attempt of a Job it opened — one it awaits, or one handed to it: the Attempt's record

@@ -5,6 +5,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.session.checkout :as checkout]
    [nido.session.state :as state]
    [nido.test.repos :as repos]))
@@ -71,12 +72,12 @@
   (with-two-workspaces
     (fn [a _]
       (checkout/refresh! "p--ws" {a "a"})
-      (let [real-shell shell]
-        (with-redefs [babashka.process/shell
+      (let [real-sh! launch/sh!]
+        (with-redefs [launch/sh!
                       (fn [opts & args]
-                        (if (some #{"prune"} args)
+                        (if (some #{"prune"} (flatten args))
                           {:exit 128 :out "" :err "fatal: cannot lock worktrees"}
-                          (apply real-shell opts args)))]
+                          (apply real-sh! opts args)))]
           (let [why (checkout/remove! "p--ws" a)]
             (is (string? why) "the failure is answered, not swallowed")
             (is (str/includes? (str why) "cannot lock worktrees"))))))))

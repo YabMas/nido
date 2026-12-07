@@ -28,11 +28,11 @@
    drops it."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.platform.clutch :as clutch]
-   [nido.platform.core :as core]))
+   [nido.platform.core :as core]
+   [nido.platform.launch :as launch]))
 
 ;; ── reading a shell command ─────────────────────────────────────────────────
 
@@ -419,13 +419,9 @@
   "Run `cmd` in `dir`, stderr folded into stdout. `{:exit n :out s}`, or nil
    when it could not be run or did not finish within `timeout-ms`."
   [dir cmd]
-  (try
-    (let [proc (p/process cmd {:dir dir :err :out :out :string})
-          r    (deref proc timeout-ms ::timeout)]
-      (if (= ::timeout r)
-        (do (p/destroy-tree proc) nil)
-        {:exit (:exit r) :out (str (:out r))}))
-    (catch Exception _ nil)))
+  (let [r (launch/call! (mapv str cmd) {:dir dir :err :out :timeout-ms timeout-ms})]
+    (when (contains? r :exit)
+      {:exit (:exit r) :out (str (:out r))})))
 
 (defn- sh-out
   "stdout of `cmd` run in `dir`, trimmed, or nil when it fails."

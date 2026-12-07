@@ -14,9 +14,9 @@
    `git ls-files`) gets them from this checkout."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.core :as core]
+   [nido.platform.launch :as launch]
    [nido.session.commands :as commands]
    [nido.platform.config :as config]
    [nido.session.engine :as engine]
@@ -38,11 +38,15 @@
                       {:hint "Run `bb nido:project:add <name> <directory>` first."
                        :project-name project-name}))))
 
+(def ^:private vcs-ms
+  "The deadline of one git or jj command a committed checkout is made or removed with."
+  600000)
+
 (defn- sh!
   "Run argv in `dir`, returning its trimmed stdout. Throws on a non-zero exit,
    naming the command and its stderr."
   [dir & argv]
-  (let [r (apply shell {:dir (str dir) :out :string :err :string :continue true} argv)]
+  (let [r (launch/sh! {:dir (str dir) :timeout-ms vcs-ms} argv)]
     (when-not (zero? (:exit r))
       (throw (ex-info (str (str/join " " argv) " failed in " dir ": " (str/trim (:err r)))
                       {:reason :checkout :dir (str dir) :argv (vec argv) :err (:err r)})))
@@ -147,7 +151,7 @@
    with live (inherited) IO, with `extra-env` added to its environment when given —
    the shell it starts is given an environment built from this process's own, so a
    caller that must hand the command a variable (a test-slot hold) passes it here.
-   Returns the babashka.process result map (:exit ...).
+   Returns the command's result map (:exit ...).
    Throws if the project is unregistered, the worktree is missing, or the ref
    is not a declared command. A command with `:checkout :committed` runs with
    {{session.checkout}} bound to a checkout of the committed tip, and copies

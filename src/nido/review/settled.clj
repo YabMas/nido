@@ -40,7 +40,6 @@
    :checked-at also names the search that enumerated it (`enumeration-mark`)."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p]
    [clojure.string :as str]
    [nido.coordinator.record.fork :as fork]
    [nido.coordinator.record.generation :as generation]
@@ -48,7 +47,12 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.review.digest :as digest]
    [nido.session.lifecycle :as lifecycle]
-   [nido.platform.jj :as jj]))
+   [nido.platform.jj :as jj]
+   [nido.platform.launch :as launch]))
+
+(def ^:private git-ms
+  "The deadline of one git command staging or reading a worktree's tree."
+  600000)
 
 (def ^:private content-id
   "What every line of `jj debug tree` carries for the entry it lists: `FileId(\"…\")`,
@@ -72,8 +76,8 @@
 (defn- git!
   "Run git in `dir`, answering {:exit :out :err}. `index` names the index file it stages into."
   [dir index & args]
-  (let [{:keys [exit out err]} (apply p/shell {:dir dir :out :string :err :string :continue true
-                                               :extra-env (cond-> {} index (assoc "GIT_INDEX_FILE" index))}
+  (let [{:keys [exit out err]} (apply launch/sh! {:dir dir :timeout-ms git-ms
+                                                  :env (cond-> {} index (assoc "GIT_INDEX_FILE" index))}
                                       "git" args)]
     {:exit exit :out (str/trim (str out)) :err (str/trim (str err))}))
 
@@ -150,7 +154,7 @@
             ;; fsmonitor off: a daemon started from this call would outlive it.
             git     (fn [& args]
                       (let [{:keys [exit out err]}
-                            (apply p/shell {:dir root :extra-env env :continue true :out :string :err :string}
+                            (apply launch/sh! {:dir root :env env :timeout-ms git-ms}
                                    "git" "-c" "core.fsmonitor=false" args)]
                         {:exit exit :out (str/trim (str out)) :err (str/trim (str err))}))]
         (try

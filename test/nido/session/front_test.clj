@@ -859,9 +859,9 @@
                #'shared/materialize-one!          (fn [_ dest f] (spit (str (fs/path dest f)) foo-body) f)
                #'pg/find-pg-bin-dir               (constantly "/usr/bin")
                #'engine/source-project-root       (fn [_] "/src/brian")
-               #'babashka.process/shell
+               #'nido.platform.launch/sh!
                (fn [_opts & args]
-                 (let [sql (last args)]
+                 (let [sql (str (last (flatten args)))]
                    (cond
                      (str/starts-with? sql "select version, checksum")
                      {:exit 0 :err ""

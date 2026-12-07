@@ -3,13 +3,26 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is testing]]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.enclosure :as enclosure]
             [nido.platform.kept-run :as kept-run]
+            [nido.platform.launch :as launch]
             [nido.session.change :as change]
             [nido.test.repos :as repos]
             [nido.ui.chat-change :as chat-change]))
+
+(def ^:private owner-committed
+  {:owner (fn [_] {:recorded :committed :position 1 :committed-at 0})})
+
+;; A landing is an owned process in its clutch's operator Enclosure: the Owner confirmed durable,
+;; as the dashboard's recorder port would.
+(use-fixtures :each
+  (fn [t]
+    (binding [launch/*recorder* owner-committed
+              launch/*operator* #(enclosure/make {:kind :operator :id "operator:clutch"} :operator {})]
+      (t))))
 
 (defn- sh! [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} args)]
@@ -204,7 +217,13 @@
           cp  (str/join ":" [(str/trim (:out (p/sh "bb" "print-deps" "--format" "classpath"))) "src"])
           home (str (fs/create-temp-dir {:prefix "publish-home"}))
           publisher (p/process ["bb" "-cp" cp "-e"
-                                (pr-str (list 'do '(require 'nido.session.change 'nido.platform.core)
+                                (pr-str (list 'do '(require 'nido.session.change 'nido.platform.core
+                                                            'nido.platform.launch 'nido.platform.enclosure)
+                                              ;; The publisher's composition root, as the dashboard's binds it.
+                                              '(alter-var-root #'nido.platform.launch/*recorder*
+                                                               (constantly {:owner (fn [_] {:recorded :committed :position 1 :committed-at 0})}))
+                                              '(alter-var-root #'nido.platform.launch/*operator*
+                                                               (constantly #(nido.platform.enclosure/make {:kind :operator :id "operator:clutch"} :operator {})))
                                               (list 'alter-var-root '#'nido.session.change/worktree
                                                     (list 'constantly (list 'constantly dir)))
                                               (list 'alter-var-root '#'nido.platform.core/nido-root
@@ -236,27 +255,26 @@
         (fs/create-sym-link (fs/path bin "python3") (fs/which "python3"))
         (with-redefs [core/nido-root   (constantly home)
                       change/worktree  (fn [_ _] (str (fake-land!)))
-                      clutch/child-env (constantly {"PATH" (str bin)})
-                      kept-run/own-scope (constantly [])]
+                      clutch/child-env (constantly {"PATH" (str bin)})]
           (let [{:keys [log]} (change/publish! :p "s" "aaaaaaaaaaaaaaaa" (fn [_]))]
           (is (= -1 (exit-recorded log)) (slurp log))
             (is (str/includes? (slurp log) "could not be started"))))))
-    (testing "a wrapper that never runs"
+    (testing "a landing whose Owner the core does not hold never runs"
       (with-redefs [core/nido-root  (constantly home)
-                    change/worktree (fn [_ _] (str (fake-land!)))
-                    kept-run/own-scope (constantly ["false"])]
-        (let [{:keys [log]} (change/publish! :p "s" "bbbbbbbbbbbbbbbb" (fn [_]))]
-          (is (= -1 (exit-recorded log)) (slurp log)))))
+                    change/worktree (fn [_ _] (str (fake-land!)))]
+        (binding [launch/*recorder* {:owner (fn [_] {:recorded :refused :reason :owner-not-held})}]
+          (let [{:keys [log]} (change/publish! :p "s" "bbbbbbbbbbbbbbbb" (fn [_]))]
+            (is (= -1 (exit-recorded log)) (slurp log))))))
     (testing "a wrapper that is signalled while its landing runs"
       (let [dir  (fake-land!)
             proc (promise)
-            real p/process]
+            real kept-run/start!]
         (with-redefs [core/nido-root  (constantly home)
                       change/worktree (fn [_ _] dir)
-                      p/process       (fn [& args] (let [r (apply real args)] (deliver proc r) r))]
+                      kept-run/start! (fn [spec] (let [r (real spec)] (deliver proc r) r))]
           (let [run (future (change/publish! :p "s" "cccccccccccccccc" (fn [_])))]
             (is (wait-for (fs/path dir "started") 60000))
-            (.destroy ^Process (:proc @proc))
+            (enclosure/end! launch/call! (:enclosure @proc))
             (let [{:keys [log]} (deref run 20000 nil)]
               (is (some? log))
               (is (some? (exit-recorded log)) (slurp log)))))))))
@@ -297,7 +315,7 @@
                   "    os.kill(os.getpid(),signal.SIGTERM)\n"
                   "subprocess.Popen=P\n")
         _    (spit log "")
-        r    @(p/process ["python3" "-c" (str hook @#'kept-run/own-session) log "publish"
+        r    @(p/process ["python3" "-c" (str hook @#'kept-run/keeper) log "publish" (str dir) "{}" "--"
                           "sh" "-c" "sleep 1; echo late; exit 4"]
                          {:out :append :out-file (fs/file log) :err :out})]
     ;; Long enough for a landing left running to print after the line.
@@ -311,15 +329,16 @@
   ;; bb nido:land runs in the session's worktree, outside the home: it is handed the clutch.
   (let [dir  (fake-land!)
         opts (atom nil)
-        real p/process]
+        real kept-run/start!]
     (with-redefs [clutch/current               (constantly [:clutch {:name "m" :home "/tmp/x-m" :machine "/tmp/x"}])
                   core/nido-root               (constantly (str (fs/create-temp-dir {:prefix "publish-home"})))
                   change/worktree              (fn [_ _] dir)
-                  p/process                    (fn [& [cmd o :as args]]
-                                                 (when (some #{"nido:land"} cmd) (reset! opts o))
-                                                 (apply real args))]
+                  kept-run/start!              (fn [spec]
+                                                 (when (some #{"nido:land"} (:argv spec)) (reset! opts spec))
+                                                 (real spec))]
       (is (= 3 (:exit (change/publish! :p "s" "abc" (fn [_])))))
-      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:extra-env @opts))))))
+      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:env @opts)))
+      (is (= :operator (get-in @opts [:enclosure :class])) "in its clutch's operator Enclosure"))))
 
 ;; ── rebasing onto a named commit, and undoing it ─────────────────────────────
 

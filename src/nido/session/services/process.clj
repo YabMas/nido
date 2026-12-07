@@ -1,7 +1,6 @@
 (ns nido.session.services.process
   (:require
    [babashka.fs :as fs]
-   [babashka.process :refer [shell]]
    [clojure.string :as str]
    [nido.platform.core :as core]
    [nido.platform.io :as io]
@@ -112,44 +111,6 @@
    ;; The line opens the log, above a stack trace a tail would keep instead.
    (try (str/includes? (slurp log-path) "Error building classpath.")
         (catch Exception _ false))))
-
-(defn- spawn!
-  "Detach `command` in `project-dir`, its output to `log-path`, and return its pid.
-
-   :shutdown nil disables the destroy-tree JVM shutdown hook babashka.process/shell registers
-   by default — that hook hangs the bb process at exit when the spawned bash leaves a
-   long-running detached descendant (the JVM here is intentionally supposed to outlive bb).
-
-   The shell records $! itself, in the same command that detaches it, so no check made here
-   afterwards — exit code, stdout a login profile may have written to — can stand between the
-   detach and the record. Until the engine writes session.edn, after every other service is
-   up, the pid file is the only thing on disk that names the process.
-
-   The shell is placed as a session (`nido.platform.process/place`): a scope of its own in
-   nido-sessions.slice at rank 200 with no memory cap, which the detached process stays in once
-   the shell exits — whatever started it, the core, a run or a person — so a job's cap or kill
-   never reaches it. The scope is owned by {:kind :service :parts [<instance-id> <service>]}, so
-   the runtime and service are read back from its name. Where the host places nothing it starts
-   in its caller's cgroup, as before."
-  [{:keys [command project-dir git-dir log-path pid-path svc-name instance-id]}]
-  (let [cmd (str "nohup " command " > "
-                 (proc/quoted log-path)
-                 " 2>&1 & printf %s $! > " (proc/quoted pid-path))
-        ;; A runtime run out of its own checkout is told where git is (`checkout/git-dir`).
-        result (apply shell {:continue true :out :string :err :string
-                             :dir project-dir :shutdown nil
-                             :env (proc/project-shell-env (when git-dir {"GIT_DIR" git-dir}))}
-                      (concat (proc/place :session {} {:kind :service :parts [(str instance-id) (name svc-name)]})
-                              ["bash" "-lc" cmd]))
-        pid (recorded-pid pid-path)]
-    (when-not (zero? (:exit result))
-      (throw (ex-info (str "Failed to start " (name svc-name))
-                      {:error (:err result) :pid-file pid-path})))
-    (when-not (pos-int? pid)
-      (throw (ex-info (str "Failed to read the pid of " (name svc-name) " from " pid-path)
-                      {:output (:out result) :pid-file pid-path})))
-    (core/log-step (str "Started " (name svc-name) " process (pid " pid ")"))
-    pid))
 
 (defn- launch-env
   "The environment a service's program is started with, as `launch/start-service!` takes it:
@@ -433,15 +394,19 @@
    first or the declared :port-timeout-ms passes; a JVM that died building its classpath is started
    once more, as an eager start does."
   [{:keys [command socket socket-args project-dir git-dir log-path pid-file port-timeout-ms service
-           on-spawn instance-id]}]
+           on-spawn instance-id project-name]}]
   (retire-recorded! pid-file)
   (fs/delete-if-exists socket)
   (let [command (str command " " (str/join " " (map proc/quoted (conj (vec socket-args) socket))))
         ;; `on-spawn` hears each pid the moment its process exists — before it answers, while it
         ;; already holds memory — so what records it is never behind the process.
-        spawn   #(let [pid (spawn! {:command command :project-dir project-dir :git-dir git-dir
-                                    :log-path log-path :pid-path pid-file :svc-name service
-                                    :instance-id instance-id})]
+        ;; The JVM is a program of the Session's own: it runs as its own service Job, owned by the
+        ;; Session, in the wrapper's foreground [service-jobs].
+        spawn   #(let [{:keys [pid]} (start-job! {:command command :project-dir project-dir :git-dir git-dir
+                                                  :log-path log-path :pid-path pid-file
+                                                  :svc-name (keyword (str (name service) "-jvm"))
+                                                  :instance-id instance-id
+                                                  :project-name (or project-name instance-id)})]
                    (when on-spawn (on-spawn pid))
                    pid)
         {:keys [pid ready outcome]}

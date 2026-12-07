@@ -24,8 +24,13 @@
    Notifications, so its permission is asked for, and granted, separately."
   (:require
    [babashka.fs :as fs]
-   [babashka.process :as p :refer [shell]]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [nido.platform.launch :as launch]))
+
+(def ^:private opener-ms
+  "The deadline of a call that hands something to the desktop (osascript, the notifier, `open`),
+   each of which returns once it has."
+  30000)
 
 (defn- mac? []
   (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac"))
@@ -80,7 +85,7 @@
       sound    (into ["-sound" sound]))))
 
 (defn- ok? [& cmd]
-  (zero? (:exit (apply shell {:continue true :out :string :err :string} cmd))))
+  (zero? (:exit (apply launch/sh! {:timeout-ms opener-ms} cmd))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]}
   notify!
@@ -220,11 +225,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] :boolean]}
   open-url!
-  "Open `url` in the default browser, without waiting for it. Returns whether a
-   browser opener was found and started."
+  "Open `url` in the default browser, waiting only for the opener to hand it
+   over (`open` returns at once). Returns whether a browser opener was found and
+   started."
   [url]
   (let [opener (if (mac?) "open" (some-> (fs/which "xdg-open") str))]
     (boolean
      (when opener
-       (p/process [opener url] {:out :discard :err :discard})
-       true))))
+       (not= 127 (:exit (launch/sh! {:timeout-ms opener-ms} opener url)))))))

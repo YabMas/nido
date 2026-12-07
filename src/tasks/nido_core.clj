@@ -14,7 +14,6 @@
    platform-clutch through the supervisor."
   (:refer-clojure :exclude [update])
   (:require [babashka.fs :as fs]
-            [babashka.process :as p]
             [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.coordinator.daemon.supervisor :as supervisor]
@@ -23,7 +22,13 @@
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
             [nido.platform.jj :as jj]
+            [nido.platform.launch :as launch]
             [nido.platform.process :as proc]))
+
+(def ^:private jj-read-ms 120000)
+(def ^:private verb-ms
+  "How long a synchronous bb or clojure verb this namespace runs may take."
+  1800000)
 
 (defn- nido-dir [] (str (fs/canonicalize (System/getProperty "user.dir"))))
 
@@ -47,7 +52,7 @@
    twice is told apart, its working-copy commit and, when the checkout knows main@origin, the newest
    commit of that main its working copy contains — the base the release records."
   [dir]
-  (let [commit (try (str/trim (:out (p/sh {:dir dir} "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id.short(12)")))
+  (let [commit (try (str/trim (:out (launch/sh! {:timeout-ms jj-read-ms :dir dir} "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id.short(12)")))
                     (catch Exception _ ""))
         base  (try (checkout-base dir) (catch Exception _ nil))
         stamp (.format (java.time.format.DateTimeFormatter/ofPattern "yyyyMMdd-HHmmss")
@@ -227,7 +232,7 @@
               (System/exit 1)))))))
 
 (defn- rebuild! [release-dir]
-  (let [r (p/sh {:dir release-dir} "clojure" "-M" "-m" "nido.core.release" "rebuild")]
+  (let [r (launch/sh! {:timeout-ms verb-ms :dir release-dir} "clojure" "-M" "-m" "nido.core.release" "rebuild")]
     (when-not (zero? (:exit r)) (throw (ex-info (str "rebuild failed: " (:err r)) {:dir release-dir})))
     (println " " (str/trim (:out r)))))
 
@@ -289,7 +294,7 @@
   "upgrade!'s :decode-store!: convert the store back to the format before `release-dir`'s, run as
    that release, which alone knows the format it wrote."
   [release-dir]
-  (let [r (p/sh {:dir release-dir} "clojure" "-M" "-m" "nido.core.release" "decode-store")]
+  (let [r (launch/sh! {:timeout-ms verb-ms :dir release-dir} "clojure" "-M" "-m" "nido.core.release" "decode-store")]
     (when-not (zero? (:exit r)) (throw (ex-info (str "store conversion failed: " (:err r)) {:dir release-dir})))
     (println " " (str/trim (:out r)))))
 
@@ -473,8 +478,9 @@
               :else
               (do
                 (update-step "upgrading from " source)
-                (let [code (try (:exit (p/shell {:dir source :continue true :extra-env (clutch/child-env)}
-                                                "bb" "--config" (str source "/bb.edn") "nido:core:upgrade"))
+                (let [code (try (:exit (launch/sh! {:timeout-ms verb-ms :dir source :env (clutch/child-env)
+                                                    :out :inherit :err :inherit}
+                                                   "bb" "--config" (str source "/bb.edn") "nido:core:upgrade"))
                                 (catch Exception e
                                   (line! (str "update · the upgrade could not be started: " (why e)))
                                   1))]
