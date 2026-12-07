@@ -164,9 +164,12 @@
     (with-redefs [clutch/child-env (constantly {"NIDO_HOME" "/m-x" "NIDO_MACHINE" "/m"})]
       (let [{:keys [destroy]} (#'acp/open-process {:command ["sh" "-c" (str "echo \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt; sleep 2")]
                                                    :dir tmp :pid-file pid})]
-        (Thread/sleep 500)
+        ;; until it has written, however long a loaded machine takes to start it
+        (loop [n 0]
+          (when (and (< n 500) (not (and (pos? (.length (io/file tmp "env.txt"))) (.exists (io/file pid)))))
+            (Thread/sleep 20) (recur (inc n))))
         (is (= "/m-x /m" (clojure.string/trim (slurp (str tmp "/env.txt")))) "it acts for the clutch")
         (is (pos? (parse-long (slurp pid))) "its pid is recorded while it runs")
         (destroy)
-        (Thread/sleep 500)
+        (loop [n 0] (when (and (< n 500) (.exists (io/file pid))) (Thread/sleep 20) (recur (inc n))))
         (is (not (.exists (io/file pid))) "and the record goes once it exits")))))

@@ -104,8 +104,9 @@
     ;; Left: 56 GiB. Drop what is available to 12 GiB: 12 − 8 owed = 4 < 8 + headroom.
     (swap! reading assoc :available-bytes (* 12 GiB))
     (let [second (admit-async :heavy)]
+      ;; a loaded machine can start the future late: held is its waiting, not its not yet asking
+      (is (wait-until #(= 1 (count (:waiters (admission/status))))) "held: it waits")
       (is (not (settles? second 300)) "held: available less outstanding is below its cost")
-      (is (= 1 (count (:waiters (admission/status)))))
       (testing "admitted once enough is released"
         (admission/release! first-lease)
         (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom))
