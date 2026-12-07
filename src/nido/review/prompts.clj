@@ -1435,6 +1435,11 @@
    nobody executed otherwise reads exactly like a REPL-checked one, and the
    report separates the two on this line alone.
 
+   A SWEPT dismissal resting on how a value is derived must cite the line that
+   derives it: an unchecked premise about a sibling function in the same file
+   dismissed a site that a later round found broken and escalated to a person.
+   Unread, the premise is a SIBLING, which leaves the site to the next reviewer.
+
    The SWEPT form is asked of a fixer handed a sweep, and of no other."
   [sweep?]
   (str "WHAT YOU DID NOT FINISH — answer it, in lines the orchestrator reads.\n"
@@ -1485,9 +1490,14 @@
          (str "For each SWEEP you were handed, one line saying where the audit looked\n"
               "and what it ruled out — a sweep that found nothing has only this to show\n"
               "it ran:\n"
-              "  SWEPT <id> — searched <what>; dismissed <file>:<line> because <why>\n"
+              "  SWEPT <id> — searched <what>; dismissed <file>:<line> because <why>, per <file>:<line>\n"
               "Name every site you examined and left alone, each with its reason —\n"
-              "at least the instance you repaired, where a search hit nothing else.\n"))
+              "at least the instance you repaired, where a search hit nothing else.\n"
+              "A reason resting on how a value is derived or placed — it comes from Y,\n"
+              "Y never puts it there — names after `per` the file:line you READ that\n"
+              "does the deriving. A premise about code you did not read, even in the\n"
+              "same file, dismisses nothing: write that site as a SIBLING whose text\n"
+              "says which premise the next reviewer must check, and leave it open.\n"))
        "These lines are read whole by the next reviewer; prose around them may\n"
        "be cut.\n"
        "Last, exactly one line saying what you ran to check your repair:\n"

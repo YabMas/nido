@@ -1485,10 +1485,20 @@ layers, it is not yours"))
                      "VERIFIED nothing — no REPL")
         out     (prompts/prior-fixes-block [{:round 1 :commit "c1" :findings [{:title "t"}]
                                              :account account}])]
-    (is (str/includes? fix "SWEPT <id> — searched <what>; dismissed <file>:<line> because <why>")
+    (is (str/includes? fix "SWEPT <id> — searched <what>; dismissed <file>:<line> because <why>, per <file>:<line>")
         "the fixer is asked for the sweep's negative result as a typed line")
     (is (str/includes? out "chars elided") "the prose is still cut")
     (is (str/includes? out "SWEPT h1 — searched every POST handler; dismissed src/api.clj:88 because it is scoped"))))
+
+(deftest a-swept-dismissal-on-an-unread-premise-is-a-sibling-not-a-dismissal
+  ;; A sweep dismissed a site because the value "comes from" a sibling function
+  ;; nobody read; that function placed it elsewhere, and a later round found the
+  ;; site broken. The dismissal must cite the deriving line, or stay open.
+  (let [fix (prompts/fix-prompt {:findings [{:priority 1 :title "t" :body "b" :id "h1" :sweep true}]})]
+    (is (str/includes? fix "names after `per` the file:line you READ that\ndoes the deriving")
+        "a derivation premise cites the line that derives it")
+    (is (str/includes? fix "A premise about code you did not read, even in the\nsame file, dismisses nothing: write that site as a SIBLING")
+        "an unread premise leaves the site open as a SIBLING")))
 
 (deftest a-warden-is-shown-whole-the-account-section-a-standing-item-cites
   ;; A warden held a question unverifiable two rounds running because the prior
