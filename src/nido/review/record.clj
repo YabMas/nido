@@ -9913,7 +9913,7 @@
                                                                    (concat (keys offered) (keep :id (:health prev))))
                                           (:findings ctx)) rs
                                      (retreat/attributed rs (:findings ctx) (:swept answer) (:stale-because answer))
-                                     (into rs (retreat/declared (:stale-because answer) rs)))
+                                     (into rs (retreat/declared :baseline prev record (:stale-because answer) rs)))
                           ;; Stamped, not as the amender wrote it. The judge
                           ;; labels its verdict with the :seq of the record it
                           ;; read, and the design loop's re-survey hands this
@@ -13998,7 +13998,7 @@
                     :else
                     (let [retreats (as-> (retreat/design-retreats prev record (:findings ctx)) rs
                                      (retreat/attributed rs (:findings ctx) (:swept answer) (:stale-because answer))
-                                     (into rs (retreat/declared (:stale-because answer) rs)))
+                                     (into rs (retreat/declared :design prev record (:stale-because answer) rs)))
                           growth   (retreat/growth (or (get-in ctx [:carry :as-authored]) prev) record)]
                       ;; :as-authored is the design the run's first amendment read, set once:
                       ;; what growth is measured against, as on the baseline loop. :growth rides

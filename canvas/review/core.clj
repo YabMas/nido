@@ -453,9 +453,12 @@
   (Operation growth-summary "The growth, in a line."
     {:signature [:=> [:catn [:growth :any]] :string]})
   (Operation declared
-    "The narrowings an amender stated only as a reason for a subject it put in question, and no
-     retreat already reports — counted with that reason, so a narrowing the text hides is not lost."
-    {:signature [:=> [:catn [:stale-because [:maybe [:map-of :string :string]]]
+    "The narrowings an amender stated only as a reason for a subject it put in question, whose text
+     the superseding record changed, and no retreat already reports — counted with that reason, so a
+     narrowing the text hides is not lost, and a question that names another claim's narrowing is
+     not read as one."
+    {:signature [:=> [:catn [:kind [:enum :baseline :design]] [:prev :map] [:curr :map]
+                            [:stale-because [:maybe [:map-of :string :string]]]
                             [:retreats [:maybe [:sequential :map]]]]
                  [:vector :map]]})
   (Operation attributed

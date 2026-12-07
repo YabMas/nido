@@ -360,16 +360,31 @@
 (deftest a-narrowing-the-amender-declared-under-stale-is-counted-with-its-reason
   ;; Seen live (965c2b): the amender narrowed a claim and said so only under :stale-because, the
   ;; text moved no narrowing signal, and the headline said 0 weakenings.
-  (let [why "the migration may re-mark it. Narrowed to the contents the marker named when the migration ran"
-        [r] (retreat/declared {"marked-content-is-built" why "other" "its evidence moved with the fix"} [])]
+  (let [why  "the migration may re-mark it. Narrowed to the contents the marker named when the migration ran"
+        prev (with-evidence "src/a.clj:1")
+        curr (assoc-in prev [:load-bearing 0 :property] "p, for the contents the marker named")
+        [r]  (retreat/declared :baseline prev curr {"c7" why "other" "its evidence moved with the fix"} [])]
     (is (= :narrowing-declared (:what r)))
-    (is (= "marked-content-is-built" (:id r)))
+    (is (= "c7" (:id r)))
     (is (str/includes? (:detail r) "Narrowed to the contents") "the reason is what the line says")
     (is (= {:unasked 0 :requested 0 :relocated 0 :declared 1} (retreat/classes [r])))
     (is (= "0 weakenings (1 narrowing declared)" (retreat/tally (retreat/classes [r]))))
-    (is (re-find #"\[declared\]$" (retreat/line r))))
-  (is (= [] (retreat/declared {"c1" "narrowed to the write path"} [{:what :narrowed :id "c1"}]))
-      "a narrowing the text already showed is not counted again"))
+    (is (re-find #"\[declared\]$" (retreat/line r)))
+    (is (= [] (retreat/declared :baseline prev curr {"c7" "narrowed to the write path"}
+                                [{:what :narrowed :id "c7"}]))
+        "a narrowing the text already showed is not counted again")))
+
+(deftest a-stale-sibling-asked-about-another-claims-narrowing-gave-nothing-up
+  ;; Seen live (design-loop e264e1bc, b89ca3ea, a8d78d46): the sweep asks of each stale sibling
+  ;; whether a finding's narrowing reaches it, the question names that narrowing, and six siblings
+  ;; whose text no amendment touched were each counted as a narrowing declared.
+  (let [prev (with-evidence "src/a.clj:1")]
+    (is (= [] (retreat/declared :baseline prev prev
+                                {"c7" "unaffected?: finding 1 narrowed [other-claim] to the write path"} []))
+        "an unchanged subject gave nothing up, whatever its reason says")
+    (is (= ["c7"] (map :id (retreat/declared :baseline prev (assoc prev :load-bearing [])
+                                             {"c7" "narrowed out of the record"} [])))
+        "a subject the amendment no longer states changed")))
 
 (deftest evidence-that-names-no-file-is-not-a-place
   (is (= [] (retreat/baseline-retreats (with-evidence "the schema comment")
@@ -993,7 +1008,8 @@
       "a sweep entry naming no listed finding attributes nothing")
   (let [rs (retreat/attributed [{:what :narrowed :id "k1"}] [{:claim-id "x" :claim "c"}]
                                [{:finding 1 :stale ["k1"]}] {"k1" "narrowed to the write path"})]
-    (is (= [] (retreat/declared {"k1" "narrowed to the write path"} rs))
+    (is (= [] (retreat/declared :baseline (with-evidence) (assoc-in (with-evidence) [:load-bearing 0 :id] "k1")
+                                {"k1" "narrowed to the write path"} rs))
         "a narrowing the text already reported is ordered, not declared a second time")))
 
 (deftest a-narrowing-late-in-a-long-field-shows-the-words-that-changed

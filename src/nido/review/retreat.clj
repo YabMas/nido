@@ -1053,6 +1053,11 @@
                              (if id (str id "'s ") "") (name field) from to (/ (double to) from)))
                    growth))))
 
+(defn- subjects
+  "`survey-subjects` or `design-subjects` of `r`, as `kind` — :baseline or :design — reads it."
+  [kind r]
+  (case kind :baseline (survey-subjects (as-survey r)) :design (design-subjects r)))
+
 (def ^:private widenings
   "Each `narrowing` signal read backwards, as what it says of the later text, and its words."
   {:disjunct-lost    [:disjunct-gained "gained a disjunct"]
@@ -1073,10 +1078,9 @@
    weakening, splitting or withdrawal their amender was offered; over every claim of a record a
    person edited it is what no reading has tested. `kind` is :baseline or :design."
   [kind prev curr ids]
-  (let [subjects (case kind :baseline (comp survey-subjects as-survey) :design design-subjects)
-        claims   (fn [r] (into {} (keep (fn [[label id field text]]
+  (let [claims   (fn [r] (into {} (keep (fn [[label id field text]]
                                           (when (= "claim" label) [[id field] text])))
-                               (subjects r)))
+                               (subjects kind r)))
         now      (claims curr)
         ids      (set ids)]
     (vec
@@ -1098,19 +1102,31 @@
   "An amender's reason for a :stale subject that says it made the subject claim less."
   #"(?i)\b(?:narrow|weaken|restrict|qualif|no longer (?:claim|state|cover|say)|scoped? (?:down|to))")
 
-(defn ^{:malli/schema [:=> [:cat [:maybe [:map-of :string :string]] [:maybe [:sequential :map]]]
+(defn ^{:malli/schema [:=> [:cat [:enum :baseline :design] :map :map
+                            [:maybe [:map-of :string :string]] [:maybe [:sequential :map]]]
                       [:vector :map]]}
   declared
   "One `:narrowing-declared` per subject of `stale-because` — an amender's `{id reason}` for the
-   subjects it put in question — whose reason says the amendment narrowed it, and that none of
-   `retreats` already reports by id. `narrowings` reads the text and misses a narrowing worded so
-   no signal moves; the amender's own account is then the only record of it, and left under :stale
-   the headline says the record gave nothing up. `:declared`: its reason is said, so it is not
-   unasked, and a finding did not order it, so it is not requested either."
-  [stale-because retreats]
-  (let [reported (into #{} (keep #(or (:id %) (:claim-id %))) retreats)]
+   subjects it put in question — whose reason says the amendment narrowed it, whose text `curr`
+   states otherwise than `prev` does (or no longer states), and that none of `retreats` already
+   reports by id. `narrowings` reads the text and misses a narrowing worded so no signal moves; the
+   amender's own account is then the only record of it, and left under :stale the headline says
+   the record gave nothing up. `:declared`: its reason is said, so it is not unasked, and a finding
+   did not order it, so it is not requested either.
+
+   A subject whose text is unchanged gave nothing up, whatever its reason says: the sweep asks of
+   each sibling whether a finding's narrowing of ANOTHER claim reaches it, and that question names
+   the narrowing. `kind` is :baseline or :design."
+  [kind prev curr stale-because retreats]
+  (let [text     (fn [r] (reduce (fn [m [_ id field t]] (update m id assoc field t))
+                                 {} (subjects kind r)))
+        before   (text prev)
+        after    (text curr)
+        reported (into #{} (keep #(or (:id %) (:claim-id %))) retreats)]
     (vec (for [[id why] (sort-by key stale-because)
-               :when (and (re-find narrowing-declared (str why)) (not (reported id)))]
+               :when (and (re-find narrowing-declared (str why))
+                          (not= (get before id) (get after id))
+                          (not (reported id)))]
            (assoc (retreat :narrowing-declared (str id " — narrowed by the amender's account: " (clip why)))
                   :id id :declared true :because why)))))
 
