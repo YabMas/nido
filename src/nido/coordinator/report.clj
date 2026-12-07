@@ -3699,8 +3699,17 @@
                 ;; it re-poses, so the next reading is held to each one (`questions-carried`).
                 ;; :repeats names the question of an earlier ask, by its entry and id, that a person
                 ;; has already granted or answered and this one asks again.
+                ;; A question a design judge posed (`posed-question-problems`) is :text one sentence
+                ;; stating the decision, :context what answering it needs, and :options its branches,
+                ;; the one its derivation supports marked; :posed says a judge posed it under that
+                ;; rule, which a question carried from anywhere else — an amend stage's line, a held
+                ;; clause, a settlement, a decision recorded before the rule — lacks.
                 [:questions             {:optional true}
                  [:vector [:map {:closed true} [:id [:re #"^q\d+$"]] [:text [:re #"\S"]]
+                           [:context {:optional true} [:re #"\S"]]
+                           [:options {:optional true}
+                            [:vector {:min 2 :max authoring-branch-cap} BlockerOption]]
+                           [:posed {:optional true} true?]
                            [:repeats {:optional true}
                             [:map {:closed true} [:seq int?] [:id [:re #"^q\d+$"]]]]]]]
                 ;; Each question of the run's chain left out of what reaches the person as answered,
@@ -5370,6 +5379,60 @@
   [q]
   (let [t (str/trim (str q))]
     (and (not (str/includes? t "\n")) (<= (count t) needs-max) (str/ends-with? t "?"))))
+
+(def ^:private ledger-coordinates
+  "Each way words can cite the ledger by coordinate rather than say what they mean, as
+   [pattern what-it-names]: an entry or seq by number, a question by its chain id (q1, 31.q2), a
+   review run by its id, a round by number. A person reads none of these: what they name is on
+   the record for tooling (a blocker's :design-ask), and the person knows the work, not the
+   ledger's numbering."
+  [[#"(?i)\b(?:entry|entries|seq)\s*#?\d+" "a ledger entry"]
+   [#"(?i)(?<![\w-])(?:\d+\.)?q\d+\b" "a question id"]
+   [#"(?i)\b[a-z]+-loop-[0-9a-f]{6,}" "a review run"]
+   [#"(?i)\bround\s+\d+" "a round"]])
+
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+  shown-problems
+  "What in `text`, words a person is shown, cites the ledger by coordinate (`ledger-coordinates`)
+   — each as what it names and the words that name it. Empty when it cites none. The one rule
+   for what shown words may not carry, applied wherever they are posed: a design judge's
+   question, its context and its branches (`posed-question-problems`), and a design's :summary a
+   stop shows."
+  [text]
+  (into [] (mapcat (fn [[pat what]]
+                     (map #(str what " (\"" (if (string? %) % (first %)) "\")")
+                          (distinct (re-seq pat (str text))))))
+        ledger-coordinates))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+  posed-question-problems
+  "What is wrong with a posed question `q` — {:text :context? :options?}, the parts a design judge
+   poses a question in — each as the instruction that fixes it: a :text a blocker would refuse as
+   its question (`one-question?`), branches that are not 2 to `authoring-branch-cap` of them, a
+   branch with no label or summary, and any part citing the ledger by coordinate
+   (`shown-problems`). Empty when a stop may ask it as posed."
+  [{:keys [text context options]}]
+  (let [n      (count options)
+        parts  (concat [["the question" text] ["its context" context]]
+                       (mapcat (fn [{:keys [label summary consequence]}]
+                                 [["a branch's label" label] ["a branch's summary" summary]
+                                  ["a branch's consequence" consequence]])
+                               options))]
+    (cond-> []
+      (not (one-question? text))
+      (conj (str "the question is not one question — one sentence of at most " needs-max
+                 " characters ending in '?', stating the decision; move what supports it to its context"))
+      (and (pos? n) (not (<= 2 n authoring-branch-cap)))
+      (conj (str "it offers " n " branch(es) — a question with branches offers 2 to " authoring-branch-cap
+                 ", and one with genuinely open answers offers none"))
+      (some #(or (str/blank? (str (:label %))) (str/blank? (str (:summary %)))) options)
+      (conj "a branch has no label or no summary — the label is the answer in a few words, the summary what taking it means")
+      :always
+      (into (keep (fn [[part words]]
+                    (when-let [ps (seq (shown-problems words))]
+                      (str part " cites the ledger by coordinate — " (str/join ", " ps)
+                           " — say what it refers to in the work's own terms instead"))))
+            parts))))
 
 (defn- questions-problems
   "What is wrong with a body's :questions, each as the instruction that fixes it: ids out of

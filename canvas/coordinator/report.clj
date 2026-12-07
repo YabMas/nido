@@ -202,6 +202,18 @@
      what a blocker's :needs and each of its :questions is held to on write, and what a design
      run's stop holds each question it would put to the person to."
     {:signature [:=> [:catn [:q :any]] :boolean]})
+  (Operation shown-problems
+    "What in `text`, words a person is shown, cites the ledger by coordinate — an entry, a question
+     id, a review run, a round — each as what it names and the words naming it. The one rule for
+     what shown words may not carry, applied wherever they are posed."
+    {:signature [:=> [:catn [:text :any]] [:vector :string]]})
+  (Operation posed-question-problems
+    "What is wrong with a question a design judge posed in its parts — {:text :context? :options?}
+     — each as the instruction that fixes it: a question a blocker would refuse, branches outside
+     two to the authoring cap, and any part citing the ledger by coordinate. Empty when a stop may
+     ask it as posed."
+    {:signature [:=> [:catn [:q :any]] [:vector :string]]
+     :delegates [one-question? shown-problems]})
   (Operation writer->text
     "Who wrote an entry, a Writer, in words: its seat, the conductor, a session, or a person."
     {:signature [:=> [:catn [:writer :map]] :string]})
