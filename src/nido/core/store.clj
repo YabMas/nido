@@ -60,6 +60,9 @@
       cmd_key TEXT NOT NULL,
       data    TEXT NOT NULL)"
    "CREATE INDEX IF NOT EXISTS events_by_ws ON events(ws, pos)"
+   ;; `command-position` answers every re-sent command by its key: unindexed, each was a scan of
+   ;; the whole log, and a store of gigabytes stalled the writer behind them
+   "CREATE INDEX IF NOT EXISTS events_by_cmd ON events(cmd_key, pos)"
    "CREATE TABLE IF NOT EXISTS commands(
       key     TEXT PRIMARY KEY,
       ws      TEXT NOT NULL,

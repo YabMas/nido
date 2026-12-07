@@ -1,5 +1,6 @@
 (ns nido.core.store-test
   (:require [clojure.java.io :as io]
+            [clojure.string]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
@@ -40,6 +41,17 @@
     (is (= [{:ws "ws1" :pos 1 :state (store/state s "ws1")}] (store/changed-since s 0)))
     (is (empty? (store/changed-since s 1)) "nothing changed after the last position")
     (is (empty? (store/verify s)))))
+
+(deftest a-repeated-key-s-position-is-read-through-an-index
+  ;; the writer answers every re-sent command by its key: a scan of the whole log per answer
+  ;; stalled a writer over a store of gigabytes
+  (with-store [s]
+    (commit-command! s "ws1" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
+    (is (= 1 (store/command-position s "k1")))
+    (let [plan (->> (jdbc/execute! (:conn s) ["EXPLAIN QUERY PLAN SELECT max(pos) AS pos FROM events WHERE cmd_key = ?" "k1"]
+                                   {:builder-fn next.jdbc.result-set/as-unqualified-lower-maps})
+                    (map :detail) (clojure.string/join "; "))]
+      (is (re-find #"USING (COVERING )?INDEX events_by_cmd" plan) plan))))
 
 (deftest commit-answers-each-entry-s-position
   (with-store [s]
