@@ -1,0 +1,100 @@
+(ns nido.core.job-test
+  "The one Job machine, fit, the Job clocks and the rows (the factory design, ws-20261205-0d3cbd)."
+  (:require [clojure.test :refer [deftest is testing]]
+            [nido.core.job :as job]))
+
+(defn- opened [& {:as over}]
+  (merge {:id "j" :type :judge :owner {:kind :job :id "parent"} :input {} :requests []
+          :timeouts {:budget 1000} :opened-at 100 :admissions [] :state :pending :attempts []}
+         over))
+
+(defn- step [j & events]
+  (reduce (fn [j e] (let [r (job/transition j e)]
+                      (if (:refused r) (throw (ex-info "refused" {:r r :e e})) r)))
+          j events))
+
+(defn- attempt [n at] {:n n :enclosure "e" :bound {:session "s"} :started-at at})
+
+(deftest a-launch-outcome-and-its-report-decide-the-state
+  (let [running (step (opened) {:event :admitted :at 200} {:event :attempt-started :at 210 :attempt (attempt 1 210)})]
+    (testing "exited 0, completed, with an output: succeeded, carrying it"
+      (let [j (step running {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 0}
+                             :report {:status :completed :output {:ok true}}})]
+        (is (= :succeeded (:state j)))
+        (is (= {:ok true} (:output j)))
+        (is (= [{:from 200 :to 300}] (:admissions j)))
+        (is (= {:code 0} (:exit (first (:attempts j)))))))
+    (testing "asked: Held, its admission closed"
+      (let [j (step running {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 0}
+                             :report {:status :asked}})]
+        (is (= :held (:state j)))
+        (is (= [{:from 200 :to 300}] (:admissions j)))))
+    (testing "a clock ran out: aborted; ended on request: cancelled; anything else: failed"
+      (is (= :aborted (:state (step running {:event :attempt-ended :at 300 :n 1 :outcome {:ended :clock :clock :heartbeat}}))))
+      (is (= :cancelled (:state (step running {:event :attempt-ended :at 300 :n 1 :outcome {:ended :on-request}}))))
+      (is (= :failed (:state (step running {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 1}
+                                            :report {:status :completed :output {}}}))))
+      (is (= :failed (:state (step running {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 0}
+                                            :report {:status :completed}})))
+          "no output, no success"))))
+
+(deftest a-terminal-job-never-leaves-its-state
+  (let [j (step (opened) {:event :cancelled :at 150})]
+    (is (= {:refused :terminal} (job/transition j {:event :admitted :at 160})))
+    (is (= {:refused :terminal} (job/transition j {:event :resumed :at 160})))))
+
+(deftest held-starved-and-aborted-are-distinct
+  (let [j (opened)]
+    (is (= :starved (:state (step j {:event :starved :at 110}))))
+    (is (= :held (:state (step j {:event :held :at 110}))))
+    (is (= :aborted (:state (step j {:event :expired :at 110 :clock :budget}))))
+    (is (= {:refused :not-held} (job/transition j {:event :resumed :at 110})))
+    (is (= {:refused :not-admitted}
+           (job/transition j {:event :attempt-started :at 110 :attempt (attempt 1 110)})))))
+
+(deftest every-request-must-fit-at-once
+  (is (job/fits? [{:resource "memory" :amount 4} {:resource "test-slot" :amount 1}] {"memory" 8 "test-slot" 1}))
+  (is (not (job/fits? [{:resource "memory" :amount 4} {:resource "test-slot" :amount 1}] {"memory" 8 "test-slot" 0})))
+  (is (not (job/fits? [{:resource "wip:judge" :amount 1}] {})) "an absent resource does not fit")
+  (is (job/fits? [] {})))
+
+(deftest the-budget-counts-admitted-time-only
+  (let [j (step (opened :timeouts {:budget 100 :schedule-to-start 50})
+                {:event :admitted :at 200} {:event :held :at 260}
+                {:event :resumed :at 900} {:event :admitted :at 1000})]
+    (is (nil? (job/expired j 1030)) "60 + 30 admitted: under 100, the 740 held spent none")
+    (is (= :budget (job/expired j 1040))))
+  (is (= :schedule-to-start (job/expired (opened :timeouts {:budget 100 :schedule-to-start 50}) 150)))
+  (is (nil? (job/expired (opened :timeouts {:budget 100 :schedule-to-start 50}) 149)))
+  (is (nil? (job/expired (opened :timeouts {:until :session-down}) 10000000)) "a service Job has no clock"))
+
+(deftest a-terminal-job-yields-one-row
+  (let [j (step (opened :stage :design)
+                {:event :admitted :at 200} {:event :attempt-started :at 210 :attempt (attempt 1 210)}
+                {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 0} :report {:status :asked}}
+                {:event :resumed :at 400} {:event :admitted :at 450}
+                {:event :attempt-started :at 460 :attempt (attempt 2 460)}
+                {:event :attempt-ended :at 500 :n 2 :outcome {:ended :exited :exit 0}
+                 :report {:status :completed :output {}}})
+        row (job/accounting-row j {:tokens {"opus" {:input 10}} :starved-ms 5})]
+    (is (= {:job "j" :type :judge :owners [{:kind :job :id "parent"}] :stage :design :outcome :succeeded
+            :requests [] :queue-ms 110 :starved-ms 5 :held-ms 150 :running-ms 150 :attempts 2
+            :tokens {"opus" {:input 10}} :usage {}}
+           row)))
+  (is (thrown? clojure.lang.ExceptionInfo (job/accounting-row (opened) {}))))
+
+(deftest the-memory-request-is-measured-once-five-rows-measured-it
+  (let [jt  {:name :judge :input :any :output :any :executor :agent :timeouts {:budget 1}
+             :requests [{:resource "memory" :amount 1000}] :enclosures [:systemd]}
+        row (fn [v] {:job "x" :type :judge :owners [] :outcome :succeeded :requests [] :queue-ms 0
+                     :starved-ms 0 :held-ms 0 :running-ms 0 :attempts 1 :tokens {}
+                     :usage {:mem-peak {:value v :partial false}}})]
+    (is (= {:resource "memory" :amount 1000} (job/measured-request jt (mapv row [1 2 3 4]))))
+    (is (= {:resource "memory" :amount 95} (job/measured-request jt (mapv row (range 1 101)))))
+    (is (= {:resource "memory" :amount 5} (job/measured-request jt (mapv row [1 2 3 4 5]))))))
+
+(deftest a-downed-session-yields-one-session-row
+  (let [row (job/session-row "nido/s" [{:kind :session :id "nido/s"}] {:tokens {"opus" {:output 3}} :up-ms 9})]
+    (is (= :session (:type row)))
+    (is (= "nido/s" (:session row)))
+    (is (= 9 (:running-ms row)))))
