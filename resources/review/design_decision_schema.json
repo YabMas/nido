@@ -269,15 +269,15 @@
           },
           "text": {
             "type": "string",
-            "description": "The question itself, as the person reads it: ONE sentence stating the decision in plain terms, at most 240 characters, ending in '?'. Never an alternative — an answer the question offers is one of its options. Never cite the ledger by coordinate: no entry or seq number, no question id (q1, 31.q2), no review run id, no round."
+            "description": "The question itself, as the person reads it: ONE sentence stating the decision in plain terms, at most 240 characters, ending in '?'. Never an alternative — an answer the question offers is one of its options. {{shown-words-rule}}"
           },
           "context": {
             "type": "string",
-            "description": "What the person needs to answer the question and the sentence does not say: what is at stake, what the record already settles. The empty string when the sentence says enough. Never cite the ledger by coordinate."
+            "description": "What the person needs to answer the question and the sentence does not say: what is at stake, what the record already settles. The empty string when the sentence says enough. {{shown-words-rule}}"
           },
           "options": {
             "type": "array",
-            "description": "The question's branches — the distinct answers the person picks between — 2 to 6 of them, in your own words. An empty array only for a question whose answers are genuinely open.",
+            "description": "The question's branches — the distinct answers the person picks between — 2 to 6 of them, in your own words. {{shown-words-rule}} An empty array only for a question whose answers are genuinely open.",
             "items": {
               "type": "object",
               "additionalProperties": false,

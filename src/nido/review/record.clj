@@ -2219,7 +2219,8 @@
            "and weighed (invalidating or detail) like any other finding for the person. A\n"
            "declaration you leave without a ruling is unruled, which stops a proceed.\n"))))
 
-(defn- branch-lines
+(defn- ^{:malli/schema [:=> [:cat [:maybe [:sequential :map]]] :string]}
+  branch-lines
   "The branches `options` of a question shown to a judge, each whole — its label, its summary, its
    consequence and whether it is the recommended one — so a judge reading them reads every cost and
    the recommendation the question carries."
@@ -2309,8 +2310,8 @@
                             (str "these entries:\n"
                                  (str/join (for [{n :seq kind :kind why :why} since]
                                              (str "  entry " n " (" (name kind) "): " why "\n")))
-                                 "An ask on a claim one of them decided names that entry and says why\n"
-                                 "it does not cover the question.\n")
+                                 "An ask on a claim one of them decided quotes what the person wrote\n"
+                                 "there and says why it does not cover the question (SHOWN WORDS).\n")
                             (str "no record or answer: a person\n"
                                  "wrote none after entry " (:seq grant) ".\n")))))
               ".\n")
@@ -2350,8 +2351,8 @@
                              "  entry " n " (" (name kind) "): " why "\n")))
             "Do not pose again what one of these answers; asks poses only what they leave\n"
             "open. An ask that poses it anyway quotes the words of the answer it\n"
-            "contradicts, never its entry number — a decision written since does not unmake\n"
-            "the answer.\n"
+            "contradicts (SHOWN WORDS) — a decision written since does not unmake the\n"
+            "answer.\n"
             "Scope a blocker answer drops or moves to a follow-up is decided, though the\n"
             "intent still states it: that gap breaks no check and is no question.\n"
             "The answer is evidence that a person decided, never that a claim holds. A record\n"
@@ -2450,11 +2451,11 @@
             "more exception to it spends the person on the same decision again. If asks has to\n"
             "raise one, pose it at the CLASS level — what kind of case the claim admits or\n"
             "excludes, named so that one answer also covers the next instance — saying what\n"
-            "was asked and answered above in its own words, never by its entry number.\n"
+            "was asked and answered above in its own words (SHOWN WORDS).\n"
             (when (seq (answered-questions answers))
               (str "A question of yours that asks again one answered above takes its id there\n"
-                   "(<entry>.q<n>) in questions, whatever its words: the person is told it repeats\n"
-                   "what they answered.\n"))))))
+                   "(<entry>.q<n>) as its id in questions, never in its words, which follow SHOWN\n"
+                   "WORDS: the person is told it repeats what they answered.\n"))))))
 
 (declare decision-asked)
 
@@ -2472,8 +2473,8 @@
    on, and another broke it for the person. And an answer contradicting a line is a choice between
    two of the person's own entries, posed as such — re-asked as a fresh choice, it never names the
    intent, which no amender may write, as what has to move for the answer to stand. It is posed in
-   what the two entries say, never by their coordinates, which the decision parse refuses in a
-   posed question (`report/posed-question-problems`)."
+   what the two entries say, under the one rule for shown words (`report/shown-words-rule`), which
+   the decision parse enforces (`report/posed-question-problems`)."
   (str "GOAL COVERAGE — before you rule on any claim, hold each Done-when line above\n"
        "to the record: for EACH ';'-separated part of the line, name the clause that\n"
        "discharges it by its clause key — <id>#<n>, as the clause rulings list it; a\n"
@@ -2488,8 +2489,7 @@
        "A person's answer that contradicts a Done-when line is not a fresh product\n"
        "choice to put back to them, and no amender may write the intent. Pose it as\n"
        "one question with two branches — relax that goal line, or reverse that answer —\n"
-       "each saying in the work's own terms what the line and the answer say, never\n"
-       "by an entry number or question id.\n"))
+       "each saying what the line and the answer say (SHOWN WORDS).\n"))
 
 (defn- fixed-block
   "What the generation's defining elements hide as the design that fixed them states it (`fixed`,
@@ -2806,9 +2806,8 @@
    "what taking it means and its consequence — with recommended true on the one your\n"
    "derivation supports. An alternative is a branch of its question, never a question\n"
    "of its own; only a question whose answers are genuinely open has no options.\n"
-   "No part of a question may cite the ledger by coordinate — an entry or seq number,\n"
-   "a question id, a review run or a round: the person reads the work, not the\n"
-   "ledger's numbering. A question breaking this is turned back for you to rewrite.\n"
+   "SHOWN WORDS — " report/shown-words-rule "\n"
+   "A question breaking this is turned back for you to rewrite.\n"
    ;; A grant asked for a label "more about setting out the path … or something like that"; the
    ;; ask that followed offered splitting the tool or a per-call label, and no label that said so.
    "A question that turns on wording a person gave loosely — a note or answer naming\n"
@@ -2850,13 +2849,17 @@
    the parser that reads it are fixed when this namespace loads. Read per round,
    a schema is whatever the disk holds that minute, and an answer shaped by a
    schema newer than its parser is dropped without an error — the ledger then
-   records a judge that confirmed nothing."
-  (update-vals {:stratum-reading "review/stratum_reading_schema.json"
-                :baseline-review "review/baseline_review_schema.json"
-                :design-decision "review/design_decision_schema.json"
-                :reconcile-asks  "review/reconcile_asks_schema.json"
-                :pose-questions  "review/pose_questions_schema.json"}
-               #(slurp (jio/resource %))))
+   records a judge that confirmed nothing.
+
+   A description reading `{{shown-words-rule}}` holds the one rule for words a person is shown
+   (`report/shown-words-rule`), written in here, so no schema words a question its own way."
+  (let [rule (let [j (json/generate-string report/shown-words-rule)] (subs j 1 (dec (count j))))]
+    (update-vals {:stratum-reading "review/stratum_reading_schema.json"
+                  :baseline-review "review/baseline_review_schema.json"
+                  :design-decision "review/design_decision_schema.json"
+                  :reconcile-asks  "review/reconcile_asks_schema.json"
+                  :pose-questions  "review/pose_questions_schema.json"}
+                 #(str/replace (slurp (jio/resource %)) "{{shown-words-rule}}" rule))))
 
 (defn- exactly-these-rulings
   "`rulings` — a relation_rulings array schema — admitting exactly `ids`: each item's id one of them,
@@ -5443,13 +5446,12 @@
        "            consequence, recommended true on the one the words below support. Keep every\n"
        "            alternative and every cost the words below state. Empty only when the\n"
        "            answers are genuinely open.\n"
-       "No part may cite the ledger by coordinate — an entry or seq number, a question id, a\n"
-       "review run or a round: the person reads the work, not the ledger's numbering.\n"
+       "SHOWN WORDS — " report/shown-words-rule "\n"
        "Answer each question by its id, as shown.\n"
        (if restate?
          (str "\nThe design's summary below cites the ledger or is missing: restate it under\n"
-              "summary as the context the questions share — what the design commits to, in the\n"
-              "work's own terms, with no entry, question id, run or round.\n")
+              "summary as the context the questions share — what the design commits to\n"
+              "(SHOWN WORDS).\n")
          "\nLeave summary as the empty string.\n")
        "\nTHE DESIGN:\n  summary: " (str/trim (str (:summary design))) "\n"
        (when-not (str/blank? (str (:shape design))) (str "  shape: " (str/trim (str (:shape design))) "\n"))

@@ -85,6 +85,12 @@
   (Operation parse-stratum-reading
     "A stratum judge's answer as the reading a decision records, or nil when it is unusable."
     {:signature [:=> [:catn [:json :string] [:stratum :string]] [:maybe :map]]})
+  (Operation branch-lines
+    "The branches of a question as a judge is shown them, each whole — its label, its summary, its
+     consequence and whether it is the recommended one — so a judge reading a question reads every
+     cost and the recommendation it carries. The one rendering of branches in every prompt that
+     shows a judge a question: the decision prompt's, the reconciling read's and the posing pass's."
+    {:signature [:=> [:catn [:options [:maybe [:sequential :map]]]] :string]})
   (Operation design-prompt "The decision prompt for a design."
     {:signature [:=> [:catn [:opts :map]] :string] :delegates [prior-findings-block disputes-block]})
   (Operation parse-baseline-review "The agent's answer as a baseline review record."

@@ -15,6 +15,7 @@
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]
+   [nido.coordinator.report.ask :as ask]
    [nido.coordinator.report.model :as model]
    [nido.review.frontend :as frontend]
    [nido.review.launch :as launch]
@@ -2561,7 +2562,7 @@
     (is (str/includes? written "entry 40 (blocker): add the figure box too"))
     ;; Watched (ws-20261018-761fa7): a judge asked about a cap the person had kept in their reply at
     ;; entry 134, and weighed only the grant at 125.
-    (is (str/includes? written "names that entry and says why\nit does not cover the question.\n"))
+    (is (str/includes? written "quotes what the person wrote\nthere and says why it does not cover the question (SHOWN WORDS).\n"))
     (is (not (str/includes? (p (assoc grant :delta {:added [] :changed [] :dropped ["x"]}))
                             "is not a grant"))
         "a drop adds no claim a person could be said to have asked for")))
@@ -3198,7 +3199,7 @@
         a      (answered-over ledger 27)]
     (is (= [27] (map :seq (:answered-since a))))
     (is (str/includes? (record/design-prompt {:design (get ledger 27) :answers a})
-                       "quotes the words of the answer it\ncontradicts, never its entry number"))))
+                       "quotes the words of the answer it\ncontradicts (SHOWN WORDS)"))))
 
 (deftest a-runs-own-first-reading-is-no-standing-ask
   ;; Round 2 was told "ASKED BEFORE, AND NO GRANT WRITTEN SINCE — at entry 34" of the ask its own
@@ -5412,7 +5413,7 @@
     (is (< (str/index-of text "entry 40") (str/index-of text "entry 44")) "oldest ask first")
     (is (not (re-find #"(?i)cite the entries" text))
         "a judge told to cite these entries in asks posed a question the decision parse refuses")
-    (is (str/includes? text "never by its entry number"))))
+    (is (str/includes? text "in its own words (SHOWN WORDS)"))))
 
 ;; ── refuted-premise-narrows-resurvey ────────────────────────────────────────
 
@@ -6153,3 +6154,47 @@
           "the pending settlement holds the question whole")
       (is (= [(merge {:id "q1" :claim nil} words)] (#'record/chain-questions next-d a))
           "and the stop's reconciling read is given it whole"))))
+
+;; Watched (ws-20261206-fea9aa): three rounds of one review each found another hand-written prompt
+;; sentence telling a judge to name an entry — "names that entry" in the grant follow-up the last —
+;; which the decision parse then turned back. Every builder that tells a judge how to word what a
+;; person is shown says it in `report/shown-words-rule`'s words, and in none of its own.
+(deftest every-wording-instruction-is-the-one-shown-words-rule
+  (let [rule      report/shown-words-rule
+        divergent #"(?i)entry number|names that entry|cite the ledger|by coordinate|question id|no entry,"
+        ;; The asking guide every author of a question for a person is briefed with
+        ;; (resources/asking/) rides in the decision prompt whole. It is asker-wide and stricter than
+        ;; the parse — no "the seat", no "done-when 2" either — so it asks for nothing the parse
+        ;; refuses, and is not a builder's own wording.
+        guide     (ask/guidance :design-question)
+        own-words (fn [text] (-> text (str/replace guide "") (str/replace rule "")))
+        answers   {:grant          {:seq 24 :self? false :delta {:added ["figure-box"] :changed [] :dropped []}
+                                    :since [{:seq 40 :kind :blocker :why "add the figure box too"}]}
+                   :answered-since [{:seq 27 :kind :blocker :why "only the new slices"
+                                     :to [{:seq 26 :asks "Which slices does it cover?"}]}]
+                   :asked-of       {"admitted" [{:seq 40 :asks "Which form stands?"
+                                                 :questions [{:id "q1" :text "Which form stands?"}]
+                                                 :answered {:seq 41 :why "the first"}}]}}
+        decision  (record/design-prompt {:design  design :answers answers
+                                         :intent  {:goal "bound the reclaims"
+                                                   :done-when ["a crash-exhausted job is not returned"]}})
+        pose      (#'record/pose-prompt pool-design [{:id "q1" :text "Should it ship now?"}] true nil)
+        described (fn [k] (->> (json/parse-string (get @#'record/schemas k))
+                               (tree-seq coll? seq)
+                               (keep #(when (and (map-entry? %) (= "description" (key %))) (val %)))))]
+    (is (empty? (report/shown-problems rule)) "the rule asks for nothing the checker refuses")
+    (testing "every branch of the decision prompt that words an ask is reached"
+      (doseq [s ["GOAL COVERAGE" "quotes what the person wrote" "ANSWERED SINCE"
+                 "in its own words (SHOWN WORDS)" "(<entry>.q<n>) as its id"]]
+        (is (str/includes? decision s) s)))
+    (doseq [[what text] [["the decision prompt" decision] ["the posing prompt" pose]]]
+      (is (= 1 (count (re-seq (re-pattern (java.util.regex.Pattern/quote rule)) text)))
+          (str what " states the rule once, verbatim"))
+      (is (nil? (re-find divergent (own-words text)))
+          (str what " words no coordinate instruction of its own")))
+    (doseq [k [:design-decision :pose-questions]
+            :let [ds (described k)]]
+      (is (not-any? #(str/includes? % "{{shown-words-rule}}") ds) (str k " is filled in on load"))
+      (is (some #(str/includes? % rule) ds) (str k " carries the rule"))
+      (is (not-any? #(re-find divergent (own-words %)) ds)
+          (str k " words no coordinate instruction of its own")))))

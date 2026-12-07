@@ -5319,7 +5319,8 @@
   (into #{} (map (fn [[_ & groups]] (str/lower-case (some identity groups))))
         (re-seq prose-enumerated-options (str text))))
 
-(defn- prose-choice?
+(defn- ^{:malli/schema [:=> [:cat :any [:maybe [:sequential :map]]] :boolean]}
+  prose-choice?
   "Whether `question`, asked with the branches `options`, is a choice written as prose: it offers no
    branch, yet its words enumerate two or more (`prose-option-markers`). The one rule
    `enforce-blocker-options` holds a blocker's question to on write, and `posed-question-problems`
@@ -5398,6 +5399,24 @@
    [#"(?i)\b[a-z]+-loop-[0-9a-f]{6,}" "a review run"]
    [#"(?i)\bround\s+\d+" "a round"]])
 
+(def ^:private shown-words-repair
+  "What a part citing the ledger by coordinate is turned back to say instead — the one repair, in
+   `posed-question-problems`' instruction and in `shown-words-rule` alike."
+  "say what it refers to in the work's own terms — quote what a person wrote, name what a claim commits to")
+
+(def shown-words-rule
+  "THE one instruction on how a judge words what a person is shown, read off the rule
+   `shown-problems` enforces (`ledger-coordinates`) so it cannot ask for what that rule refuses.
+   Every prompt builder and output schema that tells a judge how to word a question, its context,
+   its branches or a summary says it in these words and no others of its own: three rounds of one
+   review each found another hand-written sentence asking a judge to name an entry the parse then
+   turned back."
+  (let [names (map #(str/replace-first (second %) #"^an? " "") ledger-coordinates)]
+    (str "No part of what a person is shown may cite the ledger by coordinate — no "
+         (str/join ", " (butlast names)) " or " (last names)
+         " by its number or id: " shown-words-repair
+         ". The person reads the work, not the ledger's numbering.")))
+
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
   shown-problems
   "What in `text`, words a person is shown, cites the ledger by coordinate (`ledger-coordinates`)
@@ -5445,7 +5464,7 @@
       (into (keep (fn [[part words]]
                     (when-let [ps (seq (shown-problems words))]
                       (str part " cites the ledger by coordinate — " (str/join ", " ps)
-                           " — say what it refers to in the work's own terms instead"))))
+                           " — " shown-words-repair " instead"))))
             parts))))
 
 (defn- questions-problems

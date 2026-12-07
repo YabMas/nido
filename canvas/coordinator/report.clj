@@ -213,7 +213,12 @@
      two to the authoring cap, and any part citing the ledger by coordinate. Empty when a stop may
      ask it as posed."
     {:signature [:=> [:catn [:q :any]] [:vector :string]]
-     :delegates [one-question? shown-problems]})
+     :delegates [one-question? shown-problems prose-choice?]})
+  (Operation prose-choice?
+    "Whether a question, asked with the branches it offers, is a choice written as prose: it offers
+     no branch, yet its words enumerate two or more ('Option A … Option B', '(a) … (b)'). The one
+     rule a blocker's question is held to on write and a design judge's posed question at parse."
+    {:signature [:=> [:catn [:question :any] [:options [:maybe [:sequential :map]]]] :boolean]})
   (Operation writer->text
     "Who wrote an entry, a Writer, in words: its seat, the conductor, a session, or a person."
     {:signature [:=> [:catn [:writer :map]] :string]})
