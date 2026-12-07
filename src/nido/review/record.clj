@@ -1855,6 +1855,12 @@
             (sort-by :seq (:entries w))))
     (catch Exception _ [])))
 
+(def ^:private question-words
+  "The parts a question is asked in, beside its :id and :claim: the words a judge posed it in
+   (`posed-question`) — :text, :context, :options — and :posed, whether a judge posed them under
+   that rule. What a reconciling read keeps and a stop asks, carried whole and never rewritten."
+  [:text :context :options :posed])
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map [:? [:maybe :string]]] :map]}
   answered
   "What a person has already answered about `design`, read off the ledger for its judge's `asks`:
@@ -1911,8 +1917,8 @@
              changed against the design it supersedes, each under its claim id
      :pending-settlements  the settlements the newest decision on the chain holds from a judge that
              name no design entry carrying the answer's change (`unapplied-settlements`), as
-             [{:id :settled-by :by :text}], :text the question as the nearest decision posing that
-             id worded it: questions the chain still holds until a reconciling read accounts for
+             [{:id :settled-by :by … question-words}], the question whole — :text, :context,
+             :options, :posed — as the nearest decision posing that id posed it: questions the chain still holds until a reconciling read accounts for
              them, which the next decision carries (`questions-carried`)
      :design-entries  the seqs of `design` and every design up its chain — the entries a settlement's
              :applied-in may name (`applied-in-of`)
@@ -2105,13 +2111,13 @@
          ;; predecessor's on (`questions-carried`), so the next decision is handed them here.
          pending   (let [on-ds  (filterv #(on-chain (:design-seq %)) decisions)
                          newest (peek on-ds)
-                         text   (fn [id] (some (fn [d] (some #(when (= id (:id %)) (:text %)) (:questions d)))
+                         posed  (fn [id] (some (fn [d] (some #(when (= id (:id %)) %) (:questions d)))
                                                (rseq on-ds)))]
                      (into [] (keep (fn [{:keys [id source applied-in settled-by by]}]
                                       (when (and (= :judge source) (not (on-chain applied-in)) (not (str/blank? (str id))))
-                                        (cond-> {:id id :settled-by settled-by}
-                                          (not (str/blank? (str by))) (assoc :by by)
-                                          (text id)                   (assoc :text (text id))))))
+                                        (cond-> (merge {:id id :settled-by settled-by}
+                                                       (select-keys (posed id) question-words))
+                                          (not (str/blank? (str by))) (assoc :by by)))))
                            (:settled-questions newest)))
          carried   (set (keys (settled/subjects design)))
          authored  (let [wrote (into #{} (comp (filter #(and (:seq %) (person? %)))
@@ -2442,8 +2448,9 @@
                       :else "      not answered since\n"))))
             "A question about one of these claims is not a new question, and asking for one\n"
             "more exception to it spends the person on the same decision again. If asks has to\n"
-            "raise one, cite the entries above and pose it at the CLASS level — what kind of case\n"
-            "the claim admits or excludes, named so that one answer also covers the next instance.\n"
+            "raise one, pose it at the CLASS level — what kind of case the claim admits or\n"
+            "excludes, named so that one answer also covers the next instance — saying what\n"
+            "was asked and answered above in its own words, never by its entry number.\n"
             (when (seq (answered-questions answers))
               (str "A question of yours that asks again one answered above takes its id there\n"
                    "(<entry>.q<n>) in questions, whatever its words: the person is told it repeats\n"
@@ -5080,12 +5087,6 @@
                        (str "  entry " n " (" (name kind) "): " (str/replace (str text) #"\n" "\n    ") "\n")))
            "  (none)\n"))))
 
-(def ^:private question-words
-  "The parts a question is asked in, beside its :id and :claim: the words a judge posed it in
-   (`posed-question`) — :text, :context, :options — and :posed, whether a judge posed them under
-   that rule. What a reconciling read keeps and a stop asks, carried whole and never rewritten."
-  [:text :context :options :posed])
-
 (defn- kept-entry
   "One kept entry of a reconciling read's answer `k`, asked in the words of the one of its ids the
    read names under asked_as — `words-of` that id's question, its parts (`question-words`) taken
@@ -5221,9 +5222,9 @@
 (defn- unapplied-settlements
   "The settlements `decision`'s judge made (:source :judge) naming no design entry that carries the
    answer's change (:applied-in) — its own, and those it carries on from earlier decisions
-   (`carry-pending`) — each as the question it took out of the chain, worded as the standing ask in
-   `answers` (`answered`) or the decision that posed it (:pending-settlements) worded it, else as the
-   person's words it cited.
+   (`carry-pending`) — each as the question it took out of the chain, whole in the parts the standing
+   ask in `answers` (`answered`) or the decision that posed it (:pending-settlements) posed it in
+   (`question-words`), else as the person's words it cited.
 
    The judge is offered keep or settle, never order: an answer that decides a change the design
    does not yet carry it can only settle, and settled there it reaches neither the reconciling read
@@ -5231,15 +5232,16 @@
    answer ordered is never made. Such a settlement rests on a design change it names no entry for,
    so it does not stand on its own; the stop reconciles it with the rest of the chain."
   [decision answers]
-  (let [text-of (into {} (map (juxt :id :text))
-                      (concat (:pending-settlements answers) (get-in answers [:asked :questions])))]
+  (let [posed (into {} (comp (filter #(not (str/blank? (str/trim (str (:text %))))))
+                             (map (juxt :id #(select-keys % question-words))))
+                    (concat (:pending-settlements answers) (get-in answers [:asked :questions])))]
     (into [] (keep (fn [{:keys [id source applied-in settled-by by]}]
                      (when (and (= :judge source) (not (applied-in-of answers {:applied-in applied-in}))
                                 (not (str/blank? (str id))))
-                       {:id id
-                        :text (or (not-empty (str/trim (str (text-of id))))
-                                  (str "What the person said at entry " settled-by
-                                       (when-not (str/blank? (str by)) (str ": " by))))})))
+                       (merge {:id id}
+                              (or (posed id)
+                                  {:text (str "What the person said at entry " settled-by
+                                              (when-not (str/blank? (str by)) (str ": " by)))})))))
           (:settled-questions decision))))
 
 (defn- chain-questions

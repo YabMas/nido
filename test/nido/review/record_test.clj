@@ -5409,7 +5409,10 @@
     (is (= 1 (count (re-seq #"which form stands\?" text))) "one question, put once")
     (is (str/includes? text "  [admitted, one-address] entry 40: which form stands?\n      answered at entry 41"))
     (is (str/includes? text "  [points] entry 44: and points?\n      not answered since"))
-    (is (< (str/index-of text "entry 40") (str/index-of text "entry 44")) "oldest ask first")))
+    (is (< (str/index-of text "entry 40") (str/index-of text "entry 44")) "oldest ask first")
+    (is (not (re-find #"(?i)cite the entries" text))
+        "a judge told to cite these entries in asks posed a question the decision parse refuses")
+    (is (str/includes? text "never by its entry number"))))
 
 ;; ── refuted-premise-narrows-resurvey ────────────────────────────────────────
 
@@ -6127,3 +6130,26 @@
     (doseq [[what p] [["posing" pose] ["reconciling" rec]]]
       (is (str/includes? p "option (recommended): Keep — The pool stays.") (str what ": the recommendation"))
       (is (str/includes? p "consequence: Costs a migration.") (str what ": the cost")))))
+
+(deftest a-settlement-naming-no-change-keeps-the-question-as-its-judge-posed-it
+  ;; reconcile-keeps-judge-words: a judge's unapplied settlement carried the question to the stop as
+  ;; its sentence alone, so its context and branches were lost, and the stop's posing judge re-posed
+  ;; it from the sentence.
+  (with-redefs [record/person-notes (fn [_ _] [{:seq 13 :text "Narrow it to the added slices."}])]
+    (let [q      {:id "q1" :text "Should the gate cover only the added slices?" :context "It covers all of them now."
+                  :options [{:label "Only the added" :summary "The gate narrows." :consequence "Older slices go unchecked."
+                             :recommended? true}
+                            {:label "All of them" :summary "The gate stays as it is."}]
+                  :posed true}
+          ledger {10 (assoc design :seq 10)
+                  12 {:format :design-decision :seq 12 :design-seq 10 :recommend :ask :asks (:text q)
+                      :questions [q]}
+                  14 {:format :design-decision :seq 14 :design-seq 10 :recommend :amend
+                      :settled-questions [{:id "q1" :source :judge :settled-by 13 :by "narrow it"}]}}
+          a      (answered-over ledger 10)
+          next-d (#'record/questions-carried {:recommend :amend} (:asked a) a)
+          words  (select-keys q [:text :context :options :posed])]
+      (is (= [(merge {:id "q1" :settled-by 13 :by "narrow it"} words)] (:pending-settlements a))
+          "the pending settlement holds the question whole")
+      (is (= [(merge {:id "q1" :claim nil} words)] (#'record/chain-questions next-d a))
+          "and the stop's reconciling read is given it whole"))))
