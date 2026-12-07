@@ -69,6 +69,9 @@
       (testing "two running conductor jobs"
         (jdbc/execute! c ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','k1',NULL,'running')"])
         (is (refused? ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','k2',NULL,'running')"])))
+      (testing "client Jobs run beside the conductor, and beside each other"
+        (is (not (refused? ["INSERT INTO jobs(ws,id,unit,status,client) VALUES ('w','c1',NULL,'running',1)"])))
+        (is (not (refused? ["INSERT INTO jobs(ws,id,unit,status,client) VALUES ('w','c2',NULL,'running',1)"]))))
       (testing "an active job on a held unit"
         (is (refused? ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','t5','h','running')"])))
       (testing "an open ask binding a job that is not asked, or a call bound twice"
@@ -415,3 +418,53 @@
           (is (= 1 (count (store/records s "work:p/r1")))))
         (is (empty? (store/verify s)))
         (finally (store/close s))))))
+
+
+(deftest a-store-whose-jobs-count-client-jobs-as-conductors-is-marked-when-opened
+  (let [path (str (temp-dir) "/core.db")]
+    ;; A store created before client Jobs were told apart: no `client` column, and the index
+    ;; refusing a second running Job with no unit.
+    (store/close (store/open path))
+    (with-open [c (jdbc/get-connection {:dbtype "sqlite" :dbname path})]
+      (jdbc/execute! c ["DROP INDEX one_running_conductor_job_v2"])
+      (jdbc/execute! c ["DROP INDEX one_active_job_per_unit"])
+      (jdbc/execute! c ["DROP TRIGGER held_unit_runs_no_job"])
+      (jdbc/execute! c ["DROP TABLE jobs"])
+      (jdbc/execute! c [(str "CREATE TABLE jobs(ws TEXT NOT NULL, id TEXT NOT NULL, unit TEXT,"
+                             " status TEXT NOT NULL, call_id TEXT, PRIMARY KEY (ws, id))")])
+      (jdbc/execute! c ["CREATE UNIQUE INDEX one_running_conductor_job ON jobs(ws) WHERE unit IS NULL AND status = 'running'"])
+      (jdbc/execute! c ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','k',NULL,'running')"]))
+    (let [s (store/open path)]
+      (try
+        (is (= [{:client 0}] (jdbc/execute! (:conn s) ["SELECT client FROM jobs WHERE id='k'"]
+                                            {:builder-fn next.jdbc.result-set/as-unqualified-maps}))
+            "the rows it held are kept, unflagged")
+        (jdbc/execute! (:conn s) ["INSERT INTO jobs(ws,id,unit,status,client) VALUES ('w','c',NULL,'running',1)"])
+        (is (thrown? Exception (jdbc/execute! (:conn s) ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','k2',NULL,'running')"]))
+            "a second conductor Job is still refused")
+        (finally (store/close s))))))
+
+(deftest every-accounting-row-is-kept-with-the-event-that-carries-it
+  (with-store [s]
+    (let [ws "nido/ws-1"
+          owner {:kind :workstream :id ws}
+          step! (fn [k c] (let [before (store/state s ws)
+                                [state events] (d/step before (assoc c :stream ws))]
+                            (store/commit! s [{:key k :ws ws :events (vec events) :state state :outcome {}}])))]
+      (step! "c" {:command :create-workstream :identity {:project :nido :created-at "t"}})
+      (step! "o1" {:command :open-job :job "a" :type :review-judge :owner owner :budget-ms 60000 :spec {} :now 1000})
+      (step! "o2" {:command :open-job :job "b" :type :review-judge :owner owner :budget-ms 60000 :spec {} :now 1000})
+      (step! "a1" {:command :admit-job :job "a" :now 1100})
+      (step! "a2" {:command :admit-job :job "b" :now 1100})
+      (is (empty? (store/accounting s 0 Long/MAX_VALUE)) "a running Job has no row")
+      (step! "e1" {:command :record-outcome :job "a" :attempt 1 :outcome :failed :now 2000
+                   :measured {:tokens {"m" {:output 4}}}})
+      (let [[row :as rows] (store/accounting s 0 Long/MAX_VALUE)]
+        (is (= 1 (count rows)))
+        (is (= {:job "a" :type :review-judge :outcome :failed :ws ws :ended-at 2000 :owners [owner]
+                :tokens {"m" {:output 4}}}
+               (select-keys row [:job :type :outcome :ws :ended-at :owners :tokens]))))
+      (is (empty? (store/accounting s 2001 Long/MAX_VALUE)) "read by when it ended")
+      (is (empty? (store/accounting s 0 Long/MAX_VALUE "fukan/")) "and by its stream's key")
+      (testing "two client Jobs ran in one stream beside each other"
+        (is (= :running (get-in (store/state s ws) [:jobs "b" :status])))))))

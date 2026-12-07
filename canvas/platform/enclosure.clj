@@ -88,6 +88,15 @@
   (Operation sample
     "What an enclosure's members use now, each figure marked partial where the driver cannot see it whole; any command read through `call`; or that nothing could be read, and why."
     {:signature [:=> [:catn [:call fn?] [:enclosure-id :string]] [:or [:map {:closed true} [:usage :map]] Unavailable]]})
+  (Operation owner-of
+    "The class and Owner an Enclosure id names, read from the id alone — truncated where its driver
+     cut the owner to fit — or nil for an id that names none (a macOS or container id is a nonce).
+     Metrology records an Enclosure's usage under its id and knows no work; a reader joins it to
+     work through this."
+    {:signature [:=> [:catn [:id :string]]
+                 [:maybe [:map [:class [:enum :job :session :operator]]
+                          [:owner [:map [:kind :keyword] [:id :string]]]
+                          [:truncated {:optional true} :boolean]]]]})
   (Operation live
     "The ids of every enclosure with a live member on this machine, any command read through `call`; or that they could not be read, and why — never an empty set in its place."
     {:signature [:=> [:catn [:call fn?]] [:or [:map {:closed true} [:live [:set :string]]] Unavailable]]}))

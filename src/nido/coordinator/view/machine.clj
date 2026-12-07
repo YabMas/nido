@@ -19,11 +19,13 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.coordinator.record.accounting :as accounting]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as workstream]
    [nido.metrology.series :as series]
    [nido.metrology.store :as store]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.process :as process]
    [nido.platform.project :as project]))
 
@@ -174,6 +176,11 @@
   [unit]
   (if-let [svc (nido-services unit)]
     {:lane :nido-service :service svc}
+    (if-let [{:keys [class owner truncated]} (enclosure/owner-of unit)]
+      (cond-> {:lane :enclosure :class class :owner-kind (:kind owner) :owner-id (:id owner)}
+        truncated (assoc :truncated true))
+    (if (re-matches #"nido-enc-[a-z]+-[0-9a-f]{16}" (str unit))
+      (unattributed "a macOS Enclosure: its id is a nonce and names no owner; its Job's AccountingRow says whose it was")
     (let [o (process/scope-owner unit)
           parts (:parts o)
           n (count parts)]
@@ -195,7 +202,7 @@
           :fukan   (if (= 2 n)
                      {:lane :fukan-check :verb (first parts) :worktree (second parts)}
                      (unattributed "a fukan scope whose name holds no verb and worktree"))
-          (unattributed (str "a scope of kind " (name (:kind o)) ", which no lane reads")))))))
+          (unattributed (str "a scope of kind " (name (:kind o)) ", which no lane reads")))))))))
 
 (defn- runtime-of
   "The [project runtime-key] a service or database owner belongs to — the key nil for a project's
@@ -459,6 +466,9 @@
           :malformed (vec (distinct @bad))
           :events events
           :records (read-records)
+          :rows (let [r (try (accounting/rows (- now span) (inc now))
+                             (catch Exception e {:unreadable (ex-message e)}))]
+                  (if (:unreadable r) {:unreadable (str "the core's AccountingRows: " (:unreadable r))} (:rows r)))
           :fleet (parse-fleet fleet)
           :gate gate}
          (store-coverage history events)))
@@ -1075,6 +1085,11 @@
                   (when (get-in idx [:ws [p k]]) [p k]))))
     :review-loop (get-in idx [:loop (:loop owner)])
     :fukan-check (get-in idx [:cwd (str (fs/normalize (:worktree owner)))])
+    ;; a Job's Enclosure is named for its launch key, <stream key>/<job>: a workstream's stream
+    ;; key is <project>/<ws-id>
+    :enclosure (when (and (= :job (:owner-kind owner)) (not (:truncated owner)))
+                 (when-let [[_ p w] (re-matches #"([^/:]+)/(ws-[^/]+)/.+" (str (:owner-id owner)))]
+                   [p w]))
     nil))
 
 (defn- rollup [k ufs]
@@ -1286,6 +1301,20 @@
 
 ;; ── the model ────────────────────────────────────────────────────────────────
 
+(defn- job-sections
+  "What the Jobs and Session downs that ended in the window used, from their AccountingRows: per
+   Pipeline — each JobType's — and per nearest owner, each row {:key :figures}; or why the rows
+   could not be read [accounting-is-the-read]."
+  [rows]
+  (cond
+    (nil? rows)        {:by-pipeline {:rows []} :by-owner {:rows []}}
+    (:unreadable rows) {:by-pipeline rows :by-owner rows}
+    :else
+    (let [section (fn [f] {:rows (vec (for [[k fs] (sort-by (comp str key) (group-by f rows))]
+                                        {:key k :figures (accounting/figures fs)}))})]
+      {:by-pipeline (section #(get-in % [:row :type]))
+       :by-owner    (section accounting/owner-of)})))
+
 (defn ^{:malli/schema [:=> [:cat :MachineInput] :MachineModel]}
   model
   "The machine model of one window — a pure function of what `gather` read. The host now and over
@@ -1374,6 +1403,7 @@
                     :slot-occupancy (unavailable "nido declares no host-wide cap on concurrent runs, so there are no slots to occupy")}
        :malformed (vec (concat (:malformed input) (when records-ok? (:malformed records)) (:malformed fleet)))
        :gate gate
+       :jobs (job-sections (:rows input))
        :unattributed {:units (count unattributed-ufs)
                       :mem-now (if (seq unattributed-ufs)
                                  (sum-figs (map :mem-now (filter :live? unattributed-ufs)) "no unattributed unit is running")

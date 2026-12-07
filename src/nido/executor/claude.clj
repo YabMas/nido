@@ -280,6 +280,8 @@
         :else
         {:outcome :completed :detail {:summary (str result)}}))))
 
+(declare tokens)
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} executor
   "The Claude Code executor, for `nido.core.turn`. Options: :claude-bin, :bb-bin, :src (the source
    root the hook and ask tool run from; default, the one this namespace loaded from), :add-dirs
@@ -289,7 +291,8 @@
   [opts]
   {:launch   (partial launch opts)
    :outcome  outcome
-   :settled? settled?})
+   :settled? settled?
+   :tokens   tokens})
 
 ;; ── the hook ─────────────────────────────────────────────────────────────────
 
@@ -597,6 +600,36 @@
             cache_creation_input_tokens (assoc :cache-write cache_creation_input_tokens))]
     (when (seq u) (assoc u :total (reduce + (vals u))))))
 
+(def ^:private token-kinds
+  {:input_tokens :input :output_tokens :output
+   :cache_read_input_tokens :cache-read :cache_creation_input_tokens :cache-write})
+
+(defn- message-tokens
+  "The tokens the assistant messages among stream-json events `evs` spent, by model and kind: each
+   message once, by its id, at the largest count any of its lines shows (a message written across
+   several lines carries its usage on each); a subagent's messages, which the stream carries too,
+   among them."
+  [evs]
+  (->> evs
+       (reduce (fn [acc {:keys [type message]}]
+                 (let [{:keys [id model usage]} message]
+                   (if (and (= "assistant" type) (string? id) (map? usage) (not= "<synthetic>" model))
+                     (update acc id (fn [m]
+                                      (assoc (merge-with max (dissoc m ::model)
+                                                         (into {} (keep (fn [[k v]] (when (int? (get usage k)) [v (get usage k)])))
+                                                               token-kinds))
+                                             ::model (str (or model "unknown")))))
+                     acc)))
+               {})
+       vals
+       (reduce (fn [acc m] (update acc (::model m) #(merge-with + (or % {}) (dissoc m ::model)))) {})))
+
+(defn ^{:malli/schema [:=> [:cat [:map [:stdout :string]]] [:map-of :string [:map-of :keyword :int]]]} tokens
+  "The tokens an Attempt's stream-json output `stdout` records it spent, by model and kind — each
+   message counted once, by its id, as metrology's :agents pass counts it."
+  [{:keys [stdout]}]
+  (message-tokens (events stdout (fn [acc o] (conj acc o)) [])))
+
 (defn- usage-limit
   "The account usage limit a call died on, from the LAST `rate_limit_event` it saw — {:type
    \"five_hour\" :resets-at-ms <epoch ms>} — or nil when that event did not reject. Claude emits
@@ -623,6 +656,7 @@
      :refused-reads  the paths a file tool was denied, in the order first denied — each a read
                      nido did not grant
      :usage          its token usage
+     :tokens         what its messages spent, by model and kind, each message once by its id
      :usage-limit    {:type :resets-at-ms} when the account's usage limit refused it
      :unavailable    {:signal :usage-limit :message} likewise
      :last-line      the last non-blank line of the log
@@ -666,6 +700,7 @@
       (= "malformed_tool_use_exhausted" (:terminal_reason result)) (assoc :cause :malformed-tool-use)
       sid                            (assoc :session-id sid)
       (usage-of (:usage result))     (assoc :usage (usage-of (:usage result)))
+      (seq (message-tokens events))  (assoc :tokens (message-tokens events))
       limit                          (assoc :usage-limit limit
                                             :unavailable (cond-> {:signal :usage-limit}
                                                            (not (str/blank? (str text))) (assoc :message (str/trim (str text)))))

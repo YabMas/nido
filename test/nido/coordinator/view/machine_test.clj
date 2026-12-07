@@ -1029,3 +1029,31 @@
     (is (close? 60 (fig-v (:cpu-seconds row)))
         "created at 10:40, inside the 10:00 bucket the merge falls in and counts whole: its 60 s count from 0")
     (is (close? 500 (fig-v (:io-read row))) "its I/O the same")))
+
+;; ── Enclosures and AccountingRows [accounting-is-the-read] ──────────────────
+
+(deftest an-enclosures-unit-is-read-by-the-owner-its-id-names
+  (is (= {:lane :enclosure :class :job :owner-kind :job :owner-id "nido/ws-1/j-1"}
+         (sut/owner-of "nido-jobs-job:nido\\x2fws\\x2d1\\x2fj\\x2d1_9b6eddb39d9749ff.slice"))
+      "a systemd Enclosure's slice name says whose it is")
+  (is (= :unattributed (:lane (sut/owner-of "nido-enc-job-9b6eddb39d9749ff")))
+      "a macOS Enclosure's id is a nonce: no owner is guessed"))
+
+(defn- row-fact [ws type outcome running peak]
+  {:ws ws :ended-at T
+   :row {:job (str "j-" running) :type type :owners [{:kind :workstream :id ws}] :outcome outcome
+         :requests [] :queue-ms 10 :starved-ms 0 :held-ms 0 :running-ms running :attempts 1
+         :tokens {"m" {:output 1}} :usage (if peak {:mem-peak {:value peak :partial false}} {})}})
+
+(deftest what-jobs-used-is-read-from-their-rows-per-pipeline-and-owner
+  (let [m (sut/model (assoc input :rows [(row-fact "nido/ws-1" :review-judge :succeeded 100 50)
+                                         (row-fact "nido/ws-1" :review-judge :failed 200 70)
+                                         (row-fact "nido/ws-2" :land :succeeded 300 nil)]))
+        by (fn [section] (into {} (map (juxt :key :figures)) (:rows (get-in m [:jobs section]))))]
+    (is (= {:jobs 2 :outcomes {:succeeded 1 :failed 1} :running-ms 300 :mem-peak 70 :partial false}
+           (select-keys ((by :by-pipeline) :review-judge) [:jobs :outcomes :running-ms :mem-peak :partial])))
+    (is (= {:mem-peak nil :partial true} (select-keys ((by :by-pipeline) :land) [:mem-peak :partial]))
+        "a row no driver measured is partial, never 0")
+    (is (= #{"workstream:nido/ws-1" "workstream:nido/ws-2"} (set (keys (by :by-owner))))))
+  (is (= {:unreadable "the core's AccountingRows: down"}
+         (get-in (sut/model (assoc input :rows {:unreadable "the core's AccountingRows: down"})) [:jobs :by-owner]))))

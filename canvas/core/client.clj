@@ -10,7 +10,8 @@
 (Kind CoreRequest
   "A request the core answers: a keyed command, or a read of one state, the states under a key
    prefix, entry contents by seq, a project's summaries, the states of a project's workstreams a
-   person owes a move, a project's workstreams in one read, or the workstreams held."
+   person owes a move, a project's workstreams in one read, the workstreams held, or the
+   AccountingRows that ended in a span."
   [:multi {:dispatch :op}
    [:command     [:map [:op [:= :command]] [:key :string] [:ws :string] [:command :map]
                   [:input? {:optional true} :boolean]]]
@@ -25,7 +26,9 @@
                      [:open? {:optional true} :boolean]
                      [:summaries? {:optional true} :boolean]
                      [:newest-of {:optional true} [:vector :keyword]]]]
-   [:workstreams [:map [:op [:= :workstreams]]]]])
+   [:workstreams [:map [:op [:= :workstreams]]]]
+   [:accounting  [:map [:op [:= :accounting]] [:from :int] [:to :int]
+                  [:prefix {:optional true} :string]]]])
 
 (Kind Unavailable
   "No core answered: the daemon at the socket named is not running, or did not reply. Answered as
@@ -54,6 +57,7 @@
         [:summaries {:optional true} [:map-of :string :map]]
         [:contents {:optional true} [:map-of :string [:map-of :int :string]]]]
        [:map [:workstreams [:vector :string]]]
+       [:map [:rows [:vector :map]]]
        [:map [:error :any]]
        Unavailable])
 
@@ -128,6 +132,12 @@
     "Send a request to the core and answer its reply, or Unavailable when the daemon does not answer."
     {:signature [:=> [:catn [:req CoreRequest]] [:or CommandOutcome ReadReply]]
      :delegates [api/connect api/request local/answer]})
+  (Operation accounting
+    "Every AccountingRow the core folded for a Job or a Session that ended in [from, to) — of
+     streams whose key starts with `prefix` where one is given — oldest first, each with its
+     stream's key and when it ended, as a ReadReply."
+    {:signature [:=> [:catn [:from :int] [:to :int] [:prefix [:? [:maybe :string]]]] ReadReply]
+     :delegates [request!]})
   (Operation workstreams
     "The key of every workstream, run and journal the core holds, whatever project it names and
      whether or not that project is still registered, as a ReadReply."

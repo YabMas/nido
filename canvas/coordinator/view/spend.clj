@@ -6,6 +6,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.record.accounting :as acct]
             [fukan.common.typing.malli]))
 
 (Kind SpendFigure
@@ -201,10 +202,30 @@
    [:turns [:vector TurnFact]] [:loops [:vector LoopFact]] [:launches [:vector LaunchFact]]
    [:sessions [:vector SessionFact]]
    [:ledgers [:map-of :string [:vector LedgerMark]]]
+   [:rows {:optional true} [:vector acct/RowFact]]
    [:compare {:optional true}
     [:or [:map {:closed true} [:workstreams [:tuple :string :string]]]
          [:map {:closed true} [:ranges [:tuple Span Span]]]]]
    [:unreadable [:vector Unreadable]]])
+
+(Kind FlowSnapshot
+  "The flow of the Jobs that ended in a window, dated by its end: per JobType how many ended, at
+   what rate a day, how many did not succeed, and its queue wait and running time at the median
+   and the 95th percentile — what a look-back compares against."
+  [:map {:closed true} [:from :int] [:to :int]
+   [:types [:vector [:map {:closed true} [:type :keyword] [:ended :int] [:per-day number?]
+                     [:not-succeeded :int] [:queue-p50 :int] [:queue-p95 :int]
+                     [:running-p50 :int] [:running-p95 :int]]]]])
+
+(Kind JobFigures
+  "What the AccountingRows of a window sum to per workstream, Recipe stage, JobType and nearest
+   owner, with the window's flow snapshot."
+  [:map {:closed true}
+   [:by-workstream [:map-of :string acct/Figures]]
+   [:by-stage [:map-of :keyword acct/Figures]]
+   [:by-type [:map-of :keyword acct/Figures]]
+   [:by-owner [:map-of :string acct/Figures]]
+   [:flow FlowSnapshot]])
 
 (Kind SpendTokens
   "Tokens by kind and model, each count a SpendFigure."
@@ -231,7 +252,8 @@
    agent working, waiting on a person and neither, and its admission wait; its repeated or wasted
    spend; daily totals per project; a comparison when two subjects were asked for; the window, with
    :held-to where its tier holds no pass past; when the store's agent series begin; and every
-   source that could not be read."
+   source that could not be read; and, where gather read the AccountingRows, what they sum to per
+   workstream, stage, JobType and owner, with a dated flow snapshot [accounting-is-the-read]."
   [:map {:closed true}
    [:window [:map {:closed true} [:from :int] [:to :int] [:tier [:enum :raw :1m :1h]]
              [:held-to {:optional true} :int]]]
@@ -258,6 +280,7 @@
    [:days [:vector [:map {:closed true} [:project :string] [:day :string] [:tokens SpendTokens]
                     [:working-ms SpendFigure]]]]
    [:compare {:optional true} [:map {:closed true} [:sides [:tuple SpendSide SpendSide]]]]
+   [:jobs {:optional true} JobFigures]
    [:unreadable [:vector Unreadable]]])
 
 (Module view-spend
@@ -278,7 +301,7 @@
      :agents pass, resolved through the clutch registry whichever clutch gather runs in; from that
      registry too, the machine's clutches by name and operator directory; and its
      own clutch's records through Record — turns, loops and their launch records, session-event
-     conversations, ledgers — parsing each into the model's input and listing, with its source and
+     conversations, ledgers, and the AccountingRows that ended in the window — parsing each into the model's input and listing, with its source and
      why, what could not be read or parsed."
     {:signature [:=> [:catn [:root :string] [:now :int]
                       [:opts [:map [:from {:optional true} :int] [:to {:optional true} :int]

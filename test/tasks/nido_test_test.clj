@@ -174,3 +174,10 @@
       (finally
         (when (p/alive? proc) (p/destroy-tree proc))
         (fs/delete-tree base)))))
+
+(deftest a-child-whose-job-did-not-run-fails-the-suite
+  (is (= 0 (nido-test/worst-exit [0 0 0])))
+  (is (= 1 (nido-test/worst-exit [0 -1 0])) "a child that did not run to an exit answers -1, never read as 0")
+  (is (= 1 (nido-test/worst-exit [0 nil])) "nor one that answered nothing")
+  (is (= 2 (nido-test/worst-exit [0 -1 2 1])) "the largest positive exit where any child exited positive")
+  (is (= 0 (nido-test/worst-exit [])) "no child, nothing failed"))

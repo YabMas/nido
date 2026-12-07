@@ -30,6 +30,13 @@
 (defn- close? [a b] (and (some? a) (< (Math/abs (- (double a) (double b))) 1e-6)))
 
 (def ^:private host (sut/host-points proc-root cgroup-root (recorded "df.txt") 7))
+(def ^:private enclosures
+  (sut/enclosure-points {"nido-enc-job-0123456789abcdef" {:mem-bytes {:value 3000 :partial true}
+                                                          :cpu-pct   {:value 25 :partial true}}
+                         "nido-jobs-job:x_0123456789abcdef.slice" {:mem-peak {:value 9 :partial false}
+                                                                   :io-rbytes {:value nil :partial true}}}
+                        7))
+
 (def ^:private units (sut/unit-points (sut/unit-census cgroup-root) proc-root 7))
 (def ^:private jvms (sut/jvm-points proc-root [{:unit "u1" :pid 11 :jstat-out (recorded "jstat-gc-snap.txt")}
                                                {:unit "u1" :pid 12 :jstat-out (recorded "jstat-gc-snap.txt")}
@@ -82,6 +89,13 @@
     (is (nil? (v (sut/host-points proc-root (str fx "/nowhere") "" 7) "host" :host/io-controller))
         "no nido.slice, no source: no point, never a zero"))
   (is (every? #(= 7 (:t %)) host)))
+
+(deftest an-enclosures-usage-is-recorded-under-its-id
+  (is (= #{["nido-enc-job-0123456789abcdef" :unit/mem-bytes 3000 true]
+           ["nido-enc-job-0123456789abcdef" :unit/cpu-pct 25 true]
+           ["nido-jobs-job:x_0123456789abcdef.slice" :unit/mem-peak-bytes 9 nil]}
+         (set (map (juxt :unit :metric :v :partial) enclosures)))
+      "each figure under the Enclosure's id, partial where the driver said so; a figure it could not read is no point"))
 
 (deftest unit-figures-from-each-units-cgroup
   (is (= (into #{run-unit svc-unit "nido-core.service"} slices) (set (map :unit units)))
@@ -170,7 +184,7 @@
 
 (deftest every-catalogued-metric-states-its-source-and-is-read-here
   (let [cat (sut/metric-catalog)
-        read (set (map :metric (concat host units jvms pg dirs agents)))
+        read (set (map :metric (concat host units enclosures jvms pg dirs agents)))
         labelled (set (keep #(when (:label %) (:metric %)) (concat host units jvms pg dirs agents)))]
     (doseq [[m e] cat]
       (is (#{:host :unit :jvm :pg :dir :agent} (:layer e)) (str m " has a layer"))

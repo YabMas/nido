@@ -308,11 +308,21 @@
   "Record client Job `job` of stream `k` ended as `outcome`, its Attempt ended as `launched` where
    one ran and with `output` once it succeeded; whatever the core answers — a Job its owner's end
    already ended is refused, and that is the Job's word."
-  [k job outcome launched output]
+  [k job outcome launched output & [measured]]
   (client/command! k (str "outcome/" k "/" job "/1")
                    (cond-> {:command :record-outcome :job job :attempt 1 :outcome outcome}
                      launched (assoc :launched launched)
-                     (= :completed outcome) (assoc :output output))))
+                     (= :completed outcome) (assoc :output output)
+                     measured (assoc :measured measured))))
+
+(defn- measured
+  "What was measured of a client Job's ended Attempt, for its AccountingRow: the tokens its
+   provider's report names (`report` :tokens, by model and kind) and what Enclosure `enc`'s driver
+   could sample of it."
+  [report enc]
+  (let [usage (try (:usage (enclosure/sample launch/call! (:id enc))) (catch Exception _ nil))]
+    (cond-> {:tokens (or (:tokens report) {})}
+      (seq usage) (assoc :usage usage))))
 
 (defn- ended-state
   "The JobState an ended Attempt's Outcome, as nido read it, leaves its Job in: :cancelled when its
@@ -530,9 +540,9 @@
                                                      {:agent agent :log-path log-path})})]
               (or (not-reached opened)
                   (let [ended (volatile! false)
-                        end!  (fn [outcome launched output]
+                        end!  (fn [outcome launched output & [m]]
                                 (vreset! ended true)
-                                (end-job! stream job outcome launched output))]
+                                (end-job! stream job outcome launched output m))]
                     (try
                       (let [adm (admitted stream job)]
                         (cond
@@ -622,7 +632,8 @@
                                     (end! (if (= :succeeded (:answer answer)) :completed
                                               (if (= :cancelled (:state answer)) :cancelled :failed))
                                           outcome (select-keys report [:status :agent :session-id :exit-code
-                                                                       :num-turns :usage]))
+                                                                       :num-turns :usage])
+                                          (measured reading enc))
                                     answer)))))))
                       (finally
                         ;; Every way out but one that recorded an end ends the Job, so nothing is
@@ -672,7 +683,9 @@
    :committed [service-launch-unawaited]: the reaper then ends every service Job opened before
    it, with its Enclosure, and records it succeeded. Answers, a value and never thrown,
    :committed, the core's refusal (:not-a-session for a Session no service Job was ever opened
-   under), or that it was not reached."
-  [{:keys [session]}]
-  (let [o (client/command! session (str "down/" session "/" (random-uuid)) {:command :commit-session-down})]
+   under), or that it was not reached. `:measured` — what its chat was metered at, {:tokens} —
+   goes on the Session's AccountingRow [session-row]."
+  [{:keys [session measured]}]
+  (let [o (client/command! session (str "down/" session "/" (random-uuid))
+                           (cond-> {:command :commit-session-down} measured (assoc :measured measured)))]
     (or (not-reached o) {:answer :committed :session session})))

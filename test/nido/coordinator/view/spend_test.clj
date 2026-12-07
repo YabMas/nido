@@ -619,14 +619,24 @@
 
 ;; ── the shapes the design declares ───────────────────────────────────────────
 
-(def ^:private declared
-  "The Kinds canvas/coordinator/view/spend.clj declares, as a malli registry: each Kind's schema
-   with every other Kind it names made a reference."
-  (let [forms (with-open [r (java.io.PushbackReader. (clojure.java.io/reader "canvas/coordinator/view/spend.clj"))]
+(defn- declared-in
+  "The Kinds canvas file `path` declares, as malli registry entries under namespace `prefix`: each
+   Kind's schema with every other Kind it names made a reference — one of its own by `prefix`, one
+   another canvas file declares by the alias it is required under (`acct/RowFact` → :acct/RowFact)."
+  [path prefix]
+  (let [forms (with-open [r (java.io.PushbackReader. (clojure.java.io/reader path))]
                 (doall (take-while some? (repeatedly #(read {:eof nil} r)))))
         kinds (into {} (keep (fn [f] (when (and (seq? f) (= 'Kind (first f))) [(second f) (last f)]))) forms)
-        ref   (fn [x] (if (and (symbol? x) (contains? kinds x)) (keyword "spend" (name x)) x))]
-    (into {} (map (fn [[k v]] [(keyword "spend" (name k)) (clojure.walk/postwalk ref v)])) kinds)))
+        ref   (fn [x] (cond (and (symbol? x) (contains? kinds x)) (keyword prefix (name x))
+                            (and (symbol? x) (#{"acct" "job"} (namespace x))) (keyword (namespace x) (name x))
+                            :else x))]
+    (into {} (map (fn [[k v]] [(keyword prefix (name k)) (clojure.walk/postwalk ref v)])) kinds)))
+
+(def ^:private declared
+  "The Kinds canvas/coordinator/view/spend.clj declares, and those of the AccountingRow's it reads."
+  (merge (declared-in "canvas/coordinator/view/spend.clj" "spend")
+         (declared-in "canvas/coordinator/record/accounting.clj" "acct")
+         (declared-in "canvas/core/job.clj" "job")))
 
 (def ^:private registry {:registry (merge (m/default-schemas) declared)})
 
@@ -1323,3 +1333,29 @@
         (let [m (spend/model in)]
           (is (valid? "SpendModel" m) "and its row a SpendModel's")
           (is (every? #(valid? "SpendOwner" (:owner %)) (:conversations m))))))))
+
+;; ── what the Jobs' AccountingRows sum to [accounting-is-the-read] ───────────
+
+(defn- row-fact [ws type stage outcome queue running]
+  {:ws ws :ended-at (at 5)
+   :row (cond-> {:job (str "j-" queue "-" running) :type type :owners [{:kind :workstream :id ws}]
+                 :outcome outcome :requests [] :queue-ms queue :starved-ms 0 :held-ms 0
+                 :running-ms running :attempts 1 :tokens {} :usage {}}
+          stage (assoc :stage stage))})
+
+(deftest the-jobs-rows-are-summed-per-workstream-stage-type-and-owner
+  (let [rows [(row-fact "nido/ws-1" :implement :implement :succeeded 10 1000)
+              (row-fact "nido/ws-1" :diff-review :review-implementation :failed 30 3000)
+              (row-fact "nido/ws-2" :implement :implement :succeeded 20 2000)]
+        sm   (spend/model (input :rows rows))
+        jobs (:jobs sm)]
+    (is (valid? "SpendModel" sm) (pr-str (:errors (m/explain (m/schema :spend/SpendModel registry) sm))))
+    (is (= {"nido/ws-1" 2 "nido/ws-2" 1} (update-vals (:by-workstream jobs) :jobs)))
+    (is (= {:implement 3000 :diff-review 3000} (update-vals (:by-type jobs) :running-ms)))
+    (is (= #{:implement :review-implementation} (set (keys (:by-stage jobs)))))
+    (is (= {:type :implement :ended 2 :not-succeeded 0 :queue-p50 10 :queue-p95 20
+            :running-p50 1000 :running-p95 2000}
+           (dissoc (first (filter #(= :implement (:type %)) (get-in jobs [:flow :types]))) :per-day))
+        "the dated flow snapshot: per JobType, at the median and the 95th percentile")
+    (is (= (at 10) (get-in jobs [:flow :to])) "dated by the window's end"))
+  (is (not (contains? (spend/model (input)) :jobs)) "no rows read, no figures claimed"))

@@ -6,7 +6,28 @@
    confirms its Owner durable, and its clutch's operator Enclosure (`launcher-ports`)."
   (:require [babashka.fs :as fs]
             [nido.coordinator.agent :as agent]
-            [nido.core.client :as client]))
+            [nido.core.client :as client]
+            [nido.metrology.sample :as sample]))
+
+(defn- up-since
+  "When Session `session` last came up, as its stream records it: its first service Job opened
+   after its previous down — the window its chat is metered over at the next down. Nil where the
+   core cannot say."
+  [session]
+  (let [st (:state (client/state session))
+        prev (or (:down-at st) 0)
+        opened (keep #(let [at (get-in % [:machine :opened-at])] (when (and at (> at prev)) at))
+                     (vals (:jobs st)))]
+    (when (seq opened) (apply min opened))))
+
+(defn- chat-tokens
+  "What Session `session`'s chat spent in `dirs` since it came up, by model and kind — the tokens
+   its AccountingRow carries [session-row]; none where nothing could be read."
+  [session dirs]
+  (or (when (seq dirs)
+        (try (sample/dir-tokens (str (fs/path (fs/home) ".claude" "projects")) dirs (up-since session))
+             (catch Exception _ nil)))
+      {}))
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   port
@@ -19,7 +40,10 @@
                   (client/command! session (str "outcome/" session "/" job "/1")
                                    {:command :record-outcome :job job :attempt 1 :outcome :failed
                                     :detail {:reason :not-started :because (str why)}}))
-   :down        agent/commit-session-down!})
+   :down        (fn [{:keys [session dirs]}]
+                  (agent/commit-session-down!
+                   {:session session
+                    :measured {:tokens (chat-tokens session dirs)}}))})
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   launcher-ports

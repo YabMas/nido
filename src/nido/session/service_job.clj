@@ -21,7 +21,8 @@
      :open        (fn [{:session :project :instance-id :type :spec}]) -> the job-client's Handed
      :recorder    (fn [session job]) -> the recorder port its Attempt is started under
      :fail        (fn [session job why]) -> records a handed Job whose Attempt never started failed
-     :down        (fn [{:session}]) -> the job-client's DownCommitted
+     :down        (fn [{:session :dirs}]) -> the job-client's DownCommitted, its chat metered
+                  over the directories `:dirs`
    nil until a composition root binds it."
   nil)
 
@@ -70,16 +71,19 @@
   [{:keys [launch-id]}]
   (launch/exit-of (str "attempt:1:" launch-id)))
 
-(defn ^{:malli/schema [:=> [:cat :any :string] :map]}
+(defn ^{:malli/schema [:function [:=> [:cat :any :string] :map]
+                       [:=> [:cat :any :string [:sequential :string]] :map]]}
   commit-down!
   "Commit a down of runtime `instance-id`'s Session before anything of it is stopped
-   [service-launch-unawaited]: {:answer :committed …}, the core's refusal, or that it was not
+   [service-launch-unawaited], its chat metered over `chat-dirs`, the directories it ran in
+   [session-row]: {:answer :committed …}, the core's refusal, or that it was not
    reached — :no-port where no port is bound, :no-session where no project names it."
-  [project instance-id]
-  (let [p *port*
-        p (if (delay? p) @p p)]
-    (cond
-      (not p)       {:answer :no-port}
-      (nil? project) {:answer :no-session}
-      :else
-      ((:down p) {:session ((:session-key p) project instance-id)}))))
+  ([project instance-id] (commit-down! project instance-id []))
+  ([project instance-id chat-dirs]
+   (let [p *port*
+         p (if (delay? p) @p p)]
+     (cond
+       (not p)       {:answer :no-port}
+       (nil? project) {:answer :no-session}
+       :else
+       ((:down p) {:session ((:session-key p) project instance-id) :dirs (vec chat-dirs)})))))

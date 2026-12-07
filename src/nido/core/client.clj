@@ -197,7 +197,9 @@
                      [:open? {:optional true} :boolean]
                      [:summaries? {:optional true} :boolean]
                      [:newest-of {:optional true} [:vector :keyword]]]]
-   [:workstreams [:map [:op [:= :workstreams]]]]])
+   [:workstreams [:map [:op [:= :workstreams]]]]
+   [:accounting  [:map [:op [:= :accounting]] [:from :int] [:to :int]
+                  [:prefix {:optional true} :string]]]])
 
 (def Unavailable
   "No core answered: the daemon at `:socket` is not running, or did not reply."
@@ -225,6 +227,7 @@
         [:summaries {:optional true} [:map-of :string :map]]
         [:contents {:optional true} [:map-of :string [:map-of :int :string]]]]
        [:map [:workstreams [:vector :string]]]
+       [:map [:rows [:vector :map]]]
        [:map [:error :any]]
        Unavailable])
 
@@ -295,6 +298,15 @@
       r)))
 
 ;; ── reads and commands ───────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :int :int [:? [:maybe :string]]] ReadReply]} accounting
+  "{:rows [row …]}: every AccountingRow the core folded for a Job or a Session that ended in
+   [from, to) — of streams whose key starts with `prefix` where one is given — oldest first, each
+   with :ws, its stream's key, and :ended-at; or `Unavailable`."
+  ([from to] (accounting from to nil))
+  ([from to prefix]
+   (let [r (request! (cond-> {:op :accounting :from from :to to} prefix (assoc :prefix prefix)))]
+     (if (unavailable? r) r (update r :rows #(vec (or % [])))))))
 
 (defn ^{:malli/schema [:=> [:cat] ReadReply]} workstreams
   "{:workstreams [key …]}: the key of every workstream, UnitOfWork and journal the core holds, whatever

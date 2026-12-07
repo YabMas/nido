@@ -20,6 +20,9 @@
                                         [:contents {ws {seq content}}]}, project p's workstreams in
                                        one read (`nido.core.store/project-states`)
      {:op :workstreams}             -> {:workstreams [...]}
+     {:op :accounting :from t :to t [:prefix p]}
+                                    -> {:rows [row]}, every AccountingRow ended in [from, to), of
+                                       streams whose key starts with p
      {:op :subscribe :from pos}     -> a stream of feed messages, one per line: the catch-up,
                                        then {:caught-up true :pos p}, then live, ending in
                                        {:cut-off true :resume-from pos} if the reader falls behind
@@ -30,7 +33,7 @@
      :open-session  (fn []) -> {:state (fn [ws]) :states (fn [prefix]) :entries (fn [ws seqs])
                      :records (fn [ws opts]) :prefix-records (fn [prefix opts])
                      :summaries (fn [project]) :asking (fn [project])
-                     :project-states (fn [project opts])
+                     :project-states (fn [project opts]) :accounting (fn [from to prefix])
                      :workstreams (fn []) :subscribe (fn [from]) :close (fn [])}, one per connection, opened on its first read; :subscribe
                      answers {:next (fn [timeout-ms]) -> message, nil or a cut-off; :close (fn [])}
    Reads never go through the writer: a session reads committed state through a read-only handle
@@ -103,6 +106,9 @@
                        (select-keys req [:open? :summaries? :newest-of]))
                       {:error :project-missing})
     :workstreams {:workstreams ((:workstreams @session))}
+    :accounting  (if (and (int? (:from req)) (int? (:to req)))
+                   {:rows ((:accounting @session) (:from req) (:to req) (:prefix req))}
+                   {:error :accounting-needs-from-and-to})
     {:error :unknown-op :op (:op req)}))
 
 (defn- serve-connection!

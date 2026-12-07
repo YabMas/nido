@@ -104,9 +104,15 @@
     (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed :detail {:summary \"done\"}}'")})
     (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
-    (is (= {:events [{:event :job-ended :job "t" :outcome :completed :detail {:summary "done"}}]}
-           (update-in (store/command-outcome s "outcome/ws/t/1") [:events 0] dissoc :at))
-        "the outcome is a command keyed by its Attempt")
+    (let [{[ended accounted :as events] :events} (store/command-outcome s "outcome/ws/t/1")]
+      (is (= {:event :job-ended :job "t" :outcome :completed :detail {:summary "done"}}
+             (dissoc ended :at))
+          "the outcome is a command keyed by its Attempt")
+      (is (= 2 (count events)))
+      (is (= {:event :job-accounted :job "t" :outcome :succeeded :attempts 1}
+             {:event (:event accounted) :job (:job accounted)
+              :outcome (get-in accounted [:row :outcome]) :attempts (get-in accounted [:row :attempts])})
+          "and the same command writes the Job's AccountingRow"))
     (let [{:keys [enclosure bound attempt]} (:launch (turn-of s "ws" "t"))]
       (is (= 1 attempt))
       (is (string? enclosure) "its record names the Enclosure it ran in")

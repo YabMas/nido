@@ -165,6 +165,19 @@
                (stderr-tail (:stderr kept)) (assoc :stderr (stderr-tail (:stderr kept))))
      :actions-unknown? true}))
 
+(defn- measured
+  "What was measured of an ended Attempt beside its outcome, for its Job's AccountingRow: the
+   tokens its executor reads off what it wrote (`kept`), and what its Enclosure `enclosure`'s
+   driver could sample of it — each figure marked partial where the driver cannot see it whole,
+   and none where nothing could be read."
+  [executor kept enclosure]
+  (let [tokens (try (when-let [f (:tokens executor)] (f {:stdout (or (:stdout kept) "")}))
+                    (catch Throwable t (report! "reading an Attempt's tokens" t) nil))
+        usage  (try (when enclosure (:usage (enclosure/sample launch/call! enclosure)))
+                    (catch Throwable _ nil))]
+    (cond-> {:tokens (or tokens {})}
+      (seq usage) (assoc :usage usage))))
+
 (defn- recorded-outcome
   "The outcome to record for an Attempt that ended with launcher Outcome `ended`: a clock that ran
    out cancels it; otherwise — it exited, or this executor asked the launcher to end it (settled,
@@ -225,7 +238,9 @@
                              _     (Thread/interrupted)
                              kept  (launch/kept-record (launch-key ws job) n)]
                          (swap! live dissoc k)
-                         (submit-outcome! runner ws job n (recorded-outcome executor dir kept ended)))
+                         (submit-outcome! runner ws job n
+                                          (assoc (recorded-outcome executor dir kept ended)
+                                                 :measured (measured executor kept (:enclosure started)))))
                        (catch Throwable e (report! (str "awaiting " k) e))))
                    (str "nido-attempt-" job "-" n))]
     (.setDaemon t true)

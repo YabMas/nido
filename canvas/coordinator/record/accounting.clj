@@ -1,0 +1,50 @@
+(ns canvas.coordinator.record.accounting
+  "Self-spec: `nido.coordinator.record.accounting` — the core's AccountingRows as facts a reader of
+   spend and of the machine reads."
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.client :as client]
+            [canvas.core.job :as job]
+            [fukan.common.typing.malli]))
+
+(Kind RowFact
+  "One AccountingRow as a reader gets it: the row, the key of the stream it was recorded on, and
+   when its Job or Session ended."
+  [:map {:closed true} [:ws :string] [:ended-at :int] [:row job/AccountingRow]])
+
+(Kind Figures
+  "What a set of row facts sums to: how many Jobs and Session downs, their terminal outcomes,
+   Attempts, queue, starved, held and running milliseconds, tokens by model and kind, and the
+   largest peak memory measured — partial where any row's usage was read only in part or not at
+   all."
+  [:map {:closed true}
+   [:jobs :int] [:sessions :int] [:outcomes [:map-of :keyword :int]]
+   [:attempts :int] [:queue-ms :int] [:starved-ms :int] [:held-ms :int]
+   [:running-ms :int] [:tokens [:map-of :string [:map-of :keyword :int]]]
+   [:mem-peak [:maybe :int]] [:partial :boolean]])
+
+(Module record-accounting
+  "The core's AccountingRows — one per Job that ended and one per Session down — read for Spend and
+   Machine, which are read models over them.
+
+   HIDES that the rows are read through core-client from the core's store, and how a row's owner
+   chain names the workstream it was for; a reader gets facts and their sums, never a store."
+  {:child [RowFact Figures]}
+  (Operation rows
+    "Every AccountingRow of a Job or a Session that ended in a span, oldest first, as RowFacts — or
+     why they could not be read."
+    {:signature [:=> [:catn [:from :int] [:to :int]]
+                 [:or [:map {:closed true} [:rows [:vector RowFact]]]
+                  [:map {:closed true} [:unreadable :string]]]]
+     :delegates [client/accounting]})
+  (Operation workstream-of
+    "The workstream a row fact was for: the nearest workstream Owner its owner chain names, else the
+     stream it was recorded on where that is a workstream's; nil for one no workstream owns."
+    {:signature [:=> [:catn [:fact RowFact]] [:maybe :string]]})
+  (Operation owner-of
+    "The nearest Owner a row fact names, as \"<kind>:<id>\"."
+    {:signature [:=> [:catn [:fact RowFact]] :string]})
+  (Operation figures
+    "What row facts sum to."
+    {:signature [:=> [:catn [:facts [:sequential RowFact]]] Figures]}))

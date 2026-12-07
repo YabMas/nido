@@ -82,12 +82,15 @@
       status  TEXT NOT NULL
               CHECK (status IN ('running','asked','resolved','completed','failed','cancelled')),
       call_id TEXT,
+      client  INTEGER NOT NULL DEFAULT 0 CHECK (client IN (0,1)),
       PRIMARY KEY (ws, id),
       CHECK ((status = 'asked') = (call_id IS NOT NULL)))"
    "CREATE UNIQUE INDEX IF NOT EXISTS one_active_job_per_unit ON jobs(ws, unit)
       WHERE unit IS NOT NULL AND status IN ('running','asked','resolved')"
-   "CREATE UNIQUE INDEX IF NOT EXISTS one_running_conductor_job ON jobs(ws)
-      WHERE unit IS NULL AND status = 'running'"
+   ;; A client Job — opened by its Owner, no unit's and no conductor's — is no conductor turn, so
+   ;; a stream runs any number of them beside its one conductor Job.
+   "CREATE UNIQUE INDEX IF NOT EXISTS one_running_conductor_job_v2 ON jobs(ws)
+      WHERE unit IS NULL AND client = 0 AND status = 'running'"
    "CREATE TRIGGER IF NOT EXISTS held_unit_runs_no_job BEFORE INSERT ON jobs
       WHEN NEW.unit IS NOT NULL AND NEW.status IN ('running','asked','resolved')
        AND EXISTS (SELECT 1 FROM units WHERE ws = NEW.ws AND id = NEW.unit AND held = 1)
@@ -142,7 +145,17 @@
       project TEXT,
       asking  INTEGER NOT NULL CHECK (asking IN (0,1)),
       data    TEXT NOT NULL)"
-   "CREATE INDEX IF NOT EXISTS summaries_by_project ON summaries(project, asking)"])
+   "CREATE INDEX IF NOT EXISTS summaries_by_project ON summaries(project, asking)"
+   ;; Every AccountingRow the core folded — a terminal Job's, keyed by the Job, and a Session's
+   ;; down's, keyed by its event's position — written with the event that carries it.
+   "CREATE TABLE IF NOT EXISTS accounting(
+      ws       TEXT NOT NULL,
+      ref      TEXT NOT NULL,
+      type     TEXT NOT NULL,
+      ended_at INTEGER NOT NULL,
+      data     TEXT NOT NULL,
+      PRIMARY KEY (ws, ref))"
+   "CREATE INDEX IF NOT EXISTS accounting_by_end ON accounting(ended_at)"])
 
 (declare backfill-summaries! backfill-records! bound-legacy-streams! entry-contents
          format-version store-version rebuild!)
@@ -205,6 +218,19 @@
       (doseq [t (:projection-tables @legacy)] (exec! tx (str "DROP TABLE IF EXISTS " t))))
     true))
 
+
+(defn- mark-client-jobs!
+  "Give the jobs table of a store created before client Jobs were told apart its `client` column
+   — 0 on every row it holds, each stream's rows written again, flagged, at its next commit — and
+   drop the index that counted a running client Job as a stream's conductor, which `schema`
+   recreates without them. Runs before `schema`; a no-op on a store already marked."
+  [^Connection c]
+  (let [ddl (:sql (jdbc/execute-one! c ["SELECT sql FROM sqlite_master WHERE type='table' AND name='jobs'"]
+                                     {:builder-fn rs/as-unqualified-maps}))]
+    (when (and ddl (not (str/includes? ddl "client")))
+      (jdbc/with-transaction [tx c]
+        (exec! tx "ALTER TABLE jobs ADD COLUMN client INTEGER NOT NULL DEFAULT 0 CHECK (client IN (0,1))"))))
+  (exec! c "DROP INDEX IF EXISTS one_running_conductor_job"))
 
 (defn- widen-unit-status!
   "Rebuild the units table of a store created before a unit could finish, whose CHECK refuses
@@ -286,6 +312,7 @@
     (exec! c "PRAGMA synchronous=FULL")
     (let [legacy? (drop-legacy-projections! c)]
       (widen-unit-status! c)
+      (mark-client-jobs! c)
       (doseq [s schema] (exec! c s))
       (when new? (exec! c (str "PRAGMA user_version = " format-version)))
       (let [store {:conn c :path (str path) :id (store-id path) :home (home-of path)}]
@@ -319,7 +346,7 @@
   {:units (for [u (vals (:units state))]
             [ws (:id u) (name (:status u)) (if (:held? u) 1 0)])
    :jobs  (for [j (vals (:jobs state))]
-            [ws (:id j) (:unit j) (name (:status j)) (get-in j [:call :id])])
+            [ws (:id j) (:unit j) (name (:status j)) (get-in j [:call :id]) (if (:owner j) 1 0)])
    :asks  (for [a (vals (:operator-asks state))]
             [ws (:id a) (name (:status a)) (:concerns a) (some-> (:kind a) name)])
    :binds (for [a (vals (:operator-asks state)), t (:binds a)]
@@ -327,7 +354,7 @@
 
 (def ^:private row-sql
   {:units "INSERT INTO units(ws,id,status,held) VALUES (?,?,?,?)"
-   :jobs  "INSERT INTO jobs(ws,id,unit,status,call_id) VALUES (?,?,?,?,?)"
+   :jobs  "INSERT INTO jobs(ws,id,unit,status,call_id,client) VALUES (?,?,?,?,?,?)"
    :asks  "INSERT INTO operator_asks(ws,id,status,concerns,kind) VALUES (?,?,?,?,?)"
    :binds "INSERT INTO ask_jobs(ws,ask,job) VALUES (?,?,?)"})
 
@@ -347,6 +374,18 @@
 ;; from a release's source, so it stays a literal on the definition's own line, to tell whether a
 ;; rollback must convert the store back (`decode-store!`).
 (def format-version 1)
+
+(defn- insert-accounting!
+  "Keep the AccountingRow event `e`, committed at position `pos` of stream `ws`, carries — a Job's
+   under its id, a Session's down under the position — and nothing for any other event."
+  [c home ws pos e]
+  (when-let [ref (case (:event e)
+                   :job-accounted     (:job e)
+                   :session-accounted (str "down/" pos)
+                   nil)]
+    (jdbc/execute! c ["INSERT OR IGNORE INTO accounting(ws,ref,type,ended_at,data) VALUES (?,?,?,?,?)"
+                      ws ref (name (get-in e [:row :type])) (or (:at e) (:ended-at e) 0)
+                      (enc home (:row e))])))
 
 (defn- store-version [c]
   (:user_version (jdbc/execute-one! c ["PRAGMA user_version"] {:builder-fn rs/as-unqualified-lower-maps})))
@@ -534,7 +573,8 @@
           (doseq [e events]
             (jdbc/execute! tx ["INSERT INTO events(ws,cmd_key,data) VALUES (?,?,?)" ws key (enc home e)])
             (vreset! last-pos (:pos (jdbc/execute-one! tx ["SELECT last_insert_rowid() AS pos"]
-                                                       {:builder-fn rs/as-unqualified-lower-maps}))))
+                                                       {:builder-fn rs/as-unqualified-lower-maps})))
+            (insert-accounting! tx home ws @last-pos e))
           (insert-entries! tx home ws events)
           (insert-records! tx home ws events (d/record-count state))
           (jdbc/execute! tx ["INSERT INTO commands(key,ws,outcome) VALUES (?,?,?)" key ws (enc home outcome)])
@@ -743,7 +783,7 @@
 
 (def ^:private row-columns
   {:units ["units"         [:ws :id :status :held]]
-   :jobs  ["jobs"          [:ws :id :unit :status :call_id]]
+   :jobs  ["jobs"          [:ws :id :unit :status :call_id :client]]
    :asks  ["operator_asks" [:ws :id :status :concerns :kind]]
    :binds ["ask_jobs"      [:ws :ask :job]]})
 
@@ -867,7 +907,8 @@
       ;; Content kept under a key a stream had before moves to today's whole: no row is rewritten.
       (doseq [old stored :let [new (current-key old)] :when (not= old new)]
         (jdbc/execute! tx ["UPDATE entries SET ws = ? WHERE ws = ?" new old])
-        (jdbc/execute! tx ["UPDATE records SET stream = ? WHERE stream = ?" new old]))
+        (jdbc/execute! tx ["UPDATE records SET stream = ? WHERE stream = ?" new old])
+        (jdbc/execute! tx ["UPDATE accounting SET ws = ? WHERE ws = ?" new old]))
       (doseq [{:keys [ws state pos entries records evs] :as f} folded]
         (jdbc/execute! tx ["INSERT INTO workstreams(ws,state,pos) VALUES (?,?,?)
                             ON CONFLICT(ws) DO UPDATE SET state = excluded.state, pos = excluded.pos"
@@ -883,6 +924,22 @@
     ;; States were rewritten in place, positions unmoved: nothing parsed before holds.
     (reset! parsed {})
     (count wss)))
+
+(defn ^{:malli/schema [:=> [:cat :map :int :int [:? [:maybe :string]]] [:vector :map]]} accounting
+  "Every AccountingRow the core folded whose Job or Session ended in [from, to) — of streams whose
+   key starts with `prefix` where one is given — oldest first, each the row with :ws, its stream's
+   key, and :ended-at."
+  ([store from to] (accounting store from to nil))
+  ([store from to prefix]
+   (let [home (:home store)]
+     (mapv (fn [{:keys [ws ended_at data]}] (assoc (dec* home data) :ws ws :ended-at ended_at))
+           (jdbc/execute! (:conn store)
+                          (cond-> [(str "SELECT ws, ended_at, data FROM accounting WHERE ended_at >= ? AND ended_at < ?"
+                                        (when prefix " AND substr(ws, 1, ?) = ?")
+                                        " ORDER BY ended_at, ws, ref")
+                                   from to]
+                            prefix (conj (count prefix) prefix))
+                          {:builder-fn rs/as-unqualified-lower-maps})))))
 
 ;; ── moving a project group between stores ────────────────────────────────────
 
@@ -965,6 +1022,10 @@
             (doseq [{:keys [seq kind content]} (jdbc/execute! fc ["SELECT seq, kind, content FROM records WHERE stream = ?" ws]
                                                               {:builder-fn rs/as-unqualified-lower-maps})]
               (jdbc/execute! tx ["INSERT INTO records(stream,seq,kind,content) VALUES (?,?,?,?)" ws seq kind content]))
+            (doseq [{:keys [ref type ended_at data]} (jdbc/execute! fc ["SELECT ref, type, ended_at, data FROM accounting WHERE ws = ?" ws]
+                                                                   {:builder-fn rs/as-unqualified-lower-maps})]
+              (jdbc/execute! tx ["INSERT OR IGNORE INTO accounting(ws,ref,type,ended_at,data) VALUES (?,?,?,?,?)"
+                                 ws ref type ended_at data]))
             (when-let [{st :state} (jdbc/execute-one! fc ["SELECT state FROM workstreams WHERE ws = ?" ws]
                                                       {:builder-fn rs/as-unqualified-lower-maps})]
               ;; Copied as written: what it names under the source home is home-relative, so
@@ -986,5 +1047,6 @@
         (doseq [ws ks, k (stored-keys ws), t ["commands" "events"]]
           (jdbc/execute! tx [(str "DELETE FROM " t " WHERE ws = ?") k]))
         (doseq [ws ks]
-          (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" ws])))
+          (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" ws])
+          (jdbc/execute! tx ["DELETE FROM accounting WHERE ws = ?" ws])))
       {:moved (vec ks) :events (count evs)})))

@@ -47,6 +47,29 @@
           (.append sb (format "\\x%02x" c)))))
     (str sb)))
 
+(defn- unescape
+  "`s` with every \\xNN `escape` wrote read back as its byte."
+  [s]
+  (let [bs (java.io.ByteArrayOutputStream.)]
+    (loop [i 0]
+      (when (< i (count s))
+        (if (and (= \\ (.charAt ^String s i)) (< (+ i 3) (count s)) (= \x (.charAt ^String s (inc i))))
+          (do (.write bs (Integer/parseInt (subs s (+ i 2) (+ i 4)) 16)) (recur (+ i 4)))
+          (do (.write bs (int (.charAt ^String s i))) (recur (inc i))))))
+    (String. (.toByteArray bs) java.nio.charset.StandardCharsets/UTF_8)))
+
+(defn- owner-of
+  "The class and Owner an Enclosure id names, read back from its slice name: {:class :owner
+   {:kind :id}}, :truncated true where the owner's label was cut to fit, else nil."
+  [id]
+  (when-let [[_ slice label] (re-matches #"nido-(jobs|sessions|operator)-(.+)_[0-9a-f]{16}\.slice" (str id))]
+    (let [text (unescape label)
+          [kind oid] (str/split text #":" 2)]
+      (when (and (seq kind) oid)
+        (cond-> {:class ({"jobs" :job "sessions" :session "operator" :operator} slice)
+                 :owner {:kind (keyword kind) :id oid}}
+          (>= (count label) 120) (assoc :truncated true))))))
+
 (defn- nonce []
   (subs (str/replace (str (java.util.UUID/randomUUID)) "-" "") 0 16))
 
@@ -221,6 +244,7 @@
    :available?   available?
    :capabilities capabilities
    :new-id       new-id
+   :owner-of     owner-of
    :default-caps default-caps
    :wrap         wrap
    :adopt!       adopt!

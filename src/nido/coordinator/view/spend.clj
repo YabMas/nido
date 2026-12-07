@@ -17,6 +17,7 @@
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
+   [nido.coordinator.record.accounting :as accounting]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.session-events :as session-events]
    [nido.coordinator.record.turns :as rturns]
@@ -542,6 +543,39 @@
   [subject tokens wall waste-tokens]
   {:subject subject :tokens tokens :wall-clock wall :waste-tokens waste-tokens})
 
+(defn- pct
+  "The `q`th quantile (nearest rank) of `xs`, or 0 for none."
+  [q xs]
+  (let [v (vec (sort xs))]
+    (if (empty? v) 0 (nth v (dec (max 1 (long (Math/ceil (* q (count v))))))))))
+
+(defn- flow-snapshot
+  "The flow of the Jobs that ended in [from, to), dated by `to`: per JobType how many ended, at
+   what rate a day, how many did not succeed, and its queue wait and running time at the median
+   and the 95th percentile — the figures a look-back compares against."
+  [facts from to]
+  (let [days (max (/ (- to from) 86400000.0) (/ 1 1440.0))]
+    {:from from :to to
+     :types (vec (for [[t fs] (sort-by (comp str key) (group-by #(get-in % [:row :type]) facts))
+                       :let [rs (map :row fs)]]
+                   {:type t :ended (count rs)
+                    :per-day (/ (Math/round (* 100.0 (/ (count rs) days))) 100.0)
+                    :not-succeeded (count (remove #(= :succeeded (:outcome %)) rs))
+                    :queue-p50 (pct 0.5 (map :queue-ms rs)) :queue-p95 (pct 0.95 (map :queue-ms rs))
+                    :running-p50 (pct 0.5 (map :running-ms rs)) :running-p95 (pct 0.95 (map :running-ms rs))}))}))
+
+(defn- job-figures
+  "What the AccountingRows read for the window sum to, per workstream, Recipe stage, JobType and
+   nearest owner, with the window's flow snapshot [accounting-is-the-read]."
+  [facts from to]
+  (let [by (fn [f] (into (sorted-map) (map (fn [[k fs]] [k (accounting/figures fs)]))
+                         (dissoc (group-by f facts) nil)))]
+    {:by-workstream (by accounting/workstream-of)
+     :by-stage      (by #(or (get-in % [:row :stage]) :unstaged))
+     :by-type       (by #(get-in % [:row :type]))
+     :by-owner      (by accounting/owner-of)
+     :flow          (flow-snapshot facts from to)}))
+
 (defn ^{:malli/schema [:=> [:cat :SpendInput] :SpendModel]}
   model
   "The SpendModel of `input`, a SpendInput as `gather` answers it: tokens by kind and model per
@@ -796,6 +830,7 @@
              :unattributed {:tokens (ptoks st (conj owned :clutches) (of-role #(= :unattributed (:role %))))}
              :days days
              :unreadable (vec unreadable)}
+      (contains? input :rows)  (assoc :jobs (job-figures (:rows input) from to))
       (:workstreams compare) (assoc :compare {:sides (mapv ws-side (:workstreams compare))})
       (:ranges compare)      (assoc :compare {:sides (mapv range-side (:ranges compare))}))))
 
@@ -1283,6 +1318,15 @@
                          {:source (str "runs: " (:project %) "/" (turn-ws %) "/" (:turn %))
                           :why (str (::untimed %) " of its runs record no launch time")})
                       (or all-turns []))
+        ;; The Jobs and Session downs that ended in the window, as the core accounted them:
+        ;; kept to one project or workstream when asked.
+        [acct e-acct] (attempt "accounting" #(let [r (accounting/rows from to)]
+                                                (if-let [why (:unreadable r)] (throw (ex-info why {})) (:rows r))))
+        acct    (filterv (fn [f] (let [k (accounting/workstream-of f)
+                                       [p w] (when k (str/split k #"/" 2))]
+                                   (or (and (nil? project) (nil? ws))
+                                       (and k (ws-ok? p w)))))
+                         (or acct []))
         tier    (or (:tier span) :raw)]
     (cond-> {:window (cond-> {:from from :to to :tier tier} held (assoc :held-to held))
              :since since
@@ -1291,7 +1335,8 @@
              :clutches (or clutches [])
              :turns turns :loops loops :launches launches :sessions sessions
              :ledgers (into {} (keep (fn [[k [v _]]] (when v [k v]))) ledgers)
-             :unreadable (vec (concat (remove nil? [e-root e-store e-parse e-since e-held e-logs e-proj e-turns e-places e-sess e-clutches e-loops e-list])
+             :rows acct
+             :unreadable (vec (concat (remove nil? [e-root e-store e-parse e-since e-held e-logs e-proj e-turns e-places e-sess e-clutches e-loops e-list e-acct])
                                       unreadable
                                       (for [p (sort (:paths unread-rec))]
                                         {:source (str "store: " p)

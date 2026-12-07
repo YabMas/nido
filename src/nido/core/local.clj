@@ -14,12 +14,18 @@
   (atom {}))
 
 (def ^:private empty-core
-  {:states {} :entries {} :records {} :outcomes {} :pos 0})
+  {:states {} :entries {} :records {} :accounting [] :outcomes {} :pos 0})
 
 (defn- kept-records
   "The records `evs` append, with their seqs, as the store keeps them (`nido.core.store/records`)."
   [evs]
   (for [{:keys [event record seq]} evs :when (= :record-appended event)] (assoc record :seq seq)))
+
+(defn- kept-rows
+  "The AccountingRows `evs` of stream `ws` carry, as the store keeps them (`nido.core.store/accounting`)."
+  [ws evs]
+  (for [{:keys [event row at]} evs :when (#{:job-accounted :session-accounted} event)]
+    (assoc row :ws ws :ended-at (or at 0))))
 
 (defn- records-in [rs {:keys [from to kinds]}]
   (let [ks (some-> kinds set)]
@@ -35,7 +41,7 @@
     (let [st (get-in c [:states ws] d/empty-state)
           ;; Decided at this core's own clock, as the writer decides (`nido.core.writer`): a
           ;; lease is judged at the time a command is decided, never the time its sender stamped.
-          [st' evs refused] (d/step st (cond-> (assoc command :now (System/currentTimeMillis))
+          [st' evs refused] (d/step st (cond-> (assoc command :now (System/currentTimeMillis) :stream ws)
                                          ;; and a watch with the sources the core holds running
                                          (= :set-watch (:command command))
                                          (assoc :watcher ws
@@ -57,7 +63,8 @@
                        (update :entries into (for [{:keys [event row content]} evs
                                                    :when (= :entry-appended event)]
                                                [[ws (:seq row)] content]))
-                       (update-in [:records ws] (fnil into []) (kept-records evs))))
+                       (update-in [:records ws] (fnil into []) (kept-records evs))
+                       (update :accounting (fnil into []) (kept-rows ws evs))))
        o])))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]} answer
@@ -114,6 +121,10 @@
                                             :when t]
                                         [k {(:seq row) t}])))))
       :workstreams {:workstreams (vec (sort (keys (:states (c)))))}
+      :accounting  {:rows (filterv #(and (>= (:ended-at %) (or (:from req) 0))
+                                         (< (:ended-at %) (or (:to req) Long/MAX_VALUE))
+                                         (str/starts-with? (:ws %) (str (:prefix req))))
+                                   (:accounting (c)))}
       {:error :unknown-op :op (:op req)})))
 
 (defn ^{:malli/schema [:=> [:cat :string :any [:? [:map-of :int :string]]] :nil]} put!

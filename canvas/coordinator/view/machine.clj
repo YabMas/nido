@@ -7,6 +7,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.admission :refer [GateStatus]]
+            [canvas.coordinator.record.accounting :as acct]
             [fukan.common.typing.malli]))
 
 (Kind Figure
@@ -22,12 +23,13 @@
    use by it. A workstream's turn is one lane: a run scope's name does not say whether its turn
    is the conductor's or a unit's."
   [:enum :workstream-turn :review-loop :trigger-run :runtime-service :database
-   :fukan-check :nido-service :unattributed])
+   :fukan-check :nido-service :enclosure :unattributed])
 
 (Kind Owner
   "Whose a unit is, as its name says — one alternative per lane, each carrying exactly the keys
    that join it to nido's records. A runtime service's :runtime-key is absent for a runtime on
-   the project's own checkout, whose instance id is the bare project name."
+   the project's own checkout, whose instance id is the bare project name. An Enclosure's unit is
+   read by the Owner its id names, which is the unit name metrology records it under."
   [:multi {:dispatch :lane}
    [:workstream-turn [:map {:closed true} [:lane [:= :workstream-turn]] [:project :string] [:ws-id :string] [:turn :string] [:run :int]]]
    [:trigger-run [:map {:closed true} [:lane [:= :trigger-run]] [:project :string] [:trigger-run :string] [:turn :string] [:run :int]]]
@@ -36,6 +38,8 @@
    [:database [:map {:closed true} [:lane [:= :database]] [:home :string] [:cluster :string]]]
    [:fukan-check [:map {:closed true} [:lane [:= :fukan-check]] [:verb :string] [:worktree :string]]]
    [:nido-service [:map {:closed true} [:lane [:= :nido-service]] [:service [:enum "core" "intake" "dashboard"]]]]
+   [:enclosure [:map {:closed true} [:lane [:= :enclosure]] [:class [:enum :job :session :operator]]
+                [:owner-kind :keyword] [:owner-id :string] [:truncated {:optional true} :boolean]]]
    [:unattributed [:map {:closed true} [:lane [:= :unattributed]] [:why :string]]]])
 
 (Kind MachineWindow
@@ -101,6 +105,7 @@
     [:malformed [:vector [:map {:closed true} [:source :string] [:why :string]]]]
     [:events [:vector [:map {:closed true} [:at :int] [:unit :string] [:event [:enum :appeared :vanished]]]]]
     [:records [:or Unreadable WorkFacts]]
+    [:rows {:optional true} [:or Unreadable [:vector acct/RowFact]]]
     [:fleet [:maybe [:map {:closed true} [:readable? :boolean] [:rows [:vector FleetRow]]
                      [:malformed [:vector [:map {:closed true} [:source :string] [:why :string]]]]]]]
     [:gate [:maybe GateStatus]]]])
@@ -134,7 +139,8 @@
    figure in it is a Figure ([figures-say-what-they-lack]); its other numbers — times, the
    values a trend plots and a spike carries, counts of units and of live scopes, and the gate's
    status — are each read or counted from what gather read, and none stands for a missing
-   source."
+   source. What the Jobs and Session downs of the window used is read from their AccountingRows,
+   per Pipeline and per owner [accounting-is-the-read]."
   [:or Unreadable
    [:map
     [:at :int] [:window MachineWindow] [:tier [:enum :raw :1m :1h]] [:store-from [:maybe :int]] [:store-begun-by [:maybe :int]]
@@ -153,6 +159,7 @@
                   [:turn-queue-wait Figure] [:admission-wait Figure] [:slot-occupancy Figure]]]
     [:malformed [:vector [:map [:source :string] [:why :string]]]]
     [:gate [:maybe GateStatus]]
+    [:jobs [:map [:by-pipeline Section] [:by-owner Section]]]
     [:unattributed [:map [:units :int] [:mem-now Figure] [:cpu-seconds Figure]]]]])
 
 (Module view-machine
@@ -168,7 +175,7 @@
   (Operation gather
     "Read what one window's model needs: the window's series and every series' history through
      read-span, the lifecycle events, and the records of the work that ran or why they could not be
-     read — handed the fleet's snapshot, which View may not read, and the gate's status. Writes
+     read, the AccountingRows that ended in the window — handed the fleet's snapshot, which View may not read, and the gate's status. Writes
      nothing."
     {:signature [:=> [:catn [:root :string] [:now :int] [:window MachineWindow]
                   [:context [:map [:fleet [:maybe [:map [:readable? :boolean] [:rows [:vector :map]]]]] [:gate [:maybe GateStatus]]]]]

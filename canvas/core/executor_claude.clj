@@ -33,6 +33,10 @@
   (Operation executor
     "The Claude Code executor, for the turn port."
     {:signature [:=> [:catn [:opts :map]] :map]})
+  (Operation tokens
+    "The tokens an Attempt's stream-json output records it spent, by model and kind: each message
+     once, by its id, a subagent's among them — what its Job's AccountingRow carries."
+    {:signature [:=> [:catn [:attempt [:map [:stdout :string]]]] [:map-of :string [:map-of :keyword :int]]]})
   (Operation settled?
     "Whether an Attempt's output is at rest at a final answer, held by no background task it waits
      for: its stdout, as the launcher kept it, and its directory, where the Stop hook records the

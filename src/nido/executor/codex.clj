@@ -247,6 +247,8 @@
      :tool-failed?  whether a command it ran exited non-zero
      :refused-reads none — its read-only sandbox reads the whole disk
      :usage         {:total n :estimate? true} from its rounded footer
+     :tokens        that total under the model `codex` and the kind :estimate — all the footer
+                    says, by no model or kind of its own
      :session-id    the conversation codex started, as its `session id:` line names it — the id
                     its rollout is named by; absent when the log read holds no such line
      :last-line     the line most likely to say why it stopped
@@ -269,6 +271,6 @@
       ans   (assoc :answer (or (try (json/parse-string ans true) (catch Exception _ nil)) ans)
                    :result-text ans)
       u     (assoc :unavailable u)
-      total (assoc :usage {:total total :estimate? true})
+      total (assoc :usage {:total total :estimate? true} :tokens {"codex" {:estimate total}})
       sid   (assoc :session-id sid)
       (last-line tail) (assoc :last-line (last-line tail))))))

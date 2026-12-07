@@ -736,15 +736,26 @@
                                          :admissions [] :attempts []
                                          :requests (vec requests) :timeouts (or timeouts {})}}))
 
+(defn- starved-ended
+  "Job `t` with the Starved wait it was in, if any, closed at `at` into its :starved-ms — the time
+   its AccountingRow reports it waited on capacity."
+  [t at]
+  (if-let [since (:starved-since t)]
+    (-> t (update :starved-ms (fnil + 0) (max 0 (- (or at since) since))) (dissoc :starved-since))
+    t))
+
 (defmethod evolve :job-admitted [state {:keys [job at]}]
   (let [t (get-in state [:jobs job])]
     (-> state
+        (update-in [:jobs job] starved-ended at)
         (move-in job {:event :admitted :at at})
         (move-in job {:event :attempt-started :at at
                       :attempt {:n (inc (count (get-in t [:machine :attempts]))) :started-at at}}))))
 
 (defmethod evolve :job-starved [state {:keys [job at]}]
-  (move-in state job {:event :starved :at at}))
+  (cond-> (move-in state job {:event :starved :at at})
+    (and at (nil? (get-in state [:jobs job :starved-since])))
+    (assoc-in [:jobs job :starved-since] at)))
 
 (defmethod evolve :job-expired [state {:keys [job clock at]}]
   ;; Its budget ran out: the job is cancelled as a store cancel is — the runner ends its Attempt
@@ -2344,6 +2355,90 @@
                                at (assoc :at at))))
                  false))))))
 
+;; ── accounting ───────────────────────────────────────────────────────────────
+
+(defn- stream-owner
+  "The Owner the stream `state` folds is, named by its key `stream`: a workstream's, a
+   UnitOfWork's, a Session's or the operator's — or nil where the command names no stream."
+  [state stream]
+  (cond
+    (:session-stream state)  {:kind :session :id (or stream (get-in state [:session-stream :id]))}
+    (not (string? stream))   nil
+    (:unit-of-work state)    {:kind :unit-of-work :id stream}
+    (:operator-stream state) {:kind :operator :id stream}
+    (:identity state)        {:kind :workstream :id stream}))
+
+(defn- owner-chain
+  "Job `t`'s owners, nearest first: its own Owner and, for an Owner that is a Job of the same
+   stream, that Job's in turn; a unit's job its UnitOfWork; then the stream it is recorded on,
+   named once."
+  [state t stream-owner]
+  (let [own (loop [o (:owner t), acc [], seen #{}]
+              (cond
+                (nil? o) acc
+                (seen o) acc
+                (= :job (:kind o)) (recur (get-in state [:jobs (:id o) :owner]) (conj acc o) (conj seen o))
+                :else (conj acc o)))
+        own (cond-> own
+              (and (empty? own) (:unit t) (not (:unit-of-work state)))
+              (conj {:kind :unit-of-work :id (:unit t)}))]
+    (vec (distinct (cond-> own stream-owner (conj stream-owner))))))
+
+(defn- job-type
+  "The JobType a Job is of: a client Job's own; a core Job's its spec names, else the conductor's
+   :dispose and a unit's :agent."
+  [t]
+  (or (:type t) (get-in t [:spec :job-type]) (if (:unit t) :agent :dispose)))
+
+(defn- terminal-machine? [t] (contains? #{:succeeded :failed :aborted :cancelled} (get-in t [:machine :state])))
+
+(defn- session-up-ms
+  "How long a Session was up when a down at `now` is committed against `state`: since the first of
+   its service Jobs opened after its previous down; nil when none was."
+  [state now]
+  (let [prev (or (:down-at state) 0)
+        opened (keep #(let [at (get-in % [:machine :opened-at])] (when (and at (> at prev)) at))
+                     (vals (:jobs state)))]
+    (when (and now (seq opened)) (max 0 (- now (apply min opened))))))
+
+(defn- accounting-events
+  "One :job-accounted event for every Job of `after` whose machine `events` moved to a terminal
+   state — each Job's one AccountingRow, folded as it terminates [one-terminal-row] — and one
+   :session-accounted for a Session's committed down [session-row]. What was measured beside the
+   Job's own record comes on the command that ended it (`:measured` — its tokens, and its
+   Enclosure's usage), so only that command's Job carries it; a Job its owner's end cancelled in
+   the same commit carries what the core alone knows."
+  [before after events command]
+  (let [now   (or (:now command) (some :at events))
+        owner (stream-owner after (:stream command))
+        jobs  (for [[id t] (:jobs after)
+                    :when (and (terminal-machine? t) (not (terminal-machine? (get-in before [:jobs id]))))]
+                [id t])]
+    (concat
+     (for [[id t] (sort-by first jobs)
+           :let [m (when (= id (:job command)) (:measured command))
+                 t (starved-ended t now)]]
+       {:event :job-accounted :job id :at (or now 0)
+        :row (job/accounting-row (cond-> (:machine t) (nil? (get-in t [:machine :type])) (assoc :type (job-type t)))
+                                 (cond-> {:owners (owner-chain after t owner)
+                                          :starved-ms (or (:starved-ms t) 0)
+                                          :tokens (or (:tokens m) {})
+                                          :usage (or (:usage m) {})}
+                                   now (assoc :ended-at now)))})
+     (when (and owner (some #(= :session-down (:event %)) events))
+       (let [m (:measured command)]
+         [{:event :session-accounted :session (:id owner) :at (or now 0)
+           :row (job/session-row (:id owner) [owner]
+                                 {:tokens (or (:tokens m) {}) :usage (or (:usage m) {})
+                                  :up-ms (or (:up-ms m) (session-up-ms before now) 0)})}])))))
+
+(defmethod evolve :job-accounted [state _]
+  ;; The row is the event's: the store keeps it where readers find rows. Nothing the core decides
+  ;; reads it back from state.
+  state)
+
+(defmethod evolve :session-accounted [state _] state)
+
 (def unit-of-work-commands
   "The commands a UnitOfWork admits: its one unit's mechanics, and the records of what it did. Every
    other command is a workstream's."
@@ -2397,8 +2492,10 @@
         {:keys [events refused]} (if why {:refused why} (decide state command))]
     (if refused
       [state nil refused]
-      (let [events (into (vec events) (owner-ended-events state events))]
-        [(reduce evolve state events) events nil]))))
+      (let [events  (into (vec events) (owner-ended-events state events))
+            folded  (reduce evolve state events)
+            counted (accounting-events state folded events command)]
+        [(reduce evolve folded counted) (into events counted) nil]))))
 
 ;; ── the invariants, as data ──────────────────────────────────────────────────
 

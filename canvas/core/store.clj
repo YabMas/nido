@@ -114,6 +114,12 @@
      folding many streams."
     {:signature [:=> [:catn [:store :map] [:prefix :string] [:opts [:? :map]]] [:map-of :string [:vector :map]]]
      :delegates [clutch/resolve-home-refs]})
+  (Operation accounting
+    "Every AccountingRow kept for a Job or a Session that ended in [from, to) — of streams whose
+     key starts with `prefix` where one is given — oldest first, each with its stream's key and
+     when it ended. A row is kept by the commit whose event carries it, and moves with its stream."
+    {:signature [:=> [:catn [:store :map] [:from :int] [:to :int] [:prefix [:? [:maybe :string]]]] [:vector :map]]
+     :delegates [clutch/resolve-home-refs]})
   (Operation move-workstreams!
     "Move everything the store keeps for the named projects from one store to another: every
      workstream's events in their order, the command outcomes, the entries and the records, with

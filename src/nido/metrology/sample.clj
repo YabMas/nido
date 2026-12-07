@@ -24,6 +24,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [nido.platform.core :as core]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.launch :as launch]
    [nido.platform.presence :as presence]
    [nido.platform.process :as proc]))
@@ -58,6 +59,7 @@
    :unit/mem-bytes             {:layer :unit :kind :gauge :uom "bytes" :source "the unit's memory.current"}
    :unit/mem-peak-bytes        {:layer :unit :kind :gauge :uom "bytes" :source "the unit's memory.peak"}
    :unit/cpu-usec              {:layer :unit :kind :counter :uom "µs" :source "the unit's cpu.stat usage_usec"}
+   :unit/cpu-pct               {:layer :unit :kind :gauge :uom "%" :source "macOS: ps %cpu summed over an Enclosure's members, reconstructed from the tag their environment carries (:partial)"}
    :unit/pids                  {:layer :unit :kind :gauge :uom "tasks" :source "the unit's pids.current"}
    :unit/oom-events            {:layer :unit :kind :counter :uom "events" :source "the unit's memory.events `oom`: times its memory reached a limit and an allocation was about to fail, its own limit or, for a slice, any below it"}
    :unit/oom-kills             {:layer :unit :kind :counter :uom "processes" :source "the unit's memory.events `oom_kill`: its processes killed by any OOM killer, at its own limit or outside it"}
@@ -283,6 +285,24 @@
    so its coverage, names."
   [units proc-root t]
   (vec (mapcat (fn [[unit dir]] (one-unit-points unit dir proc-root t)) units)))
+
+(def ^:private usage-metric
+  {:mem-bytes :unit/mem-bytes :mem-peak :unit/mem-peak-bytes :cpu-usec :unit/cpu-usec
+   :cpu-pct :unit/cpu-pct :io-rbytes :unit/io-read-bytes :io-wbytes :unit/io-write-bytes})
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:vector :Point]]}
+  enclosure-points
+  "The points at `t` of every Enclosure in `samples` — {enclosure-id usage}, each usage as the
+   Enclosure port's `sample` answers it — each under the Enclosure's id as its unit name, and
+   :partial wherever its driver could not see the figure whole. Where the cgroup tree is not there
+   to walk (macOS), this is how a :fast pass measures the units nido placed; it knows ids, never
+   the work they are for."
+  [samples t]
+  (vec (for [[id usage] (sort-by key samples)
+             [k {:keys [value partial]}] (sort-by key usage)
+             :let [m (usage-metric k)]
+             :when (and m (number? value))]
+         (cond-> (point id m t value) partial (assoc :partial true)))))
 
 ;; ── JVMs ─────────────────────────────────────────────────────────────────────
 
@@ -920,6 +940,37 @@
           (mapcat (fn [[unit held usages held-ts ts dir]] (conversation-points unit held usages held-ts ts dir t)) units)
           t)))))
 
+(defn- project-dir-name
+  "The directory name Claude Code keeps the transcripts of conversations run in `dir` under: the
+   path with every character but a letter or digit written `-`."
+  [dir]
+  (str/replace (str dir) #"[^A-Za-z0-9]" "-"))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:maybe :int]]
+                       [:map-of :string [:map-of :keyword :int]]]}
+  dir-tokens
+  "The tokens Claude Code conversations run in any of `dirs` spent from `since-ms` on (every one,
+   where it is nil), read from the transcripts under `claude-root` (~/.claude/projects), their
+   subagents' included: by model and kind, each message once, by its id, at its earliest time, as
+   the :agents pass counts it. A directory none ran in spends nothing; a file that does not read
+   costs only its own messages."
+  [claude-root dirs since-ms]
+  (let [files (for [d (distinct dirs)
+                    :let [root (str (fs/path claude-root (project-dir-name d)))]
+                    :when (fs/directory? root)
+                    f (concat (try (glob root "*.jsonl") (catch Exception _ nil))
+                              (try (glob root "*/subagents/agent-*.jsonl") (catch Exception _ nil)))]
+                f)
+        ds    (keep #(try (file-data :claude %) (catch Exception _ nil)) files)
+        msgs  (apply merge-with merge-usage {} (map :msgs ds))
+        times (apply merge-with min {} (map :times ds))]
+    (reduce-kv (fn [acc id u]
+                 (if (and since-ms (< (get times id Long/MAX_VALUE) since-ms))
+                   acc
+                   (update acc (or (:model u) "unknown")
+                           #(merge-with + (or % {}) (into {} (keep (fn [k] (when-let [v (get u k)] [k v]))) token-kinds)))))
+               {} msgs)))
+
 (def ^:private rollout-id-re
   #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
 
@@ -1084,7 +1135,9 @@
    covering every unit it answers a point of; it reads again, whatever their mtime, the files
    `:unread` names — those whose read had failed as of the last pass its caller kept — and answers
    as :unread the files whose read still fails, for its caller to keep once it keeps the pass.
-   `:proc-root`, `:cgroup-root` and `:home` default to the host's own."
+   `:proc-root`, `:cgroup-root` and `:home` default to the host's own. A :fast pass on a host with
+   no cgroup tree (macOS) reads every live Enclosure through the Enclosure port instead, each under
+   its id (`enclosure-points`); one handed a `:cgroup-root` walks that tree alone."
   [pass {:keys [db-user-by-home proc-root cgroup-root home tool-limits-ms agent-roots since-ms]
          :or {proc-root "/proc" cgroup-root "/sys/fs/cgroup"} :as opts}]
   (let [t (System/currentTimeMillis)
@@ -1095,9 +1148,19 @@
       (case pass
         :fast
         (let [units (unit-census cgroup-root)
-              df (or (call "df" [(or (tool "df") "df") "-Pk" home]) "")]
-          {:kind :fast :at t :covered (set (keys units))
-           :points (into (host-points proc-root cgroup-root df t) (unit-points units proc-root t))})
+              df (or (call "df" [(or (tool "df") "df") "-Pk" home]) "")
+              ;; No cgroup tree to walk (macOS): the Enclosures nido placed are read through the
+              ;; Enclosure port, each under its id.
+              encs (when (and (nil? (:cgroup-root opts)) (not (fs/directory? cgroup-root)))
+                     (let [l (enclosure/live launch/call!)]
+                       (when-let [why (:why l)] (throw (ex-info (str "the live Enclosures could not be listed: " why) {})))
+                       (into {} (keep (fn [id] (let [u (enclosure/sample launch/call! id)]
+                                                 (when (:usage u) [id (:usage u)]))))
+                             (:live l))))]
+          {:kind :fast :at t :covered (into (set (keys units)) (keys encs))
+           :points (-> (host-points proc-root cgroup-root df t)
+                       (into (unit-points units proc-root t))
+                       (into (enclosure-points encs t)))})
 
         :jvm
         (let [jstat (tool "jstat")

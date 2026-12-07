@@ -383,3 +383,16 @@
   (is (not (:tool-failed? (read-stream [{:type "user" :message {:content [{:type "tool_result" :is_error false}]}}
                                         {:type "result" :is_error false :permission_denials []}]))))
   (is (= [] (:refused-reads (claude/read-call "/no/such/log")))))
+
+(deftest an-attempts-tokens-count-each-message-once-by-its-id
+  (let [line (fn [id model usage] (json/write-str {:type "assistant" :message {:id id :model model :usage usage}}))
+        out  (str/join "\n" [(line "m1" "opus" {:input_tokens 10 :output_tokens 1})
+                             ;; the same message on a later line, its usage more complete
+                             (line "m1" "opus" {:input_tokens 10 :output_tokens 7 :cache_read_input_tokens 3})
+                             (line "m2" "haiku" {:input_tokens 2 :output_tokens 2 :cache_creation_input_tokens 4})
+                             (line "m3" "<synthetic>" {:input_tokens 99})
+                             "not json"
+                             (json/write-str {:type "result" :usage {:input_tokens 1000}})])]
+    (is (= {"opus" {:input 10 :output 7 :cache-read 3} "haiku" {:input 2 :output 2 :cache-write 4}}
+           (claude/tokens {:stdout out})))
+    (is (= {} (claude/tokens {:stdout ""})))))

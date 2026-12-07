@@ -54,6 +54,11 @@
      and a /proc root for the members' /proc/<pid>/io, each named by its unit name. It walks no
      tree, so a pass's points are of the units its coverage names."
     {:signature [:=> [:catn [:units [:map-of :string :string]] [:proc-root :string] [:t :int]] [:vector Point]]})
+  (Operation enclosure-points
+    "The points of every Enclosure the Enclosure port sampled, each under the Enclosure's id as its
+     unit name and partial wherever its driver could not see a figure whole — how a :fast pass
+     measures the units nido placed where there is no cgroup tree to walk."
+    {:signature [:=> [:catn [:samples [:map-of :string :map]] [:t :int]] [:vector Point]]})
   (Operation jvm-points
     "Every JVM's points from its jstat output, under the unit its pid's cgroup names and labelled
      with its pid — never summed over a unit's JVMs — and the live-JVM count: the processes under a
@@ -65,6 +70,13 @@
     "One Postgres cluster's points from its catalog query output, under its scope's unit: each
      database's size labelled with its name, its connections and its connection limit."
     {:signature [:=> [:catn [:unit :string] [:psql-out :string] [:t :int]] [:vector Point]]})
+  (Operation dir-tokens
+    "The tokens Claude Code conversations run in any of the named directories spent from a time
+     on, read from their transcripts, subagents' included: by model and kind, each message once by
+     its id — what a Session's chat is metered at when its down is committed. It knows directories,
+     never the work they are for."
+    {:signature [:=> [:catn [:claude-root :string] [:dirs [:sequential :string]] [:since-ms [:maybe :int]]]
+                 [:map-of :string [:map-of :keyword :int]]]})
   (Operation dir-points
     "Named directories' sizes, each under the path it was asked about, from [path du-output] pairs:
      only the size is read from each call's output."
@@ -103,4 +115,4 @@
                   [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:covered [:set :string]]
                    [:points [:vector Point]]]
                   [:map [:failed [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:why :string]]]]
-     :delegates [host-points unit-census unit-points jvm-points pg-points dir-points agent-points]}))
+     :delegates [host-points unit-census unit-points enclosure-points jvm-points pg-points dir-points agent-points]}))

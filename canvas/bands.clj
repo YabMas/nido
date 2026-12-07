@@ -228,7 +228,7 @@
    reverse edge real; it now takes a dashboard lifecycle as an argument and the
    task supplies both. The declaration is what forced that."
   {:prefix ["nido.boot."]
-   :may-depend [Platform Integration Session Review
+   :may-depend [Platform Integration Session Review Metrology
                 Record Source Daemon Lane WorkPlane Report Control Agent Core]})
 
 (Band Surface

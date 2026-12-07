@@ -61,6 +61,19 @@
        :caps         (merge ((:default-caps d) class) (:caps opts))
        :capabilities (:capabilities d)})))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:map [:class [:enum :job :session :operator]]
+                                                     [:owner [:map [:kind :keyword] [:id :string]]]
+                                                     [:truncated {:optional true} :boolean]]]]}
+  owner-of
+  "The class and Owner an Enclosure id names, read from the id alone — {:class :owner}, with
+   :truncated where the driver cut the owner's id to fit its name — or nil for an id that names
+   none: an id no driver made, or one whose driver names its Enclosures by a nonce (macOS's, a
+   container's). Metrology records an Enclosure's usage under its id and knows no work; a reader
+   joins it to work through this."
+  [id]
+  (when-let [k (some (fn [[k d]] (when ((:owns? d) (str id)) k)) drivers)]
+    (when-let [f (get-in drivers [k :owner-of])] (f (str id)))))
+
 (defn ^{:malli/schema [:=> [:cat :Enclosure [:sequential :string]]
                         [:map [:argv [:sequential :string]] [:env [:map-of :string :string]]]]}
   wrap

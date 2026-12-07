@@ -50,11 +50,12 @@
 
 (defn- stamped
   "`command` as it is decided: with `:now` the writer's own clock, whatever its sender put there,
+   `:stream` the key of the stream `ws` it is decided on (what an AccountingRow names its owner by),
    and a `:set-watch` with `:running-sources`, the ids `sources-state` (the core's
    `d/sources-stream`) holds as running, and `:watcher`, the workstream `ws` it is for — a
    sender's own list or name is never read."
   [command now sources-state ws]
-  (cond-> (assoc command :now now)
+  (cond-> (assoc command :now now :stream ws)
     (= :set-watch (:command command))
     (assoc :running-sources (vec (sort (:running-sources sources-state))) :watcher ws)))
 

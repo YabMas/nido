@@ -517,6 +517,16 @@
                                 " threw: " (ex-message e2))))))))
         (throw e)))))
 
+(defn- chat-dirs
+  "The directories a person's agent chat of runtime `session` runs in — each member's worktree and
+   session home — which its Session's AccountingRow meters at a down [session-row]."
+  [session]
+  (vec (distinct (for [[dir nm] (state/members session)
+                       d (cond-> [dir] (and nm (:project-name session))
+                               (conj (state/session-home-dir (:project-name session) nm)))
+                       :when d]
+                   (str d)))))
+
 (defn- stop-services!
   "Stop every service runtime `session` (instance `instance-id`) runs, in reverse start order. A
    service it declares but saved no state for is stopped from its own record, since a later start
@@ -540,7 +550,7 @@
    and the other stops are still made."
   [session instance-id]
   (when instance-id
-    (let [down (service-job/commit-down! (:project-name session) instance-id)]
+    (let [down (service-job/commit-down! (:project-name session) instance-id (chat-dirs session))]
       (when (and (not= :committed (:answer down))
                  (some :job (vals (:service-states session))))
         (throw (ex-info (str "Runtime " instance-id "'s down was not committed, so none of its"

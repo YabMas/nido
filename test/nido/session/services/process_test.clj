@@ -327,7 +327,7 @@
 (deftest an-on-demand-jvm-is-heard-of-when-it-is-spawned-not-when-it-answers
   (let [heard (atom [])
         tmp   (str (fs/create-temp-dir))]
-    (with-redefs-fn {#'nido.session.services.process/spawn!           (fn [_] 777)
+    (with-redefs-fn {#'nido.session.services.process/start-job!       (fn [_] {:pid 777})
                      #'nido.session.services.process/wait-for-socket! (fn [_ _ _]
                                                                         ;; Waiting on it to answer: already heard of.
                                                                         (swap! heard conj [:waiting (count @heard)])

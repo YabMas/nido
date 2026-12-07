@@ -518,6 +518,17 @@
           true)
         (finally (deliver (:released h) true))))))
 
+(defn ^{:malli/schema [:=> [:cat [:sequential [:maybe :int]]] :int]}
+  worst-exit
+  "The exit code a run of children answers: 0 only when every child exited 0; else the largest
+   positive exit among them, or 1 where none exited positive — a child whose Job did not run to an
+   exit answers -1 (or nothing), and a failure is never read as the absence of a larger code."
+  [exits]
+  (let [bad (remove #(= 0 %) exits)]
+    (cond (empty? bad)        0
+          (some #(and (int? %) (pos? %)) bad) (apply max (filter #(and (int? %) (pos? %)) bad))
+          :else               1)))
+
 (defn- run-in-children!
   "The parent's run, over `h`: plan, reserve, start every child at once and wait for them all; then
    print each one's output whole, one summary over them all, and record the shards' times. Answers
@@ -577,7 +588,7 @@
                           " errors · wall " (secs wall) " ══"))
             (doseq [{:keys [label ms exit]} outputs]
               (println (str "  " label " · " (secs ms) " · exit " exit)))
-            (reduce max 0 (map :exit outputs))))))))
+            (worst-exit (map :exit outputs))))))))
 
 (defn- run-children!
   "The parent of nido's own suite, `n` shards: run it in children (`run-in-children!`), let go of

@@ -1341,7 +1341,8 @@
 (deftest a-sessions-down-is-committed-without-ending-its-owner
   (let [s        (steps session-opened [(service-job "pg")])
         [s2 es]  (d/step s {:command :commit-session-down :now 2000})]
-    (is (= [{:event :session-down :at 2000}] es))
+    (is (= [:session-down :session-accounted] (mapv :event es)))
+    (is (= {:event :session-down :at 2000} (first es)))
     (is (= 2000 (:down-at s2)))
     (is (= :running (get-in s2 [:jobs "pg" :status])) "its service Jobs are the reaper's to end")
     (is (= [:job-opened :job-admitted] (mapv :event (second (d/step s2 (assoc (service-job "pg2") :now 3000)))))
@@ -1398,3 +1399,46 @@
         "the operator's stream holds its own Jobs alone")
     (is (= :owner-not-held (refusal operator-opened (open-job "t" {:kind :operator :id "operator:other"}))))
     (is (= :not-an-operator-command (refusal operator-opened {:command :close-workstream :at "t"})))))
+
+
+;; ── AccountingRows: one per terminal Job, one per Session down ─────────────
+
+(defn- accounted [es] (for [e es :when (= :job-accounted (:event e))] e))
+
+(deftest a-terminal-job-yields-one-accounting-row-in-the-commit-that-ends-it
+  (let [s (steps (opened-admitted "p")
+                 [(open-job "c" {:kind :job :id "p"}) {:command :admit-job :job "c" :now 1002}])
+        measured {:tokens {"claude-x" {:input 10 :output 5}} :usage {:mem-peak {:value 7 :partial false}}}
+        [s2 es] (d/step s {:command :record-outcome :job "p" :attempt 1 :outcome :failed
+                           :now 5000 :measured measured})
+        rows (into {} (map (juxt :job :row)) (accounted es))]
+    (is (= #{"p" "c"} (set (keys rows))) "the Job, and the child its end cancelled, each once")
+    (is (= {:job "p" :type :review-judge :outcome :failed :attempts 1
+            :tokens {"claude-x" {:input 10 :output 5}} :usage {:mem-peak {:value 7 :partial false}}}
+           (select-keys (rows "p") [:job :type :outcome :attempts :tokens :usage]))
+        "the command's measurements are the ended Job's")
+    (is (= [ws-owner] (:owners (rows "p"))))
+    (is (= [{:kind :job :id "p"} ws-owner] (:owners (rows "c"))) "a child's owner chain runs up to its stream's")
+    (is (= {} (:tokens (rows "c"))) "a Job cancelled beside it carries what the core alone knows")
+    (is (= 3999 (:running-ms (rows "p"))) "admitted at 1001, ended at 5000")
+    (testing "a Job already terminal is never accounted again"
+      (let [[_ es3] (d/step s2 {:command :record-outcome :job "p" :attempt 1 :outcome :failed :now 6000})]
+        (is (empty? (accounted es3)))))))
+
+(deftest a-starved-wait-is-on-the-row
+  (let [s (steps d/empty-state [(open-job "j" ws-owner)
+                                {:command :starve-job :job "j" :now 1100}
+                                {:command :admit-job :job "j" :now 2100}])
+        [_ es] (d/step s {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 3000})]
+    (is (= {:starved-ms 1000 :queue-ms 1100}
+           (select-keys (:row (first (accounted es))) [:starved-ms :queue-ms])))))
+
+(deftest a-sessions-down-yields-its-sessions-row
+  (let [s       (steps session-opened [(service-job "pg")])
+        [_ es]  (d/step s {:command :commit-session-down :now 4000
+                           :measured {:tokens {"m" {:output 3}}}})
+        row     (:row (first (filter #(= :session-accounted (:event %)) es)))]
+    (is (= {:session session-k :type :session :owners [session-owner] :tokens {"m" {:output 3}}
+            :running-ms 3000}
+           (select-keys row [:session :type :owners :tokens :running-ms]))
+        "up from its first service Job's opening to the down")))
