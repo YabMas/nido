@@ -2213,6 +2213,15 @@
            "and weighed (invalidating or detail) like any other finding for the person. A\n"
            "declaration you leave without a ruling is unruled, which stops a proceed.\n"))))
 
+(defn- branch-lines
+  "The branches `options` of a question shown to a judge, each whole — its label, its summary, its
+   consequence and whether it is the recommended one — so a judge reading them reads every cost and
+   the recommendation the question carries."
+  [options]
+  (str/join (for [{:keys [label summary consequence recommended?]} options]
+              (str "      option" (when recommended? " (recommended)") ": " label " — " summary "\n"
+                   (when-not (str/blank? (str consequence)) (str "        consequence: " consequence "\n"))))))
+
 (defn- answered-block
   "Who reads `asks`, and what is already off the table for it: the design's :open notes, a grant a
    person gave, a reply they wrote into the record, what they asked for, a question already put to
@@ -2334,8 +2343,9 @@
                         (str (str/join (for [{a :seq q :asks} to] (str "  asked at entry " a ": " q "\n")))
                              "  entry " n " (" (name kind) "): " why "\n")))
             "Do not pose again what one of these answers; asks poses only what they leave\n"
-            "open. An ask that poses it anyway names the entry above and the words of the\n"
-            "answer it contradicts — a decision written since does not unmake the answer.\n"
+            "open. An ask that poses it anyway quotes the words of the answer it\n"
+            "contradicts, never its entry number — a decision written since does not unmake\n"
+            "the answer.\n"
             "Scope a blocker answer drops or moves to a follow-up is decided, though the\n"
             "intent still states it: that gap breaks no check and is no question.\n"
             "The answer is evidence that a person decided, never that a claim holds. A record\n"
@@ -2390,7 +2400,10 @@
                    "the question forward word\nfor word.\n"))
             (when-let [open (seq (:questions asked))]
               (str "STILL OPEN — its questions, each by id:\n"
-                   (str/join (for [{:keys [id text]} open] (str "  " id ": " text "\n")))
+                   (str/join (for [{:keys [id text context options]} open]
+                               (str "  " id ": " text "\n"
+                                    (when-not (str/blank? (str context)) (str "      context: " context "\n"))
+                                    (branch-lines options))))
                    "Account for every one. Keep it — list it in questions under its id, in new\n"
                    "words where the record moved under it — or put it in settled_questions, naming\n"
                    "the person's entry shown here that answers it (entry, and their words), and,\n"
@@ -2451,7 +2464,9 @@
    and tree, one judge held goal-served while listing the very scope questions its discharge waited
    on, and another broke it for the person. And an answer contradicting a line is a choice between
    two of the person's own entries, posed as such — re-asked as a fresh choice, it never names the
-   intent, which no amender may write, as what has to move for the answer to stand."
+   intent, which no amender may write, as what has to move for the answer to stand. It is posed in
+   what the two entries say, never by their coordinates, which the decision parse refuses in a
+   posed question (`report/posed-question-problems`)."
   (str "GOAL COVERAGE — before you rule on any claim, hold each Done-when line above\n"
        "to the record: for EACH ';'-separated part of the line, name the clause that\n"
        "discharges it by its clause key — <id>#<n>, as the clause rulings list it; a\n"
@@ -2465,8 +2480,9 @@
        "goal-served is broken, the finding for_person, and the recommendation ask.\n"
        "A person's answer that contradicts a Done-when line is not a fresh product\n"
        "choice to put back to them, and no amender may write the intent. Pose it as\n"
-       "relax the line (the intent, entry N) or reverse the answer (entry M), quoting\n"
-       "both by their entries.\n"))
+       "one question with two branches — relax that goal line, or reverse that answer —\n"
+       "each saying in the work's own terms what the line and the answer say, never\n"
+       "by an entry number or question id.\n"))
 
 (defn- fixed-block
   "What the generation's defining elements hide as the design that fixed them states it (`fixed`,
@@ -2730,8 +2746,9 @@
    "only citing the entry a person wrote that says so: a grant's note, a record they\n"
    "wrote, the findings they filed. In the record, one that cites no such entry is a\n"
    "finding — under relation-honest when it argues the declared relation, goal-served\n"
-   "otherwise. In your own reason and asks, attribute nothing to a person except by\n"
-   "naming that entry and quoting it.\n\n"
+   "otherwise. In your own reason, attribute nothing to a person except by naming\n"
+   "that entry and quoting it; in asks and questions, which the person reads, by\n"
+   "quoting their words alone, never the entry's number.\n\n"
    ;; A host fact read off a man page or a package page describes SOME host, not this one; one
    ;; such finding broke goal-served on a tool that was installed, and cost a round to withdraw.
    "A finding that a tool or command is MISSING on this host, or BEHAVES differently\n"
@@ -5045,9 +5062,7 @@
        (str/join (for [{:keys [id claim text context options]} questions]
                    (str "  " id (when-not (str/blank? (str claim)) (str " [" claim "]")) ": " text "\n"
                         (when-not (str/blank? (str context)) (str "      context: " context "\n"))
-                        (str/join (for [{:keys [label summary recommended?]} options]
-                                    (str "      option" (when recommended? " (recommended)") ": " label
-                                         " — " summary "\n"))))))
+                        (branch-lines options))))
        (when-let [orders (seq (:orders-standing answers))]
          (str "\nALREADY ORDERED BY AN EARLIER STOP — each a question a stop read the person's answer as\n"
               "deciding, which the amender then applies without asking them. A question above about the\n"
@@ -5440,8 +5455,7 @@
        (str/join (for [{:keys [id text context options]} qs]
                    (str "  " id ": " text "\n"
                         (when-not (str/blank? (str context)) (str "      context: " context "\n"))
-                        (str/join (for [{:keys [label summary]} options]
-                                    (str "      option: " label " — " summary "\n"))))))))
+                        (branch-lines options))))))
 
 (defn- parse-posed
   "The posing judge's answer `json` held to the ids it was asked to pose, `ids`, and, `restate?`,
@@ -11807,7 +11821,9 @@
    a judge's budget, the cap, a stall, no progress), the record pipeline's own (an amender that
    failed to launch, was limited, declined or had nothing to do, a tree that moved, an append the
    ledger refused) and any added later — leaves no next judge to read what the chain holds, so no
-   list of them is kept for one to fall out of. A dry run reads nothing, so it reconciles nothing.
+   list of them is kept for one to fall out of. A dry run reads nothing, so it reconciles nothing,
+   and a run whose stop already failed to pose what it asks (`pose-the-rest`) ended :unposed
+   asking no one: posing it again here would park a blocker under that end.
 
    The run's questions are `held-questions` over the decision it operates on (`run-decision`) and
    the lines its last amend stage could not repair (`amend-questions`): those the decision still
@@ -11823,7 +11839,7 @@
    lines this run's amend stage raised are still this run's to ask: they alone are reconciled and
    put to the person, the decision's own questions carried on its record as they stand."
   [[project ws-id :as ledger] run-id final]
-  (when-not (or (= :converged (:status final)) (get-in final [:config :dry-run?]))
+  (when-not (or (#{:converged :unposed} (:status final)) (get-in final [:config :dry-run?]))
     (let [decision (run-decision ledger run-id final)
           design   (when decision (ws/entry-at-seq project ws-id (:design-seq decision)))
           lines    (get-in final [:carry :amend-questions])

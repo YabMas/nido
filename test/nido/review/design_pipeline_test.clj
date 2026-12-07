@@ -4313,6 +4313,27 @@
         (is (= 2 @poses) "posed twice")
         (is (empty? (blockers entries)) "no blocker")
         (is (= ["[sent-upright] — held"] (get-in out [:unposed :questions])) "the run's end names it")))
+    (testing "a run whose stop already ended it unposed is not posed again at its end"
+      ;; stop-poses-the-rest: a stop whose posing failed twice writes no blocker; the run's end posed
+      ;; again and could park one under a final status of :unposed.
+      (let [entries (atom {24 {:format :design :seq 24}
+                           30 (assoc (decision :ask) :seq 30 :design-seq 24 :run-id "r3" :questions two-questions)})
+            rounds  (atom 0)
+            out     (on-ledger entries
+                               #(with-redefs [record/run-round! (fn [r]
+                                                                  (swap! rounds inc)
+                                                                  (if (= :pose-questions (:kind r))
+                                                                    (posing/answer r)
+                                                                    {:ok (json/generate-string
+                                                                          {:settled [] :ordered []
+                                                                           :kept [{:questions ["q1"] :claim "" :asked_as "q1"}]})}))
+                                              record/answered (fn [& _] nil)]
+                                  (record/settle-run-asks! [:nido "ws-1"] "r3"
+                                                           {:status :unposed :config {:cwd "/w"}
+                                                            :carry {:amend-questions ["[sent-upright] — held"]}})))]
+        (is (= 0 @rounds) "no reconciling read and no posing judge is launched")
+        (is (empty? (blockers entries)) "no blocker")
+        (is (= {} out))))
     (testing "a run whose amender could do nothing, its questions still held, stops for the person"
       ;; The live re-run's follow-on over a copy of ws-20261203-c4f31e (ws-20261204-8bd6c4): rounds
       ;; that would ask but held a repair went on to amend, the last amender declined, and the run

@@ -18,6 +18,7 @@
    [nido.coordinator.report.model :as model]
    [nido.review.frontend :as frontend]
    [nido.review.launch :as launch]
+   [nido.review.posing :as posing]
    [nido.review.record :as record]
    [nido.review.retreat :as retreat]
    [nido.review.settled :as settled]
@@ -968,9 +969,12 @@
     (is (str/includes? with-goal "is NOT held:\ngoal-served is broken, the finding for_person")
         "on one record and tree one judge held goal-served while listing the scope questions its
          discharge waited on, and another broke it for the person")
-    (is (str/includes? with-goal "relax the line (the intent, entry N) or reverse the answer (entry M)")
+    (is (str/includes? with-goal "relax that goal line, or reverse that answer")
         "an answer contradicting a Done-when line was re-asked as a fresh product choice, never
          naming the intent as what must change for the answer to stand")
+    (is (not (re-find #"entry [NM]\b" with-goal))
+        "the judge was told to pose that choice by quoting both entries, which the decision parse
+         refuses in a posed question")
     (is (not (str/includes? no-lines "GOAL COVERAGE"))
         "with no Done-when lines there is nothing to cover, and the pass would ask for a mapping
          from nothing")))
@@ -3194,7 +3198,7 @@
         a      (answered-over ledger 27)]
     (is (= [27] (map :seq (:answered-since a))))
     (is (str/includes? (record/design-prompt {:design (get ledger 27) :answers a})
-                       "names the entry above and the words of the\nanswer it contradicts"))))
+                       "quotes the words of the answer it\ncontradicts, never its entry number"))))
 
 (deftest a-runs-own-first-reading-is-no-standing-ask
   ;; Round 2 was told "ASKED BEFORE, AND NO GRANT WRITTEN SINCE — at entry 34" of the ask its own
@@ -3364,7 +3368,16 @@
     (is (str/includes? (prompt 20 true) still) "nor on a record that moved under it")
     (is (not (str/includes? (record/design-prompt {:design design :answers {:asked (dissoc asked :questions)}})
                             "STILL OPEN"))
-        "an ask appended before questions had ids has none to show")))
+        "an ask appended before questions had ids has none to show")
+    (is (str/includes? (record/design-prompt
+                        {:design (assoc design :seq 16)
+                         :answers {:asked (assoc-in asked [:questions 0 :options]
+                                                    [{:label "Alone" :summary "It runs by itself."
+                                                      :consequence "A second process." :recommended? true}
+                                                     {:label "Shared" :summary "It shares the host."}])}})
+                       "  q1: Run alone?\n      option (recommended): Alone — It runs by itself.\n        consequence: A second process.\n")
+        "a judge keeping an open question was shown its sentence alone, and re-posed it without
+         the branches, costs and recommendation the earlier judge gave it")))
 
 (deftest an-alternative-outlives-a-repair-that-restates-its-claim
   ;; Watched (b2bbe6, R2 -> R3): 'run alone' was offered for two rounds, then a derivable repair
@@ -5706,6 +5719,157 @@
       (is (= :unreconciled (:outcome (read [{:questions ["q1" "q2"] :claim "a" :asked_as ""}
                                             {:questions ["q3"] :claim "b" :asked_as "q3"}])))))))
 
+;; ── stop-ask-shown: what a design run's stop shows the person ─────────────────────────────────
+
+(def ^:private posed-pool
+  "Two questions a design judge posed under the decision parse: the first with its branches, the
+   one its derivation supports marked, and its context; the second with open answers."
+  [{:id "q1" :claim "pool-in-scope" :posed true
+    :text "Should the connection pool be part of this change?"
+    :context "The pool is a third of the change, and tutors wait on it."
+    :options [{:label "Keep the pool in" :summary "The change carries the pool." :recommended? true}
+              {:label "Leave the pool out" :summary "The pool lands later."
+               :consequence "Tutors wait a release for it."}]}
+   {:id "q2" :claim nil :posed true :text "Should it land in two steps?"}])
+
+(def ^:private pool-design
+  {:format :design :seq 24 :summary "The connection pool moves into the order service."})
+
+(defn- shown-text
+  "Every word a blocker shows the person: its summary, its question(s) and their context, and its
+   branches — what nothing may cite the ledger in."
+  [b]
+  (str/join "\n" (remove nil? (concat [(:summary b) (:needs b)]
+                                      (mapcat (juxt :question :context) (:questions b))
+                                      (mapcat (juxt :label :summary :consequence)
+                                              (concat (:options b) (mapcat :options (:questions b))))))))
+
+(defn- reconciled
+  "`reconcile-asks` over `posed-pool`, its read answering `kept`."
+  [kept]
+  (with-redefs [record/run-round! (constantly {:ok (json/generate-string {:settled [] :ordered [] :kept kept})})]
+    (binding [record/*reconcile-round* {:cwd "/w" :run-id "design-loop-3fc0550d" :label "reconcile-1"}]
+      (record/reconcile-asks posed-pool {:answered-since [] :words []} 24))))
+
+(defn- stop
+  "The blocker a stop of run design-loop-3fc0550d appends over decision entry 31 from `kept`, after
+   its posing pass (`pose-the-rest`) over `design`."
+  [design kept unreconciled?]
+  (let [p (#'record/pose-the-rest design kept)]
+    (is (nil? (:unposed p)) "words a judge posed need no posing judge")
+    (#'record/stop-blocker {:format :design-decision} 31 "design-loop-3fc0550d" (:summary p) (:kept p) [] unreconciled?)))
+
+(deftest a-reconciled-stop-asks-the-judges-questions-with-their-branches
+  ;; stop-ask-shown, stop-asks-the-question, stop-summary-is-the-design, reconcile-keeps-judge-words.
+  (testing "one question kept: its sentence the question, its branches beside it, its context after the design's summary"
+    (let [r (reconciled [{:questions ["q1" "q2"] :claim "pool-in-scope" :asked_as "q1"}])
+          b (stop pool-design (:kept r) false)]
+      (is (= :reconciled (:outcome r)))
+      (is (= b (report/validate-event :blocker b)) "it validates on write")
+      (is (= "Should the connection pool be part of this change?" (:needs b)))
+      (is (= [["Keep the pool in" true] ["Leave the pool out" nil]] (mapv (juxt :label :recommended?) (:options b)))
+          "the branches as options, the recommended one marked")
+      (is (= (str (:summary pool-design) "\n\nThe pool is a third of the change, and tutors wait on it.") (:summary b)))
+      (is (empty? (report/shown-problems (shown-text b))) "it names no run, round, entry or question id")
+      (is (not (str/includes? (shown-text b) "design-loop")))
+      (is (not (re-find #"(?i)how do you answer|worded in full|only you can decide" (shown-text b))))
+      (is (= {:run-id "design-loop-3fc0550d" :decision-seq 31 :questions [["q1" "q2"]]} (:design-ask b))
+          "the run's identity stays on :design-ask")))
+  (testing "two questions kept: each on its own entry, its branches with it"
+    (let [r (reconciled [{:questions ["q1"] :claim "pool-in-scope" :asked_as "q1"}
+                         {:questions ["q2"] :claim "" :asked_as "q2"}])
+          b (stop pool-design (:kept r) false)]
+      (is (= b (report/validate-event :blocker b)))
+      (is (= ["Should the connection pool be part of this change?" "Should it land in two steps?"]
+             (mapv :question (:questions b))))
+      (is (= [(:options (first posed-pool)) nil] (mapv :options (:questions b))))
+      (is (= "The pool is a third of the change, and tutors wait on it." (:context (first (:questions b)))))
+      (is (not (contains? b :options)) "no branches beside :needs when several are asked")
+      (is (= (:summary pool-design) (:summary b)))
+      (is (empty? (report/shown-problems (shown-text b)))))))
+
+(deftest an-unreconciled-stop-asks-the-judges-questions-with-their-branches
+  ;; stop-ask-shown: two reads yielding no set put every question as its judge posed it, branches kept.
+  (let [r (with-redefs [record/run-round! (constantly {:outcome :timed-out :detail "slow"})]
+            (#'record/reconcile-twice posed-pool {:answered-since [] :words []} 24
+                                      {:cwd "/w" :run-id "design-loop-3fc0550d" :label "reconcile"}))
+        kept (:kept (#'record/all-kept posed-pool))
+        b    (stop pool-design kept true)]
+    (is (= :unreconciled (:outcome r)))
+    (is (= b (report/validate-event :blocker b)) "it validates on write")
+    (is (true? (:unreconciled b)))
+    (is (= ["Should the connection pool be part of this change?" "Should it land in two steps?"]
+           (mapv :question (:questions b))))
+    (is (= [(:options (first posed-pool)) nil] (mapv :options (:questions b))) "its branches are not dropped")
+    (is (str/starts-with? (:summary b) (:summary pool-design)))
+    (is (str/includes? (:summary b) "not checked against what you have already answered"))
+    (is (empty? (report/shown-problems (shown-text b))) "it names no run, round, entry or question id")))
+
+(deftest a-stop-poses-what-no-judge-posed-and-asks-no-one-when-it-cannot
+  ;; stop-poses-the-rest: an amend stage's line and a summary citing the ledger are posed by a design
+  ;; judge under the parse's rule; two answers that break it write no blocker.
+  (let [line   {:questions ["q3"] :claim nil :text "[pool-in-scope] — the amender could not hold it"}
+        design (assoc pool-design :summary "Entry 23's design, amended in round 2.")
+        rounds (atom [])
+        pose   (fn [restated summary]
+                 (with-redefs [record/run-round! (fn [r] (swap! rounds conj r) (posing/answer r restated summary))]
+                   (binding [record/*pose-round* {:cwd "/w" :run-id "design-loop-3fc0550d" :label "pose"}]
+                     (#'record/pose-the-rest design [line]))))]
+    (let [p (pose {"q3" {:text "Should the pool stay in scope?"
+                         :options [{:label "Keep it" :summary "s" :consequence "" :recommended true}
+                                   {:label "Drop it" :summary "t" :consequence "" :recommended false}]}}
+                  "The connection pool moves into the order service.")
+          b (#'record/stop-blocker {} 31 "design-loop-3fc0550d" (:summary p) (:kept p) [] false)]
+      (is (= :pose-questions (:kind (first @rounds))))
+      (is (str/includes? (:prompt (first @rounds)) "[pool-in-scope] — the amender could not hold it"))
+      (is (str/includes? (:prompt (first @rounds)) "restate it under") "a summary citing the ledger is restated")
+      (is (= "Should the pool stay in scope?" (:needs b)))
+      (is (= [["Keep it" true] ["Drop it" nil]] (mapv (juxt :label :recommended?) (:options b))))
+      (is (= "The connection pool moves into the order service." (:summary b)))
+      (is (= b (report/validate-event :blocker b))))
+    (reset! rounds [])
+    (let [p (pose {"q3" {:text "As entry 23 asked in round 2, keep q1?"}} "Entry 23's design.")]
+      (is (= 2 (count @rounds)) "turned back once, asked once more")
+      (is (str/includes? (:prompt (second @rounds)) "TURNED BACK") "the second is told what was wrong")
+      (is (= ["[pool-in-scope] — the amender could not hold it"] (get-in p [:unposed :questions]))
+          "no blocker: the run ends naming them")
+      (is (nil? (:kept p))))
+    (is (some? (:unposed (#'record/pose-the-rest design [line]))) "no posing judge launched is no posing")))
+
+(deftest a-judges-question-citing-the-ledger-is-turned-back-for-it-to-rewrite
+  ;; judge-poses-branches: the decision parse refuses a posed question a blocker would refuse, branches
+  ;; outside 2..cap, and any part citing the ledger by coordinate; the round asks the judge again.
+  (let [answer (fn [q] (json/generate-string {:recommend "ask" :reason "r" :asks "Keep the pool?"
+                                              :checks [{:check "goal_served" :status "broken" :note "n"}]
+                                              :findings [] :questions [q]}))
+        parse  #(record/parse-design-decision (answer %) 9 #{:goal-served})
+        good   {:id "q1" :text "Keep the pool in this change?" :context "It is a third of the change."
+                :options [{:label "Keep it" :summary "The change carries it." :consequence "" :recommended true}
+                          {:label "Drop it" :summary "It lands later." :consequence "Tutors wait." :recommended false}]}]
+    (is (= [{:id "q1" :text "Keep the pool in this change?" :context "It is a third of the change." :posed true
+             :options [{:label "Keep it" :summary "The change carries it." :recommended? true}
+                       {:label "Drop it" :summary "It lands later." :consequence "Tutors wait."}]}]
+           (:questions (parse good)))
+        "posed in its parts, the recommended branch marked")
+    (is (report/validate-event :design-decision (parse good)) "and the ledger takes it")
+    (doseq [[why q] [["a question citing an entry"  (assoc good :text "Keep the pool entry 23 asked about?")]
+                     ["context naming a round"      (assoc good :context "Round 3 found it.")]
+                     ["a branch naming a question id" (assoc-in good [:options 1 :summary] "As q2 says.")]
+                     ["a run id"                    (assoc good :context "design-loop-3fc0550d asked it.")]
+                     ["not one question"            (assoc good :text "Keep the pool. It is big.")]
+                     ["one branch"                  (update good :options (comp vec butlast))]]]
+      (is (= :question-unposed (:refused (parse q))) why))
+    (testing "the round asks the judge once more, saying what was wrong"
+      (let [prompts (atom [])
+            answers (atom [(answer (assoc good :context "Round 3 found it.")) (answer good)])
+            r       (with-redefs [record/run-round! (fn [r] (swap! prompts conj (:prompt r))
+                                                      (let [a (first @answers)] (swap! answers rest) {:ok a}))]
+                      (#'record/judged-again {:kind :design-decision :label "judge"} "THE PROMPT"
+                                             #(record/parse-design-decision % 9 #{:goal-served})))]
+        (is (= :ask (:recommend r)) "the rewritten question is the round's")
+        (is (= 2 (count @prompts)))
+        (is (str/includes? (second @prompts) "a round (\"Round 3\")") "told what cited the ledger")))))
+
 ;; ── held-changes-declared-and-judged ─────────────────────────────────────────
 
 (def ^:private declaring-design
@@ -5936,3 +6100,30 @@
                                    {:clause "b#1" :ruling "maybe" :why "not a ruling" :weight ""}]})
            12 #{:goal-served} #{} nil #{"a" "b"} nil)]
     (is (= [{:clause "a#2" :ruling :alters-grant :why "w" :weight :detail}] (:held-change-rulings d)))))
+
+(deftest a-posed-question-is-held-to-every-rule-a-blockers-question-is
+  ;; judge-poses-branches: the parse refuses what the blocker contract would refuse. A choice
+  ;; enumerated in prose with no branches passed the parse and was refused only by the blocker's
+  ;; write, which the stop catches — the run then ended :asked parking nothing.
+  (let [prose {:text "Should we choose Option A or Option B?" :posed true}]
+    (is (thrown? Exception (report/validate-event :blocker {:format :blocker :summary "The pool."
+                                                             :needs (:text prose) :after "The run reads it."}))
+        "the blocker contract refuses it")
+    (is (seq (report/posed-question-problems prose)) "and so does the parse")
+    (is (empty? (report/posed-question-problems
+                 (assoc prose :options [{:label "Option A" :summary "Keep the pool."}
+                                        {:label "Option B" :summary "Drop the pool."}])))
+        "its branches put in options, it is asked as posed")))
+
+(deftest a-judge-posing-or-reconciling-reads-each-branch-whole
+  ;; reconcile-keeps-judge-words, stop-poses-the-rest: a branch reached the posing judge as its label
+  ;; and summary alone, and the judge's answer replaced it, losing its cost and its recommendation.
+  (let [q   {:id "q1" :text "keep the pool" :context "ctx"
+             :options [{:label "Keep" :summary "The pool stays." :consequence "Costs a migration."
+                        :recommended? true}
+                       {:label "Drop" :summary "The pool goes."}]}
+        pose (#'record/pose-prompt {:summary "The design."} [q] false nil)
+        rec  (#'record/reconcile-prompt [q] {:answered-since [] :words []} 24)]
+    (doseq [[what p] [["posing" pose] ["reconciling" rec]]]
+      (is (str/includes? p "option (recommended): Keep — The pool stays.") (str what ": the recommendation"))
+      (is (str/includes? p "consequence: Costs a migration.") (str what ": the cost")))))

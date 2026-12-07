@@ -5319,6 +5319,14 @@
   (into #{} (map (fn [[_ & groups]] (str/lower-case (some identity groups))))
         (re-seq prose-enumerated-options (str text))))
 
+(defn- prose-choice?
+  "Whether `question`, asked with the branches `options`, is a choice written as prose: it offers no
+   branch, yet its words enumerate two or more (`prose-option-markers`). The one rule
+   `enforce-blocker-options` holds a blocker's question to on write, and `posed-question-problems`
+   a design judge's posed question."
+  [question options]
+  (and (empty? options) (>= (count (prose-option-markers question)) 2)))
+
 (defn- enforce-blocker-options
   "THE FORCING FUNCTION. A blocker whose prose enumerates branches ('Option A …
    Option B …') is a CHOICE, and a choice recorded as prose can only be answered
@@ -5337,9 +5345,8 @@
    before this rule existed stay readable. A blocker asking in :questions is held to it question by
    question."
   [{:keys [needs options questions] :as report}]
-  (if (and (or (seq options) (< (count (prose-option-markers needs)) 2))
-           (not-any? #(and (empty? (:options %)) (>= (count (prose-option-markers (:question %))) 2))
-                     questions))
+  (if (and (not (prose-choice? needs options))
+           (not-any? #(prose-choice? (:question %) (:options %)) questions))
     report
     (throw (ex-info
             (str "This blocker enumerates options in prose. Put each branch in "
@@ -5407,8 +5414,10 @@
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
   posed-question-problems
   "What is wrong with a posed question `q` — {:text :context? :options?}, the parts a design judge
-   poses a question in — each as the instruction that fixes it: a :text a blocker would refuse as
-   its question (`one-question?`), branches that are not 2 to `authoring-branch-cap` of them, a
+   poses a question in — each as the instruction that fixes it: every rule a blocker's question is
+   held to on write (`validate-event` :blocker) — a :text that is not one question
+   (`one-question?`), branches that are not 2 to `authoring-branch-cap` of them or not each a
+   `BlockerOption`, and a choice enumerated in prose with no branches (`prose-choice?`) — plus a
    branch with no label or summary, and any part citing the ledger by coordinate
    (`shown-problems`). Empty when a stop may ask it as posed."
   [{:keys [text context options]}]
@@ -5427,6 +5436,11 @@
                  ", and one with genuinely open answers offers none"))
       (some #(or (str/blank? (str (:label %))) (str/blank? (str (:summary %)))) options)
       (conj "a branch has no label or no summary — the label is the answer in a few words, the summary what taking it means")
+      (not-every? #(m/validate BlockerOption %) options)
+      (conj "a branch is not a branch — each is {label, summary, consequence?, recommended?}, every part a string but recommended")
+      (prose-choice? text options)
+      (conj (str "the question enumerates its branches in prose — put each in options (2 to "
+                 authoring-branch-cap "), each a label, a summary and its consequence, and leave the question itself"))
       :always
       (into (keep (fn [[part words]]
                     (when-let [ps (seq (shown-problems words))]
