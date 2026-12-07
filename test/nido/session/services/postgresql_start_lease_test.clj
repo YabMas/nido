@@ -8,15 +8,11 @@
    [nido.platform.admission :as admission]
    [nido.platform.io :as io]
    [nido.platform.launch :as launch]
-   [nido.platform.process]
    [nido.session.services.postgresql :as pg]
    [nido.session.shared-pg :as shared]
    [nido.session.state :as state]))
 
 (defn- run-with [admit f]
-  ;; Placing a command probes the host once (a `delay`), through the shell stubbed below: realized
-  ;; here, so no test's events count it.
-  (nido.platform.process/place :session {} {:kind :pg :parts ["probe" "probe"]})
   (let [events (atom [])
         d      (str (fs/create-temp-dir {:prefix "nido-pg-lease"}))]
     (try
@@ -25,7 +21,13 @@
                     launch/sh!         (fn [_ & argv]
                                          (when (some #(re-find #"pg_ctl$" (str %)) (flatten argv))
                                            (swap! events conj [:pg_ctl]))
-                                         {:exit 0 :out "" :err ""})]
+                                         {:exit 0 :out "" :err ""})
+                    ;; pg_ctl starts in an operator-owned :session Enclosure of its own
+                    pg/run-in-enclosure! (fn [_ _ argv _]
+                                           (when (some #(re-find #"pg_ctl$" (str %)) argv)
+                                             (swap! events conj [:pg_ctl]))
+                                           {:exit 0 :out "" :err ""})
+                    launch/operator-enclosure (fn [] {:owner {:kind :operator :id "operator:clutch"}})]
         (try (f d events)
              (catch clojure.lang.ExceptionInfo e (swap! events conj [:threw (ex-message e)]))))
       @events

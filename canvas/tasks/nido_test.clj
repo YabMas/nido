@@ -53,12 +53,17 @@
      was not given, then run its shard, recording each namespace's time. Once every child has
      exited, print each one's output whole, record the timings, remove-machine! each machine
      directory with what register! kept beside it, remove each home, release-ports! each band,
-     and exit with the worst child's code."
+     and exit with the worst child's code (`worst-exit`)."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [shard-plan clutch/register! clutch/home-of clutch/child-env clutch/remove-machine!
+     :delegates [shard-plan worst-exit clutch/register! clutch/home-of clutch/child-env clutch/remove-machine!
                  process/reserve-band! process/release-ports!
                  test-slot/with-slot test-slot/hold-env test-slot/isolated-env
                  project/test-command misc/run-command-in-session!]})
+  (Operation worst-exit
+    "The exit code a run of children answers: 0 only when every child exited 0; else the largest
+     positive exit among them, or 1 where none exited positive — a child whose Job did not run to
+     an exit is a failure, never read as the absence of a larger code."
+    {:signature [:=> [:catn [:exits [:sequential [:maybe :int]]]] :int]})
   (Operation home-refusal
     "Why the suite must not run against a home, or nil when it may: only the home made for this
      run, carrying the marker the run wrote, and never ~/.nido."

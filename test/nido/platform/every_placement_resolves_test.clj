@@ -1,86 +1,51 @@
 (ns nido.platform.every-placement-resolves-test
-  "Every call site of `place` and `adopt!` under src/ hands platform-process an owner whose scope
-   name `scope-owner` gives back — so every scope nido places is attributable from its name. The
-   census fails on a call site this file does not know of; each known site is exercised here. A
-   core Job's Attempt and a session service's are placed by no call site: each starts through
-   platform-launch into an Enclosure."
+  "Every process nido places sits in an Enclosure its driver names; no call site under src/ places
+   through platform-process's `place` or `adopt!` any more [host-protections-kept]. The census
+   fails on a call site of either, and the upgrade's adoption — the one site that moved a live
+   process — is exercised here over the Enclosure port: each tree it moves goes into a :session
+   Enclosure owned by the Session its record names, or its clutch's operator for a cluster."
   (:require
    [babashka.fs :as fs]
-   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.core.client :as client]
    [nido.core.release :as release]
-   [nido.platform.admission :as admission]
-   [nido.design.check :as design]
-   [nido.platform.core :as core]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.process :as proc]
-   [nido.session.services.postgresql :as pg]
    [tasks.nido-core :as nido-core]))
 
-(def ^:private known-sites
-  "Each file under src/ that calls place or adopt!, and the test that exercises its owner."
-  {"src/nido/session/services/postgresql.clj" "this file: a cluster in each home"
-   "src/nido/design/check.clj"                "this file: fukan-argv"
-   "src/tasks/nido_core.clj"                  "this file: the upgrade's adopt"})
-
-(deftest every-call-site-is-known
+(deftest no-call-site-places-through-platform-process
   (let [found (set (for [f (fs/glob "src" "**.clj")
                          :let [rel (str f) text (slurp (str f))
                                alias (second (re-find #"\[nido\.platform\.process\s+:as\s+([\w.-]+)\]" text))]
                          :when (and alias (not= rel "src/nido/platform/process.clj"))
                          :when (re-find (re-pattern (str "\\(" (java.util.regex.Pattern/quote alias)
-                                                         "/(?:place|adopt!)\\s"))
+                                                         "/(?:place|adopt!|placement-argv)\\s"))
                                         text)]
                      rel))]
-    (is (= (set (keys known-sites)) found)
-        "a new call site of place or adopt! needs a test of the owner it passes, here or named above")))
+    (is (= #{} found)
+        "a process is placed in an Enclosure through the Enclosure port, never through platform-process")))
 
-(defn- resolves! [owner]
-  (is (some? owner) "the site passed an owner")
-  (is (= owner (proc/scope-owner (proc/scope-name owner)))
-      (str "the name built for " (pr-str owner) " gives it back")))
-
-(deftest a-cluster-in-each-home-is-placed-for-its-home-and-id
-  (let [tmp (fs/create-temp-dir)
-        seen (atom [])]
-    (try
-      (with-redefs [proc/place (fn [placement _ owner] (swap! seen conj [placement owner]) [])
-                    nido.platform.launch/sh! (fn [& _] {:exit 0 :out "" :err ""})
-                    core/log-step (constantly nil)
-                    ;; admitted as a session start's own postmaster is; admission is
-                    ;; postgresql-start-lease-test's subject, not this one's
-                    admission/admitted-start (fn [_ _ f] (f))]
-        (binding [pg/*start-leased?* true]
-        (doseq [[home id] [["state" "brian--a"] ["shared" "brian"] ["templates" "brian"] ["test-pg" "brian"]]]
-          (let [data-dir (str (fs/path tmp home id "pg-data"))]
-            (pg/pg-ctl-start! "/bin" data-dir 5555 (str tmp "/pg.log") (str tmp "/sock"))
-            (let [[placement owner] (peek @seen)]
-              (is (= :session placement))
-              (is (= {:kind :pg :parts [home id]} owner))
-              (resolves! owner))))))
-      (finally (fs/delete-tree tmp)))))
-
-(deftest a-fukan-verb-is-placed-for-the-verb-and-worktree
-  (let [seen (atom nil)]
-    (with-redefs [proc/place (fn [_ _ owner] (reset! seen owner) [])]
-      (is (= ["fukan" "check" "--x"] (vec (design/fukan-argv ["fukan"] "/w/a b" "check" ["--x"]))))
-      (is (= {:kind :fukan :parts ["check" "/w/a b"]} @seen))
-      (resolves! @seen))))
-
-(deftest the-upgrade-adopts-each-tree-for-the-record-that-claims-it
-  (let [claims {101 {:kind :service :parts ["brian--a" "repl"]}
+(deftest the-upgrade-adopts-each-tree-into-a-session-enclosure-of-its-owner
+  (let [home (str (fs/create-temp-dir {:prefix "adopt-home"}))
+        claims {101 {:kind :service :parts ["brian--a" "repl"]}
                 202 {:kind :pg :parts ["test-pg" "brian"]}
                 303 {:kind :service :parts ["brian--b" "repl"]}}
-        run-scope (proc/scope-name {:kind :run :parts ["nido/ws-1" "t" "1"]})
         adopted (atom {})]
-    (with-redefs [release/session-claims (constantly claims)
-                  proc/cgroup-of (fn [pid] (if (= 303 pid)
-                                             "/user.slice/app.slice/session-3.scope"
-                                             (str "/u/nido.slice/nido-jobs.slice/" run-scope)))
-                  proc/adopt! (fn [pids placement owner] (swap! adopted assoc (first pids) [placement owner])
-                                {:scope (proc/scope-name owner) :adopted pids :failed []})]
-      (let [tried (nido-core/adopt-live-sessions! {:home "/h"})]
-        (is (= #{101 202} (set (map :pid tried))) "only what sits in a run scope or nido's units")
-        (testing "each tree is named by its claiming record"
-          (is (= [:session (claims 101)] (@adopted 101)))
-          (is (= [:session (claims 202)] (@adopted 202))))
-        (doseq [[_ owner] (vals @adopted)] (resolves! owner))))))
+    (try
+      (fs/create-dirs (fs/path home "state" "brian--a"))
+      (spit (str (fs/path home "state" "brian--a" "session.edn")) (pr-str {:project-name "brian"}))
+      (with-redefs [release/session-claims (constantly claims)
+                    proc/cgroup-of (fn [pid] (if (= 303 pid)
+                                               "/user.slice/app.slice/session-3.scope"
+                                               "/u/nido.slice/nido-jobs.slice/nido-jobs-job:x_0123456789abcdef.slice/nido-in-0123456789abcdef.scope"))
+                    enclosure/adopt! (fn [_ enc pids] (swap! adopted assoc (first pids) enc)
+                                       {:adopted (vec pids) :failed []})]
+        (let [tried (nido-core/adopt-live-sessions! {:home home})]
+          (is (= #{101 202} (set (map :pid tried))) "only what sits in a Job's Enclosure or nido's units")
+          (testing "each tree goes into a :session Enclosure of its own"
+            (is (every? #(= :session (:class %)) (vals @adopted)))
+            (is (= (count (distinct (map :id (vals @adopted)))) 2)))
+          (testing "owned by the Session its record names, or the operator for a cluster"
+            (is (= {:kind :session :id (client/session-key "brian" "brian--a")} (:owner (@adopted 101))))
+            (is (= {:kind :operator :id (client/operator-key)} (:owner (@adopted 202)))))))
+      (finally (fs/delete-tree home)))))

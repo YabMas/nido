@@ -57,19 +57,21 @@
 
 (defn ^{:malli/schema [:=> [:cat :keyword] fn?]}
   command-runner
-  "(fn [argv {:dir :env :timeout-ms :echo?}]) running `argv` to its end as a Job of JobType `type`,
+  "(fn [argv {:dir :env :timeout-ms :echo? :caps}]) running `argv` to its end as a Job of JobType
+   `type`, in a :job Enclosure with `:caps` over its class's (a fukan check's memory cap),
    opened through the job-client under the calling Job, else its clutch's :operator Owner, its
    :timeout-ms its budget; answered as platform-launch's CallResult — its exit and output, that
    its budget ended it, or that it did not start and why. Its output is echoed as it runs only
    when `:echo?` says so. What a band that may not reach the job-client is handed to run a fukan
    check, a test suite or a landing as the Job it is [jobs-by-type]."
   [type]
-  (fn [argv {:keys [dir env timeout-ms echo?]}]
+  (fn [argv {:keys [dir env timeout-ms echo? caps]}]
     (let [tmp (fs/create-temp-dir {:prefix (str "nido-" (name type) "-")})
           out (str (fs/path tmp "out"))
           err (str (fs/path tmp "err"))]
       (try
         (let [a (agent/launch! {:argv (mapv str argv) :cwd (some-> dir str) :env env :job-type type
+                                :caps caps
                                 :or-operator? true :quiet? (not echo?) :fresh-log? true
                                 :out-file out :err-file err
                                 :budget (str (max 1 (quot (long (+ timeout-ms 999)) 1000)) "s")})]

@@ -647,3 +647,7 @@
         (end-attempt! k dir)
         (.interrupt (Thread/currentThread))
         (done! {:ended :on-request})))))
+
+;; The Enclosure port probes which driver encloses on this host through this launcher's bounded
+;; call — once per process, at the first Enclosure it makes [no-manager-no-scope].
+(enclosure/bind-call! call!)

@@ -7,14 +7,16 @@
                                         child's kernel OOM kill: active, same MainPID
      2. a-capped-job-dies-alone       — a job past its cap is killed whole, and a core stand-in, a
                                         session stand-in and the live nido-core.service are not
-     3. fukan-runs-as-a-capped-job    — a fukan verb is placed in a capped job scope, and one the
+     3. fukan-runs-as-a-capped-job    — a fukan verb runs in a capped :job Enclosure, and one the
                                         cap kills reads :undecidable
      4. a-capped-jvm-sizes-to-its-cap — a JVM in a job sizes its heap to 3/4 of the cap; -Xmx wins
      5. ranks-order-the-host-oom      — 100 for the core's unit, 200 for a session, 900 for a job
                                         and for a job's child, read from /proc/<pid>/oom_score_adj
 
-   Every unit and scope a test starts is transient and collected, and none touches nido-core.service:
-   the live core is only read."
+   Every placement is the Enclosure port's (the factory design, ws-20261205-0d3cbd): each test asks
+   the systemd driver for an Enclosure of the class it means and runs the argv the driver wraps
+   [host-protections-kept]. Every unit and scope a test starts is transient and collected, and
+   none touches nido-core.service: the live core is only read."
   (:require
    [babashka.fs :as fs]
    [babashka.process :as bp]
@@ -23,14 +25,17 @@
    [nido.coordinator.daemon.systemd :as sd]
    [nido.design.check :as design]
    [nido.core.release :as release]
+   [nido.platform.enclosure :as enclosure]
+   [nido.platform.launch]
    [nido.platform.process :as proc]
    [tasks.nido-core :as nido-core]))
 
 ;; ── the host ─────────────────────────────────────────────────────────────────
 
 (def ^:private systemd-run
-  (delay (let [sr (proc/host-systemd-run)]
-           (when (proc/placement-available? sr {:memory-max "64M"}) sr))))
+  ;; The systemd driver encloses here only where its probe ran (`no-manager-no-scope`).
+  (delay (when (= :systemd (:driver (enclosure/make {:kind :operator :id "oom-test"} :job {})))
+           (some-> (fs/which "systemd-run") str))))
 
 (defmacro ^:private on-a-placing-host
   "Run `body` where a user manager places jobs; say so and skip where none does."
@@ -38,6 +43,14 @@
   `(if @systemd-run
      (do ~@body)
      (println "skipped: no user systemd manager places jobs on this host")))
+
+(defn- placed
+  "`argv` as the systemd driver starts it in a new Enclosure of `class` with `caps` over the
+   class's own."
+  [class caps argv]
+  (:argv (enclosure/wrap (enclosure/make {:kind :operator :id "oom-test"} class {:caps caps}) argv)))
+
+(def ^:private mib (* 1024 1024))
 
 (defn- await-until [f ms]
   (let [end (+ (System/currentTimeMillis) ms)]
@@ -134,14 +147,13 @@
   (on-a-placing-host
    (let [core-unit (unit-name "core")
          core-main (start-service! core-unit (rendered-oom-lines (core-spec)) ["sleep" "60"])
-         session (bp/process (into (proc/placement-argv @systemd-run :session {} {:kind :service :parts ["oom-test" "session"]})
-                                   ["sleep" "60"]))
+         session (bp/process (placed :session {} ["sleep" "60"]))
          live-core (let [p (unit-prop "nido-core.service" "MainPID")] (when (not= "0" p) p))
          dir (fs/create-temp-dir)
          child-f (str (fs/path dir "child"))
-         job (bp/sh (into (proc/placement-argv @systemd-run :job {:memory-max "64M"} {:kind :agent :parts ["oom-test"]})
-                          ["sh" "-c" (str "sleep 60 & echo $! > " child-f "; "
-                                          (str/join " " (map proc/quoted alloc)))]))]
+         job (bp/sh (placed :job {:memory (* 64 mib)}
+                            ["sh" "-c" (str "sleep 60 & echo $! > " child-f "; "
+                                            (str/join " " (map proc/quoted alloc)))]))]
      (try
        (is (not (str/includes? (:out job) "survived")) "the job never held what it asked for")
        (is (= 137 (:exit job)) "it was killed, as any dying run reads")
@@ -166,8 +178,9 @@
      (try
        (let [{:keys [out]} (#'design/run-fukan {:cmd probe} wt "check" [] 30000)
              [cg mem swap rank jto] (str/split-lines out)]
-         (is (and (re-find #"/nido\.slice/nido-jobs\.slice/[^/]+$" cg)
-                (= :fukan (:kind (proc/scope-owner cg)))) "a scope of its own in the jobs' slice")
+         (is (and (re-find #"/nido\.slice/nido-jobs\.slice/nido-jobs-[^/]+\.slice/[^/]+$" cg)
+                  (= :job (:class (enclosure/owner-of (second (re-find #"/(nido-jobs-[^/]+\.slice)/" cg))))))
+             "a :job Enclosure of its own in the jobs' slice")
          (is (= (str (* 8 1024 1024 1024)) mem) "capped at 8G")
          (is (= "0" swap) "with no swap")
          (is (= "900" rank))
@@ -180,7 +193,7 @@
      (try
        (fs/create-dirs (fs/path wt "canvas"))
        (spit (str (fs/path wt "canvas" "bands.clj")) "(ns canvas.bands)")
-       (with-redefs [design/fukan-memory-max "64M"
+       (with-redefs [design/fukan-caps {:memory (* 64 mib)}
                      nido.platform.project/get-project (constantly {:design {:cmd alloc}})]
          (let [r (design/check "p" (str wt))]
            (is (= :undecidable (:status r)) "the kill reads as a check that did not complete")))
@@ -189,8 +202,8 @@
 ;; ── 4. a-capped-jvm-sizes-to-its-cap ─────────────────────────────────────────
 
 (defn- max-heap [extra]
-  (some->> (bp/sh (into (proc/placement-argv @systemd-run :job {:memory-max "256M"} nil)
-                        (concat ["java"] extra ["-XX:+PrintFlagsFinal" "-version"])))
+  (some->> (bp/sh (placed :job {:memory (* 256 mib)}
+                         (concat ["java"] extra ["-XX:+PrintFlagsFinal" "-version"])))
            :out (re-find #"MaxHeapSize\s+=\s+(\d+)") second parse-long))
 
 (deftest a-jvm-in-a-job-sizes-its-heap-to-three-quarters-of-the-cap
@@ -204,11 +217,11 @@
 ;; ── 5. ranks-order-the-host-oom ──────────────────────────────────────────────
 
 (defn- ranks-of
-  "What `placement` gives a process, and that process's child and grandchild."
-  [placement]
+  "What an Enclosure of `class` gives a process, and that process's child and grandchild."
+  [class]
   (str/split-lines
-   (:out (bp/sh (into (proc/placement-argv @systemd-run placement {:memory-max "64M"} nil)
-                      ["sh" "-c" "cat /proc/self/oom_score_adj; sh -c 'cat /proc/self/oom_score_adj; sh -c \"cat /proc/self/oom_score_adj\"'"])))))
+   (:out (bp/sh (placed class (if (= :job class) {:memory (* 64 mib)} {})
+                        ["sh" "-c" "cat /proc/self/oom_score_adj; sh -c 'cat /proc/self/oom_score_adj; sh -c \"cat /proc/self/oom_score_adj\"'"])))))
 
 (deftest the-three-ranks-read-from-proc
   (on-a-placing-host

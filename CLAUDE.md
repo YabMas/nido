@@ -739,11 +739,16 @@ live outside every home and do not move.
 **Where an out-of-memory kill lands (Linux).** Three placements, ranked. The core's unit
 carries `OOMPolicy=continue` (a kernel OOM kill of a child — a Chrome renderer, a leftover shell
 — no longer stops the core), `OOMScoreAdjust=100` and `MemoryLow=8G`; the intake's and the
-dashboard's carry `OOMPolicy=continue`. Each session service and Postgres cluster runs in a scope
-of its own in `nido-sessions.slice` at rank 200 with no cap. Every job — a core run, a fukan
-check — runs in a scope of its own in `nido-jobs.slice` at rank 900 with a hard cap (12G per
-run, 8G per check, no swap, `OOMPolicy=kill`), and the slice caps all jobs together at 48G, so
-a runaway job dies alone. A JVM started as a job sizes its default heap to ¾ of its cap.
+dashboard's carry `OOMPolicy=continue`. Placement is the Enclosure's, by its class alone
+(`nido.platform.enclosure`, its systemd driver): each session service, and each Postgres cluster
+`pg_ctl` starts, runs in a `:session` Enclosure of its own under `nido-sessions.slice` at rank 200
+with no cap. Every Job — a core Attempt, a fukan check, a test suite — runs in a `:job` Enclosure
+of its own under `nido-jobs.slice` at rank 900 with a hard cap (12G by default, 8G for a fukan
+verb, no swap, `OOMPolicy=kill`), and the slice caps all jobs together at 48G, so a runaway job
+dies alone. A JVM started in a capped `:job` Enclosure sizes its default heap to ¾ of its cap.
+The systemd driver encloses only where, at the launcher's first Enclosure, a probe scope with
+every `:job` property runs `true` within 10s; the launcher logs one line naming the driver it
+chose. On macOS the darwin driver encloses by watchdog, and none of this is kernel-enforced.
 `bb nido:core:install` and `bb nido:core:upgrade` both rewrite the three unit files; the core's
 next start takes whatever a stop left in its cgroup that no running run or live session claims.
 
@@ -775,13 +780,13 @@ systemctl --user daemon-reload
 
 ### Measuring the machine — Metrology
 
-Every scope nido places is named for its owner — `nido-run-<stream>-<turn>-<run>-<nonce>.scope`,
-`nido-agent-<run-id>-…`, `nido-service-<instance>-<service>-…`, `nido-pg-<home>-<id>-…`,
-`nido-fukan-<verb>-<worktree>-…`, every byte outside `[A-Za-z0-9_.:]` written `\xNN` — so
-`nido.platform.process/scope-owner` reads the owner back from the unit name alone (or the cgroup
-path). An owner too long for systemd's 255-character limit gets a `nido_s-…` name that
-`scope-owner` reports `:shortened`, never as another owner; `systemctl --user status <unit>` shows
-the full owner as the scope's Description either way.
+Every Enclosure's id is the unit name its usage is recorded under. The systemd driver names each
+for its class and Owner — `nido-jobs-<kind>:<id>_<nonce>.slice`, `nido-sessions-…`,
+`nido-operator-…`, every byte outside `[A-Za-z0-9_.:]` written `\xNN`, the owner cut at 120
+characters — and `nido.platform.enclosure/owner-of` reads the class and Owner back from the id
+alone (`:truncated` where it was cut). A darwin Enclosure's id is a nonce; its Job's AccountingRow
+says whose it was. Scopes an older release placed (`nido-run-…`, `nido-service-…`, `nido-pg-…`)
+are still read through `nido.platform.process/scope-owner` from the history metrology holds.
 
 The intake host runs the **collector** on threads of its own, beside its loop and outside the halt:
 a `:fast` pass (host and every unit under `nido-jobs.slice`, `nido-sessions.slice` and nido's

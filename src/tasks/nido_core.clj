@@ -18,9 +18,11 @@
             [clojure.string :as str]
             [nido.coordinator.daemon.supervisor :as supervisor]
             [nido.coordinator.record.state :as cstate]
+            [nido.core.client :as client]
             [nido.core.release :as release]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
+            [nido.platform.enclosure :as enclosure]
             [nido.platform.jj :as jj]
             [nido.platform.launch :as launch]
             [nido.platform.process :as proc]))
@@ -238,38 +240,48 @@
 
 (defn- upgrade-reached
   "Whether cgroup `cg` is where a live session's process can sit that the upgrade moves into a
-   scope named for its owner: the core's unit, the bb services' units and a run's scope, which its
-   stop or restarts reach, and a session-service or Postgres scope an older release placed with no
-   owner in its name, which nothing reading the name could attribute (a cluster there goes
-   unmeasured). The scopes are asked of `nido.platform.process/run-scope?` and
-   `legacy-session-scope?`, which alone read a scope's name."
+   :session Enclosure of its own: the core's unit and the bb services' units, which its stop or
+   restarts reach, and a Job's Enclosure — anything under nido-jobs.slice — whose cap or end would
+   reach a session [upgrade-adopts-live-sessions-first]."
   [cg]
-  (let [leaf (last (str/split (str cg) #"/"))]
+  (let [parts (str/split (str cg) #"/")]
     (or (contains? (into #{} (map #(str (:unit (clutch/service-name %)) ".service")) [:core :intake :dashboard])
-                   leaf)
-        (proc/run-scope? leaf)
-        (proc/legacy-session-scope? leaf))))
+                   (last parts))
+        (boolean (some #{"nido-jobs.slice"} parts)))))
 
 (defn- descendants-of [pid]
   (if-let [ph (.orElse (java.lang.ProcessHandle/of pid) nil)]
     (mapv #(.pid ^java.lang.ProcessHandle %) (iterator-seq (.iterator (.descendants ^java.lang.ProcessHandle ph))))
     []))
 
+(defn- claim-owner
+  "The Owner of the :session Enclosure a claimed process is adopted into: the Session whose record
+   names a service, read from its record under `home`; for a cluster's postmaster, or a service
+   whose record names no project, its clutch's operator — a cluster is the project's, no Session's."
+  [home {:keys [kind parts]}]
+  (or (when (= :service kind)
+        (let [instance (first parts)
+              project  (try (:project-name (edn/read-string (slurp (str (fs/path home "state" instance "session.edn")))))
+                            (catch Exception _ nil))]
+          (when project {:kind :session :id (client/session-key project instance)})))
+      {:kind :operator :id (client/operator-key)}))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} adopt-live-sessions!
   "Try to move every process a live session claims (`nido.core.release/session-claims` of
    home `(:home ps)`), each with its descendants now, that sits where the upgrade reaches it
-   (`upgrade-reached`) into a session scope of its own at rank 200 (`nido.platform.process/adopt!`),
-   owned as the record claiming it names it.
-   Answers one {:pid :cgroup :adopted [..] :failed [{:pid :why}]} per service it tried: a process it
-   could not move stays where it was — in the core's unit the start's sweep spares it, since its
-   session still claims it; in a bb unit, that unit's restart ends it, as restarts did before; in
-   an older release's unnamed scope, it stays unattributed until it next starts."
+   (`upgrade-reached`) into a :session Enclosure of its own through the Enclosure port's adopt!,
+   owned by its Session (`claim-owner`).
+   Answers one {:pid :cgroup :scope :adopted [..] :failed [{:pid :why}]} per service it tried: a
+   process it could not move — every one, under a driver that adopts none — stays where it was:
+   in the core's unit the start's sweep spares it, since its session still claims it; in a bb
+   unit, that unit's restart ends it, as restarts did before."
   [ps]
-  (vec (for [[pid owner] (sort-by key (release/session-claims (:home ps)))
+  (vec (for [[pid claim] (sort-by key (release/session-claims (:home ps)))
              :let [cg (proc/cgroup-of pid)]
              :when (and cg (upgrade-reached cg))]
-         (let [tree (into [pid] (filter #(some-> (proc/cgroup-of %) upgrade-reached)) (descendants-of pid))]
-           (assoc (proc/adopt! tree :session owner) :pid pid :cgroup cg)))))
+         (let [tree (into [pid] (filter #(some-> (proc/cgroup-of %) upgrade-reached)) (descendants-of pid))
+               enc  (enclosure/make (claim-owner (:home ps) claim) :session {})]
+           (assoc (enclosure/adopt! launch/call! enc tree) :pid pid :cgroup cg :scope (:id enc))))))
 
 (defn- report-adoptions!
   "Print what the adoption did, naming each process it could not move."

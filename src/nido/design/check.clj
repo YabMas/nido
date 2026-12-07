@@ -23,7 +23,6 @@
             [nido.platform.admission :as admission]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]
-            [nido.platform.process :as proc]
             [nido.platform.project :as project])
   (:import [java.nio.channels FileChannel]
            [java.nio.file OpenOption StandardOpenOption]
@@ -96,26 +95,28 @@
       (assoc cfg :files (mapv str (sort-by str files))))))
 
 (def fukan-memory-max
-  "The memory one fukan verb may hold: it runs as a job (`nido.platform.process/place`) in a
-   scope of its own with this MemoryMax and no swap, wherever it is called from — a run, a session
-   briefing in the core, a person's shell — and its JVM sizes its heap to three quarters of it. A
-   verb the cap kills exits by signal, which reads as `:undecidable` like any check that did not
+  "The memory one fukan verb may hold: it runs in a :job Enclosure of its own capped at this, with
+   no swap, wherever it is called from — a Job, a session briefing in the core, a person's shell —
+   and, where the systemd driver encloses, its JVM sizes its heap to three quarters of it. A verb
+   the cap kills exits by signal, which reads as `:undecidable` like any check that did not
    complete."
-  "8G")
+  (* 8 1024 1024 1024))
+
+(def fukan-caps
+  "The caps of a fukan verb's :job Enclosure, as the Enclosure port takes them."
+  {:memory fukan-memory-max})
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :string] :string :string [:sequential :string]] [:sequential :string]]}
   fukan-argv
-  "The argv that runs fukan verb `verb` over `worktree` with `flags` through the configured `cmd`,
-   placed as a capped job (`fukan-memory-max`) in a scope of its own owned by
-   {:kind :fukan :parts [<verb> <worktree>]} where the host places jobs, and as it always did where
-   it does not. Every fukan verb nido starts, a long-lived one included, starts so."
-  [cmd worktree verb flags]
-  (concat (proc/place :job {:memory-max fukan-memory-max} {:kind :fukan :parts [(str verb) (str worktree)]})
-          cmd [verb] flags))
+  "The argv that runs fukan verb `verb` with `flags` through the configured `cmd`. Every fukan verb
+   nido starts, a long-lived one included, starts so, in a :job Enclosure capped by `fukan-caps`
+   its starter names; `worktree` is the tree it reads, which its starter runs it in."
+  [cmd _worktree verb flags]
+  (concat cmd [verb] flags))
 
 (def ^:dynamic *runner*
-  "The job port: (fn [argv {:dir :env :timeout-ms}]) running a fukan process to its end as a
-   :fukan-check Job — owned by the calling Job, else its clutch's operator — answered as
+  "The job port: (fn [argv {:dir :env :timeout-ms :caps}]) running a fukan process to its end as a
+   :fukan-check Job in a :job Enclosure with `:caps` — owned by the calling Job, else its clutch's operator — answered as
    platform-launch's CallResult. The Design band reaches no job-client, so it arrives here, bound
    by every composition root that checks a design (bb.edn's :init). Unbound, no fukan process
    starts: a check never runs as no Job by omission [jobs-by-type]."
@@ -127,7 +128,7 @@
    why on :err."
   [argv dir timeout-ms]
   (let [r (if-let [f *runner*]
-            (f (vec argv) {:dir (str dir) :timeout-ms timeout-ms})
+            (f (vec argv) {:dir (str dir) :timeout-ms timeout-ms :caps fukan-caps})
             {:not-started true :message "no job port is bound in this process: a fukan check runs only as a Job"})]
     (cond (:timed-out r)   ::timeout
           (:not-started r) {:exit -1 :out "" :err (str (:message r))}
@@ -136,8 +137,8 @@
 (defn- run-fukan
   "Run one fukan verb over `worktree`, once the memory admission gate admits it, or `::timeout`.
    The verb is appended to the configured `:cmd`, so a project that consumes fukan differently
-   overrides one thing rather than two; it runs placed as a capped job where the host places
-   jobs, and as it always did where it does not."
+   overrides one thing rather than two; it runs as a :fukan-check Job in a :job Enclosure capped
+   by `fukan-caps`."
   [{:keys [cmd]} worktree verb flags timeout-ms]
   ;; Under a lease of the fukan kind, taken inside the launched process: a reading waits there
   ;; for memory measured to fit it, and its budget counts the wait.

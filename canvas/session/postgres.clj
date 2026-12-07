@@ -10,7 +10,8 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.patterns.fulfilment :refer [Fulfilment]]
             [canvas.coordinator.record.state :refer [Path]]
-            [canvas.platform.process :as process]
+            [canvas.platform.enclosure :as enclosure]
+            [canvas.platform.launch :as launch]
             [canvas.platform.project :refer [ProjectName]]
             [canvas.session.service :as service]
             [canvas.session.state :as sstate]
@@ -163,12 +164,22 @@
     {:signature [:=> [:catn [:source-data-dir Path] [:target-data-dir Path]] :any]
      :delegates [template-stopped?]})
   (Operation pg-ctl-start!
-    "Start a cluster on a port, with server settings that override its postgresql.conf, placed as
-     a session — its postmaster in a scope of its own in nido-sessions.slice at rank 200,
-     uncapped — whoever started it."
+    "Start a project-wide cluster — the shared one Sessions use, the test cluster, a template — on
+     a port, with server settings that override its postgresql.conf, pg_ctl started through
+     platform-launch's start-owned! in a :session Enclosure of its own owned by its clutch's
+     :operator Owner, so its postmaster sits there, uncapped and ranked as a session, whoever
+     started it [session-services-placed-on-their-own]."
     {:signature [:=> [:catn [:bin-dir Path] [:data-dir Path] [:pg-port :int] [:log-path Path]
                             [:socket-dir [:? :any]] [:server-settings [:? [:map-of :string :any]]]] :any]
-     :delegates [pg-cmd process/place]})
+     :delegates [pg-cmd run-in-enclosure! enclosure/make launch/operator-enclosure]})
+  (Operation run-in-enclosure!
+    "Run a command in a given Enclosure through platform-launch's start-owned!, to its exit or a
+     deadline, answered as its exit and output — 124 when the deadline ended it, 127 when it did
+     not start. What it forks stays in the Enclosure past its exit, whatever ends its starter."
+    {:signature [:=> [:catn [:enclosure :map] [:env [:map-of :string :string]] [:argv [:sequential :string]]
+                            [:timeout-ms :int]]
+                 [:map [:exit :int] [:out :string] [:err :string]]]
+     :delegates [launch/start-owned! launch/argv-in launch/exit-of]})
   (Operation wait-for-tcp! "Block until a port accepts connections, or give up."
     {:signature [:=> [:catn [:pg-port :int] [:opts [:? :any]]] :any]})
   (Operation pg-ctl-stop! "Stop a cluster. True on a clean shutdown."

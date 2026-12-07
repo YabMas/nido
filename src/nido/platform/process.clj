@@ -613,6 +613,12 @@
 ;; runaway is killed among the jobs and a host-wide OOM prefers a job to the core or a session.
 ;; How a placement is made is this namespace's alone: a caller names the placement and limits it
 ;; wants and runs the prefix it is given in front of its command.
+;;
+;; No call site under src/ places through here any more: every process nido starts sits in an
+;; Enclosure, placed by its driver (`nido.platform.enclosure.systemd` builds the scope, ranks,
+;; caps and the jobs slice's ceiling) [host-protections-kept]. `place` and `adopt!` stay, unused,
+;; while the landed metrology claims (canvas/claims/metrology.clj) still name them; the factory
+;; design did not restate those claims, and retiring them is the person's call.
 
 (def jobs-slice
   "The slice every job's scope sits in. Its dash makes it `nido.slice/nido-jobs.slice`."

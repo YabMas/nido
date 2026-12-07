@@ -486,6 +486,7 @@
      :fresh-log?     start the log empty rather than appending to what earlier calls wrote
      :err-file       where stderr goes, copied from the Attempt's record once it ends
      :env            extra environment, under the adapter's
+     :caps           caps of its :job Enclosure over the class's own (`nido.platform.enclosure/make`)
      :or-operator?   with no :owner and run in no Job, open it under its clutch's :operator Owner
                      — what a person's verb does
      :quiet?         a command's output is not echoed (it is read back from :out-file)
@@ -557,7 +558,8 @@
                               (do (end! :failed nil nil)
                                   {:answer :not-started :job job :refused :host-refused :because refused})
                               (let [lkey    (launch-key stream job)
-                                    enc     (enclosure/make {:kind :job :id lkey} :job {})
+                                    enc     (enclosure/make {:kind :job :id lkey} :job
+                                                            (cond-> {} (:caps call) (assoc :caps (:caps call))))
                                     st      (binding [launch/*recorder* (recorder stream job)]
                                               (launch/start-attempt!
                                                (cond-> {:id lkey :attempt 1 :argv (vec argv)

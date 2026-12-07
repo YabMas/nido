@@ -3,7 +3,6 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.platform.process :as process]
             [canvas.platform.project :as project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
@@ -145,13 +144,12 @@
     {:signature [:=> [:catn [:project-name ProjectName]] [:vector :string]]
      :delegates [project/get-project]})
   (Operation fukan-argv
-    "The argv that runs one fukan verb over a worktree through the configured command, placed as a
-     job capped at 8G where the host places jobs, owned by the verb and that worktree. Every fukan
-     verb nido starts starts through it, the explorer's included."
+    "The argv that runs one fukan verb through the configured command. Every fukan verb nido starts
+     starts through it, the explorer's included, in a :job Enclosure capped at 8G its starter names
+     [fukan-runs-as-a-capped-job]."
     {:signature [:=> [:catn [:cmd [:sequential :string]] [:worktree :string] [:verb :string]
                             [:flags [:sequential :string]]]
-                 [:sequential :string]]
-     :delegates [process/place]})
+                 [:sequential :string]]})
   (Operation describe
     "The declared design as a document, asked of FUKAN rather than read off disk — fukan is what
      knows which vocabularies were instantiated and which nodes are the project's own.

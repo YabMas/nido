@@ -97,12 +97,49 @@
                       rt  (or (System/getenv "XDG_RUNTIME_DIR") (when uid (str "/run/user/" uid)))]
                   (and rt (.exists (io/file rt "bus")))))))
 
+(def ^:private jobs-slice-limits
+  "What every :job Enclosure together may hold: the ceiling on nido-jobs.slice, under which each
+   one's slice nests by its name. 48G is the host's 89 GB less the core (~6 GB), the sessions
+   (~25-30 GB) and about 8 GB for the desktop and kernel; past MemoryHigh the kernel throttles
+   jobs, at MemoryMax its memory-cgroup OOM picks one among them."
+  [["MemoryHigh" "40G"] ["MemoryMax" "48G"] ["MemorySwapMax" "0"]])
+
+(def ^:private job-heap-option
+  "The JVM option every process a capped :job Enclosure starts runs with, appended to any
+   JAVA_TOOL_OPTIONS it already has: a JVM sizes its default heap at a quarter of its cgroup's cap,
+   so under an 8G Enclosure that is 2 GB. At three quarters the heap fills the cap it is killed at;
+   an explicit -Xmx still wins. Only this driver sets it: only here does the JVM see the cap."
+  "-XX:MaxRAMPercentage=75")
+
+(def ^:private pre-job-heap-var
+  "Where a :job process keeps the JAVA_TOOL_OPTIONS it was started with, for a :session process
+   started beneath it to restore: \"x\" before the value when it had one, empty when it had none.
+   Set by the outermost :job process only, so a job beneath a job keeps what preceded them both."
+  "NIDO_PRE_JOB_JAVA_TOOL_OPTIONS")
+
 (defn- rank-script
   "The shell that becomes the placed command: it sets its own oom_score_adj — which the command it
-   execs keeps — then execs its arguments verbatim. A rank the kernel refuses still runs it."
-  [class]
-  (str (when-let [r (ranks class)] (str "echo " r " > /proc/self/oom_score_adj 2>/dev/null; "))
-       "exec \"$@\""))
+   execs keeps — and its JVM options, then execs its arguments verbatim. A :job one appends the
+   heap option where its Enclosure is capped; a :session one started beneath a job puts back what
+   preceded the job's, so the option sizes only JVMs a job's cap bounds. A rank the kernel refuses
+   still runs it."
+  ([class] (rank-script class true))
+  ([class capped?]
+   (str (when-let [r (ranks class)] (str "echo " r " > /proc/self/oom_score_adj 2>/dev/null; "))
+        (case class
+          :job     (when capped?
+                     (str "if [ -z \"${" pre-job-heap-var "+x}\" ]; then "
+                          pre-job-heap-var "=\"${JAVA_TOOL_OPTIONS+x}${JAVA_TOOL_OPTIONS-}\"; "
+                          "export " pre-job-heap-var "; fi; "
+                          "JAVA_TOOL_OPTIONS=\"${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }" job-heap-option "\"; "
+                          "export JAVA_TOOL_OPTIONS; "))
+          :session (str "if [ -n \"${" pre-job-heap-var "+x}\" ]; then "
+                        "if [ -n \"$" pre-job-heap-var "\" ]; then "
+                        "JAVA_TOOL_OPTIONS=\"${" pre-job-heap-var "#x}\"; export JAVA_TOOL_OPTIONS; "
+                        "else unset JAVA_TOOL_OPTIONS; fi; "
+                        "unset " pre-job-heap-var "; fi; ")
+          nil)
+        "exec \"$@\"")))
 
 (defn- wrap
   [{:keys [id class caps]} argv]
@@ -117,7 +154,7 @@
                                  (when-let [t (:tasks caps)] ["-p" (str "TasksMax=" t)]))
                     :session ["-p" "OOMPolicy=continue"]
                     :operator ["-p" "OOMPolicy=continue"])
-                  ["--" "sh" "-c" (rank-script class) "sh"]
+                  ["--" "sh" "-c" (rank-script class (some? (:memory caps))) "sh"]
                   argv))
      :env {}}))
 
@@ -129,6 +166,29 @@
     (:not-started res) {:why (str what " could not be started: " (:message res))}
     (zero? (:exit res)) {:out (:out res)}
     :else {:why (str what " exited " (:exit res) ": " (str/trim (str (:err res))))}))
+
+(defn- probe!
+  "Whether this driver encloses on this host, decided once by its launcher: nido-jobs.slice takes
+   its ceiling (`jobs-slice-limits`) and a :job scope carrying every property a :job Enclosure's
+   scope is placed with starts `true` and exits 0 within 10s, each command run through `call`. A
+   systemd-run on PATH proves no manager answers, and a systemd too old for a property would refuse
+   every job, so the probe is a placement. Answers {:encloses true} or {:why …}."
+  [call]
+  (if-not (available?)
+    {:why "no systemd-run on PATH, or no user manager's bus"}
+    (let [ceiling (answered "systemctl set-property"
+                            (call (into ["systemctl" "--user" "set-property" "--runtime" "nido-jobs.slice"]
+                                        (map (fn [[k v]] (str k "=" v)) jobs-slice-limits))
+                                  {:timeout-ms call-ms}))]
+      (if-let [why (:why ceiling)]
+        {:why why}
+        (let [r (answered "the probe scope"
+                          (call [(systemd-run) "--user" "--scope" "--quiet" "--collect"
+                                 "--slice=nido-jobs.slice" "-p" "IOAccounting=yes"
+                                 "-p" "MemorySwapMax=0" "-p" "OOMPolicy=kill" "-p" "MemoryMax=1G"
+                                 "-p" "TasksMax=8000" "--" "true"]
+                                {:timeout-ms 10000}))]
+          (if-let [why (:why r)] {:why why} {:encloses true}))))))
 
 (defn- cgroup
   "The slice's cgroup path as the user manager names it: {:cgroup path}, {:cgroup nil} for a slice
@@ -242,6 +302,7 @@
   "The operations of this driver, as the Enclosure port dispatches to them."
   {:owns?        #(boolean (re-matches id-pattern (str %)))
    :available?   available?
+   :probe!       probe!
    :capabilities capabilities
    :new-id       new-id
    :owner-of     owner-of

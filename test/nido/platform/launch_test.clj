@@ -150,3 +150,31 @@
     (is (= "prog" (peek (argv job))))
     (is ((:owns? systemd/driver) (:id job)))
     (is (not ((:owns? systemd/driver) "nido-jobs.slice")))))
+
+(deftest a-capped-job-enclosure-sizes-its-jvms-to-the-cap
+  (let [job  {:id "nido-jobs-job:x_0123456789abcdef.slice" :class :job :caps {:memory 100}
+              :owner {:kind :job :id "x"} :driver :systemd :capabilities {}}
+        sess (assoc job :id "nido-sessions-session:x_0123456789abcdef.slice" :class :session :caps {})
+        wrapped (fn [e] (str/join " " (:argv ((:wrap systemd/driver) e ["prog"]))))]
+    (is (str/includes? (wrapped job) "-XX:MaxRAMPercentage=75") "appended to the JAVA_TOOL_OPTIONS a job runs with")
+    (is (not (str/includes? (wrapped (assoc job :caps {})) "MaxRAMPercentage")) "an uncapped one sizes nothing")
+    (is (str/includes? (wrapped sess) "NIDO_PRE_JOB_JAVA_TOOL_OPTIONS")
+        "a session started beneath a job puts back what preceded the job's option")
+    (testing "the script runs: a job appends, a session beneath it restores"
+      (let [run (fn [e cmd env] (:out (launch/sh! {:timeout-ms 5000 :env env}
+                                                  (concat (drop-while #(not= "sh" %) (:argv ((:wrap systemd/driver) e ["sh" "-c" cmd])))))))
+            ;; the wrapped argv after systemd-run's own: sh -c <rank script> sh <argv…>
+            jobbed (run job "echo \"$JAVA_TOOL_OPTIONS|${NIDO_PRE_JOB_JAVA_TOOL_OPTIONS-unset}\"" {"JAVA_TOOL_OPTIONS" "-Da=1"})]
+        (is (= "-Da=1 -XX:MaxRAMPercentage=75|x-Da=1\n" jobbed))))))
+
+(deftest the-systemd-probe-encloses-only-where-its-scope-ran
+  (let [calls (atom [])
+        call  (fn [answer] (fn [argv _] (swap! calls conj argv) (answer argv)))]
+    (with-redefs-fn {#'systemd/available? (constantly true)}
+      (fn []
+        (is (= {:encloses true} ((:probe! systemd/driver) (call (constantly {:exit 0 :out "" :err ""})))))
+        (is (some #(and (= "set-property" (nth % 2 nil)) (some #{"MemoryMax=48G"} %)) @calls)
+            "the jobs' slice takes its ceiling first")
+        (is (some #(some #{"true"} %) @calls) "then a scope carrying every :job property runs `true`")
+        (is (:why ((:probe! systemd/driver) (call (fn [argv] (if (some #{"true"} argv) {:timed-out true} {:exit 0 :out "" :err ""})))))
+            "a probe scope that does not answer within 10s declines the driver")))))

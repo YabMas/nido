@@ -71,26 +71,21 @@
         (is (= "continue" (:oom-policy (second (first @installed))))))
       (finally (babashka.fs/delete-tree root)))))
 
-(deftest an-upgrade-reaches-a-runs-scope-whatever-its-name-form
+(deftest an-upgrade-reaches-whatever-sits-in-a-jobs-enclosure
   (let [reached? @#'nido-core/upgrade-reached
         jobs "/user.slice/u/user@1000.service/nido.slice/nido-jobs.slice/"]
-    (is (reached? (str jobs (nido.platform.process/scope-name {:kind :run :parts ["p/ws" "t" "1"]}))))
-    (is (reached? (str jobs (nido.platform.process/scope-name {:kind :run :parts [(apply str (repeat 300 "w")) "t" "1"]})))
-        "a run's scope in the shortened form")
-    (is (reached? (str jobs "nido-run-0123456789abcdef.scope"))
-        "a run's scope named before scopes carried their owner, which a release older than this one placed")
-    (is (not (reached? (str jobs (nido.platform.process/scope-name {:kind :fukan :parts ["check" "/w"]})))))
-    (is (not (reached? (str jobs "nido-fukan-0123456789abcdef0123456789abcdef.scope"))))))
+    (is (reached? (str jobs "nido-jobs-job:p\\x2fws_0123456789abcdef.slice/nido-in-0123456789abcdef.scope"))
+        "a Job's Enclosure, whose cap or end would reach a session sitting in it")
+    (is (reached? (str jobs (nido.platform.process/scope-name {:kind :run :parts ["p/ws" "t" "1"]})))
+        "a job scope an older release placed")
+    (is (reached? (str "/user.slice/u/user@1000.service/app.slice/" (:unit (clutch/service-name :core)) ".service")))
+    (is (reached? (str "/user.slice/u/user@1000.service/app.slice/" (:unit (clutch/service-name :intake)) ".service")))))
 
-(deftest an-upgrade-moves-a-session-out-of-an-older-releases-unnamed-scope
+(deftest an-upgrade-leaves-a-process-already-in-a-session-enclosure
   (let [reached? @#'nido-core/upgrade-reached
         sessions "/user.slice/u/user@1000.service/nido.slice/nido-sessions.slice/"]
-    (is (reached? (str sessions "nido-pg-0123456789abcdef0123456789abcdef.scope"))
-        "a postmaster an older release placed: its name names no cluster, so it is adopted under the one its record names")
-    (is (reached? (str sessions "nido-session-0123456789abcdef0123456789abcdef.scope")))
-    (is (not (reached? (str sessions (nido.platform.process/scope-name {:kind :pg :parts ["shared" "brian"]}))))
-        "a scope already named for its owner stays where it is")
-    (is (not (reached? (str sessions (nido.platform.process/scope-name {:kind :service :parts ["brian--a" "repl"]})))))))
+    (is (not (reached? (str sessions "nido-sessions-session:brian\\x2fa_0123456789abcdef.slice/nido-in-0123456789abcdef.scope"))))
+    (is (not (reached? "/user.slice/u/user@1000.service/app.slice/somebody.scope")))))
 
 (deftest an-upgrade-first-adopts-a-live-sessions-process-out-of-what-it-reaches
   (let [home (str (java.nio.file.Files/createTempDirectory "upgrade-home" (make-array java.nio.file.attribute.FileAttribute 0)))
@@ -99,22 +94,22 @@
         orig nido.platform.process/cgroup-of
         put! (fn [rel s] (let [f (java.io.File. (str home "/" rel))] (.mkdirs (.getParentFile f)) (spit f s)))]
     (try
-      (put! "state/brian--a/session.edn" (pr-str {:service-states {:repl {:pid (.pid reached)}}}))
-      (put! "state/brian--b/session.edn" (pr-str {:service-states {:repl {:pid (.pid elsewhere)}}}))
+      (put! "state/brian--a/session.edn" (pr-str {:project-name "brian" :service-states {:repl {:pid (.pid reached)}}}))
+      (put! "state/brian--b/session.edn" (pr-str {:project-name "brian" :service-states {:repl {:pid (.pid elsewhere)}}}))
       (with-redefs [nido.platform.process/cgroup-of
                     (fn [p] (let [real (orig p)]
-                              (cond (= :service (:kind (nido.platform.process/scope-owner (str real)))) real
+                              (cond (and real (str/includes? (str real) "/nido-sessions.slice/")) real
                                     (= p (.pid reached)) (str "/user.slice/u/user@1000.service/app.slice/"
                                                              (:unit (clutch/service-name :intake)) ".service")
                                     :else "/user.slice/u/user@1000.service/app.slice/somebody.scope")))]
         (let [tried (nido-core/adopt-live-sessions! {:home home})]
           (is (= [(.pid reached)] (mapv :pid tried)) "only a process the upgrade reaches is tried")
-          (when (nido.platform.process/host-systemd-run)
+          (when (= :systemd (:driver (nido.platform.enclosure/make {:kind :operator :id "x"} :session {})))
             (is (= [(.pid reached)] (:adopted (first tried))))
-            (is (str/includes? (orig (.pid reached)) "/nido-sessions.slice/"))
-            (is (= {:kind :service :parts ["brian--a" "repl"]}
-                   (nido.platform.process/scope-owner (orig (.pid reached))))
-                "adopted into a scope named for the service its session record claims")
+            (is (str/includes? (orig (.pid reached)) (str "/" (:scope (first tried)) "/")))
+            (is (= {:class :session :owner {:kind :session :id (nido.core.client/session-key "brian" "brian--a")}}
+                   (nido.platform.enclosure/owner-of (:scope (first tried))))
+                "adopted into a :session Enclosure owned by the Session its record names")
             (is (= "200" (str/trim (slurp (str "/proc/" (.pid reached) "/oom_score_adj"))))))))
       (finally (.destroy reached) (.destroy elsewhere)))))
 

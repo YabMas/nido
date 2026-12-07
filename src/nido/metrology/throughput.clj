@@ -32,6 +32,7 @@
    [nido.metrology.store :as store]
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.process :as proc]))
 
 (def ^:private hour-ms 3600000)
@@ -46,13 +47,17 @@
 (def ^:private jobs-slice "nido-jobs.slice")
 
 (def ^:private job-owner-kinds
-  "The owners a scope is placed for in the jobs slice (`proc/place :job`): a core run, a headless
-   agent, a fukan reading. A session service and a Postgres cluster are placed in the sessions
-   slice."
+  "The owners a scope was placed for in the jobs slice before every Job ran in an Enclosure: a
+   core run, a headless agent, a fukan reading — read only from history metrology still holds."
   #{:run :agent :fukan})
 
-(defn- job-scope? [unit]
-  (boolean (and unit (or (proc/run-scope? unit) (job-owner-kinds (:kind (proc/scope-owner unit)))))))
+(defn- job-scope?
+  "Whether `unit` is a :job Enclosure — its class read back from its id by the Enclosure port — or
+   a job scope an older release placed, read from its name."
+  [unit]
+  (boolean (and unit (or (= :job (:class (enclosure/owner-of (str unit))))
+                         (proc/run-scope? unit)
+                         (job-owner-kinds (:kind (proc/scope-owner unit)))))))
 
 (defn- service-unit? [unit] (boolean (re-matches #"nido-.*\.service" (str unit))))
 

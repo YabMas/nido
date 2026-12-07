@@ -372,17 +372,16 @@
 
 (deftest every-fukan-verb-runs-as-a-job-capped-at-8g
   (let [wt (worktree-with {"canvas/bands.clj" "(ns canvas.bands)"})
-        asked (atom nil)]
+        asked (atom nil)
+        orig design/*runner*]
     (try
-      (with-redefs [project/get-project (constantly {:design {:cmd (answering "{:violations []}" 0)}})
-                    nido.platform.process/place (fn [placement limits owner]
-                                                  (reset! asked [placement limits owner])
-                                                  ["env" "PLACED=1"])]
-        (is (= :satisfied (:status (design/check "p" wt))))
-        (is (= :job (first @asked)))
-        (is (= "8G" (:memory-max (second @asked)) design/fukan-memory-max))
-        (is (= {:kind :fukan :parts ["check" (str wt)]} (nth @asked 2))
-            "owned by the verb and the worktree it reads"))
+      (with-redefs [project/get-project (constantly {:design {:cmd (answering "{:violations []}" 0)}})]
+        (binding [design/*runner* (fn [argv opts] (reset! asked [argv opts]) (orig argv opts))]
+          (is (= :satisfied (:status (design/check "p" wt))))
+          (is (= {:memory (* 8 1024 1024 1024)} (:caps (second @asked)) design/fukan-caps)
+              "its Job's :job Enclosure is capped at 8G")
+          (is (not-any? #(re-find #"systemd-run" (str %)) (first @asked))
+              "the argv places nothing itself: the Enclosure's driver does")))
       (finally (fs/delete-tree wt)))))
 
 (deftest a-fukan-verb-killed-by-a-signal-is-undecidable

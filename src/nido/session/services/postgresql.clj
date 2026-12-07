@@ -4,6 +4,7 @@
    [clojure.string :as str]
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.context :as ctx]
@@ -245,14 +246,33 @@
           (f)
           (admission/admitted-start :session-start {} (fn [] (binding [*start-leased?* true] (f)))))))))
 
-(defn- cluster-owner
-  "The owner a cluster's scope is placed for: {:kind :pg :parts [<home> <id>]}, read off
-   `data-dir`, which every cluster nido runs keeps at <nido home>/<home>/<id>/pg-data — home one
-   of state (id: the instance), shared, templates or test-pg (id: the project)."
-  [data-dir]
-  (let [d (fs/absolutize (fs/path (str data-dir)))
-        id (fs/parent d)]
-    {:kind :pg :parts [(str (fs/file-name (fs/parent id))) (str (fs/file-name id))]}))
+(def ^:private pg-ctl-start-ms
+  "How long `pg_ctl start -w` may take before its start is ended: its own wait is 60s."
+  (* 5 60 1000))
+
+(defn ^{:malli/schema [:=> [:cat :map [:map-of :string :string] [:sequential :string] :int]
+                        [:map [:exit :int] [:out :string] [:err :string]]]}
+  run-in-enclosure!
+  "Run `argv` with `env` added to its environment in `enclosure` through platform-launch's
+   start-owned!, to its exit or `timeout-ms`, as {:exit :out :err} — exit 124 when the deadline
+   ended it, 127 when it did not start, each with why on :err. What it forks stays in the
+   Enclosure past its exit, whatever ends this one."
+  [enclosure env argv timeout-ms]
+  (let [sp (launch/start-owned! enclosure (launch/argv-in nil env argv)
+                                {:in :kept :out :pipe :err :pipe} :enclosure)]
+    (if-not (:started sp)
+      {:exit 127 :out "" :err (str "could not be started: " (:because sp))}
+      (let [out (future (slurp (:out sp) :encoding "UTF-8"))
+            err (future (slurp (:err sp) :encoding "UTF-8"))
+            ph  (.orElse (java.lang.ProcessHandle/of (:pid sp)) nil)
+            ended (when ph (deref (.onExit ^java.lang.ProcessHandle ph) timeout-ms nil))]
+        (if (and ph (nil? ended))
+          (do (.destroyForcibly ^java.lang.ProcessHandle ph)
+              {:exit 124 :out "" :err (str (first argv) " did not end within " timeout-ms " ms")})
+          (let [x (loop [n 0]
+                    (let [e (:exit (launch/exit-of (str (:enclosure sp) "/" (:pid sp))))]
+                      (if (or (int? e) (> n 50)) e (do (Thread/sleep 20) (recur (inc n))))))]
+            {:exit (if (int? x) x 1) :out (deref out 5000 "") :err (deref err 5000 "")}))))))
 
 (defn- start-postmaster!
   "Run pg_ctl start, waiting until the postmaster accepts connections."
@@ -264,21 +284,20 @@
    ;; spawns from launchd have a minimal env (Stage 4 plist) and trigger this;
    ;; setting locale explicitly here protects every caller regardless of
    ;; ambient env. en_US.UTF-8 is a safe, ubiquitous macOS default.
-   ;; Placed as a session (`nido.platform.process/place`): the postmaster pg_ctl forks stays in
-   ;; a scope of its own in nido-sessions.slice at rank 200, uncapped, whoever started it, owned
-   ;; by the cluster (`cluster-owner`), so its home and id are read back from the scope's name.
-   ;; pg_ctl itself is a bounded call; the postmaster it forks leaves the call's tree for the
-   ;; scope `place` names, so the call's end never ends it.
-   (let [result (launch/sh! {:timeout-ms (* 5 60 1000)
-                             :env {"LC_ALL" "en_US.UTF-8"
-                                   "LANG"   "en_US.UTF-8"}}
-                       (concat (proc/place :session {} (cluster-owner data-dir))
-                               [(pg-cmd bin-dir "pg_ctl")
-                                "start" "-D" data-dir
-                                "-l" log-path
-                                "-o" (str "-p " pg-port " -k " socket-dir " -h 127.0.0.1"
-                                          (apply str (for [[k v] server-settings] (str " -c " k "=" v))))
-                                "-w"]))]
+   ;; A project-wide cluster — the shared one Sessions use, the test cluster, a template — is no
+   ;; Session's: pg_ctl starts in a :session Enclosure of its own owned by its clutch's operator,
+   ;; so the postmaster it forks sits there, uncapped and ranked as a session, whoever started it,
+   ;; and outlives pg_ctl's exit [session-services-placed-on-their-own].
+   (let [enc    (enclosure/make (:owner (launch/operator-enclosure)) :session {})
+         result (run-in-enclosure!
+                 enc {"LC_ALL" "en_US.UTF-8" "LANG" "en_US.UTF-8"}
+                 [(pg-cmd bin-dir "pg_ctl")
+                  "start" "-D" (str data-dir)
+                  "-l" (str log-path)
+                  "-o" (str "-p " pg-port " -k " socket-dir " -h 127.0.0.1"
+                            (apply str (for [[k v] server-settings] (str " -c " k "=" v))))
+                  "-w"]
+                 pg-ctl-start-ms)]
      (when-not (zero? (:exit result))
        ;; pg_ctl writes "could not start server" to stderr but the actual
        ;; FATAL line is in log-path — slurp it so callers see the real reason.

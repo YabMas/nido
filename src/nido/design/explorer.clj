@@ -12,6 +12,7 @@
             [clojure.string :as str]
             [nido.design.check :as design]
             [nido.platform.admission :as admission]
+            [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]
             [nido.platform.process :as proc]))
 
@@ -37,10 +38,10 @@
    kind, held for the process's life. It listens on a port platform-process picked for it in the
    clutch's band and holds in the port ledger until the process ends — it exits, `stop!` destroys
    it or this JVM shuts down — or fails to launch, passed as fukan's --port, so two
-   explorers, or an explorer and another server, never contend for one. It runs placed as a capped
-   job, as every fukan verb does (`nido.design.check/fukan-argv`). It is an owned process, started
-   through platform-launch's start-owned! in its clutch's operator Enclosure, and dies with this
-   one."
+   explorers, or an explorer and another server, never contend for one. It is an owned process,
+   started through platform-launch's start-owned! in a :job Enclosure of its own owned by its
+   clutch's operator and capped as every fukan verb is (`nido.design.check/fukan-caps`), and dies
+   with this one."
   [project-name dir]
   (when-let [{:keys [cmd spec-dirs]} (design/design-of project-name dir)]
     (let [owner  (str "explorer:" (name project-name) ":" dir)
@@ -53,7 +54,8 @@
                   :fukan (vec (design/fukan-argv cmd (str dir) "explore"
                                                  ["--spec-dirs" (str/join "," spec-dirs)
                                                   "--port" (str port)])))
-          sp     (try (launch/start-owned! (launch/operator-enclosure)
+          sp     (try (launch/start-owned! (enclosure/make (:owner (launch/operator-enclosure)) :job
+                                                           {:caps design/fukan-caps})
                                            ;; in `dir`, which the configured command reads its
                                            ;; deps from
                                            (into ["sh" "-c" "cd \"$0\" && exec \"$@\"" (str dir)] argv)

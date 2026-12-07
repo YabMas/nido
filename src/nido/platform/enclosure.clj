@@ -29,12 +29,47 @@
   (or (some (fn [[k d]] (when ((:owns? d) id) k)) drivers)
       (throw (ex-info (str "No Enclosure driver made the id " (pr-str id)) {:enclosure id}))))
 
+(defonce ^:private call-port
+  ;; The bounded call the host's probe runs through: platform-launch's call!, handed over when the
+  ;; launcher loads (`bind-call!`), so no driver and not this port needs an edge back to it.
+  (atom nil))
+
+(defn ^{:malli/schema [:=> [:cat fn?] :nil]}
+  bind-call!
+  "Hand the port the bounded call its host probe runs through — platform-launch's call!, which the
+   launcher hands over as it loads."
+  [call]
+  (reset! call-port call)
+  nil)
+
+(defn- systemd-host? [] (boolean ((:available? systemd/driver))))
+
+(defn- decide-host
+  "Which driver encloses on this host, probed once per process through `call`: systemd's only
+   where its probe scope ran (`no-manager-no-scope`), the userland one everywhere else. Logs one
+   line naming the driver it chose, and, where systemd's was declined, why."
+  [call]
+  (let [{:keys [encloses why]} (if call ((:probe! systemd/driver) call) {:why "no bounded call to probe with"})
+        k (if encloses :systemd :darwin)]
+    (binding [*out* *err*]
+      (println (str "nido launcher: encloses with " (name k) " ("
+                    (name (get-in drivers [k :capabilities :enforcement] :none)) " enforcement)"
+                    (when (and why (systemd-host?)) (str "; systemd declined: " why))))
+      (flush))
+    k))
+
+(defonce ^:private host (atom nil))
+
 (defn- host-driver
-  "The driver that encloses on this host: systemd's where a user manager runs one (Linux with
-   systemd-run on PATH and a user bus), the userland one everywhere else. Decided without running
-   a command."
+  "The driver that encloses on this host, decided once per process by `decide-host` once the
+   launcher has handed over its bounded call: systemd's where a user manager runs a probe scope,
+   the userland one everywhere else. Before that — a process that makes an Enclosure value it
+   starts nothing in — read from whether a user manager is there, and not kept."
   []
-  (if ((:available? systemd/driver)) :systemd :darwin))
+  (or @host
+      (if-let [c @call-port]
+        (locking host (or @host (reset! host (decide-host c))))
+        (if (systemd-host?) :systemd :darwin))))
 
 (defn- impl [driver op]
   (or (get-in drivers [driver op])

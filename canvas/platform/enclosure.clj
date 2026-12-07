@@ -67,6 +67,13 @@
      Capabilities that driver gives it. Builds a value; runs no command. The port's own, so that
      which driver encloses and what it can promise stay hidden from whoever asks for one."
     {:signature [:=> [:catn [:owner :map] [:class [:enum :job :session :operator]] [:opts :map]] Enclosure]})
+  (Operation bind-call!
+    "Hand the port the bounded call — platform-launch's call!, handed over as the launcher loads —
+     through which it probes, once per process, which driver encloses on this host: systemd's only
+     where a probe scope carrying every property a :job Enclosure is placed with runs `true` within
+     10s, the userland driver everywhere else, one line naming the driver it chose logged
+     [no-manager-no-scope]."
+    {:signature [:=> [:catn [:call fn?]] :nil]})
   (Operation wrap
     "The argv and environment that start `argv` inside `enclosure`; it runs no command."
     {:signature [:=> [:catn [:enclosure Enclosure] [:argv [:sequential :string]]]
