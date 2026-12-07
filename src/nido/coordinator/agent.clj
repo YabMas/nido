@@ -109,21 +109,25 @@
   [out line-fn degenerate]
   (let [line (StringBuilder.) seg (StringBuilder.) asked-at (volatile! 0) why (volatile! nil)]
     {:feed!  (fn [^String chunk]
+               ;; line by line, not character by character: an interpreted loop over a listing of
+               ;; megabytes takes longer than stopping the watch waits for it
                (when-not @why
                  (let [sb (StringBuilder.)]
                    (loop [i 0]
-                     (when (and (< i (count chunk)) (not @why))
-                       (let [c (.charAt chunk i)]
-                         (if (= c \newline)
-                           (let [l (str line)]
+                     (when-not @why
+                       (let [nl (.indexOf chunk "\n" (int i))]
+                         (if (neg? nl)
+                           (let [rest (subs chunk i)] (.append line rest) (.append seg rest))
+                           (let [piece (subs chunk i nl)
+                                 _     (do (.append line piece) (.append seg piece))
+                                 l     (str line)]
                              (.append sb (str (line-fn l) "\n"))
                              (.setLength line 0)
                              (if-let [w (when degenerate (degenerate (str seg)))]
                                (vreset! why w)
                                (do (if (str/blank? l) (.append seg \newline) (.setLength seg 0))
-                                   (vswap! asked-at min (.length seg)))))
-                           (do (.append line c) (.append seg c))))
-                       (recur (inc i))))
+                                   (vswap! asked-at min (.length seg))))
+                             (recur (inc nl)))))))
                    (when (and (not @why) degenerate (>= (- (.length seg) @asked-at) watch-every))
                      (if-let [w (degenerate (str seg))] (vreset! why w) (vreset! asked-at (.length seg))))
                    (when (pos? (.length sb)) (out (str sb)))))
@@ -367,38 +371,49 @@
    `*poll-ms*` hand `feed!` what its output gained, and interrupt `awaiting` — which ends the
    Attempt with its tree — when its output turns degenerate (setting `degenerate`) or the core
    reads the Job cancelled, its owner having ended (setting `cancelled`). Answers a fn that stops
-   the watch and hands `feed!` the rest of the output."
+   the watch and hands `feed!` the rest of the output; once it returns `feed!` is not called again."
   [k job ^Thread awaiting feed! degenerate cancelled]
   (let [stop?  (volatile! false)
         seen   (volatile! 0)
+        done?  (volatile! false)
+        lock   (Object.)
         lkey   (launch-key k job)
-        drain! (fn []
-                 (let [out (or (:stdout (launch/kept-record lkey 1)) "")]
-                   (when (> (count out) @seen)
-                     (let [chunk (subs out @seen)]
-                       (vreset! seen (count out))
-                       (when-let [why (feed! chunk)]
-                         (when (compare-and-set! degenerate nil why) (.interrupt awaiting)))))))
-        t (doto (Thread. ^Runnable
+        ;; One drain at a time, and none once the last has run: the follower is not safe to feed
+        ;; from two threads, and what its caller flushes and reads after the stop must be whole.
+        drain! (fn [last?]
+                 (locking lock
+                   (when-not @done?
+                     (when last? (vreset! done? true))
+                     (let [out (or (:stdout (launch/kept-record lkey 1)) "")]
+                       (when (> (count out) @seen)
+                         (let [chunk (subs out @seen)]
+                           (vreset! seen (count out))
+                           (when-let [why (feed! chunk)]
+                             (when (compare-and-set! degenerate nil why) (.interrupt awaiting)))))))))
+        _ (doto (Thread. ^Runnable
                          (fn []
                            (loop [n 0]
                              (when-not @stop?
-                               (try (drain!)
+                               (try (drain! false)
                                     ;; the Job read back every fifth pass: its owner's end cancels it
                                     (when (zero? (mod n 5))
                                       (let [t (job-of k job)]
-                                        (when (and (map? t) (= :cancelled (:status t))
-                                                   (compare-and-set! cancelled false true))
-                                          (.interrupt awaiting))))
+                                        (when (and (map? t) (= :cancelled (:status t)))
+                                          ;; never once stopped: the awaiting thread is past it
+                                          (locking lock
+                                            (when (and (not @done?) (compare-and-set! cancelled false true))
+                                              (.interrupt awaiting))))))
                                     (catch Throwable _ nil))
                                (try (Thread/sleep (long *poll-ms*)) (catch InterruptedException _ nil))
                                (recur (inc n)))))
                          (str "nido-follow-" job))
             (.setDaemon true) (.start))]
-    ;; Stopping is never cut short by an interrupt meant for the awaiting thread.
-    (fn [] (vreset! stop? true) (.interrupt t)
-      (try (.join t 5000) (catch InterruptedException _ nil))
-      (try (drain!) (catch Throwable _ nil)))))
+    ;; The watching thread is neither interrupted nor joined: an interrupt landing in its drain
+    ;; would lose what that drain had taken, and a join gives up. The last drain waits for any drain
+    ;; still running, and after it the watch feeds and interrupts nothing; the thread ends at its
+    ;; next pass.
+    (fn [] (vreset! stop? true)
+      (try (drain! true) (catch Throwable _ nil)))))
 
 (defn- answer-of
   "The JobAnswer for client Job `job` whose Attempt ended as `outcome` with `report`, nido having
@@ -585,11 +600,13 @@
                                         cancelled  (atom false)
                                         lapsed     (atom false)
                                         me         (Thread/currentThread)
+                                        ;; the caller's, whichever thread the output is fed on
+                                        caller-out *out*
                                         sink       (fn [^String x]
                                                      (when log-path (spit log-path x :append true))
                                                      ;; a command's output is its caller's to see
                                                      (when (and command? (not (:quiet? call)))
-                                                       (print x) (flush)))
+                                                       (binding [*out* caller-out] (print x) (flush))))
                                         {:keys [feed! flush!]} (follower sink (or line identity)
                                                                          (:degenerate caller))
                                         stop-watch (watch! stream job me feed! degenerate cancelled)

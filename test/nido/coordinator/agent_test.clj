@@ -403,6 +403,37 @@
     (followed "abc\n" #(do (swap! asked conj %) nil))
     (is (= ["abc"] @asked) "a completed line is asked about once, not doubled")))
 
+(deftest a-stopped-watch-hands-on-the-output-once-and-is-done
+  ;; A feed can still be running when the watch is stopped — a listing of megabytes took 5.4 s to
+  ;; feed under load, and a feed blocks on its sink. Stopping waits for it and hands on the rest
+  ;; once; it neither interrupts the feed (which threw away the chunk it had taken) nor drains past
+  ;; it, and nothing is fed after the stop has answered — so what the caller then flushes and reads
+  ;; is the whole output, never a fragment the watcher is still writing. Fails on a stop that
+  ;; interrupts and joins the watching thread: the feed below is interruptible.
+  (let [out     (str (apply str (repeat 40 "x")) "\n" (apply str (repeat 40 "y")))
+        fed     (StringBuilder.)
+        feeding (atom 0)
+        after   (atom 0)
+        stopped (atom false)
+        feed!   (fn [^String chunk]
+                  (swap! feeding inc)
+                  (try
+                    (when @stopped (swap! after inc))
+                    (Thread/sleep 1500)                 ; blocked, as a feed writing its sink is
+                    (locking fed (.append fed chunk))
+                    nil
+                    (finally (swap! feeding dec))))]
+    (with-redefs [nido.platform.launch/kept-record (fn [_ _] {:stdout out})
+                  agent/job-of                     (fn [_ _] {:status :running})]
+      (let [stop (#'agent/watch! "s" "j" (Thread/currentThread) feed! (atom nil) (atom false))]
+        (Thread/sleep 300)
+        (stop)
+        (reset! stopped true)
+        (is (zero? @feeding) "no feed is still running once the stop has answered")
+        (Thread/sleep 400)
+        (is (zero? @after) "nothing is fed after the stop has answered")
+        (is (= out (str fed)) "the output is handed on whole, once")))))
+
 (deftest a-running-codex-that-runs-to-whitespace-is-stopped
   ;; Through the real record: the watch, not the budget, ends a reply that never stops.
   (with-home [tmp "r1"]
