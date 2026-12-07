@@ -63,15 +63,14 @@
     },
     "kept": {
       "type": "array",
-      "description": "What is still the person's to decide. Questions about the same decision are ONE entry, listing every id it merges; the person reads each id's own words.",
+      "description": "What is still the person's to decide. Questions about the same decision are ONE entry, listing every id it merges; the person is asked it in the words of the one id you name under asked_as.",
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
           "questions",
           "claim",
-          "options",
-          "recommended"
+          "asked_as"
         ],
         "properties": {
           "questions": {
@@ -85,16 +84,9 @@
             "type": "string",
             "description": "The id of the claim the decision is about, or the empty string when it is about none."
           },
-          "options": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The ids, among questions, that are not questions but the answers this entry's question offers — its alternatives, the person clicks one. An empty array when every id is a question."
-          },
-          "recommended": {
+          "asked_as": {
             "type": "string",
-            "description": "The id, among options, that the words shown mark recommended, or the empty string when none does."
+            "description": "The id, among questions, whose question, context and options the person is asked this entry in — the one that states the decision best. You write no words of your own."
           }
         }
       }

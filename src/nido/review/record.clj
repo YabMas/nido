@@ -5029,17 +5029,10 @@
        "  ordered — an entry of theirs decides the question as a change the design does not\n"
        "            yet carry. The amender applies it; the person is not asked. Name the entry.\n"
        "  kept    — still theirs to decide. Questions about the SAME decision are one kept\n"
-       "            entry listing every id it merges. The person reads each id's words as\n"
-       "            shown below: you write none of your own.\n"
-       "            Where some of a kept entry's ids are not questions but the answers its\n"
-       "            question offers (an alternative such as \"Replace only a matching wait.\"),\n"
-       "            list those ids under options — two to " report/authoring-branch-cap " — and, where the\n"
-       "            words shown mark one of them recommended, its id as recommended (else the\n"
-       "            empty string). An option's first sentence is its label and its words whole\n"
-       "            its summary: list an id there only when that sentence states the answer it\n"
-       "            gives, readable on its own as the person's reply, and the rest says what\n"
-       "            taking it means. The person clicks one or writes their own words. An entry\n"
-       "            whose ids are all questions has no options (an empty array).\n"
+       "            entry listing every id it merges. Name under asked_as the one of its ids\n"
+       "            whose question, context and options the person is asked it in — the one\n"
+       "            that states the decision best. You write none of your own words, and join\n"
+       "            none: the person reads that one id's words as shown below.\n"
        "Judge by substance, not wording: an answer settles a question it shares no words with.\n"
        "Only the person's entries below settle or order a question; a design the review loop\n"
        "wrote is not their word. A question whether the design or the goal gives way — the\n"
@@ -5048,8 +5041,12 @@
        "entry of theirs that is not a design, saying which gives way, settles or orders it;\n"
        "else keep it. Account for every id exactly once.\n\n"
        "THE QUESTIONS:\n"
-       (str/join (for [{:keys [id claim text]} questions]
-                   (str "  " id (when-not (str/blank? (str claim)) (str " [" claim "]")) ": " text "\n")))
+       (str/join (for [{:keys [id claim text context options]} questions]
+                   (str "  " id (when-not (str/blank? (str claim)) (str " [" claim "]")) ": " text "\n"
+                        (when-not (str/blank? (str context)) (str "      context: " context "\n"))
+                        (str/join (for [{:keys [label summary recommended?]} options]
+                                    (str "      option" (when recommended? " (recommended)") ": " label
+                                         " — " summary "\n"))))))
        (when-let [orders (seq (:orders-standing answers))]
          (str "\nALREADY ORDERED BY AN EARLIER STOP — each a question a stop read the person's answer as\n"
               "deciding, which the amender then applies without asking them. A question above about the\n"
@@ -5067,66 +5064,35 @@
                        (str "  entry " n " (" (name kind) "): " (str/replace (str text) #"\n" "\n    ") "\n")))
            "  (none)\n"))))
 
-(defn- option-label
-  "The label of a branch whose words are `text`, a judge's alternative: its first sentence, a
-   closing full stop dropped — the answer the alternative gives, before what taking it means."
-  [text]
-  (let [t (str/trim (str text))
-        s (or (second (re-find #"^(.+?[.?!])(?:\s|$)" t)) t)]
-    (str/trim (str/replace s #"\.$" ""))))
-
-(defn- kept-options
-  "The branches of one kept entry, from the ids its reconciling read named as its options (`opts`)
-   and the one it named recommended (`recommended`): each the judge's own words for that id in
-   `text-of` — its first sentence the label (`option-label`), its words whole the summary — as
-   blocker branches {:label :summary :recommended?}, each as [<id> <branch>]. Nil when they are
-   not a choice a person can click: fewer than two or more than the authoring cap, an id not among
-   the entry's `ids` or without words, a label that does not state an answer (a bare letter,
-   'Option B'), two labels alike, or every id of the entry an option, which leaves no question to
-   answer. Never all or nothing for the question: a set that does not hold that shape leaves the
-   question asked in words, its alternatives with it."
-  [opts recommended ids text-of]
-  (let [ids  (set ids)
-        os   (when (sequential? opts) (mapv #(str/trim (str/replace (str %) #"^\[|\]$" "")) opts))
-        os   (when (and (seq os) (every? ids os) (apply distinct? os) (< (count os) (count ids)))
-               (mapv (fn [id]
-                       (let [t (str/trim (str (text-of id)))]
-                         (when-not (str/blank? t)
-                           [id (cond-> {:label (option-label t) :summary t}
-                                 (= id (str/trim (str recommended))) (assoc :recommended? true))])))
-                     os))
-        bs   (mapv second os)]
-    (when (and (seq os)
-               (<= 2 (count os) report/authoring-branch-cap)
-               (every? some? os)
-               (not-any? #(or (str/blank? (:label %))
-                              (re-matches #"(?i)(option\s+)?[a-z0-9][.)]?" (:label %)))
-                         bs)
-               (apply distinct? (map (comp str/lower-case :label) bs)))
-      os)))
+(def ^:private question-words
+  "The parts a question is asked in, beside its :id and :claim: the words a judge posed it in
+   (`posed-question`) — :text, :context, :options — and :posed, whether a judge posed them under
+   that rule. What a reconciling read keeps and a stop asks, carried whole and never rewritten."
+  [:text :context :options :posed])
 
 (defn- kept-entry
-  "One kept entry of a reconciling read's answer `k`, rendered from `text-of`, the words its
-   questions were shown in: :text the words of its ids that are not its options, in the order
-   it lists them, and :options its branches (`kept-options`). The read writes no words; what the
-   person reads is the judges' own."
-  [k text-of]
+  "One kept entry of a reconciling read's answer `k`, asked in the words of the one of its ids the
+   read names under asked_as — `words-of` that id's question, its parts (`question-words`) taken
+   whole: {:questions [<id>…] :claim :text :context? :options? :posed?}. The read writes no words
+   and joins none; a merged entry is asked as one id's question, never as several's. Nil where it
+   names no id it merges — an entry of one id is asked as that one."
+  [k words-of]
   (let [slug #(str/trim (str/replace (str %) #"^\[|\]$" ""))
         ids  (mapv slug (:questions k))
-        os   (kept-options (:options k) (:recommended k) ids text-of)
-        opt? (into #{} (map first) os)]
-    (cond-> {:questions ids :claim (not-empty (str/trim (str (:claim k))))
-             :text (str/join "\n\n" (keep #(not-empty (str/trim (str (text-of %)))) (remove opt? ids)))}
-      os (assoc :options (mapv second os)))))
+        as   (let [a (slug (:asked_as k))]
+               (cond (some #{a} ids)    a
+                     (= 1 (count ids)) (first ids)))]
+    (when as
+      (merge {:questions ids :claim (not-empty (str/trim (str (:claim k))))}
+             (select-keys (words-of as) question-words)))))
 
 (defn- parse-reconciled
   "The reconciling read's answer `json` held to `questions` and the person's entries `theirs`: the
    reconciled set, or {:outcome :unreconciled :why} when it does not account for every question
    exactly once, or settles or orders one by an entry that is not the person's. A settlement's
    :applied-in that names no design entry `answers` holds on the chain is dropped (`applied-in-of`).
-   A kept entry is rendered from the questions' own words (`kept-entry`): the read names ids, and
-   which of them are a question's answers, never words of its own. Options that do not hold a
-   choice's shape are asked in words, never dropped, and never fail the read."
+   A kept entry is asked in the words of the one of its ids the read names (`kept-entry`): the
+   read names ids, never words of its own. A kept entry naming no id it merges is no set."
   ([json questions theirs design-seq] (parse-reconciled json questions theirs design-seq nil))
   ([json questions theirs design-seq answers]
   (try
@@ -5138,9 +5104,9 @@
                                   (not (str/blank? (str (:by s)))) (assoc :by (str/trim (str (:by s))))))
                         (:settled m))
           ordered (mapv (fn [o] {:id (slug (:id o)) :answer (:answer o)}) (:ordered m))
-          text-of (into {} (map (juxt :id :text)) questions)
-          kept    (mapv #(kept-entry % text-of) (:kept m))
-          named   (concat (map :id settled) (map :id ordered) (mapcat :questions kept))
+          words-of (into {} (map (juxt :id identity)) questions)
+          kept    (mapv #(kept-entry % words-of) (:kept m))
+          named   (concat (map :id settled) (map :id ordered) (mapcat :questions (remove nil? kept)))
           why     (cond
                     (not= (sort named) (sort ids))
                     (str "it did not account for every question exactly once: named " (pr-str (vec named))
@@ -5153,6 +5119,8 @@
                          (pr-str (vec (remove (comp theirs :answer) ordered))))
                     (some #(and (:applied-in %) (> (long (:applied-in %)) (long design-seq))) settled)
                     "it named as applying an answer a design entry after the design judged"
+                    (some nil? kept)
+                    "it kept an entry asked as no id it merges"
                     (some #(or (empty? (:questions %)) (str/blank? (:text %))) kept)
                     "it kept a question with no id or no words")]
       (if why
@@ -5170,6 +5138,7 @@
                         [:map {:closed true}
                          [:outcome [:= :reconciled]]
                          [:kept [:vector [:map [:questions [:vector :string]] [:claim [:maybe :string]] [:text :string]
+                                          [:context {:optional true} :string]
                                           [:options {:optional true}
                                            [:vector [:map [:label :string] [:summary :string]
                                                      [:recommended? {:optional true} :boolean]]]]]]]
@@ -5182,11 +5151,12 @@
   "The one set of questions a design run puts to the person when it stops for them: every question
    its chain still holds (`questions`, each {:id :claim :text}), read against what the person has
    said (`answers`, `answered`), each settled, ordered to the amender as applying a person's answer,
-   or kept — kept questions about one decision merged, in the questions' own words, and a kept
-   question whose merged ids include its answers carrying them as :options, the recommended one
-   marked (`kept-entry`).
+   or kept — kept questions about one decision merged, each asked as the question one of its ids'
+   judge posed: :text the question, :context what answering it needs, :options its branches with
+   the recommended one marked (`kept-entry`), the read naming whose words are asked and writing
+   none of its own. Each question given carries those parts as posed (`question-words`).
 
-     {:outcome :reconciled :kept [{:questions [<id>…] :claim :text :options?}]
+     {:outcome :reconciled :kept [{:questions [<id>…] :claim :text :context? :options? :posed?}]
                           :settled [{:id :settled-by :applied-in? :by?}] :ordered [{:id :answer}]}
 
    A settlement names the person's entry that answers the question (:settled-by) and, where the
@@ -5265,7 +5235,7 @@
    (let [claim  (question-claim decision)
          posed  (posed-questions decision)
          posed? (into #{} (map :id) posed)]
-     (mapv (fn [{:keys [id text]}] {:id id :claim claim :text text})
+     (mapv (fn [q] (merge {:id (:id q) :claim claim} (select-keys q question-words)))
            (into posed (remove (comp posed? :id)) (unapplied-settlements decision answers))))))
 
 (defn- reconciled-record
@@ -5284,7 +5254,8 @@
         decision (let [ss (filterv #(not (and (= :judge (:source %)) (text-of (:id %))))
                                    (:settled-questions decision))]
                    (if (seq ss) (assoc decision :settled-questions ss) (dissoc decision :settled-questions)))
-        kept-qs (mapv (fn [{:keys [questions text]}] {:id (first questions) :text text}) kept)
+        kept-qs (mapv (fn [{:keys [questions] :as k}] (merge {:id (first questions)} (select-keys k question-words)))
+                      kept)
         settled (mapv #(cond-> {:id (:id %) :source :reconciled :settled-by (:settled-by %)}
                          (:by %)         (assoc :by (:by %))
                          (:applied-in %) (assoc :applied-in (:applied-in %)))
@@ -5328,7 +5299,8 @@
   "A reconciled set keeping every question of `chain` as it stands — what two reads yielding no set
    put to the person (`one-reconciled-ask`), each its own entry."
   [chain]
-  {:kept    (mapv (fn [{:keys [id claim text]}] {:questions [id] :claim claim :text text}) chain)
+  {:kept    (mapv (fn [{:keys [id claim] :as q}] (merge {:questions [id] :claim claim} (select-keys q question-words)))
+                  chain)
    :settled []
    :ordered []})
 
@@ -11681,9 +11653,10 @@
                    (cond (claim-of id)  #{(claim-of id)}
                          (seq about)    about
                          :else          (into #{} (remove str/blank?) [claim])))]
-    (into [] (keep (fn [{:keys [id text] :as q}]
+    (into [] (keep (fn [{:keys [id] :as q}]
                      (when (and (posed? id) (some live (ids-of q)))
-                       {:questions [id] :claim (or (claim-of id) (question-claim decision)) :text text})))
+                       (merge {:questions [id] :claim (or (claim-of id) (question-claim decision))}
+                              (select-keys q question-words)))))
           chain)))
 
 (defn- end-of-run-ask!
