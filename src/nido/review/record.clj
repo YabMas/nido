@@ -2772,8 +2772,19 @@
    "as what changes for the users or the operator — never as a claim id or the\n"
    "mechanism. A person who must learn the record's vocabulary to follow a question\n"
    "answers one they did not understand.\n"
-   "List each question asks poses, and each alternative it offers, apart in\n"
-   "questions: they are what the next reading is held to, one by one.\n"
+   "List each question asks poses apart in questions: they are what the next reading\n"
+   "is held to, one by one, and what the person is shown when the run stops. Pose each\n"
+   "in its parts. text is the question itself — ONE sentence stating the decision in\n"
+   "plain terms, at most 240 characters, ending in '?'; a long question is restated as\n"
+   "one, never deferred to its context. context is what answering it needs that the\n"
+   "sentence does not say. options are its branches, the distinct answers the person\n"
+   "picks between — two to " report/authoring-branch-cap ", each a label stating the answer, a summary of\n"
+   "what taking it means and its consequence — with recommended true on the one your\n"
+   "derivation supports. An alternative is a branch of its question, never a question\n"
+   "of its own; only a question whose answers are genuinely open has no options.\n"
+   "No part of a question may cite the ledger by coordinate — an entry or seq number,\n"
+   "a question id, a review run or a round: the person reads the work, not the\n"
+   "ledger's numbering. A question breaking this is turned back for you to rewrite.\n"
    ;; A grant asked for a label "more about setting out the path … or something like that"; the
    ;; ask that followed offered splitting the tool or a per-call label, and no label that said so.
    "A question that turns on wording a person gave loosely — a note or answer naming\n"
@@ -3480,6 +3491,28 @@
           (seq kept)  (assoc :findings kept)
           (empty? kept) (dissoc :findings))))))
 
+(defn- posed-question
+  "One entry `q` of a design judge's `questions`, as the question it posed in its parts —
+   {:id :text :context? :options? :posed true}: :text the question's sentence, :context what
+   answering it needs, :options its branches (`report/BlockerOption`), the recommended one marked.
+   A blank context and an empty branch list are absent. Nil for an entry with no question. Held
+   to nothing here: `report/posed-question-problems` says whether a stop may ask it as posed."
+  [q]
+  (let [t (str/trim (str (:text q)))]
+    (when (and (map? q) (not (str/blank? t)))
+      (let [ctx  (str/trim (str (:context q)))
+            opts (into [] (keep (fn [o]
+                                  (when (map? o)
+                                    (let [c (str/trim (str (:consequence o)))]
+                                      (cond-> {:label   (str/trim (str (:label o)))
+                                               :summary (str/trim (str (:summary o)))}
+                                        (not (str/blank? c)) (assoc :consequence c)
+                                        (true? (:recommended o)) (assoc :recommended? true))))))
+                       (when (sequential? (:options q)) (:options q)))]
+        (cond-> {:id (slug (:id q)) :text t :posed true}
+          (not (str/blank? ctx)) (assoc :context ctx)
+          (seq opts)             (assoc :options opts))))))
+
 (def ^:private decomposition-checks
   "The checks that rule on the decomposition — what a :recut asks to redo."
   #{:decomposable :stratified :routing-coherent})
@@ -3491,6 +3524,7 @@
    :no-asked-checks        {:broke "it ruled on none of the checks this round defines"}
    :asks-blank             {:broke "it recommended ask and left asks empty"}
    :amend-without-findings {:broke "it recommended a repair and filed no finding saying what to repair"}
+   :question-unposed       {:broke "a question it posed is not one a stop may ask as posed"}
    :parse-error            {:broke "it is not the JSON a decision is returned as"}})
 
 (defn ^{:malli/schema [:=> [:cat :string :any [:set :keyword] [:? [:maybe [:set :string]]] [:? :any]
@@ -3584,9 +3618,13 @@
                      :else said)
           rulings  (parse-rulings (:relation_rulings m))
           asks     (str/trim (str (:asks m)))
-          posed    (into [] (keep (fn [q] (let [t (str/trim (str (:text q)))]
-                                            (when-not (str/blank? t) {:id (slug (:id q)) :text t}))))
-                         (when (sequential? (:questions m)) (:questions m)))
+          posed    (into [] (keep posed-question) (when (sequential? (:questions m)) (:questions m)))
+          ;; Each posed question a stop could not ask as posed, with what is wrong with it: the
+          ;; decision is turned back for the judge to rewrite (`judged-again`).
+          unposed  (when-not (str/blank? asks)
+                     (into [] (keep (fn [q] (when-let [ps (seq (report/posed-question-problems q))]
+                                              (str "\"" (:text q) "\": " (str/join "; " ps)))))
+                           posed))
           ;; A person-bound finding's question, as the words of the judge's entry it numbered —
           ;; its asks, where it numbered none — which `questions-held` holds to that question's id.
           asked-as (fn [fs]
@@ -3625,14 +3663,16 @@
                      (not (#{:proceed :amend :recut :resurvey :ask} r)) :bad-recommend
                      (empty? checks)                                   :no-asked-checks
                      (and (= :ask r) (str/blank? asks))                :asks-blank
-                     (and (not (#{:proceed :ask} r)) (empty? findings)) :amend-without-findings)]
+                     (and (not (#{:proceed :ask} r)) (empty? findings)) :amend-without-findings
+                     (seq unposed)                                     :question-unposed)]
       (if refused
-        {:refused refused
-         :answer  (cond-> {:recommend (or (#{:proceed :amend :recut :resurvey :ask} r) (str (:recommend m)))
-                           :reason    (str (:reason m))
-                           :checks    checks}
-                    (seq findings)          (assoc :findings findings)
-                    (not (str/blank? asks)) (assoc :asks asks))}
+        (cond-> {:refused refused
+                 :answer  (cond-> {:recommend (or (#{:proceed :amend :recut :resurvey :ask} r) (str (:recommend m)))
+                                   :reason    (str (:reason m))
+                                   :checks    checks}
+                            (seq findings)          (assoc :findings findings)
+                            (not (str/blank? asks)) (assoc :asks asks))}
+          (= :question-unposed refused) (assoc :message (str/join " | " unposed)))
         (cond-> (with-ruling (cond-> {:format :design-decision
                                       :recommend r
                                       :design-seq design-seq
@@ -4120,6 +4160,24 @@
       {:outcome :unusable-answer
        :detail "the answer did not satisfy what a round must return"})
     result))
+
+(defn- judged-again
+  "The design judge's decision over `round` asked `prompt`, parsed by `parse` (`judged`) — and,
+   where the parse turned back a question it posed (`parse-design-decision`'s :question-unposed:
+   one a stop could not ask as posed, a part of it citing the ledger by coordinate included),
+   asked once more with what was wrong put first, so the judge rewrites the question rather than
+   the run stopping on words it may not show. A second answer that is turned back again is the
+   round's :unusable-answer."
+  [round prompt parse]
+  (let [r (judged (judge-round! (assoc round :prompt prompt)) parse)]
+    (if (= :question-unposed (:refused r))
+      (judged (judge-round! (assoc round :prompt
+                                   (str "YOUR LAST ANSWER WAS TURNED BACK: a question it posed is not one the\n"
+                                        "person may be asked as posed. Rewrite each one named, keeping its decision:\n"
+                                        (:detail r) "\n\n" prompt)
+                                   :label (str (:label round) "-reposed")))
+              parse)
+      r)))
 
 (defn- contradicted-relation-ids
   "The ids of `subjects` whose ruling `decision` contradicts its own relation-honest reading: it
@@ -5554,8 +5612,7 @@
                              (cond-> (with-held-rulings d design)
                                (and (seq premises) (:format d) (:seq baseline))
                                (assoc :premise-baseline (:seq baseline)))))
-                result   (-> (judge-round! (assoc round :prompt prompt))
-                             (judged parse)
+                result   (-> (judged-again round prompt parse)
                              (held-to-prior prior-rs)
                              (contradicted-relations-open relation breaks))
                 after    (settled/code-identity code-cwd)
