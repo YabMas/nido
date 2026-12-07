@@ -668,12 +668,19 @@
   [state unit]
   (when unit (get-in state [:units unit :limits])))
 
+(def ^{:malli/schema :map} memory-request
+  "The machine-scope Request every agent Job makes: one start of the :agent-run kind on the
+   machine's memory gate, held while its Attempt runs. Its :amount is the figure the dispatcher
+   leases by — 0 here, the gate's own figure for the kind, until a JobType's measured rows give
+   one (`nido.core.job/measured-request`)."
+  {:resource "memory" :amount 0 :kind :agent-run})
+
 (defn- job-opening
-  "What a job of `unit` opens with: one unit of its limits' resource as its Requests, and its
-   limits' :budget-ms as its :budget Timeout."
+  "What a job of `unit` opens with: the machine's memory and one unit of its limits' resource as
+   its Requests, and its limits' :budget-ms as its :budget Timeout."
   [state unit]
   (let [{:keys [resource budget-ms]} (unit-limits state unit)]
-    {:requests (if resource [{:resource resource :amount 1}] [])
+    {:requests (cond-> [memory-request] resource (conj {:resource resource :amount 1}))
      :timeouts (if budget-ms {:budget budget-ms} {})}))
 
 (defmethod evolve :job-started [state {:keys [job unit spec hears at requests timeouts]}]
@@ -749,6 +756,19 @@
       (and (nil? unit) (not disposed?)) (update :inbox merge hears)
       (and (nil? unit) (not disposed?) (exhausted? detail))       (conductor-exhausted detail)
       (and (nil? unit) (not disposed?) (not (exhausted? detail))) (update :conductor-failures inc))))
+
+(defmethod evolve :attempt-recorded [state {:keys [job attempt enclosure bound executor-state at]}]
+  ;; The Attempt's record, committed through the launcher's recorder port before its process
+  ;; starts: its Enclosure, what it is bound to, and its committed start, from which its
+  ;; start-to-close counts.
+  (update-in state [:jobs job]
+             (fn [t]
+               (cond-> (assoc t :launch (cond-> {:attempt attempt :enclosure enclosure :bound bound :at at}
+                                          executor-state (assoc :executor-state executor-state)))
+                 (seq (get-in t [:machine :attempts]))
+                 (update-in [:machine :attempts (dec (count (get-in t [:machine :attempts])))]
+                            #(cond-> (assoc % :enclosure enclosure :bound bound :started-at at)
+                               executor-state (assoc :executor-state executor-state)))))))
 
 (defmethod evolve :attempt-stuck [state {:keys [job attempt reason]}]
   (assoc-in state [:jobs job :stuck] {:attempt attempt :reason reason}))
@@ -1647,6 +1667,27 @@
                     actions-unknown? (assoc :actions-unknown? true))]
         (accept ended))
       :else                                (refuse :unknown-outcome :outcome outcome))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} attempt-recorded?
+  "Whether job `t`'s current Attempt has its record committed (`:record-attempt`): once it has, a
+   process of it may have started, so it is never started again."
+  [t]
+  (= (:attempt t) (get-in t [:launch :attempt])))
+
+(defmethod decide :record-attempt [state {:keys [job attempt enclosure bound executor-state now]}]
+  (let [t (get-in state [:jobs job])]
+    (cond
+      (nil? t)                              (refuse :no-such-job :job job)
+      (nil? now)                            (refuse :record-needs-a-clock)
+      (not= :running (:status t))           (refuse :job-not-running :job job :status (:status t))
+      (not (attempt-awaited? t))            (refuse :job-not-admitted :job job)
+      (not= attempt (:attempt t))           (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
+      (attempt-recorded? t)                 (refuse :attempt-recorded :job job :attempt attempt)
+      (not (and (string? enclosure) (seq enclosure)))   (refuse :attempt-needs-an-enclosure)
+      (not (or (map? (:launcher bound)) (string? (:session bound)))) (refuse :attempt-needs-a-binding)
+      :else (accept (cond-> {:event :attempt-recorded :job job :attempt attempt :enclosure enclosure
+                             :bound bound :at now}
+                      executor-state (assoc :executor-state executor-state))))))
 
 (defmethod decide :record-stuck [state {:keys [job attempt reason]}]
   (let [t (get-in state [:jobs job])]

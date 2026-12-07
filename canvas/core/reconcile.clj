@@ -41,6 +41,10 @@
   (Operation unknown?
     "Whether a fact is unknown."
     {:signature [:=> [:catn [:fact :any]] :boolean]})
+  (Operation launcher-alive?
+    "Whether the Launcher an Attempt's record binds it to still runs: on this host, its pid alive
+     and started when the record says; nil where it cannot tell — another host's."
+    {:signature [:=> [:catn [:launcher :map]] [:maybe :boolean]]})
   (Operation reap!
     "One reaper pass over committed state: terminate the Jobs whose Launcher is gone, end the
      session service Jobs a down of whose Session is committed since they were opened (:succeeded,

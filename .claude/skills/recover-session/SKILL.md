@@ -128,7 +128,7 @@ bb nido:phonehome :kind defect :body "$(cat <run-artifacts-dir>/defect.md)"
 ```
 
 `nido:phonehome` acts for your recovery run — the run your turn runs in (its
-`NIDO_CORE_RUN`); it takes no run option and refuses outside a turn. It records a `:session-phoned-home` on the run first —
+`NIDO_CORE_WORK`); it takes no run option and refuses outside a turn. It records a `:session-phoned-home` on the run first —
 your cause's owed failures, the release your clutch runs and the defect with the
 id it is sent under — and sends nothing unless that is written; if the send is
 cut off after it, the clutch's intake host sends it again from that record. Do

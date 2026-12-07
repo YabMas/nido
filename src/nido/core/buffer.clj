@@ -202,12 +202,40 @@
   (let [[_ _ refused] (d/step state (assoc (:command envelope) :now now))]
     (when-not refused envelope)))
 
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} machine-scope?
+  "Whether Request `r` is of a machine-scope resource — the memory every agent Job requests —
+   held through Platform's cross-process gate, because several clutches share a machine, rather
+   than counted here."
+  [r]
+  (= "memory" (:resource r)))
+
+(defn- lease-key
+  "The key the machine port holds Job `t` of stream `ws`'s machine-scope Requests under: one per
+   admission, so a Job Held and admitted again takes its memory again."
+  [ws t]
+  (str ws "/" (:id t) "/" (count (get-in t [:machine :admissions]))))
+
+(defn- machine-held
+  "{lease-key {:kind :enclosure}} — the machine-scope Requests every admitted, running Job of
+   `states` holds now, with the Enclosure its Attempt's record names once committed, whose members
+   the lease covers. What the machine port keeps leased; every other lease it holds it releases."
+  [states]
+  (into {}
+        (for [[ws {:keys [state]}] states
+              t (vals (:jobs state))
+              :when (= :running (get-in t [:machine :state]))
+              r (get-in t [:machine :requests])
+              :when (machine-scope? r)]
+          [(lease-key ws t) (cond-> {:kind (:kind r :agent-run)}
+                              (d/attempt-recorded? t) (assoc :enclosure (get-in t [:launch :enclosure])))])))
+
 (defn- dispatch
   "The admissions, starvations and expiries to issue at `now` over `states` ({ws {:state :pos}}):
    each waiting Job, oldest-opened first, admitted when every Request fits what is free once those
-   admitted before it are counted, else Starved (once per wait); each Job whose :budget or
+   admitted before it are counted — a machine-scope one when `hold!` (fn [lease-key kind]) takes
+   it from the machine's gate at once — else Starved (once per wait); each Job whose :budget or
    schedule-to-start has run out, expired."
-  [states now]
+  [states now hold!]
   (let [waiting (sort-by (juxt #(get-in % [1 :machine :opened-at]) first #(get-in % [1 :id]))
                          (for [[ws {:keys [state]}] states
                                t (vals (:jobs state))
@@ -218,13 +246,18 @@
        (if-not t
          out
          (let [state (:state (states ws))
-               reqs  (get-in t [:machine :requests])
+               all   (get-in t [:machine :requests])
+               reqs  (vec (remove machine-scope? all))
                free  (into {} (for [{:keys [resource]} reqs
                                     :let [cap (capacity state t)]
                                     :when cap]
                                 [resource (- cap (get held resource 0))]))
                k     (str (:id t) "/" (:attempt t))]
-           (if (job/fits? reqs free)
+           ;; The machine's memory is asked last, once every count fits, so no lease is taken for
+           ;; a Job that would starve on a count anyway.
+           (if (and (job/fits? reqs free)
+                    (every? #(hold! (lease-key ws (update-in t [:machine :admissions] conj {})) (:kind % :agent-run))
+                            (filter machine-scope? all)))
              (recur more
                     (reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) held reqs)
                     (conj out (checked state now {:ws ws :key (str "dispatch/admit/" k)
@@ -980,9 +1013,13 @@
      :max-failures  consecutive conductor failures that raise the stop ask (default 3)
      :wake-cap      conductor jobs hearing no person's input that may run at once (default 4)
      :withheld-retry-ms  how soon wakes are decided again after one was withheld (default 30s)
+     :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key kind]) ->
+                    whether the machine's gate leased it at once, :sync! (fn [{lease-key
+                    {:kind :enclosure}}]) keep exactly those leases, covering each one's Enclosure
+                    members}; absent, a machine-scope Request always fits
    Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every
    workstream not closed the same way."
-  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms]
+  [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine]
     :or {max-failures 3 wake-cap 4 withheld-retry-ms 30000}}]
   (let [q (java.util.concurrent.LinkedBlockingQueue.)
         opts {:spec-fn spec-fn :max-failures max-failures :wake-cap wake-cap}
@@ -1026,7 +1063,11 @@
                                                          (catch Throwable e (log! "watches" e) nil))]
                                      (submit envelope))
                                    ;; The dispatcher: admit, starve and expire over every stream.
-                                   (doseq [envelope (try (remove nil? (dispatch @states now))
+                                   ;; The machine's leases follow the Jobs as committed first:
+                                   ;; what a Hold or an end released frees memory for this pass.
+                                   (try (some-> (:sync! machine) (as-> f (f (machine-held @states))))
+                                        (catch Throwable e (log! "machine leases" e)))
+                                   (doseq [envelope (try (remove nil? (dispatch @states now (or (:hold! machine) (constantly true))))
                                                          (catch Throwable e (log! "dispatch" e) nil))]
                                      (submit envelope))
                                    (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]

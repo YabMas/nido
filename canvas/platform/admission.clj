@@ -100,6 +100,14 @@
      cost is refused at once, unless the start is the cost bench's first measurement of it."
     {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int]]]]
                  [:or Lease [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]})
+  (Operation try-admit!
+    "A start of `kind` admitted now or not at all: its lease when the gate admits it at once, else
+     that it is starved and why, nothing of it left behind — what the core's dispatcher asks for a
+     Job's machine-scope memory Request, so it keeps the Job Starved rather than waiting
+     [whole-request-admission]."
+    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int]]]]
+                 [:or Lease [:map [:starved :string]]
+                  [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]})
   (Operation with-first-measurement
     "Call `f` with every start of `kind` it makes in this thread taken as the cost bench's
      sample of that kind: admitted as any start while the kind has a measured cost, and as its

@@ -2,7 +2,7 @@
   (:require [clojure.test :refer [deftest is]]
             [nido.core.release :as release]))
 
-(deftest a-start-takes-back-a-turn-running-on-a-closed-workstream
+(deftest a-start-hands-the-executor-a-job-running-on-a-closed-workstream
   ;; A landing job's own land:record closes its workstream while the job still runs; a start
   ;; that took back only open workstreams left that job reading running forever.
   (let [wss [{:ws "open-idle"      :state {:closed? false :jobs {"t" {:status :completed :attempt 1 :exited 1}}}}
@@ -10,7 +10,7 @@
              {:ws "closed-running" :state {:closed? true  :jobs {"t" {:status :completed :attempt 1 :exited 1}
                                                                   "u" {:status :running :attempt 1}}}}
              {:ws "closed-idle"    :state {:closed? true  :jobs {}}}]]
-    (is (= ["open-running" "closed-running"] (map :ws (#'release/with-running-turns wss))))))
+    (is (= ["open-running" "closed-running"] (map :ws (#'release/with-awaited-attempts wss))))))
 
 (def ^:private wss
   [{:ws "brian/a" :state {:units {"u" {:id "u" :status :open :session {:status :ready :cwd "/w/u"}}
@@ -41,13 +41,13 @@
       (is (= "B2" (:id (read-string (slurp f)))))
       (finally (.delete f)))))
 
-(deftest a-start-takes-back-a-run-the-store-cancelled-until-it-has-exited
+(deftest a-start-hands-the-executor-a-job-the-store-cancelled-until-it-has-exited
   ;; A store-cancelled run lives on until its process ends; a start that took back only running
   ;; jobs left it unwatched, and its stuck mark standing forever.
   (let [wss [{:ws "cancelled-live"   :state {:jobs {"t" {:status :cancelled :ended-by :takeover :attempt 1}}}}
              {:ws "cancelled-exited" :state {:jobs {"t" {:status :cancelled :ended-by :takeover :attempt 1 :exited 1}}}}
              {:ws "deadline"         :state {:jobs {"t" {:status :cancelled :attempt 1 :exited 1}}}}]]
-    (is (= ["cancelled-live"] (map :ws (#'release/with-running-turns wss))))))
+    (is (= ["cancelled-live"] (map :ws (#'release/with-awaited-attempts wss))))))
 
 ;; ── the start sweep ──────────────────────────────────────────────────────────
 

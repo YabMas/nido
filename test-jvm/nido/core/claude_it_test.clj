@@ -23,7 +23,16 @@
           work (doto (io/file dir "work") .mkdirs)
           s (store/open (str dir "/core.db"))
           rr (atom nil)
-          w (writer/start s {:publish #(turn/changed! @rr %)})
+          wr (atom nil)
+          ;; Every Job requests the machine's memory: admitted at once, as a dispatcher whose
+          ;; machine fits it would.
+          w (reset! wr (writer/start s {:publish (fn [cs]
+                                                   (turn/changed! @rr cs)
+                                                   (doseq [{:keys [ws state]} cs
+                                                           j (vals (:jobs state))
+                                                           :when (= :pending (get-in j [:machine :state]))]
+                                                     (writer/submit! @wr {:key (str "admit/" (:id j) "/" (count (get-in j [:machine :admissions])))
+                                                                          :ws ws :command {:command :admit-job :job (:id j)}})))}))
           r (reset! rr (turn/start {:root (str dir "/turns") :executors {:claude (claude/executor {})}
                                     :submit #(writer/submit! w %)}))
           n (atom 0)

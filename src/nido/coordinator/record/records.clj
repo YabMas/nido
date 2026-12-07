@@ -6,7 +6,7 @@
    an entry, and nothing grows a field per kind.
 
    A run holds what it did, appended while its unit is open; its key is the turn's
-   `NIDO_CORE_RUN`. A journal holds what outlives any one run, named per project. Every append is
+   `NIDO_CORE_WORK`. A journal holds what outlives any one run, named per project. Every append is
    checked against the kind's write schema here, before the core sees it, and names the record seq
    its author read: a journal append that decides from what it read retries on a stale refusal by
    reading and deciding again, so two authors racing are ordered by the core's writer.

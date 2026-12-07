@@ -53,6 +53,18 @@
   (let [f (io/file (str p))]
     (try (.getCanonicalPath f) (catch Exception _ (.getAbsolutePath f)))))
 
+(def ^:private home-forms
+  "A home's two spellings `path-under` reads a path under — as given and canonical — kept per home,
+   since the codec asks for every string of every value it reads or writes and the canonical form
+   costs a filesystem call."
+  (let [memo (atom {})]
+    (fn [home]
+      (let [k (str home)]
+        (or (get @memo k)
+            (let [v (vec (distinct [k (canonical home)]))]
+              (swap! memo assoc k v)
+              v))))))
+
 (defn- under? [dir path]
   (let [d (canonical dir) p (canonical path)]
     (or (= d p) (str/starts-with? p (str d "/")))))
@@ -254,7 +266,7 @@
                    (str/starts-with? s (str h "/"))
                    (let [rel (subs s (inc (count h)))]
                      (when (or (not (re-find #"\s" rel)) (.exists (io/file (str at) rel))) rel))))
-           (distinct [(str home) (canonical home)])))))
+           (home-forms home)))))
 
 (defn ^{:malli/schema [:=> [:cat] fn?]}
   rehomer
@@ -336,8 +348,15 @@
   (walk/postwalk (fn [v]
                    (if-let [rel (path-under home v)]
                      {:home-relative rel}
-                     (if-let [d (serialized v)] (reserialized v d #(home-refs home %)) v)))
+                     ;; Serialized text that never names the home holds no path under it, so it
+                     ;; would be written back as it is: it is not read and printed again to say so.
+                     (if-let [d (and (string? v) (some #(str/includes? v %) (home-forms home))
+                                     (serialized v))]
+                       (reserialized v d #(home-refs home %))
+                       v)))
                  x))
+
+(declare resolve-home-refs*)
 
 (defn ^{:malli/schema [:=> [:cat :string :any] :any]}
   resolve-home-refs
@@ -346,15 +365,25 @@
    this clutch's records can have been carried from is rebased by `rehomer` — within a string that
    is wholly serialized EDN data too, which stays text."
   [home x]
-  (let [rehome (delay (rehomer))]
-    (walk/postwalk (fn [v]
-                     (cond
-                       (and (map? v) (= 1 (count v)) (string? (:home-relative v)))
-                       (let [rel (:home-relative v)] (if (= "" rel) (str home) (str home "/" rel)))
-                       (and (string? v) (str/starts-with? v "/")) (@rehome v)
-                       (serialized v) (reserialized v (serialized v) #(resolve-home-refs home %))
-                       :else v))
-                   x)))
+  (resolve-home-refs* home x (delay (rehomer))))
+
+(defn- resolve-home-refs*
+  [home x rehome]
+  (walk/postwalk (fn [v]
+                   (cond
+                     (and (map? v) (= 1 (count v)) (string? (:home-relative v)))
+                     (let [rel (:home-relative v)] (if (= "" rel) (str home) (str home "/" rel)))
+                     (and (string? v) (str/starts-with? v "/")) (@rehome v)
+                     ;; Serialized text holding neither an encoded path nor a string that starts
+                     ;; with one decodes to itself, so it is not read and printed again to say so:
+                     ;; a nested string shows its quote in the text, escaped or not.
+                     (and (string? v)
+                          (or (str/includes? v ":home-relative") (str/includes? v "\"/")))
+                     (if-let [d (serialized v)]
+                       (reserialized v d #(resolve-home-refs* home % rehome))
+                       v)
+                     :else v))
+                 x))
 
 (defn ^{:malli/schema [:=> [:cat :keyword] [:map [:unit :string] [:label :string]]]}
   service-name

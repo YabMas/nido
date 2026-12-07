@@ -148,7 +148,7 @@
           :core {:run "ws-1" :turn "t-2"}
           :session {:project "nido" :session "s"}}
          (provenance/host {:pid 412 :parent-pid 400 :parent-command "claude"}
-                          {"NIDO_CORE_RUN" "ws-1" "NIDO_CORE_TURN" "t-2" "NIDO_CORE_UNIT" ""
+                          {"NIDO_CORE_WORK" "ws-1" "NIDO_CORE_JOB" "t-2" "NIDO_CORE_UNIT" ""
                            "HOME" "/h"}
                           {:project "nido" :session "s" :worktree "/w" :instance-id "i"}))
       "only the core's variables, and an empty one is none"))

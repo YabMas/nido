@@ -34,8 +34,10 @@
     "The Claude Code executor, for the turn port."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation settled?
-    "Whether a run's output is at rest at a final answer, held by no background task it waits for."
-    {:signature [:=> [:catn [:run-dir :string]] :boolean]})
+    "Whether an Attempt's output is at rest at a final answer, held by no background task it waits
+     for: its stdout, as the launcher kept it, and its directory, where the Stop hook records the
+     tasks it waits for."
+    {:signature [:=> [:catn [:attempt [:map [:dir :string] [:stdout :string]]]] :boolean]})
   (Operation stop-decision
     "The Stop hook's answer: block once per background task still running to ask whether it is
      awaited or left over, and record as awaited one the model ended again over."

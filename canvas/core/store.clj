@@ -50,6 +50,9 @@
   (Operation command-outcome
     "The outcome a command key was answered with, or nil if none committed."
     {:signature [:=> [:catn [:store :map] [:key :string]] [:maybe :any]]})
+  (Operation command-position
+    "The position of the last event a command key committed, or nil when it committed none."
+    {:signature [:=> [:catn [:store :map] [:key :string]] [:maybe :int]]})
   (Operation state
     "A workstream's committed state."
     {:signature [:=> [:catn [:store :map] [:ws :string]] :map]

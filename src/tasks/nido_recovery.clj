@@ -5,7 +5,7 @@
 
    A recovery lands nothing: a defect in nido's source it diagnoses leaves through
    nido:phonehome, to the mothership. Restore acts for the recovery run calling
-   it: `:run <id>`, else the run the calling turn runs in (`NIDO_CORE_RUN`) —
+   it: `:run <id>`, else the run the calling turn runs in (`NIDO_CORE_WORK`) —
    filed under whichever of the clutch's projects its cause's earliest failure
    was of."
   (:require
@@ -23,7 +23,7 @@
   (or (when-let [id (some-> (:run opts) str)]
         (when-let [r (some #(when (= id (:ws-id %)) %) (start-failures/recoveries))]
           (core/unit-of-work-key (:project r) id)))
-      (not-empty (System/getenv "NIDO_CORE_RUN"))))
+      (not-empty (System/getenv "NIDO_CORE_WORK"))))
 
 (defn- project-of-key
   "The project a UnitOfWork key `work:<project>/<id>` is filed under."

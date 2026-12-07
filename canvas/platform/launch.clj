@@ -35,14 +35,16 @@
 
 (Kind KeptRecord
   "What the launcher kept of one Attempt, read back for a reader of how it went: when it started,
-   when its output was last written, the last its stderr carried, its whole stderr, the forks the
+   when its output was last written, all it wrote to its stdout — which its executor parses to its
+   outcome — the last its stderr carried, its whole stderr, the forks the
    host refused it while it ran — what its own Enclosure refused it, as the wrapper kept it, with the
    rise in refusals at the launcher's cgroup and its ancestors from a count kept just before its
    launch to its end, where the launcher saw its end; nil where nothing was counted — and every path
    of the record that could not be read, with why. Its conversation and whether it asked are the
    executor's, carried on the committed Attempt."
   [:map {:closed true}
-   [:started-ms [:maybe :int]] [:last-write-ms [:maybe :int]] [:stderr-tail [:maybe :string]]
+   [:started-ms [:maybe :int]] [:last-write-ms [:maybe :int]] [:stdout [:maybe :string]]
+   [:stderr-tail [:maybe :string]]
    [:stderr [:maybe :string]] [:forks-refused [:maybe :int]]
    [:unreadable [:vector [:map [:file :string] [:why :string]]]]])
 

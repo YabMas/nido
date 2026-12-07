@@ -698,7 +698,7 @@
   [e]
   (some? (needed-kind e)))
 
-(declare admit! release!)
+(declare admit! admit* release!)
 
 (defn- measured? [kind] (some? (get (*read-cost-table*) kind)))
 
@@ -783,9 +783,25 @@
    inside a leased process is nested in that lease and waits ahead of every start that is not,
    whatever priority either was given. `:on-wait`, called once with the reason a start is first
    held, lets a caller say what it is waiting for rather than appear to hang."
-  [kind {:keys [priority on-wait nested-in first-measurement?] :or {priority 0}}]
+  [kind opts]
   ;; Inside a scope, a wait would be under the scope's locks: the scope takes its leases itself.
   (when (in-scope?) (needs-lease! kind))
+  (admit* kind opts true))
+
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int]]]
+                       [:or :Lease [:map [:starved :string]]
+                        [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]}
+  try-admit!
+  "A start of `kind` admitted now, or not at all: its lease when the gate admits it at once —
+   every waiter ahead of it, the leases' debts and the host's pressure read as `admit!` reads
+   them — else `{:starved why}`, nothing of it left behind and nothing waited for. What a
+   dispatcher that keeps its own waiting Jobs Starved asks, so none of its threads blocks on
+   the machine's memory."
+  [kind opts]
+  (admit* kind opts false))
+
+(defn- admit*
+  [kind {:keys [priority on-wait nested-in first-measurement?] :or {priority 0}} wait?]
   (let [cost  (get (*read-cost-table*) kind)
         first? (and (nil? cost) (or first-measurement? (contains? *measuring* kind)))]
   (if (or cost first?)
@@ -826,8 +842,14 @@
                                  (log-admission! leased (System/currentTimeMillis) unmeasured)
                                  {:lease (->lease leased) :unmeasured unmeasured})
                                {:why why}))))]
-                 (if-let [lease (:lease r)]
-                   (do (warn-unmeasured! kind (:unmeasured r)) lease)
+                 (cond
+                   (:lease r)
+                   (do (warn-unmeasured! kind (:unmeasured r)) (:lease r))
+
+                   (not wait?)
+                   (do (release! {:id id}) {:starved (:why r)})
+
+                   :else
                    (do (when (and on-wait (not told?)) (on-wait (:why r)))
                        (Thread/sleep (long poll-ms))
                        (recur true))))))))))

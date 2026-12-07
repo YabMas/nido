@@ -46,12 +46,12 @@
 
 (defn- resolve-run
   "The core key of the run a verb acts for: explicit :run (a run id) of :project, else the run the
-   turn calling it runs in (`NIDO_CORE_RUN`). Exits when neither names one — these verbs record
+   turn calling it runs in (`NIDO_CORE_WORK`). Exits when neither names one — these verbs record
    what a run did, and a person's shell is no run."
   [{:keys [project run]}]
   (or (when run (core-client/unit-of-work-key (keyword project) (str run)))
-      (not-empty (System/getenv "NIDO_CORE_RUN"))
-      (do (println "No run — pass :run <run-id>, or call this from the run's own turn (NIDO_CORE_RUN)")
+      (not-empty (System/getenv "NIDO_CORE_WORK"))
+      (do (println "No run — pass :run <run-id>, or call this from the run's own turn (NIDO_CORE_WORK)")
           (System/exit 2))))
 
 (def ^:private raw-string-keys
@@ -694,7 +694,7 @@
   watch*
   "Set, list or withdraw a watch on the workstream resolved from cwd (or named by :project with
    :ws-id or :ref), through the same core commands the conductor's watch tools send — so a unit's
-   process (`NIDO_CORE_RUN` set) or a person sets a watch as the conductor does.
+   process (`NIDO_CORE_WORK` set) or a person sets a watch as the conductor does.
      :on <condition EDN> :why <words> [:lapse-minutes n]   set one
      :withdraw <watch id>                                 withdraw one; it wakes nobody
      :sources true                                        the source ids an :event watch may name
@@ -724,7 +724,7 @@
       on
       (let [cond-map (if (string? on) (edn/read-string on) on)
             o (send! (cond-> {:command :set-watch :on cond-map :why (str why)
-                              :by (if (System/getenv "NIDO_CORE_RUN") :unit :person)}
+                              :by (if (System/getenv "NIDO_CORE_WORK") :unit :person)}
                        lapse-minutes (assoc :lapse-ms (long (* 60000 (if (string? lapse-minutes)
                                                                        (parse-double lapse-minutes)
                                                                        lapse-minutes))))))

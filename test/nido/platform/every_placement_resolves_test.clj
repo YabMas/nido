@@ -2,9 +2,8 @@
   "Every call site of `place` and `adopt!` under src/ hands platform-process an owner whose scope
    name `scope-owner` gives back — so every scope nido places is attributable from its name. The
    census fails on a call site this file does not know of; each known site is exercised here,
-   except a core run's (`nido.core.turn/scope-argv`), which only the JVM loads and
-   test-jvm/nido/core/outside_test.clj exercises, and a session service's spawn, which
-   nido.session.services.process-test exercises."
+   except a session service's spawn, which nido.session.services.process-test exercises. A core
+   Job's Attempt is placed by no call site: it starts through platform-launch into an Enclosure."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
@@ -20,8 +19,7 @@
 
 (def ^:private known-sites
   "Each file under src/ that calls place or adopt!, and the test that exercises its owner."
-  {"src/nido/core/turn.clj"                   "test-jvm nido.core.outside-test"
-   "src/nido/session/services/process.clj"    "nido.session.services.process-test"
+  {"src/nido/session/services/process.clj"    "nido.session.services.process-test"
    "src/nido/session/services/postgresql.clj" "this file: a cluster in each home"
    "src/nido/design/check.clj"                "this file: fukan-argv"
    "src/nido/coordinator/agent.clj"           "this file: launch!"

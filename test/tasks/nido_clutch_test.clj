@@ -836,8 +836,8 @@
             (is (not (str/includes? out "c (")) "a project on another source is not named")
             (is (not @moved?) "it refuses before anything is kept or moved")))))))
 
-;; A recovery run's turn: the core gives its process NIDO_CORE_RUN beside NIDO_CORE_TURN.
-(def ^:private recovery-turn {"NIDO_CORE_RUN" "run:nido/rec-1" "NIDO_CORE_TURN" "t-1"})
+;; A recovery run's turn: the core gives its process NIDO_CORE_WORK beside NIDO_CORE_JOB.
+(def ^:private recovery-turn {"NIDO_CORE_WORK" "run:nido/rec-1" "NIDO_CORE_JOB" "t-1"})
 
 (defn- phonehome!
   "Run nido:phonehome with `args` in a process whose turn environment is `env`, every send landing
@@ -885,11 +885,11 @@
         (is (empty? inbox))))))
 
 (deftest phonehome-refuses-a-defect-from-a-turn-that-runs-no-run
-  ;; A conductor's or a unit's turn: NIDO_CORE_WS and NIDO_CORE_TURN, no NIDO_CORE_RUN.
+  ;; A conductor's or a unit's turn: NIDO_CORE_WS and NIDO_CORE_JOB, no NIDO_CORE_WORK.
   (with-parent
     (fn [h]
-      (doseq [env [{"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_TURN" "conductor-1"}
-                   {"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_TURN" "u-1" "NIDO_CORE_UNIT" "u"}]]
+      (doseq [env [{"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_JOB" "conductor-1"}
+                   {"NIDO_CORE_WS" "nido/ws-1" "NIDO_CORE_JOB" "u-1" "NIDO_CORE_UNIT" "u"}]]
         (let [{:keys [out exited phoned inbox]} (phonehome! h env ":kind" "defect" ":body" "b")]
           (is (= 1 exited))
           (is (str/includes? out "a turn phones home only a recovery's defect"))

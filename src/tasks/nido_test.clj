@@ -216,7 +216,7 @@
    it waits. Code reads the workstream it serves from it, so a suite run inside a turn would find a
    real one where a test expects none — and a test's own wrapped launch would mark the real run
    waiting for memory."
-  ["NIDO_CORE_WS" "NIDO_CORE_TURN" "NIDO_CORE_UNIT" "NIDO_CORE_DEADLINE" "NIDO_ADMISSION_LEASE" "NIDO_ADMISSION_WAIT_FILE"])
+  ["NIDO_CORE_WS" "NIDO_CORE_JOB" "NIDO_CORE_UNIT" "NIDO_CORE_DEADLINE" "NIDO_ADMISSION_LEASE" "NIDO_ADMISSION_WAIT_FILE"])
 
 (defn- suite-env
   "The whole environment a child of the suite in `machine` runs in: this process's, without the

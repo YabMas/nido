@@ -3914,7 +3914,7 @@
   (let [status (fn [report stream]
                  (with-redefs [frontend/run-report (fn [_ _] (when report {:status report}))
                                records/loop-of     (fn [_] (when stream {:status stream}))]
-                   (#'record/unit-of-work-status :nido {:run-id "design-loop-x"})))]
+                   (#'record/run-status :nido {:run-id "design-loop-x"})))]
     (is (= "cleared" (status "cleared" :running))
         "a finished report on a stream nobody ended is finished")
     (is (= "abandoned" (status "running" :abandoned))
@@ -3927,7 +3927,7 @@
 (deftest round-1-names-the-runs-whose-judgements-it-read
   ;; Watched: a run restarted 19 s after its predecessor died in amend-round-2 inherited its
   ;; refutation count and its settled readings, and the report named the predecessor nowhere.
-  (with-redefs [record/unit-of-work-status (fn [_ {id :run-id}] ({"baseline-loop-dead" "interrupted"} id))]
+  (with-redefs [record/run-status (fn [_ {id :run-id}] ({"baseline-loop-dead" "interrupted"} id))]
     (let [lineage [{:seq 6 :run-id "baseline-loop-dead" :findings [{:claim-id "citation-helpers"}]}
                    {:seq 4 :run-id "baseline-loop-older" :findings [{:claim-id "withdrawn"}]}
                    {:seq 5 :run-id "baseline-loop-me" :findings [{:claim-id "citation-helpers"}]}]

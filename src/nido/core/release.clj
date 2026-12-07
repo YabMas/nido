@@ -13,8 +13,9 @@
      stopped.edn           {:at epoch-ms}, written as a daemon that served stops; read and removed
                            by the next start
 
-   A START is the only recovery path (see `run!`): open the store, pass the health gate, take back
-   every turn recorded running, take what the last stop left in the core's cgroup (`sweep!`),
+   A START is the only recovery path (see `run!`): open the store, pass the health gate, take what
+   the last stop left in the core's cgroup (`sweep!`), run the reaper once — every Job the last core
+   launched is ended with its Enclosure, its Launcher gone —
    resume every review claim that held at the last stop (`resume-claims!`), hand the rules and the
    provisioner every workstream not closed, and only then bind the socket. Nothing is committed before the gate passes, and nothing needs a
    shutdown step.
@@ -188,11 +189,10 @@
           (doseq [^java.lang.ProcessHandle h hs :when (.isAlive h)] (.destroyForcibly h)))
         takes))))
 
-(defn- with-running-turns
-  "The workstreams of `wss` ({:ws :state}) whose state records a turn whose run the core awaits
-   (`nido.core.domain/attempt-awaited?`): the ones a start takes back. Closed ones too — a workstream
-   can close while its turn runs, as a landing turn's own `land:record` closes it, and a run no
-   start takes back reads running forever."
+(defn- with-awaited-attempts
+  "The streams of `wss` ({:ws :state}) whose state records a Job whose Attempt the core awaits
+   (`nido.core.domain/attempt-awaited?`): the ones a starting executor is handed. Closed ones too —
+   a workstream can close while its Job runs, as a landing's own `land:record` closes it."
   [wss]
   (filter (fn [{:keys [state]}] (some (requiring-resolve 'nido.core.domain/attempt-awaited?) (vals (:jobs state)))) wss))
 
@@ -260,6 +260,41 @@
       (doseq [p (mapv submit cs)] (deref p 60000 nil)))
     (io/delete-file stopped-file true)))
 
+(defn- machine-port
+  "The dispatcher's machine port over the machine's memory gate (platform-admission): `:hold!`
+   takes a lease at once or answers that it cannot, and `:sync!` keeps exactly the leases the Jobs
+   running now hold, covering the members of each one's Enclosure so what they use is netted off
+   what the lease owes. A lease taken is kept a minute before it is first seen held, while the
+   admission it was taken for commits. Leases end with this process."
+  []
+  (let [req     #(requiring-resolve %)
+        leases  (atom {})
+        grace   60000
+        cover-ms 30000]
+    {:hold! (fn [k kind]
+              (let [r ((req 'nido.platform.admission/try-admit!) kind {})]
+                (cond
+                  (:starved r) false
+                  (:refused r) (do (log "no measured cost for" kind "- its Jobs are not gated on memory") true)
+                  :else        (do (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}) true))))
+     :sync! (fn [desired]
+              (let [now (System/currentTimeMillis)]
+                (doseq [[k {:keys [lease at seen?]}] @leases
+                        :when (and (not (contains? desired k)) (or seen? (> (- now at) grace)))]
+                  (swap! leases dissoc k)
+                  (try ((req 'nido.platform.admission/release!) lease)
+                       (catch Throwable t (log "releasing a memory lease failed:" (.getMessage t)))))
+                (doseq [[k {:keys [enclosure]}] desired
+                        :let [{:keys [lease covered-at]} (get @leases k)]
+                        :when lease]
+                  (swap! leases assoc-in [k :seen?] true)
+                  (when (and enclosure (or (nil? covered-at) (> (- now covered-at) cover-ms)))
+                    (let [m ((req 'nido.platform.enclosure/members) (req 'nido.platform.launch/call!) enclosure)]
+                      (when-let [pids (seq (:members m))]
+                        (swap! leases assoc k (assoc (get @leases k)
+                                                     :lease ((req 'nido.platform.admission/cover!) lease (set pids))
+                                                     :covered-at now))))))))}))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
      :home       the nido home (default `nido-home`)
@@ -286,7 +321,9 @@
       (System/exit 3))
     (let [f ((req 'nido.core.feed/create))
           parts (atom nil)
+          reaped (atom {})
           publish (fn [cs]
+                    (swap! reaped into (map (juxt :ws :state)) cs)
                     ((req 'nido.core.feed/publish!) f cs)
                     ((req 'nido.core.turn/changed!) (:runner @parts) cs)
                     ((req 'nido.core.buffer/changed!) (:buffer @parts) cs)
@@ -303,6 +340,7 @@
                    :default-executor ((req 'nido.executor.registry/default-executor))})
           buffer ((req 'nido.core.buffer/start)
                   {:submit submit :wake-cap (or wake-cap 4)
+                   :machine (machine-port)
                    :spec-fn ((req 'nido.core.buffer/conductor-spec-fn)
                              ;; No :src: the conductor's tools speak this daemon's wire, so they run
                              ;; from the release it loaded, as the executor's hook and ask tool do —
@@ -330,17 +368,26 @@
                                   (seq ((req 'nido.core.domain/attempts-pending) st))))
                            all-wss)]
       (reset! parts {:runner runner :buffer buffer :provision prov})
-      ;; Take back every turn recorded running, then hand the rules and the provisioner each open
-      ;; workstream as a commit would: what they owed at a kill is issued again, keyed.
-      (doseq [{:keys [ws state]} (with-running-turns all-wss)]
-        ((req 'nido.core.turn/take-back!) runner ws state))
-      ;; Once the runs recorded running are read, whatever a stop left that none of them and no
-      ;; live session claims goes; nothing has been started yet that it could take.
-      (try (sweep! ps ((req 'nido.core.turn/live-run-pids) (:turns ps)))
+      (swap! reaped into (map (juxt :ws :state)) all-wss)
+      ;; Whatever a stop left in the core's own cgroup that no live session claims goes: every
+      ;; Attempt runs in an Enclosure of its own, outside it, and none has started yet.
+      (try (sweep! ps [])
            (catch Throwable t (log "the start sweep failed:" (.getMessage t))))
-      ;; After the take-back, so a turn that died with the host is recorded ended before the
-      ;; session it ran in is recorded lost.
+      ;; The reaper's first pass ends every Job a stopped core launched, and their Enclosures —
+      ;; its Launcher no longer runs — before a session they ran in is recorded lost.
+      ;; Run here, before anything below reads the units, and given half a minute at most to
+      ;; have its Enclosure readings answered; every pass after it is the reaper thread's.
+      (let [until (+ (System/currentTimeMillis) 30000)]
+        ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit
+                                           :stop? #(> (System/currentTimeMillis) until)}))
+      (swap! parts assoc :reaper
+             ((req 'nido.core.reconcile/start)
+              {:name "nido-reaper" :resync-ms 60000
+               :converge (fn [_] ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit}))}))
       (account-for-boot! (io/file (:core ps) "host-boot.edn") submit all-wss)
+      ;; The executor is handed every open stream as a commit would: an admitted Attempt not yet
+      ;; started starts, and one a core before the factory design left running is ended.
+      ((req 'nido.core.turn/changed!) runner (with-awaited-attempts all-wss))
       (resume-claims! (io/file (:stopped-file ps)) submit all-wss)
       ((req 'nido.core.buffer/changed!) buffer open-wss)
       ((req 'nido.core.provision/changed!) prov open-wss)
@@ -677,7 +724,11 @@
     "decode-store" (println "converted" ((requiring-resolve 'nido.core.store/decode-store!) (:db (paths)))
                             "values back to the store format before" @(requiring-resolve 'nido.core.store/format-version))
     "rebuild" (let [s ((requiring-resolve 'nido.core.store/open) (:db (paths)))]
-                (println "rebuilt" ((requiring-resolve 'nido.core.store/rebuild!) s) "workstreams")
+                ;; A store opened from the old vocabulary was rebuilt as it opened.
+                (println "rebuilt" (if (:rebuilt? s)
+                                     (count ((requiring-resolve 'nido.core.store/workstreams) s))
+                                     ((requiring-resolve 'nido.core.store/rebuild!) s))
+                         "workstreams")
                 ((requiring-resolve 'nido.core.store/close) s))
     "gate"    (let [s ((requiring-resolve 'nido.core.store/open) (:db (paths)))]
                 (prn (gate s {:probes {:session-verb ["bb" "--config" (str a "/bb.edn") "nido:session:provision" ":check" "true"]}}))

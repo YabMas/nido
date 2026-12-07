@@ -275,7 +275,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open
   "Open the store at `path` for writing, creating it and its schema if they are absent. Exactly one
-   writer may hold it; core-writer is that writer. A store that exists at a format before
+   writer may hold it; core-writer is that writer. A store holding the old vocabulary's projections
+   is rebuilt as it opens, and the handle then says so (`:rebuilt? true`), so a caller about to
+   rebuild it does not do it twice. A store that exists at a format before
    `format-version` is refused, never converted (`format-refused!`)."
   [path]
   (let [c (connect path)
@@ -289,11 +291,11 @@
       (let [store {:conn c :path (str path) :id (store-id path) :home (home-of path)}]
         (if legacy?
           ;; Every stream's state, rows, summary, entries and records, under today's names and keys.
-          (rebuild! store)
+          (do (rebuild! store) (assoc store :rebuilt? true))
           (do (backfill-summaries! c (home-of path))
               (backfill-records! c (home-of path))
-              (bound-legacy-streams! c (home-of path))))
-        store))))
+              (bound-legacy-streams! c (home-of path))
+              store))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open-reader
   "Open the store at `path` for reading only. Under WAL a reader sees the last committed state and
@@ -575,6 +577,13 @@
                              {:builder-fn rs/as-unqualified-lower-maps})
           :outcome (->> (dec* (:home store))) (upcast-outcome)))
 
+(defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :int]]} command-position
+  "The position of the last event the command with `key` committed, or nil when it committed none —
+   a refusal, or no such command."
+  [store key]
+  (:pos (jdbc/execute-one! (:conn store) ["SELECT max(pos) AS pos FROM events WHERE cmd_key = ?" key]
+                           {:builder-fn rs/as-unqualified-lower-maps})))
+
 (defn ^{:malli/schema [:=> [:cat :map :string] :map]} state
   "Workstream `ws`'s committed state; the empty state for a workstream with no events."
   [store ws]
@@ -789,40 +798,88 @@
                     (for [v (d/violations folded)] {:ws ws :problem :violation :violation v}))]
        problem))))
 
+(defn- folded-stream
+  "Stream `ws`'s fold, read from `store` on a connection of its own (`c`): its state, encoded as the
+   store writes it, its summary and the position of its last event. Pure but for the read, so the
+   streams of a rebuild are folded side by side."
+  [store c ws]
+  (let [ks  (stored-keys ws)
+        evs (mapv #(upcast (dec* (:home store) (:data %)))
+                  (jdbc/execute! c (into [(str "SELECT data FROM events WHERE ws IN " (in-clause ks)
+                                               " ORDER BY pos")] ks)
+                                 {:builder-fn rs/as-unqualified-lower-maps}))
+        s   (d/fold evs)
+        pos (:pos (jdbc/execute-one! c (into [(str "SELECT max(pos) AS pos FROM events WHERE ws IN "
+                                                   (in-clause ks))] ks)
+                                     {:builder-fn rs/as-unqualified-lower-maps}))]
+    {:ws ws :state s :enc (enc (:home store) s) :pos pos
+     :entries (count (filter #(= :entry-appended (:event %)) evs))
+     :records (count (filter #(= :record-appended (:event %)) evs))
+     :evs (delay evs)}))
+
+(defn- fold-all
+  "Every stream of `wss` folded (`folded-stream`), on as many threads as the host has cores, each
+   reading through a read-only connection of its own; in `wss`'s order."
+  [store wss]
+  (let [n    (max 1 (min 8 (.availableProcessors (Runtime/getRuntime))))
+        pool (java.util.concurrent.Executors/newFixedThreadPool n)
+        conns (java.util.concurrent.LinkedBlockingQueue.)]
+    (try
+      (dotimes [_ n] (.put conns (doto (connect (:path store)) (exec! "PRAGMA query_only=1"))))
+      (let [fs (mapv (fn [ws]
+                       (.submit pool ^java.util.concurrent.Callable
+                                (fn []
+                                  (let [c (.take conns)]
+                                    (try (folded-stream store c ws) (finally (.put conns c)))))))
+                     wss)]
+        (mapv #(.get ^java.util.concurrent.Future %) fs))
+      (finally
+        (.shutdownNow pool)
+        (doseq [^Connection c conns] (.close c))))))
+
+(defn- kept-count [c table col ws]
+  (:n (jdbc/execute-one! c [(str "SELECT count(*) AS n FROM " table " WHERE " col " = ?") ws]
+                         {:builder-fn rs/as-unqualified-lower-maps})))
+
 (defn ^{:malli/schema [:=> [:cat :map] :int]} rebuild!
-  "Recompute every workstream's stored state, its rows and its entries from its events, in one
-   transaction, and answer how many workstreams were rebuilt. This is what a release that changes the fold runs
-   before it serves."
+  "Recompute every workstream's stored state, its rows and its summary from its events, in one
+   transaction, and answer how many workstreams were rebuilt. This is what a release that changes
+   the fold runs before it serves.
+
+   Its cost is the events read and folded, never the content written again: the streams are folded
+   side by side (`fold-all`), and the entries and records a stream keeps — its events' own content,
+   which no fold changes — are moved under the key it is read under today where it was committed
+   under another, and written again only where what is kept is not one row per event that
+   appends one."
   [store]
   (let [c   (:conn store)
         q   #(jdbc/execute! c % {:builder-fn rs/as-unqualified-lower-maps})
         ;; Every stream with events, by the key it is read under today; a stream whose projection
         ;; rows are kept under the key it had before is moved to today's.
         stored (map :ws (q ["SELECT ws FROM events GROUP BY ws"]))
-        wss (distinct (map current-key stored))]
+        wss (vec (distinct (map current-key stored)))
+        folded (fold-all store wss)]
     (jdbc/with-transaction [tx c]
       (doseq [old (distinct (concat stored (map :ws (q ["SELECT ws FROM workstreams"]))))
               :when (not= old (current-key old))
-              t ["ask_jobs" "operator_asks" "jobs" "units" "entries" "summaries" "workstreams"]]
+              t ["ask_jobs" "operator_asks" "jobs" "units" "summaries" "workstreams"]]
         (jdbc/execute! tx [(str "DELETE FROM " t " WHERE ws = ?") old]))
-      (doseq [old stored :when (not= old (current-key old))]
-        (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" old]))
-      (doseq [ws wss]
-        (let [evs (events store ws)
-              s   (d/fold evs)
-              ks  (stored-keys ws)
-              pos (:pos (jdbc/execute-one! tx (into [(str "SELECT max(pos) AS pos FROM events WHERE ws IN "
-                                                          (in-clause ks))] ks)
-                                           {:builder-fn rs/as-unqualified-lower-maps}))]
-          (jdbc/execute! tx ["INSERT INTO workstreams(ws,state,pos) VALUES (?,?,?)
-                              ON CONFLICT(ws) DO UPDATE SET state = excluded.state, pos = excluded.pos"
-                             ws (enc (:home store) s) pos])
-          (replace-rows! tx ws s)
-          (put-summary! tx (:home store) ws s)
+      ;; Content kept under a key a stream had before moves to today's whole: no row is rewritten.
+      (doseq [old stored :let [new (current-key old)] :when (not= old new)]
+        (jdbc/execute! tx ["UPDATE entries SET ws = ? WHERE ws = ?" new old])
+        (jdbc/execute! tx ["UPDATE records SET stream = ? WHERE stream = ?" new old]))
+      (doseq [{:keys [ws state pos entries records evs] :as f} folded]
+        (jdbc/execute! tx ["INSERT INTO workstreams(ws,state,pos) VALUES (?,?,?)
+                            ON CONFLICT(ws) DO UPDATE SET state = excluded.state, pos = excluded.pos"
+                           ws (:enc f) pos])
+        (replace-rows! tx ws state)
+        (put-summary! tx (:home store) ws state)
+        (when (not= entries (kept-count tx "entries" "ws" ws))
           (jdbc/execute! tx ["DELETE FROM entries WHERE ws = ?" ws])
-          (insert-entries! tx (:home store) ws evs)
+          (insert-entries! tx (:home store) ws @evs))
+        (when (not= records (kept-count tx "records" "stream" ws))
           (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" ws])
-          (insert-records! tx (:home store) ws evs (d/record-count s)))))
+          (insert-records! tx (:home store) ws @evs (d/record-count state)))))
     ;; States were rewritten in place, positions unmoved: nothing parsed before holds.
     (reset! parsed {})
     (count wss)))

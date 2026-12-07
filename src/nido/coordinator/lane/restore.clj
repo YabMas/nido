@@ -139,11 +139,11 @@
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
   recovery-run-key
-  "The core key of the run the calling turn runs in (`NIDO_CORE_RUN`) — `work:<project>/<id>` — or
+  "The core key of the run the calling turn runs in (`NIDO_CORE_WORK`) — `work:<project>/<id>` — or
    nil in a process running in no turn. Never a run a caller names: what acts for a recovery run
    is that run's own turn."
   []
-  (not-empty (System/getenv "NIDO_CORE_RUN")))
+  (not-empty (System/getenv "NIDO_CORE_WORK")))
 
 (defn- project-of-key [unit-of-work-key]
   (some-> (str unit-of-work-key) (str/split #"[:/]") second keyword))
@@ -179,7 +179,7 @@
    holds the cause, and it holds per release."
   [body]
   (let [unit-of-work-key (or (recovery-run-key)
-                    (throw (ex-info "phone-home! runs in a recovery run's own turn — this process runs in none (NIDO_CORE_RUN unset)"
+                    (throw (ex-info "phone-home! runs in a recovery run's own turn — this process runs in none (NIDO_CORE_WORK unset)"
                                     {:reason :no-run})))
         run     (some #(when (= unit-of-work-key (:key %)) %) (records/runs (project-of-key unit-of-work-key)))
         payload (-> run :run :payload)

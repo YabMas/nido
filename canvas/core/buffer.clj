@@ -25,6 +25,10 @@
   (Operation decisions
     "The keyed commands the rules issue for a workstream at a committed state, each admitted by the domain against the state the ones before it leave."
     {:signature [:=> [:catn [:opts :map] [:ws :string] [:state :map] [:pos :int]] [:sequential :map]]})
+  (Operation machine-scope?
+    "Whether a Request is of a machine-scope resource — the memory every agent Job requests — held
+     by the machine's gate rather than counted in the clutch."
+    {:signature [:=> [:catn [:request :map]] :boolean]})
   (Operation brief
     "What a Dispose Job is told: its role, what it has not yet heard, and the workstream now —
      past a cleared design, what the recipe owes next, as the pipeline places it."

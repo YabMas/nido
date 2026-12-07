@@ -41,27 +41,43 @@
                 "work:p/b" {:state (fire "b" 200 in-flight-1)}
                 "work:p/c" {:state (fire "c" 300 in-flight-1)}}]
     (is (= #{:pending} (set (map #(job-state states %) (keys states)))) "every job opens Pending")
-    (let [ds (remove nil? (#'b/dispatch states 400))
+    (let [ds (remove nil? (#'b/dispatch states 400 (constantly true)))
           s1 (apply-all states 400 ds)]
       (is (= {:admit-job ["work:p/a"] :starve-job ["work:p/b" "work:p/c"]}
              (update-vals (group-by (comp :command :command) ds) #(mapv :ws %)))
           "the oldest fire is admitted; the ones past the cap are kept waiting, not refused")
       (is (= :running (job-state s1 "work:p/a")))
-      (is (empty? (remove nil? (#'b/dispatch s1 500))) "while the unit is held, nothing moves — and nothing is starved twice")
+      (is (empty? (remove nil? (#'b/dispatch s1 500 (constantly true)))) "while the unit is held, nothing moves — and nothing is starved twice")
       (testing "the running fire's end frees its unit, and the next to arrive takes it, unfired again"
         (let [job (key (first (get-in s1 ["work:p/a" :state :jobs])))
               s2  (update-in s1 ["work:p/a" :state] step! {:command :record-outcome :job job :attempt 1
                                                            :outcome :completed :now 600})
-              ds2 (remove nil? (#'b/dispatch s2 700))]
+              ds2 (remove nil? (#'b/dispatch s2 700 (constantly true)))]
           (is (= [["work:p/b" :admit-job]] (mapv (juxt :ws (comp :command :command)) ds2)))
           (is (= :starved (job-state (apply-all s2 700 ds2) "work:p/c"))))))))
 
-(deftest a-job-that-requests-nothing-is-admitted-as-it-opens
+(deftest every-job-requests-the-machine-s-memory-and-waits-for-its-lease
   (let [s (fire "a" 100 nil)
         t (first (vals (:jobs s)))]
-    (is (= :running (get-in t [:machine :state])))
-    (is (d/attempt-awaited? t) "so the runner starts its Attempt at once")
-    (is (empty? (remove nil? (#'b/dispatch {"work:p/a" {:state s}} 200))))))
+    (is (= [d/memory-request] (get-in t [:machine :requests])) "a Job of no trigger's cap still asks for memory")
+    (is (= :pending (get-in t [:machine :state])))
+    (is (not (d/attempt-awaited? t)) "and nothing starts before the dispatcher admits it")
+    (testing "admitted once the machine's gate leases it"
+      (let [held (atom [])
+            ds (remove nil? (#'b/dispatch {"work:p/a" {:state s}} 200 (fn [k kind] (swap! held conj [k kind]) true)))]
+        (is (= [{:command :admit-job :job (:id t)}] (mapv :command ds)))
+        (is (= [:agent-run] (map second @held)) "the lease taken is of the Request's kind")))
+    (testing "starved while it does not, with no command but the one marking it so"
+      (let [ds (remove nil? (#'b/dispatch {"work:p/a" {:state s}} 200 (constantly false)))]
+        (is (= [{:command :starve-job :job (:id t)}] (mapv :command ds)))))
+    (testing "a count that does not fit takes no lease"
+      (let [a (fire "a" 100 in-flight-1)
+            a (step! a {:command :admit-job :job (key (first (:jobs a))) :now 100})
+            held (atom 0)
+            ds (remove nil? (#'b/dispatch {"work:p/a" {:state a} "work:p/b" {:state (fire "b" 110 in-flight-1)}} 200
+                                          (fn [_ _] (swap! held inc) true)))]
+        (is (= [:starve-job] (mapv (comp :command :command) ds)))
+        (is (= 0 @held) "the trigger's unit is taken: the machine is never asked")))))
 
 (deftest a-pending-job-s-attempt-is-not-started
   (let [t (first (vals (:jobs (fire "a" 100 in-flight-1))))]
@@ -69,10 +85,11 @@
     (is (not (d/attempt-awaited? t)) "the runner starts nothing the dispatcher has not admitted")))
 
 (deftest a-trigger-s-budget-aborts-the-job-once-its-admitted-time-runs-out
-  (let [states {"work:p/a" {:state (fire "a" 100 {:budget-ms 1000})}}
-        job    (key (first (get-in states ["work:p/a" :state :jobs])))]
-    (is (empty? (remove nil? (#'b/dispatch states 1099))) "admitted at 100: 999ms spent of 1000")
-    (let [ds (remove nil? (#'b/dispatch states 1100))
+  (let [fired  (fire "a" 100 {:budget-ms 1000})
+        job    (key (first (:jobs fired)))
+        states {"work:p/a" {:state (step! fired {:command :admit-job :job job :now 100})}}]
+    (is (empty? (remove nil? (#'b/dispatch states 1099 (constantly true)))) "admitted at 100: 999ms spent of 1000")
+    (let [ds (remove nil? (#'b/dispatch states 1100 (constantly true)))
           s  (apply-all states 1100 ds)
           t  (get-in s ["work:p/a" :state :jobs job])]
       (is (= [{:command :expire-job :job job :clock :budget}] (mapv :command ds)))
@@ -91,14 +108,14 @@
                        :call {:id "c" :question "q?"}})
         t   (get-in ws [:jobs "j"])]
     (is (= :held (get-in t [:machine :state])))
-    (is (empty? (remove nil? (#'b/dispatch {"w" {:state ws}} 50000))) "Held: no budget runs")
+    (is (empty? (remove nil? (#'b/dispatch {"w" {:state ws}} 50000 (constantly true)))) "Held: no budget runs")
     (let [other (reduce step! d/empty-state
                         (concat (sessions/ready {:command :open-unit :unit "v" :project "p" :goal "g"
                                                  :limits {:resource "drain:p/w" :capacity 1}}
                                                 "/w")
                                 [{:command :start-job :job "k" :unit "v" :spec spec :now 10}]))]
       (is (= [{:command :admit-job :job "k"}]
-             (mapv :command (remove nil? (#'b/dispatch {"w" {:state ws} "x" {:state other}} 50000))))
+             (mapv :command (remove nil? (#'b/dispatch {"w" {:state ws} "x" {:state other}} 50000 (constantly true)))))
           "the held job's unit of the drain's resource is free for another"))))
 
 (deftest a-job-folded-from-before-jobs-were-admitted-reads-as-admitted

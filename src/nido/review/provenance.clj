@@ -214,11 +214,11 @@
 
 (def ^:private core-env
   "The variables the core sets on every turn it starts, under the key each takes
-   on `host`'s `:core`. `NIDO_CORE_RUN` stands where `NIDO_CORE_WS` does for a
+   on `host`'s `:core`. `NIDO_CORE_WORK` stands where `NIDO_CORE_WS` does for a
    Run's stream, so at most one of those two is ever present."
-  {"NIDO_CORE_RUN"  :run
+  {"NIDO_CORE_WORK"  :run
    "NIDO_CORE_WS"   :ws
-   "NIDO_CORE_TURN" :turn
+   "NIDO_CORE_JOB" :turn
    "NIDO_CORE_UNIT" :unit})
 
 (defn- this-process

@@ -656,7 +656,7 @@
                              #'state/read-session (fn [_] {:name "t"
                                                            :service-defs [{:type :eval :name :a}]
                                                            :service-states {:a {:bind-port ba}}})
-                             #'eval-svc/start-app! (fn [& _] (swap! log conj :app-start) (reset! app (tcp-echo! ba)) true)
+                             #'eval-svc/start-app! (fn [& _] (reset! app (tcp-echo! ba)) (swap! log conj :app-start) true)
                              #'eval-svc/stop-app!  (fn [& _] (swap! log conj :app-stop) (when-let [f @app] (f) (reset! app nil)))
                              #'process/stop-jvm!   (fn [_] (throw (ex-info "cannot tell the pid's owner" {}))))
         (fn []
@@ -956,7 +956,9 @@
                              #'shared/ensure-ready!       (fn [& _] (swap! log conj :advance)
                                                             (when @fail? (throw (ex-info "Advancing shared cluster failed" {})))
                                                             {:port 7450})
-                             #'eval-svc/start-app!        (fn [& _] (swap! log conj :app-start) (reset! app (tcp-echo! ba)) true))
+                             ;; The app is its server before its start is logged: a wait on the
+                             ;; log then never reads the app a start has already replaced.
+                             #'eval-svc/start-app!        (fn [& _] (reset! app (tcp-echo! ba)) (swap! log conj :app-start) true))
         (fn []
           (is (= "x" (call (:nrepl-port cfg) "x" 3000)))
           (await-phase front :running)

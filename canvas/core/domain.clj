@@ -109,6 +109,10 @@
     "Whether the core still awaits the end of a Job's current Attempt: the Job runs or was
      cancelled, and no end of that Attempt is recorded — every recorded outcome records one."
     {:signature [:=> [:catn [:job :map]] :boolean]})
+  (Operation attempt-recorded?
+    "Whether a Job's current Attempt has its record: the Enclosure it runs in and what it is bound
+     to, committed before anything of it started."
+    {:signature [:=> [:catn [:job :map]] :boolean]})
   (Operation stuck?
     "Whether a Job's current Attempt is stuck: reported alive past its kill grace after it was
      ended, and its end not recorded (attempt-awaited?) — whatever the Job's state or the

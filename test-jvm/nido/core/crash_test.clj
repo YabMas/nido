@@ -44,9 +44,10 @@
                 w (writer/start s {})]
             (try
               (doseq [k (take 50 acked)]
-                (is (= (store/command-outcome s k)
-                       (deref (writer/submit! w {:key k :ws "ws0" :command {:command :open-unit :unit k :project "p" :goal "g"}}) 5000 nil))
-                    "a resent key is answered with its original outcome"))
+                (let [a (deref (writer/submit! w {:key k :ws "ws0" :command {:command :open-unit :unit k :project "p" :goal "g"}}) 5000 nil)]
+                  (is (= (store/command-outcome s k) (dissoc a :position))
+                      "a resent key is answered with its original outcome")
+                  (is (= (store/command-position s k) (:position a)) "and where its events landed")))
               (is (= events-before (reduce + (map #(count (store/events s %)) (store/workstreams s))))
                   "and decided nothing again")
               (finally (writer/stop! w))))

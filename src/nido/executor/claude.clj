@@ -115,17 +115,11 @@
 
 (declare result-events deferred-ask?)
 
-(defn- previous-run-dir
-  "The directory of the run before `run` of the turn in `turn-dir`. The layout is
-   `nido.core.turn/run-dir`'s, which this namespace does not load: the hook runs it under bb."
-  [turn-dir run]
-  (io/file turn-dir (str "run-" (dec run))))
-
 (defn- call-pending?
-  "Whether the run in `run-dir` ended at its deferral of call `call`, so that resuming re-offers it.
-   A run whose output is not there to read is taken to have ended so."
-  [run-dir call]
-  (let [results (result-events run-dir)]
+  "Whether the Attempt whose output was `stdout` ended at its deferral of call `call`, so that
+   resuming re-offers it. An Attempt whose output is not there to read is taken to have ended so."
+  [stdout call]
+  (let [results (result-events stdout)]
     (or (empty? results)
         (let [r (last results)] (and (deferred-ask? r) (= call (get-in r [:deferred_tool_use :id])))))))
 
@@ -145,20 +139,27 @@
   (str "'" (str/replace (str s) "'" "'\\''") "'"))
 
 (defn- launch
-  "What to start for `run`. See `nido.core.turn` for `run`."
+  "What to start for Attempt `attempt`. See `nido.core.turn` for what it carries: here, the Job's
+   directory (`:job-dir`), where the conversation's id is kept, the Attempt's own (`:dir`), where
+   its settings, hooks' records and stdin are, and the stdout of the Attempt before it
+   (`:previous-stdout`), which says whether its deferred ask is still pending to re-offer."
   [{:keys [claude-bin bb-bin src add-dirs image] :or {claude-bin "claude" bb-bin "bb"}}
-   {:keys [turn-dir run-dir run spec resolution resolved-call]}]
+   {:keys [job-dir dir attempt spec resolution resolved-call previous-stdout]}]
   (let [src (or src (src-dir))
+        turn-dir job-dir
+        run-dir dir
+        run attempt
         sid (if (= 1 run)
               (str (UUID/randomUUID))
               (str/trim (slurp (session-file turn-dir))))
         images (when (= 1 run) (seq (:images spec)))
         prompt (when (and (< 1 run) resolution
-                          (not (call-pending? (previous-run-dir turn-dir run) resolved-call)))
+                          (not (call-pending? previous-stdout resolved-call)))
                  (resumption-prompt resolved-call resolution))
         settings (str (io/file run-dir "settings.json"))
         mcp      (str (io/file run-dir "mcp.json"))]
-    {:argv (cond-> [bb-bin "--classpath" src "-m" "nido.executor.claude" "supervise"
+    {:executor-state {:conversation sid}
+     :argv (cond-> [bb-bin "--classpath" src "-m" "nido.executor.claude" "supervise"
                     claude-bin "-p" "--verbose" "--output-format=stream-json"
                     "--setting-sources" "user,project"
                     "--dangerously-skip-permissions"
@@ -211,24 +212,23 @@
                                 (pr-str {:call resolved-call :text (resolution-text resolution)})))}))
 
 (defn- events
-  "Reduce the run's stream-json output, one parsed event at a time, with `f` from `init`; a line
-   that is not JSON is skipped."
-  [run-dir f init]
-  (let [file (io/file run-dir "out")]
-    (if (.exists file)
-      (with-open [r (io/reader file)]
-        (reduce (fn [acc line]
-                  (if-let [o (try (json/read-str line :key-fn keyword) (catch Exception _ nil))]
-                    (f acc o)
-                    acc))
-                init (line-seq r)))
-      init)))
+  "Reduce an Attempt's stream-json output `stdout`, one parsed event at a time, with `f` from
+   `init`; a line that is not JSON is skipped."
+  [stdout f init]
+  (if (str/blank? stdout)
+    init
+    (with-open [r (java.io.BufferedReader. (java.io.StringReader. stdout))]
+      (reduce (fn [acc line]
+                (if-let [o (try (json/read-str line :key-fn keyword) (catch Exception _ nil))]
+                  (f acc o)
+                  acc))
+              init (line-seq r)))))
 
 (defn- result-events
-  "Every `result` event in the run's stream-json output, in order: one per time the agent stopped,
-   and Claude may wake it again after one."
-  [run-dir]
-  (events run-dir (fn [results o] (cond-> results (= "result" (:type o)) (conj o))) []))
+  "Every `result` event in an Attempt's stream-json output, in order: one per time the agent
+   stopped, and Claude may wake it again after one."
+  [stdout]
+  (events stdout (fn [results o] (cond-> results (= "result" (:type o)) (conj o))) []))
 
 (defn- deferred-ask? [{:keys [stop_reason deferred_tool_use]}]
   (and (= "tool_deferred" stop_reason) (= ask-tool-name (:name deferred_tool_use))))
@@ -240,14 +240,14 @@
   (or (#{"assistant" "user" "result"} type)
       (and (= "system" type) (= "init" subtype))))
 
-(defn ^{:malli/schema [:=> [:cat :string] :boolean]} settled?
-  "Whether the run's output is at rest at a final answer: the last of the model's responses has
-   ended in a result, and no background task that still runs is one the model said it waits for
-   (`awaited.edn`). A run that is settled has nothing left to do; claude holding it open past that
-   is holding it for nothing."
-  [run-dir]
+(defn ^{:malli/schema [:=> [:cat [:map [:dir :string] [:stdout :string]]] :boolean]} settled?
+  "Whether an Attempt's output `stdout` is at rest at a final answer: the last of the model's
+   responses has ended in a result, and no background task that still runs is one the model said it
+   waits for (`awaited.edn` in its directory `dir`). An Attempt that is settled has nothing left to
+   do; claude holding it open past that is holding it for nothing."
+  [{run-dir :dir :keys [stdout]}]
   (let [{:keys [last-conversing running]}
-        (events run-dir
+        (events stdout
                 (fn [acc o]
                   (cond-> acc
                     (conversing? o) (assoc :last-conversing (:type o))
@@ -261,8 +261,8 @@
   "The outcome a finished run's output carries, or nil when it carries none. A deferred ask is the
    outcome wherever the run stopped at it, also when the agent was woken past it: the ask stands
    until the person resolves it, and a run reading as anything else would leave it unseen."
-  [run-dir]
-  (let [results (result-events run-dir)
+  [{:keys [stdout]}]
+  (let [results (result-events stdout)
         ask (last (filter deferred-ask? results))]
     (when-let [{:keys [stop_reason deferred_tool_use is_error subtype result]} (peek results)]
       (cond

@@ -1478,7 +1478,7 @@
    empty in a process the core runs no turn in, or one whose variables were removed."
   []
   (into {} (keep (fn [k] (when-let [v (not-empty (System/getenv k))] [k v])))
-        ["NIDO_CORE_RUN" "NIDO_CORE_WS" "NIDO_CORE_TURN" "NIDO_CORE_UNIT"]))
+        ["NIDO_CORE_WORK" "NIDO_CORE_WS" "NIDO_CORE_JOB" "NIDO_CORE_UNIT"]))
 
 (defn- persons-report
   "The :defect message a person's report is sent as: its body, led by a header saying it was
@@ -1524,7 +1524,7 @@
     (when (contains? opts :run)
       (refuse ":run is not taken — a defect is phoned home from the recovery run's own turn"))
     ;; Before the :asked check, so a run-less turn's :defect is told the way out with or without :asked.
-    (when (and (= :defect kind) (seq env) (not (get env "NIDO_CORE_RUN")))
+    (when (and (= :defect kind) (seq env) (not (get env "NIDO_CORE_WORK")))
       (refuse (str "a turn phones home only a recovery's defect, from that recovery run's own turn — this turn runs no run. "
                    "Raise the defect to the person: they report it with their words under :asked, from outside every turn")))
     (when (and (seq env) (contains? opts :asked))

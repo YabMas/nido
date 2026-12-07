@@ -16,7 +16,7 @@
     (try
       (spit (str (fs/path dir "claude-session-id")) "sid")
       (let [{:keys [files]} ((:launch (claude/executor {:src "/src"}))
-                             {:turn-dir dir :run-dir dir :run 2 :spec {}
+                             {:job-dir dir :dir dir :attempt 2 :spec {}
                               :resolution resolution :resolved-call "call-1"})]
         (doseq [[f content] files] (spit f content))
         (get-in (claude/hook-decision dir {:tool_use_id "call-1" :tool_input {:question "q"}})
@@ -38,7 +38,7 @@
     (try
       (spit (str (fs/path dir "claude-session-id")) "sid")
       (let [{:keys [files]} ((:launch (claude/executor {:src "/src"}))
-                             {:turn-dir dir :run-dir dir :run 2 :spec {}
+                             {:job-dir dir :dir dir :attempt 2 :spec {}
                               :resolution {:refused :taken-over} :resolved-call "call-1"})
             [_ content] (first (filter #(re-find #"resolution\.edn$" (key %)) files))]
         (is (= {:call "call-1" :text "Withdrawn without an answer: taken-over"}
@@ -53,7 +53,7 @@
       (let [argv (fn [opts run]
                    (when (= 2 run) (spit (str (fs/path dir "claude-session-id")) "sid"))
                    (:argv ((:launch (claude/executor (assoc opts :src "/src")))
-                           {:turn-dir dir :run-dir dir :run run :spec {:instructions "/triage-slack"}})))]
+                           {:job-dir dir :dir dir :attempt run :spec {:instructions "/triage-slack"}})))]
         (doseq [run [1 2]]
           (let [a (argv {:add-dirs ["/home/me/Code/nido"]} run)
                 i (.indexOf ^java.util.List a "--add-dir")]
@@ -67,7 +67,7 @@
     (try
       (let [hooks (fn [spec]
                     (let [{:keys [files]} ((:launch (claude/executor {:src "/src"}))
-                                           {:turn-dir dir :run-dir dir :run 1 :spec (merge {:instructions "i"} spec)})]
+                                           {:job-dir dir :dir dir :attempt 1 :spec (merge {:instructions "i"} spec)})]
                       (->> (get files (str (fs/path dir "settings.json"))) json/read-str
                            (#(get-in % ["hooks" "PreToolUse"])) (map #(get % "matcher")))))
             guard #'claude/guard-decision]
@@ -85,7 +85,7 @@
       (let [guard   #'claude/guard-decision
             command (fn [spec]
                       (let [{:keys [files]} ((:launch (claude/executor {:src "/src"}))
-                                             {:turn-dir dir :run-dir dir :run 1 :spec (merge {:instructions "i"} spec)})]
+                                             {:job-dir dir :dir dir :attempt 1 :spec (merge {:instructions "i"} spec)})]
                         (->> (get files (str (fs/path dir "settings.json"))) json/read-str
                              (#(get-in % ["hooks" "PreToolUse"]))
                              (some #(when (= "Edit|MultiEdit|Write|NotebookEdit" (get % "matcher"))
@@ -135,6 +135,11 @@
   (fs/create-dirs dir)
   (spit (str (fs/path dir "out")) (str (str/join "\n" lines) "\n")))
 
+(defn- out-of
+  "What the executor reads of an Attempt kept in `dir`: the directory, and its stdout."
+  [dir]
+  {:dir dir :stdout (slurp (str (fs/path dir "out")))})
+
 (deftest an-ask-the-agent-was-woken-past-is-still-the-runs-outcome
   (let [dir (str (fs/create-temp-dir))
         outcome (:outcome (claude/executor {:src "/src"}))]
@@ -143,20 +148,21 @@
       (is (= {:outcome :asked
               :call {:id "toolu_01EjtRm65T17YPeFTr218aSd" :question "How should the stack handle it?"
                      :explored "The copy fails with 55P03." :recommendation "Accept it."}}
-             (outcome dir)))
+             (outcome (out-of dir))))
       (write-out! dir [deferred-ask])
-      (is (= :asked (:outcome (outcome dir))) "a run that stopped at its ask, as before")
+      (is (= :asked (:outcome (outcome (out-of dir)))) "a run that stopped at its ask, as before")
       (write-out! dir [(result-line {:stop_reason "end_turn" :result "done"})])
-      (is (= :completed (:outcome (outcome dir))))
+      (is (= :completed (:outcome (outcome (out-of dir)))))
       (finally (fs/delete-tree dir)))))
 
 (deftest a-resumption-re-offers-a-pending-ask-and-tells-one-that-is-not
   (let [tdir (str (fs/create-temp-dir))
         argv (fn []
                (:argv ((:launch (claude/executor {:src "/src"}))
-                       {:turn-dir tdir :run-dir (str (fs/path tdir "run-2")) :run 2 :spec {}
+                       {:job-dir tdir :dir (str (fs/path tdir "attempt-2")) :attempt 2 :spec {}
                         :resolution {:answered "Accept it and file a follow-up."}
-                        :resolved-call "toolu_01EjtRm65T17YPeFTr218aSd"})))
+                        :resolved-call "toolu_01EjtRm65T17YPeFTr218aSd"
+                        :previous-stdout (slurp (str (fs/path tdir "run-1" "out")))})))
         prompt (fn [a] (let [i (.indexOf ^java.util.List a "--")] (when (<= 0 i) (nth a (inc i)))))]
     (try
       (spit (str (fs/path tdir "claude-session-id")) "sid")
@@ -191,7 +197,7 @@
   (let [dir (str (fs/create-temp-dir))]
     (try
       (let [launch (fn [spec] ((:launch (claude/executor {:src "/src"}))
-                               {:turn-dir dir :run-dir dir :run 1 :spec (assoc spec :instructions "/review-queue")}))
+                               {:job-dir dir :dir dir :attempt 1 :spec (assoc spec :instructions "/review-queue")}))
             servers (fn [{:keys [files]}]
                       (-> (get files (str (fs/path dir "mcp.json"))) (json/read-str :key-fn keyword) :mcpServers))
             disallowed (fn [{:keys [argv]}]

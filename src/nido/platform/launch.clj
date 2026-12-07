@@ -177,25 +177,33 @@
      :pid (.pid h)
      :process-started (or (some-> (.. h info startInstant (orElse nil)) .toEpochMilli) 0)}))
 
+(defn- refusals-above
+  "Forks the pids controller refused at cgroup `cgroup` (its path, as /proc/self/cgroup names it)
+   of the hierarchy mounted at `root` and at each ancestor, each counted once, at the level whose
+   limit refused it — its pids.events.local where the kernel keeps one, else pids.events; nil
+   where no level keeps a count."
+  [root cgroup]
+  (let [root (io/file root)
+        count-at (fn [^File dir]
+                   (let [local (io/file dir "pids.events.local")
+                         f     (if (.exists local) local (io/file dir "pids.events"))]
+                     (when (.exists f)
+                       (some #(some-> (re-find #"^max (\d+)" %) second parse-long)
+                             (str/split-lines (slurp f))))))]
+    (loop [^File dir (io/file root (str/replace cgroup #"^/+" "")), total nil]
+      (let [total (if-let [n (count-at dir)] (+ (or total 0) n) total)]
+        (if (or (= dir root) (nil? (.getParentFile dir)))
+          total
+          (recur (.getParentFile dir) total))))))
+
 (defn- cgroup-pid-refusals
-  "Forks the pids controller refused at this process's cgroup and each ancestor, each counted at
-   the level whose limit refused it; nil where there is no cgroup v2 (not Linux)."
+  "Forks the pids controller refused at this process's cgroup and each ancestor (`refusals-above`);
+   nil where there is no cgroup v2 (not Linux)."
   []
   (try
     (when-let [line (some #(when (str/starts-with? % "0::") %)
                           (str/split-lines (slurp "/proc/self/cgroup")))]
-      (let [root (io/file "/sys/fs/cgroup")
-            count-at (fn [^File dir]
-                       (let [local (io/file dir "pids.events.local")
-                             f     (if (.exists local) local (io/file dir "pids.events"))]
-                         (when (.exists f)
-                           (some #(some-> (re-find #"^max (\d+)" %) second parse-long)
-                                 (str/split-lines (slurp f))))))]
-        (loop [^File dir (io/file root (str/replace (subs line 3) #"^/+" "")), total nil]
-          (let [total (if-let [n (count-at dir)] (+ (or total 0) n) total)]
-            (if (or (= dir root) (nil? (.getParentFile dir)))
-              total
-              (recur (.getParentFile dir) total))))))
+      (refusals-above "/sys/fs/cgroup" (subs line 3)))
     (catch Exception _ nil)))
 
 ;; ── starting ─────────────────────────────────────────────────────────────────
@@ -423,8 +431,8 @@
 (defn ^{:malli/schema [:=> [:cat :string :int] :KeptRecord]}
   kept-record
   "What the launcher kept of Attempt `attempt` of Job `job`, read from its run directory, which no
-   other module reads: when it started, when its output was last written, the last of its stderr
-   and all of it, and the forks the host refused it — its own cgroup's count as the wrapper kept
+   other module reads: when it started, when its output was last written, all its stdout, the last
+   of its stderr and all of it, and the forks the host refused it — its own cgroup's count as the wrapper kept
    it, plus the rise at the launcher's cgroups from launch to the end the launcher saw — with every
    path that could not be read named, and why."
   [job attempt]
@@ -435,6 +443,7 @@
                     (catch Throwable t (swap! bad conj {:file name :why (or (ex-message t) (str t))}) nil)))
         num  (fn [name] (safe name #(some-> (read-trimmed %) parse-long)))
         err  (safe "err" #(when (.exists ^File %) (slurp %)))
+        out  (safe "out" #(when (.exists ^File %) (slurp %)))
         mt   (fn [name] (safe name #(when (.exists ^File %) (.lastModified ^File %))))
         own  (num "pid-refusals")
         before (num "pid-refusals-before")
@@ -442,6 +451,7 @@
         shared (when (and before after (> after before)) (- after before))]
     {:started-ms    (num "launched")
      :last-write-ms (let [ts (remove nil? [(mt "out") (mt "err")])] (when (seq ts) (apply max ts)))
+     :stdout        out
      :stderr-tail   (tail err 1500)
      :stderr        err
      :forks-refused (when (or (and own (pos? own)) shared) (+ (or own 0) (or shared 0)))

@@ -66,7 +66,10 @@
    (reduce
     (fn [{:keys [states seen] :as acc} {:keys [envelope] :as p}]
       (let [{:keys [key ws command]} envelope]
-        (if-let [o (or (get seen key) (store/command-outcome store key))]
+        (if-let [o (or (get seen key)
+                       ;; A key committed before is answered as it was, where its events landed too.
+                       (when-let [o (store/command-outcome store key)]
+                         (if-let [pos (store/command-position store key)] (assoc o :position pos) o)))]
           (update acc :answers conj [p o])
           (let [st (or (get states ws) (store/state store ws))
                 srcs (when (= :set-watch (:command command))
@@ -101,8 +104,12 @@
   "Decide, commit, then answer and publish: nothing leaves before the commit is durable."
   [{:keys [store decide clock publish]} pendings]
   (let [{:keys [entries answers]} (decide-batch store decide clock pendings)
-        positions (if (seq entries) (store/commit! store entries) [])]
-    (doseq [[p o] answers] (deliver (:answer p) o))
+        positions (if (seq entries) (store/commit! store entries) [])
+        ;; Each committed command's answer says where its events landed: the last position of
+        ;; its stream's commit in the batch, what a recorder port answers as its :position.
+        at-key (into {} (keep (fn [[e pos]] (when pos [(:key e) pos]))) (map vector entries positions))]
+    (doseq [[p o] answers]
+      (deliver (:answer p) (if-let [pos (get at-key (get-in p [:envelope :key]))] (assoc o :position pos) o)))
     (when-let [cs (seq (changes entries positions))]
       (try (publish (vec cs))
            (catch Throwable t (report! "publish failed" t))))))
