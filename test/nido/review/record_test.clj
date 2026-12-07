@@ -3248,7 +3248,7 @@
                                                       :findings []}
                                                      m)))
         parse  #(record/parse-design-decision (answer %) 9 #{:goal-served})]
-    (is (= [{:id "q2" :text "Run alone?"} {:id "" :text "Or share?"}]
+    (is (= [{:id "q2" :text "Run alone?" :posed true} {:id "" :text "Or share?" :posed true}]
            (:questions (parse {:questions [{:id "[q2]" :text " Run alone? "} {:id "" :text "Or share?"}
                                            {:id "q9" :text " "}]})))
         "the judge's id is its word for which open question it keeps, and a blank question is none")
@@ -5637,16 +5637,16 @@
                       (record/reconcile-asks qs answers 32))))
         good    {:settled [{:id "q1" :settled_by 11 :applied_in 32 :by "narrow it"}]
                  :ordered [{:id "q2" :answer 26}]
-                 :kept    [{:questions ["q3" "q4"] :claim "c" :options [] :recommended ""}]}]
+                 :kept    [{:questions ["q3" "q4"] :claim "c" :asked_as "q3"}]}]
     (is (= {:outcome :reconciled :kept [] :settled [] :ordered []} (record/reconcile-asks [] answers 32))
         "no question, nothing to read")
     (is (= :unreconciled (:outcome (record/reconcile-asks qs answers 32))) "no read launched is no set")
     (is (= {:outcome :reconciled
             :settled [{:id "q1" :settled-by 11 :applied-in 32 :by "narrow it"}]
             :ordered [{:id "q2" :answer 26}]
-            :kept    [{:questions ["q3" "q4"] :claim "c" :text "Drop the launcher?\n\nKeep the launcher?"}]}
+            :kept    [{:questions ["q3" "q4"] :claim "c" :text "Drop the launcher?"}]}
            (read good))
-        "a kept entry is asked in its questions' own words, one after the other")
+        "a merged entry is asked in the words of the one id the read names, never joined")
     (is (= :reconcile-asks (:kind (last @asked))))
     (is (str/includes? (:prompt (last @asked)) "entry 26 (note): phase it") "the person's words, notes included")
     (is (str/includes? (:prompt (last @asked)) "q4 [c]: Keep the launcher?"))
@@ -5661,59 +5661,50 @@
           "a read that never answered"))))
 
 (deftest a-kept-decision-is-asked-in-the-judges-own-words
-  ;; reconcile-writes-options, option-label-is-the-answer: the read names a kept decision's ids, and
-  ;; which of them are the answers its question offers, and writes no words; the person reads the
-  ;; judge's question and alternatives as the judge wrote them. The fixture's words are the judge's
-  ;; in design-loop-e70feffc, whose rewritten ask dropped the cost q2 states.
-  (let [q1      "After a retry, nido waits for a unit's work session to come up. If someone adds their own wait for the session coming up, should theirs replace nido's, or should both always stay?"
-        q2      "Replace only a matching wait (recommended). A new wait for the session coming up takes over and sends one notification in the new words. Cost: a later retry would put nido's wait back beside theirs and notify twice."
-        q3      "Always keep both. Both explanations stay, and each wait sends its own notification."
-        qs      [{:id "q1" :claim "a" :text q1} {:id "q2" :claim "a" :text q2} {:id "q3" :claim "a" :text q3}
-                 {:id "q4" :claim "b" :text "Phase it?"}]
+  ;; reconcile-keeps-judge-words: the read names, per kept entry, the one id whose question, context
+  ;; and branches are asked, and writes and joins no words. The fixture's words are the judge's in
+  ;; design-loop-e70feffc, whose rewritten ask dropped the cost a branch states — posed now as the
+  ;; question's branches, not as ids of their own.
+  (let [branches [{:label "Replace only a matching wait"
+                   :summary "A new wait for the session coming up takes over and sends one notification in the new words."
+                   :consequence "A later retry would put nido's wait back beside theirs and notify twice."
+                   :recommended? true}
+                  {:label "Always keep both" :summary "Both explanations stay, and each wait sends its own notification."}]
+        q1      {:id "q1" :claim "a" :posed true
+                 :text "If someone adds their own wait for a unit's session coming up, should theirs replace nido's?"
+                 :context "After a retry, nido waits for a unit's work session to come up."
+                 :options branches}
+        q2      {:id "q2" :claim "a" :posed true :text "Should a user's own wait replace nido's?"}
+        q3      {:id "q3" :claim "b" :posed true :text "Phase it?"}
+        qs      [q1 q2 q3]
         answers {:answered-since [] :words []}
         asked   (atom [])
         read    (fn [kept]
                   (with-redefs [record/run-round! (fn [r] (swap! asked conj r)
                                                     {:ok (json/generate-string {:settled [] :ordered [] :kept kept})})]
                     (binding [record/*reconcile-round* {:cwd "/w" :run-id "r" :label "reconcile-1"}]
-                      (record/reconcile-asks qs answers 32))))
-        choice  (fn [options recommended]
-                  {:questions ["q1" "q2" "q3"] :claim "a" :options options :recommended recommended})
-        phase   {:questions ["q4"] :claim "b" :options [] :recommended ""}]
-    (let [r (read [(choice ["q2" "q3"] "q2") phase])]
+                      (record/reconcile-asks qs answers 32))))]
+    (let [r (read [{:questions ["q1" "q2"] :claim "a" :asked_as "q1"}
+                   {:questions ["q3"] :claim "b" :asked_as "q3"}])]
       (is (= :reconciled (:outcome r)))
-      (is (= [{:questions ["q1" "q2" "q3"] :claim "a" :text q1
-               :options [{:label "Replace only a matching wait (recommended)" :summary q2 :recommended? true}
-                         {:label "Always keep both" :summary q3}]}
-              {:questions ["q4"] :claim "b" :text "Phase it?"}]
+      (is (= [{:questions ["q1" "q2"] :claim "a" :posed true :text (:text q1) :context (:context q1) :options branches}
+              {:questions ["q3"] :claim "b" :posed true :text "Phase it?"}]
              (:kept r))
-          "the question in its words, each alternative a branch carrying its words whole, cost included"))
+          "the merged entry asked as q1 — its question, context and branches whole, the cost included"))
+    (is (= (:text q2) (:text (first (:kept (read [{:questions ["q1" "q2"] :claim "a" :asked_as "q2"}
+                                                  {:questions ["q3"] :claim "b" :asked_as ""}])))))
+        "asked as the id the read names, and an entry of one id as that one")
     (let [prompt (:prompt (last @asked))]
-      (is (str/includes? prompt "you write none of your own") "the read is told it writes no words")
-      (is (str/includes? prompt "list those ids under options") "and names a question's answers by id")
-      (is (str/includes? prompt "readable on its own as the person's reply")
-          "only those whose words open by stating the answer they give"))
-    (testing "options that are not a choice's shape: the decision asked in words, its alternatives with it"
-      (doseq [[why options recommended] [["one branch"           ["q2"] "q2"]
-                                         ["every id an option"   ["q1" "q2" "q3"] ""]
-                                         ["an id it does not merge" ["q2" "q4"] ""]
-                                         ["an id twice"          ["q2" "q2"] ""]
-                                         ["not a list"           "q2 or q3" ""]]]
-        (testing why
-          (let [r (read [(choice options recommended) phase])]
-            (is (= :reconciled (:outcome r)) "never made unreconciled by its options")
-            (is (= {:questions ["q1" "q2" "q3"] :claim "a" :text (str q1 "\n\n" q2 "\n\n" q3)} (first (:kept r))))))))
-    (testing "a branch whose words do not state an answer, or two alike, is no choice"
-      (let [bare (fn [t2 t3] (with-redefs [record/run-round! (constantly {:ok (json/generate-string
-                                                                                   {:settled [] :ordered []
-                                                                                    :kept [{:questions ["q1" "q2" "q3"] :claim "" :options ["q2" "q3"] :recommended ""}]})})]
-                                (binding [record/*reconcile-round* {:cwd "/w" :run-id "r"}]
-                                  (first (:kept (record/reconcile-asks [{:id "q1" :claim nil :text "Which?"}
-                                                                        {:id "q2" :claim nil :text t2}
-                                                                        {:id "q3" :claim nil :text t3}]
-                                                                       answers 32))))))]
-        (is (nil? (:options (bare "A. The pool." "B. No pool."))) "a bare letter")
-        (is (nil? (:options (bare "Keep it. Fast." "Keep it. Slow."))) "two alike")))))
+      (is (str/includes? prompt "You write none of your own words, and join\n            none") "the read is told it writes none")
+      (is (str/includes? prompt "context: After a retry") "and shown each question's context")
+      (is (str/includes? prompt "option (recommended): Replace only a matching wait — A new wait")
+          "and its branches, the recommended one marked")
+      (is (not (str/includes? prompt "list those ids under options")) "never asked to name an answer by id"))
+    (testing "a kept entry naming no id it merges is no set"
+      (is (= :unreconciled (:outcome (read [{:questions ["q1" "q2"] :claim "a" :asked_as "q3"}
+                                            {:questions ["q3"] :claim "b" :asked_as "q3"}]))))
+      (is (= :unreconciled (:outcome (read [{:questions ["q1" "q2"] :claim "a" :asked_as ""}
+                                            {:questions ["q3"] :claim "b" :asked_as "q3"}])))))))
 
 ;; ── held-changes-declared-and-judged ─────────────────────────────────────────
 

@@ -1126,6 +1126,9 @@
    ;; write out is not known to lift, and the decision — a person's question, often — exists
    ;; only in the run's report until someone reads it there.
    :unrecorded           :escalate
+   ;; A design run's stop whose questions no design judge could pose for a person in two
+   ;; answers: nothing was parked, and what it would ask is in its report.
+   :unposed              :escalate
    ;; A claim names something the declared design does not hold. Not :route-back: the
    ;; refusal writes nothing, so the next tick reads the position that fired this round
    ;; and fires it again. The record or the declaration has to move, and which one is an

@@ -20,6 +20,7 @@
    [nido.review.frontend :as frontend]
    [nido.review.layers :as layers]
    [nido.review.loop :as rloop]
+   [nido.review.posing :as posing]
    [nido.review.record :as record]
    [nido.coordinator.report :as ledger-report]
    [nido.review.report :as report]
@@ -41,7 +42,15 @@
         (f))
       (finally (fs/delete-tree tmp)))))
 
-(use-fixtures :each with-tmp-nido-root)
+(defn- with-no-reviewer
+  "No test here launches a reviewer: a round a test does not answer itself answers nothing, and a
+   stop's posing judge keeps the words it is shown (`posing/posing`). A test that answers rounds
+   itself rebinds `record/run-round!` inside."
+  [f]
+  (with-redefs [record/run-round! (posing/posing (fn [_] {:outcome :no-output :detail "no reviewer in tests"}))]
+    (f)))
+
+(use-fixtures :each with-tmp-nido-root with-no-reviewer)
 
 (def ^:private a-baseline
   {:format :baseline
@@ -1860,12 +1869,12 @@
                  :checks [{:check :stratified :status :held}] :findings []}
             blockers (atom [])
             {:keys [ctx launched appended]}
-            (with-redefs [record/run-round! (fn [r]
+            (with-redefs [record/run-round! (posing/posing (fn [r]
                                               (if (= :reconcile-asks (:kind r))
                                                 {:ok (json/generate-string
                                                       {:settled [{:id "q2" :settled_by 26 :applied_in 0 :by "phase it"}]
                                                        :ordered [] :kept [{:questions ["q1"] :claim "" :text "Is the pool in scope?"}]})}
-                                                {:outcome :no-output}))
+                                                {:outcome :no-output})))
                           record/answered (fn [& _] {:words [{:seq 26 :kind :note :why "phase it"}]})
                           ws/append-entry! (fn [_ _ _ payload] (swap! blockers conj (read-string payload)) 100)]
               (judged-over-ledger (assoc-in base [:entries :design-decision] [ask])))]
@@ -1873,7 +1882,7 @@
         (is (= :asked (:status ctx)))
         (is (= [["q2" 26]] (mapv (juxt :id :settled-by) (:settled-questions (first appended))))
             "the settlement is written, as the round's own entry")
-        (is (= [{:id "q1" :text "Is the pool in scope?"}] (:questions (first appended))))
+        (is (= [{:id "q1" :text "Is the pool in scope?" :posed true}] (:questions (first appended))))
         (is (= [99] (map #(get-in % [:design-ask :decision-seq]) @blockers))
             "and the one blocker asks what was kept, over that entry")))
     (testing "a blocker another run left over the reused ask does not stand in for this stop's"
@@ -1886,7 +1895,7 @@
                  :design-ask {:run-id "r0" :decision-seq 36 :questions [["q1"]]}}
             blockers (atom [])
             {:keys [ctx]}
-            (with-redefs [record/run-round! (fn [_] {:outcome :no-output})
+            (with-redefs [record/run-round! (posing/posing (fn [_] {:outcome :no-output}))
                           record/answered (fn [& _] {})
                           ws/append-entry! (fn [_ _ _ payload] (swap! blockers conj (read-string payload)) 100)]
               (judged-over-ledger (-> base
@@ -1936,9 +1945,10 @@
                   :judge-fn #'record/design-decision! :judge judged
                   :entries {:design [design]}}
         reconcile (fn [body]
-                    (fn [r] (if (= :reconcile-asks (:kind r))
-                              {:ok (json/generate-string body)}
-                              {:outcome :no-output})))]
+                    (posing/posing
+                     (fn [r] (if (= :reconcile-asks (:kind r))
+                               {:ok (json/generate-string body)}
+                               {:outcome :no-output}))))]
     (testing "kept questions: the stop records an :ask, which clears nothing"
       (let [{:keys [ctx appended]}
             (with-redefs [record/run-round! (reconcile {:settled [] :ordered []
@@ -1967,7 +1977,7 @@
         (is (zero? @parked))))
     (testing "two reads yielding no set: the :unreconciled stop records no proceeding decision either"
       (let [{:keys [ctx appended]}
-            (with-redefs [record/run-round! (fn [_] {:outcome :no-output})
+            (with-redefs [record/run-round! (posing/posing (fn [_] {:outcome :no-output}))
                           record/answered (fn [& _] {})
                           ws/append-entry! (fn [& _] 100)]
               (judged-over-ledger base))]

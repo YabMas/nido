@@ -1,0 +1,74 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "questions",
+    "summary"
+  ],
+  "properties": {
+    "questions": {
+      "type": "array",
+      "description": "One entry per question shown, each posed in its parts.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "text",
+          "context",
+          "options"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The id of the question you pose, as shown."
+          },
+          "text": {
+            "type": "string",
+            "description": "The question itself, as the person reads it: ONE sentence stating the decision in plain terms, at most 240 characters, ending in '?'. Never an alternative — an answer the question offers is one of its options. Never cite the ledger by coordinate: no entry or seq number, no question id (q1, 31.q2), no review run id, no round."
+          },
+          "context": {
+            "type": "string",
+            "description": "What the person needs to answer the question and the sentence does not say: what is at stake, what the record already settles. The empty string when the sentence says enough. Never cite the ledger by coordinate."
+          },
+          "options": {
+            "type": "array",
+            "description": "The question's branches — the distinct answers the person picks between — 2 to 6 of them, in your own words. An empty array only for a question whose answers are genuinely open.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "label",
+                "summary",
+                "consequence",
+                "recommended"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string",
+                  "description": "The answer, in a few words, readable on its own as the person's reply."
+                },
+                "summary": {
+                  "type": "string",
+                  "description": "What taking this branch means for the users or the operator."
+                },
+                "consequence": {
+                  "type": "string",
+                  "description": "What it costs or forecloses; the empty string when nothing."
+                },
+                "recommended": {
+                  "type": "boolean",
+                  "description": "True on the one branch your derivation supports; false on every other, and on all when none."
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "string",
+      "description": "The design's summary restated as the context the questions share — what the design commits to, in the work's own terms — when you are asked to restate it; else the empty string."
+    }
+  }
+}

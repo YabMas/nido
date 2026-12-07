@@ -2516,6 +2516,7 @@
       :amend-prompt     (:amend-prompt final)
       :amender          (some-> (:amend-launch final) record/amender-account)
       :unrecorded       (:unrecorded final)
+      :unposed          (:unposed final)
       :reviewed-project project
       :reviewed-session session
       :reviewed-ws-id   ws-id})))
@@ -2640,10 +2641,17 @@
                  final)
         ;; A run's end whose questions the ledger refused to record parked nothing: it ends
         ;; :unrecorded, naming them, as a stop whose decision was refused does.
-        final  (if-let [u (:unrecorded (record/settle-run-asks! ledger run-id final))]
-                 (assoc final :status :unrecorded
-                        :unrecorded (assoc u :would-have-ended (:status final)))
-                 final)
+        ;; One whose questions no design judge could pose for the person asked no one: it ends
+        ;; :unposed, naming them.
+        final  (let [settled (record/settle-run-asks! ledger run-id final)]
+                 (cond
+                   (:unrecorded settled)
+                   (assoc final :status :unrecorded
+                          :unrecorded (assoc (:unrecorded settled) :would-have-ended (:status final)))
+                   (:unposed settled)
+                   (assoc final :status :unposed :control :escalate
+                          :unposed (assoc (:unposed settled) :would-have-ended (:status final)))
+                   :else final))
         status (:status final)]
     (println (str kind "-loop: " (name status)
                   (when (= :person (:asked-by final))
@@ -2927,6 +2935,7 @@
    :clearance-contended "the decision stands, but its clearance is not written yet — the clearance stage writes it, and no round re-runs"
    :underivable "a check has no yardstick to derive against, which is not a defect an amender can repair"
    :nothing-to-amend "the round would not proceed and named nothing an amender could repair — read its reason on the ledger and decide by hand"
+   :unposed "the run stopped for you, but what it would ask was in words no design judge could pose for a person in two answers — nothing was recorded or parked; read the questions below and run the round again"
    :unrecorded "the round reached its end, but its decision could not be written to the ledger — no answer, later round or figure can read it; run the round again once this worktree resolves to its workstream"
    :resurvey-carried "the judge called the survey wrong, but no finding named by its [id] a baseline claim or element a judge can rule on, so the re-survey launched no judge and carried an earlier review — the baseline was not re-checked; re-survey it by hand (`bb nido:review:baseline :seq <that entry>`) naming the claim or element the findings below say is wrong, then re-run"
    :premise-unconfirmed "the decision proceeds and its clearance is written, but a premise the design rests on was neither confirmed nor ruled out of the code's reach — confirmed citing nothing, or left unchecked with no reason — run bb nido:review:design again: its round checks what is left, and the landing waits on it"

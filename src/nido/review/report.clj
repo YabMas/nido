@@ -194,6 +194,8 @@
 
    `:unrecorded` is what a record run that ended `unrecorded` would otherwise have ended as, and
    the ledger it could not write to: the decision it reached is in this report and nowhere else.
+   `:unposed` is what a design run that ended `unposed` would have asked — the questions and the
+   design summary no design judge could pose for a person (`nido.review.record/pose-the-rest`).
 
    `:owed-reading` is what a run that ended :owed-second-reading still owed a second reading of —
    the whole of what it stopped on, since it stopped holding no finding. And
@@ -234,6 +236,9 @@
 
        (:unrecorded ctx)
        (assoc :unrecorded (:unrecorded ctx))
+
+       (:unposed ctx)
+       (assoc :unposed (:unposed ctx))
 
        (:outgrew ctx)
        (assoc :outgrew (:outgrew ctx))

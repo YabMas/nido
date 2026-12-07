@@ -1,7 +1,7 @@
 (ns nido.review.question-options-test
-  "question-options-acceptance (ws-20261204-16c790): a design run's questions carry their answers
-   as branches from the reconciling read, through the stop blocker and the gate, to the next design
-   round. Each step is the real one — the read's parse, the stop's blocker, the ledger, the gate's
+  "question-options-acceptance (ws-20261204-16c790), stop-ask-shown (ws-20261206-fea9aa): a design
+   run's questions carry the branches their judge posed through the reconciling read, the stop
+   blocker and the gate, to the next design round. Each step is the real one — the read's parse, the stop's blocker, the ledger, the gate's
    Ask and card, its resolver, and `record/answered` — so the chain is what is tested, not its
    parts."
   (:require
@@ -33,25 +33,24 @@
       (finally (fs/delete-tree tmp)))))
 
 (def ^:private questions
-  "The questions a judge posed: the first a choice whose two answers it offers as q3 and q4."
-  [{:id "q1" :claim "pool-in-scope" :text "Is the pool in scope?"}
-   {:id "q2" :claim nil :text "Should it land in phases?"}
-   {:id "q3" :claim "pool-in-scope" :text "Keep the pool in scope. The design carries the pool."}
-   {:id "q4" :claim "pool-in-scope" :text "Leave the pool out. The pool is a later change."}])
+  "The questions a judge posed: the first with the two branches it offers, the second open."
+  [{:id "q1" :claim "pool-in-scope" :text "Is the pool in scope?" :posed true
+    :options [{:label "Keep the pool in scope" :summary "The design carries the pool." :recommended? true}
+              {:label "Leave the pool out" :summary "The pool is a later change."}]}
+   {:id "q2" :claim nil :text "Should it land in phases?" :posed true}])
 
 (def ^:private read-answer
-  "What the stop's reconciling read answers: the first question a choice, its answers by id, the
-   second words."
+  "What the stop's reconciling read answers: each question kept, asked as itself."
   {:settled [] :ordered []
-   :kept [{:questions ["q1" "q3" "q4"] :claim "pool-in-scope" :options ["q3" "q4"] :recommended "q3"}
-          {:questions ["q2"] :claim "" :options [] :recommended ""}]})
+   :kept [{:questions ["q1"] :claim "pool-in-scope" :asked_as "q1"}
+          {:questions ["q2"] :claim "" :asked_as "q2"}]})
 
 (defn- stop-blocker
   "The blocker the stop appends over decision entry 26 of run r1, from the read's `answer`."
   [answer qs]
   (let [r (#'record/parse-reconciled (json/generate-string answer) qs #{} 24)]
     (is (= :reconciled (:outcome r)))
-    (#'record/stop-blocker {:format :design-decision} 26 "r1" 2 (:kept r) [] false)))
+    (#'record/stop-blocker {:format :design-decision} 26 "r1" "The pool moves into the design." (:kept r) [] false)))
 
 (defn- next-round-reading
   "What the next design round over design 24 reads as the person's replies, on a ledger holding the

@@ -19,6 +19,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.design.check :as design-check]
    [nido.review.loop :as rloop]
+   [nido.review.posing :as posing]
    [nido.review.record :as record]
    [nido.review.settled :as settled]
    [nido.review.stages :as stages]
@@ -38,7 +39,15 @@
         (f))
       (finally (fs/delete-tree tmp)))))
 
-(use-fixtures :each with-tmp-nido-root)
+(defn- with-no-reviewer
+  "No test here launches a reviewer: a round a test does not answer itself answers nothing — so a
+   stop's reconciling read yields no set — and a stop's posing judge keeps the words it is shown
+   (`posing/posing`). A test that answers rounds itself rebinds `record/run-round!` inside."
+  [f]
+  (with-redefs [record/run-round! (posing/posing (fn [_] {:outcome :no-output :detail "no reviewer in tests"}))]
+    (f)))
+
+(use-fixtures :each with-tmp-nido-root with-no-reviewer)
 
 (def ^:private a-design
   {:format :design
@@ -2607,6 +2616,8 @@
    the clearance its append writes (`clearing`)."
   [answer appended f]
   (with-redefs [record/design-decision! (fn [opts] (named-by answer opts))
+                ;; A stop's reconciling read answers nothing, and its posing judge keeps the words.
+                record/run-round! (posing/posing (fn [_] {:outcome :no-output :detail "no round"}))
                 record/append! (fn [_ r] (swap! appended conj r) nil)
                 stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                 ws/latest-entry (fn [_ _ k] (when (= :design k) (assoc a-model-design :seq 4)))
@@ -3879,20 +3890,25 @@
 
 (defn- reconciling
   "`f` called with every reconciling read answering the next of `answers` (JSON maps; nil for a read
-   that does not answer), and every other round failing. Returns `f`'s value; `reads` counts them."
-  [reads answers f]
-  (let [left (atom answers)]
-    (with-redefs [record/run-round! (fn [r]
-                                      (if (= :reconcile-asks (:kind r))
-                                        (let [a (first @left)]
-                                          (swap! left rest)
-                                          (swap! reads inc)
-                                          (if a {:ok (json/generate-string a)} {:outcome :no-output :detail "x"}))
-                                        {:outcome :no-output :detail "not a reconciling read"}))
-                  record/answered (fn [& _] (let [said [{:seq 11 :kind :blocker :why "narrow it"}
-                                                        {:seq 26 :kind :note :why "phase it"}]]
-                                              {:answered-since said :words said}))]
-      (f))))
+   that does not answer), every posing judge keeping the words it is shown — or posing an id as
+   `restated` has it (`posing/posing`) — and every other round failing. Returns `f`'s value; `reads`
+   counts the reconciling reads."
+  ([reads answers f] (reconciling reads answers {} f))
+  ([reads answers restated f]
+   (let [left (atom answers)]
+     (with-redefs [record/run-round! (posing/posing
+                                      (fn [r]
+                                        (if (= :reconcile-asks (:kind r))
+                                          (let [a (first @left)]
+                                            (swap! left rest)
+                                            (swap! reads inc)
+                                            (if a {:ok (json/generate-string a)} {:outcome :no-output :detail "x"}))
+                                          {:outcome :no-output :detail "not a reconciling read"}))
+                                      restated)
+                   record/answered (fn [& _] (let [said [{:seq 11 :kind :blocker :why "narrow it"}
+                                                         {:seq 26 :kind :note :why "phase it"}]]
+                                               {:answered-since said :words said}))]
+       (f)))))
 
 (defn- weighed-ask
   "An :ask holding a derivable finding and a person-bound one of `weight`, posing `qs`."
@@ -3942,7 +3958,8 @@
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))) "the ledger takes the blocker")
         (is (= [{:id "q2" :answer 26 :text "Phase it?"}] (:ordered-questions d))
             "what it ordered and did not amend is recorded on its decision, not asked")
-        (is (= [{:id "q1" :text "Is the pool in scope?"}] (:questions d)))
+        (is (= [{:id "q1" :text "Is the pool in scope?" :posed true}] (:questions d))
+            "recorded before the rule, the question is posed at the stop, and recorded as posed")
         (is (= {"q1" "pool-in-scope"} (:question-claims d)) "each kept question's claim, for its own release")
         (is (= (dissoc d :seq) (report/validate-event :design-decision (dissoc d :seq))))))
     (testing "a set that keeps nothing: no blocker, and the run ends at that round"
@@ -3963,7 +3980,8 @@
         (is (= :asked (:status out)))
         (is (true? (:unreconciled b)))
         (is (= ["Is the pool in scope?" "Phase it?"] (mapv :question (:questions b))) "one entry per question")
-        (is (str/includes? (:summary b) "NOT cleaned up"))
+        (is (str/includes? (:summary b) "not checked against what you have already answered"))
+        (is (not (str/includes? (:summary b) "r1")) "and says nothing of the run")
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))))))))
 
 (deftest an-invalidating-stop-amends-what-its-question-does-not-govern
@@ -4009,20 +4027,28 @@
         (is (nil? (:status out)))
         (is (nil? @handed) "the amend stage, not the stop, repairs")))))
 
+(def ^:private pool-branches
+  "The branches a judge posed the pool question with, the one its derivation supports marked."
+  [{:label "Keep the pool in scope" :summary "The design carries the pool." :recommended? true}
+   {:label "Leave the pool out" :summary "The pool is a later change."
+    :consequence "Tutors wait a release for it."}])
+
 (def ^:private pool-choice
-  "A judge's ask posing a question, the two answers it offers, and a question in words."
-  [{:id "q1" :text "Is the pool in scope?"} {:id "q2" :text "Phase it?"}
-   {:id "q3" :text "Keep the pool in scope (recommended). The design carries the pool."}
-   {:id "q4" :text "Leave the pool out. The pool is a later change."}])
+  "A judge's ask posing the pool question in its parts, and a question with open answers — as
+   `parse-design-decision` records what a judge posed."
+  [{:id "q1" :text "Is the pool in scope?" :context "The pool is a third of the change."
+    :options pool-branches :posed true}
+   {:id "q2" :text "Phase it?" :posed true}])
 
 (def ^:private pool-kept
-  "The read's kept entry for `pool-choice`'s first question: its ids, its answers by id."
-  {:questions ["q1" "q3" "q4"] :claim "pool-in-scope" :options ["q3" "q4"] :recommended "q3"})
+  "The read's kept entry for `pool-choice`'s first question, asked as q1."
+  {:questions ["q1"] :claim "pool-in-scope" :asked_as "q1"})
 
 (deftest a-stop-blocker-carries-each-kept-questions-branches
-  ;; stop-blocker-carries-options, question-options-acceptance: a reconciled set keeping a choice
-  ;; and a question in words yields a blocker whose first question offers its branches, the
-  ;; recommended one marked, and whose second is asked in words.
+  ;; stop-asks-the-question, stop-summary-is-the-design: a stop over questions a judge posed with
+  ;; branches asks each by its own sentence, its branches as options (the recommended one marked)
+  ;; and its context under it — one question's beside :needs, several questions' on each entry —
+  ;; under the reviewed design's own summary, and shows nothing of the run, round or entries.
   (let [entries (atom {}) reads (atom 0)
         go      (fn [answers]
                   (reset! entries {}) (reset! reads 0)
@@ -4030,41 +4056,42 @@
                              #(reconciling reads answers
                                 (fn []
                                   (with-redefs [record/design-decision! (fn [_] (weighed-ask :invalidating pool-choice))]
-                                    (run record/design-judge-stage (ctx)))))))]
+                                    (run record/design-judge-stage (ctx)))))))
+        shown   (fn [b] (str/join "\n" (concat [(:summary b) (:needs b)]
+                                               (mapcat (juxt :question :context) (:questions b))
+                                               (mapcat (juxt :label :summary :consequence)
+                                                       (concat (:options b) (mapcat :options (:questions b)))))))]
     (testing "several kept: the branches on their question"
       (go [{:settled [] :ordered []
-            :kept [pool-kept {:questions ["q2"] :claim "" :options [] :recommended ""}]}])
+            :kept [pool-kept {:questions ["q2"] :claim "" :asked_as "q2"}]}])
       (let [[b] (blockers entries)]
-        (is (= [{:id "q1" :question "Is the pool in scope?"
-                 :options [{:label "Keep the pool in scope (recommended)"
-                            :summary "Keep the pool in scope (recommended). The design carries the pool."
-                            :recommended? true}
-                           {:label "Leave the pool out" :summary "Leave the pool out. The pool is a later change."}]}
+        (is (= [{:id "q1" :question "Is the pool in scope?" :context "The pool is a third of the change."
+                 :options pool-branches}
                 {:id "q2" :question "Phase it?"}]
                (:questions b)))
         (is (not (contains? b :options)) "no branches beside the questions")
+        ;; No design on this ledger has a summary to open with, so the posing judge restated it.
+        (is (= "What the design commits to." (:summary b)) "the context they share is the design's, restated")
+        (is (empty? (report/shown-problems (shown b))) "nothing shown cites the ledger")
+        (is (not (str/includes? (shown b) "r1")) "nor names the run")
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))) "the ledger takes the blocker")))
-    (testing "one kept: its branches beside :needs"
+    (testing "one kept: its branches beside :needs, its context after the design's summary"
       (go [{:settled [] :ordered [{:id "q2" :answer 26}]
             :kept [pool-kept]}])
       (let [[b] (blockers entries)]
         (is (= "Is the pool in scope?" (:needs b)))
-        (is (= ["Keep the pool in scope (recommended)" "Leave the pool out"] (mapv :label (:options b))))
-        (is (= [true nil] (mapv :recommended? (:options b))))
+        (is (= pool-branches (:options b)))
+        (is (= "What the design commits to.\n\nThe pool is a third of the change." (:summary b)))
+        (is (not (str/includes? (:summary b) "for what only you can decide")))
         (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))))))
-    (testing "branches that are no choice: the decision asked in words"
-      (go [{:settled [] :ordered [{:id "q2" :answer 26}]
-            :kept [(assoc pool-kept :options ["q3"])]}])
-      (let [[b] (blockers entries)]
-        (is (str/includes? (:summary b) "Leave the pool out. The pool is a later change.")
-            "the alternatives asked in the judge's words")
-        (is (not (contains? b :options)))))
-    (testing "an unreconciled stop puts every question in words"
+    (testing "an unreconciled stop keeps every question's branches"
       (go [nil nil])
       (let [[b] (blockers entries)]
         (is (true? (:unreconciled b)))
-        (is (not-any? :options (:questions b)))
-        (is (not (contains? b :options)))))))
+        (is (= [pool-branches nil] (mapv :options (:questions b))))
+        (is (str/starts-with? (:summary b) "What the design commits to."))
+        (is (str/includes? (:summary b) "not checked against what you have already answered"))
+        (is (= (dissoc b :seq) (report/validate-event :blocker (dissoc b :seq))))))))
 
 (deftest an-invalidating-finding-stops-the-run-over-a-refuted-premise
   ;; 59ba98e7, invalidating-stops-the-run: premise dispatch went to the amender first.
@@ -4233,7 +4260,7 @@
       (testing "the reconciled set is recorded on the ledger: its settlement and the question it keeps"
         (is (= :design-decision (:format d)))
         (is (= [{:id "q2" :source :reconciled :settled-by 26 :by "phase it"}] (:settled-questions d)))
-        (is (= [{:id "q1" :text "Is the pool in scope?"}] (:questions d)))))
+        (is (= [{:id "q1" :text "Is the pool in scope?" :posed true}] (:questions d)))))
     (testing "a set that keeps nothing still records what it settled and ordered, for the next run"
       (let [entries (atom {24 {:format :design :seq 24}
                            30 (assoc (decision :ask) :seq 30 :design-seq 24 :run-id "r4" :questions two-questions)})]
@@ -4249,20 +4276,43 @@
               "and the next run over the design finds what it owes its amender"))))
     (testing "a line the last amend stage could not repair, with no judge left to read it, is asked"
       (let [entries (atom {30 (assoc (decision :amend) :seq 30 :design-seq 24 :run-id "r3")})
-            seen    (atom nil)]
+            seen    (atom nil)
+            posed   (atom nil)]
         (on-ledger entries
-                   #(with-redefs [record/run-round! (fn [r] (reset! seen (:prompt r))
-                                                      {:ok (json/generate-string
-                                                            {:settled [] :ordered []
-                                                             :kept [{:questions ["q1"] :claim "" :text "[sent-upright] — held"}]})})
+                   #(with-redefs [record/run-round! (posing/posing
+                                                     (fn [r] (reset! seen (:prompt r))
+                                                       {:ok (json/generate-string
+                                                             {:settled [] :ordered []
+                                                              :kept [{:questions ["q1"] :claim "" :asked_as "q1"}]})})
+                                                     {"q1" {:text "Should a sent message stay upright?"
+                                                            :context "The amender could not hold it."}})
                                   record/answered (fn [& _] nil)]
-                      (record/settle-run-asks! [:nido "ws-1"] "r3"
-                                               {:status :max-iters :config {:cwd "/w"}
-                                                :carry {:amend-questions ["[sent-upright] — held"]}})))
+                      (reset! posed (record/settle-run-asks! [:nido "ws-1"] "r3"
+                                                             {:status :max-iters :config {:cwd "/w"}
+                                                              :carry {:amend-questions ["[sent-upright] — held"]}}))))
         (is (str/includes? @seen "[sent-upright] — held") "the reconciling read is handed the line")
-        ;; Not a question a blocker may ask as written, so it is asked by its id, its words whole.
-        (is (str/includes? (:summary (first (blockers entries))) "[sent-upright] — held"))
-        (is (= [] (#'report/blocker-part-problems (first (blockers entries)))))))
+        ;; Not a question a blocker may ask as written: a design judge poses it, and it is asked so.
+        (is (= "Should a sent message stay upright?" (:needs (first (blockers entries)))))
+        (is (not (str/includes? (:summary (first (blockers entries))) "[sent-upright]")))
+        (is (= [] (#'report/blocker-part-problems (first (blockers entries)))))
+        (is (= {} @posed))))
+    (testing "a line no design judge can pose in two answers asks no one, and the run ends naming it"
+      (let [entries (atom {30 (assoc (decision :amend) :seq 30 :design-seq 24 :run-id "r3")})
+            poses   (atom 0)
+            out     (on-ledger entries
+                               #(with-redefs [record/run-round! (fn [r]
+                                                                  (if (= :pose-questions (:kind r))
+                                                                    (do (swap! poses inc) (posing/answer r))
+                                                                    {:ok (json/generate-string
+                                                                          {:settled [] :ordered []
+                                                                           :kept [{:questions ["q1"] :claim "" :asked_as "q1"}]})}))
+                                              record/answered (fn [& _] nil)]
+                                  (record/settle-run-asks! [:nido "ws-1"] "r3"
+                                                           {:status :max-iters :config {:cwd "/w"}
+                                                            :carry {:amend-questions ["[sent-upright] — held"]}})))]
+        (is (= 2 @poses) "posed twice")
+        (is (empty? (blockers entries)) "no blocker")
+        (is (= ["[sent-upright] — held"] (get-in out [:unposed :questions])) "the run's end names it")))
     (testing "a run whose amender could do nothing, its questions still held, stops for the person"
       ;; The live re-run's follow-on over a copy of ws-20261203-c4f31e (ws-20261204-8bd6c4): rounds
       ;; that would ask but held a repair went on to amend, the last amender declined, and the run
@@ -4272,7 +4322,7 @@
                              30 (assoc (decision :ask) :seq 30 :design-seq 24 :run-id "r5" :questions two-questions)})]
           (on-ledger entries
                      #(reconciling (atom 0) [{:settled [] :ordered []
-                                              :kept [{:questions ["q1" "q2"] :claim "" :text "Is the pool in scope?"}]}]
+                                              :kept [{:questions ["q1" "q2"] :claim "" :asked_as "q1"}]}]
                         (fn [] (record/settle-run-asks! [:nido "ws-1"] "r5" {:status status :config {:cwd "/w"}}))))
           (is (= [[["q1" "q2"]]] (mapv #(get-in % [:design-ask :questions]) (blockers entries))) (str status)))))
     (testing "a run whose questions already stand before the person asks nothing more"
@@ -4292,35 +4342,37 @@
       (let [entries (atom {24 {:format :design :seq 24}
                            30 (assoc (decision :amend) :seq 30 :design-seq 24 :run-id "r3")})]
         (on-ledger entries
-                   #(reconciling (atom 0) [nil nil]
-                      (fn [] (record/settle-run-asks! [:nido "ws-1"] "r3"
-                                                      {:status :timed-out :config {:cwd "/w"}
-                                                       :carry {:amend-questions ["[sent-upright] — held"]}}))))
+                   #(with-redefs [record/run-round! (posing/posing (fn [_] {:outcome :no-output})
+                                                                   {"q1" {:text "Should a sent message stay upright?"}})
+                                  record/answered (fn [& _] nil)]
+                      (record/settle-run-asks! [:nido "ws-1"] "r3"
+                                               {:status :timed-out :config {:cwd "/w"}
+                                                :carry {:amend-questions ["[sent-upright] — held"]}})))
         (let [[b] (blockers entries)
               d   (get @entries (get-in b [:design-ask :decision-seq]))]
           (is (true? (:unreconciled b)))
           (is (= :design-decision (:format d)) "the blocker is over a decision")
           (is (not= 30 (:seq d)) "a new one, recording what was asked")
           (is (not (str/blank? (:asks d))) "asking it, as `answered` reads a standing question")
-          (is (some #(str/includes? (:text %) "[sent-upright] — held") (:questions d))
-              "holding the amender's line as a question put to the person"))))
+          (is (some #(= "Should a sent message stay upright?" (:text %)) (:questions d))
+              "holding the amender's line, as a design judge posed it, as a question put to the person"))))
     (testing "a decision the ledger refuses parks no blocker over one that does not hold its questions"
       ;; one-reconciled-ask: a blocker over a decision that does not hold its questions asks what no
       ;; later run reads back; the run ends :unrecorded, naming them.
       (doseq [[why reads] [["two failed reads" [nil nil]]
                            ["a reconciled set keeping the line"
-                            [{:settled [] :ordered [] :kept [{:questions ["q1"] :claim "" :text "[sent-upright] — held"}]}]]]]
+                            [{:settled [] :ordered [] :kept [{:questions ["q1"] :claim "" :asked_as "q1"}]}]]]]
         (let [entries (atom {24 {:format :design :seq 24}
                              30 (assoc (decision :amend) :seq 30 :design-seq 24 :run-id "r3")})
               out     (on-ledger entries
                                  #(with-redefs [record/append! (fn [_ _] {:refused {:reason :schema}})]
-                                    (reconciling (atom 0) reads
+                                    (reconciling (atom 0) reads {"q1" {:text "Should a sent message stay upright?"}}
                                       (fn [] (record/settle-run-asks! [:nido "ws-1"] "r3"
                                                                       {:status :timed-out :config {:cwd "/w"}
                                                                        :carry {:amend-questions ["[sent-upright] — held"]}})))))]
           (is (empty? (blockers entries)) why)
           (is (= {:reason :schema} (get-in out [:unrecorded :refused])) why)
-          (is (some #(str/includes? % "[sent-upright] — held") (get-in out [:unrecorded :questions])) why))))
+          (is (some #(= % "Should a sent message stay upright?") (get-in out [:unrecorded :questions])) why))))
     (testing "a blocker the person answered in a note no longer stands for the questions"
       ;; answered-never-reposed: a note is their words like any other reply, so the run's end reads it.
       (let [entries (atom {24 {:format :design :seq 24}
@@ -4346,10 +4398,10 @@
                                :design-ask {:run-id "r0" :decision-seq 30 :questions [["q1"] ["q2"]]}}})
             seen    (atom nil)]
         (on-ledger entries
-                   #(with-redefs [record/run-round! (fn [r] (reset! seen (:prompt r))
+                   #(with-redefs [record/run-round! (posing/posing (fn [r] (reset! seen (:prompt r))
                                                       {:ok (json/generate-string
                                                             {:settled [] :ordered []
-                                                             :kept [{:questions ["q3"] :claim "" :text "Split the pool too?"}]})})
+                                                             :kept [{:questions ["q3"] :claim "" :text "Split the pool too?"}]})}))
                                   record/answered (fn [& _] nil)]
                       (record/settle-run-asks! [:nido "ws-1"] "r6"
                                                {:status :timed-out :config {:cwd "/w"}
@@ -4384,13 +4436,13 @@
                (let [entries (atom {24 {:format :design :seq 24} 30 d})
                      seen    (atom nil)]
                  (on-ledger entries
-                            #(with-redefs [record/run-round! (fn [r] (reset! seen (:prompt r))
+                            #(with-redefs [record/run-round! (posing/posing (fn [r] (reset! seen (:prompt r))
                                                                {:ok (json/generate-string
                                                                      {:settled (for [q (:questions d)
                                                                                      :when (str/includes? @seen (:text q))]
                                                                                  {:id (:id q) :settled_by 26 :applied_in 24
                                                                                   :by "settled"})
-                                                                      :ordered [] :kept []})})
+                                                                      :ordered [] :kept []})}))
                                            record/answered (fn [& _] (let [said [{:seq 26 :kind :note :why "phase it"}]]
                                                                        {:answered-since said :words said}))]
                                (record/settle-run-asks! [:nido "ws-1"] "r1" {:status :timed-out :config {:cwd "/w"}})))
@@ -4429,7 +4481,7 @@
                          30 (assoc (decision :ask) :seq 30 :design-seq 24 :run-id "r9" :questions two-questions)})]
       (on-ledger entries
                  #(reconciling (atom 0) [{:settled [] :ordered []
-                                          :kept [{:questions ["q1" "q2"] :claim "" :text "Is the pool in scope?"}]}]
+                                          :kept [{:questions ["q1" "q2"] :claim "" :asked_as "q1"}]}]
                     (fn [] (record/settle-run-asks! [:nido "ws-1"] "r9" {:status status :config {:cwd "/w"}}))))
       (is (= [[["q1" "q2"]]] (mapv #(get-in % [:design-ask :questions]) (blockers entries))) (str status)))))
 
@@ -4448,11 +4500,11 @@
                     (is (= 30 (get-in (run record/design-judge-stage (ctx :config {:cwd "/w" :run-id "r7"}))
                                       [:carry :decision-seq]))))))
     (on-ledger entries
-               #(with-redefs [record/run-round! (fn [r] (reset! seen (:prompt r))
+               #(with-redefs [record/run-round! (posing/posing (fn [r] (reset! seen (:prompt r))
                                                   {:ok (json/generate-string
                                                         {:settled [] :ordered []
                                                          :kept [{:questions ["q1"] :claim "" :text "Is the pool in scope?"}
-                                                                {:questions ["q2"] :claim "" :text "Split the pool too?"}]})})
+                                                                {:questions ["q2"] :claim "" :text "Split the pool too?"}]})}))
                               record/answered (fn [& _] nil)]
                   (record/settle-run-asks! [:nido "ws-1"] "r7"
                                            {:status :amend-noop :config {:cwd "/w"}
@@ -4568,6 +4620,10 @@
         (select-keys [:format :recommend :design-seq :reason :checks :findings :questions :asks :asks-about])
         (update :findings (fn [fs] (#'record/weighed (update fs 3 assoc :weight :detail)))))))
 
+(def ^:private c4f-restated
+  "Entry 35's (1), as a design judge restates it as one question at the stop."
+  "May nido keep stopping work it started for its own reasons, while never stopping work to free memory?")
+
 (deftest entry-35-s-round-replayed-asks-at-most-its-first-question
   (let [real-answered (var-get #'record/answered)
         ;; Entry 32 is an amender's record carrying the claims as the person wrote them upstream
@@ -4586,10 +4642,12 @@
         "item (4) is detail; the unweighed rest read invalidating")
     (on-ledger
      entries
-     #(with-redefs [record/run-round! (fn [r]
+     #(with-redefs [record/run-round! (posing/posing (fn [r]
                                         (swap! reads inc)
                                         (is (= :reconcile-asks (:kind r)) "no judge or amender is launched")
                                         {:ok (json/generate-string reconciled)})
+                                      {"q1" {:text    c4f-restated
+                                             :context (:text (first (:questions c4f-decision-35)))}})
                     record/answered (fn [& _] {:answered-since settled :words settled})
                     record/newest-design (fn [_ _] (get @entries 32))
                     record/design-decision! (fn [_] c4f-decision-35)]
@@ -4601,16 +4659,19 @@
             (is (= 1 @reads) "one reconciling read")
             (is (= 1 (count bs)))
             (is (= [["q1"]] (get-in (first bs) [:design-ask :questions])))
-            ;; Entry 35's (1) is longer than one sentence a blocker may ask: on a live ledger the
-            ;; write contract refuses it as :needs, so it is asked by its id, its words whole.
+            ;; Entry 35's (1) is longer than one sentence a blocker may ask, and recorded before the
+            ;; rule: a design judge restates it as one question, its words whole as its context.
             (is (= [] (#'report/blocker-part-problems (first bs))) "the ledger's write contract admits the blocker")
+            (is (= c4f-restated (:needs (first bs))) "never a wrapper naming the question by id")
+            (is (str/starts-with? (:summary (first bs)) (:summary c4f-design)) "the design's own summary first")
             (is (str/includes? (:summary (first bs)) (:text (first (:questions c4f-decision-35)))))
             (is (not-any? (fn [t] (str/includes? (str (:needs (first bs)) (:questions (first bs))) t))
                           (map :text (rest (:questions c4f-decision-35))))
                 "none of (2), (3) or (4) is put to the person"))
           (testing "(2), (3) and (4) are recorded for the next run's amender"
             (is (= [["q2" 10] ["q3" 18] ["q4" 25]] (mapv (juxt :id :answer) (:ordered-questions d))))
-            (is (= [{:id "q1" :text (:text (first (:questions c4f-decision-35)))}] (:questions d))))
+            (is (= [{:id "q1" :text c4f-restated :context (:text (first (:questions c4f-decision-35))) :posed true}]
+                   (:questions d))))
           (testing "the next run over that design amends (2), (3) and (4) first, with no answer between"
             (let [answered? (fn [] (some (comp #{:blocker-answered} :format) (vals @entries)))
                   launched  (atom 0)
@@ -4706,11 +4767,12 @@
         prompts (atom [])]
     (on-ledger
      entries
-     #(with-redefs [record/run-round! (fn [r]
+     #(with-redefs [record/run-round! (posing/posing (fn [r]
                                         (swap! prompts conj (:prompt r))
                                         {:ok (json/generate-string
                                               {:settled [] :ordered [{:id "q4" :answer 25}]
-                                               :kept [{:questions ["q1"] :claim "never-kills-to-make-room" :text q1}]})})
+                                               :kept [{:questions ["q1"] :claim "never-kills-to-make-room" :asked_as "q1"}]})})
+                                      {"q1" {:text c4f-restated :context q1}})
                     record/answered (fn [& _] {:answered-since words :words words
                                                :asked {:seq 30 :questions [{:id "q1" :text q1} {:id "q2" :text "(2)"} {:id "q4" :text q4}]}})
                     record/newest-design (fn [_ _] (get @entries 32))
@@ -4726,9 +4788,10 @@
             (is (= [["q4" 25]] (mapv (juxt :id :answer) (:ordered-questions d))))
             (is (= [["q2" :judge]] (mapv (juxt :id :source) (:settled-questions d))))
             (is (= [:asked [["q1"]]] [(:status out) (get-in (first bs) [:design-ask :questions])])))
-          (testing "a question longer than a blocker may ask is asked by its id, its words whole in the summary"
+          (testing "a question longer than a blocker may ask is restated as one, its words whole as its context"
             (is (< 240 (count q1)))
             (is (= [] (#'report/blocker-part-problems (first bs))) "the ledger's write contract admits the blocker")
+            (is (= c4f-restated (:needs (first bs))))
             (is (str/includes? (:summary (first bs)) q1)))
           (testing "the next run hands (4) to its amender before any standing-ask stop"
             (let [next-run (with-redefs [record/design-decision! (fn [_] (throw (ex-info "judged first" {})))]

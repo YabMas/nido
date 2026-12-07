@@ -2830,7 +2830,8 @@
   (update-vals {:stratum-reading "review/stratum_reading_schema.json"
                 :baseline-review "review/baseline_review_schema.json"
                 :design-decision "review/design_decision_schema.json"
-                :reconcile-asks  "review/reconcile_asks_schema.json"}
+                :reconcile-asks  "review/reconcile_asks_schema.json"
+                :pose-questions  "review/pose_questions_schema.json"}
                #(slurp (jio/resource %))))
 
 (defn- exactly-these-rulings
@@ -5321,48 +5322,44 @@
             claim (assoc :claim-id claim)))
         ordered))
 
+(def ^:private unreconciled-note
+  "What an unreconciled stop's :summary says of its questions: what the person should know before
+   answering them, never why the run stopped or which run it was."
+  (str "These questions were not checked against what you have already answered, so one may repeat"
+       " a question you answered, or two may ask one decision."))
+
 (defn- stop-blocker
-  "The one blocker a design run `run-id` appends when it stops at round `iter`, at `decision`, the
-   entry `n`: one question per kept entry of its reconciled set — or, :unreconciled, one per
-   question its chain holds, its card saying they were not cleaned up. `ordered` rides along.
-   A kept entry's :options are its question's branches — beside :needs when it asks one, on its
-   question under :questions when it asks several; one with none is asked in words, and an
-   :unreconciled stop puts every question in words."
-  [decision n run-id iter kept ordered unreconciled?]
-  (let [qs      (mapv (fn [{:keys [questions text options]}]
-                        (cond-> {:ids (vec questions) :text text}
-                          (and (seq options) (not unreconciled?)) (assoc :options (vec options))))
-                      kept)
-        ;; A question that is not one sentence a person reads at a glance is refused on write
-        ;; (`report/one-question?`), and a stop whose blocker is refused asks no one. Such a one is
-        ;; asked by its ids, its own words carried whole as the context it is answered from.
-        long-qs (filterv (complement (comp report/one-question? :text)) qs)
-        asked   (fn [{:keys [ids text]}]
-                  (if (report/one-question? text)
-                    (str/trim (str text))
-                    (str "How do you answer question " (str/join " and " ids)
-                         " of this design review run, worded in full below?")))
-        context (str "The design review run " run-id " stopped at round " iter " (decision entry " n ")"
-                     " for what only you can decide."
-                     (when unreconciled?
-                       (str " These questions were NOT cleaned up against what you already answered:"
-                            " the run could not reconcile them in two reads, so one may repeat a"
-                            " question you answered, or two may ask one decision.")))]
+  "The one blocker a design run `run-id` appends when it stops at `decision`, the entry `n`: one
+   question per kept entry, each asked by its own one sentence (:text), its branches as :options
+   (the recommended one marked) and its :context what the person reads under it — one question's
+   beside :needs, top-level, where the gate offers them as picks; several questions' on each
+   :questions entry. `summary`, the reviewed design's own :summary or its restatement
+   (`pose-the-rest`), opens the :summary, the context the questions share; an `unreconciled?`
+   stop's note that its questions were not checked against the person's earlier answers follows,
+   and a one-question stop's context after it. Nothing shown names the run, its round, a ledger
+   entry or a question id, or says why the run stopped: those stay on :design-ask, for tooling.
+   `ordered` rides along there."
+  [decision n run-id summary kept ordered unreconciled?]
+  (let [qs  (mapv #(select-keys % [:questions :text :context :options]) kept)
+        one (when (= 1 (count qs)) (first qs))]
     (cond-> {:format  :blocker
-             :summary (str context
-                           (str/join (for [{:keys [ids text]} long-qs]
-                                       (str "\n\nQuestion " (str/join " and " ids) ", in full: " (str/trim (str text))))))
+             :summary (str/join "\n\n" (remove str/blank?
+                                               [(str/trim (str summary))
+                                                (when unreconciled? unreconciled-note)
+                                                (some-> (:context one) str/trim)]))
              :after   (str "Your answer is recorded on the ledger; the next design review run reads it"
                            " before it judges or amends again.")
-             :design-ask (cond-> {:run-id (str run-id) :decision-seq n :questions (mapv :ids qs)}
+             :design-ask (cond-> {:run-id (str run-id) :decision-seq n :questions (mapv :questions qs)}
                            (seq ordered) (assoc :ordered-questions (vec ordered)))}
-      (= 1 (count qs))  (assoc :needs (asked (first qs)))
-      (and (= 1 (count qs)) (:options (first qs))) (assoc :options (:options (first qs)))
-      (< 1 (count qs))  (assoc :questions (vec (map-indexed (fn [i q]
-                                                              (cond-> {:id (str "q" (inc i)) :question (asked q)}
-                                                                (:options q) (assoc :options (:options q))))
-                                                            qs)))
-      unreconciled?     (assoc :unreconciled true))))
+      one                    (assoc :needs (str/trim (str (:text one))))
+      (seq (:options one))   (assoc :options (vec (:options one)))
+      (< 1 (count qs))       (assoc :questions (vec (map-indexed
+                                                     (fn [i {:keys [text context options]}]
+                                                       (cond-> {:id (str "q" (inc i)) :question (str/trim (str text))}
+                                                         (not (str/blank? (str context))) (assoc :context (str/trim (str context)))
+                                                         (seq options) (assoc :options (vec options))))
+                                                     qs)))
+      unreconciled?          (assoc :unreconciled true))))
 
 (defn- append-stop-blocker!
   "Append `blocker` to `ledger`, returning its seq, or nil when it could not be written — the
@@ -5388,6 +5385,150 @@
         (if (= :reconciled (:outcome r2))
           r2
           {:outcome :unreconciled :why (str "first read: " (:why r1) "; second read: " (:why r2))})))))
+
+(def ^:dynamic *pose-round*
+  "What a stop's posing judge is launched with — {:cwd :run-id :reviewer :budget :label}, the run's
+   own — bound by the run that stops, as `*reconcile-round*` is. Unbound, no posing judge is
+   launched, and a stop holding words no judge posed asks no one (`pose-the-rest`)."
+  nil)
+
+(defn- unposed?
+  "Whether `q`, a question a stop is about to ask, is in words no design judge posed under the
+   decision parse's rule: not marked :posed (an amend stage's line, a held clause's question, a
+   settlement's words, a question recorded before the rule), or breaking that rule now
+   (`report/posed-question-problems`)."
+  [q]
+  (or (not (:posed q)) (boolean (seq (report/posed-question-problems q)))))
+
+(defn- summary-unposed?
+  "Whether a design's `summary` may not open what a stop shows: blank, or citing the ledger by
+   coordinate (`report/shown-problems`)."
+  [summary]
+  (or (str/blank? (str summary)) (boolean (seq (report/shown-problems summary)))))
+
+(defn- pose-prompt
+  "What a stop's posing judge is told: the design reviewed, the questions `qs` to pose — each
+   {:id :text :context? :options?} as they reached the stop — and, `restate?`, that the design's
+   summary is to be restated. `turned-back`, the first attempt's failure, where this is the second."
+  [design qs restate? turned-back]
+  (str (when turned-back
+         (str "YOUR LAST ANSWER WAS TURNED BACK: " turned-back "\n\n"))
+       "A design review run is about to stop and ask a person to decide. The questions below\n"
+       "reached the stop in words no design judge posed for a person — an amender's note, a\n"
+       "held clause, a settlement, an older record. Pose each one for the person, keeping its\n"
+       "decision, in its parts:\n"
+       "  text    — the question itself: ONE sentence stating the decision in plain terms, at\n"
+       "            most 240 characters, ending in '?'. Restate a long one; never defer it.\n"
+       "  context — what answering it needs that the sentence does not say; empty if nothing.\n"
+       "  options — its branches, the distinct answers the person picks between: two to "
+       report/authoring-branch-cap ",\n"
+       "            each a label stating the answer, a summary of what taking it means and its\n"
+       "            consequence, recommended true on the one the words below support. Keep every\n"
+       "            alternative and every cost the words below state. Empty only when the\n"
+       "            answers are genuinely open.\n"
+       "No part may cite the ledger by coordinate — an entry or seq number, a question id, a\n"
+       "review run or a round: the person reads the work, not the ledger's numbering.\n"
+       "Answer each question by its id, as shown.\n"
+       (if restate?
+         (str "\nThe design's summary below cites the ledger or is missing: restate it under\n"
+              "summary as the context the questions share — what the design commits to, in the\n"
+              "work's own terms, with no entry, question id, run or round.\n")
+         "\nLeave summary as the empty string.\n")
+       "\nTHE DESIGN:\n  summary: " (str/trim (str (:summary design))) "\n"
+       (when-not (str/blank? (str (:shape design))) (str "  shape: " (str/trim (str (:shape design))) "\n"))
+       "\nTHE QUESTIONS:\n"
+       (str/join (for [{:keys [id text context options]} qs]
+                   (str "  " id ": " text "\n"
+                        (when-not (str/blank? (str context)) (str "      context: " context "\n"))
+                        (str/join (for [{:keys [label summary]} options]
+                                    (str "      option: " label " — " summary "\n"))))))))
+
+(defn- parse-posed
+  "The posing judge's answer `json` held to the ids it was asked to pose, `ids`, and, `restate?`,
+   to restating the design's summary: {:questions {<id> <posed question>} :summary s?}, every
+   question held to the decision parse's rule (`posed-question`, `report/posed-question-problems`),
+   or {:why} naming what it broke."
+  [json ids restate?]
+  (try
+    (let [m       (json/parse-string json true)
+          posed   (into {} (keep (fn [q] (when-let [p (posed-question q)] [(:id p) p])))
+                        (when (sequential? (:questions m)) (:questions m)))
+          missing (remove posed ids)
+          broken  (keep (fn [id] (when-let [ps (seq (some-> (posed id) report/posed-question-problems))]
+                                   (str id ": " (str/join "; " ps))))
+                        ids)
+          summary (str/trim (str (:summary m)))]
+      (cond
+        (seq missing) {:why (str "it posed no question for " (str/join ", " missing))}
+        (seq broken)  {:why (str/join " | " broken)}
+        (and restate? (summary-unposed? summary))
+        {:why (str "its summary is blank or cites the ledger — " (str/join ", " (report/shown-problems summary)))}
+        :else         (cond-> {:questions (select-keys posed ids)}
+                        restate? (assoc :summary summary))))
+    (catch Exception e {:why (str "its answer could not be read: " (or (ex-message e) (class e)))})))
+
+(defn- same-words?
+  "Whether the kept entries `a` and `b` ask the same questions in the same words — whether a stop's
+   posing left every question as it reached the stop, :posed aside."
+  [a b]
+  (= (map #(select-keys % [:questions :text :context :options]) a)
+     (map #(select-keys % [:questions :text :context :options]) b)))
+
+(defn- with-posed-words
+  "`decision`, every question of which a stop asks as one entry of `kept`, with each question in the
+   words the stop asks it (`pose-the-rest`), and nothing else changed — its :asks, the judge's own,
+   included. A decision that posed its :asks whole holds it as its one question, q1."
+  [decision kept]
+  (let [words (into {} (map (juxt (comp first :questions) #(select-keys % question-words))) kept)
+        qs    (or (not-empty (:questions decision)) (posed-questions decision))]
+    (if (same-words? kept (mapv (fn [q] (merge {:questions [(:id q)]} (select-keys q question-words))) qs))
+      decision
+      (assoc decision :questions (mapv (fn [q] (merge (apply dissoc q question-words) (words (:id q) (select-keys q question-words))))
+                                       qs)))))
+
+(defn- pose-the-rest
+  "What a design run's stop asks, every word of it posed by a design judge: `kept`, the entries the
+   stop is about to ask ({:questions [<id>…] … question-words}), and the context they share, the
+   reviewed `design`'s :summary. Each entry in words no judge posed under the decision parse's rule
+   (`unposed?`), and a summary breaking it (`summary-unposed?`), is posed by a design judge
+   (`*pose-round*`) under that same rule; one whose answer breaks it is asked once more.
+   {:kept :summary} — the entries and the summary as the stop asks them — or {:unposed {:questions
+   [<text>…] :summary? :why}} when two answers did not pose them, or no judge was launched: the stop
+   writes no blocker, and the run ends failed, naming them."
+  [design kept]
+  (let [summary  (str/trim (str (:summary design)))
+        restate? (summary-unposed? summary)
+        key-of   (comp first :questions)
+        need     (filterv unposed? kept)
+        round    *pose-round*]
+    (if (and (empty? need) (not restate?))
+      {:kept kept :summary summary}
+      (let [qs     (mapv #(assoc (select-keys % question-words) :id (key-of %)) need)
+            ids    (mapv :id qs)
+            ask    (fn [n turned-back]
+                     (if-not round
+                       {:why "no posing judge was launched"}
+                       (let [res (run-round! (assoc round :kind :pose-questions
+                                                    :label (str (:label round) "-" n)
+                                                    :prompt (pose-prompt design qs restate? turned-back)
+                                                    :schema (schemas :pose-questions)))]
+                         (if-let [json (:ok res)]
+                           (parse-posed json ids restate?)
+                           {:why (str "the posing judge did not answer: " (name (or (:outcome res) :no-output))
+                                      (when (:detail res) (str " — " (:detail res))))}))))
+            r1     (ask 1 nil)
+            r      (if (:why r1)
+                     (let [r2 (ask 2 (:why r1))]
+                       (if (:why r2) {:why (str "first: " (:why r1) "; second: " (:why r2))} r2))
+                     r1)]
+        (if (:why r)
+          {:unposed (cond-> {:questions (mapv :text need) :why (:why r)}
+                      restate? (assoc :summary summary))}
+          {:kept    (mapv (fn [k] (if-let [p (get (:questions r) (key-of k))]
+                                    (merge (apply dissoc k question-words) (dissoc p :id))
+                                    k))
+                          kept)
+           :summary (if restate? (:summary r) summary)})))))
 
 (defn- with-held-rulings
   "`decision` with the judge's rulings on `design`'s declared held changes (`held-change-decls`) made
@@ -11709,46 +11850,62 @@
                                                 :reviewer (:reviewer config) :budget (:budget config)
                                                 :label "reconcile-at-end"})]
                         (cond-> r (= :reconciled (:outcome r)) (update :kept #(into held %))))
-              iter    (or (:iter final) 0)
               text-of (into {} (map (juxt :id :text)) chain)]
-          (cond
-            ;; Every question the chain holds is put to the person — and recorded first, as the
-            ;; decision the blocker is over, so the next run reads them as asked (`answered`,
-            ;; `unanswered-ask`) and not only off a blocker no run reads back into its chain.
-            (= :unreconciled (:outcome r))
-            (let [standing (when (seq standing)
-                             (mapv (fn [{:keys [id text]}]
-                                     {:id id :text text
-                                      :claim (or (get (:question-claims decision) id) (question-claim decision))})
-                                   standing))
-                  posed (into #{} (map :id) (posed-questions decision))
-                  rec   (asking-record (reconciled-record (dissoc decision :seq :at)
-                                                          (all-kept (into (vec standing) chain)) chain)
-                                       (map :text (into (vec standing) chain)))]
-              ;; A decision already posing every question of the chain holds them as asked.
-              (record-asked! ledger decision rec (every? posed (map :id chain))
-                             #(stop-blocker rec % run-id iter
-                                            (mapv (fn [q] {:questions [(:id q)] :text (:text q)}) chain)
-                                            nil true)))
-            :else
-            (let [qc    (fn [id] (or (get (:question-claims decision) id) (question-claim decision)))
-                  ;; The decision's questions another run's blocker stands over stay on its record.
-                  r'    (cond-> r
-                          (seq standing)
-                          (update :kept #(into (mapv (fn [{:keys [id text]}]
-                                                       {:questions [id] :claim (qc id) :text text})
-                                                     standing)
-                                               %)))
-                  rec   (cond-> (reconciled-record (dissoc decision :seq :at) r' chain)
-                          (seq (:kept r')) (asking-record (map :text (:kept r'))))
-                  held  [:questions :asks :asks-settled :settled-questions :ordered-questions :kept-claims
-                         :question-claims]]
-              (record-asked! ledger decision rec (= (select-keys rec held) (select-keys decision held))
-                             (when (seq (:kept r))
-                               #(stop-blocker rec % run-id iter (:kept r)
-                                              (mapv (fn [o] (cond-> o (text-of (:id o)) (assoc :text (text-of (:id o)))))
-                                                    (:ordered r))
-                                              false))))))))))
+          (binding [*pose-round* {:cwd (or (:code-cwd config) (:cwd config)) :run-id run-id
+                                  :reviewer (:reviewer config) :budget (:budget config)
+                                  :label "pose-at-end"}]
+            (cond
+              ;; Every question the chain holds is put to the person — and recorded first, as the
+              ;; decision the blocker is over, so the next run reads them as asked (`answered`,
+              ;; `unanswered-ask`) and not only off a blocker no run reads back into its chain.
+              ;; Each in words a design judge posed (`pose-the-rest`), or no one is asked.
+              (= :unreconciled (:outcome r))
+              (let [standing (when (seq standing)
+                               (mapv (fn [{:keys [id] :as q}]
+                                       (merge {:id id :claim (or (get (:question-claims decision) id) (question-claim decision))}
+                                              (select-keys q question-words)))
+                                     standing))
+                    all      (:kept (all-kept (into (vec standing) chain)))
+                    p        (pose-the-rest design all)]
+                (if (:unposed p)
+                  (select-keys p [:unposed])
+                  (let [kept   (:kept p)
+                        ids    (into #{} (map :id) chain)
+                        posed  (into #{} (map :id) (posed-questions decision))
+                        rec    (asking-record (if (every? posed (map :id chain))
+                                                (with-posed-words (dissoc decision :seq :at) kept)
+                                                (reconciled-record (dissoc decision :seq :at)
+                                                                   {:kept kept :settled [] :ordered []} chain))
+                                              (map :text kept))]
+                    ;; A decision already posing every question of the chain, in the words the
+                    ;; stop asks, holds them as asked.
+                    (record-asked! ledger decision rec (and (every? posed (map :id chain)) (= decision (with-posed-words decision kept)))
+                                   #(stop-blocker rec % run-id (:summary p)
+                                                  (filterv (comp ids first :questions) kept) nil true)))))
+              :else
+              (let [p (when (seq (:kept r)) (pose-the-rest design (:kept r)))]
+                (if (:unposed p)
+                  (select-keys p [:unposed])
+                  (let [r     (cond-> r p (assoc :kept (:kept p)))
+                        qc    (fn [id] (or (get (:question-claims decision) id) (question-claim decision)))
+                        ;; The decision's questions another run's blocker stands over stay on its record.
+                        r'    (cond-> r
+                                (seq standing)
+                                (update :kept #(into (mapv (fn [{:keys [id] :as q}]
+                                                             (merge {:questions [id] :claim (qc id)}
+                                                                    (select-keys q question-words)))
+                                                           standing)
+                                                     %)))
+                        rec   (cond-> (reconciled-record (dissoc decision :seq :at) r' chain)
+                                (seq (:kept r')) (asking-record (map :text (:kept r'))))
+                        held  [:questions :asks :asks-settled :settled-questions :ordered-questions :kept-claims
+                               :question-claims]]
+                    (record-asked! ledger decision rec (= (select-keys rec held) (select-keys decision held))
+                                   (when (seq (:kept r))
+                                     #(stop-blocker rec % run-id (:summary p) (:kept r)
+                                                    (mapv (fn [o] (cond-> o (text-of (:id o)) (assoc :text (text-of (:id o)))))
+                                                          (:ordered r))
+                                                    false)))))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any :map] :any]}
   settle-run-asks!
@@ -11763,7 +11920,9 @@
 
    `{:unrecorded {:refused :questions}}` when the decision recording what the run's end asks could
    not be written (`record-asked!`): nothing was parked, and the run is to end saying so, naming the
-   questions, as a stop whose decision the ledger refused ends `:unrecorded`. Else `{}`."
+   questions, as a stop whose decision the ledger refused ends `:unrecorded`. `{:unposed {:questions
+   :summary? :why}}` when what it would ask could not be posed in two answers (`pose-the-rest`):
+   nothing was recorded or parked, and the run is to end `:unposed`, naming them. Else `{}`."
   [[project ws-id :as ledger] run-id final]
   (when (and project run-id)
     (let [asked (try (end-of-run-ask! ledger run-id final) (catch Exception _ nil))]
@@ -11779,7 +11938,7 @@
                                      :summary (str "The run that asked it ended " (name (:status final))
                                                    " no longer asking it.")})))
         (catch Exception _ nil))
-      (select-keys asked [:unrecorded]))))
+      (select-keys asked [:unrecorded :unposed]))))
 
 (defn- asked-standing
   "`ctx` ended :asked on the question a run left on `ledger` (`unanswered-ask`), launching no judge
@@ -12138,8 +12297,20 @@
                             text-of (into {} (map (juxt :id :text)) chain)
                             base    (assoc ctx :underivable (underivable-checks record) :stop-kind kind
                                            :reconciled (select-keys r [:outcome :why]))
-                            ask!    (fn [rec kept ordered unreconciled?]
-                                      (let [rec (asking-record rec (map :text kept))
+                            ;; `rec-of` is the decision the stop records, from the kept entries as
+                            ;; it asks them: posed first, every word a design judge's
+                            ;; (`pose-the-rest`), or the run asks no one and ends :unposed, naming
+                            ;; them, with nothing recorded or parked.
+                            ask!    (fn [rec-of kept ordered unreconciled?]
+                                      (let [p   (binding [*pose-round* {:cwd (or code-cwd cwd) :run-id run-id :reviewer judge
+                                                                        :budget (get-in ctx [:config :budget])
+                                                                        :label (str "pose-round-" (:iter ctx))}]
+                                                  (pose-the-rest design kept))]
+                                        (if (:unposed p)
+                                          (assoc base :record record :findings findings :control :escalate
+                                                 :status :unposed :unposed (:unposed p))
+                                      (let [kept (:kept p)
+                                            rec (asking-record (rec-of kept) (map :text kept))
                                             c (final! (assoc base :record rec :findings findings
                                                              :control :escalate :status :asked)
                                                       rec)
@@ -12159,9 +12330,9 @@
                                                       r))))]
                                         (if n
                                           (let [b (append-stop-blocker!
-                                                   ledger (stop-blocker rec n run-id (:iter ctx) kept ordered unreconciled?))]
+                                                   ledger (stop-blocker rec n run-id (:summary p) kept ordered unreconciled?))]
                                             (cond-> c b (assoc :stop-blocker b)))
-                                          c)))
+                                          c)))))
                             ;; An invalidating question stops the run, but not the repairs it cannot
                             ;; change: once it is asked, the derivable findings filed only under claims
                             ;; outside what it is about (`independent-of-ask`) go to one amender, and the
@@ -12171,8 +12342,8 @@
                                          (not (get-in ctx [:config :dry-run?]))
                                          (not= :resurvey (:recommend record))
                                          (empty? (refuted-premise-ids record)))
-                                      (fn [rec kept ordered unreconciled?]
-                                        (let [c  (ask! rec kept ordered unreconciled?)
+                                      (fn [rec-of kept ordered unreconciled?]
+                                        (let [c  (ask! rec-of kept ordered unreconciled?)
                                               fs (independent-of-ask (:record c) findings derivable disputed?)]
                                           (if (and (= :asked (:status c)) (seq fs) design)
                                             (amend-before-ask c fs design
@@ -12185,10 +12356,12 @@
                           ;; the blocker is over — an amend stage's line and a judge's settlement
                           ;; naming no change included, which the judge's :questions do not hold.
                           (= :unreconciled (:outcome r))
-                          (ask! (if (every? (into #{} (map :id) (posed-questions record)) (map :id chain))
-                                  record
-                                  (reconciled-record record (all-kept chain) chain))
-                                (mapv (fn [q] {:questions [(:id q)] :text (:text q)}) chain) nil true)
+                          (let [all (:kept (all-kept chain))]
+                            (ask! (fn [kept]
+                                    (if (every? (into #{} (map :id) (posed-questions record)) (map :id chain))
+                                      (with-posed-words record kept)
+                                      (reconciled-record record {:kept kept :settled [] :ordered []} chain)))
+                                  all nil true))
 
                           ;; Not an invalidating stop, a question ordered to the amender, and the run
                           ;; may go on: back to amend, no blocker, the kept questions still in the chain.
@@ -12215,7 +12388,7 @@
                                 ordered (:ordered-questions rec)]
                             (cond
                               (seq (:kept r))
-                              (ask! rec (:kept r) ordered false)
+                              (ask! #(reconciled-record record (assoc r :kept %) chain) (:kept r) ordered false)
 
                               ;; Nothing left to ask, and an invalidating stop launches no amender:
                               ;; the run ends here, its ordered questions the next run's first step.
