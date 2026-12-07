@@ -3626,7 +3626,7 @@
   []
   (into {}
         (for [[_ sm] (records/all-loops)
-              :let [id (get-in sm [:loop :run-id])]
+              :let [id (get-in sm [:loop :id])]
               :when (backfill-loop-kind id)]
           [id {:project  (or (get-in sm [:loop :project]) (:project sm))
                :closed?  (boolean (:closed? sm))

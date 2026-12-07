@@ -1,6 +1,6 @@
 (ns nido.core.client-test
   "core-client answers as data: with no daemon to speak to, every request is answered
-   `Unavailable`, naming the socket, and only a caller's `value!` turns it into an error."
+   `Unavailable`, naming the socket, and only a caller's `value!` jobs it into an error."
   (:require [clojure.test :refer [deftest is]]
             [nido.core.client :as client]
             [nido.core.release :as release]
@@ -63,12 +63,12 @@
            (is (false? (answers?)) "a home the daemon does not serve: never the daemon")))))
     (is (true? (in-test?)) "a running deftest is seen")))
 
-(deftest a-run-key-is-no-workstream-key
-  (let [k (client/run-key :brian "review-queue-ab12")]
-    (is (= "run:brian/review-queue-ab12" k))
-    (is (client/run-key? k))
+(deftest a-unit-of-work-key-is-no-workstream-key
+  (let [k (client/unit-of-work-key :brian "review-queue-ab12")]
+    (is (= "work:brian/review-queue-ab12" k))
+    (is (client/unit-of-work-key? k))
     (is (nil? (client/split-key k)) "no reader of workstreams takes it for one")
-    (is (not (client/run-key? (client/ws-key :brian "ws-1"))))
+    (is (not (client/unit-of-work-key? (client/ws-key :brian "ws-1"))))
     (is (= ["brian" "ws-1"] (client/split-key (client/ws-key :brian "ws-1"))))))
 
 (deftest a-journal-key-is-no-workstream-key
@@ -76,7 +76,7 @@
     (is (= "journal:nido/improvement" k))
     (is (not (client/workstream-key? k)))
     (is (nil? (client/split-key k)))
-    (is (not (client/workstream-key? (client/run-key :nido "r"))))
+    (is (not (client/workstream-key? (client/unit-of-work-key :nido "r"))))
     (is (client/workstream-key? (client/ws-key :nido "ws-1")))))
 
 (deftest a-journal-is-opened-by-its-first-record
@@ -128,6 +128,6 @@
 
 (deftest every-core-key-names-its-project
   (is (= "brian" (client/key-project (client/ws-key :brian "ws-1"))))
-  (is (= "brian" (client/key-project (client/run-key :brian "r-1"))))
+  (is (= "brian" (client/key-project (client/unit-of-work-key :brian "r-1"))))
   (is (= "brian" (client/key-project (client/journal-key :brian "recovery"))))
   (is (nil? (client/key-project "no-slash"))))

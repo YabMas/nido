@@ -106,9 +106,9 @@
   (with-tmp
     (fn [_]
       (let [[id] (candidate!)]
-        (wcore/act! :brian id {:command :start-turn :turn "k1" :unit nil
+        (wcore/act! :brian id {:command :start-job :job "k1" :unit nil
                                :spec {:executor :fake :instructions "i"}})
-        (wcore/act! :brian id {:command :record-outcome :turn "k1" :run 1 :outcome :asked
+        (wcore/act! :brian id {:command :record-outcome :job "k1" :attempt 1 :outcome :asked
                                :call {:id "c" :question "Land?"}})
         (wcore/act! :brian id {:command :raise-operator-ask :ask "a1" :binds ["k1"]
                                :content {:question "Land it?" :explored "It converged."

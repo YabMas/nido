@@ -38,9 +38,9 @@
                                      (:inbox s2)))
                     t     (str "ready-hears-" (:unit c))]
                 (if (seq items)
-                  (reduce step! s2 [{:command :start-turn :turn t :unit nil :hears items
+                  (reduce step! s2 [{:command :start-job :job t :unit nil :hears items
                                      :spec {:executor :fake :instructions "hear the unit come up"}}
-                                    {:command :record-outcome :turn t :run 1 :outcome :completed}])
+                                    {:command :record-outcome :job t :attempt 1 :outcome :completed}])
                   s2))
               (step! s c)))
           state commands))

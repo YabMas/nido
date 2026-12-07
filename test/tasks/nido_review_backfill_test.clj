@@ -145,12 +145,12 @@
 (defn- fail-run!
   "Take analysis run `id` through its turn to a failure that recorded nothing."
   [id]
-  (let [k    (client/run-key :nido id)
+  (let [k    (client/unit-of-work-key :nido id)
         spec {:executor :claude :instructions "/x" :ask? false}]
     (doseq [[n c] [["attempt" {:command :record-provision-attempt :unit id :want :up :attempt "a"}]
                    ["up" {:command :record-provision-outcome :unit id :attempt "a" :outcome :done :cwd "/w"}]
-                   ["turn" {:command :start-turn :turn (str id " t") :unit id :spec spec}]
-                   ["end" {:command :record-outcome :turn (str id " t") :outcome :failed}]]]
+                   ["turn" {:command :start-job :job (str id " t") :unit id :spec spec}]
+                   ["end" {:command :record-outcome :job (str id " t") :outcome :failed}]]]
       (client/command! k (str n "/" id) c))))
 
 (defn- line-of [out id] (some #(when (str/includes? % id) %) (str/split-lines out)))

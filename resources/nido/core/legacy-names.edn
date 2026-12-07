@@ -1,0 +1,37 @@
+;; The names the core's stored history used before the factory vocabulary (ws-20261205-0d3cbd,
+;; design seq 142, claims history-folds and legacy-names-upcast): a turn is a Job, a turn's run an
+;; Attempt of it, a run — one fire of a trigger, with no workstream — a UnitOfWork with no
+;; workstream, and a review claim's :run-id the loop it names.
+;;
+;; Kept here, as data outside src/nido/core, so no namespace of the core names any of it.
+;; nido.core.store applies it to every event as it reads one (`upcast`), and to the stream keys
+;; and projection tables a store written before the change holds. No stored event is rewritten:
+;; the events table keeps what was committed, under the key it was committed under.
+{;; Stream keys: a stored key starting with a legacy prefix is read as the same key under the new
+ ;; one. New streams are committed under the new prefix only.
+ :stream-prefixes {"run:" "work:"}
+
+ ;; Projection tables a store written before the change holds. They are caches over the events,
+ ;; so opening such a store drops them (with the view that read them) and rebuilds every stream's
+ ;; state and rows from its events under the current names.
+ :projection-tables ["turns" "ask_binds"]
+ :projection-views ["violations"]
+
+ ;; Event kinds: {legacy {:as new-kind :keys {legacy-key new-key}}}. :keys renames the event's own
+ ;; top-level keys; :in renames keys inside a nested map the event carries, by the key it is under
+ ;; (after :keys has renamed it).
+ :events
+ {:turn-started  {:as :job-started     :keys {:turn :job}}
+  :turn-asked    {:as :job-asked       :keys {:turn :job}}
+  :turn-resumed  {:as :job-resumed     :keys {:turn :job}}
+  :turn-ended    {:as :job-ended       :keys {:turn :job}}
+  :turn-stuck    {:as :attempt-stuck   :keys {:turn :job :run :attempt}}
+  :turn-waiting  {:as :attempt-waiting :keys {:turn :job :run :attempt}}
+  :turn-exited   {:as :attempt-exited  :keys {:turn :job :run :attempt}}
+  :call-answered {:keys {:turn :job}}
+  :call-returned {:keys {:turn :job}}
+  :chat-replied  {:keys {:turn :job}}
+  :unit-opened   {:keys {:first-turn :first-job}}
+  :run-started   {:as :unit-of-work-started :keys {:run :unit-of-work}}
+  :loop-opened   {:in {:loop {:run-id :id}}}
+  :review-claim-taken {:in {:claim {:run-id :loop}}}}}

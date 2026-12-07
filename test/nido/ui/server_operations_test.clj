@@ -263,7 +263,7 @@
   ;; it sits in the backlog for as long as the ledger stands.
   (with-one-proposal
     (fn [id]
-      (records/append-to-run! (client/run-key :nido id)
+      (records/append-to-run! (client/unit-of-work-key :nido id)
                               {:kind     :improvement-plan
                                  :date     "2026-09-07"
                                  :frontier {:proposals [] :attempts []}
@@ -281,7 +281,7 @@
 (deftest a-proposal-a-plan-queued-to-land-is-not-awaiting-you
   (with-one-proposal
     (fn [id]
-      (records/append-to-run! (client/run-key :nido id)
+      (records/append-to-run! (client/unit-of-work-key :nido id)
                               {:kind     :improvement-plan
                                  :date     "2026-09-29"
                                  :frontier {:proposals [] :attempts []}

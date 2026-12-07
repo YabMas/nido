@@ -1,5 +1,5 @@
 (ns nido.core.outside-test
-  "The outside stratum: the turn runner against a fake executor whose runs are shell scripts, the
+  "The outside stratum: the job runner against a fake executor whose runs are shell scripts, the
    Claude adapter's parsing and hook, the ask tool, and reconcile's observations and calls."
   (:require [clojure.data.json :as json]
             [clojure.edn :as edn]
@@ -65,24 +65,24 @@
      (try ~@body
           (finally (turn/stop! runner#) (writer/stop! w#) (store/close s#)))))
 
-(defn- turn-of [s ws t] (get-in (store/state s ws) [:turns t]))
+(defn- turn-of [s ws t] (get-in (store/state s ws) [:jobs t]))
 
 (defn- spec [instructions & {:as more}] (merge {:executor :fake :instructions instructions} more))
 
 (deftest a-turn-runs-after-its-commit-and-its-outcome-is-recorded
   (with-core [{:keys [s cmd!]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "echo '{:outcome :completed :detail {:summary \"done\"}}'")})
+    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed :detail {:summary \"done\"}}'")})
     (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
-    (is (= {:events [{:event :turn-ended :turn "t" :outcome :completed :detail {:summary "done"}}]}
+    (is (= {:events [{:event :job-ended :job "t" :outcome :completed :detail {:summary "done"}}]}
            (store/command-outcome s "outcome/ws/t/1"))
         "the outcome is a command keyed by its run")))
 
 (deftest a-spec-that-names-no-executor-runs-on-the-runners-default
   (with-core [{:keys [s cmd!]} {:default-executor :fake}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+    (cmd! "ws" {:command :start-job :job "t" :unit "u"
                 :spec {:instructions "echo '{:outcome :completed :detail {:summary \"default\"}}'"}})
     (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:summary "default"} (:detail (turn-of s "ws" "t"))))))
@@ -97,13 +97,13 @@
   (testing "admitted: the agent runs under its lease"
     (with-core [{:keys [s cmd!]} {}]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec "test -n \"$NIDO_ADMISSION_LEASE\" && echo '{:outcome :completed}'")})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 20000))))
   (testing "held back: launched at once, read as waiting for memory, and ended like any run"
     (with-core [{:keys [s cmd! root]} {:executors {:fake starved}}]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "echo '{:outcome :completed}'")})
+      (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed}'")})
       (is (await-until #(.exists (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "pid")) 10000)
           "its directory, lock and pid exist: the runner launched it")
       (is (await-until #(= :waiting-memory (:kind (d/activity (store/state s "ws")))) 15000)
@@ -117,7 +117,7 @@
   (with-redefs [clutch/child-env (fn [& _] {"NIDO_HOME" "/nowhere-m" "NIDO_MACHINE" "/nowhere"})]
     (with-core [{:keys [s cmd!]} {}]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec "echo \"{:outcome :completed :detail {:home \\\"$NIDO_HOME\\\" :machine \\\"$NIDO_MACHINE\\\"}}\""
                               :cwd "/tmp")})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
@@ -126,25 +126,25 @@
 (deftest an-asked-turn-ends-and-resumes-with-its-resolution
   (with-core [{:keys [s cmd! root]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+    (cmd! "ws" {:command :start-job :job "t" :unit "u"
                 :spec (spec "echo '{:outcome :asked :call {:id \"c1\" :question \"which?\"}}'"
                             :on-resume "echo \"{:outcome :completed :detail {:resumed-with $RESOLUTION}}\"")})
     (is (await-until #(= :asked (:status (turn-of s "ws" "t"))) 10000))
     (is (= "which?" (get-in (turn-of s "ws" "t") [:call :question])))
-    (cmd! "ws" {:command :answer-call :turn "t" :answer "this"})
+    (cmd! "ws" {:command :answer-call :job "t" :answer "this"})
     (Thread/sleep 300)
     (is (not (.exists (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 2))))
-        "a resolution alone starts nothing: no process runs the turn until it is resumed")
-    (cmd! "ws" {:command :resume-turn :turn "t"})
+        "a resolution alone starts nothing: no process runs the job until it is resumed")
+    (cmd! "ws" {:command :resume-job :job "t"})
     (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:resumed-with {:answered "this"}} (:detail (turn-of s "ws" "t"))))))
 
 (deftest output-that-is-no-outcome-fails-the-turn-and-leaves-its-actions-unknown
   (with-core [{:keys [s cmd!]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "echo 'I did some things'")})
+    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo 'I did some things'")})
     (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
-    (is (= #{(d/run-unknown-key "t" 1)} (get-in (store/state s "ws") [:units "u" :unknowns])))
+    (is (= #{(d/attempt-unknown-key "t" 1)} (get-in (store/state s "ws") [:units "u" :unknowns])))
     (testing "and a report that is not one of the four outcomes is failed"
       (is (= :failed (:outcome (turn/parse-outcome {:outcome :finished}))))
       (is (= :failed (:outcome (turn/parse-outcome {:outcome :asked}))) "an ask without its call")
@@ -153,7 +153,7 @@
 (deftest a-run-that-dies-says-why-on-the-turn
   (with-core [{:keys [s cmd!]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+    (cmd! "ws" {:command :start-job :job "t" :unit "u"
                 :spec (spec "echo 'starting' >&2; echo 'oh no: Bun has crashed.' >&2; exit 134")})
     (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:reason :ended-without-outcome :stderr "starting\noh no: Bun has crashed."}
@@ -168,7 +168,7 @@
 (deftest a-run-past-its-deadline-is-cancelled
   (with-core [{:keys [s cmd!]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "sleep 30" :deadline-ms 300)})
+    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "sleep 30" :deadline-ms 300)})
     (is (await-until #(= :cancelled (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:reason :deadline} (:detail (turn-of s "ws" "t"))))))
 
@@ -176,7 +176,7 @@
   (with-core [{:keys [s cmd!]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
     (let [before (System/currentTimeMillis)]
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec "echo \"{:outcome :completed :detail {:deadline $NIDO_CORE_DEADLINE}}\""
                               :deadline-ms 60000)})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
@@ -186,7 +186,7 @@
 (deftest a-hold-cancels-the-run-only-after-its-commit
   (with-core [{:keys [s cmd! root]} {}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "sleep 30")})
+    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "sleep 30")})
     (let [pid-f (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "pid")]
       (is (await-until #(.exists pid-f) 10000))
       (let [ph (.get (ProcessHandle/of (parse-long (str/trim (slurp pid-f)))))]
@@ -203,7 +203,7 @@
     (let [rdir (turn/run-dir (turn/turn-dir root "ws" "t") 1)]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
       ;; The run's directory cannot take the kept reason: the reason decided in memory is the one.
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec (str "mkdir " rdir "/ended-by; echo '{:outcome :completed}'; sleep 30")
                               :deadline-ms 500)})
       (is (await-until #(= :cancelled (:status (turn-of s "ws" "t"))) 10000))
@@ -221,7 +221,7 @@
           real (io/file (temp-dir) "real")]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
       ;; Its pid is out of reach for a second, as before the wrapper publishes it.
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec (str "echo $$ > " real "; mv " rdir "/pid " rdir "/pid.away; sleep 1; "
                                    "mv " rdir "/pid.away " rdir "/pid; sleep 300"))})
       (is (await-until #(and (.exists real) (.exists (io/file rdir "pid.away"))) 10000))
@@ -236,14 +236,14 @@
     (let [child-f (io/file (temp-dir) "child")]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
       ;; The agent answers, and a watcher it started holds it open: it waits on the watcher.
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec (str "sleep 300 & echo $! > " child-f "; "
                                    "echo '{:outcome :completed :detail {:summary \"done\"}}'; wait"))})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000)
           "the core ends the run and records the outcome its output carries")
       (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
       (is (= {:kind :deciding} (d/activity (store/state s "ws")))
-          "and the conductor is owed the turn's end")
+          "and the conductor is owed the job's end")
       (let [child (parse-long (str/trim (slurp child-f)))]
         (is (await-until #(not (alive? child)) 5000) "the watcher it left is ended with it")))))
 
@@ -263,7 +263,7 @@
     (let [child-f (io/file (temp-dir) "child")]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
       ;; The watcher holds the run's stdout and writes to it every 50 ms, so the output never rests.
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec (str "(while :; do echo tick; sleep 0.05; done) & echo $! > " child-f "; "
                                    "echo '{:outcome :completed :detail {:summary \"done\"}}'; wait"))})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 5000)
@@ -281,7 +281,7 @@
 (deftest a-run-still-working-is-not-ended
   (with-core [{:keys [s cmd!]} {:executors {:fake settling-fake} :settle-ms 200 :check-ms 50}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "echo working; sleep 1; echo '{:outcome :completed}'")})
+    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo working; sleep 1; echo '{:outcome :completed}'")})
     (Thread/sleep 600)
     (is (= :running (:status (turn-of s "ws" "t"))) "output that is no final answer is not settled")
     (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))))
@@ -292,13 +292,13 @@
           real (io/file (temp-dir) "real")]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
       ;; The run's handle names a process that is not it, so ending it reaches nothing.
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   ;; The deadline must fire only once both files are written, or the kill reaches
                   ;; the real process; a few seconds leaves a loaded host room to run two echoes.
                   :spec (spec (str "echo $$ > " real "; echo 2147483646 > " rdir "/pid; sleep 300")
                               :deadline-ms 5000)})
       (is (await-until #(:stuck (turn-of s "ws" "t")) 20000))
-      (is (= {:run 1 :reason :deadline} (:stuck (turn-of s "ws" "t"))))
+      (is (= {:attempt 1 :reason :deadline} (:stuck (turn-of s "ws" "t"))))
       (is (= :running (:status (turn-of s "ws" "t"))))
       (is (= :stuck (:kind (d/activity (store/state s "ws")))) "it reads stuck, not working")
       (testing "and once it does end, its outcome is recorded as usual"
@@ -319,24 +319,24 @@
       (doseq [u ["a" "b" "c" "d"]
               c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")]
         (cmd! c))
-      (cmd! {:command :start-turn :turn "still-running" :unit "a" :spec (spec "sleep 4; echo '{:outcome :completed}'")})
-      (cmd! {:command :start-turn :turn "ended-meanwhile" :unit "b" :spec (spec "echo '{:outcome :completed}'")})
-      (cmd! {:command :start-turn :turn "ended-mute" :unit "c" :spec (spec "true")})
+      (cmd! {:command :start-job :job "still-running" :unit "a" :spec (spec "sleep 4; echo '{:outcome :completed}'")})
+      (cmd! {:command :start-job :job "ended-meanwhile" :unit "b" :spec (spec "echo '{:outcome :completed}'")})
+      (cmd! {:command :start-job :job "ended-mute" :unit "c" :spec (spec "true")})
       (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
-      (cmd! {:command :start-turn :turn "never-started" :unit "d" :spec (spec "echo '{:outcome :completed}'")})
+      (cmd! {:command :start-job :job "never-started" :unit "d" :spec (spec "echo '{:outcome :completed}'")})
       (Thread/sleep 500)
       (turn/stop! dead)
       (let [live (turn/start {:root root :executors {:fake fake} :submit #(writer/submit! w %)})
-            st #(get-in (store/state s "ws") [:turns % :status])]
+            st #(get-in (store/state s "ws") [:jobs % :status])]
         (try
           (turn/take-back! live "ws" (store/state s "ws"))
           (turn/changed! live [{:ws "ws" :state (store/state s "ws")}])
           (is (await-until #(= :completed (st "ended-meanwhile")) 5000) "ended while no daemon held it")
           (is (await-until #(= :failed (st "ended-mute")) 5000))
-          (is (contains? (get-in (store/state s "ws") [:units "c" :unknowns]) (d/run-unknown-key "ended-mute" 1))
+          (is (contains? (get-in (store/state s "ws") [:units "c" :unknowns]) (d/attempt-unknown-key "ended-mute" 1))
               "a run that ended without an outcome leaves its actions unknown")
           (is (await-until #(= :failed (st "never-started")) 5000))
-          (is (= {:reason :never-started} (get-in (store/state s "ws") [:turns "never-started" :detail])))
+          (is (= {:reason :never-started} (get-in (store/state s "ws") [:jobs "never-started" :detail])))
           (is (= :running (st "still-running")) "a run that still runs is reattached")
           (is (await-until #(= :completed (st "still-running")) 10000) "and recorded when it ends")
           (is (not (.exists (io/file (turn/run-dir (turn/turn-dir root "ws" "never-started") 1) "launched")))
@@ -355,11 +355,11 @@
         dead (turn/start {:root root :executors {:fake fake} :submit (fn [_] nil)})]
     (try
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! c))
-      (cmd! {:command :start-turn :turn "t" :unit "u" :spec (spec "sleep 6; echo '{:outcome :completed}'")})
+      (cmd! {:command :start-job :job "t" :unit "u" :spec (spec "sleep 6; echo '{:outcome :completed}'")})
       (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
       (is (await-until #(.exists (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "pid")) 10000))
       ;; What the dead daemon's watcher told the store before it died; the wait has since ended.
-      (cmd! {:command :record-waiting :turn "t" :run 1 :waiting? true})
+      (cmd! {:command :record-waiting :job "t" :attempt 1 :waiting? true})
       (turn/stop! dead)
       (is (= :waiting-memory (:kind (d/activity (store/state s "ws")))))
       (let [live (turn/start {:root root :executors {:fake fake} :submit #(writer/submit! w %)})]
@@ -385,7 +385,7 @@
   (when-let [scope (test-scope 50)]
     (with-core [{:keys [s cmd! root]} {:scope scope}]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec (str own-cgroup "; echo '{:outcome :completed}'"))})
+      (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec (str own-cgroup "; echo '{:outcome :completed}'"))})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
       (let [[cg cap] (str/split-lines (slurp (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "out")))]
         (is (= {:kind :run :parts ["ws" "t" "1"]} (proc/scope-owner cg))
@@ -400,10 +400,10 @@
     (let [child-f (java.io.File/createTempFile "big-run-child" ".pid")]
     (with-core [{:keys [s cmd! root]} {:scope scope}]
       (doseq [u ["u" "v"] c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-      (cmd! "ws" {:command :start-turn :turn "big" :unit "u"
+      (cmd! "ws" {:command :start-job :job "big" :unit "u"
                   :spec (spec (str "sleep 60 & echo $! > " child-f "; "
                                    "python3 -c 'x = bytearray(400*1024*1024); print(\"{:outcome :completed}\")'"))})
-      (cmd! "ws" {:command :start-turn :turn "small" :unit "v" :spec (spec "sleep 1; echo '{:outcome :completed}'")})
+      (cmd! "ws" {:command :start-job :job "small" :unit "v" :spec (spec "sleep 1; echo '{:outcome :completed}'")})
       (is (await-until #(= :failed (:status (turn-of s "ws" "big"))) 15000) "an ordinary failed run")
       (is (= :ended-without-outcome (get-in (turn-of s "ws" "big") [:detail :reason]))
           "the outcome its output carries: none")
@@ -419,7 +419,7 @@
   (when-let [scope (test-scope 50)]
     (with-core [{:keys [s cmd! root]} {:scope scope}]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u"
+      (cmd! "ws" {:command :start-job :job "t" :unit "u"
                   :spec (spec (str "cat /proc/$PPID/oom_score_adj /proc/self/oom_score_adj; "
                                    "sh -c 'cat /proc/self/oom_score_adj'; echo '{:outcome :completed}'"))})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
@@ -430,7 +430,7 @@
   (when-let [scope (test-scope 50)]
     (with-core [{:keys [s cmd! root]} {:scope scope}]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "sleep 30")})
+      (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "sleep 30")})
       (let [pid-f (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "pid")]
         (is (await-until #(.exists pid-f) 10000))
         (let [ph (.get (ProcessHandle/of (parse-long (str/trim (slurp pid-f)))))
@@ -457,18 +457,18 @@
         (doseq [u ["a" "b" "c"]
                 c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")]
           (cmd! c))
-        (cmd! {:command :start-turn :turn "still-running" :unit "a"
+        (cmd! {:command :start-job :job "still-running" :unit "a"
                :spec (spec (str "{ " own-cgroup "; } >&2; sleep 2; echo '{:outcome :completed}'"))})
-        (cmd! {:command :start-turn :turn "refused-meanwhile" :unit "b"
+        (cmd! {:command :start-job :job "refused-meanwhile" :unit "b"
                :spec (spec "exec 2>/dev/null; for i in 1 2 3 4 5 6; do sleep 1 & done; wait")})
-        (cmd! {:command :start-turn :turn "refused-while-watched" :unit "c"
+        (cmd! {:command :start-job :job "refused-while-watched" :unit "c"
                :spec (spec "sleep 2; exec 2>/dev/null; for i in 1 2 3 4 5 6; do sleep 1 & done; wait")})
         (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
         (Thread/sleep 1500)
         (turn/stop! dead)
         (let [live (turn/start {:root root :executors {:fake fake} :submit #(writer/submit! w %)
                                 :refusals (constantly nil) :scope scope :admit identity})
-              t #(get-in (store/state s "ws") [:turns %])]
+              t #(get-in (store/state s "ws") [:jobs %])]
           (try
             (turn/take-back! live "ws" (store/state s "ws"))
             (is (await-until #(= :failed (:status (t "refused-meanwhile"))) 5000) "ended while no daemon held it")
@@ -484,16 +484,16 @@
         (finally (writer/stop! w) (store/close s))))))
 
 (deftest a-runs-scope-is-a-capped-job-in-the-jobs-slice
-  (let [argv (turn/scope-argv {:systemd-run "systemd-run" :tasks-max 8000} "/root/p%2Fws-1/turn+a/1" "turn a" 1)
+  (let [argv (turn/scope-argv {:systemd-run "systemd-run" :tasks-max 8000} "/root/p%2Fws-1/turn+a/1" "job a" 1)
         props (set (map second (filter #(= "-p" (first %)) (partition 2 1 argv))))
         unit (some #(second (re-matches #"--unit=(.*)" %)) argv)]
     (is (= "12G" turn/run-memory-max))
     (is (some #{"--slice=nido-jobs.slice"} argv))
     (is (= #{"IOAccounting=yes" "TasksMax=8000" "MemoryMax=12G" "MemorySwapMax=0" "OOMPolicy=kill"} props))
-    (is (= {:kind :run :parts ["p/ws-1" "turn a" "1"]} (proc/scope-owner unit))
-        "named by platform-process for the run's stream, turn and number")
+    (is (= {:kind :run :parts ["p/ws-1" "job a" "1"]} (proc/scope-owner unit))
+        "named by platform-process for the run's stream, job and number")
     (is (not= unit (some #(second (re-matches #"--unit=(.*)" %))
-                         (turn/scope-argv {:systemd-run "systemd-run" :tasks-max 8000} "/root/p%2Fws-1/turn+a/1" "turn a" 1)))
+                         (turn/scope-argv {:systemd-run "systemd-run" :tasks-max 8000} "/root/p%2Fws-1/turn+a/1" "job a" 1)))
         "no two runs share a scope")
     (is (re-find #"^echo 900 > /proc/self/oom_score_adj" (nth argv (- (count argv) 2)))
         "the job's rank is platform-process's prefix, not the wrapper's")
@@ -502,7 +502,7 @@
 (deftest the-live-runs-are-named-for-the-start-sweep-to-spare
   (with-core [{:keys [s cmd! root]} {:scope nil}]
     (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-    (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "sleep 2; echo '{:outcome :completed}'")})
+    (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "sleep 2; echo '{:outcome :completed}'")})
     (let [pid-f (io/file (turn/run-dir (turn/turn-dir root "ws" "t") 1) "pid")]
       (is (await-until #(.exists pid-f) 10000))
       (is (= [(parse-long (str/trim (slurp pid-f)))] (turn/live-run-pids root)) "its wrapper, while it runs")
@@ -519,7 +519,7 @@
   (is (= 8000 turn/run-tasks-max))
   (with-core [{:keys [s cmd! root]} {:scope nil}]
     ;; The core here is this JVM, so its run belongs in the cgroup this JVM is in — which is a
-    ;; `nido-run-` scope when the suite itself runs as a scoped turn. procfs answers
+    ;; `nido-run-` scope when the suite itself runs as a scoped job. procfs answers
     ;; `available()` with EINVAL, so the file is read through NIO rather than slurped. A run's
     ;; scope name holds a `:` (`nido-run-run:nido…`), so both sides keep every field past the
     ;; second.
@@ -527,7 +527,7 @@
           parent (when (java.nio.file.Files/exists cg (make-array java.nio.file.LinkOption 0))
                    (-> (java.nio.file.Files/readAllLines cg) first (str/split #":" 3) (get 2)))]
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! "ws" c))
-      (cmd! "ws" {:command :start-turn :turn "t" :unit "u" :spec (spec "cut -d: -f3- /proc/self/cgroup 2>/dev/null; echo '{:outcome :completed}'")})
+      (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "cut -d: -f3- /proc/self/cgroup 2>/dev/null; echo '{:outcome :completed}'")})
       (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
       (let [rdir (turn/run-dir (turn/turn-dir root "ws" "t") 1)
             run (when parent (first (str/split-lines (slurp (io/file rdir "out")))))]
@@ -544,7 +544,7 @@
         rdir (turn/run-dir (turn/turn-dir root "ws" "t") 1)]
     (try
       (doseq [c (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")] (cmd! c))
-      (cmd! {:command :start-turn :turn "t" :unit "u"
+      (cmd! {:command :start-job :job "t" :unit "u"
              :spec (spec "echo '{:outcome :completed :detail {:summary \"done\"}}'; sleep 30" :deadline-ms 1500)})
       (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
       (Thread/sleep 500)
@@ -555,7 +555,7 @@
       (let [live (turn/start {:root root :executors {:fake fake} :submit #(writer/submit! w %)})]
         (try
           (turn/take-back! live "ws" (store/state s "ws"))
-          (is (await-until #(= :completed (get-in (store/state s "ws") [:turns "t" :status])) 10000)
+          (is (await-until #(= :completed (get-in (store/state s "ws") [:jobs "t" :status])) 10000)
               "ended again as settled, not relabelled by its deadline: the outcome is its output's")
           (finally (turn/stop! live))))
       (finally (writer/stop! w) (store/close s)))))
@@ -567,13 +567,13 @@
         n (atom 0)
         cmd! (fn [c] (deref (writer/submit! w {:key (str "k" (swap! n inc)) :ws "ws" :command c}) 10000 nil))
         dead (turn/start {:root root :executors {:fake fake} :submit (fn [_] nil)})
-        st #(get-in (store/state s "ws") [:turns % :status])]
+        st #(get-in (store/state s "ws") [:jobs % :status])]
     (try
       (doseq [u ["a" "b"]
               c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")]
         (cmd! c))
-      (cmd! {:command :start-turn :turn "damaged" :unit "a" :spec (spec "sleep 1; echo '{:outcome :completed}'")})
-      (cmd! {:command :start-turn :turn "sound" :unit "b" :spec (spec "sleep 1; echo '{:outcome :completed}'")})
+      (cmd! {:command :start-job :job "damaged" :unit "a" :spec (spec "sleep 1; echo '{:outcome :completed}'")})
+      (cmd! {:command :start-job :job "sound" :unit "b" :spec (spec "sleep 1; echo '{:outcome :completed}'")})
       (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
       (Thread/sleep 500)
       (turn/stop! dead)

@@ -171,9 +171,9 @@
                       (let [id (test-runs/run! :nido :session-recovery
                                                {:adapter :session-recovery :id (str cause "@F1")
                                                 :cause cause :failures failures} :running)]
-                        [id (client/run-key :nido id)]))
-              end!  (fn [id] (client/command! (client/run-key :nido id) (str "end/" id)
-                                              {:command :record-outcome :turn (str id " first")
+                        [id (client/unit-of-work-key :nido id)]))
+              end!  (fn [id] (client/command! (client/unit-of-work-key :nido id) (str "end/" id)
+                                              {:command :record-outcome :job (str id " first")
                                                :outcome :completed}))
               [done done-k]   (start "F1,F2")
               [parked park-k] (start "F3")]

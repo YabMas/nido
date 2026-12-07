@@ -306,7 +306,7 @@
     (cond
       (:closed? state)          nil
       (= :asking (:kind a))     {:at :core-asking :next {:stage :answer-ask :mode :human}}
-      (or a (some :unit (vals (:turns state)))) {:at :core-under-way})))
+      (or a (some :unit (vals (:jobs state)))) {:at :core-under-way})))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]} open-asks
   "Every ask awaiting the person across held map `h`: [{:project :ws-id :ask}], oldest workstream

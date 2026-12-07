@@ -62,7 +62,7 @@
                               {:adapter :session-recovery :id (str cause "@" (:id f))
                                :cause cause :failures (:id f)}
                               :running)
-        k     (client/run-key :nido id)]
+        k     (client/unit-of-work-key :nido id)]
     (when diagnosed?
       (records/append-to-run! k {:kind :session-diagnosis :failures [(:id f)] :verdict :one-off
                                  :cause "a stale pid" :evidence ["repl.log: pid 7 not running"]
@@ -150,7 +150,7 @@
 (deftest a-restore-refuses-a-run-that-is-not-a-recovery
   (with-tmp
     (fn [_]
-      (let [k (client/run-key :nido (test-runs/run! :nido :review-analysis {:id "rr"} :running))]
+      (let [k (client/unit-of-work-key :nido (test-runs/run! :nido :review-analysis {:id "rr"} :running))]
         (is (= :not-a-recovery
                (try (restore/restore! :nido k) nil
                     (catch clojure.lang.ExceptionInfo e (:reason (ex-data e))))))))))
@@ -212,10 +212,10 @@
             live   (start "F3" :running)
             by-id  (fn [] (into {} (map (juxt :ws-id identity)) (start-failures/recoveries)))
             reason (fn [f] (try (f) nil (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))]
-        (records/append-to-run! (client/run-key :nido parked)
+        (records/append-to-run! (client/unit-of-work-key :nido parked)
                                 {:kind :blocker :summary "s" :needs "may I reset the cluster?" :after "a"})
-        (client/command! (client/run-key :nido parked) (str "end/" parked)
-                         {:command :record-outcome :turn (str parked " first") :outcome :completed})
+        (client/command! (client/unit-of-work-key :nido parked) (str "end/" parked)
+                         {:command :record-outcome :job (str parked " first") :outcome :completed})
         (is (= :awaiting-review (-> ((by-id) parked) :runs peek :state)) "parked, it stopped for a person")
         (is (= :in-flight (reason #(restore/dismiss! :nido live nil))) "a running recovery is not dismissed")
         (is (= :no-such-recovery (reason #(restore/dismiss! :nido "no-such-run" nil))))
@@ -230,8 +230,8 @@
                      (records/of (records/journal :nido start-failures/journal-name)))))))))
 
 ;; phone-home! acts for the run the calling turn runs in; a test stands in for that turn.
-(defn- phone-home-in! [run-key body]
-  (with-redefs [restore/recovery-run-key (constantly run-key)]
+(defn- phone-home-in! [unit-of-work-key body]
+  (with-redefs [restore/recovery-run-key (constantly unit-of-work-key)]
     (restore/phone-home! body)))
 
 (deftest a-process-running-in-no-turn-phones-nothing-home

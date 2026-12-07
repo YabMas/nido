@@ -120,7 +120,7 @@
                                 t# ((resolve 'nido.core.store/open) ~(str to "/core/core.db"))]
                             (try (let [runs# (mapv (comp val first)
                                                    ((resolve 'next.jdbc/execute!) (:conn f#)
-                                                    ["SELECT DISTINCT ws FROM events WHERE ws LIKE 'run:%'"]))
+                                                    ["SELECT ws FROM workstreams WHERE ws LIKE 'work:%'"]))
                                        r# ((resolve 'nido.core.store/move-workstreams!) f# t# ~(vec projects))
                                        q# (fn [sql# ws#] ((resolve 'next.jdbc/execute!) (:conn t#) [sql# ws#]))]
                                    (prn (assoc r# :runs runs# :digests
@@ -242,16 +242,16 @@
   [home projects]
   (let [homes (distinct [(str home) (str (fs/canonicalize home))])]
     (vec (for [p projects
-               k [(str p) (str "run:" p)]
+               k [(str p) (str "work:" p)]
                :let [r (client/project-states k {:open? true})
                      _ (when (client/unavailable? r)
                          (throw (ex-info (str "reading " k " from " home "'s store failed")
                                          {:refused :store-read-failed})))]
                [ws state] (:states r)
                u (vals (:units state))
-               :let [{:keys [paths instructions]} (get-in u [:first-turn :spec])]
+               :let [{:keys [paths instructions]} (get-in u [:first-job :spec])]
                :when (and (= :open (:status u)) (string? instructions) (empty? paths)
-                          (not-any? #(= (:id u) (:unit %)) (vals (:turns state)))
+                          (not-any? #(= (:id u) (:unit %)) (vals (:jobs state)))
                           (some #(str/includes? instructions %) homes))]
            (str ws " " (:id u))))))
 
@@ -797,15 +797,15 @@
   [home projects registry dirs]
   (let [ps    (set projects)
         reads (for [p registry
-                    :let [r (client/runs p)]]
+                    :let [r (client/units-of-work p)]]
                 (if (client/unavailable? r)
                   (throw (ex-info (str "reading " p "'s runs from " home "'s store failed")
                                   {:refused :store-read-failed}))
-                  [p (:runs r)]))
+                  [p (:units-of-work r)]))
         core-runs (into {} (for [[p runs] reads id (keys runs)] [id p]))
         roots     (project-roots projects dirs)]
     (vec (for [[p runs] reads
-               [id {:keys [run closed?]}] runs
+               [id {run :unit-of-work closed? :closed?}] runs
                :when (and (not closed?) (= "review-analysis" (some-> (:trigger run) name)))
                :let [reviewed (some-> (get-in run [:payload :run-id]) str)
                      d        (when reviewed (fs/path home "runs" reviewed))]
@@ -1101,7 +1101,7 @@
                       dirs       (into {} (map (fn [[k v]] [k (:directory v)])) entries)
                       {:keys [digests runs] :as moved} (move-store! home (:home c) projects)
                       core-runs  (into {} (keep #(when-let [p (client/key-project %)]
-                                                   [(subs % (+ (count "run:") (count p) 1)) p]))
+                                                   [(subs % (+ (count "work:") (count p) 1)) p]))
                                        runs)
                       taken      (assoc taken :analyses (take-analyses! home known projects dirs core-runs))]
                   (move-whole! home (:home c) known projects dirs (set settled) core-runs)

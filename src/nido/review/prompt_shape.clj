@@ -123,7 +123,7 @@
    [...]}` — with that run's figures off its loop stream (`trend/figures`), for runs that have
    finished. Throws when the core cannot be reached."
   [prompts]
-  (let [by-run (into {} (map (fn [sm] [(get-in sm [:loop :run-id]) sm])) (vals (records/all-loops)))]
+  (let [by-run (into {} (map (fn [sm] [(get-in sm [:loop :id]) sm])) (vals (records/all-loops)))]
    (vec
     (for [[run-id ps] (group-by :run-id prompts)
           :let [first-judge (first (sort-by :file (filter (comp judge-kinds :kind) ps)))

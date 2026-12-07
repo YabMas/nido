@@ -128,7 +128,7 @@
         live  (activity/live-run-ids)]
     (into {}
           (filter (fn [[_ sm]]
-                    (let [id (get-in sm [:loop :run-id])]
+                    (let [id (get-in sm [:loop :id])]
                       (and (not (:closed? sm)) (not (live id)) (not= own-run-id id)))))
           loops)))
 
@@ -143,7 +143,7 @@
   (->> (dead-loops own-run-id)
        (keep (fn [[k sm]]
                (when (= :diff-review (get-in sm [:loop :kind]))
-                 (let [run-id (get-in sm [:loop :run-id])
+                 (let [run-id (get-in sm [:loop :id])
                        dir    (cstate/run-dir run-id)
                        r      (frontend/read-report k)]
                    (when (and r (unsettled? r) (some? (get-in r [:target :base])))
@@ -705,7 +705,7 @@
                          (when-not (and (= :diff-review (get-in sm [:loop :kind]))
                                         r (unsettled? r) (some? (get-in r [:target :base])))
                            (end-dead! k (or r {}))
-                           (get-in sm [:loop :run-id])))
+                           (get-in sm [:loop :id])))
                        (catch Exception e
                          (println "nido intake: could not end dead loop" k "—" (str e))
                          nil))))

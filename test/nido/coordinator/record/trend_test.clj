@@ -21,12 +21,12 @@
 (deftest a-report-names-its-loop-by-its-run-id
   (is (= {:run-id "design-loop-1" :kind :design :day "2026-10-21" :status "asked"
           :outcome :handed :rounds 2 :minutes 30.0}
-         (trend/figures {:loop {:run-id "design-loop-1" :started-at "2026-10-21T20:00:00Z"}
+         (trend/figures {:loop {:id "design-loop-1" :started-at "2026-10-21T20:00:00Z"}
                          :status :asked :ended-at "2026-10-21T20:30:00Z" :rounds 2})))
-  (is (nil? (trend/figures {:loop {:run-id "design-loop-1" :started-at "2026-10-21T20:00:00Z"}
+  (is (nil? (trend/figures {:loop {:id "design-loop-1" :started-at "2026-10-21T20:00:00Z"}
                             :status :running}))
       "a run still going has no outcome to count")
-  (is (nil? (trend/figures {:loop {:run-id "nido-session-recovery-1" :started-at "2026-10-21T20:00:00Z"}
+  (is (nil? (trend/figures {:loop {:id "nido-session-recovery-1" :started-at "2026-10-21T20:00:00Z"}
                             :status :done}))))
 
 (deftest failed-runs-are-left-out-of-the-rates

@@ -76,19 +76,19 @@
                     project/list-projects (fn [] {:nido {:directory (str tmp)}})]
         (doseq [[i c] (map-indexed
                        vector
-                       [{:command :start-run
-                         :run {:id "r1" :project "nido" :trigger "t" :goal "g" :payload {}
+                       [{:command :start-unit-of-work
+                         :unit-of-work {:id "r1" :project "nido" :trigger "t" :goal "g" :payload {}
                                :fired-at "2026-11-26T00:00:00Z"}
                          :spec {:executor :claude :ask? false :instructions "/x"}}
                         {:command :record-provision-attempt :unit "r1" :attempt "up" :want :up}
                         {:command :record-provision-outcome :unit "r1" :attempt "up" :outcome :done
                          :cwd "/w/r1"}
-                        {:command :start-turn :turn "r1 first" :unit "r1"
+                        {:command :start-job :job "r1 first" :unit "r1"
                          :spec {:executor :claude :ask? false :instructions "/x"}}
-                        {:command :record-outcome :turn "r1 first" :outcome :completed}])]
-          (let [o (client/command! (client/run-key :nido "r1") (str "r1-" i) c)]
+                        {:command :record-outcome :job "r1 first" :outcome :completed}])]
+          (let [o (client/command! (client/unit-of-work-key :nido "r1") (str "r1-" i) c)]
             (when (:refused o) (throw (ex-info "refused" {:command c :outcome o})))))
-        (let [k (client/run-key :nido "r1")
+        (let [k (client/unit-of-work-key :nido "r1")
               owed (fn [] (d/sessions-owed (client/value! (client/state k) :state)))]
           (is (= [{:unit "r1" :want :destroyed}] (owed)) "a run whose turn ended owes its destroy")
           (doseq [[i c] (map-indexed

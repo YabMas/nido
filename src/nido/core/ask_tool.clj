@@ -8,7 +8,7 @@
    has — and it is what this tool's description, raise_operator_ask's and the conductor's brief
    carry. A field's description states only that field's own form.
 
-   The tool itself never decides anything. An executor halts the turn at the call and resumes it
+   The tool itself never decides anything. An executor halts the Attempt at the call and resumes its Job
    with the resolution in the call's `answer`, which only nido sets. Called without one it
    refuses, telling the agent to ask again alone, so an executor that failed to halt on it (a
    provider that will not defer a call made alongside others) cannot let the agent read silence

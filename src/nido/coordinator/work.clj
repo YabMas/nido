@@ -2097,7 +2097,7 @@
    {:turn :outcome :why :stderr?}: :why says the recorded reason in words, :stderr the last its
    run wrote there when the core kept it."
   [state]
-  (->> (vals (:turns state))
+  (->> (vals (:jobs state))
        (filter #(nil? (:unit %)))
        (sort-by turn-pos)
        reverse
@@ -3106,9 +3106,8 @@
    not read rather than that nothing was refused."
   []
   (vec (for [pname (->> (core-client/value! (core-client/workstreams) :workstreams)
-                        (keep #(let [k (str/replace-first % #"^run:" "")
-                                     i (str/index-of k "/")]
-                                 (when (and (core-client/workstream-key? k) i (pos? i)) (subs k 0 i))))
+                        (keep #(when (or (core-client/workstream-key? %) (core-client/unit-of-work-key? %))
+                                 (core-client/key-project %)))
                         distinct sort)
              [ws run? sm] (concat
                            (for [[k sm] (sort-by key (core-client/value! (core-client/summaries pname) :summaries))]
@@ -3885,7 +3884,7 @@
   [{:keys [project trigger payload]} unit goal]
   {:command    :open-unit :unit unit :project (name project) :goal goal
    :trigger    (name (:name trigger))
-   :first-turn {:spec (turn-spec trigger payload)}})
+   :first-job {:spec (turn-spec trigger payload)}})
 
 ;; ── arrivals: a fire, a pen, a pickup ─────────────────────────────────────────
 
@@ -3984,7 +3983,7 @@
   start-reaction!
   "Start the run a fire `routed` ({:project :trigger :payload}) of a `:run?` trigger asks for: its
    id named from the fire's key when it carries an envelope identity, else fresh (`run-id-of`) —
-   its artifacts directory made, and `:start-run` sent to the core keyed by the trigger and the fire's event identity
+   its artifacts directory made, and `:start-unit-of-work` sent to the core keyed by the trigger and the fire's event identity
    (`fire-key`), so an envelope dispatched again is answered rather than run twice. Its turn runs
    the trigger's skill on the rendered payload, offered no ask tool, in a session of the trigger's
    profile. Answers {:result :opened|:refused :run-id}, :run-id the run the core recorded under
@@ -3999,15 +3998,15 @@
      (let [o        (wcore/committed!
                      (wcore/request!
                       {:op      :command
-                       :ws      (core-client/run-key project id)
+                       :ws      (core-client/unit-of-work-key project id)
                        :key     (fire-key "run" project tname routed (or (:id payload) id))
-                       :command {:command :start-run
-                                 :run     (cond-> {:id id :project (name project) :trigger tname :goal goal
+                       :command {:command :start-unit-of-work
+                                 :unit-of-work (cond-> {:id id :project (name project) :trigger tname :goal goal
                                                    :payload payload :fired-at (str (java.time.Instant/now))}
                                             (:session-profile trigger) (assoc :profile (:session-profile trigger)))
                                  :spec    (run-spec trigger payload id)}}))
            ;; A repeated key is answered with the events it admitted: their run is this fire's.
-           admitted (some #(get-in % [:run :id]) (:events o))]
+           admitted (some #(get-in % [:unit-of-work :id]) (:events o))]
        {:run-id (or admitted id)
         :result (if (wcore/admitted? o) :opened :refused)}))))
 
@@ -4028,7 +4027,7 @@
     (let [tname (name (:name trigger))]
       (if (:run? trigger)
         (let [id (run-id-of routed)]
-          (when (:run (:state (wcore/request! {:op :state :ws (core-client/run-key project id)})))
+          (when (:unit-of-work (:state (wcore/request! {:op :state :ws (core-client/unit-of-work-key project id)})))
             {:kind :run :run-id id}))
         (let [fk   (fire-key "fire" project tname routed nil)
               ref  (external-ref payload)
@@ -4111,14 +4110,14 @@
    no turn of the unit carries its start (a store from before turns did) the target's."
   [project {:keys [kind ws-id unit run-id turn]}]
   (let [st      (if (= :run kind)
-                  (:state (wcore/request! {:op :state :ws (core-client/run-key project run-id)}))
+                  (:state (wcore/request! {:op :state :ws (core-client/unit-of-work-key project run-id)}))
                   (wcore/state project ws-id))
         u-id    (if (= :run kind) run-id unit)
         u       (get-in st [:units u-id])
-        turns   (filter #(= u-id (:unit %)) (vals (:turns st)))
+        turns   (filter #(= u-id (:unit %)) (vals (:jobs st)))
         t       (if-let [started (seq (filter :started turns))]
                   (apply max-key :started started)
-                  (get-in st [:turns turn]))
+                  (get-in st [:jobs turn]))
         ;; Only an ask that holds this unit — naming it, naming none, or binding its call.
         asking? (domain/concerns-open-ask? st u-id)
         busy?   (some #(busy-turn (:status %)) turns)
@@ -4170,8 +4169,8 @@
       :result
       (case (:branch plan)
         :run  (:result (start-reaction! routed (:run-id t)))
-        :turn (let [spec (get-in (fire-unit routed (:unit t) "") [:first-turn :spec])]
-                (if (wcore/admitted? (wcore/committed! (wcore/act! project (:ws-id t) {:command :start-turn :turn (:turn t)
+        :turn (let [spec (get-in (fire-unit routed (:unit t) "") [:first-job :spec])]
+                (if (wcore/admitted? (wcore/committed! (wcore/act! project (:ws-id t) {:command :start-job :job (:turn t)
                                                                                        :unit (:unit t) :spec spec}
                                                                    {:key k})))
                   :opened :refused))
@@ -4781,7 +4780,7 @@
                      (when-not @already?
                        (vreset! o (wcore/act! p ws-id (cond-> {:command :open-unit :unit unit :project (name p)
                                                                :goal (intent-goal p ws-id)}
-                                                        brief (assoc :first-turn {:spec {:instructions brief}})))))))
+                                                        brief (assoc :first-job {:spec {:instructions brief}})))))))
     (when (and @o (not (wcore/admitted? @o)))
       (throw (ex-info (str "the core refused — " (or (some-> (get-in @o [:refused :reason]) name) (:error @o)))
                       {:ws-id ws-id :outcome @o})))
@@ -5426,13 +5425,13 @@
 ;; ── What the improvement sweep writes ───────────────────────────────────────
 
 (defn- run-payload
-  "The payload the fire of run `run-key` carried."
-  [run-key]
-  (get-in (core-client/value! (core-client/state run-key) :state) [:run :payload]))
+  "The payload the fire of run `unit-of-work-key` carried."
+  [unit-of-work-key]
+  (get-in (core-client/value! (core-client/state unit-of-work-key) :state) [:unit-of-work :payload]))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
   record-plan!
-  "Record one day's plan as what plan run `run-key` did, or refuse it. Returns
+  "Record one day's plan as what plan run `unit-of-work-key` did, or refuse it. Returns
    {:plan :recorded :seq <seq>} or {:plan :refused :defect <map>}.
 
    The refusal is the point. A plan claims to partition what is owed, and a record's schema cannot
@@ -5442,7 +5441,7 @@
    Not ordered against a decision made between the derivation and the append: the plan is the
    run's record and a decision the journal's. What makes that safe is the frontier — the sweep
    re-derives against it before acting, so a plan that a later decision moved past is re-planned."
-  [project run-key {:keys [date claims frontier]}]
+  [project unit-of-work-key {:keys [date claims frontier]}]
   (let [pk     (keyword (name project))
         ow     (proposal/owed (proposal/of-project pk) (proposal/plans-of pk)
                               (proposal/claim-attempts pk))
@@ -5450,12 +5449,12 @@
     (if defect
       {:plan :refused :defect defect}
       {:plan :recorded
-       :seq (records/append-to-run! run-key {:kind :improvement-plan :date date
+       :seq (records/append-to-run! unit-of-work-key {:kind :improvement-plan :date date
                                              :frontier frontier :claims (vec claims)})})))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
   reserve-claim!
-  "Fix the veto deadline of the claim claim run `run-key` carries, or refuse it. Returns
+  "Fix the veto deadline of the claim claim run `unit-of-work-key` carries, or refuse it. Returns
    {:reserved :recorded} or {:reserved :vetoed :declined [<address> ...]}.
 
    The deadline is a record in the improvement journal rather than a moment inside an agent,
@@ -5471,9 +5470,9 @@
    refused claim releases the slot\" is an invariant, and :vetoed rather than :dropped because the
    two mean opposite things to the owed set: a dropped claim's addresses are tried, a vetoed
    claim's survivors are owed again, and only the declined one leaves."
-  [project run-key {:keys [plan-seq claim addresses]}]
+  [project unit-of-work-key {:keys [plan-seq claim addresses]}]
   (let [pk     (keyword (name project))
-        holder (:plan-ws (run-payload run-key))
+        holder (:plan-ws (run-payload unit-of-work-key))
         r      (records/decide-and-append!
                 (improvement-journal pk)
                 (fn [rs]
@@ -5484,7 +5483,7 @@
                                 :plan-seq plan-seq :claim claim :addresses (vec addresses)}
                        :then {:reserved :recorded}}))))]
     (when (= :vetoed (:reserved r))
-      (records/append-to-run! run-key {:kind :closed :outcome :vetoed :by :nido}))
+      (records/append-to-run! unit-of-work-key {:kind :closed :outcome :vetoed :by :nido}))
     r))
 
 (def ^:private push-landed
@@ -5501,7 +5500,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
   discharge-claim!
-  "Push `rev` for the claim claim run `run-key` carries and record what it carried, or refuse.
+  "Push `rev` for the claim claim run `unit-of-work-key` carries and record what it carried, or refuse.
    Returns {:discharged :recorded :addresses [...]}, {:discharged :unreserved} or
    {:discharged :not-pushed :outcome <kw> :detail <string>}.
 
@@ -5524,19 +5523,19 @@
    Like gate!, it refuses before anything else — {:discharged :not-the-mothership} — unless the
    clutch it runs for is the mothership, or the legacy home on a machine not yet adopted. It
    upgrades no service."
-  [project run-key {:keys [worktree bookmark rev addresses]}]
+  [project unit-of-work-key {:keys [worktree bookmark rev addresses]}]
   (let [[ctag cv] (clutch/current)]
     (if-not (or (= :legacy ctag) (and (= :clutch ctag) (:mothership? cv)))
       {:discharged :not-the-mothership
        :detail     (if (= :refused ctag)
                      (:why cv)
                      (str "nido lands only from the mothership, not clutch " (:name cv)))}
-      (discharge-claim* project run-key {:worktree worktree :bookmark bookmark :rev rev :addresses addresses}))))
+      (discharge-claim* project unit-of-work-key {:worktree worktree :bookmark bookmark :rev rev :addresses addresses}))))
 
 (defn- discharge-claim*
-  [project run-key {:keys [worktree bookmark rev addresses]}]
+  [project unit-of-work-key {:keys [worktree bookmark rev addresses]}]
   (let [pk (keyword (name project))
-        {:keys [plan-ws plan-seq claim]} (run-payload run-key)
+        {:keys [plan-ws plan-seq claim]} (run-payload unit-of-work-key)
         reserved? (boolean (some #(and (= :improvement-claim-reserved (:kind %))
                                        (= (str plan-ws) (:holder %))
                                        (= (str plan-seq) (str (:plan-seq %)))
@@ -5557,7 +5556,7 @@
               (record-landing! pk ws-id {:analysis-seq (parse-long seq-n)
                                          :observation  (parse-long obs)
                                          :rev          rev}))
-            (records/append-to-run! run-key {:kind :closed :outcome :done :by :nido})
+            (records/append-to-run! unit-of-work-key {:kind :closed :outcome :done :by :nido})
             {:discharged :recorded :addresses (vec addresses)}))))))
 
 ;; ── drains ──────────────────────────────────────────────────────────────────
@@ -5698,7 +5697,7 @@
                   (let [r (wcore/act! project slice-id
                                       {:command :open-unit :unit unit :project (name project)
                                        :goal (str "slice " slice-id)
-                                       :first-turn {:spec {:instructions brief}}}
+                                       :first-job {:spec {:instructions brief}}}
                                       {:key (str "slice/" (name project) "/" slice-id "/" unit)})]
                     (when-not (wcore/admitted? r)
                       (throw (ex-info (str "the core refused the slice's unit: " (pr-str (or (:refused r) (:error r))))

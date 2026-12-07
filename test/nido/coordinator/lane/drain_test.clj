@@ -500,7 +500,7 @@
             sa     (:slice (start-slice! d a))]
         (swap! (:states *core*) assoc sa
                {:chat [] :inbox {}
-                :turns {"t1" {:id "t1" :unit "u" :status :failed :ended-under-merge? true}
+                :jobs {"t1" {:id "t1" :unit "u" :status :failed :ended-under-merge? true}
                         "t2" {:id "t2" :unit "u" :status :failed}}})
         (is (lane/wake-pending? p d *core*) "the failed landing is a wake not yet heard")
         (lane/wakes! p *core*)
@@ -700,13 +700,13 @@
         (lane/advance! p *core*)
         (is (= 1 (count (:requests (grants-of d s)))) "a landing under way is granted nothing more")
         (testing "a failed landing is renewed once no turn of the slice runs"
-          (is (:events (slice-cmd! s "t1" {:command :start-turn :turn "t1" :unit unit :spec {:executor :fake :instructions "land"}}))
+          (is (:events (slice-cmd! s "t1" {:command :start-job :job "t1" :unit unit :spec {:executor :fake :instructions "land"}}))
               (pr-str (ws/units p s)))
           (refuse-landing-step! s)
           (is (:failed? (grants-of d s)))
           (lane/advance! p *core*)
           (is (= 1 (count (:requests (grants-of d s)))) "not while a turn of it runs")
-          (slice-cmd! s "t1-end" {:command :record-outcome :turn "t1" :run 1 :outcome :failed})
+          (slice-cmd! s "t1-end" {:command :record-outcome :job "t1" :attempt 1 :outcome :failed})
           (lane/advance! p *core*)
           (let [g (grants-of d s)]
             (is (= 2 (count (:requests g))))
@@ -736,9 +736,9 @@
         (units/open-unit! p s "zz-second" {:session "zz-second"})
         (#'ws/forget! p s)
         (is (= 2 (count (filter :granted? (ws/units p s)))) "the grant is held over both units")
-        (slice-cmd! s "t2" {:command :start-turn :turn "t2" :unit "zz-second"
+        (slice-cmd! s "t2" {:command :start-job :job "t2" :unit "zz-second"
                             :spec {:executor :fake :instructions "land"}})
-        (slice-cmd! s "t2-end" {:command :record-outcome :turn "t2" :run 1 :outcome :failed})
+        (slice-cmd! s "t2-end" {:command :record-outcome :job "t2" :attempt 1 :outcome :failed})
         (is (= {:failed? true :under-way? false} (select-keys (grants-of d s) [:failed? :under-way?]))
             "the second unit's failed turn fails the slice's landing")
         (is (= :granted (:granted (lane/land! *core* p s))) "so the person's Land renews it")))))

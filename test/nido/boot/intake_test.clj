@@ -50,7 +50,7 @@
             [u & more] (vals (:units st))]
         (is (nil? more))
         (is (= "triage" (:trigger u)))
-        (is (= {:spec {:instructions "/fix BR-9 Crash"}} (:first-turn u)))
+        (is (= {:spec {:instructions "/fix BR-9 Crash"}} (:first-job u)))
         (is (= {:status :none} (:session u)) "the core provisions its session before the first turn")
         (testing "a re-emit while the unit is open opens nothing"
           (is (= :running (work/open-fire! (fire (assoc triage :skill :fix) {:id "BR-9" :title "Crash"}))))
@@ -147,19 +147,19 @@
                    :session-name-prefix "review-queue-"}]
         (#'intake/route-fire! (fire groom {:id "nightly-2026-11-25" :nightly "true"}))
         (let [[[k st] & more] (seq @(:states c))
-              id (get-in st [:run :id])
+              id (get-in st [:unit-of-work :id])
               u  (get-in st [:units id])]
           (is (nil? more) "one stream, and it is the run's")
-          (is (= (str "run:brian/" id) k))
+          (is (= (str "work:brian/" id) k))
           (is (re-matches #"review-queue-[0-9a-f]{8}" id))
           (is (= {:trigger "review-queue" :profile :lite :payload {:id "nightly-2026-11-25" :nightly "true"}}
-                 (select-keys (:run st) [:trigger :profile :payload])))
+                 (select-keys (:unit-of-work st) [:trigger :profile :payload])))
           (is (= :lite (:profile u)) "its session is made with the trigger's profile")
-          (is (false? (get-in u [:first-turn :spec :ask?])) "it has nobody to ask")
-          (is (.startsWith ^String (get-in u [:first-turn :spec :instructions]) "/review-queue Groom (nightly-2026-11-25)."))
-          (is (.contains ^String (get-in u [:first-turn :spec :instructions]) "{{path/artifacts}}")
+          (is (false? (get-in u [:first-job :spec :ask?])) "it has nobody to ask")
+          (is (.startsWith ^String (get-in u [:first-job :spec :instructions]) "/review-queue Groom (nightly-2026-11-25)."))
+          (is (.contains ^String (get-in u [:first-job :spec :instructions]) "{{path/artifacts}}")
               "its turn is told where its artifacts go…")
-          (is (= (str (cstate/run-artifacts-dir id)) (get-in u [:first-turn :spec :paths "artifacts"]))
+          (is (= (str (cstate/run-artifacts-dir id)) (get-in u [:first-job :spec :paths "artifacts"]))
               "…by a path kept whole beside the text")
           (is (fs/directory? (cstate/run-artifacts-dir id)))
           (is (nil? (ws/find-by-ref :brian :notion "nightly-2026-11-25")) "no workstream is made for it"))
@@ -638,7 +638,7 @@
                   project/list-projects (fn [] {"brian" {} "nido" {}})
                   nido.core.client/workstreams
                   (fn [] {:workstreams ["brian/ws-a" "brian/ws-b" "brian/ws-c" "nido/ws-d" "gone/ws-e"
-                                        "run:brian/r1"]})
+                                        "work:brian/r1"]})
                   nido.core.client/project-states
                   (fn [p _]
                     {:states (case p

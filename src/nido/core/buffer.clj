@@ -3,17 +3,17 @@
    and only it decides what runs next.
 
    Two halves. The RULES decide what needs no judgement, from committed state alone:
-     - a conductor turn that asked has its ask raised to the person, bound to its own call: a
+     - a conductor job that asked has its ask raised to the person, bound to its own call: a
        conductor never answers a conductor's ask
-     - a resolved turn is resumed as soon as the domain admits it (a conductor turn once no
-       other conductor turn runs)
-     - while the inbox holds anything and no conductor turn runs or waits to resume, a conductor
-       turn is started that hears all of it — at once when the inbox holds a person's input, and
-       otherwise only while fewer than `:wake-cap` conductor turns hearing no person's input run
+     - a resolved job is resumed as soon as the domain admits it (a conductor job once no
+       other conductor job runs)
+     - while the inbox holds anything and no conductor job runs or waits to resume, a conductor
+       job is started that hears all of it — at once when the inbox holds a person's input, and
+       otherwise only while fewer than `:wake-cap` conductor jobs hearing no person's input run
        across every workstream, in the order the wakes became owed
-     - once the last `:max-failures` conductor turns failed, a stop ask is raised to the person;
+     - once the last `:max-failures` conductor jobs failed, a stop ask is raised to the person;
        nothing wakes that conductor until the person answers it, a person's input included
-     - a conductor turn the host refused resources to (`d/exhausted?`) is no failure: it defers
+     - a conductor job the host refused resources to (`d/exhausted?`) is no failure: it defers
        the next wake by a doubling backoff and raises nothing
      - a unit whose session is not what it should be gets a provisioning attempt recorded, which
        core-provision then makes
@@ -23,15 +23,15 @@
    Each rule's command is keyed, so the same state seen twice issues nothing twice, and each is
    checked against the domain before it is sent, so a rule never commits a refusal.
 
-   The JUDGEMENT is the conductor turn's: an agent with the conductor tools (this namespace's
+   The JUDGEMENT is the conductor job's: an agent with the conductor tools (this namespace's
    -main), which act only through core-api: answer or return a unit's call, raise an operator ask
    (decision-ready, binding the calls it consolidates), withdraw one whose premise moved, open a
-   unit the person granted, start a unit's turn, settle an unknown. One reaches the ledger: when
+   unit the person granted, start a unit's job, settle an unknown. One reaches the ledger: when
    the person's word sends a landing back for rework, send_back records it by running nido's
    send-back verb, which commits it through the core with the asks it supersedes. Anything only
    the person can decide it asks through the ask tool, and the first rule raises that.
 
-   Asleep, nothing here runs: the rules run per commit, and a conductor turn per wake. Loads under
+   Asleep, nothing here runs: the rules run per commit, and a conductor job per wake. Loads under
    bb as well, because the tools run under bb."
   (:require [clojure.data.json :as json]
             [clojure.edn :as edn]
@@ -44,11 +44,11 @@
 
 ;; ── the rules ────────────────────────────────────────────────────────────────
 
-(defn- conductor-turns [state]
-  (filter #(nil? (:unit %)) (vals (:turns state))))
+(defn- conductor-jobs [state]
+  (filter #(nil? (:unit %)) (vals (:jobs state))))
 
-(defn- call-bound? [state turn-id]
-  (some #(contains? (:binds %) turn-id) (d/awaiting-person state)))
+(defn- call-bound? [state job-id]
+  (some #(contains? (:binds %) job-id) (d/awaiting-person state)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} person-input?
   "Whether `state`'s inbox holds a person's input."
@@ -57,47 +57,47 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :int] :boolean]} wake-owed?
   "Whether `state` owes its conductor a wake: its inbox holds items, it is not closed, no conductor
-   turn runs or waits to resume, and it is not stopped."
+   job runs or waits to resume, and it is not stopped."
   [state max-failures]
   (boolean (and (seq (:inbox state))
                 (not (:closed? state))
                 (not (:conductor-stopped? state))
                 (< (:conductor-failures state 0) max-failures)
-                (not-any? #(#{:running :resolved} (:status %)) (conductor-turns state)))))
+                (not-any? #(#{:running :resolved} (:status %)) (conductor-jobs state)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :int]} background-running
-  "How many of `state`'s conductor turns run hearing no person's input."
+  "How many of `state`'s conductor jobs run hearing no person's input."
   [state]
   (count (filter #(and (= :running (:status %))
                        (not-any? (fn [i] (d/person-input-kinds (:kind i))) (vals (:hears %))))
-                 (conductor-turns state))))
+                 (conductor-jobs state))))
 
 (defn- wake
-  "The keyed start of the conductor turn `state` is owed. Its spec is nil when `spec-fn` gives none
+  "The keyed start of the conductor job `state` is owed. Its spec is nil when `spec-fn` gives none
    — a drain whose coordinator brief could not be read — and such a wake is WITHHELD: marked
    `:withheld?`, never sent, so nothing is committed under its key and a later pass decides it again."
   [{:keys [spec-fn]} ws state pos]
-  (let [turn (str "conductor-" pos)
+  (let [job (str "conductor-" pos)
         items (vals (:inbox state))
-        spec  (spec-fn ws turn state (sort-by :id items))]
-    (cond-> {:key (str "buffer/wake/" turn)
-             :command {:command :start-turn :turn turn :unit nil
+        spec  (spec-fn ws job state (sort-by :id items))]
+    (cond-> {:key (str "buffer/wake/" job)
+             :command {:command :start-job :job job :unit nil
                        :hears (vec (sort (map :id items)))
                        :spec spec}}
       (nil? spec) (assoc :withheld? true))))
 
 (defn- stop-content [n]
   {:question "This workstream's conductor has stopped. Wake it again?"
-   :explored (str "Its last " n " conductor turns failed or were cancelled, so nothing wakes it; "
+   :explored (str "Its last " n " conductor jobs failed or were cancelled, so nothing wakes it; "
                   "what it had yet to hear is still in its inbox.")
-   :options [{:option "Wake it" :consequence "Its next turn hears the whole inbox."}]
-   :recommendation "Read why the turns failed first, then answer to wake it."})
+   :options [{:option "Wake it" :consequence "Its next job hears the whole inbox."}]
+   :recommendation "Read why the jobs failed first, then answer to wake it."})
 
 (defn- candidates
   "The commands the rules would issue for `state`, in order, before admission is checked. The
    wake is among them only when `:wakes?` is not false."
   [{:keys [max-failures wakes?] :as opts} ws state pos]
-  (let [cts (conductor-turns state)]
+  (let [cts (conductor-jobs state)]
     (concat
      (for [t cts
            :when (and (= :asked (:status t)) (not (call-bound? state (:id t))))
@@ -108,18 +108,18 @@
                   :binds [(:id t)]
                   :concerns nil
                   :content (select-keys call ask-tool/content-keys)}})
-     (for [t (sort-by :id (filter #(= :resolved (:status %)) (vals (:turns state))))]
-       {:key (str "buffer/resume/" (:id t) "/" (:run t) "/" pos)
-        :command {:command :resume-turn :turn (:id t)}})
+     (for [t (sort-by :id (filter #(= :resolved (:status %)) (vals (:jobs state))))]
+       {:key (str "buffer/resume/" (:id t) "/" (:attempt t) "/" pos)
+        :command {:command :resume-job :job (:id t)}})
      (when (and (>= (:conductor-failures state 0) max-failures) (not (:conductor-stopped? state)))
        [{:key (str "buffer/stop/" pos)
          :command {:command :raise-conductor-stop :ask (str "conductor stopped " pos)
                    :content (stop-content max-failures)}}])
      ;; A trigger's unit starts on its instructions once its session is up; admission refuses
      ;; it while anything else holds the unit, and the next commit offers it again.
-     (for [{:keys [unit turn spec]} (d/first-turns-owed state)]
+     (for [{:keys [unit job spec]} (d/first-jobs-owed state)]
        {:key (str "buffer/first/" unit)
-        :command {:command :start-turn :turn turn :unit unit :spec spec}})
+        :command {:command :start-job :job job :unit unit :spec spec}})
      (for [{:keys [unit want]} (d/sessions-owed state)]
        {:key (str "buffer/provision/" unit "/" (name want) "/" pos)
         :command {:command :record-provision-attempt :unit unit :want want
@@ -128,7 +128,7 @@
        (remove :withheld? [(wake opts ws state pos)])))))
 
 (defn- ^{:malli/schema [:=> [:cat :map :int] :boolean]} backing-off?
-  "Whether `state`'s conductor waits out a backoff at `now` (epoch ms): its last turns were refused
+  "Whether `state`'s conductor waits out a backoff at `now` (epoch ms): its last jobs were refused
    resources by the host, and its retry time has not come."
   [state now]
   (boolean (some-> (:conductor-retry-at state) (> now))))
@@ -137,7 +137,7 @@
   "The conductor wakes to issue across every workstream: `states` is {ws {:state :pos}} as last
    committed, `owed-order` the workstreams in the order their wakes became owed. A wake for an
    inbox holding a person's input is issued at once; the rest only while fewer than `:wake-cap`
-   conductor turns hearing no person's input run, in `owed-order`. A workstream backing off at
+   conductor jobs hearing no person's input run, in `owed-order`. A workstream backing off at
    `:now` (`backing-off?`) is woken by neither, a person's input included: the host refused the
    last run resources, and a person's message does not give them back. A wake whose spec could not
    be made is answered `:withheld?`, for the caller to leave unsent and decide again; it takes no
@@ -249,7 +249,7 @@
     (case (:kind on)
       :review-claim-free (str "the review claim" where " is free"
                               (when (= :lapsed (:review-claim saw))
-                                (str " (run " (:run-id saw) "'s lease ended without a release)")))
+                                (str " (run " (:loop saw) "'s lease ended without a release)")))
       :session (str "unit " (:unit on) "'s session" where " is " (name (:status on)))
       :entry (str "a " (name (:entry-kind on)) " entry" where " was appended"
                   (when-let [n (:entry saw)] (str " at seq " n)))
@@ -260,14 +260,14 @@
       (pr-str observed))))
 
 (defn- describe-item
-  "One line of what a conductor turn has not yet heard. `refused?` says the landing stands
+  "One line of what a conductor job has not yet heard. `refused?` says the landing stands
    refused now (`owed` at :landing-refused): a Land pressed then directs nothing of its own, since
    whether a unit lands is the refusal direction's alone (`refusal-direction`)."
-  [{:keys [kind unit turn outcome actions-unknown? key] :as item} refused?]
+  [{:keys [kind unit job outcome actions-unknown? key] :as item} refused?]
   (case kind
-    :turn-ended    (str "unit " unit ": turn " turn " ended " (name outcome)
+    :job-ended    (str "unit " unit ": job " job " ended " (name outcome)
                         (when actions-unknown? " — what it did is UNKNOWN; settle it before anything else runs on this unit"))
-    :turn-asked    (str "unit " unit ": turn " turn " ASKED — dispose of its call exactly once")
+    :job-asked    (str "unit " unit ": job " job " ASKED — dispose of its call exactly once")
     :unit-merged   (str "unit " unit " merged")
     :landing-granted (str (if (= "nido" (:by item))
                             "nido granted the landing: the workstream is a slice its drain's coordinator cleared, on a drain the person made autonomous, and its landing is granted"
@@ -277,12 +277,12 @@
                                  "Whether a unit is directed to land is said under Recipe below, and only there: do what it says, "
                                  "and where it says to direct no unit, direct none, save a unit's rebase onto a moved main said under Rebase")
                             (str ". "
-                                 "Direct it now, without asking anything: start_unit_turn on the open unit whose working copy holds the change, "
+                                 "Direct it now, without asking anything: start_unit_job on the open unit whose working copy holds the change, "
                                  "instructing it to run `bb --config ~/Code/nido/bb.edn nido:workstream:pr:land` in that working copy — "
                                  "it lands by the procedure the project declares, its own PR included — and to report what it printed")))
     :unit-released (str "unit " unit " was released by the person after a hold")
     :unit-ready    (str "unit " unit ": its session is up and nothing has been directed there yet — "
-                        "start its work with start_unit_turn, from what the workstream holds")
+                        "start its work with start_unit_job, from what the workstream holds")
     :unknown       (str "unit " unit ": unknown recorded — " key)
     :session-failed (str "unit " unit ": its session could not be brought " (if (= :up (:want item)) "up" (name (:want item)))
                          " — " (:detail item) " (retry_session once the cause is fixed)")
@@ -314,7 +314,7 @@
   (= :activated (:kind (last (filter #(#{:activated :deactivated} (:kind %)) (:ledger state))))))
 
 (defn- owed-wanted?
-  "Whether a conductor turn on `state` is told what the recipe owes, read off the pipeline: the
+  "Whether a conductor job on `state` is told what the recipe owes, read off the pipeline: the
    recipe runs and the design is cleared — before clearance `code-held` already says it, from the
    index alone — or its ledger records a landing, which can have been refused whether or not the
    recipe runs: a refused landing is placed off the ledger alone (`recipe-lines`)."
@@ -459,17 +459,17 @@
         recorded (filter kinds [:intent :baseline :design :design-cleared])
         lines    (cond
           (not (recipe-running? state))
-          ["Recipe: not running on this workstream; unit turns may change code."]
+          ["Recipe: not running on this workstream; unit jobs may change code."]
 
           (d/code-held state)
           [(str "Recipe: running, and the design is NOT cleared"
                 (if (seq recorded) (str " (recorded: " (str/join ", " (map name recorded)) ")") " (nothing recorded yet)")
-                ". Until it is, every unit turn runs read-only on the code, save the declaration dirs its session names and a unit's owed rebase onto a moved main (said under Rebase) — do not direct a unit to build.")
+                ". Until it is, every unit job runs read-only on the code, save the declaration dirs its session names and a unit's owed rebase onto a moved main (said under Rebase) — do not direct a unit to build.")
            "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the baseline (the survey, written first and verified by no round of its own), the design (/design, judged and cleared by `bb nido:review:design`, whose round checks the survey claims the design rests on; the landing waits on premises it confirmed)."
            "  A product question is a design question: put it to the person while designing, never after building."]
 
           :else
-          ["Recipe: running, and the design is cleared: unit turns may change code, to build what the cleared design says."
+          ["Recipe: running, and the design is cleared: unit jobs may change code, to build what the cleared design says."
            (if owed
              (owed-direction owed)
              (str "  What the recipe owes could not be read now. In order it owes: implement, recorded by the unit as "
@@ -480,7 +480,7 @@
            "  Every stage advances only by its record: direct each unit through the one owed, and on its outcome through the next."])]
     (cond
       (not= :landing-refused (:at owed)) lines
-      ;; The design reopened under a refused landing: every unit turn is read-only on the code, so
+      ;; The design reopened under a refused landing: every unit job is read-only on the code, so
       ;; the refusal waits on the design clearing and no unit is directed to clear or land it.
       (and (recipe-running? state) (d/code-held state))
       (conj lines (str "  The landing was refused, in these words:\n" (quoted (get-in owed [:refusal :words])) "\n"
@@ -490,8 +490,8 @@
       :else [(first lines) (refusal-direction owed (contains? (:grants state) :merge))])))
 
 (defn- rebase-instructions
-  "What the turn started as a unit's rebase onto `project`'s main `onto` is told
-   [rebase-turn-contract]: rebase with nido's verb, resolve every conflict itself, run the checks,
+  "What the job started as a unit's rebase onto `project`'s main `onto` is told
+   [rebase-job-contract]: rebase with nido's verb, resolve every conflict itself, run the checks,
    record the rebase — and, when it cannot finish, abandon it and record the failure with its
    reason, so it is not tried onto the same commit again — asking the person only when it can name
    the done-when condition or design claim the move breaks."
@@ -511,23 +511,23 @@
 
 (defn- rebase-lines
   "What the conductor is told of the rebases its units owe [conductor-directs-the-rebase]: for
-   each unit `rebases-owed` names, the commit it owes, and either to start its next turn as the
-   rebase, before any other direction to it, or — while a turn of it is active — to direct nothing
-   to it and wait for that turn to end. Nothing when none is owed."
+   each unit `rebases-owed` names, the commit it owes, and either to start its next job as the
+   rebase, before any other direction to it, or — while a job of it is active — to direct nothing
+   to it and wait for that job to end. Nothing when none is owed."
   [state]
   (when-let [owed (seq (d/rebases-owed state))]
     (concat
      ["" "Rebase:"]
      (for [{:keys [unit project onto]} owed
            :let [active (first (filter #(and (= unit (:unit %)) (d/active-statuses (:status %)))
-                                       (vals (:turns state))))]]
+                                       (vals (:jobs state))))]]
        (if active
-         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main. A turn of it is "
+         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main. A job of it is "
               (name (:status active)) " (" (:id active) "): direct nothing to that unit now and wait to hear "
-              "that turn end; the rebase is its next turn then. Never cancel the turn for it.")
-         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main. Start its next turn as that "
+              "that job end; the rebase is its next job then. Never cancel the job for it.")
+         (str "- unit " unit " owes a rebase onto " onto ", " project "'s new main. Start its next job as that "
               "rebase now, before any other direction to that unit and without asking the person: "
-              "start_unit_turn with rebase: true and these instructions:\n"
+              "start_unit_job with rebase: true and these instructions:\n"
               (quoted (rebase-instructions project onto)))))
      ["  A rebase is never the person's to approve: never ask them whether to rebase."])))
 
@@ -537,11 +537,11 @@
 (def ^:private design-run-rule
   "The review loop alone decides what a design run puts to the person, and puts it on the one
    blocker the run appends at its stop; a unit's ask over that question is the loop's, never this
-   turn's to answer or rephrase."
+   job's to answer or rephrase."
   "- A design review run's question reaches the person only on the blocker that run appends when it stops. An ask a unit raises over a design run's question is returned with return_call naming that blocker's entry, never answered by you and never raised to the person.")
 
 (def ^:private watch-rule
-  "- A turn that ends waiting on anything — a review run to let go of the workstream, a unit's session to come up, an entry, a moment, an event — ends by setting a watch on it with the watch tool, never by saying it will check again: nothing else wakes you, and nido wakes you when it happens or the watch lapses. Withdraw a watch you no longer wait on with unwatch.")
+  "- A job that ends waiting on anything — a review run to let go of the workstream, a unit's session to come up, an entry, a moment, an event — ends by setting a watch on it with the watch tool, never by saying it will check again: nothing else wakes you, and nido wakes you when it happens or the watch lapses. Withdraw a watch you no longer wait on with unwatch.")
 
 (defn- watch-lines
   "What the conductor is told of its workstream's review claim and its open watches: where a run
@@ -551,8 +551,8 @@
         watches (sort-by :id (vals (:watches state)))]
     (concat
      (when claim
-       [(str "A review run (" (:run-id claim) ", " (name (:kind claim)) ") holds this workstream's review claim. "
-             "To act once it lets go, set a watch {kind: review-claim-free} and end your turn — do not plan to look again later.")])
+       [(str "A review run (" (:loop claim) ", " (name (:kind claim)) ") holds this workstream's review claim. "
+             "To act once it lets go, set a watch {kind: review-claim-free} and end your job — do not plan to look again later.")])
      (when (seq watches)
        (cons "Open watches:"
              (for [w watches]
@@ -560,7 +560,7 @@
      (when (or claim (seq watches)) [""]))))
 
 (defn- since-and-now
-  "What a conductor turn has not yet heard, and the workstream now: its units and its recipe."
+  "What a conductor job has not yet heard, and the workstream now: its units and its recipe."
   [state items owed]
   (concat
    ["Since you last heard:"]
@@ -576,7 +576,7 @@
    (recipe-lines state owed)))
 
 (defn ^{:malli/schema [:=> [:cat :string :map [:sequential :map] [:? [:maybe :map]]] :string]} brief
-  "What a conductor turn is told: its role, what it has not yet heard, and the workstream now.
+  "What a conductor job is told: its role, what it has not yet heard, and the workstream now.
    `owed` is what `bb nido:owed` answered for the workstream (see `owed-wanted?`), else nil."
   [ws state items & [owed]]
   (str/join
@@ -586,16 +586,16 @@
      "Act ONLY through the nido conductor tools (mcp__nido-conductor__*); read the workstream with the state tool."
      ""
      "Rules:"
-     "- Every ask a unit's turn raised is disposed of exactly once: answer_call, return_call (send it to explore further), or raise_operator_ask (bind its call; you may consolidate asks of several units), written to the asking rules below."
+     "- Every ask a unit's job raised is disposed of exactly once: answer_call, return_call (send it to explore further), or raise_operator_ask (bind its call; you may consolidate asks of several units), written to the asking rules below."
      "- Answer a unit yourself only when the answer follows from the goal and what is recorded. Anything that is the person's to decide goes to them."
-     "- For a decision of your own that only the person can make (a new unit, a change of goal, a trade-off), ask with mcp__nido__ask as the ONLY tool call in its turn. A new unit is proposed that way and opened only once granted."
+     "- For a decision of your own that only the person can make (a new unit, a change of goal, a trade-off), ask with mcp__nido__ask as the ONLY tool call in its job. A new unit is proposed that way and opened only once granted."
      (str "- How an ask is written and read, for every ask you raise or make:\n\n" (ask-tool/briefing) "\n")
      design-run-rule
      "- Directing a unit to ask several product questions, tell it to give each its own entry in the ask's `questions`."
      "- A unit with an unknown runs nothing until you settle it (settle_unknown) by observing what happened."
      "- Never ask the person whether to land. Once the implementation review converges and its QA passes or does not apply, a workstream becomes a release candidate, which the person lands with its Land button; you hear it when they do."
      "- While the workstream is a release candidate, a published draft, a granted Land or a refused landing, you decide whether the person's word sends the work back for rework. When it does, record that with send_back BEFORE you direct any unit to the rework, naming in `asks` every open operator ask about landing or about the candidate it sends back, and none about a decision the rework leaves standing. A word that only asks a question, or says to land, sends nothing back. send_back is the one record you write; units write every other."
-     "- Start a unit's next turn with start_unit_turn when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."
+     "- Start a unit's next job with start_unit_job when its goal needs more work; it runs in the unit's own session. Stop when there is nothing left to decide."
      watch-rule
      chat-rule
      ""]
@@ -608,7 +608,7 @@
   (boolean (some #(= :drain (:kind %)) (:ledger state))))
 
 (defn- drain-brief
-  "What a conductor turn on a drain is told: the drain's `coordinator` brief, as nido's verb printed
+  "What a conductor job on a drain is told: the drain's `coordinator` brief, as nido's verb printed
    it, in place of the generic role and the Rules for conducting units; then the generic Rules on
    asking the person and on the person's chat, and what it has not yet heard and the workstream now
    as `brief` gives them."
@@ -619,7 +619,7 @@
     [(str/trim coordinator)
      ""
      "Rules:"
-     "- For a decision only the person can make, ask with mcp__nido__ask as the ONLY tool call in its turn."
+     "- For a decision only the person can make, ask with mcp__nido__ask as the ONLY tool call in its job."
      (str "- How an ask is written and read, for every ask you make:\n\n" (ask-tool/briefing) "\n")
      design-run-rule
      watch-rule
@@ -644,13 +644,13 @@
    read when the tools are listed, so it carries the asking briefing as it is on disk then."
   {"state"                 {:description "The workstream's committed state, as EDN."
                             :properties {} :required []}
-   "answer_call"           {:description "Answer a unit turn's pending call; the turn resumes with the answer."
-                            :properties {:turn {:type "string"} :answer {:type "string"}} :required ["turn" "answer"]
-                            :command (fn [{:keys [turn answer]}] {:command :answer-call :turn turn :answer answer})}
-   "return_call"           {:description "Send a unit turn's ask back for further exploration, with instructions."
-                            :properties {:turn {:type "string"} :instructions {:type "string"}} :required ["turn" "instructions"]
-                            :command (fn [{:keys [turn instructions]}] {:command :return-call :turn turn :instructions instructions})}
-   "raise_operator_ask"    {:description #(str "Put a decision to the person, bound to the pending calls of the unit turns it answers.\n\n"
+   "answer_call"           {:description "Answer a unit job's pending call; the job resumes with the answer."
+                            :properties {:job {:type "string"} :answer {:type "string"}} :required ["job" "answer"]
+                            :command (fn [{:keys [job answer]}] {:command :answer-call :job job :answer answer})}
+   "return_call"           {:description "Send a unit job's ask back for further exploration, with instructions."
+                            :properties {:job {:type "string"} :instructions {:type "string"}} :required ["job" "instructions"]
+                            :command (fn [{:keys [job instructions]}] {:command :return-call :job job :instructions instructions})}
+   "raise_operator_ask"    {:description #(str "Put a decision to the person, bound to the pending calls of the unit jobs it answers.\n\n"
                                                 (ask-tool/briefing))
                             :properties (assoc ask-tool/properties
                                                :binds {:type "array" :items {:type "string"}} :concerns {:type "string"})
@@ -666,13 +666,13 @@
                             :properties {:unit {:type "string"} :project {:type "string"} :goal {:type "string"}}
                             :required ["unit" "project" "goal"]
                             :command (fn [{:keys [unit project goal]}] {:command :open-unit :unit unit :project project :goal goal})}
-   "start_unit_turn"       {:description "Start a unit's next turn: an agent working in the unit's session on `instructions`. While the recipe holds the workstream's design uncleared, the turn runs read-only on the code, save the declaration dirs its session names — and save the turn started with `rebase: true` on a unit that owes a rebase onto a moved main, which may resolve that rebase's conflicts."
+   "start_unit_job"       {:description "Start a unit's next job: an agent working in the unit's session on `instructions`. While the recipe holds the workstream's design uncleared, the job runs read-only on the code, save the declaration dirs its session names — and save the job started with `rebase: true` on a unit that owes a rebase onto a moved main, which may resolve that rebase's conflicts."
                             :properties {:unit {:type "string"} :instructions {:type "string"}
                                          :executor {:type "string"} :rebase {:type "boolean"}}
                             :required ["unit" "instructions"]
                             :command (fn [{:keys [unit instructions executor rebase]}]
-                                       {:command :start-turn :unit unit :rebase? (true? rebase)
-                                        :turn (str unit "-" (subs (str (random-uuid)) 0 8))
+                                       {:command :start-job :unit unit :rebase? (true? rebase)
+                                        :job (str unit "-" (subs (str (random-uuid)) 0 8))
                                         ;; No executor unless the conductor named one: the
                                         ;; runner's default runs the rest.
                                         :spec (cond-> {:instructions instructions}
@@ -682,8 +682,8 @@
                             :command (fn [{:keys [unit]}] {:command :retry-provision :unit unit})}
    "reply_chat"            {:description "Reply to the person in the workstream's chat."
                             :properties {:text {:type "string"}} :required ["text"]
-                            :command (fn [{:keys [text]} turn]
-                                       {:command :reply-chat :message (str "reply " (random-uuid)) :text text :turn turn})}
+                            :command (fn [{:keys [text]} job]
+                                       {:command :reply-chat :message (str "reply " (random-uuid)) :text text :job job})}
    "send_back"             {:description (str "Record that the person's word sent the workstream back for rework from a landing — a release "
                                                "candidate, a published draft, a granted Land or a refused landing. Appends its :sent-back, and in the same commit "
                                                "withdraws the open operator asks named in `asks` (those the rework makes moot) and spends the "
@@ -745,22 +745,22 @@
       (str (if (= 0 exit) "ok: " "refused: ") (str/trim (str out))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string :string :string :map [:? :map]] :string]} call-tool
-  "Run conductor tool `tool` with `args` for conductor turn `turn` of `ws`, through `conn` (an
+  "Run conductor tool `tool` with `args` for conductor job `job` of `ws`, through `conn` (an
    `nido.core.api` connection). `opts` {:nido-dir :bb-bin} is where send_back runs nido's verb.
    Answers what the agent reads back."
-  [conn ws turn tool args & [opts]]
+  [conn ws job tool args & [opts]]
   (let [{:keys [command]} (get tools tool)]
     (cond
       (= "state" tool) (pr-str (:state (api/request conn {:op :state :ws ws})))
       (= "send_back" tool) (send-back! opts ws args)
       command (pr-str (api/request conn {:op :command :ws ws
-                                         :key (str "conductor/" turn "/" (random-uuid))
-                                         :command (if (= "reply_chat" tool) (command args turn) (command args))}))
+                                         :key (str "conductor/" job "/" (random-uuid))
+                                         :command (if (= "reply_chat" tool) (command args job) (command args))}))
       :else (str "no such tool: " tool))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:maybe :map]]} respond
-  "The MCP response to `msg`, the conductor tools for the turn `ctx` {:socket :ws :turn} names."
-  [{:keys [socket ws turn] :as ctx} {:keys [id method params]}]
+  "The MCP response to `msg`, the conductor tools for the job `ctx` {:socket :ws :job} names."
+  [{:keys [socket ws job] :as ctx} {:keys [id method params]}]
   (let [ok #(hash-map :jsonrpc "2.0" :id id :result %)]
     (case method
       "initialize" (ok {:protocolVersion (get params :protocolVersion "2025-06-18")
@@ -771,7 +771,7 @@
       "tools/call" (let [conn (api/connect socket)]
                      (try
                        (ok {:content [{:type "text"
-                                       :text (call-tool conn ws turn (:name params) (:arguments params)
+                                       :text (call-tool conn ws job (:name params) (:arguments params)
                                                         (select-keys ctx [:nido-dir :bb-bin]))}]})
                        (finally (api/disconnect conn))))
       (when id (ok {})))))
@@ -786,25 +786,25 @@
   "The conductor tools as an MCP server entry an executor can hand its agent. :src defaults to the
    source root this namespace loaded from, :bb-bin to `bb`. :nido-dir is the nido checkout whose
    bb.edn holds the send-back verb send_back runs; without it send_back answers it is unavailable."
-  [{:keys [bb-bin src socket ws turn nido-dir]}]
+  [{:keys [bb-bin src socket ws job nido-dir]}]
   {:command (or bb-bin "bb")
-   :args (cond-> ["--classpath" (or src (src-dir)) "-m" "nido.core.buffer" "tools" socket ws turn]
+   :args (cond-> ["--classpath" (or src (src-dir)) "-m" "nido.core.buffer" "tools" socket ws job]
            nido-dir (conj nido-dir (or bb-bin "bb")))})
 
 (defn ^:export -main
-  "`tools <socket> <ws> <turn> [<nido-dir> <bb-bin>]`: serve the conductor tools over stdio, send_back
+  "`tools <socket> <ws> <job> [<nido-dir> <bb-bin>]`: serve the conductor tools over stdio, send_back
    running nido's verb in `nido-dir` with `bb-bin`.
-   `tool <socket> <ws> <turn> <name> <json-args>`: run one, printing what an agent would read."
-  [& [cmd socket ws turn tool args]]
+   `tool <socket> <ws> <job> <name> <json-args>`: run one, printing what an agent would read."
+  [& [cmd socket ws job tool args]]
   (case cmd
     "tools" (doseq [line (line-seq (java.io.BufferedReader. *in*))
                     :when (seq (str/trim line))]
-              (when-let [r (respond {:socket socket :ws ws :turn turn :nido-dir tool :bb-bin args}
+              (when-let [r (respond {:socket socket :ws ws :job job :nido-dir tool :bb-bin args}
                                     (json/read-str line :key-fn keyword))]
                 (println (json/write-str r))
                 (flush)))
     "tool"  (let [conn (api/connect socket)]
-              (try (println (call-tool conn ws turn tool (json/read-str (or args "{}") :key-fn keyword)))
+              (try (println (call-tool conn ws job tool (json/read-str (or args "{}") :key-fn keyword)))
                    (finally (api/disconnect conn))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] fn?]} owed-reader
@@ -850,24 +850,24 @@
       (catch Exception _ nil))))
 
 (defn ^{:malli/schema [:=> [:cat :map] fn?]} conductor-spec-fn
-  "The spec of a conductor turn as the daemon runs it: the brief, on `executor` when one is named
+  "The spec of a conductor job as the daemon runs it: the brief, on `executor` when one is named
    and otherwise on the runner's default, in the
    workstream's own directory (`(ws-dir ws)`), with the conductor tools speaking to `socket`, and
    the digests of the images the chat messages it hears carry as `:images`, each once in order,
    which the executor puts in its prompt. `owed`, (fn [ws]) -> `bb nido:owed`'s answer or nil, is
    asked only where the brief says what the recipe owes (`owed-wanted?`). `drain-brief`, (fn [ws]) ->
-   the drain's coordinator brief or nil, is asked only for a drain (`drain?`), whose turn is told
+   the drain's coordinator brief or nil, is asked only for a drain (`drain?`), whose job is told
    `drain-brief` in place of `brief`; when it gives none the spec is nil, and the wake is withheld.
    `nido-dir` is the checkout send_back runs nido's send-back verb in (`mcp-server`)."
   [{:keys [executor model socket src bb-bin ws-dir owed nido-dir] read-brief :drain-brief}]
-  (fn [ws turn state items]
+  (fn [ws job state items]
     (let [images (vec (distinct (mapcat :images (filter #(= :chat (:kind %)) items))))
           owed   (when (and owed (owed-wanted? state)) (owed ws))
           coord  (when (and read-brief (drain? state)) (read-brief ws))]
       (when (or (not (drain? state)) (seq coord))
         (cond-> {:instructions (if (drain? state) (drain-brief coord state items owed) (brief ws state items owed))
                  :cwd (ws-dir ws)
-                 :mcp-servers {"nido-conductor" (mcp-server {:bb-bin bb-bin :src src :socket socket :ws ws :turn turn
+                 :mcp-servers {"nido-conductor" (mcp-server {:bb-bin bb-bin :src src :socket socket :ws ws :job job
                                                              :nido-dir nido-dir})}}
           executor (assoc :executor executor)
           (seq images) (assoc :images images)
@@ -889,9 +889,9 @@
 (defn ^{:malli/schema [:=> [:cat :map] :map]} start
   "Start the rules over committed changes. Options:
      :submit        (fn [envelope]) a command to the writer
-     :spec-fn       (fn [ws turn state items]) -> the spec of a conductor turn hearing `items`
+     :spec-fn       (fn [ws job state items]) -> the spec of a conductor job hearing `items`
      :max-failures  consecutive conductor failures that raise the stop ask (default 3)
-     :wake-cap      conductor turns hearing no person's input that may run at once (default 4)
+     :wake-cap      conductor jobs hearing no person's input that may run at once (default 4)
      :withheld-retry-ms  how soon wakes are decided again after one was withheld (default 30s)
    Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every
    workstream not closed the same way."

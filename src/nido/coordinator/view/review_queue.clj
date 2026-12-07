@@ -6,8 +6,8 @@
    results, and the apply run if one was fired. No reads here; the work plane
    gathers them.")
 
-(defn- run-status
-  "Where a run stands, as the core says (`nido.core.domain/run-status`)."
+(defn- unit-of-work-status
+  "Where a run stands, as the core says (`nido.core.domain/unit-of-work-status`)."
   [run]
   (some-> run :status))
 
@@ -27,11 +27,11 @@
    An apply queued whose run has not been created yet reads `:applying` — the
    envelope is on the queue, and offering Apply again would queue another."
   [{:keys [plan-run plan decisions apply-run]}]
-  (let [ps (run-status plan-run)]
+  (let [ps (unit-of-work-status plan-run)]
     (cond
       (nil? plan-run)                                   :none
       (:applying decisions)
-      (cond (#{:done :failed :cancelled} (run-status apply-run)) :applied
+      (cond (#{:done :failed :cancelled} (unit-of-work-status apply-run)) :applied
             (or apply-run (get-in decisions [:applying :fired-at])) :applying
             :else                                         :unfired)
       plan                                              :deciding

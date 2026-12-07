@@ -1,5 +1,5 @@
 (ns nido.core.release-test
-  "A unit's session provisioned before its first turn, an attempt a kill left made again at start,
+  "A unit's session provisioned before its first job, an attempt a kill left made again at start,
    and an upgrade that restores the previous release when the new one does not serve."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
@@ -39,8 +39,8 @@
       (is (= "/wt/u1" (get-in (store/state s "ws") [:units "u1" :session :cwd])))
       (is (= ["bb" "--config" "/nido/bb.edn" "nido:session:provision" ":project" "brian" ":want" "up" "u1"]
              (first @calls)))
-      (testing "the unit's turn runs in its session"
-        (let [o @(submit {:key "k2" :ws "ws" :command {:command :start-turn :turn "t" :unit "u1"
+      (testing "the unit's job runs in its session"
+        (let [o @(submit {:key "k2" :ws "ws" :command {:command :start-job :job "t" :unit "u1"
                                                        :spec {:executor :fake :instructions "i" :cwd "/nowhere"}}})]
           (is (= "/wt/u1" (get-in o [:events 0 :spec :cwd])))))
       (finally (buffer/stop! b) (writer/stop! w) (store/close s)))))

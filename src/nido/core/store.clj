@@ -3,34 +3,42 @@
 
    A commit makes a batch durable as one transaction: the events of every command in the batch,
    each command's key with its outcome, and the state those events fold to. That state is stored
-   twice. Each workstream's whole state is kept as EDN, for reads. Its turns, units and operator
+   twice. Each workstream's whole state is kept as EDN, for reads. Its Jobs, units and operator
    asks are also kept as rows, so the store itself can state the invariants as table constraints.
    Both are a cache over the events, and `verify` checks that they equal the fold.
 
    The constraints refuse an illegal state even when a write bypasses core-domain, such as raw SQL
    or a bug above. They are:
-     - a turn is asked exactly when it carries a call
-     - a unit has at most one turn running, asked or resolved
-     - a workstream's conductor has at most one turn running
-     - a held unit has no active turn
-     - an open operator ask binds only asked turns, and no call is bound by two open asks
+     - a Job is asked exactly when it carries a call
+     - a unit has at most one Job running, asked or resolved
+     - a workstream's conductor has at most one Job running
+     - a held unit has no active Job
+     - an open operator ask binds only asked Jobs, and no call is bound by two open asks
      - an open operator ask binds at least one call, and no unit it concerns (the one it names,
-       every unit when it names none, and those whose calls it binds) has a running turn: both
+       every unit when it names none, and those whose calls it binds) has a running Job: both
        are checked by the `violations` view at commit, because they span rows written in either
        order
 
    Each workstream's summary (`nido.core.domain/summary`) is kept beside its state, written in the
    same transaction, so a reader of a whole project reads one small row per workstream, and finds
    the workstreams a person owes a move without reading any other state. A stream is filed under
-   the project that precedes the first slash of its key, so a run (keyed `run:<project>/<id>`) is
-   filed under `run:<project>`, and a read of a project's workstreams never returns one.
+   the project that precedes the first slash of its key, so a UnitOfWork with no workstream (keyed
+   `work:<project>/<id>`) is filed under `work:<project>`, and a read of a project's workstreams
+   never returns one.
 
    A workstream's work records are entries on its ledger: each one's index row is part of the
    state, and its content is kept once more in the entries table, by workstream and seq, so an
    entry is read without reading the events. Both are written from the :entry-appended event in
-   the transaction that commits it, and an entry is never rewritten. A run's, journal's or loop's
-   records are kept the same way, by (stream, seq) in the records table, from the
+   the transaction that commits it, and an entry is never rewritten. A UnitOfWork's, journal's or
+   loop's records are kept the same way, by (stream, seq) in the records table, from the
    :record-appended event that commits each.
+
+   History is never rewritten, and is read in today's names. A store written before the factory
+   vocabulary keeps its events as they were committed, under the keys they were committed under;
+   the names they used are listed as data outside the core (resources/nido/core/legacy-names.edn),
+   and every event is upcast through that table as it is read (`upcast`), every stream key read
+   in today's form (`current-key`). The projection tables such a store holds are caches named in
+   the old vocabulary: `open` drops them and rebuilds every stream from its events, once.
 
    One writer only. core-writer holds the connection `open` returns; readers use `open-reader`,
    which never writes and, under WAL, never waits on the writer."
@@ -67,7 +75,7 @@
       status TEXT NOT NULL CHECK (status IN ('open','merged','retracted','finished')),
       held   INTEGER NOT NULL CHECK (held IN (0,1)),
       PRIMARY KEY (ws, id))"
-   "CREATE TABLE IF NOT EXISTS turns(
+   "CREATE TABLE IF NOT EXISTS jobs(
       ws      TEXT NOT NULL,
       id      TEXT NOT NULL,
       unit    TEXT,
@@ -76,14 +84,14 @@
       call_id TEXT,
       PRIMARY KEY (ws, id),
       CHECK ((status = 'asked') = (call_id IS NOT NULL)))"
-   "CREATE UNIQUE INDEX IF NOT EXISTS one_active_turn_per_unit ON turns(ws, unit)
+   "CREATE UNIQUE INDEX IF NOT EXISTS one_active_job_per_unit ON jobs(ws, unit)
       WHERE unit IS NOT NULL AND status IN ('running','asked','resolved')"
-   "CREATE UNIQUE INDEX IF NOT EXISTS one_running_conductor_turn ON turns(ws)
+   "CREATE UNIQUE INDEX IF NOT EXISTS one_running_conductor_job ON jobs(ws)
       WHERE unit IS NULL AND status = 'running'"
-   "CREATE TRIGGER IF NOT EXISTS held_unit_runs_nothing BEFORE INSERT ON turns
+   "CREATE TRIGGER IF NOT EXISTS held_unit_runs_no_job BEFORE INSERT ON jobs
       WHEN NEW.unit IS NOT NULL AND NEW.status IN ('running','asked','resolved')
        AND EXISTS (SELECT 1 FROM units WHERE ws = NEW.ws AND id = NEW.unit AND held = 1)
-    BEGIN SELECT RAISE(ABORT, 'held unit has an active turn'); END"
+    BEGIN SELECT RAISE(ABORT, 'held unit has an active job'); END"
    "CREATE TABLE IF NOT EXISTS operator_asks(
       ws       TEXT NOT NULL,
       id       TEXT NOT NULL,
@@ -91,33 +99,33 @@
       concerns TEXT,
       kind     TEXT,
       PRIMARY KEY (ws, id))"
-   "CREATE TABLE IF NOT EXISTS ask_binds(
+   "CREATE TABLE IF NOT EXISTS ask_jobs(
       ws   TEXT NOT NULL,
       ask  TEXT NOT NULL,
-      turn TEXT NOT NULL,
-      PRIMARY KEY (ws, ask, turn))"
-   "CREATE TRIGGER IF NOT EXISTS open_ask_binds_asked_turns BEFORE INSERT ON ask_binds
+      job  TEXT NOT NULL,
+      PRIMARY KEY (ws, ask, job))"
+   "CREATE TRIGGER IF NOT EXISTS open_ask_binds_asked_jobs BEFORE INSERT ON ask_jobs
       WHEN EXISTS (SELECT 1 FROM operator_asks a WHERE a.ws = NEW.ws AND a.id = NEW.ask AND a.status = 'open')
-       AND NOT EXISTS (SELECT 1 FROM turns t WHERE t.ws = NEW.ws AND t.id = NEW.turn AND t.status = 'asked')
-    BEGIN SELECT RAISE(ABORT, 'open operator ask binds a turn that is not asked'); END"
-   "CREATE TRIGGER IF NOT EXISTS call_bound_once BEFORE INSERT ON ask_binds
+       AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.ws = NEW.ws AND j.id = NEW.job AND j.status = 'asked')
+    BEGIN SELECT RAISE(ABORT, 'open operator ask binds a job that is not asked'); END"
+   "CREATE TRIGGER IF NOT EXISTS job_call_bound_once BEFORE INSERT ON ask_jobs
       WHEN EXISTS (SELECT 1 FROM operator_asks a WHERE a.ws = NEW.ws AND a.id = NEW.ask AND a.status = 'open')
-       AND EXISTS (SELECT 1 FROM ask_binds b JOIN operator_asks a ON a.ws = b.ws AND a.id = b.ask
-                   WHERE b.ws = NEW.ws AND b.turn = NEW.turn AND a.status = 'open')
+       AND EXISTS (SELECT 1 FROM ask_jobs b JOIN operator_asks a ON a.ws = b.ws AND a.id = b.ask
+                   WHERE b.ws = NEW.ws AND b.job = NEW.job AND a.status = 'open')
     BEGIN SELECT RAISE(ABORT, 'call bound by two open operator asks'); END"
-   "CREATE VIEW IF NOT EXISTS violations AS
+   "CREATE VIEW IF NOT EXISTS ask_violations AS
       SELECT a.ws, a.id AS ask, 'open operator ask binds no call' AS violation
       FROM operator_asks a
       WHERE a.status = 'open' AND a.kind IS NOT 'conductor-stopped'
-        AND NOT EXISTS (SELECT 1 FROM ask_binds b WHERE b.ws = a.ws AND b.ask = a.id)
+        AND NOT EXISTS (SELECT 1 FROM ask_jobs b WHERE b.ws = a.ws AND b.ask = a.id)
       UNION ALL
-      SELECT a.ws, a.id AS ask, 'open operator ask concerns a unit with a running turn' AS violation
-      FROM operator_asks a JOIN turns t ON t.ws = a.ws
-      WHERE a.status = 'open' AND t.status = 'running' AND t.unit IS NOT NULL
+      SELECT a.ws, a.id AS ask, 'open operator ask concerns a unit with a running job' AS violation
+      FROM operator_asks a JOIN jobs j ON j.ws = a.ws
+      WHERE a.status = 'open' AND j.status = 'running' AND j.unit IS NOT NULL
         AND a.kind IS NOT 'conductor-stopped'
-        AND (a.concerns IS NULL OR a.concerns = t.unit
-             OR EXISTS (SELECT 1 FROM ask_binds b JOIN turns bt ON bt.ws = b.ws AND bt.id = b.turn
-                        WHERE b.ws = a.ws AND b.ask = a.id AND bt.unit = t.unit))"
+        AND (a.concerns IS NULL OR a.concerns = j.unit
+             OR EXISTS (SELECT 1 FROM ask_jobs b JOIN jobs bj ON bj.ws = b.ws AND bj.id = b.job
+                        WHERE b.ws = a.ws AND b.ask = a.id AND bj.unit = j.unit))"
    "CREATE TABLE IF NOT EXISTS entries(
       ws      TEXT NOT NULL,
       seq     INTEGER NOT NULL,
@@ -137,15 +145,72 @@
    "CREATE INDEX IF NOT EXISTS summaries_by_project ON summaries(project, asking)"])
 
 (declare backfill-summaries! backfill-records! bound-legacy-streams! entry-contents
-         format-version store-version)
+         format-version store-version rebuild!)
 
 (defn- exec! [^Connection c sql] (with-open [st (.createStatement c)] (.execute st sql)))
 
+;; ── names from before the factory vocabulary ────────────────────────────────
+
+(def ^:private legacy
+  "The upcasting table: the names the stored history used before the factory vocabulary, read
+   from data outside the core so no namespace of it names them."
+  (delay (edn/read-string (slurp (io/resource "nido/core/legacy-names.edn")))))
+
+(defn- rename-keys* [m renames]
+  (if (and (map? m) (seq renames))
+    (reduce-kv (fn [acc from to] (if (contains? acc from)
+                                   (-> acc (dissoc from) (assoc to (get acc from)))
+                                   acc))
+               m renames)
+    m))
+
+(defn- upcast
+  "Event `e` in today's names: its kind and the keys the upcasting table names renamed, and
+   nothing else touched. An event committed under today's names is returned as it is."
+  [e]
+  (if-let [{:keys [as keys in]} (get-in @legacy [:events (:event e)])]
+    (reduce-kv (fn [ev k renames] (cond-> ev (map? (get ev k)) (update k rename-keys* renames)))
+               (cond-> (rename-keys* e keys) as (assoc :event as))
+               in)
+    e))
+
+(defn- current-key
+  "Stream key `k`, as stored, in today's form: a legacy prefix replaced by the one it became."
+  [k]
+  (or (some (fn [[old new]] (when (str/starts-with? k old) (str new (subs k (count old)))))
+            (:stream-prefixes @legacy))
+      k))
+
+(defn- stored-keys
+  "Every key the events of stream `k` (in today's form) may be stored under: `k` itself and, for a
+   prefix that had a legacy name, the key it was committed under before."
+  [k]
+  (into [k] (keep (fn [[old new]] (when (str/starts-with? k new) (str old (subs k (count new))))))
+        (:stream-prefixes @legacy)))
+
+(defn- legacy-projections?
+  "Whether the store `c` holds a projection table of the old vocabulary."
+  [c]
+  (some #(jdbc/execute-one! c ["SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?" %])
+        (:projection-tables @legacy)))
+
+(defn- drop-legacy-projections!
+  "Drop the projection tables and views of the old vocabulary, answering whether there were any:
+   they are caches over the events, rebuilt under today's names by `rebuild!`. The events
+   themselves are never touched."
+  [c]
+  (when (legacy-projections? c)
+    (jdbc/with-transaction [tx c]
+      (doseq [v (:projection-views @legacy)] (exec! tx (str "DROP VIEW IF EXISTS " v)))
+      (doseq [t (:projection-tables @legacy)] (exec! tx (str "DROP TABLE IF EXISTS " t))))
+    true))
+
+
 (defn- widen-unit-status!
   "Rebuild the units table of a store created before a unit could finish, whose CHECK refuses
-   'finished' — so every commit folding a unit :finished failed, leaving its turn running and its
+   'finished' — so every commit folding a unit :finished failed, leaving its Job running and its
    workstream impossible to close. The rows are a cache of the state, so they are kept as they
-   are and the table is recreated by `schema`; its trigger on turns reads units, so it is dropped
+   are and the table is recreated by `schema`; its trigger on jobs reads units, so it is dropped
    with it and recreated beside it. Runs before `schema`; a no-op on a store already widened."
   [^Connection c]
   (let [ddl (:sql (jdbc/execute-one! c ["SELECT sql FROM sqlite_master WHERE type='table' AND name='units'"]
@@ -153,9 +218,9 @@
     (when (and ddl (not (str/includes? ddl "'finished'")))
       (jdbc/with-transaction [tx c]
         (exec! tx "CREATE TEMP TABLE units_keep AS SELECT ws, id, status, held FROM units")
-        (exec! tx "DROP TRIGGER IF EXISTS held_unit_runs_nothing")
+        (exec! tx "DROP TRIGGER IF EXISTS held_unit_runs_no_job")
         (exec! tx "DROP TABLE units")
-        (doseq [s schema :when (re-find #"(?s)^CREATE (TABLE|TRIGGER) IF NOT EXISTS (units|held_unit_runs_nothing)\b" s)]
+        (doseq [s schema :when (re-find #"(?s)^CREATE (TABLE|TRIGGER) IF NOT EXISTS (units|held_unit_runs_no_job)\b" s)]
           (exec! tx s))
         (exec! tx "INSERT INTO units(ws, id, status, held) SELECT ws, id, status, held FROM units_keep")
         (exec! tx "DROP TABLE units_keep")))))
@@ -217,13 +282,18 @@
         new? (format-refused! c path)]
     (exec! c "PRAGMA journal_mode=WAL")
     (exec! c "PRAGMA synchronous=FULL")
-    (widen-unit-status! c)
-    (doseq [s schema] (exec! c s))
-    (when new? (exec! c (str "PRAGMA user_version = " format-version)))
-    (backfill-summaries! c (home-of path))
-    (backfill-records! c (home-of path))
-    (bound-legacy-streams! c (home-of path))
-    {:conn c :path (str path) :id (store-id path) :home (home-of path)}))
+    (let [legacy? (drop-legacy-projections! c)]
+      (widen-unit-status! c)
+      (doseq [s schema] (exec! c s))
+      (when new? (exec! c (str "PRAGMA user_version = " format-version)))
+      (let [store {:conn c :path (str path) :id (store-id path) :home (home-of path)}]
+        (if legacy?
+          ;; Every stream's state, rows, summary, entries and records, under today's names and keys.
+          (rebuild! store)
+          (do (backfill-summaries! c (home-of path))
+              (backfill-records! c (home-of path))
+              (bound-legacy-streams! c (home-of path))))
+        store))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} open-reader
   "Open the store at `path` for reading only. Under WAL a reader sees the last committed state and
@@ -242,12 +312,12 @@
 
 (defn- rows-of
   "The rows `state` of workstream `ws` is stored as, in the order they must be inserted so each
-   trigger sees what it checks against: units, turns, asks, then the calls asks bind."
+   trigger sees what it checks against: units, jobs, asks, then the calls asks bind."
   [ws state]
   {:units (for [u (vals (:units state))]
             [ws (:id u) (name (:status u)) (if (:held? u) 1 0)])
-   :turns (for [t (vals (:turns state))]
-            [ws (:id t) (:unit t) (name (:status t)) (get-in t [:call :id])])
+   :jobs  (for [j (vals (:jobs state))]
+            [ws (:id j) (:unit j) (name (:status j)) (get-in j [:call :id])])
    :asks  (for [a (vals (:operator-asks state))]
             [ws (:id a) (name (:status a)) (:concerns a) (some-> (:kind a) name)])
    :binds (for [a (vals (:operator-asks state)), t (:binds a)]
@@ -255,18 +325,18 @@
 
 (def ^:private row-sql
   {:units "INSERT INTO units(ws,id,status,held) VALUES (?,?,?,?)"
-   :turns "INSERT INTO turns(ws,id,unit,status,call_id) VALUES (?,?,?,?,?)"
+   :jobs  "INSERT INTO jobs(ws,id,unit,status,call_id) VALUES (?,?,?,?,?)"
    :asks  "INSERT INTO operator_asks(ws,id,status,concerns,kind) VALUES (?,?,?,?,?)"
-   :binds "INSERT INTO ask_binds(ws,ask,turn) VALUES (?,?,?)"})
+   :binds "INSERT INTO ask_jobs(ws,ask,job) VALUES (?,?,?)"})
 
 (defn- replace-rows!
   "Replace workstream `ws`'s rows with those of `state`. The cost is the workstream's own size,
    never the ledger's."
   [c ws state]
-  (doseq [t ["ask_binds" "operator_asks" "turns" "units"]]
+  (doseq [t ["ask_jobs" "operator_asks" "jobs" "units"]]
     (jdbc/execute! c [(str "DELETE FROM " t " WHERE ws = ?") ws]))
   (let [rows (rows-of ws state)]
-    (doseq [k [:units :turns :asks :binds], r (get rows k)]
+    (doseq [k [:units :jobs :asks :binds], r (get rows k)]
       (jdbc/execute! c (into [(row-sql k)] r)))))
 
 ;; The on-disk format this release writes, kept as the store's user_version: 1 names every path
@@ -371,13 +441,13 @@
    open."
   [c home]
   (let [missing (jdbc/execute! c ["SELECT w.ws, w.state FROM workstreams w
-                                   WHERE (w.ws LIKE 'run:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
+                                   WHERE (w.ws LIKE 'work:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
                                      AND NOT EXISTS (SELECT 1 FROM records r WHERE r.stream = w.ws)"]
                                {:builder-fn rs/as-unqualified-lower-maps})]
     (when (seq missing)
       (jdbc/with-transaction [tx c]
         (doseq [{:keys [ws state]} missing
-                :let [evs (mapv #(dec* home (:data %))
+                :let [evs (mapv #(upcast (dec* home (:data %)))
                                 (jdbc/execute! tx ["SELECT data FROM events WHERE ws = ? ORDER BY pos" ws]
                                                {:builder-fn rs/as-unqualified-lower-maps}))]]
           (insert-records! tx home ws evs (d/record-count (dec* home state))))))))
@@ -391,7 +461,7 @@
    append. After `backfill-records!`, which reads a legacy state's count to number its records."
   [c home]
   (let [legacy (jdbc/execute! c ["SELECT w.ws, w.state FROM workstreams w LEFT JOIN summaries s ON s.ws = w.ws
-                                  WHERE (w.ws LIKE 'run:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
+                                  WHERE (w.ws LIKE 'work:%' OR w.ws LIKE 'journal:%' OR w.ws LIKE 'loop:%')
                                     AND (w.state LIKE '%:records %' OR s.data LIKE '%:records %')"]
                               {:builder-fn rs/as-unqualified-lower-maps})]
     (when (seq legacy)
@@ -433,8 +503,13 @@
           (put-summary! tx home ws (dec* home state)))))))
 
 (defn- violation-rows [c]
-  (jdbc/execute! c ["SELECT ws, ask, violation FROM violations"]
+  (jdbc/execute! c ["SELECT ws, ask, violation FROM ask_violations"]
                  {:builder-fn rs/as-unqualified-lower-maps}))
+
+(defn- upcast-outcome
+  "A stored command outcome in today's names: the events it answered with upcast (`upcast`)."
+  [o]
+  (cond-> o (sequential? (:events o)) (update :events #(mapv upcast %))))
 
 ;; ── commit ───────────────────────────────────────────────────────────────────
 
@@ -452,7 +527,8 @@
     (jdbc/with-transaction [tx c]
       (let [last-pos (volatile! 0)
             positions (volatile! [])]
-        (doseq [{:keys [key ws events outcome state]} batch]
+        (doseq [{:keys [key ws events outcome state]} batch
+                :let [ws (current-key ws)]]
           (doseq [e events]
             (jdbc/execute! tx ["INSERT INTO events(ws,cmd_key,data) VALUES (?,?,?)" ws key (enc home e)])
             (vreset! last-pos (:pos (jdbc/execute-one! tx ["SELECT last_insert_rowid() AS pos"]
@@ -497,14 +573,14 @@
   [store key]
   (some-> (jdbc/execute-one! (:conn store) ["SELECT outcome FROM commands WHERE key = ?" key]
                              {:builder-fn rs/as-unqualified-lower-maps})
-          :outcome (->> (dec* (:home store)))))
+          :outcome (->> (dec* (:home store))) (upcast-outcome)))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :map]} state
   "Workstream `ws`'s committed state; the empty state for a workstream with no events."
   [store ws]
-  (or (some->> (jdbc/execute-one! (:conn store) ["SELECT pos FROM workstreams WHERE ws = ?" ws]
+  (or (some->> (jdbc/execute-one! (:conn store) ["SELECT pos FROM workstreams WHERE ws = ?" (current-key ws)]
                                   {:builder-fn rs/as-unqualified-lower-maps})
-               :pos (parsed-state store ws))
+               :pos (parsed-state store (current-key ws)))
       d/empty-state))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :string]]} workstreams
@@ -536,7 +612,7 @@
   "The position of the last event applied to workstream `ws`, or nil when it has none: it moves
    whenever the state does."
   [store ws]
-  (:pos (jdbc/execute-one! (:conn store) ["SELECT pos FROM workstreams WHERE ws = ?" ws]
+  (:pos (jdbc/execute-one! (:conn store) ["SELECT pos FROM workstreams WHERE ws = ?" (current-key ws)]
                            {:builder-fn rs/as-unqualified-lower-maps})))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:map-of :string :int]]} stamps
@@ -592,7 +668,7 @@
    resolved under the home reading it (`clutch/resolve-home-refs`); a seq the ledger does not hold
    is left out."
   [store ws seqs]
-  (into {} (mapcat #(read-entries (:conn store) (:home store) ws %)) (distinct seqs)))
+  (into {} (mapcat #(read-entries (:conn store) (:home store) (current-key ws) %)) (distinct seqs)))
 
 (defn ^{:malli/schema [:=> [:cat :map :string [:? :map]] [:vector :map]]} records
   "The records of stream `ws` by seq, oldest first, each with its `:seq`; with `:from` and `:to`
@@ -600,7 +676,8 @@
    the records table, never from the stream's state."
   ([store ws] (records store ws {}))
   ([store ws {:keys [from to kinds]}]
-   (let [ks (seq (map #(str (symbol %)) kinds))]
+   (let [ks (seq (map #(str (symbol %)) kinds))
+         ws (current-key ws)]
      (mapv #(dec* (:home store) (:content %))
            (jdbc/execute! (:conn store)
                           (into [(str "SELECT content FROM records WHERE stream = ? AND seq >= ? AND seq <= ?"
@@ -626,12 +703,17 @@
                                   ks)
                             {:builder-fn rs/as-unqualified-lower-maps})))))
 
+(defn- in-clause [ks] (str "(" (str/join "," (repeat (count ks) "?")) ")"))
+
 (defn ^{:malli/schema [:=> [:cat :map :string] [:sequential :map]]} events
-  "Workstream `ws`'s events, in commit order."
+  "Workstream `ws`'s events, in commit order, each in today's names (`upcast`) — those committed
+   under the key its stream had before the factory vocabulary included."
   [store ws]
-  (mapv #(dec* (:home store) (:data %))
-        (jdbc/execute! (:conn store) ["SELECT data FROM events WHERE ws = ? ORDER BY pos" ws]
-                       {:builder-fn rs/as-unqualified-lower-maps})))
+  (let [ks (stored-keys (current-key ws))]
+    (mapv #(upcast (dec* (:home store) (:data %)))
+          (jdbc/execute! (:conn store) (into [(str "SELECT data FROM events WHERE ws IN " (in-clause ks)
+                                                   " ORDER BY pos")] ks)
+                         {:builder-fn rs/as-unqualified-lower-maps}))))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] [:sequential :map]]} changed-since
   "Every workstream whose last commit is after position `pos`, each {:ws :pos :state} at its
@@ -652,9 +734,9 @@
 
 (def ^:private row-columns
   {:units ["units"         [:ws :id :status :held]]
-   :turns ["turns"         [:ws :id :unit :status :call_id]]
+   :jobs  ["jobs"          [:ws :id :unit :status :call_id]]
    :asks  ["operator_asks" [:ws :id :status :concerns :kind]]
-   :binds ["ask_binds"     [:ws :ask :turn]]})
+   :binds ["ask_jobs"      [:ws :ask :job]]})
 
 (defn- stored-rows
   "Workstream `ws`'s rows as the tables hold them, each kind a set of vectors in `rows-of` order."
@@ -712,12 +794,29 @@
    transaction, and answer how many workstreams were rebuilt. This is what a release that changes the fold runs
    before it serves."
   [store]
-  (let [c (:conn store) wss (workstreams store)]
+  (let [c   (:conn store)
+        q   #(jdbc/execute! c % {:builder-fn rs/as-unqualified-lower-maps})
+        ;; Every stream with events, by the key it is read under today; a stream whose projection
+        ;; rows are kept under the key it had before is moved to today's.
+        stored (map :ws (q ["SELECT ws FROM events GROUP BY ws"]))
+        wss (distinct (map current-key stored))]
     (jdbc/with-transaction [tx c]
+      (doseq [old (distinct (concat stored (map :ws (q ["SELECT ws FROM workstreams"]))))
+              :when (not= old (current-key old))
+              t ["ask_jobs" "operator_asks" "jobs" "units" "entries" "summaries" "workstreams"]]
+        (jdbc/execute! tx [(str "DELETE FROM " t " WHERE ws = ?") old]))
+      (doseq [old stored :when (not= old (current-key old))]
+        (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" old]))
       (doseq [ws wss]
         (let [evs (events store ws)
-              s   (d/fold evs)]
-          (jdbc/execute! tx ["UPDATE workstreams SET state = ? WHERE ws = ?" (enc (:home store) s) ws])
+              s   (d/fold evs)
+              ks  (stored-keys ws)
+              pos (:pos (jdbc/execute-one! tx (into [(str "SELECT max(pos) AS pos FROM events WHERE ws IN "
+                                                          (in-clause ks))] ks)
+                                           {:builder-fn rs/as-unqualified-lower-maps}))]
+          (jdbc/execute! tx ["INSERT INTO workstreams(ws,state,pos) VALUES (?,?,?)
+                              ON CONFLICT(ws) DO UPDATE SET state = excluded.state, pos = excluded.pos"
+                             ws (enc (:home store) s) pos])
           (replace-rows! tx ws s)
           (put-summary! tx (:home store) ws s)
           (jdbc/execute! tx ["DELETE FROM entries WHERE ws = ?" ws])
@@ -731,29 +830,33 @@
 ;; ── moving a project group between stores ────────────────────────────────────
 
 (defn- of-projects?
-  "Whether key `ws` belongs to one of `projects`: its workstream `<p>/…`, run `run:<p>/…`,
+  "Whether key `ws` belongs to one of `projects`: its workstream `<p>/…`, UnitOfWork `work:<p>/…`,
    journal `journal:<p>/…` or review loop `loop:<p>/…`."
   [projects ws]
-  (let [p (project-of ws)
-        p (some-> p (str/replace #"^(run|journal|loop):" ""))]
+  (let [p (project-of (current-key ws))
+        p (some-> p (str/replace #"^(work|journal|loop):" ""))]
     (contains? projects p)))
 
 (defn- keys-of [c projects]
   (into (sorted-set)
-        (comp (map :ws) (filter #(of-projects? projects %)))
+        (comp (map :ws) (map current-key) (filter #(of-projects? projects %)))
         (jdbc/execute! c ["SELECT DISTINCT ws FROM events UNION SELECT ws FROM workstreams"]
                        {:builder-fn rs/as-unqualified-lower-maps})))
 
-(defn- event-rows [c ws]
-  (jdbc/execute! c ["SELECT pos, ws, cmd_key, data FROM events WHERE ws = ? ORDER BY pos" ws]
-                 {:builder-fn rs/as-unqualified-lower-maps}))
+(defn- event-rows
+  "Stream `ws`'s event rows as stored — under whichever key each was committed — in commit order."
+  [c ws]
+  (let [ks (stored-keys ws)]
+    (jdbc/execute! c (into [(str "SELECT pos, ws, cmd_key, data FROM events WHERE ws IN " (in-clause ks)
+                                 " ORDER BY pos")] ks)
+                   {:builder-fn rs/as-unqualified-lower-maps})))
 
 (defn- same-events? [from-c to-c ws]
   (= (map (juxt :cmd_key :data) (event-rows from-c ws))
      (map (juxt :cmd_key :data) (event-rows to-c ws))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map [:sequential :string]] :map]} move-workstreams!
-  "Move everything store `from` keeps for `projects` to store `to`: every workstream's, run's,
+  "Move everything store `from` keeps for `projects` to store `to`: every workstream's, UnitOfWork's,
    journal's and loop's events in their order, the command outcomes, the entries and the records,
    with the state, rows and summary their fold gives. `to` takes them in one transaction, at positions after its own and
    after every one `from` ever gave out, so no key derived from a position collides, and is
@@ -767,7 +870,7 @@
         fc     ^Connection (:conn from)
         tc     ^Connection (:conn to)
         ks     (keys-of fc ps)
-        held   (into #{} (map :ws) (jdbc/execute! tc ["SELECT DISTINCT ws FROM events"]
+        held   (into #{} (map (comp current-key :ws)) (jdbc/execute! tc ["SELECT DISTINCT ws FROM events"]
                                                   {:builder-fn rs/as-unqualified-lower-maps}))
         clash  (filter #(and (held %) (not (same-events? fc tc %))) ks)]
     (when (seq clash)
@@ -792,12 +895,13 @@
         (let [last-pos (volatile! {})]
           (doseq [{:keys [ws cmd_key data]} evs]
             (jdbc/execute! tx ["INSERT INTO events(ws,cmd_key,data) VALUES (?,?,?)" ws cmd_key data])
-            (vswap! last-pos assoc ws (:pos (jdbc/execute-one! tx ["SELECT last_insert_rowid() AS pos"]
+            (vswap! last-pos assoc (current-key ws) (:pos (jdbc/execute-one! tx ["SELECT last_insert_rowid() AS pos"]
                                                                {:builder-fn rs/as-unqualified-lower-maps}))))
           (doseq [ws todo]
-            (doseq [{:keys [key outcome]} (jdbc/execute! fc ["SELECT key, outcome FROM commands WHERE ws = ?" ws]
+            (doseq [k (stored-keys ws)
+                    {:keys [key outcome]} (jdbc/execute! fc ["SELECT key, outcome FROM commands WHERE ws = ?" k]
                                                          {:builder-fn rs/as-unqualified-lower-maps})]
-              (jdbc/execute! tx ["INSERT OR IGNORE INTO commands(key,ws,outcome) VALUES (?,?,?)" key ws outcome]))
+              (jdbc/execute! tx ["INSERT OR IGNORE INTO commands(key,ws,outcome) VALUES (?,?,?)" key k outcome]))
             (doseq [{:keys [seq content]} (jdbc/execute! fc ["SELECT seq, content FROM entries WHERE ws = ?" ws]
                                                          {:builder-fn rs/as-unqualified-lower-maps})]
               (jdbc/execute! tx ["INSERT INTO entries(ws,seq,content) VALUES (?,?,?)" ws seq content]))
@@ -820,8 +924,10 @@
                         {:refused :copy-unverified :keys (vec missing)})))
       (jdbc/with-transaction [tx fc]
         (doseq [ws ks
-                t ["ask_binds" "operator_asks" "turns" "units" "entries" "summaries" "workstreams" "commands" "events"]]
+                t ["ask_jobs" "operator_asks" "jobs" "units" "entries" "summaries" "workstreams"]]
           (jdbc/execute! tx [(str "DELETE FROM " t " WHERE ws = ?") ws]))
+        (doseq [ws ks, k (stored-keys ws), t ["commands" "events"]]
+          (jdbc/execute! tx [(str "DELETE FROM " t " WHERE ws = ?") k]))
         (doseq [ws ks]
           (jdbc/execute! tx ["DELETE FROM records WHERE stream = ?" ws])))
       {:moved (vec ks) :events (count evs)})))

@@ -406,14 +406,14 @@
 (defn- run-turn! [c ws-id unit turn]
   (swap! (:states c) update (str "brian/" ws-id)
          (fn [st] (let [st (assoc-in st [:units unit :session] {:status :ready :cwd "/w"})
-                        [st2 _ r] (d/step st {:command :start-turn :turn turn :unit unit
+                        [st2 _ r] (d/step st {:command :start-job :job turn :unit unit
                                               :spec {:executor :claude :instructions "go"}})]
                     (when r (throw (ex-info "refused" r)))
                     st2))))
 
 (defn- end-turn! [c ws-id turn]
   (swap! (:states c) update (str "brian/" ws-id)
-         (fn [st] (first (d/step st {:command :record-outcome :turn turn :outcome :completed})))))
+         (fn [st] (first (d/step st {:command :record-outcome :job turn :outcome :completed})))))
 
 (deftest a-notion-close-the-core-refuses-fails-the-dispatch-and-is-decided-afresh
   (with-home

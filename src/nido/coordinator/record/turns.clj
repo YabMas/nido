@@ -64,11 +64,11 @@
         states (client/value! (client/states "") :states)]
     (vec (for [[k st] (sort-by key states)
                :let [[project ws-id] (client/split-key k)
-                     r (when (and (nil? ws) (client/run-key? k)) (:run st))
+                     r (when (and (nil? ws) (client/unit-of-work-key? k)) (:unit-of-work st))
                      owner (cond
                              ws-id {:project project :stream {:kind :ws :ws ws-id}}
                              r     {:project (str (or (:project r) (client/key-project k)))
                                     :stream {:kind :run :run (str (:id r)) :trigger (str (:trigger r))}})]
                :when (and owner (or (nil? ws) (= ws ws-id)))
-               t (sort-by (juxt #(:started % 0) :id) (vals (:turns st)))]
+               t (sort-by (juxt #(:started % 0) :id) (vals (:jobs st)))]
            (turn-facts root k owner t)))))

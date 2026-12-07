@@ -14,14 +14,14 @@
     (spit f (last parts+content))))
 
 (def ^:private states
-  {"nido/ws-a" {:turns {"t-c" {:id "t-c" :unit nil :status :completed :run 1 :started 0}
-                        "t-u" {:id "t-u" :unit "u-1" :status :asked :run 1 :started 1}
-                        "t-r" {:id "t-r" :unit "u-1" :status :resolved :run 2 :started 2}}}
-   "brian/ws-b" {:turns {"t-f" {:id "t-f" :unit "u-2" :status :failed :run 1 :started 0}
-                         "t-x" {:id "t-x" :unit "u-2" :status :cancelled :run 1 :started 1}
-                         "t-g" {:id "t-g" :unit nil :status :running :run 1 :started 2}}}
-   "run:nido/run-1" {:run {:id "run-1" :project "nido" :trigger "review-analysis"}
-                     :turns {"t-run" {:id "t-run" :unit "u-9" :status :completed :run 1 :started 0}}}
+  {"nido/ws-a" {:jobs {"t-c" {:id "t-c" :unit nil :status :completed :attempt 1 :started 0}
+                        "t-u" {:id "t-u" :unit "u-1" :status :asked :attempt 1 :started 1}
+                        "t-r" {:id "t-r" :unit "u-1" :status :resolved :attempt 2 :started 2}}}
+   "brian/ws-b" {:jobs {"t-f" {:id "t-f" :unit "u-2" :status :failed :attempt 1 :started 0}
+                         "t-x" {:id "t-x" :unit "u-2" :status :cancelled :attempt 1 :started 1}
+                         "t-g" {:id "t-g" :unit nil :status :running :attempt 1 :started 2}}}
+   "work:nido/run-1" {:unit-of-work {:id "run-1" :project "nido" :trigger "review-analysis"}
+                     :jobs {"t-run" {:id "t-run" :unit "u-9" :status :completed :attempt 1 :started 0}}}
    "loop:nido/loop-1" {}})
 
 (defn- with-core [f]

@@ -74,7 +74,7 @@
   [days]
   (let [since (str (.minus (Instant/now) (Duration/ofDays days)))]
     (into []
-          (comp (filter (fn [[_ sm]] (re-find #"^(design|baseline)-loop-" (str (get-in sm [:loop :run-id])))))
+          (comp (filter (fn [[_ sm]] (re-find #"^(design|baseline)-loop-" (str (get-in sm [:loop :id])))))
                 (filter (fn [[_ sm]] (>= (compare (str (get-in sm [:loop :started-at])) since) 0)))
                 (keep (fn [[k _]] (try (some-> (frontend/read-report k) replay)
                                        (catch Exception _ nil)))))

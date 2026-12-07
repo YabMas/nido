@@ -62,7 +62,8 @@
    A run still alive :kill-grace-ms after that is reported stuck, as a :record-stuck command, so
    that what cannot be ended reads as stuck and not as working; its outcome is still recorded when
    it does end."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.core.domain :as d]
             [nido.platform.admission :as admission]
@@ -93,11 +94,22 @@
 
 (defn- path-part [s] (URLEncoder/encode (str s) StandardCharsets/UTF_8))
 
+(def ^:private renamed-prefixes
+  "The stream-key prefixes the stored history named in the old vocabulary, by today's
+   (resources/nido/core/legacy-names.edn): a stream's directory made before the change is under
+   the key it had then."
+  (delay (into {} (map (fn [[old new]] [new old]))
+               (:stream-prefixes (edn/read-string (slurp (io/resource "nido/core/legacy-names.edn")))))))
+
 (defn ^{:malli/schema [:=> [:cat :string :string :string] :string]} turn-dir
-  "The directory of turn `turn` of the stream keyed `stream` — a workstream's or a trigger run's —
-   under `root`."
+  "The directory of Job `turn` of the stream keyed `stream` — a workstream's or a UnitOfWork's with
+   no workstream — under `root`: the one made under the key the stream had before the factory
+   vocabulary when that one exists, else the one under `stream`."
   [root stream turn]
-  (str (io/file root (path-part stream) (path-part turn))))
+  (let [dir #(str (io/file root (path-part %) (path-part turn)))
+        old (some (fn [[new old]] (when (str/starts-with? stream new) (str old (subs stream (count new)))))
+                  @renamed-prefixes)]
+    (if (and old (.exists (io/file (dir old)))) (dir old) (dir stream))))
 
 (defn ^{:malli/schema [:=> [:cat :string :int] :string]} run-dir
   "The directory of run `n` of the turn whose directory is `tdir`: the run's handle."
@@ -450,7 +462,7 @@
   "Report that run [ws turn run], which the runner ended because of `why`, is still alive."
   [{:keys [submit]} ws turn run why]
   (submit {:key (str "stuck/" ws "/" turn "/" run) :ws ws
-           :command {:command :record-stuck :turn turn :run run :reason why}}))
+           :command {:command :record-stuck :job turn :attempt run :reason why}}))
 
 (defn- watch-waiting!
   "While run [ws turn run] lives, tell the core whenever it starts or stops waiting for memory —
@@ -470,7 +482,7 @@
                          (when (not= now @told)
                            (reset! told now)
                            (submit {:key (str "waiting/" ws "/" turn "/" run "/" (if now "on" "off")) :ws ws
-                                    :command {:command :record-waiting :turn turn :run run :waiting? now}}))))
+                                    :command {:command :record-waiting :job turn :attempt run :waiting? now}}))))
                      (catch Throwable t (report! (str "watching " rdir " wait for memory") t))))]
     (deliver task (.scheduleWithFixedDelay timer ^Runnable check 500 2000 TimeUnit/MILLISECONDS))))
 
@@ -488,7 +500,7 @@
   [{:keys [submit root]} ws turn run outcome]
   (keep-outcome! root ws turn run outcome)
   (submit {:key (outcome-key ws turn run) :ws ws
-           :command (merge {:command :record-outcome :turn turn :run run} outcome)}))
+           :command (merge {:command :record-outcome :job turn :attempt run} outcome)}))
 
 (def ^:private stderr-tail-chars 1500)
 
@@ -621,7 +633,7 @@
   "Start run `run` of turn `t` of stream `ws`, run `run-id`'s stream when it is given. The run's
    directory is made first, so a directory that is absent proves the run was never started."
   [{:keys [root default-deadline-ms scope refusals] :as runner} ws t run-id]
-  (let [{turn :id run :run} t
+  (let [{turn :id run :attempt} t
         run-stream? (some? run-id)
         ;; The spec is as the store answers it: what it names under the home it was committed
         ;; in is already resolved under this one (core-store), so launch! rebases nothing; the
@@ -686,14 +698,14 @@
 (defn- converge!
   "Start or cancel what workstream `ws`'s committed `state` says, that this runner has not."
   [{:keys [root live] :as runner} ws state]
-  (doseq [t (vals (:turns state))
-          :let [rdir (run-dir (turn-dir root ws (:id t)) (or (:run t) 1))]]
+  (doseq [t (vals (:jobs state))
+          :let [rdir (run-dir (turn-dir root ws (:id t)) (or (:attempt t) 1))]]
     (cond
       (and (= :running (:status t)) (not (.exists (io/file rdir))))
-      (launch! runner ws t (:id (:run state)))
+      (launch! runner ws t (:id (:unit-of-work state)))
 
-      (and (= :cancelled (:status t)) (:ended-by t) (contains? @live [ws (:id t) (:run t)]))
-      (end-run! runner ws (:id t) (:run t) (:ended-by t)))))
+      (and (= :cancelled (:status t)) (:ended-by t) (contains? @live [ws (:id t) (:attempt t)]))
+      (end-run! runner ws (:id t) (:attempt t) (:ended-by t)))))
 
 (defn- settle!
   "End every live run that has given its final answer: its executor has read it settled at every
@@ -791,13 +803,13 @@
 
 (defn ^{:malli/schema [:=> [:cat :map :string :map] :nil]} take-back!
   "Take back every turn of workstream `ws`'s committed `state` whose run the core awaits
-   (`d/run-awaited?`), as a starting daemon does: watch a run that still runs, report one that
+   (`d/attempt-awaited?`), as a starting daemon does: watch a run that still runs, report one that
    ended while no daemon held it, and report a run that never started as failed. A run of a turn
    the store cancelled that still runs is watched and ended again. Starts nothing."
   [{:keys [root default-deadline-ms] :as runner} ws state]
-  (doseq [t (vals (:turns state))
-          :when (d/run-awaited? t)
-          :let [{turn :id run :run} t
+  (doseq [t (vals (:jobs state))
+          :when (d/attempt-awaited? t)
+          :let [{turn :id run :attempt} t
                 rdir (run-dir (turn-dir root ws turn) run)
                 executor (executor-of runner t)]]
     ;; Each run on its own: what one run's directory keeps going wrong is that run's, and every

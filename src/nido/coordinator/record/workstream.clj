@@ -244,7 +244,7 @@
       []
       (let [held  (get-in st [:grants :merge])
             n     (:occurrence held)
-            turns (vals (:turns st))]
+            turns (vals (:jobs st))]
         (->> (vals (:units st))
              (sort-by :id)
              (mapv (fn [{:keys [id trigger status landing? landing-refused-under]}]
@@ -2570,8 +2570,8 @@
             (catch clojure.lang.ExceptionInfo e
               (if-let [holder (when (= :review-claim-held (get-in (ex-data e) [:outcome :refused :reason]))
                                 (get-in (ex-data e) [:outcome :refused :holder]))]
-                (refuse (str "a review run of it is live — " (:run-id holder) "; let it finish first")
-                        {:run (:run-id holder)})
+                (refuse (str "a review run of it is live — " (:loop holder) "; let it finish first")
+                        {:run (:loop holder)})
                 (throw e)))))
         (read-ws project ws-id)))))
 
@@ -2863,7 +2863,7 @@
   "The turns committed core `state` holds, in id order: each its id, its unit (nil for the
    conductor's) and its status — :running, :asked, or the outcome it ended with."
   [state]
-  (->> (vals (:turns state))
+  (->> (vals (:jobs state))
        (sort-by :id)
        (mapv (fn [{:keys [id unit status]}] {:id id :unit unit :status status}))))
 

@@ -1252,7 +1252,7 @@
                       :let [conv? (#{"claude-session-id" "."} file)]
                       :when (or (turn-ws t) conv?)]
                   {:source (str (if conv? "turns: " "runs: ")
-                                (:project t) "/" (or (turn-ws t) (str "run:" (:run (turn-run t)))) "/" (:turn t))
+                                (:project t) "/" (or (turn-ws t) (str "work:" (:run (turn-run t)))) "/" (:turn t))
                    :why (str file " does not read: " why)})
         turns   (mapv #(dissoc % ::untimed ::unread) turns)
         session-ws (fn [s] (when (= :session (get-in s [:owner :kind]))

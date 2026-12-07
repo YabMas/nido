@@ -52,7 +52,7 @@
               (task/blocker-answer* {:answer "Yes, ship it" :grants "merge"}))
             (let [st (get @(:states c) (str "brian/" (:id w)))]
               (is (= :answered (get-in st [:operator-asks "a1" :status])))
-              (is (= {:answered "Yes, ship it"} (get-in st [:turns "c1" :resolution])))
+              (is (= {:answered "Yes, ship it"} (get-in st [:jobs "c1" :resolution])))
               (is (contains? (:grants st) :merge)))
             (is (every? :input? @(:sent c)) "every act is sent as the person's input")
             (is (empty? (ws/entries-of :brian (:id w) :blocker-answered))

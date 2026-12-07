@@ -30,7 +30,7 @@
 
 (defn- loop-line [{lp :loop :keys [status rounds]}]
   (format "[%-15s] %s · %s · %s%s"
-          (name status) (:project lp) (name (:kind lp)) (:run-id lp)
+          (name status) (:project lp) (name (:kind lp)) (:id lp)
           (if rounds (str " · " rounds " round" (when (not= 1 rounds) "s")) "")))
 
 (defn- show-loop

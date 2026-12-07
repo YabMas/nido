@@ -38,13 +38,13 @@
 
 (defn- sh-quote [s] (str "'" (str/replace s "'" "'\\''") "'"))
 
-(defn- tool-line [sock ws turn tool args]
-  (str "bb --classpath " (sh-quote (str (System/getProperty "user.dir") "/src")) " -m nido.core.buffer tool " (sh-quote sock) " " (sh-quote ws) " " (sh-quote turn) " "
+(defn- tool-line [sock ws job tool args]
+  (str "bb --classpath " (sh-quote (str (System/getProperty "user.dir") "/src")) " -m nido.core.buffer tool " (sh-quote sock) " " (sh-quote ws) " " (sh-quote job) " "
        tool " " (sh-quote (clojure.data.json/write-str args)) " >&2"))
 
 (defn- run-core
-  "Run `body-fn` against a whole core whose conductor turns are `conductor-script` (fn [sock ws
-   turn state items] -> shell). `body-fn` gets {:s :cmd!}. `runner-opts` are the runner's; its
+  "Run `body-fn` against a whole core whose conductor jobs are `conductor-script` (fn [sock ws
+   job state items] -> shell). `body-fn` gets {:s :cmd!}. `runner-opts` are the runner's; its
    :refusals, the host's count of refused forks, by default never moves, so no run reads as
    refused by this test's host."
   ([conductor-script body-fn] (run-core conductor-script body-fn {}))
@@ -81,32 +81,32 @@
         "the unit's session came up")))
 
 (defn- open-up!
-  "Open unit `u` with `first-turn-spec` as its first turn and record its session up: the core's
-   buffer then starts that turn, as `\"u first\"`. A unit is never opened over a working copy.
+  "Open unit `u` with `first-turn-spec` as its first job and record its session up: the core's
+   buffer then starts that job, as `\"u first\"`. A unit is never opened over a working copy.
    The buffer records the attempt the owed :up asks for as soon as the unit opens, so this
    resolves that attempt rather than racing it with one of its own — the loser of that race is
    refused, and nothing in this core makes the winner's."
   [s cmd! u goal first-turn-spec]
-  (cmd! {:command :open-unit :unit u :project "p" :goal goal :first-turn {:spec first-turn-spec}})
+  (cmd! {:command :open-unit :unit u :project "p" :goal goal :first-job {:spec first-turn-spec}})
   (up! s cmd! u "/tmp"))
 
 (defn- d-awaiting [s] (filter #(= :open (:status %)) (vals (:operator-asks (store/state s "ws")))))
 
-(defn- conductor-turns [s] (filter #(nil? (:unit %)) (vals (get-in (store/state s "ws") [:turns]))))
+(defn- conductor-turns [s] (filter #(nil? (:unit %)) (vals (get-in (store/state s "ws") [:jobs]))))
 
 (deftest a-unit-s-ask-is-disposed-of-by-the-conductor-and-the-unit-finishes
   (run-core
    (fn [sock ws t _state items]
-     (str/join "\n" (concat (for [i items :when (= :turn-asked (:kind i))]
-                              (tool-line sock ws t "answer_call" {:turn (:turn i) :answer "use Postgres"}))
+     (str/join "\n" (concat (for [i items :when (= :job-asked (:kind i))]
+                              (tool-line sock ws t "answer_call" {:job (:job i) :answer "use Postgres"}))
                             ["echo '{:outcome :completed}'"])))
    (fn [{:keys [s cmd!]}]
      (open-up! s cmd! "u" "pick a database"
                {:executor :fake :instructions "echo '{:outcome :asked :call {:id \"c\" :question \"which db?\"}}'"
                 :on-resume "echo \"{:outcome :completed :detail {:summary \\\"done\\\"}}\""})
-     (is (await-until #(= :completed (get-in (store/state s "ws") [:turns "u first" :status])) 30000)
-         "the unit turn asked, the conductor answered, the rules resumed it, and it finished")
-     (is (= {:answered "use Postgres"} (get-in (store/state s "ws") [:turns "u first" :resolution])))
+     (is (await-until #(= :completed (get-in (store/state s "ws") [:jobs "u first" :status])) 30000)
+         "the unit job asked, the conductor answered, the rules resumed it, and it finished")
+     (is (= {:answered "use Postgres"} (get-in (store/state s "ws") [:jobs "u first" :resolution])))
      (is (await-until #(and (empty? (:inbox (store/state s "ws")))
                             (every? (comp #{:completed} :status) (conductor-turns s))
                             (= 2 (count (conductor-turns s))))
@@ -125,7 +125,7 @@
        (is (= "open unit b?" (get-in a [:content :question])))
        (cmd! {:command :answer-operator-ask :ask (:id a) :answer "yes"}))
      (is (await-until #(every? (comp #{:completed} :status) (conductor-turns s)) 30000)
-         "the person's answer resumed the conductor turn, which finished"))))
+         "the person's answer resumed the conductor job, which finished"))))
 
 (deftest a-conductor-that-keeps-failing-stops-being-woken
   (run-core
@@ -146,7 +146,7 @@
      (fn [{:keys [s cmd!]}]
        (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
        (up! s cmd! "u" "/tmp")
-       (cmd! {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "echo '{:outcome :completed}'"}})
+       (cmd! {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "echo '{:outcome :completed}'"}})
        (is (await-until #(= 1 (:conductor-exhaustions (store/state s "ws"))) 30000))
        (Thread/sleep 1500)
        (let [st (store/state s "ws")
@@ -168,7 +168,7 @@
      (fn [{:keys [s cmd!]}]
        (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
        (up! s cmd! "u" "/tmp")
-       (cmd! {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "echo '{:outcome :completed}'"}})
+       (cmd! {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "echo '{:outcome :completed}'"}})
        (is (await-until #(= 1 (:conductor-exhaustions (store/state s "ws"))) 30000))
        (let [st (store/state s "ws")
              [k] (conductor-turns s)]
@@ -186,11 +186,11 @@
    (fn [{:keys [s cmd!]}]
      (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
      (up! s cmd! "u" "/nonexistent/nido-test")
-     (cmd! {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "true"}})
-     (is (await-until #(= :failed (get-in (store/state s "ws") [:turns "t" :status])) 30000)
-         "a launch that throws ends the turn rather than leaving it running")
-     (is (= :launch-failed (get-in (store/state s "ws") [:turns "t" :detail :reason])))
-     (is (re-find #"No such file or directory" (str (get-in (store/state s "ws") [:turns "t" :detail :message])))
+     (cmd! {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "true"}})
+     (is (await-until #(= :failed (get-in (store/state s "ws") [:jobs "t" :status])) 30000)
+         "a launch that throws ends the job rather than leaving it running")
+     (is (= :launch-failed (get-in (store/state s "ws") [:jobs "t" :detail :reason])))
+     (is (re-find #"No such file or directory" (str (get-in (store/state s "ws") [:jobs "t" :detail :message])))
          "carrying the exception's message, which classification reads"))))
 
 (deftest a-launch-the-host-refuses-a-fork-is-resource-exhausted
@@ -219,13 +219,13 @@
         n (atom 0)
         cmd! (fn [c] (deref (writer/submit! w {:key (str "k" (swap! n inc)) :ws "ws" :command c}) 10000 nil))
         dead (turn/start {:root root :executors {:fake fake} :submit (fn [_] nil) :refusals (constantly 3)})
-        detail #(get-in (store/state s "ws") [:turns % :detail])]
+        detail #(get-in (store/state s "ws") [:jobs % :detail])]
     (try
       (doseq [u ["a" "b"]
               c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")]
         (cmd! c))
-      (cmd! {:command :start-turn :turn "ended" :unit "a" :spec {:executor :fake :instructions "echo boom >&2; exit 1"}})
-      (cmd! {:command :start-turn :turn "still" :unit "b" :spec {:executor :fake :instructions "sleep 5; echo boom >&2; exit 1"}})
+      (cmd! {:command :start-job :job "ended" :unit "a" :spec {:executor :fake :instructions "echo boom >&2; exit 1"}})
+      (cmd! {:command :start-job :job "still" :unit "b" :spec {:executor :fake :instructions "sleep 5; echo boom >&2; exit 1"}})
       (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
       ;; Stop the launching daemon only once "ended" has exited — a fixed sleep raced the launch on a
       ;; loaded host (admission can hold it), and a still-running "ended" is then taken back and
@@ -241,10 +241,10 @@
       (let [live (turn/start {:root root :executors {:fake fake} :submit #(writer/submit! w %) :refusals (constantly 5)})]
         (try
           (turn/take-back! live "ws" (store/state s "ws"))
-          (is (await-until #(= :failed (get-in (store/state s "ws") [:turns "still" :status])) 15000))
+          (is (await-until #(= :failed (get-in (store/state s "ws") [:jobs "still" :status])) 15000))
           (is (= {:reason :resource-exhausted :pid-refusals 2} (select-keys (detail "still") [:reason :pid-refusals]))
               "counted from just before its launch to its end")
-          (is (= :failed (get-in (store/state s "ws") [:turns "ended" :status])))
+          (is (= :failed (get-in (store/state s "ws") [:jobs "ended" :status])))
           (is (not= :resource-exhausted (:reason (detail "ended")))
               "a run found already ended is not reclassified on the core's count alone")
           (finally (turn/stop! live))))
@@ -322,18 +322,18 @@
 (deftest a-conductor-that-watched-the-review-claim-is-woken-by-its-release
   (run-core
    (fn [sock ws t _state items]
-     (str/join "\n" (concat (when (some #(= :turn-ended (:kind %)) items)
+     (str/join "\n" (concat (when (some #(= :job-ended (:kind %)) items)
                               [(tool-line sock ws t "watch" {:condition {:kind "review-claim-free"}
                                                             :why "the review run lets go"})])
                             ["echo '{:outcome :completed}'"])))
    (fn [{:keys [s cmd!]}]
      (is (:events (cmd! {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})))
-     (is (:events (cmd! {:command :take-review-claim :run-id "r" :kind :diff-review :target nil :lease-ms 600000})))
+     (is (:events (cmd! {:command :take-review-claim :loop "r" :kind :diff-review :target nil :lease-ms 600000})))
      (open-up! s cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
      (is (await-until #(seq (:watches (store/state s "ws"))) 60000)
-         "the conductor ended its turn by setting a watch, through its tool")
+         "the conductor ended its job by setting a watch, through its tool")
      (is (= {:kind :review-claim-free} (:on (first (vals (:watches (store/state s "ws")))))))
-     (is (:events (cmd! {:command :release-review-claim :run-id "r"})))
+     (is (:events (cmd! {:command :release-review-claim :loop "r"})))
      (is (await-until #(contains? (heard-kinds s) :watch-fired) 60000)
          "the release woke it — nobody pressed Wake")
      (is (not (contains? (heard-kinds s) :woken)))

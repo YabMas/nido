@@ -7,7 +7,7 @@
             [nido.test.sessions :as sessions]))
 
 (def spec {:executor :fake :instructions "i"})
-(def opts {:spec-fn (fn [_ws turn _state items] {:executor :fake :instructions (str turn " hears " (count items))})
+(def opts {:spec-fn (fn [_ws job _state items] {:executor :fake :instructions (str job " hears " (count items))})
            :max-failures 3})
 
 (defn- state-after-from [s commands]
@@ -26,34 +26,34 @@
 
 (deftest an-outcome-wakes-the-conductor-to-hear-the-whole-inbox
   (let [s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-                        {:command :start-turn :turn "t" :unit "u" :spec spec}
-                        {:command :record-outcome :turn "t" :outcome :asked :call {:id "c" :question "Go?"}}])
+                        {:command :start-job :job "t" :unit "u" :spec spec}
+                        {:command :record-outcome :job "t" :outcome :asked :call {:id "c" :question "Go?"}}])
         [wake & more] (b/decisions opts "ws" s 7)]
     (is (nil? more))
     (is (= {:key "buffer/wake/conductor-7" :ws "ws"
-            :command {:command :start-turn :turn "conductor-7" :unit nil :hears (vec (keys (:inbox s)))
+            :command {:command :start-job :job "conductor-7" :unit nil :hears (vec (keys (:inbox s)))
                       :spec {:executor :fake :instructions "conductor-7 hears 1"}}}
            wake))
-    (testing "nothing more while a conductor turn runs"
+    (testing "nothing more while a conductor job runs"
       (is (empty? (b/decisions opts "ws" (first (d/step s (:command wake))) 8))))
     (testing "the same state seen twice issues the same keyed command"
       (is (= [wake] (b/decisions opts "ws" s 7))))))
 
 (deftest a-conductor-s-ask-goes-to-the-person-and-its-answer-resumes-it
-  (let [s (state-after [{:command :start-turn :turn "k" :unit nil :spec spec}
-                        {:command :record-outcome :turn "k" :outcome :asked
+  (let [s (state-after [{:command :start-job :job "k" :unit nil :spec spec}
+                        {:command :record-outcome :job "k" :outcome :asked
                          :call {:id "c" :question "open unit b?" :explored "x" :options ["yes" "no"] :recommendation "yes"}}])
         [raise] (b/decisions opts "ws" s 3)]
     (is (= {:command :raise-operator-ask :ask "ask k c" :binds ["k"] :concerns nil
             :content {:question "open unit b?" :explored "x" :options ["yes" "no"] :recommendation "yes"}}
            (:command raise)))
     (let [s2 (state-after-from s [(:command raise) {:command :answer-operator-ask :ask "ask k c" :answer "yes"}])]
-      (is (= [{:command :resume-turn :turn "k"}] (map :command (b/decisions opts "ws" s2 5)))))))
+      (is (= [{:command :resume-job :job "k"}] (map :command (b/decisions opts "ws" s2 5)))))))
 
 (deftest a-conductor-s-several-questions-reach-the-person-as-written
   (let [qs [{:question "a?" :options [{:option "x" :recommended true}]} {:question "b?" :options [{:option "y"}]}]
-        s  (state-after [{:command :start-turn :turn "k" :unit nil :spec spec}
-                         {:command :record-outcome :turn "k" :outcome :asked
+        s  (state-after [{:command :start-job :job "k" :unit nil :spec spec}
+                         {:command :record-outcome :job "k" :outcome :asked
                           :call {:id "c" :question "Two decisions?" :explored "x" :questions qs :recommendation "x"}}])
         [raise] (b/decisions opts "ws" s 3)]
     (is (= {:question "Two decisions?" :explored "x" :questions qs :recommendation "x"}
@@ -61,11 +61,11 @@
 
 (deftest failing-conductor-turns-stop-the-waking
   (let [s (state-after (concat [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-                                {:command :start-turn :turn "t" :unit "u" :spec spec}
-                                {:command :record-outcome :turn "t" :outcome :completed}]
+                                {:command :start-job :job "t" :unit "u" :spec spec}
+                                {:command :record-outcome :job "t" :outcome :completed}]
                                (mapcat (fn [i] (let [k (str "k" i)]
-                                                 [{:command :start-turn :turn k :unit nil :spec spec :hears :inbox}
-                                                  {:command :record-outcome :turn k :outcome :failed}]))
+                                                 [{:command :start-job :job k :unit nil :spec spec :hears :inbox}
+                                                  {:command :record-outcome :job k :outcome :failed}]))
                                        (range 3))))]
     (is (= 3 (:conductor-failures s)))
     (is (seq (:inbox s)) "what they heard is back in the inbox")
@@ -74,11 +74,11 @@
 
 (defn- exhausted-conductor-turns [n at]
   (state-after (concat [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-                        {:command :start-turn :turn "t" :unit "u" :spec spec}
-                        {:command :record-outcome :turn "t" :outcome :completed}]
+                        {:command :start-job :job "t" :unit "u" :spec spec}
+                        {:command :record-outcome :job "t" :outcome :completed}]
                        (mapcat (fn [i] (let [k (str "k" i)]
-                                         [{:command :start-turn :turn k :unit nil :spec spec :hears :inbox}
-                                          {:command :record-outcome :turn k :outcome :failed
+                                         [{:command :start-job :job k :unit nil :spec spec :hears :inbox}
+                                          {:command :record-outcome :job k :outcome :failed
                                            :detail {:reason :resource-exhausted :at at}}]))
                                (range n)))))
 
@@ -99,7 +99,7 @@
                              {"ws" {:state (state-after-from s [{:command :post-chat :message "m" :text "hi"}]) :pos 10}}
                              ["ws"]))))
       (testing "the wake once it has come"
-        (is (= ["conductor-9"] (map (comp :turn :command) (b/wakes (assoc opts :now (:conductor-retry-at s)) states ["ws"])))))
+        (is (= ["conductor-9"] (map (comp :job :command) (b/wakes (assoc opts :now (:conductor-retry-at s)) states ["ws"])))))
       (testing "the rules' loop is told when to look again"
         (is (= 1001 (b/next-retry-in states (- (:conductor-retry-at s) 1000))))
         (is (nil? (b/next-retry-in states (:conductor-retry-at s))))))))
@@ -115,7 +115,7 @@
         (try
           (b/changed! buf [{:ws "ws" :state s :pos 9}])
           (Thread/sleep 800)
-          (is (some #(= :start-turn (get-in % [:command :command])) @submitted)
+          (is (some #(= :start-job (get-in % [:command :command])) @submitted)
               "the conductor is woken once its retry time has come")
           (finally (b/stop! buf)))))))
 
@@ -125,24 +125,24 @@
 
 (deftest a-conductor-turn-that-completes-clears-the-backoff
   (let [s (state-after-from (exhausted-conductor-turns 2 5)
-                            [{:command :start-turn :turn "ok" :unit nil :spec spec :hears :inbox}
-                             {:command :record-outcome :turn "ok" :outcome :completed}])]
+                            [{:command :start-job :job "ok" :unit nil :spec spec :hears :inbox}
+                             {:command :record-outcome :job "ok" :outcome :completed}])]
     (is (= [0 0 nil] ((juxt :conductor-failures :conductor-exhaustions :conductor-retry-at) s)))))
 
 (deftest a-unit-owes-its-session-before-its-first-turn
   (let [s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g"}])
         [attempt] (b/decisions opts "ws" s 2)]
     (is (= {:command :record-provision-attempt :unit "u" :want :up :attempt "u up 2"} (:command attempt)))
-    (is (= :session-not-ready (refusal* s {:command :start-turn :turn "t" :unit "u" :spec spec})))
+    (is (= :session-not-ready (refusal* s {:command :start-job :job "t" :unit "u" :spec spec})))
     (let [s2 (state-after-from s [(:command attempt)
                                   {:command :record-provision-outcome :unit "u" :attempt "u up 2" :outcome :done :cwd "/wt"}])
-          [s3 [e]] (d/step s2 {:command :start-turn :turn "t" :unit "u" :spec (assoc spec :cwd "/elsewhere")})]
-      (is (= [{:command :start-turn :turn "conductor-3" :unit nil :hears ["#1 unit-ready"]}]
+          [s3 [e]] (d/step s2 {:command :start-job :job "t" :unit "u" :spec (assoc spec :cwd "/elsewhere")})]
+      (is (= [{:command :start-job :job "conductor-3" :unit nil :hears ["#1 unit-ready"]}]
              (map #(dissoc (:command %) :spec) (b/decisions opts "ws" s2 3)))
           "only the conductor is owed, woken to direct a unit that has nothing to run")
-      (is (= "/wt" (get-in e [:spec :cwd])) "a unit turn runs in its session, whatever it was told")
+      (is (= "/wt" (get-in e [:spec :cwd])) "a unit job runs in its session, whatever it was told")
       (testing "a merge owes a stop, and a close a destroy"
-        (let [s4 (state-after-from s3 [{:command :record-outcome :turn "t" :outcome :completed}
+        (let [s4 (state-after-from s3 [{:command :record-outcome :job "t" :outcome :completed}
                                        {:command :record-merge :unit "u"}])]
           (is (= [{:unit "u" :want :stopped}] (d/sessions-owed s4)))
           (is (= [{:unit "u" :want :destroyed}]
@@ -150,11 +150,11 @@
 
 (deftest a-stopped-conductor-asks-the-person-and-their-answer-wakes-it
   (let [s (state-after (concat [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-                                {:command :start-turn :turn "t" :unit "u" :spec spec}
-                                {:command :record-outcome :turn "t" :outcome :completed}]
+                                {:command :start-job :job "t" :unit "u" :spec spec}
+                                {:command :record-outcome :job "t" :outcome :completed}]
                                (mapcat (fn [i] (let [k (str "k" i)]
-                                                 [{:command :start-turn :turn k :unit nil :spec spec :hears :inbox}
-                                                  {:command :record-outcome :turn k :outcome :failed}]))
+                                                 [{:command :start-job :job k :unit nil :spec spec :hears :inbox}
+                                                  {:command :record-outcome :job k :outcome :failed}]))
                                        (range 3))))
         [stop] (b/decisions opts "ws" s 9)
         s2 (state-after-from s [(:command stop) {:command :post-chat :message "m" :text "hello?"}])]
@@ -162,7 +162,7 @@
     (is (= 1 (count (d/awaiting-person s2))))
     (is (empty? (b/decisions opts "ws" s2 10)) "a person's input does not pass the stop")
     (let [s3 (state-after-from s2 [{:command :answer-operator-ask :ask (get-in stop [:command :ask]) :answer "wake" :by :person}])]
-      (is (= [:start-turn] (map (comp :command :command) (b/decisions opts "ws" s3 11)))))))
+      (is (= [:start-job] (map (comp :command :command) (b/decisions opts "ws" s3 11)))))))
 
 (deftest background-wakes-are-capped-and-a-person-s-input-is-not
   (let [handed (state-after [{:command :hand-over :summary "x"}])
@@ -171,58 +171,58 @@
                 "p" {:state chatted :pos 4}}
         ws (map :ws (b/wakes (assoc opts :wake-cap 2) states ["a" "b" "c" "p"]))]
     (is (= ["p" "a" "b"] ws))
-    (testing "running background turns count against the cap"
-      (let [running (state-after-from handed [{:command :start-turn :turn "k" :unit nil :spec spec :hears :inbox}
+    (testing "running background jobs count against the cap"
+      (let [running (state-after-from handed [{:command :start-job :job "k" :unit nil :spec spec :hears :inbox}
                                               {:command :hand-over :summary "y"}])]
         (is (= ["p"] (map :ws (b/wakes (assoc opts :wake-cap 1) (assoc states "a" {:state running :pos 5}) ["a" "b" "c" "p"]))))))))
 
 (deftest a-triggers-unit-starts-its-first-turn-once-its-session-is-up
   (let [first-turn {:spec {:executor :claude :instructions "/triage-bug BR-1"}}
-        s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g" :first-turn first-turn}])]
-    (is (not-any? #(= :start-turn (get-in % [:command :command])) (b/decisions opts "ws" s 1))
+        s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g" :first-job first-turn}])]
+    (is (not-any? #(= :start-job (get-in % [:command :command])) (b/decisions opts "ws" s 1))
         "no session yet: nothing starts")
     (let [s (state-after-from s [{:command :record-provision-attempt :unit "u" :want :up :attempt "a"}
                                  {:command :record-provision-outcome :unit "u" :attempt "a" :outcome :done :cwd "/w"}])
-          starts (filter #(= :start-turn (get-in % [:command :command])) (b/decisions opts "ws" s 2))]
+          starts (filter #(= :start-job (get-in % [:command :command])) (b/decisions opts "ws" s 2))]
       (is (= [{:key "buffer/first/u" :ws "ws"
-               :command {:command :start-turn :turn "u first" :unit "u"
+               :command {:command :start-job :job "u first" :unit "u"
                          :spec {:executor :claude :instructions "/triage-bug BR-1"}}}]
              starts))
       (let [s (state-after-from s [(:command (first starts))])]
-        (is (= "/w" (get-in s [:turns "u first" :spec :cwd])) "it runs in the unit's session")
-        (is (empty? (d/first-turns-owed s)) "and is owed once")))))
+        (is (= "/w" (get-in s [:jobs "u first" :spec :cwd])) "it runs in the unit's session")
+        (is (empty? (d/first-jobs-owed s)) "and is owed once")))))
 
 (deftest a-triggers-first-turn-waits-for-the-rebase-its-unit-owes
   ;; [first-turn-waits-for-the-rebase]: a trigger's unit whose project's main moved before its
-  ;; first turn started does not start that turn on the old main.
+  ;; first job started does not start that job on the old main.
   (let [first-turn {:spec {:executor :claude :instructions "/triage-bug BR-1"}}
         firsts (fn [s pos] (filter #(= "buffer/first/u" (:key %)) (b/decisions opts "ws" s pos)))
         s (state-after [{:command :create-workstream
                          :identity {:project :nido :external-refs [] :created-at "2026-12-04T00:00:00Z"}}
-                        {:command :open-unit :unit "u" :project "p" :goal "g" :first-turn first-turn}
+                        {:command :open-unit :unit "u" :project "p" :goal "g" :first-job first-turn}
                         {:command :note-main-moved :project "p" :commit "c1" :observed-at 10 :holding []}
                         {:command :record-provision-attempt :unit "u" :want :up :attempt "a"}
                         {:command :record-provision-outcome :unit "u" :attempt "a" :outcome :done :cwd "/w"}])]
     (is (= ["u"] (map :unit (d/rebases-owed s))) "the unit owes a rebase onto the moved main")
-    (is (empty? (firsts s 1)) "its session is up, and its first turn is held")
-    (is (empty? (d/first-turns-owed s)))
-    (testing "the turn started as the rebase is not its first turn, and the first turn still waits while it runs"
-      (let [s (state-after-from s [{:command :start-turn :turn "u rebase" :unit "u" :spec spec :rebase? true}])]
-        (is (= "c1" (get-in s [:turns "u rebase" :spec :rebase-onto])))
+    (is (empty? (firsts s 1)) "its session is up, and its first job is held")
+    (is (empty? (d/first-jobs-owed s)))
+    (testing "the job started as the rebase is not its first job, and the first job still waits while it runs"
+      (let [s (state-after-from s [{:command :start-job :job "u rebase" :unit "u" :spec spec :rebase? true}])]
+        (is (= "c1" (get-in s [:jobs "u rebase" :spec :rebase-onto])))
         (is (empty? (firsts s 2)))
-        (let [s (state-after-from s [{:command :record-outcome :turn "u rebase" :outcome :completed}])]
-          (is (empty? (firsts s 3)) "the rebase turn ended, but the rebase is not recorded yet")
+        (let [s (state-after-from s [{:command :record-outcome :job "u rebase" :outcome :completed}])]
+          (is (empty? (firsts s 3)) "the rebase job ended, but the rebase is not recorded yet")
           (testing "released once the rebase is recorded"
             (let [s (state-after-from s [{:command :record-rebase :unit "u" :onto "c1" :at "2026-12-04T01:00:00Z"}])]
               (is (empty? (d/rebases-owed s)))
               (is (= [{:key "buffer/first/u" :ws "ws"
-                       :command {:command :start-turn :turn "u first" :unit "u"
+                       :command {:command :start-job :job "u first" :unit "u"
                                  :spec {:executor :claude :instructions "/triage-bug BR-1"}}}]
                      (firsts s 4))))))))
     (testing "released too once a failed rebase is recorded against the noted main"
       (let [s (state-after-from s [{:command :record-rebase-failed :unit "u" :onto "c1" :at "t"
                                     :reason "main's checks fail"}])]
-        (is (= ["u first"] (map (comp :turn :command) (firsts s 5))))))))
+        (is (= ["u first"] (map (comp :job :command) (firsts s 5))))))))
 
 (deftest a-conductor-turn-is-given-the-images-the-messages-it-hears-carry
   (let [img (apply str (repeat 64 "b"))
@@ -233,7 +233,7 @@
         spec (f "ws" "c1" s items)]
     (is (= [img] (:images spec)) "each image once, in order")
     (is (re-find #"with 1 image attached to this prompt, in order: b{64}" (:instructions spec))))
-  (testing "a turn hearing no images is given none"
+  (testing "a job hearing no images is given none"
     (let [s (state-after [{:command :post-chat :message "m1" :text "hi"}])
           f (b/conductor-spec-fn {:socket "/s" :bb-bin "bb" :src "/src" :ws-dir (constantly "/ws")})]
       (is (not (contains? (f "ws" "c1" s (vals (:inbox s))) :images))))))
@@ -345,8 +345,8 @@
       (is (re-find #"the implementation review" (:instructions spec))))))
 
 (deftest the-conductor-hears-what-the-person-answered
-  (let [s  (state-after [{:command :start-turn :turn "k" :unit nil :spec spec}
-                         {:command :record-outcome :turn "k" :outcome :asked
+  (let [s  (state-after [{:command :start-job :job "k" :unit nil :spec spec}
+                         {:command :record-outcome :job "k" :outcome :asked
                           :call {:id "c" :question "open unit b?" :explored "x" :options ["yes" "no"] :recommendation "yes"}}])
         [raise] (b/decisions opts "ws" s 3)
         answer "1. open unit b? — yes\n   The person's comment on question 1: only after a's tests pass"
@@ -401,7 +401,7 @@
     (is (str/includes? i "notice wake:charter:1") "what it has not yet heard")
     (is (not (str/includes? i "Act ONLY through the nido conductor tools")) "not the generic role")
     (is (not (str/includes? i "You are the conductor of nido workstream")))
-    (doseq [unit-rule ["answer_call" "start_unit_turn" "settle_unknown" "Never ask the person whether to land"]]
+    (doseq [unit-rule ["answer_call" "start_unit_job" "settle_unknown" "Never ask the person whether to land"]]
       (is (not (str/includes? i unit-rule)) (str "no generic Rule for conducting units: " unit-rule)))))
 
 (deftest any-other-conductor-is-briefed-as-before-and-the-reader-is-not-asked
@@ -460,7 +460,7 @@
         woken (state-after [{:command :create-workstream :identity id}
                             {:command :wake-conductor :by :person}])]
     (doseq [st [s woken]]
-      (is (= [:start-turn] (map (comp :command :command) (b/decisions opts "ws" st 3)))
+      (is (= [:start-job] (map (comp :command :command) (b/decisions opts "ws" st 3)))
           "the conductor is woken")
       (is (b/person-input? st) "as by a person's input, which no cap holds back"))
     (testing "the brief says each in plain words, never as its raw kind"
@@ -481,7 +481,7 @@
                               "ws" "c1" s (vals (:inbox s))))))))
 
 (deftest start-unit-turn-writes-the-executor-only-when-the-conductor-names-one
-  (let [cmd (:command (get @#'b/tools "start_unit_turn"))]
+  (let [cmd (:command (get @#'b/tools "start_unit_job"))]
     (is (not (contains? (:spec (cmd {:unit "u" :instructions "go"})) :executor)))
     (is (= :codex (get-in (cmd {:unit "u" :instructions "go" :executor "codex"}) [:spec :executor])))))
 
@@ -514,12 +514,12 @@
                 {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}]))
 
 (deftest a-released-review-claim-wakes-the-conductor-that-watched-it
-  (let [held  (step unit-ws {:command :take-review-claim :run-id "r" :kind :diff-review :target nil :now t0 :lease-ms 60000})
+  (let [held  (step unit-ws {:command :take-review-claim :loop "r" :kind :diff-review :target nil :now t0 :lease-ms 60000})
         s     (step held {:command :set-watch :on {:kind :review-claim-free} :why "the review lets go"
                           :by :conductor :now t0})
         heard (count (:inbox s))]
     (is (empty? (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 10))) "nothing while the claim holds")
-    (let [released (step s {:command :release-review-claim :run-id "r"})
+    (let [released (step s {:command :release-review-claim :loop "r"})
           [f & more] (#'b/fires-due {"p/ws" {:state released :pos 5}} (+ t0 10))]
       (is (nil? more))
       (is (= "buffer/watch/p/ws/w1/fired/5" (:key f)))
@@ -582,10 +582,10 @@
 (deftest a-unit-owing-a-rebase-is-directed-to-it-as-its-next-turn
   (let [t (b/brief "nido/ws" (rebasing-ws) [])]
     (is (re-find #"Rebase:" t))
-    (is (re-find #"unit u1 owes a rebase onto c1, p's new main\. Start its next turn as that rebase now, before any other direction to that unit" t))
-    (is (re-find #"start_unit_turn with rebase: true" t))
+    (is (re-find #"unit u1 owes a rebase onto c1, p's new main\. Start its next job as that rebase now, before any other direction to that unit" t))
+    (is (re-find #"start_unit_job with rebase: true" t))
     (is (re-find #"never ask them whether to rebase" t))
-    (testing "the turn's instructions carry the whole contract"
+    (testing "the job's instructions carry the whole contract"
       (doseq [re [#"nido:workstream:rebase`" #"Resolve every conflict yourself" #"Run the project's checks"
                   #":record true" #":abandon true :reason" #"not tried onto this commit again"
                   #"only when you can name, by id, the intent's done-when condition or the design claim"]]
@@ -596,14 +596,14 @@
         (is (re-find #"nido observed p's main move to c1 .*said under Rebase below" t))))))
 
 (deftest a-unit-whose-turn-is-active-is-left-to-finish-it
-  (doseq [[label more] [["running" [{:command :start-turn :turn "t1" :unit "u1" :spec spec}]]
-                        ["asked"   [{:command :start-turn :turn "t1" :unit "u1" :spec spec}
-                                    {:command :record-outcome :turn "t1" :outcome :asked
+  (doseq [[label more] [["running" [{:command :start-job :job "t1" :unit "u1" :spec spec}]]
+                        ["asked"   [{:command :start-job :job "t1" :unit "u1" :spec spec}
+                                    {:command :record-outcome :job "t1" :outcome :asked
                                      :call {:id "c" :question "Go?" :explored "x"
                                             :options [{:option "A" :consequence "x"}]}}]]]]
     (let [t (b/brief "nido/ws" (apply rebasing-ws more) [])]
-      (is (re-find #"A turn of it is \w+ \(t1\): direct nothing to that unit now and wait to hear that turn end" t) label)
-      (is (not (re-find #"start_unit_turn with rebase: true" t)) label))))
+      (is (re-find #"A job of it is \w+ \(t1\): direct nothing to that unit now and wait to hear that job end" t) label)
+      (is (not (re-find #"start_unit_job with rebase: true" t)) label))))
 
 (deftest no-rebase-is-said-of-a-unit-that-owes-none
   (let [t (b/brief "nido/ws" (rebasing-ws {:command :note-main-moved :project "p" :commit "c2"
@@ -620,21 +620,21 @@
     (testing "held: the read-only line excepts the owed rebase, and the rebase is directed"
       (let [t (b/brief "nido/ws" held [])]
         (is (re-find #"save the declaration dirs its session names and a unit's owed rebase onto a moved main" t))
-        (is (re-find #"start_unit_turn with rebase: true" t))))
+        (is (re-find #"start_unit_job with rebase: true" t))))
     (testing "held under a refused landing: the no-rebase line excepts the owed main rebase"
       (let [t (b/brief "nido/ws" held [] refused)]
         (is (re-find #"direct no unit to rebase, resolve or land it until then.*save a unit's rebase onto a moved main" t))
-        (is (re-find #"start_unit_turn with rebase: true" t))))
+        (is (re-find #"start_unit_job with rebase: true" t))))
     (testing "the person's move at a refused landing: every direct-no-unit line excepts it"
       (let [cleared (reduce add (rebasing-ws) [:activated :design :design-cleared])
             t       (b/brief "nido/ws" cleared [] refused)]
         (is (re-find #"Direct no unit, save a unit's rebase onto a moved main said under Rebase" t))
-        (is (re-find #"start_unit_turn with rebase: true" t))
+        (is (re-find #"start_unit_job with rebase: true" t))
         (doseq [line (str/split-lines t)
                 :when (re-find #"(?i)direct no unit" line)]
           (is (re-find #"rebase onto a moved main" line) line))))))
 
 (deftest start-unit-turn-marks-the-rebase-only-when-asked
-  (let [cmd (:command (get @#'b/tools "start_unit_turn"))]
+  (let [cmd (:command (get @#'b/tools "start_unit_job"))]
     (is (true? (:rebase? (cmd {:unit "u1" :instructions "i" :rebase true}))))
     (is (false? (:rebase? (cmd {:unit "u1" :instructions "i"}))))))

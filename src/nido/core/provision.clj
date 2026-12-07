@@ -38,7 +38,7 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :string]]} verb-argv
   "The argv of the session verb for attempt `a` ({:unit :want :project :cwd :profile :ws}). A
    workstream's session is brought up on the workstream's runtime, `:ws` being the core's name
-   for it; a run's comes up on its own."
+   for it; a UnitOfWork with no workstream comes up on its own."
   [{:keys [bb-bin nido-dir]} {:keys [want project cwd profile ws] :as a}]
   (let [prefix (str project "/")
         ws-id  (when (and (= :up want) (string? ws) (str/starts-with? ws prefix))
@@ -77,7 +77,7 @@
      :command (cond-> {:command :record-provision-outcome :unit unit :attempt attempt
                        :outcome (cond ok? :done refused? :refused :else :failed)}
                 (and ok? (= :up want)) (assoc :cwd (:cwd res))
-                ;; The dirs the verb says a held turn may still edit, carried as it gave them.
+                ;; The dirs the verb says a held Job may still edit, carried as it gave them.
                 (and ok? (= :up want) (seq (:writable res))) (assoc :writable (vec (:writable res)))
                 (not ok?) (assoc :detail (str/trim (str (or (:error res)
                                                             (if exit (str "exit " exit) "timed out"))

@@ -60,7 +60,7 @@
     (fn [c ws-id]
       (fake-core/seed! c :brian ws-id fake-core/asking)
       (is (= {:decision :answered} (work/resolve-gate! :brian ws-id :option-a nil)))
-      (is (= {:answered "Yes"} (get-in (core-state c ws-id) [:turns "c1" :resolution])))
+      (is (= {:answered "Yes"} (get-in (core-state c ws-id) [:jobs "c1" :resolution])))
       (is (every? :input? @(:sent c)) "a person's act is input, taken ahead of background commands")
       (is (empty? (work/gates :brian)) "answered, it awaits no one")
       (is (= :core-refused (:decision (work/resolve-gate! :brian ws-id :option-b nil)))
@@ -69,8 +69,8 @@
 (def ^:private several
   "An ask putting two decisions to the person, each with its own options."
   [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
-   {:command :start-turn :turn "c1" :unit nil :spec {:executor :fake :instructions "i"}}
-   {:command :record-outcome :turn "c1" :run 1 :outcome :asked :call {:id "call-1" :question "q?"}}
+   {:command :start-job :job "c1" :unit nil :spec {:executor :fake :instructions "i"}}
+   {:command :record-outcome :job "c1" :attempt 1 :outcome :asked :call {:id "call-1" :question "q?"}}
    {:command :raise-operator-ask :ask "a1" :binds #{"c1"}
     :content {:question "Two decisions about pictures?" :explored "Read the code."
               :questions [{:question "Drop the question or keep it without its picture?"
@@ -107,7 +107,7 @@
              (work/resolve-gate! :brian ws-id :answer-questions {:answers [{:letter "A"} {:letter "B"}]})))
       (is (= {:answered (str "1. Drop the question or keep it without its picture? — Drop it\n"
                              "2. Tell the teacher? — Stay silent")}
-             (get-in (core-state c ws-id) [:turns "c1" :resolution]))
+             (get-in (core-state c ws-id) [:jobs "c1" :resolution]))
           "with no note, the answer reads as the same choices always did"))))
 
 (defn- answered-with
@@ -120,7 +120,7 @@
         (fake-core/seed! c :brian ws-id commands)
         (let [r (work/resolve-gate! :brian ws-id :answer-questions {:answers picks})]
           (reset! out (if (= :answered (:decision r))
-                        (get-in (core-state c ws-id) [:turns "c1" :resolution :answered])
+                        (get-in (core-state c ws-id) [:jobs "c1" :resolution :answered])
                         r)))))
     @out))
 
@@ -180,7 +180,7 @@
     (fn [c ws-id]
       (fake-core/seed! c :brian ws-id fake-core/asking)
       (is (= {:decision :answered} (work/resolve-gate! :brian ws-id :reply "  Only after the demo ")))
-      (is (= {:answered "Only after the demo"} (get-in (core-state c ws-id) [:turns "c1" :resolution]))))))
+      (is (= {:answered "Only after the demo"} (get-in (core-state c ws-id) [:jobs "c1" :resolution]))))))
 
 (deftest land-grants-promote-opens-done-closes-pause-holds
   (with-ws
@@ -270,7 +270,7 @@
     (fn [c ws-id]
       (work/activate! :brian ws-id {:brief "do the thing"})
       (is (= {:spec {:instructions "do the thing"}}
-             (get-in (core-state c ws-id) [:units ws-id :first-turn]))))))
+             (get-in (core-state c ws-id) [:units ws-id :first-job]))))))
 
 (deftest a-goal-start-opens-a-unit-named-for-its-session-with-the-brief-first
   (with-ws
@@ -279,7 +279,7 @@
             u  (get-in (core-state c id) [:units "widget"])]
         (is (not= id nil))
         (is (= {:status :none} (:session u)) "its session is the core's to provision")
-        (is (= "Build the widget." (get-in u [:first-turn :spec :instructions])))
+        (is (= "Build the widget." (get-in u [:first-job :spec :instructions])))
         (is (= [:activated] (map :kind (:entries (workstream/read-ws :brian id))))
             "minted with only the person's grant: the recipe runs on it, and no :scratch mark, so no reaper takes it for a one-off")))))
 
@@ -329,7 +329,7 @@
             "the ledger records none of it, and the core asks the person")
         (work/resolve-gate! :brian ws-id :option-a nil)
         (fake-core/seed! c :brian ws-id
-                         [{:command :start-turn :turn "u1" :unit "u" :spec {:executor :fake :instructions "i"}}])
+                         [{:command :start-job :job "u1" :unit "u" :spec {:executor :fake :instructions "i"}}])
         (is (= :core-under-way (get-in (row) [:position :at])) "a unit's turn ran: under way")))))
 
 (deftest what-runs-is-read-from-the-core
@@ -358,10 +358,10 @@
           (fake-core/seed! c :brian ws-id [{:command :withdraw-watch :watch "w1"}])
           (is (:stalled (:status (row))) "withdrawn, it reads by the stall reading again"))
         (fake-core/seed! c :brian ws-id
-                         [{:command :start-turn :turn "u1" :unit "u" :spec {:executor :fake :instructions "i"}}])
+                         [{:command :start-job :job "u1" :unit "u" :spec {:executor :fake :instructions "i"}}])
         (testing "a turn the core runs is live, and is what is underway"
           (is (= {:live true :stalled false :paused false} (dissoc (status) :owed-by)))
-          (is (= {:source :core :activity :working :turn "u1" :unit "u"} (:doing (row))))
+          (is (= {:source :core :activity :working :job "u1" :unit "u"} (:doing (row))))
           (is (= :active (:engagement (row)))))
         (testing "a review's claim beside the running turn says what it is doing"
           (let [claim {:kind :design-round :run-id "r1"}]
@@ -370,9 +370,9 @@
               (is (= (assoc claim :source :claim) (:doing (work/workstream :brian ws-id)))
                   "and the pane says what the row says"))))
         (fake-core/seed! c :brian ws-id
-                         [{:command :record-outcome :turn "u1" :run 1 :outcome :completed}
-                          {:command :start-turn :turn "c1" :unit nil :spec {:executor :fake :instructions "i"}}
-                          {:command :record-outcome :turn "c1" :run 1 :outcome :asked
+                         [{:command :record-outcome :job "u1" :attempt 1 :outcome :completed}
+                          {:command :start-job :job "c1" :unit nil :spec {:executor :fake :instructions "i"}}
+                          {:command :record-outcome :job "c1" :attempt 1 :outcome :asked
                            :call {:id "call-1" :question "Ship it?" :explored "x" :options ["Yes" "No"]
                                   :recommendation "Yes"}}
                           {:command :raise-operator-ask :ask "a1" :binds #{"c1"}
@@ -698,9 +698,9 @@
         (is (not (:needs-you (first (work/list-workstreams :brian))))))
       (let [heard (vec (keys (:inbox (core-state c ws-id))))]
         (fake-core/seed! c :brian ws-id
-                         [{:command :start-turn :turn "c1" :unit nil :hears heard
+                         [{:command :start-job :job "c1" :unit nil :hears heard
                            :spec {:executor :fake :instructions "i"}}
-                          {:command :record-outcome :turn "c1" :run 1 :outcome :completed}]))
+                          {:command :record-outcome :job "c1" :attempt 1 :outcome :completed}]))
       (let [row (first (work/list-workstreams :brian))
             g   (first (work/gates :brian))]
         (testing "the conductor left it: a failure only the person clears, not a stall"
@@ -767,9 +767,9 @@
     (let [changed (atom [])
           opts    {:on-change #(swap! changed conj %)}
           msg     (fn [ws pos] {:ws ws :pos pos :state {:units {}} :awaiting []})]
-      (wcore/receive! (msg "run:p/review-queue-1" 1) opts false)
+      (wcore/receive! (msg "work:p/review-queue-1" 1) opts false)
       (wcore/receive! {:caught-up true :pos 1} opts false)
-      (wcore/receive! (msg "run:p/review-queue-1" 2) opts true)
+      (wcore/receive! (msg "work:p/review-queue-1" 2) opts true)
       (is (= {} (:ws @wcore/mirror)) "a run is no workstream, caught up or live")
       (is (= 2 (:pos @wcore/mirror)) "and the mirror moves past it all the same")
       (is (= [] @changed)))))
@@ -793,8 +793,8 @@
                          [{:command :record-provision-attempt :unit "u" :attempt "p1" :want :up}
                           {:command :record-provision-outcome :unit "u" :attempt "p1" :outcome :done :cwd "/w"}])
         (fake-core/seed! c :brian ws-id
-                         [{:command :start-turn :turn "c" :unit nil :spec {:executor :fake :instructions "i"}}
-                          {:command :record-outcome :turn "c" :run 1 :outcome :asked
+                         [{:command :start-job :job "c" :unit nil :spec {:executor :fake :instructions "i"}}
+                          {:command :record-outcome :job "c" :attempt 1 :outcome :asked
                            :call {:id "k" :question "q?"}}
                           {:command :raise-operator-ask :ask "a" :binds #{"c"}
                            :content {:question "q?" :explored "x" :options ["y" "n"] :recommendation "y"}}])
@@ -863,20 +863,20 @@
     (fn [c ws-id]
       (fake-core/seed! c :brian ws-id
                        [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
-                        {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "i"}}
-                        {:command :record-stuck :turn "t" :run 1 :reason :settled}])
+                        {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}
+                        {:command :record-stuck :job "t" :attempt 1 :reason :settled}])
       (swap! (:states c) update (wcore/ws-key :brian ws-id) assoc :closed? true)
       (let [row (first (work/list-workstreams :brian))]
         (is (= :in-progress (:stage row)) "in a band the board draws, not :done")
         (is (get-in row [:status :stuck]))
         (is (= [ws-id] (map :ws-id (get (work/grouped :brian) :in-progress)))))
       (testing "and once its exit is recorded it settles"
-        (fake-core/seed! c :brian ws-id [{:command :record-outcome :turn "t" :run 1 :outcome :completed}])
+        (fake-core/seed! c :brian ws-id [{:command :record-outcome :job "t" :attempt 1 :outcome :completed}])
         (is (= :done (:stage (first (work/list-workstreams :brian)))))))))
 
 (deftest a-reaction-waits-only-on-the-asks-that-hold-its-unit
   (let [st (fn [ask] {:units {"u1" {:id "u1" :status :open} "u2" {:id "u2" :status :open}}
-                      :turns {"t1" {:id "t1" :unit "u1" :status :failed}}
+                      :jobs {"t1" {:id "t1" :unit "u1" :status :failed}}
                       :operator-asks {"a" (merge {:id "a" :status :open :binds #{}} ask)}})
         reading #(with-redefs [nido.coordinator.work.core/state (fn [_ _] (st %))]
                    (nido.coordinator.work/reaction-reading :brian {:kind :unit :ws-id "w" :unit "u1" :turn "t1"}))]

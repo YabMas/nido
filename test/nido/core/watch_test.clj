@@ -75,13 +75,13 @@
     (is (= :too-many-watches (refusal s {:command :set-watch :on {:kind :review-claim-free} :why "w" :by :person :now t0})))))
 
 (deftest a-core-decided-watch-fires-only-when-it-holds
-  (let [held (step! ws {:command :take-review-claim :run-id "r" :kind :diff-review :target nil :now t0 :lease-ms 1000})
+  (let [held (step! ws {:command :take-review-claim :loop "r" :kind :diff-review :target nil :now t0 :lease-ms 1000})
         s (watch held {:kind :review-claim-free})
         w (only-watch s)]
     (is (nil? (d/watch-fires s w (+ t0 1))) "the claim holds")
     (is (= :watch-does-not-hold (refusal s {:command :fire-watch :watch "w1" :how :fired :now (+ t0 1)})))
     (testing "released, it fires, and the conductor hears one item naming why"
-      (let [s2 (step! s {:command :release-review-claim :run-id "r"})
+      (let [s2 (step! s {:command :release-review-claim :loop "r"})
             f  (d/watch-fires s2 w (+ t0 2))]
         (is (= {:how :fired :observed {:review-claim :free}} f))
         (let [s3 (step! s2 {:command :fire-watch :watch "w1" :how :fired :now (+ t0 2)})]
@@ -129,7 +129,7 @@
 
 (deftest a-condition-naming-the-watching-workstream-is-decided-over-its-own-state
   (let [s (watch ws {:kind :review-claim-free :ws "nido/ws-me"} :watcher "nido/ws-me")
-        held (step! ws {:command :take-review-claim :run-id "r" :kind :diff-review :target nil :now t0 :lease-ms 1000})
+        held (step! ws {:command :take-review-claim :loop "r" :kind :diff-review :target nil :now t0 :lease-ms 1000})
         s2 (watch held {:kind :review-claim-free :ws "nido/ws-me"} :watcher "nido/ws-me")]
     (is (= {:kind :review-claim-free} (:on (only-watch s))))
     (is (= :watch-does-not-hold (refusal s2 {:command :fire-watch :watch "w1" :how :fired :observer :core
@@ -206,7 +206,7 @@
       (is (= :too-many-watches (refusal s {:command :retry-provision :unit "u" :now t0}))))))
 
 (deftest next-due-is-the-earliest-moment-no-commit-announces
-  (let [held (step! ws {:command :take-review-claim :run-id "r" :kind :diff-review :target nil :now t0 :lease-ms 500})
+  (let [held (step! ws {:command :take-review-claim :loop "r" :kind :diff-review :target nil :now t0 :lease-ms 500})
         s    (-> held
                  (watch {:kind :review-claim-free})
                  (watch {:kind :time :at (+ t0 300)} :lapse-ms 10000))

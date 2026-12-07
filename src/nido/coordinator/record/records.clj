@@ -96,12 +96,13 @@
    after them hold at least what each summary had seen, so a summary that says a run is done is
    never paired with records from before it finished."
   [project]
-  (let [summaries (client/value! (client/runs project) :runs)
-        held      (client/value! (client/prefix-records (client/run-key project "")) :streams)]
+  (let [summaries (client/value! (client/units-of-work project) :units-of-work)
+        held      (client/value! (client/prefix-records (client/unit-of-work-key project "")) :streams)]
     (->> summaries
          (mapv (fn [[id sm]]
-                 (let [k (client/run-key project id)]
-                   (assoc (dissoc sm :records) :id id :key k
+                 (let [k (client/unit-of-work-key project id)]
+                   ;; the core names a run's identity :unit-of-work; its readers here read it as :run
+                   (assoc (dissoc sm :records :unit-of-work) :run (:unit-of-work sm) :id id :key k
                           :records (into [] (keep parse) (get held k)))))))))
 
 (defn- once-in
@@ -130,12 +131,12 @@
    and its `:turns`, each turn's id and status as the core holds it — :running, :asked, or the
    outcome it ended with. A run's summary carries no turn. Throws when the core is unreachable."
   [project]
-  (let [prefix (client/run-key project "")
-        summaries (client/value! (client/runs project) :runs)
+  (let [prefix (client/unit-of-work-key project "")
+        summaries (client/value! (client/units-of-work project) :units-of-work)
         states (client/value! (client/states prefix) :states)]
     (vec (for [[id sm] (sort-by key summaries)]
-           {:id id :run (:run sm) :status (:status sm)
-            :turns (->> (vals (:turns (get states (str prefix id)))) (sort-by :id)
+           {:id id :run (:unit-of-work sm) :status (:status sm)
+            :turns (->> (vals (:jobs (get states (str prefix id)))) (sort-by :id)
                         (mapv (fn [{:keys [id status]}] {:id id :status status})))}))))
 
 (def ^{:doc "What precedes the holder in the name of an archive journal: `archive/<holder>`."}
@@ -187,19 +188,19 @@
   o)
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :int]} append-to-run!
-  "Append record `r` to run `run-key`, answering its seq. Throws when it fails its kind's schema,
-   when the run is over (`:run-is-over` — its unit finished, and what it did is closed), or when
+  "Append record `r` to run `unit-of-work-key`, answering its seq. Throws when it fails its kind's schema,
+   when the run is over (`:unit-of-work-is-over` — its unit finished, and what it did is closed), or when
    another append keeps landing first."
-  [run-key r]
+  [unit-of-work-key r]
   (let [r (stamped r)]
    (loop [tries 5]
-    (let [n (client/value! (client/record-count run-key) :count)
-          o (outcome! (client/append-record! run-key (str "rec/" run-key "/" (random-uuid)) r n))]
+    (let [n (client/value! (client/record-count unit-of-work-key) :count)
+          o (outcome! (client/append-record! unit-of-work-key (str "rec/" unit-of-work-key "/" (random-uuid)) r n))]
       (cond
         (:events o) (inc n)
         (and (= :stale (get-in o [:refused :reason])) (> tries 1)) (recur (dec tries))
         :else (throw (ex-info (str "run record refused: " (pr-str (:refused o (:error o))))
-                              {:run run-key :record (:kind r) :outcome o})))))))
+                              {:run unit-of-work-key :record (:kind r) :outcome o})))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :any] :any]} decide-and-append!
   "Append to journal `k` what `decide` makes of the journal's records as they stand, ordered against
@@ -286,7 +287,7 @@
     (refused! "loop open" k
               (client/command! k (str "open/" k)
                                {:command :open-loop
-                                :loop (cond-> {:run-id run-id :project (name project) :ws ws
+                                :loop (cond-> {:id run-id :project (name project) :ws ws
                                                :kind kind :target target}
                                         started-at (assoc :started-at started-at)
                                         pid        (assoc :pid pid))}))
@@ -347,7 +348,7 @@
   "The loop stream whose run is `run-id`, whatever its project, as [core-key summary], or nil
    when the core holds none. Throws when the core is unreachable."
   [run-id]
-  (some (fn [[k sm]] (when (= run-id (get-in sm [:loop :run-id])) [k sm])) (all-loops)))
+  (some (fn [[k sm]] (when (= run-id (get-in sm [:loop :id])) [k sm])) (all-loops)))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :string [:vector :map]]]]} within-run
   "Run `run-id` when it ran inside another review loop — a baseline re-survey inside a design
@@ -392,7 +393,7 @@
         o (client/command! k (str "import/" k "/" (random-uuid))
                            (cond-> {:command :import-loop
                                     :loop (assoc (select-keys ident [:ws :kind :target :started-at])
-                                                 :run-id run-id :project (name project))
+                                                 :id run-id :project (name project))
                                     :records (vec rs) :status status :at at}
                              rounds (assoc :rounds rounds)))]
     (cond

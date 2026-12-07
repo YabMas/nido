@@ -51,7 +51,7 @@
                                           :at "2026-06-30T14:00:02Z"}
                                          {:kind :phase-started :iter 1 :phase :judge
                                           :at "2026-06-30T14:00:03Z"}]]))
-                records/loop-of    (fn [k] (when (= "loop:nido/r" k) {:loop {:run-id "r"}}))]
+                records/loop-of    (fn [k] (when (= "loop:nido/r" k) {:loop {:id "r"}}))]
     (let [{:keys [within-run report]} (frontend/nested-report "r-resurvey-1")]
       (is (= "r" within-run) "named by the enclosing loop's run, read off its stream")
       (is (= 1 (count (:rounds report))) "its own rounds, folded alone"))

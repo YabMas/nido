@@ -556,7 +556,7 @@
     (vec (for [proj filed
                [k st] (sort-by key (core-client/value! (core-client/project-states proj {:open? true}) :states))
                :when (and (core-client/workstream-key? k) (not (:closed? st)) (not (:discarded? st))
-                          (nil? (:run st)) (nil? (:journal st)) (nil? (:loop st)))
+                          (nil? (:unit-of-work st)) (nil? (:journal st)) (nil? (:loop st)))
                :let [units (for [u (sort-by :id (vals (:units st)))
                                  :when (and (= :open (:status u)) (= p (str (:project u))))]
                              {:unit (:id u)
@@ -723,7 +723,7 @@
    `held-pass!` releases one."
   [env triggers-by-project]
   (cond
-    (#{:ship :submit-run :execute-run :resume-turn} (:type env))
+    (#{:ship :submit-run :execute-run :resume-job} (:type env))
     (warn "dropping a " (name (:type env)) " envelope: the core runs turns now")
 
     ;; Under a write key of the fire's identity, as a Lane consumer runs: every workstream write

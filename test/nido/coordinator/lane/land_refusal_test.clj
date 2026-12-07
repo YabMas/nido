@@ -204,7 +204,7 @@
     (is (re-find #"land:check REFUSED · no-design" b) "the refusal's words")
     (is (re-find #"worked only once the design clears" b))
     (is (not (re-find #"Owed now: clear the refused landing" b)) "no unit is directed to clear it")
-    (is (not (re-find #"start_unit_turn on the open unit" b)) "nor to land it, whatever the Land")))
+    (is (not (re-find #"start_unit_job on the open unit" b)) "nor to land it, whatever the Land")))
 
 ;; A Land pressed at the third refusal in a row, made with no grant held, gives the core its
 ;; grant while the pipeline still owes :answer-refusal. The brief that tells the conductor of that
@@ -221,10 +221,10 @@
         b     (buffer/brief "brian/ws-x" state [{:kind :landing-granted}] owed)]
     (is (re-find #"the person pressed Land" b) "the Land is told")
     (is (re-find #"Direct no unit" b) "the refusal's direction holds")
-    (is (not (re-find #"start_unit_turn on the open unit" b)) "and no landing is directed beside it"))
+    (is (not (re-find #"start_unit_job on the open unit" b)) "and no landing is directed beside it"))
   (testing "with no refusal standing, a Land directs the landing"
     (let [b (buffer/brief "brian/ws-x" {:ledger [{:seq 1 :kind :pr-opened}]} [{:kind :landing-granted}] nil)]
-      (is (re-find #"start_unit_turn on the open unit" b)))))
+      (is (re-find #"start_unit_job on the open unit" b)))))
 
 ;; ── what the person sees ────────────────────────────────────────────────────
 

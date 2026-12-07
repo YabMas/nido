@@ -10,24 +10,25 @@
    was of."
   (:require
    [clojure.string :as str]
+   [nido.core.client :as core]
    [nido.coordinator.lane.restore :as restore]
    [nido.coordinator.source.start-failures :as start-failures]
    [nido.platform.task-args :as task-args]
    [nido.session.failure :as failure]))
 
-(defn- run-key-of
-  "The core key of the recovery run a verb acts for — `run:<project>/<id>` — or nil when nothing
+(defn- unit-of-work-key-of
+  "The core key of the recovery run a verb acts for — `work:<project>/<id>` — or nil when nothing
    names one."
   [opts]
   (or (when-let [id (some-> (:run opts) str)]
         (when-let [r (some #(when (= id (:ws-id %)) %) (start-failures/recoveries))]
-          (str "run:" (name (:project r)) "/" id)))
+          (core/unit-of-work-key (:project r) id)))
       (not-empty (System/getenv "NIDO_CORE_RUN"))))
 
 (defn- project-of-key
-  "The project a run key `run:<project>/<id>` is filed under."
-  [run-key]
-  (keyword (second (re-find #"^run:([^/]+)/" (str run-key)))))
+  "The project a UnitOfWork key `work:<project>/<id>` is filed under."
+  [unit-of-work-key]
+  (some-> (core/key-project (str unit-of-work-key)) keyword))
 
 (defn- indent [s prefix]
   (->> (str/split-lines (str s)) (map #(str prefix %)) (str/join "\n")))
@@ -95,12 +96,12 @@
    refusal or when a failure was not restored."
   [& args]
   (let [[_ opts] (task-args/split-args args)
-        run-key  (run-key-of opts)]
-    (if-not run-key
+        unit-of-work-key  (unit-of-work-key-of opts)]
+    (if-not unit-of-work-key
       (do (println "restore REFUSED · no recovery run: pass :run <id>, or call it from the run's own turn")
           1)
       (try
-        (let [{:keys [outcomes settled?]} (restore/restore! (project-of-key run-key) run-key)]
+        (let [{:keys [outcomes settled?]} (restore/restore! (project-of-key unit-of-work-key) unit-of-work-key)]
           (if (empty? outcomes)
             (println "restore · nothing owed for this cause")
             (doseq [{:keys [failure outcome continuation failure-left note]} outcomes]

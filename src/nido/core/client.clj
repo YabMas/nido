@@ -25,24 +25,25 @@
   [project ws-id]
   (str (name project) "/" ws-id))
 
-(def ^:private run-prefix "run:")
+(def ^:private unit-of-work-prefix "work:")
 
-(defn ^{:malli/schema [:=> [:cat :any :string] :string]} run-key
-  "The core's name for run `run-id` of `project`. What precedes its slash is `run:<project>`, which
-   is no project: every read of a project's workstreams passes it by."
-  [project run-id]
-  (str run-prefix (name project) "/" run-id))
+(defn ^{:malli/schema [:=> [:cat :any :string] :string]} unit-of-work-key
+  "The core's name for UnitOfWork `id` of `project` that has no workstream — one fire of a :run?
+   trigger. What precedes its slash is `work:<project>`, which is no project: every read of a
+   project's workstreams passes it by."
+  [project id]
+  (str unit-of-work-prefix (name project) "/" id))
 
-(defn ^{:malli/schema [:=> [:cat :any] :boolean]} run-key?
-  "Whether `k` names a run rather than a workstream."
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} unit-of-work-key?
+  "Whether `k` names a UnitOfWork with no workstream rather than a workstream."
   [k]
-  (str/starts-with? (str k) run-prefix))
+  (str/starts-with? (str k) unit-of-work-prefix))
 
 (def ^:private journal-prefix "journal:")
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :string]} journal-key
   "The core's name for journal `jname` of `project`: `journal:<project>/<name>`, which no read of a
-   project's workstreams or runs returns."
+   project's workstreams or units of work returns."
   [project jname]
   (str journal-prefix (name project) "/" jname))
 
@@ -52,7 +53,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :any :string] :string]} loop-key
   "The core's name for review loop `run-id` of `project`: `loop:<project>/<run-id>`, which no read
-   of a project's workstreams, runs or journals returns."
+   of a project's workstreams, units of work or journals returns."
   [project run-id]
   (str loop-prefix (name project) "/" run-id))
 
@@ -62,27 +63,26 @@
   (str/starts-with? (str k) loop-prefix))
 
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]} workstream-key?
-  "Whether `k` names a workstream — neither a run, a journal nor a loop."
+  "Whether `k` names a workstream — neither a UnitOfWork with no workstream, a journal nor a loop."
   [k]
-  (not (or (run-key? k) (loop-key? k) (str/starts-with? (str k) journal-prefix))))
+  (not (or (unit-of-work-key? k) (loop-key? k) (str/starts-with? (str k) journal-prefix))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :string :string]]]} split-key
-  "[project ws-id] of a core workstream key, or nil when it is not one — a run's or a journal's
+  "[project ws-id] of a core workstream key, or nil when it is not one — a UnitOfWork's or a journal's
    key is not."
   [k]
   (let [i (str/index-of (str k) "/")]
     (when (and i (pos? i) (workstream-key? k)) [(subs k 0 i) (subs k (inc i))])))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} key-project
-  "The project any core key names — a workstream's `<project>/<id>`, a run's `run:<project>/<id>`
+  "The project any core key names — a workstream's `<project>/<id>`, a UnitOfWork's `work:<project>/<id>`
    a review loop's `loop:<project>/<run-id>` or a journal's `journal:<project>/<name>` — or nil
    when it names none."
   [k]
   (let [k (str k)
-        k (cond (run-key? k)                        (subs k (count run-prefix))
-                (str/starts-with? k loop-prefix)    (subs k (count loop-prefix))
-                (str/starts-with? k journal-prefix) (subs k (count journal-prefix))
-                :else                               k)
+        ;; every kind of stream but a workstream prefixes its key with its kind (`work:`,
+        ;; `loop:`, `journal:`) — a key a stream had before the factory vocabulary included
+        k (str/replace-first k #"^[a-z]+:" "")
         i (str/index-of k "/")]
     (when (and i (pos? i)) (subs k 0 i))))
 
@@ -259,7 +259,7 @@
 ;; ── reads and commands ───────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat] ReadReply]} workstreams
-  "{:workstreams [key …]}: the key of every workstream, run and journal the core holds, whatever
+  "{:workstreams [key …]}: the key of every workstream, UnitOfWork and journal the core holds, whatever
    project it names and whether or not that project is still registered — or `Unavailable`."
   []
   (request! {:op :workstreams}))
@@ -296,15 +296,15 @@
   (let [r (request! {:op :stamps :project (name project)})]
     (if (unavailable? r) r (update r :stamps #(or % {})))))
 
-(defn ^{:malli/schema [:=> [:cat :any] ReadReply]} runs
-  "{:runs {run-id summary}} for every run of `project`, each its `nido.core.domain/summary` —
-   identity under :run, :status, :detail — or `Unavailable`."
+(defn ^{:malli/schema [:=> [:cat :any] ReadReply]} units-of-work
+  "{:units-of-work {id summary}} for every UnitOfWork with no workstream of `project`, each its
+   `nido.core.domain/summary` — identity under :unit-of-work, :status, :detail — or `Unavailable`."
   [project]
-  (let [prefix (run-key project "")
-        r (request! {:op :summaries :project (str run-prefix (name project))})]
+  (let [prefix (unit-of-work-key project "")
+        r (request! {:op :summaries :project (str unit-of-work-prefix (name project))})]
     (if (unavailable? r)
       r
-      {:runs (into {} (map (fn [[k sm]] [(subs k (count prefix)) sm])) (:summaries r))})))
+      {:units-of-work (into {} (map (fn [[k sm]] [(subs k (count prefix)) sm])) (:summaries r))})))
 
 (defn ^{:malli/schema [:=> [:cat :any] ReadReply]} loops
   "{:loops {run-id summary}} for every review loop of `project`, each its
@@ -413,10 +413,10 @@
         (recur (dec tries))
         o))))
 
-;; ── records: what a run did, and journals ────────────────────────────────────
+;; ── records: what a UnitOfWork did, and journals ────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :string [:? :map]] ReadReply]} records
-  "{:records [record …]} of the run, journal or loop `k`, in append order, each with its `:seq` —
+  "{:records [record …]} of the UnitOfWork, journal or loop `k`, in append order, each with its `:seq` —
    empty for a stream that holds none — or `Unavailable`. `opts` narrows them: `:from`/`:to` a seq
    range, `:kinds` the kinds kept. Read from the store's records table, never from a state."
   ([k] (records k {}))
@@ -444,13 +444,13 @@
      (if (unavailable? r) r (update r :streams #(or % {}))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :map :int] CommandOutcome]} append-record!
-  "Append `record` ({:kind k …}) to the run or journal `k` under `key`, having read `after` of its
+  "Append `record` ({:kind k …}) to the UnitOfWork or journal `k` under `key`, having read `after` of its
    records. A journal not yet opened is opened first, named by its key. Answers the outcome:
    refused `:stale` with the seq it holds when another append got there first — read again and
-   decide again, never resend — and `:run-is-over` on a run whose unit finished."
+   decide again, never resend — and `:unit-of-work-is-over` on a UnitOfWork whose unit finished."
   [k key record after]
   (let [o (command! k key {:command :append-record :record record :after after})]
-    (if (and (= :records-are-a-journals-or-a-runs (get-in o [:refused :reason]))
+    (if (and (= :not-a-record-stream (get-in o [:refused :reason]))
              (str/starts-with? k journal-prefix))
       (let [[project jname] (str/split (subs k (count journal-prefix)) #"/" 2)]
         (command! k (str "open/" k) {:command :open-journal :journal {:project project :name jname}})

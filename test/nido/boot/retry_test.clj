@@ -56,13 +56,13 @@
 (defn- end-turn!
   "Run the reaction's awaited turn to `outcome`, starting it when the core has not."
   [c {:keys [kind ws-id unit run-id turn]} outcome]
-  (let [k    (if (= :run kind) (core-client/run-key :brian run-id) (wcore/ws-key :brian ws-id))
+  (let [k    (if (= :run kind) (core-client/unit-of-work-key :brian run-id) (wcore/ws-key :brian ws-id))
         u    (if (= :run kind) run-id unit)
         st   (get @(:states c) k)
-        spec (or (get-in st [:turns turn :spec]) {:executor :claude :instructions "go"})]
-    (step! c k u (concat (when-not (get-in st [:turns turn])
-                           [{:command :start-turn :turn turn :unit u :spec spec}])
-                         [{:command :record-outcome :turn turn :outcome outcome}]))))
+        spec (or (get-in st [:jobs turn :spec]) {:executor :claude :instructions "go"})]
+    (step! c k u (concat (when-not (get-in st [:jobs turn])
+                           [{:command :start-job :job turn :unit u :spec spec}])
+                         [{:command :record-outcome :job turn :outcome outcome}]))))
 
 (defn- the-record [] (first (retry/records)))
 
@@ -72,7 +72,7 @@
     (#'retry/update-record! (:project r) (:trigger r) (:identity r)
                             #(cond-> % (:due-at %) (assoc :due-at "2000-01-01T00:00:00Z")))))
 
-(defn- turns-of [c k] (set (keys (:turns (get @(:states c) k)))))
+(defn- turns-of [c k] (set (keys (:jobs (get @(:states c) k)))))
 
 (deftest a-failed-reaction-is-attempted-again-while-its-event-stays-admitted-once
   (with-home
@@ -300,7 +300,7 @@
                             :event-id event-id :payload {:id "BR-9" :title "Crash"}}))
 
 (defn- unit-turns [c ws-id unit]
-  (->> (vals (:turns (get @(:states c) (wcore/ws-key :brian ws-id))))
+  (->> (vals (:jobs (get @(:states c) (wcore/ws-key :brian ws-id))))
        (filter #(= unit (:unit %))) (map :id) set))
 
 (deftest a-real-change-takes-over-a-retry-while-the-older-triage-is-open-and-idle
@@ -642,10 +642,10 @@
             k (wcore/ws-key :brian (:id w))
             spec {:executor :claude :instructions "go"}]
         (fake-core/seed! c :brian (:id w) [{:command :open-unit :unit "u1" :project "brian" :goal "g"}])
-        (step! c k "u1" [{:command :start-turn :turn "t1" :unit "u1" :spec spec}
-                         {:command :record-outcome :turn "t1" :outcome :failed}
-                         {:command :start-turn :turn "t2" :unit "u1" :spec spec}
-                         {:command :record-outcome :turn "t2" :outcome :completed}])
+        (step! c k "u1" [{:command :start-job :job "t1" :unit "u1" :spec spec}
+                         {:command :record-outcome :job "t1" :outcome :failed}
+                         {:command :start-job :job "t2" :unit "u1" :spec spec}
+                         {:command :record-outcome :job "t2" :outcome :completed}])
         (let [reading (work/reaction-reading :brian {:kind :unit :ws-id (:id w) :unit "u1" :turn "t1"})]
           (is (:idle? reading))
           (is (= :completed (:outcome reading))
@@ -710,7 +710,7 @@
           (intake/retry-pass! (tbp (assoc watched-run :session-name-prefix "other-")))
           (is (= 1 (:attempts (the-record))))
           (is (= planned (:run-id (:target (the-record)))))
-          (is (some? (:run (:state (wcore/request! {:op :state :ws (core-client/run-key :brian planned)}))))
+          (is (some? (:unit-of-work (:state (wcore/request! {:op :state :ws (core-client/unit-of-work-key :brian planned)}))))
               "the run started is the one it recorded, not one the current prefix names"))))))
 
 (deftest a-fire-the-core-committed-nothing-for-is-dispatched-again
@@ -732,11 +732,11 @@
         (with-redefs [retry/arm! (fn [& _] (throw (ex-info "stopped" {})))]
           (intake/dispatch-claims! t))
         (let [[[k st]] (seq @(:states c))
-              admitted (get-in st [:run :id])]
+              admitted (get-in st [:unit-of-work :id])]
           (is (some? admitted) "the run was admitted before the stop")
           (is (nil? (the-record)))
           ;; The trigger's prefix changed while the host was down.
           (intake/dispatch-claims! (tbp (assoc watched-run :session-name-prefix "other-")))
           (is (= admitted (:run-id (:target (the-record)))) "armed on the run its key admitted")
           (is (= 1 (count @(:states c))) "no second run")
-          (is (= (str "run:brian/" admitted) k)))))))
+          (is (= (str "work:brian/" admitted) k)))))))

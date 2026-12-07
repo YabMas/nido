@@ -175,7 +175,7 @@
    it. Throws when the core cannot be reached."
   [run-id]
   (when-let [[k events] (records/within-run run-id)]
-    {:within-run (or (get-in (records/loop-of k) [:loop :run-id]) k)
+    {:within-run (or (get-in (records/loop-of k) [:loop :id]) k)
      :report     (fold-records nil events)}))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]}

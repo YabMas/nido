@@ -60,28 +60,28 @@
                                   (catch java.sql.SQLException _ true)))]
       (jdbc/execute! c ["INSERT INTO units(ws,id,status,held) VALUES ('w','u','open',0)"])
       (jdbc/execute! c ["INSERT INTO units(ws,id,status,held) VALUES ('w','h','open',1)"])
-      (jdbc/execute! c ["INSERT INTO turns(ws,id,unit,status,call_id) VALUES ('w','t1','u','asked','c1')"])
-      (testing "two active turns on one unit"
-        (is (refused? ["INSERT INTO turns(ws,id,unit,status) VALUES ('w','t2','u','running')"])))
-      (testing "an asked turn without its call, and a call on a turn not asked"
-        (is (refused? ["INSERT INTO turns(ws,id,unit,status) VALUES ('w','t3',NULL,'asked')"]))
-        (is (refused? ["INSERT INTO turns(ws,id,unit,status,call_id) VALUES ('w','t4',NULL,'running','c')"])))
-      (testing "two running conductor turns"
-        (jdbc/execute! c ["INSERT INTO turns(ws,id,unit,status) VALUES ('w','k1',NULL,'running')"])
-        (is (refused? ["INSERT INTO turns(ws,id,unit,status) VALUES ('w','k2',NULL,'running')"])))
-      (testing "an active turn on a held unit"
-        (is (refused? ["INSERT INTO turns(ws,id,unit,status) VALUES ('w','t5','h','running')"])))
-      (testing "an open ask binding a turn that is not asked, or a call bound twice"
+      (jdbc/execute! c ["INSERT INTO jobs(ws,id,unit,status,call_id) VALUES ('w','t1','u','asked','c1')"])
+      (testing "two active jobs on one unit"
+        (is (refused? ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','t2','u','running')"])))
+      (testing "an asked job without its call, and a call on a job not asked"
+        (is (refused? ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','t3',NULL,'asked')"]))
+        (is (refused? ["INSERT INTO jobs(ws,id,unit,status,call_id) VALUES ('w','t4',NULL,'running','c')"])))
+      (testing "two running conductor jobs"
+        (jdbc/execute! c ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','k1',NULL,'running')"])
+        (is (refused? ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','k2',NULL,'running')"])))
+      (testing "an active job on a held unit"
+        (is (refused? ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','t5','h','running')"])))
+      (testing "an open ask binding a job that is not asked, or a call bound twice"
         (jdbc/execute! c ["INSERT INTO operator_asks(ws,id,status) VALUES ('w','a1','open')"])
         (jdbc/execute! c ["INSERT INTO operator_asks(ws,id,status) VALUES ('w','a2','open')"])
-        (is (refused? ["INSERT INTO ask_binds(ws,ask,turn) VALUES ('w','a1','k1')"]))
-        (jdbc/execute! c ["INSERT INTO ask_binds(ws,ask,turn) VALUES ('w','a1','t1')"])
-        (is (refused? ["INSERT INTO ask_binds(ws,ask,turn) VALUES ('w','a2','t1')"])))
-      (testing "an open ask concerning a unit with a running turn, seen at commit"
+        (is (refused? ["INSERT INTO ask_jobs(ws,ask,job) VALUES ('w','a1','k1')"]))
+        (jdbc/execute! c ["INSERT INTO ask_jobs(ws,ask,job) VALUES ('w','a1','t1')"])
+        (is (refused? ["INSERT INTO ask_jobs(ws,ask,job) VALUES ('w','a2','t1')"])))
+      (testing "an open ask concerning a unit with a running job, seen at commit"
         (let [bad (-> d/empty-state
                       (assoc-in [:units "u"] {:id "u" :status :open :held? false :unknowns #{}})
-                      (assoc-in [:turns "t1"] {:id "t1" :unit "u" :status :running})
-                      (assoc-in [:turns "t2"] {:id "t2" :unit nil :status :asked :call {:id "c"}})
+                      (assoc-in [:jobs "t1"] {:id "t1" :unit "u" :status :running})
+                      (assoc-in [:jobs "t2"] {:id "t2" :unit nil :status :asked :call {:id "c"}})
                       (assoc-in [:operator-asks "a"] {:id "a" :binds #{"t2"} :concerns "u" :status :open}))]
           (is (thrown? Exception (store/commit! s [{:key "k" :ws "w2" :outcome {} :state bad
                                                    :events [{:event :x}]}]))))))))
@@ -90,12 +90,12 @@
   (with-store [s]
     (commit-command! s "ws1" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
     (let [bad (-> (store/state s "ws1")
-                  (assoc-in [:turns "t1"] {:id "t1" :unit "u" :status :running})
-                  (assoc-in [:turns "t2"] {:id "t2" :unit "u" :status :running}))]
+                  (assoc-in [:jobs "t1"] {:id "t1" :unit "u" :status :running})
+                  (assoc-in [:jobs "t2"] {:id "t2" :unit "u" :status :running}))]
       (is (thrown? Exception
                    (store/commit! s [{:key "k2" :ws "ws1" :outcome {} :state bad
-                                      :events [{:event :turn-started :turn "t1" :unit "u"}
-                                               {:event :turn-started :turn "t2" :unit "u"}]}])))
+                                      :events [{:event :job-started :job "t1" :unit "u"}
+                                               {:event :job-started :job "t2" :unit "u"}]}])))
       (is (= 1 (store/position s)) "no event of the refused batch was written")
       (is (nil? (store/command-outcome s "k2")))
       (is (empty? (store/verify s))))))
@@ -236,7 +236,7 @@
     ;; A store created before a unit could finish: its units CHECK names no 'finished'.
     (store/close (store/open path))
     (with-open [c (jdbc/get-connection {:dbtype "sqlite" :dbname path})]
-      (jdbc/execute! c ["DROP TRIGGER held_unit_runs_nothing"])
+      (jdbc/execute! c ["DROP TRIGGER held_unit_runs_no_job"])
       (jdbc/execute! c ["DROP TABLE units"])
       (jdbc/execute! c [(str "CREATE TABLE units(ws TEXT NOT NULL, id TEXT NOT NULL,"
                              " status TEXT NOT NULL CHECK (status IN ('open','merged','retracted')),"
@@ -254,7 +254,7 @@
         (testing "the held-unit trigger stands again"
           (is (thrown? Exception
                        (do (jdbc/execute! (:conn s) ["INSERT INTO units(ws,id,status,held) VALUES ('w','h','open',1)"])
-                           (jdbc/execute! (:conn s) ["INSERT INTO turns(ws,id,unit,status) VALUES ('w','t','h','running')"])))))
+                           (jdbc/execute! (:conn s) ["INSERT INTO jobs(ws,id,unit,status) VALUES ('w','t','h','running')"])))))
         (finally (store/close s))))))
 
 (deftest a-record-is-kept-by-stream-and-seq-in-the-commit-that-appends-it
@@ -364,3 +364,54 @@
            (is (= {:dir (str b "/runs/r")} (store/command-outcome s "k")))
            (is (= (str "see " a "/runs/r") (:goal (first (store/events s "p/w")))) "a path inside prose is kept as written")
            (finally (store/close s))))))
+
+(deftest a-store-written-before-the-factory-vocabulary-folds-in-todays-names
+  ;; history-folds, legacy-names-upcast: events committed under the old names — a turn, its runs,
+  ;; a run stream, a review claim's :run-id — fold into Jobs, Attempts and a UnitOfWork with no
+  ;; workstream, and the events table is never rewritten.
+  (let [path (str (temp-dir) "/core.db")
+        legacy [["p/ws" {:event :workstream-created :identity {:project :p :created-at "t"}}]
+                ["p/ws" {:event :unit-opened :unit "u" :project "p" :goal "g" :first-turn {:spec {:instructions "go"}}}]
+                ["p/ws" {:event :turn-started :turn "t1" :unit nil :spec {:instructions "c"} :hears []}]
+                ["p/ws" {:event :turn-asked :turn "t1" :call {:id "c1" :question "Go?"}}]
+                ["p/ws" {:event :call-answered :turn "t1" :answer "yes"}]
+                ["p/ws" {:event :turn-resumed :turn "t1"}]
+                ["p/ws" {:event :turn-stuck :turn "t1" :run 2 :reason :deadline}]
+                ["p/ws" {:event :review-claim-taken :claim {:run-id "r9" :kind :diff-review :target nil :lease-until 10}}]
+                ["run:p/r1" {:event :run-started :run {:id "r1" :project "p" :goal "g"} :spec {:instructions "x"}}]
+                ["loop:p/l1" {:event :loop-opened :loop {:run-id "l1" :project "p" :ws "p/ws" :kind :diff-review}}]]]
+    (store/close (store/open path))
+    (with-open [c (jdbc/get-connection {:dbtype "sqlite" :dbname path})]
+      ;; the projection tables a store of the old vocabulary held, and its events as committed
+      (jdbc/execute! c ["CREATE TABLE turns(ws TEXT, id TEXT)"])
+      (jdbc/execute! c ["CREATE TABLE ask_binds(ws TEXT, ask TEXT, turn TEXT)"])
+      (doseq [[ws e] legacy]
+        (jdbc/execute! c ["INSERT INTO events(ws,cmd_key,data) VALUES (?,?,?)" ws "k" (pr-str e)])))
+    (let [raw (fn [s] (jdbc/execute! (:conn s) ["SELECT ws, data FROM events ORDER BY pos"]
+                                     {:builder-fn next.jdbc.result-set/as-unqualified-maps}))
+          s (store/open path)]
+      (try
+        (testing "the old projection tables are gone, and every stream reads in today's names"
+          (is (nil? (jdbc/execute-one! (:conn s) ["SELECT 1 FROM sqlite_master WHERE name = 'turns'"])))
+          (let [st (store/state s "p/ws")]
+            (is (= {:attempt 2 :reason :deadline} (get-in st [:jobs "t1" :stuck])))
+            (is (= 2 (get-in st [:jobs "t1" :attempt])) "a turn's runs are its Job's Attempts")
+            (is (= {:spec {:instructions "go"}} (get-in st [:units "u" :first-job])))
+            (is (= "r9" (get-in st [:review-claim :loop])))
+            (is (nil? (:turns st))))
+          (is (= ["loop:p/l1" "p/ws" "work:p/r1"] (store/workstreams s)) "a run stream is a UnitOfWork's")
+          (is (= "r1" (get-in (store/state s "work:p/r1") [:unit-of-work :id])))
+          (is (= "l1" (get-in (store/state s "loop:p/l1") [:loop :id])))
+          (is (= :unit-of-work-started (:event (first (store/events s "work:p/r1"))))))
+        (testing "the history is never rewritten"
+          (is (= (mapv (fn [[ws e]] {:ws ws :data (pr-str e)}) legacy) (raw s))))
+        (testing "a stream keeps its history whole as it goes on under today's key"
+          (store/commit! s [{:key "k2" :ws "work:p/r1"
+                             :events [{:event :record-appended :record {:kind :note} :seq 1}]
+                             :state (d/fold (conj (vec (store/events s "work:p/r1"))
+                                                  {:event :record-appended :record {:kind :note} :seq 1}))
+                             :outcome {:events 1}}])
+          (is (= 2 (count (store/events s "work:p/r1"))))
+          (is (= 1 (count (store/records s "work:p/r1")))))
+        (is (empty? (store/verify s)))
+        (finally (store/close s))))))

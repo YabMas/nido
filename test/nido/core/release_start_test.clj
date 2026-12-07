@@ -3,13 +3,13 @@
             [nido.core.release :as release]))
 
 (deftest a-start-takes-back-a-turn-running-on-a-closed-workstream
-  ;; A landing turn's own land:record closes its workstream while the turn still runs; a start
-  ;; that took back only open workstreams left that turn reading running forever.
-  (let [wss [{:ws "open-idle"      :state {:closed? false :turns {"t" {:status :completed :run 1 :exited 1}}}}
-             {:ws "open-running"   :state {:closed? false :turns {"t" {:status :running :run 1}}}}
-             {:ws "closed-running" :state {:closed? true  :turns {"t" {:status :completed :run 1 :exited 1}
-                                                                  "u" {:status :running :run 1}}}}
-             {:ws "closed-idle"    :state {:closed? true  :turns {}}}]]
+  ;; A landing job's own land:record closes its workstream while the job still runs; a start
+  ;; that took back only open workstreams left that job reading running forever.
+  (let [wss [{:ws "open-idle"      :state {:closed? false :jobs {"t" {:status :completed :attempt 1 :exited 1}}}}
+             {:ws "open-running"   :state {:closed? false :jobs {"t" {:status :running :attempt 1}}}}
+             {:ws "closed-running" :state {:closed? true  :jobs {"t" {:status :completed :attempt 1 :exited 1}
+                                                                  "u" {:status :running :attempt 1}}}}
+             {:ws "closed-idle"    :state {:closed? true  :jobs {}}}]]
     (is (= ["open-running" "closed-running"] (map :ws (#'release/with-running-turns wss))))))
 
 (def ^:private wss
@@ -43,10 +43,10 @@
 
 (deftest a-start-takes-back-a-run-the-store-cancelled-until-it-has-exited
   ;; A store-cancelled run lives on until its process ends; a start that took back only running
-  ;; turns left it unwatched, and its stuck mark standing forever.
-  (let [wss [{:ws "cancelled-live"   :state {:turns {"t" {:status :cancelled :ended-by :takeover :run 1}}}}
-             {:ws "cancelled-exited" :state {:turns {"t" {:status :cancelled :ended-by :takeover :run 1 :exited 1}}}}
-             {:ws "deadline"         :state {:turns {"t" {:status :cancelled :run 1 :exited 1}}}}]]
+  ;; jobs left it unwatched, and its stuck mark standing forever.
+  (let [wss [{:ws "cancelled-live"   :state {:jobs {"t" {:status :cancelled :ended-by :takeover :attempt 1}}}}
+             {:ws "cancelled-exited" :state {:jobs {"t" {:status :cancelled :ended-by :takeover :attempt 1 :exited 1}}}}
+             {:ws "deadline"         :state {:jobs {"t" {:status :cancelled :attempt 1 :exited 1}}}}]]
     (is (= ["cancelled-live"] (map :ws (#'release/with-running-turns wss))))))
 
 ;; ── the start sweep ──────────────────────────────────────────────────────────
@@ -87,8 +87,8 @@
   (let [f      (java.io.File/createTempFile "stopped" ".edn")
         sent   (atom [])
         submit (fn [c] (swap! sent conj c) (doto (promise) (deliver {:events []})))
-        claims [{:ws "p/live"     :state {:review-claim {:run-id "r1" :lease-until 1100}}}
-                {:ws "p/expired"  :state {:review-claim {:run-id "r2" :lease-until 900}}}
+        claims [{:ws "p/live"     :state {:review-claim {:loop "r1" :lease-until 1100}}}
+                {:ws "p/expired"  :state {:review-claim {:loop "r2" :lease-until 900}}}
                 {:ws "p/released" :state {}}]]
     (try
       (.delete f)

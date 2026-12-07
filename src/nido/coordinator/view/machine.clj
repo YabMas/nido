@@ -135,8 +135,9 @@
       (or (nil? n) (str/blank? turn))
       (unattributed "a run scope whose name holds no turn and run")
 
-      (str/starts-with? stream "run:")
-      (if-let [[p id] (split-once (subs stream 4) "/")]
+      ;; a scope named before the factory vocabulary carries the key's old prefix
+      (or (str/starts-with? stream "work:") (str/starts-with? stream "run:"))
+      (if-let [[p id] (split-once (subs stream (inc (str/index-of stream ":"))) "/")]
         {:lane :trigger-run :project p :trigger-run id :turn turn :run n}
         (unattributed (str "a run scope whose stream key " (pr-str stream) " names no trigger run")))
 

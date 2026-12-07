@@ -312,7 +312,7 @@
 (defn- waiting-first-turn
   "A store's open state holding unit `u` whose first turn has not started, its spec `spec`."
   [u spec]
-  {:units {u {:id u :status :open :first-turn {:spec spec}}} :turns {}})
+  {:units {u {:id u :status :open :first-job {:spec spec}}} :jobs {}})
 
 (deftest adopt-and-split-refuse-while-a-turn-queued-before-specs-kept-their-paths-waits
   (with-parent
@@ -328,7 +328,7 @@
         (testing "adopt"
           (let [exited (atom nil) asked (atom [])
                 states (fn [spec] (fn [k _] (swap! asked conj k)
-                                    {:states (if (= "run:nido" k) {"run:nido/review-analysis-1" (waiting-first-turn "review-analysis-1" spec)} {})}))
+                                    {:states (if (= "work:nido" k) {"work:nido/review-analysis-1" (waiting-first-turn "review-analysis-1" spec)} {})}))
                 run    (fn [spec]
                          (reset! exited nil)
                          (with-redefs [nc/machine                (constantly m)
@@ -343,9 +343,9 @@
                            (try [(with-out-str (nc/adopt)) @exited] (catch Exception e [(ex-message e) @exited]))))]
             (let [[out code] (run (legacy m))]
               (is (= 1 code))
-              (is (str/includes? out "run:nido/review-analysis-1 review-analysis-1")
+              (is (str/includes? out "work:nido/review-analysis-1 review-analysis-1")
                   "a legacy turn naming the home — a home whose path holds a space — refuses the adoption")
-              (is (some #{"nido" "run:nido"} @asked))
+              (is (some #{"nido" "work:nido"} @asked))
               (is (not (fs/exists? (clutch/clutches-file m))) "nothing registered")
               (is (fs/exists? (fs/path m "projects.edn")) "nothing moved"))
             (let [[out _] (run (kept m))]
@@ -361,7 +361,7 @@
                           intake/sources-for (constantly [])
                           nc/with-store-served (fn [_ f] (f))
                           sf/recoveries (constantly [])
-                          nido.core.client/runs (fn [_] {:runs {}})
+                          nido.core.client/units-of-work (fn [_] {:units-of-work {}})
                           nido.core.client/project-states
                           (fn [k _] {:states (if (= "a" k) {"a/ws-1" (waiting-first-turn "u1" (legacy h))} {})})
                           sf/keep-settled! (fn [_] (reset! moved? true) (throw (ex-info "stop here" {})))
@@ -565,14 +565,14 @@
                       nc/with-store-served       (fn [hm f] (swap! served conj hm) (f))
                       nido.core.client/project-states (fn [_ _] {:states {}})
                       ;; an analysis of a moving run that has finished parts nothing
-                      nido.core.client/runs      (fn [p] {:runs (if (= "nido" p)
-                                                                  {"review-analysis-0" {:run {:trigger "review-analysis"
+                      nido.core.client/units-of-work      (fn [p] {:units-of-work (if (= "nido" p)
+                                                                  {"review-analysis-0" {:unit-of-work {:trigger "review-analysis"
                                                                                               :payload {:run-id "review-root2"}}
                                                                                         :closed? true}}
                                                                   {})})
                       nc/move-store!             (fn [from to ps] (swap! stores conj [from to ps])
                                                    {:moved [] :events 0 :digests [img-digest (apply str (repeat 64 "0"))]
-                                                    :runs ["run:a/recover-1a" "run:nido/a-run-of-nido"]})
+                                                    :runs ["work:a/recover-1a" "work:nido/a-run-of-nido"]})
                       ;; the child's half, run here acting for the new home
                       nc/run-child!              (fn [c _ in]
                                                    (with-out-str
@@ -759,13 +759,13 @@
                                     sf/recoveries (constantly (vec recs))
                                     nido.session.failure/failure (fn [id] ({"f1" {:id "f1" :project "a"}
                                                                             "f2" {:id "f2" :project "nido"}} id))
-                                    nido.core.client/runs (fn [p] {:runs (get runs p {})})
+                                    nido.core.client/units-of-work (fn [p] {:units-of-work (get runs p {})})
                                     nido.core.client/project-states (fn [_ _] {:states {}})
                                     sf/keep-settled! (fn [_] (reset! moved? true) (throw (ex-info "stop here" {})))
                                     nc/exit! (fn [c] (reset! exited c))]
                         (let [out (with-out-str (try (nc/split ":name" "x" ":projects" "[a]") (catch Exception _ nil)))]
                           [@exited out @moved?]))))
-            analysis (fn [reads closed?] {:run {:trigger "review-analysis" :payload {:run-id reads}} :closed? closed?})]
+            analysis (fn [reads closed?] {:unit-of-work {:trigger "review-analysis" :payload {:run-id reads}} :closed? closed?})]
         ;; a review of a, at its checkout: its evidence moves with a
         (put-file! h "runs" "review-root" "report.json" (cheshire.core/generate-string {:target {:cwd dir-a}}))
         ;; a review of nothing the group holds: its evidence stays

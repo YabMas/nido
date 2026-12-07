@@ -27,7 +27,7 @@
    lease long enough to outlast the test."
   [ws-id run-id]
   (client/command! (client/ws-key :nido ws-id) (str "take/" run-id)
-                   {:command :take-review-claim :run-id run-id :kind :diff-review
+                   {:command :take-review-claim :loop run-id :kind :diff-review
                     :now (System/currentTimeMillis) :lease-ms 60000}))
 
 (defn- wait-until
@@ -100,7 +100,7 @@
 (deftest the-claim-is-a-lease-the-core-holds-while-the-work-runs
   (let [seen (activity/with-claim :nido "ws-7" (assoc base :target {:base "main"})
                (fn [] (core-claim-of "ws-7")))]
-    (is (= {:run-id "review-abc" :kind :diff-review :target {:base "main"}}
+    (is (= {:loop "review-abc" :kind :diff-review :target {:base "main"}}
            (dissoc seen :lease-until)))
     (is (> (:lease-until seen) (System/currentTimeMillis)))
     (is (nil? (core-claim-of "ws-7")) "released once the work returns")
@@ -218,7 +218,7 @@
       (with-redefs [client/command! (renewing #(if (= 1 (swap! n inc))
                                                  {:error "[SQLITE_BUSY] not committed"}
                                                  {:refused {:reason :claim-not-held
-                                                            :holder {:run-id "other"}}}))]
+                                                            :holder {:loop "other"}}}))]
         (activity/with-claim :nido "ws-2" base
           (fn []
             (activity/on-lapse! #(deliver stopped :ended))
@@ -230,7 +230,7 @@
   (let [stopped (promise)]
     (binding [activity/*lease-ms* 60000 activity/*renew-ms* 100]
       (with-redefs [client/command! (renewing (constantly {:refused {:reason :claim-not-held
-                                                                     :holder {:run-id "other"}}}))]
+                                                                     :holder {:loop "other"}}}))]
         (activity/with-claim :nido "ws-1" base
           (fn []
             (activity/on-lapse! #(deliver stopped :ended))
@@ -287,7 +287,7 @@
 
 (deftest a-dead-holders-claim-lapses-without-anyone-releasing-it
   (let [k (client/ws-key :nido "ws-5")]
-    (client/command! k "dead" {:command :take-review-claim :run-id "dead" :kind :diff-review
+    (client/command! k "dead" {:command :take-review-claim :loop "dead" :kind :diff-review
                                :now (System/currentTimeMillis) :lease-ms 300})
     (is (activity/refused? (activity/with-claim :nido "ws-5" base (constantly :ran))))
     (is (wait-until #(nil? (activity/read-live :nido "ws-5")) 5000))

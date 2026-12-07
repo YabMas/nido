@@ -72,13 +72,19 @@
 
 (defn- now-ms [] (System/currentTimeMillis))
 
+(defn- as-run-claim
+  "A review claim as the core holds it — naming the loop that holds it as `:loop` — in the terms
+   this namespace's callers read it in: the review run that loop is, as `:run-id`."
+  [c]
+  (when c (-> c (dissoc :loop) (assoc :run-id (:loop c)))))
+
 (defn- core-claim
   "The review claim the core holds unexpired on this workstream now, or nil. Throws when the core
    cannot be reached."
   [project ws-id]
   (let [st (client/value! (client/state (client/ws-key project ws-id)) :state)]
     (when-let [c (:review-claim st)]
-      (when (> (:lease-until c) (now-ms)) c))))
+      (when (> (:lease-until c) (now-ms)) (as-run-claim c)))))
 
 (defn ^{:malli/schema [:=> [:cat] [:set :string]]} live-run-ids
   "The run id of every review claim the core holds unexpired now, on any workstream of any
@@ -93,7 +99,7 @@
                     [_ sm] (client/value! (client/summaries p) :summaries)
                     :let [c (:review-claim sm)]
                     :when (and c (> (:lease-until c) now))]
-                (:run-id c)))))
+                (:loop c)))))
 
 (declare refused? refused)
 
@@ -197,7 +203,7 @@
                    (if (or pause
                            (>= (- t last-try) (if unanswered-since (min renew unanswered-retry-ms) renew)))
                      (let [call (future (client/command! k (claim-key run-id "renew")
-                                                         {:command :renew-review-claim :run-id run-id
+                                                         {:command :renew-review-claim :loop run-id
                                                           :now t :lease-ms lease}))
                            _    (swap! seen update :sent inc)
                            o    (try (deref call renew nil)
@@ -213,7 +219,7 @@
                                             (if (= :claim-not-held (get-in o [:refused :reason]))
                                               " as no longer held"
                                               (str " (" (pr-str (get-in o [:refused :reason])) ")"))
-                                            (when-let [h (get-in o [:refused :holder :run-id])]
+                                            (when-let [h (get-in o [:refused :holder :loop])]
                                               (str " (" h " holds it)"))
                                             (observed @seen unanswered-since))))
                              (recur t (now-ms) unanswered-since))
@@ -252,14 +258,14 @@
         lease  *lease-ms*
         sent   (now-ms)
         o      (client/command! k (claim-key run-id "take")
-                                {:command :take-review-claim :run-id run-id :kind (:kind base)
+                                {:command :take-review-claim :loop run-id :kind (:kind base)
                                  :target (:target base) :now sent :lease-ms lease})]
     (when (client/unavailable? o) (client/value! o :events))
     (cond
       (= :claim-held (get-in o [:refused :reason]))
       ;; The holder the core's decision named, not a read after it: a holder that releases between
       ;; the two would otherwise turn a caller the core answered with its run into a second taker.
-      {::refused true ::holder (get-in o [:refused :holder])
+      {::refused true ::holder (as-run-claim (get-in o [:refused :holder]))
        ::same-work? (boolean (get-in o [:refused :same-work?]))}
 
       (not (:events o))
@@ -274,7 +280,7 @@
             release! (fn []
                        (reset! stop? true)
                        (client/command! k (claim-key run-id "release")
-                                        {:command :release-review-claim :run-id run-id}))]
+                                        {:command :release-review-claim :loop run-id}))]
         (try
           (binding [*claim* ctx] (f))
           (finally

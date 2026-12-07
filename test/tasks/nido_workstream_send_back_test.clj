@@ -24,8 +24,8 @@
 (def ^:private landing-positions #{:release-candidate :published :land-granted})
 
 (defn- ask! [id turn ask question]
-  (wcore/act! :brian id {:command :start-turn :turn turn :unit nil :spec {:executor :fake :instructions "i"}})
-  (wcore/act! :brian id {:command :record-outcome :turn turn :run 1 :outcome :asked
+  (wcore/act! :brian id {:command :start-job :job turn :unit nil :spec {:executor :fake :instructions "i"}})
+  (wcore/act! :brian id {:command :record-outcome :job turn :attempt 1 :outcome :asked
                          :call {:id (str "call-" turn) :question question}})
   (wcore/act! :brian id {:command :raise-operator-ask :ask ask :binds [turn]
                          :content {:question question :explored "The review converged."

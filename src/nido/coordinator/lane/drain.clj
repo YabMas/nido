@@ -425,7 +425,7 @@
   [core project w]
   (for [{:keys [ws-id]} (drain/slices w)
         :let [st ((:state core) project ws-id)]
-        t (sort-by :id (vals (:turns st)))
+        t (sort-by :id (vals (:jobs st)))
         :when (:ended-under-merge? t)]
     {:slice ws-id :turn (:id t) :status (:status t)}))
 

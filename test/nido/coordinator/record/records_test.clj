@@ -37,7 +37,7 @@
                     (cond
                       (and (= :records (:op req)) (str/includes? (str (:prefix req)) "/archive"))
                       (swap! seen update :archive inc)
-                      (and (= :summaries (:op req)) (str/starts-with? (str (:project req)) "run:"))
+                      (and (= :summaries (:op req)) (str/starts-with? (str (:project req)) "work:"))
                       (swap! seen update :runs inc))
                     (real req))]
       (f))
@@ -117,7 +117,7 @@
   (with-home
     (fn []
       (let [id    (test-runs/run! :nido :review-analysis {:id "r" :title "t"} :running)
-            k     (client/run-key :nido id)
+            k     (client/unit-of-work-key :nido id)
             moved (atom false)
             real  client/request!
             rs    (with-redefs [client/request!
@@ -125,15 +125,15 @@
                                   (let [o (real req)]
                                     (when (and (not @moved)
                                                (or (and (= :summaries (:op req))
-                                                        (str/starts-with? (str (:project req)) "run:"))
+                                                        (str/starts-with? (str (:project req)) "work:"))
                                                    (and (= :records (:op req))
-                                                        (str/starts-with? (str (:prefix req)) "run:"))))
+                                                        (str/starts-with? (str (:prefix req)) "work:"))))
                                       (reset! moved true)
                                       (records/append-to-run! k {:kind :review-analysis :verdict :degraded
                                                                  :run-id "r" :status "clean" :rounds 1
                                                                  :summary "s" :observations []})
                                       (client/command! k (str "end/" id)
-                                                       {:command :record-outcome :turn (str id " first")
+                                                       {:command :record-outcome :job (str id " first")
                                                         :outcome :completed}))
                                     o))]
                     (records/runs :nido))

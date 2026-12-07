@@ -440,7 +440,7 @@
 (defn- ended-loops
   "The run id of every loop stream the core holds ended, or nil when the core cannot answer."
   []
-  (try (into #{} (keep (fn [[_ sm]] (when (:closed? sm) (get-in sm [:loop :run-id]))))
+  (try (into #{} (keep (fn [[_ sm]] (when (:closed? sm) (get-in sm [:loop :id]))))
              (records/all-loops))
        (catch Exception _ nil)))
 

@@ -107,7 +107,7 @@
    and, for each one left, why. Idempotent; reads no report of a run already imported. Throws
    when the core is unreachable."
   [runs-dir]
-  (let [held    (into #{} (map #(get-in % [:loop :run-id])) (vals (records/all-loops)))
+  (let [held    (into #{} (map #(get-in % [:loop :id])) (vals (records/all-loops)))
         dirs    (when (fs/directory? runs-dir)
                   (->> (fs/list-dir runs-dir)
                        (filter #(let [id (str (fs/file-name %))]

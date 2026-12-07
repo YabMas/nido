@@ -49,7 +49,7 @@
    turn calling it runs in (`NIDO_CORE_RUN`). Exits when neither names one — these verbs record
    what a run did, and a person's shell is no run."
   [{:keys [project run]}]
-  (or (when run (core-client/run-key (keyword project) (str run)))
+  (or (when run (core-client/unit-of-work-key (keyword project) (str run)))
       (not-empty (System/getenv "NIDO_CORE_RUN"))
       (do (println "No run — pass :run <run-id>, or call this from the run's own turn (NIDO_CORE_RUN)")
           (System/exit 2))))

@@ -102,7 +102,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :string] :map]}
   restore!
-  "Restore every failure of recovery run `run-key`'s cause still owed, and record one
+  "Restore every failure of recovery run `unit-of-work-key`'s cause still owed, and record one
    :session-restored on the run with each failure's outcome.
 
    Refuses — throws with :reason — on a run that is not a recovery (:not-a-recovery) or has
@@ -113,13 +113,13 @@
 
    Returns {:outcomes [...] :settled? bool}, :settled? when nothing of the cause is owed any
    more; :outcomes is empty when nothing was owed, and nothing is recorded then."
-  [project run-key]
-  (let [run      (some #(when (= run-key (:key %)) %) (records/runs project))
+  [project unit-of-work-key]
+  (let [run      (some #(when (= unit-of-work-key (:key %)) %) (records/runs project))
         payload  (-> run :run :payload)
         _        (when-not (= start-failures/adapter (:adapter payload))
-                   (throw (ex-info (str run-key " is not a session recovery") {:reason :not-a-recovery})))
+                   (throw (ex-info (str unit-of-work-key " is not a session recovery") {:reason :not-a-recovery})))
         _        (when-not (some #(= :session-diagnosis (:kind %)) (:records run))
-                   (throw (ex-info (str run-key " has recorded no :session-diagnosis — diagnose before restoring")
+                   (throw (ex-info (str unit-of-work-key " has recorded no :session-diagnosis — diagnose before restoring")
                                    {:reason :undiagnosed})))
         cause    (str (:cause payload))
         owed-now #(->> (start-failures/owed-failures)
@@ -129,24 +129,24 @@
         held     (start-failures/held (start-failures/recoveries) (map :id owed)
                                       (start-failures/running-release))
         _        (when (and (seq owed) (= (count owed) (count held)))
-                   (throw (ex-info (str run-key " diagnosed a nido defect phoned home under the release the clutch runs"
+                   (throw (ex-info (str unit-of-work-key " diagnosed a nido defect phoned home under the release the clutch runs"
                                         " — its sessions stay failed until the clutch runs a release that fixes it")
                                    {:reason :held})))
         outcomes (mapv restore-one! (remove #(contains? held (:id %)) owed))]
     (when (seq outcomes)
-      (records/append-to-run! run-key {:kind :session-restored :outcomes outcomes}))
+      (records/append-to-run! unit-of-work-key {:kind :session-restored :outcomes outcomes}))
     {:outcomes outcomes :settled? (empty? (owed-now))}))
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
   recovery-run-key
-  "The core key of the run the calling turn runs in (`NIDO_CORE_RUN`) — `run:<project>/<id>` — or
+  "The core key of the run the calling turn runs in (`NIDO_CORE_RUN`) — `work:<project>/<id>` — or
    nil in a process running in no turn. Never a run a caller names: what acts for a recovery run
    is that run's own turn."
   []
   (not-empty (System/getenv "NIDO_CORE_RUN")))
 
-(defn- project-of-key [run-key]
-  (keyword (second (re-find #"^run:([^/]+)/" (str run-key)))))
+(defn- project-of-key [unit-of-work-key]
+  (some-> (str unit-of-work-key) (str/split #"[:/]") second keyword))
 
 (defn- defect-id
   "The id a defect of `cause` is phoned home under while the clutch runs `release` — derived from
@@ -178,16 +178,16 @@
    nothing (:nothing-owed), and in a clutch that runs no release (:no-release): the record is what
    holds the cause, and it holds per release."
   [body]
-  (let [run-key (or (recovery-run-key)
+  (let [unit-of-work-key (or (recovery-run-key)
                     (throw (ex-info "phone-home! runs in a recovery run's own turn — this process runs in none (NIDO_CORE_RUN unset)"
                                     {:reason :no-run})))
-        run     (some #(when (= run-key (:key %)) %) (records/runs (project-of-key run-key)))
+        run     (some #(when (= unit-of-work-key (:key %)) %) (records/runs (project-of-key unit-of-work-key)))
         payload (-> run :run :payload)
         _       (when-not (= start-failures/adapter (:adapter payload))
-                  (throw (ex-info (str run-key " is not a session recovery") {:reason :not-a-recovery})))
+                  (throw (ex-info (str unit-of-work-key " is not a session recovery") {:reason :not-a-recovery})))
         diag    (last (filter #(= :session-diagnosis (:kind %)) (:records run)))
         _       (when-not (= :nido-defect (:verdict diag))
-                  (throw (ex-info (str run-key " has recorded no :nido-defect :session-diagnosis — diagnose before phoning home")
+                  (throw (ex-info (str unit-of-work-key " has recorded no :nido-defect :session-diagnosis — diagnose before phoning home")
                                   {:reason :not-a-nido-defect})))
         cause   (str (:cause payload))
         owed-fs (filter #(failure/of-cause? cause %) (start-failures/owed-failures))
@@ -211,7 +211,7 @@
         id      (or (-> prior first :defect :id) (defect-id cause release))
         body    (or (-> prior first :defect :body) (str body))]
     (when-not (every? (set (mapcat :failures prior)) owed)
-      (records/append-to-run! run-key {:kind     :session-phoned-home
+      (records/append-to-run! unit-of-work-key {:kind     :session-phoned-home
                                        :failures owed
                                        :release  release
                                        :defect   {:id id :body body}}))

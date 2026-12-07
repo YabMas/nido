@@ -27,14 +27,14 @@
         to   (store/open (str dir "/b.db"))]
     (try
       (open-unit from "brian/ws-1" "k1" "u1")
-      (open-unit from "run:brian/r-1" "k2" "u2")
+      (open-unit from "work:brian/r-1" "k2" "u2")
       (open-unit from "journal:brian/recovery" "k3" "u3")
       (open-unit from "nido/ws-9" "k4" "u4")
       (open-unit from "brianx/ws-2" "k5" "u5")
       (open-unit to "babel/ws-0" "k0" "u0")
       (let [r (store/move-workstreams! from to ["brian"])]
-        (is (= ["brian/ws-1" "journal:brian/recovery" "run:brian/r-1"] (sort (:moved r))))
-        (is (= ["babel/ws-0" "brian/ws-1" "journal:brian/recovery" "run:brian/r-1"] (store/workstreams to)))
+        (is (= ["brian/ws-1" "journal:brian/recovery" "work:brian/r-1"] (sort (:moved r))))
+        (is (= ["babel/ws-0" "brian/ws-1" "journal:brian/recovery" "work:brian/r-1"] (store/workstreams to)))
         (is (= ["brianx/ws-2" "nido/ws-9"] (store/workstreams from)) "a project sharing a prefix stays")
         (is (= {:events 1} (store/command-outcome to "k1")))
         (is (nil? (store/command-outcome from "k1")))

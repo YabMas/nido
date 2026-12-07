@@ -106,12 +106,12 @@
 
 (deftest one-bad-command-does-not-sink-its-batch
   (let [dir (temp-dir) s (store/open (str dir "/core.db"))
-        ;; A decision that yields a state the store's constraints refuse: two running turns on one unit.
+        ;; A decision that yields a state the store's constraints refuse: two running jobs on one unit.
         bad-decide (fn [st c]
                      (if (= "bad" (:unit c))
                        [(-> st (assoc-in [:units "bad"] {:id "bad" :status :open :held? false :unknowns #{}})
-                            (assoc-in [:turns "t1"] {:id "t1" :unit "bad" :status :running})
-                            (assoc-in [:turns "t2"] {:id "t2" :unit "bad" :status :running}))
+                            (assoc-in [:jobs "t1"] {:id "t1" :unit "bad" :status :running})
+                            (assoc-in [:jobs "t2"] {:id "t2" :unit "bad" :status :running}))
                         [{:event :unit-opened :unit "bad" :project "p" :goal "g"}] nil]
                        (d/step st c)))
         gate (promise)
@@ -188,8 +188,8 @@
             sub (feed/subscribe! f r 0 {})]
         (is (:caught-up (feed/take! sub 100)) "nothing committed yet: caught up at once")
         (let [cmds (concat (sessions/ready {:command :open-unit :unit "u" :project "p" :goal "g"} "/tmp")
-                           [{:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "i"}}
-                            {:command :record-outcome :turn "t" :outcome :asked :call {:id "c" :question "Go?"}}])]
+                           [{:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}
+                            {:command :record-outcome :job "t" :outcome :asked :call {:id "c" :question "Go?"}}])]
           (doseq [[i c] (map-indexed vector cmds)]
             (answer (writer/submit! w {:key (str "c" i) :ws "ws" :command c})))
           (let [ms (doall (repeatedly (count cmds) #(feed/take! sub 1000)))]
@@ -237,16 +237,16 @@
                        :identity {:project :nido :external-refs [] :created-at "2026-11-30T00:00:00Z"}})
         (testing "a take is granted a lease from the time it is decided"
           (reset! clock 1010)
-          (is (= 1110 (get-in (cmd "take" {:command :take-review-claim :run-id "r1" :kind :diff-review
+          (is (= 1110 (get-in (cmd "take" {:command :take-review-claim :loop "r1" :kind :diff-review
                                             :target nil :now 1000 :lease-ms 100})
                               [:events 0 :claim :lease-until]))))
         (reset! clock 1200)
         (testing "a stale time does not keep refusing another taker"
-          (is (:events (cmd "take2" {:command :take-review-claim :run-id "r2" :kind :design-round
+          (is (:events (cmd "take2" {:command :take-review-claim :loop "r2" :kind :design-round
                                      :target nil :now 1050 :lease-ms 100}))))
         (testing "a renewal sent before the lease ended but decided after another took it is refused"
           (is (= :claim-not-held
-                 (get-in (cmd "renew" {:command :renew-review-claim :run-id "r1" :now 1050 :lease-ms 100})
+                 (get-in (cmd "renew" {:command :renew-review-claim :loop "r1" :now 1050 :lease-ms 100})
                          [:refused :reason]))))))))
 
 (deftest a-set-watch-is-decided-with-the-sources-the-core-holds-running

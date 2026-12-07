@@ -52,8 +52,8 @@
 (def ^{:doc "Commands that leave a workstream with a unit whose conductor turn asks the person."}
   asking
   [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
-   {:command :start-turn :turn "c1" :unit nil :spec {:executor :fake :instructions "i"}}
-   {:command :record-outcome :turn "c1" :run 1 :outcome :asked
+   {:command :start-job :job "c1" :unit nil :spec {:executor :fake :instructions "i"}}
+   {:command :record-outcome :job "c1" :attempt 1 :outcome :asked
     :call {:id "call-1" :question "Ship it?" :explored "Looked at it." :options ["Yes" "No"]
            :recommendation "Yes"}}
    {:command :raise-operator-ask :ask "a1" :binds #{"c1"}

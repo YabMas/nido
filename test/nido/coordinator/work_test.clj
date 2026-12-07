@@ -815,8 +815,8 @@
   (let [k (client/ws-key :brian ws-id)
         t (str "conductor-" ask)]
     (doseq [[i c] (map-indexed vector
-                               [{:command :start-turn :turn t :unit nil :spec {:executor :fake :instructions "i"}}
-                                {:command :record-outcome :turn t :run 1 :outcome :asked
+                               [{:command :start-job :job t :unit nil :spec {:executor :fake :instructions "i"}}
+                                {:command :record-outcome :job t :attempt 1 :outcome :asked
                                  :call {:id (str "call-" ask) :question question}}
                                 {:command :raise-operator-ask :ask ask :binds #{t}
                                  :content {:question question :explored "e" :recommendation "r"
@@ -830,10 +830,10 @@
   (let [k (client/ws-key :brian ws-id)]
     (doseq [i (range 3)
             :let [t (str "conductor-" (+ 10 i))]]
-      (is (:events (client/command! k (str ws-id "/start-" t) {:command :start-turn :turn t :unit nil
+      (is (:events (client/command! k (str ws-id "/start-" t) {:command :start-job :job t :unit nil
                                                                 :spec {:executor :fake :instructions "i"}})))
       (is (:events (client/command! k (str ws-id "/end-" t)
-                                    {:command :record-outcome :turn t :run 1 :outcome :failed
+                                    {:command :record-outcome :job t :attempt 1 :outcome :failed
                                      :detail (cond-> {:reason :ended-without-outcome}
                                                (= 2 i) (assoc :stderr "oh no: Bun has crashed."))}))))
     (is (:events (client/command! k (str ws-id "/stop") {:command :raise-conductor-stop :ask "conductor stopped 7"
@@ -2836,20 +2836,20 @@
 (defn- plan-run!
   "A plan run of the sweep, running, as its fire starts one. Answers its core key."
   []
-  (client/run-key :nido (test-runs/run! :nido :improvement-plan
+  (client/unit-of-work-key :nido (test-runs/run! :nido :improvement-plan
                                         {:adapter :improvement :id "plan/2026-09-04"} :running)))
 
 (defn- claim-run!
   "A claim run of the sweep for claim 0 of plan seq 1 held by `plan-holder`, running."
   ([] (claim-run! "plan-run"))
   ([plan-holder]
-   (client/run-key :nido (test-runs/run! :nido :improvement-claim
+   (client/unit-of-work-key :nido (test-runs/run! :nido :improvement-claim
                                          {:adapter :improvement :id (str plan-holder "/1#0")
                                           :plan-ws plan-holder :plan-seq 1 :claim 0}
                                          :running))))
 
-(defn- closed-as [run-key]
-  (some #(when (= :closed (:kind %)) (:outcome %)) (records/of run-key)))
+(defn- closed-as [unit-of-work-key]
+  (some #(when (= :closed (:kind %)) (:outcome %)) (records/of unit-of-work-key)))
 
 (defn- seed-analysis!
   "A review-analysis run holding one analysis with `n` proposal-bearing observations, as
@@ -2873,7 +2873,7 @@
                   :claims [{:statement "one change" :disposition :land
                             :addresses [(str ws "/1.0") (str ws "/1.1")]}]})]
         (is (= :recorded (:plan res)))
-        (is (= [["2026-09-04" (second (re-find #"run:nido/(.+)" plan))]]
+        (is (= [["2026-09-04" (second (re-find #"work:nido/(.+)" plan))]]
                (map (juxt :date :ws-id) (proposal/plans-of :nido)))
             "the plan is what its run did, held by that run")))))
 
@@ -3037,7 +3037,7 @@
   (with-tmp
     (fn [_]
       (let [id (test-runs/run! :nido :review-analysis {:id "rr-9" :title "a review"} :running)]
-        (records/append-to-run! (client/run-key :nido id)
+        (records/append-to-run! (client/unit-of-work-key :nido id)
                                 {:kind :review-analysis :verdict :degraded :run-id "rr-9"
                                  :status "clean" :rounds 1 :summary "s"
                                  :observations [{:kind :waste :where "w" :summary "s" :evidence "e"
@@ -3171,12 +3171,12 @@
                                         {:adapter :improvement :id id :title "improve: it"} :running))
             blocked (mk "ws-p/1#0")
             running (mk "ws-p/1#1")
-            k       (client/run-key :nido blocked)]
-        (records/append-to-run! (client/run-key :nido running)
+            k       (client/unit-of-work-key :nido blocked)]
+        (records/append-to-run! (client/unit-of-work-key :nido running)
                                 {:kind :blocker :summary "s" :needs "may I go on?" :after "a"})
         (records/append-to-run! k {:kind :blocker :summary "s" :needs "may I change the schema?" :after "a"})
         (client/command! k (str "end/" blocked)
-                         {:command :record-outcome :turn (str blocked " first") :outcome :completed})
+                         {:command :record-outcome :job (str blocked " first") :outcome :completed})
         (let [by (into {} (map (juxt :ws-id identity)) (proposal/attempts :nido))]
           (is (= "may I change the schema?" (-> (by blocked) :blocker :needs)))
           (is (nil? (:blocker (by running))) "a run still going asks through its own turn, not here"))))))
@@ -3827,17 +3827,17 @@
                 (is (= [{:kind :blocker-answered :seq a}] (map #(dissoc % :id) (vals (:inbox st))))
                     "the answer is in the conductor's inbox, naming its entry")
                 (is (nido.core.buffer/wake-owed? st 3) "so the conductor runs again")
-                (is (= [:start-turn] (map (comp :command :command) (nido.core.buffer/decisions
+                (is (= [:start-job] (map (comp :command :command) (nido.core.buffer/decisions
                                                                      {:spec-fn (constantly {:executor :fake :instructions "i"})
                                                                       :max-failures 3}
                                                                      (client/ws-key :brian id) st 1)))))
               (testing "and should its turn end moving nothing, the workstream is on Needs you"
                 (let [k (client/ws-key :brian id)
                       t (str "conductor-" id)]
-                  (is (:events (client/command! k (str t "/start") {:command :start-turn :turn t :unit nil
+                  (is (:events (client/command! k (str t "/start") {:command :start-job :job t :unit nil
                                                                     :hears (vec (keys (:inbox (core-state* id))))
                                                                     :spec {:executor :fake :instructions "i"}})))
-                  (is (:events (client/command! k (str t "/end") {:command :record-outcome :turn t :run 1
+                  (is (:events (client/command! k (str t "/end") {:command :record-outcome :job t :attempt 1
                                                                   :outcome :completed})))
                   (with-redefs [pipeline/of (constantly {:at :implementing :next {:stage :implement :mode :authoring}})]
                     (let [g (first (filter #(= id (:ws-id %)) (:gates (work/read-gates))))]

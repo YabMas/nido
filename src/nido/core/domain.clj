@@ -1,23 +1,23 @@
 (ns nido.core.domain
-  "The rules a workstream and its units of work change by, and a run by: what each may be, which
+  "The rules a workstream and its units of work change by, and a UnitOfWork with no workstream by: what each may be, which
    commands a state admits, and what each yields.
 
    A workstream is the arc that composes units of work. A unit is one goal and its argument in one
-   project. Agent work runs as turns, either for a unit or, with no unit, for the workstream's
-   conductor. A turn that asks holds a pending call until a resolution is recorded for it. An
+   project. Agent work runs as jobs, either for a unit or, with no unit, for the workstream's
+   conductor. A job that asks holds a pending call until a resolution is recorded for it. An
    operator ask is what the conductor puts to the person, and it is bound to one or more pending
-   calls. Resolving a call does not restart the turn: it becomes :resolved, and resuming it is a
+   calls. Resolving a call does not restart the job: it becomes :resolved, and resuming it is a
    command of its own, recorded before the resumption is attempted and admitted only once nothing
-   else runs where it would. For a conductor turn that matters: the person may answer while
-   another conductor turn runs, and the conductor still runs one turn at a time.
+   else runs where it would. For a conductor job that matters: the person may answer while
+   another conductor job runs, and the conductor still runs one job at a time.
 
    Two pure functions carry everything:
      `decide` takes a state and a command to {:events [...]} or {:refused {:reason kw ...}}
      `evolve` folds one event into a state
 
-   Every event records an input nido cannot recompute, such as a person's command, a turn's outcome
+   Every event records an input nido cannot recompute, such as a person's command, a job's outcome
    or a conductor's decision. A consequence the fold can derive is never itself an event: holding a
-   unit is one :unit-held event, and the fold cancels its turn and withdraws its asks. So a state is
+   unit is one :unit-held event, and the fold cancels its job and withdraws its asks. So a state is
    always `(reduce evolve empty-state events)`, and that equality is what core-store's rebuild
    checks.
 
@@ -33,29 +33,30 @@
    is known to be down — the host it ran on booted since — is recorded lost: it reads as never
    brought up, its worktree kept, so what it should be is owed again.
 
-   A run is the other kind of stream: one fire of a trigger, with no ledger, conductor, inbox, chat
-   or operator ask. `:start-run` opens it with exactly one unit, named by the run's id, whose first
-   turn is the trigger's and whose session is provisioned with the trigger's profile. Only that
-   unit's mechanics are admitted on it — provisioning, its first turn, that turn's outcome. Its
-   turn ending, or its session failing to come up, finishes the unit, and the run is over: its
-   session is destroyed and nothing on it runs again. A run has nobody to ask, so an :asked
-   outcome reported for its turn is recorded as a failure.
+   A UnitOfWork with no workstream is the other kind of stream: one fire of a trigger, with no
+   ledger, conductor, inbox, chat or operator ask. `:start-unit-of-work` opens it with exactly one
+   unit, named by the UnitOfWork's id, whose first
+   job is the trigger's and whose session is provisioned with the trigger's profile. Only that
+   unit's mechanics are admitted on it — provisioning, its first job, that job's outcome. Its
+   job ending, or its session failing to come up, finishes the unit, and the UnitOfWork is over:
+   its session is destroyed and nothing on it runs again. It has nobody to ask, so an :asked
+   outcome reported for its job is recorded as a failure.
 
-   A journal is the third: records only, kept across runs — no unit, turn, ask or identity.
+   A journal is the third: records only, kept across units of work — no unit, job, ask or identity.
    `:open-journal` makes an empty stream one. A record is any map with a keyword `:kind`, which
    is all the core reads of it: what each kind holds is its writer's to check. Records are
-   appended, never changed, on a journal and on a run while its unit is open — what that run did —
+   appended, never changed, on a journal and on a UnitOfWork while its unit is open — what that UnitOfWork did —
    each naming the record seq its author read, so two authors racing are ordered and the later
    refused.
 
-   A loop is the fourth: one review loop's run — a diff review, a baseline or a design round —
-   keyed by its run id. `:open-loop` makes an empty stream one, naming the loop's workstream, kind
+   A loop is the fourth: one review loop — a diff review, a baseline or a design round — keyed
+   by its id. `:open-loop` makes an empty stream one, naming the loop's workstream, kind
    and target; every event the loop emits is appended to it as a record, and `:end-loop` closes it
-   with the loop's terminal status, after which it admits nothing. A loop run before loops were
+   with the loop's terminal status, after which it admits nothing. A loop that ran before loops were
    streams is brought in whole by `:import-loop`, opened, filled and ended in one command; only
    an import may name no workstream, since a loop that ran without one cannot be given one now.
 
-   A workstream's review claim is part of its state: {:run-id :kind :target :lease-until}, the
+   A workstream's review claim is part of its state: {:loop :kind :target :lease-until}, the
    loop that holds the workstream's review. It holds while its lease is unexpired against the time
    the writer stamps on the command reading it, so a dead loop's claim lapses without anyone
    releasing it, and a claim that held when the core stopped resumes, at its start, with the lease
@@ -70,7 +71,7 @@
 ;; ── the state ────────────────────────────────────────────────────────────────
 
 (def empty-state
-  "A stream before its first event: a workstream until `:start-run` makes it a run."
+  "A stream before its first event: a workstream until `:start-unit-of-work` makes it a UnitOfWork."
   {:units         {}    ; unit-id -> {:id :project :goal :status #{:open :merged :retracted :finished}
                         ;             :held? bool :unknowns #{key} :landing? bool :session session
                         ;             :landing-refused-under n :landing-refusals [{:seq :step}]}
@@ -82,28 +83,28 @@
                         ;           :cwd str|nil :attempt {:id :want}|nil :detail}
                         ; :refused: its destroy was refused because its working copy is not the
                         ; session's own to remove; terminal, never attempted again
-   :turns         {}    ; turn-id -> {:id :unit (nil = conductor) :status :spec :run
+   :jobs         {}    ; job-id -> {:id :unit (nil = conductor) :status :spec :attempt
                         ;             :call :resolution :resolved-call :ended-by :detail :stuck :exited
                         ;             :ended-under-merge?}
-                        ; :stuck {:run :reason}: the runner ended that run and saw it alive past its grace
-                        ; :exited run: the latest run whose exit is recorded (every recorded outcome sets it)
-                        ; :ended-under-merge? marks a unit turn that ended other than completed
+                        ; :stuck {:attempt :reason}: the runner ended that Attempt and saw it alive past its grace
+                        ; :exited n: the latest Attempt whose exit is recorded (every recorded outcome sets it)
+                        ; :ended-under-merge? marks a unit job that ended other than completed
                         ; while the workstream held the :merge grant and its unit had not merged —
                         ; a failed landing, which no later state can recompute (`under-merge`);
                         ; :merge-occurrence beside it names the grant held then.
                         ; :spec {:executor kw? :instructions str ...} is what the executor runs;
-                        ; :run counts the turn's runs, 1 at start and one more per resumption, so
-                        ; an outcome names the run it is for and a stale one is refused.
-   :operator-asks {}    ; ask-id  -> {:id :binds #{turn-id} :concerns unit-id|nil :status :content}
+                        ; :attempt counts the job's Attempts, 1 at start and one more per resumption,
+                        ; so an outcome names the Attempt it is for and a stale one is refused.
+   :operator-asks {}    ; ask-id  -> {:id :binds #{job-id} :concerns unit-id|nil :status :content}
    :landing-order #{}   ; #{[before after]}: `after` lands only once `before` has merged
-   :inbox         {}    ; item-id -> what the conductor has yet to hear: a unit turn's outcome or
-                        ; ask, a merge, a release, an unknown. A conductor turn hears items by
+   :inbox         {}    ; item-id -> what the conductor has yet to hear: a unit job's outcome or
+                        ; ask, a merge, a release, an unknown. A conductor job hears items by
                         ; naming them when it starts, which takes them out; one that fails or is
                         ; cancelled puts them back, because it did not dispose of them.
    :inbox-seq     0     ; how many items the inbox has ever held, which numbers the next one
-   :conductor-failures 0 ; conductor turns failed or cancelled since one last completed or asked,
-                        ; not counting a run the host refused resources to (`exhausted?`)
-   :conductor-exhaustions 0 ; conductor turns the host refused resources to, since one last
+   :conductor-failures 0 ; conductor jobs failed or cancelled since one last completed or asked,
+                        ; not counting an Attempt the host refused resources to (`exhausted?`)
+   :conductor-exhaustions 0 ; conductor jobs the host refused resources to, since one last
                         ; completed or asked; each defers the next wake (`:conductor-retry-at`)
    :conductor-retry-at nil ; epoch ms before which the conductor is not woken again, or nil
    :conductor-stopped? false ; a stop ask is open on the conductor; nothing wakes it until answered
@@ -119,7 +120,7 @@
                         ; A unit carries :base, the commit it was last brought onto — or the main
                         ; its project had noted when it opened — and :rebase-failed, the commit its
                         ; last failed rebase was tried against; both absent until known.
-   :chat          []    ; [{:id :from #{:person :conductor} :text :turn :images}] in the order posted;
+   :chat          []    ; [{:id :from #{:person :conductor} :text :job :images}] in the order posted;
                         ; :images, on a person's message that carried any, are their digests: the
                         ; bytes and media type are kept by digest outside the events (`nido.core.images`)
    :closed?       false
@@ -128,16 +129,15 @@
    :ledger        []})  ; the work records' index rows, in seq order: {:seq :kind :at :ext ...}.
                         ; An entry's content is in its :entry-appended event, never in the state,
                         ; so every feed message about a workstream stays the size of its index.
-                        ; A run's state also carries :run, its identity {:id :project :trigger :goal
-                        ; :profile :payload :fired-at}: absent on a workstream, so a workstream's
-                        ; state reads as it did before runs were a kind.
-                        ; A journal's carries :journal {:project :name}, and it, a run's and a
+                        ; A UnitOfWork's state also carries :unit-of-work, its identity {:id :project
+                        ; :trigger :goal :profile :payload :fired-at}: absent on a workstream.
+                        ; A journal's carries :journal {:project :name}, and it, a UnitOfWork's and a
                         ; loop's carry :record-count and :record-newest {kind seq}: each kind's
                         ; newest record. The records themselves are kept by (stream, seq) beside
                         ; the state, never in it.
-                        ; A loop's carries :loop {:run-id :project :ws :kind :target :started-at
+                        ; A loop's carries :loop {:id :project :ws :kind :target :started-at
                         ; :imported?} and, once ended, :loop-end {:status :at :rounds}.
-                        ; A workstream's :review-claim {:run-id :kind :target :lease-until} is the
+                        ; A workstream's :review-claim {:loop :kind :target :lease-until} is the
                         ; loop that last took its review claim; it holds only while unexpired.
                         ; A workstream's :watches {id watch} are its open watches, each
                         ; {:id :on :why :by :set-at :lapses-at} (`parse-condition`), numbered by
@@ -154,11 +154,11 @@
   4)
 
 (def active-statuses
-  "A turn in one of these statuses is active, so it counts against its unit. Only :running counts
-   against the conductor's one turn at a time."
+  "A job in one of these statuses is active, so it counts against its unit. Only :running counts
+   against the conductor's one job at a time."
   #{:running :asked :resolved})
 
-(defn- conductor-turn? [turn] (nil? (:unit turn)))
+(defn- conductor-job? [job] (nil? (:unit job)))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:maybe :keyword]]} session-want
   "What unit `unit`'s session should be in `state`: :up, :stopped or :destroyed."
@@ -166,15 +166,15 @@
   (cond
     (or (:closed? state) (:discarded? state)) :destroyed
     (= :open (:status unit))    :up
-    ;; A run is over once its unit is: nothing will run in its session again.
-    (:run state)                :destroyed
+    ;; A UnitOfWork is over once its unit is: nothing will run in its session again.
+    (:unit-of-work state)                :destroyed
     :else                       :stopped))
 
 (def ^:private reached
   "The session status each want is reached at."
   {:up :ready :stopped :stopped :destroyed :destroyed})
 
-(declare active-turns)
+(declare active-jobs)
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} sessions-owed
   "Every unit of `state` whose session is not what it should be and has no attempt pending, with
@@ -188,8 +188,8 @@
         :when (and (nil? attempt)
                    (not= :refused status)
                    (not= (reached want) status)
-                   ;; a session is never taken down under a turn still active in it
-                   (or (= :up want) (empty? (active-turns state (:id u))))
+                   ;; a session is never taken down under a job still active in it
+                   (or (= :up want) (empty? (active-jobs state (:id u))))
                    (not (and (= :up want) (= :failed status)))
                    ;; nothing to stop or destroy where nothing was ever brought up
                    (not (and (not= :up want) (= :none status)))
@@ -208,17 +208,17 @@
              :cwd (get-in u [:session :cwd])}
       (:profile u) (assoc :profile (:profile u)))))
 
-(defn- active-turns
-  "The active turns of `unit-id`, or of the conductor when `unit-id` is nil."
+(defn- active-jobs
+  "The active jobs of `unit-id`, or of the conductor when `unit-id` is nil."
   [state unit-id]
-  (filter #(and (= unit-id (:unit %)) (active-statuses (:status %))) (vals (:turns state))))
+  (filter #(and (= unit-id (:unit %)) (active-statuses (:status %))) (vals (:jobs state))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :keyword]]} code-held
-  "Why a unit's turn may not change code on this workstream, or nil when it may: nido's recipe
+  "Why a unit's job may not change code on this workstream, or nil when it may: nido's recipe
    runs on it — the newer of its :activated and :deactivated entries is an :activated — and no
    design stands cleared, :design-not-cleared. A design stands cleared when a :design-cleared or
    :design-approved is newer than the newest :design and the newest :retraction. Read off the
-   ledger's index, so the arc is judged in the one place every turn starts through."
+   ledger's index, so the arc is judged in the one place every job starts through."
   [state]
   (let [l      (:ledger state)
         newest (fn [kinds] (or (:seq (last (filter #(kinds (:kind %)) l))) 0))
@@ -245,19 +245,19 @@
 (defn- owes-rebase? [state unit-id]
   (some #(= unit-id (:unit %)) (rebases-owed state)))
 
-(defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} first-turns-owed
-  "The first turns owed: [{:unit :turn :spec}] for each open unit opened with a first turn — a
-   trigger's instructions — whose session is ready, that no turn of it but one started as its
-   rebase has started yet, and that owes no rebase: the first turn waits for the rebase, so it
-   never runs on the main the unit is being moved off [first-turn-waits-for-the-rebase]."
+(defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} first-jobs-owed
+  "The first jobs owed: [{:unit :job :spec}] for each open unit opened with a first job — a
+   trigger's instructions — whose session is ready, that no job of it but one started as its
+   rebase has started yet, and that owes no rebase: the first job waits for the rebase, so it
+   never runs on the main the unit is being moved off [first-job-waits-for-the-rebase]."
   [state]
   (for [u (sort-by :id (vals (:units state)))
-        :when (and (= :open (:status u)) (:first-turn u)
+        :when (and (= :open (:status u)) (:first-job u)
                    (= :ready (get-in u [:session :status]))
                    (not-any? #(and (= (:id u) (:unit %)) (not (get-in % [:spec :rebase-onto])))
-                             (vals (:turns state)))
+                             (vals (:jobs state)))
                    (not (owes-rebase? state (:id u))))]
-    {:unit (:id u) :turn (str (:id u) " first") :spec (get-in u [:first-turn :spec])}))
+    {:unit (:id u) :job (str (:id u) " first") :spec (get-in u [:first-job :spec])}))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} awaiting-person
   "The asks awaiting the person: exactly the open operator asks. A unit's call is never among
@@ -277,68 +277,68 @@
   [a]
   (contains? machine-ask-kinds (:kind a)))
 
-(defn ^{:malli/schema [:=> [:cat :map] :boolean]} run-awaited?
-  "Whether the core still awaits the end of turn `t`'s current run: the turn runs or was cancelled
-   — a store that cancels a running turn leaves its run's process to end — and no exit of that run
-   is recorded (`:exited`, which every recorded outcome of a run sets). An asked, resolved or
-   finished turn recorded its run's exit. These are the runs a stuck report concerns, and the ones
-   a starting daemon takes back."
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} attempt-awaited?
+  "Whether the core still awaits the end of job `t`'s current Attempt: the job runs or was
+   cancelled — a store that cancels a running job leaves its Attempt's process to end — and no
+   exit of that Attempt is recorded (`:exited`, which every recorded outcome of an Attempt sets).
+   An asked, resolved or finished job recorded its Attempt's exit. These are the Attempts a stuck
+   report concerns, and the ones a starting daemon takes back."
   [t]
-  (boolean (and (#{:running :cancelled} (:status t)) (not= (:run t) (:exited t)))))
+  (boolean (and (#{:running :cancelled} (:status t)) (not= (:attempt t) (:exited t)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} stuck?
-  "Whether turn `t`'s current run is stuck: the runner ended it and reported it alive past its
-   kill grace (`:stuck`), and its exit is not recorded (`run-awaited?`). Derived from those two
-   facts alone, so it reads the same whatever the turn's status or the workstream's closure."
+  "Whether job `t`'s current Attempt is stuck: the runner ended it and reported it alive past its
+   kill grace (`:stuck`), and its exit is not recorded (`attempt-awaited?`). Derived from those two
+   facts alone, so it reads the same whatever the job's status or the workstream's closure."
   [t]
-  (boolean (and (run-awaited? t) (= (:run t) (get-in t [:stuck :run])))))
+  (boolean (and (attempt-awaited? t) (= (:attempt t) (get-in t [:stuck :attempt])))))
 
 (defn- waiting-memory?
-  "Whether turn `t`'s current run is waiting for memory: launched, and not yet admitted by the
+  "Whether job `t`'s current Attempt is waiting for memory: launched, and not yet admitted by the
    host's memory gate (`:record-waiting`), so its agent has not started."
   [t]
-  (boolean (and (:waiting-memory t) (= (:run t) (:waiting-memory t)) (run-awaited? t))))
+  (boolean (and (:waiting-memory t) (= (:attempt t) (:waiting-memory t)) (attempt-awaited? t))))
 
-(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} stuck-run
-  "The workstream's stuck run (`stuck?`) as {:turn :run :reason}, with the :unit when it has one,
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} stuck-attempt
+  "The workstream's stuck Attempt (`stuck?`) as {:job :attempt :reason}, with the :unit when it has one,
    or nil. The one reading every surface's stuck mark comes from, through `activity`."
   [state]
-  (when-let [t (first (filter stuck? (sort-by :id (vals (:turns state)))))]
-    (cond-> {:turn (:id t) :run (:run t) :reason (get-in t [:stuck :reason])}
+  (when-let [t (first (filter stuck? (sort-by :id (vals (:jobs state)))))]
+    (cond-> {:job (:id t) :attempt (:attempt t) :reason (get-in t [:stuck :reason])}
       (:unit t) (assoc :unit (:unit t)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} activity
   "What the core is doing on a workstream whose state is `state`, as a surface reads it, or nil
-   when it does nothing and is owed nothing: {:kind k}, with the :turn and :unit it concerns when
+   when it does nothing and is owed nothing: {:kind k}, with the :job and :unit it concerns when
    there is one. Each kind outranks the ones after it:
      :asking    an operator ask awaits the person (`awaiting-person`): the next move is theirs.
                 :failed? true when one of them is a machine failure (`machine-ask?`), whose move
                 is a recovery, not an answer; :failure-only? as well when every one is, so
                 nothing is asked of them
-     :stuck     a turn's run was ended — it gave its final answer, passed its deadline or was
+     :stuck     a job's Attempt was ended — it gave its final answer, passed its deadline or was
                 cancelled — and its process lives on regardless (`stuck?`): nothing it does is
                 read until it exits, so it is neither working nor deciding
      :waiting-memory
-                a unit's turn, or the conductor's, has been launched and waits for the host's
+                a unit's job, or the conductor's, has been launched and waits for the host's
                 memory gate to admit it (`:record-waiting`): nothing of its agent runs yet
-     :working   a unit's turn runs, or resumes with its call answered
-     :deciding  the conductor runs or resumes, a unit's turn waits on the conductor's answer to
+     :working   a unit's job runs, or resumes with its call answered
+     :deciding  the conductor runs or resumes, a unit's job waits on the conductor's answer to
                 its call, or the conductor is owed a wake: its inbox holds items
-     :starting  an open unit's session is being brought up, or its first turn is owed
-   Between a turn ending and the next starting, the core is owed a move it has not made yet;
+     :starting  an open unit's session is being brought up, or its first job is owed
+   Between a job ending and the next starting, the core is owed a move it has not made yet;
    these kinds name that move, so a surface never reads a handover as nothing happening. A
    failed bring-up is not :starting: the conductor hears the failure, which is :deciding while
-   it is owed. A closed workstream does nothing, except that a stuck run on it is still :stuck:
+   it is owed. A closed workstream does nothing, except that a stuck Attempt on it is still :stuck:
    closing ends no process, and only its recorded exit clears the reading. An ask outranks a stuck
-   run, which it then carries as :stuck {:turn :unit}: a run cancelled because an ask about its
+   Attempt, which it then carries as :stuck {:job :unit}: an Attempt cancelled because an ask about its
    unit opened is stuck still, and reads so beside the ask. :stuck and :failed? are set
    independently — a reader of :asking must accept either, both or neither."
   [state]
-  (let [ts    (sort-by :id (vals (:turns state)))
-        turn  (fn [pred] (first (filter pred ts)))
-        of    (fn [k t] (cond-> {:kind k :turn (:id t)} (:unit t) (assoc :unit (:unit t))))
+  (let [ts    (sort-by :id (vals (:jobs state)))
+        job  (fn [pred] (first (filter pred ts)))
+        of    (fn [k t] (cond-> {:kind k :job (:id t)} (:unit t) (assoc :unit (:unit t))))
         units (filter #(= :open (:status %)) (sort-by :id (vals (:units state))))
-        stuck (some-> (stuck-run state) (select-keys [:turn :unit]) (assoc :kind :stuck))]
+        stuck (some-> (stuck-attempt state) (select-keys [:job :unit]) (assoc :kind :stuck))]
     (if (or (:closed? state) (:discarded? state))
       stuck
       (cond
@@ -352,16 +352,16 @@
         stuck
         stuck
 
-        (turn #(and (:unit %) (#{:running :resolved} (:status %))))
-        (let [t (turn #(and (:unit %) (#{:running :resolved} (:status %))))]
+        (job #(and (:unit %) (#{:running :resolved} (:status %))))
+        (let [t (job #(and (:unit %) (#{:running :resolved} (:status %))))]
           (of (if (waiting-memory? t) :waiting-memory :working) t))
 
-        (turn #(and (conductor-turn? %) (#{:running :resolved} (:status %))))
-        (let [t (turn #(and (conductor-turn? %) (#{:running :resolved} (:status %))))]
+        (job #(and (conductor-job? %) (#{:running :resolved} (:status %))))
+        (let [t (job #(and (conductor-job? %) (#{:running :resolved} (:status %))))]
           (of (if (waiting-memory? t) :waiting-memory :deciding) t))
 
-        (turn #(and (:unit %) (= :asked (:status %))))
-        (of :deciding (turn #(and (:unit %) (= :asked (:status %)))))
+        (job #(and (:unit %) (= :asked (:status %))))
+        (of :deciding (job #(and (:unit %) (= :asked (:status %)))))
 
         (seq (:inbox state))
         {:kind :deciding}
@@ -369,26 +369,26 @@
         (some #(not (#{:ready :failed} (get-in % [:session :status]))) units)
         {:kind :starting :unit (:id (first (filter #(not (#{:ready :failed} (get-in % [:session :status]))) units)))}
 
-        (seq (first-turns-owed state))
-        {:kind :starting :unit (:unit (first (first-turns-owed state)))}))))
+        (seq (first-jobs-owed state))
+        {:kind :starting :unit (:unit (first (first-jobs-owed state)))}))))
 
-(defn ^{:malli/schema [:=> [:cat :map] [:maybe :keyword]]} run-status
-  "Where run `state` stands: :starting until its turn starts, :running while it runs, then :done,
-   :failed or :cancelled as its turn ended — :failed too when its session never came up. Nil on a
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :keyword]]} unit-of-work-status
+  "Where UnitOfWork `state` stands: :starting until its job starts, :running while it runs, then :done,
+   :failed or :cancelled as its job ended — :failed too when its session never came up. Nil on a
    workstream."
   [state]
-  (when-let [{:keys [id]} (:run state)]
+  (when-let [{:keys [id]} (:unit-of-work state)]
     (let [u (get-in state [:units id])
-          t (first (vals (:turns state)))]
+          t (first (vals (:jobs state)))]
       (cond
         (= :open (:status u)) (if t :running :starting)
         t                     (case (:status t) :completed :done :cancelled :cancelled :failed)
         :else                 :failed))))
 
 (defn- binding-ask
-  "The open operator ask that binds `turn-id`'s pending call, or nil."
-  [state turn-id]
-  (first (filter #(contains? (:binds %) turn-id) (awaiting-person state))))
+  "The open operator ask that binds `job-id`'s pending call, or nil."
+  [state job-id]
+  (first (filter #(contains? (:binds %) job-id) (awaiting-person state))))
 
 (defn- concerned-units
   "The units operator ask `ask` holds still: the unit it names, or every unit of the workstream
@@ -397,12 +397,12 @@
   (if (= :conductor-stopped (:kind ask))
     #{}
     (into (if-let [u (:concerns ask)] #{u} (set (keys (:units state))))
-          (keep #(get-in state [:turns % :unit]) (:binds ask)))))
+          (keep #(get-in state [:jobs % :unit]) (:binds ask)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   concerns-open-ask?
   "Whether an open operator ask holds unit `unit-id` still: one naming it, one naming no unit —
-   which holds the whole workstream — or one binding a call of its turns. The one reading of it,
+   which holds the whole workstream — or one binding a call of its jobs. The one reading of it,
    for the core's own refusals and for whoever asks whether a unit waits on the person."
   [state unit-id]
   (some #(contains? (concerned-units state %) unit-id) (awaiting-person state)))
@@ -410,11 +410,11 @@
 ;; ── the fold ─────────────────────────────────────────────────────────────────
 
 (defn- resolve-call
-  "The turn `turn-id` with its pending call resolved by `resolution`, waiting to be resumed. Only an
-   asked turn changes, so a turn already cancelled by a takeover stays cancelled."
-  [state turn-id resolution]
-  (if (= :asked (get-in state [:turns turn-id :status]))
-    (update-in state [:turns turn-id] #(-> % (assoc :status :resolved :resolution resolution
+  "The job `job-id` with its pending call resolved by `resolution`, waiting to be resumed. Only an
+   asked job changes, so a job already cancelled by a takeover stays cancelled."
+  [state job-id resolution]
+  (if (= :asked (get-in state [:jobs job-id :status]))
+    (update-in state [:jobs job-id] #(-> % (assoc :status :resolved :resolution resolution
                                                     :resolved-call (get-in % [:call :id]))
                                            (dissoc :call)))
     state))
@@ -428,25 +428,25 @@
         (assoc :inbox-seq n)
         (assoc-in [:inbox id] (assoc item :id id)))))
 
-(defn- turn-ended-item [{:keys [id unit run]} outcome actions-unknown?]
-  (cond-> {:kind :turn-ended :unit unit :turn id :run run :outcome outcome}
+(defn- job-ended-item [{:keys [id unit attempt]} outcome actions-unknown?]
+  (cond-> {:kind :job-ended :unit unit :job id :attempt attempt :outcome outcome}
     actions-unknown? (assoc :actions-unknown? true)))
 
 (defn- under-merge
-  "`state` with unit turn `turn-id`, which is ending as `outcome`, marked :ended-under-merge? when it
+  "`state` with unit job `job-id`, which is ending as `outcome`, marked :ended-under-merge? when it
    ends other than completed while the workstream holds the :merge grant and its unit has not
    merged: a failed landing. Marked by the fold that ends it, because the grant records no time and
    leaves :grants once spent or the unit merges, so no later state can tell. The mark carries the
    occurrence of the grant held then (:merge-occurrence), so a reader can tell a failure of the
    grant held now from one of a grant since spent and given again."
-  [state turn-id outcome]
-  (let [{:keys [unit]} (get-in state [:turns turn-id])]
+  [state job-id outcome]
+  (let [{:keys [unit]} (get-in state [:jobs job-id])]
     (cond-> state
       (and unit
            (not= :completed outcome)
            (contains? (:grants state) :merge)
            (not= :merged (get-in state [:units unit :status])))
-      (update-in [:turns turn-id] assoc
+      (update-in [:jobs job-id] assoc
                  :ended-under-merge? true
                  :merge-occurrence (get-in state [:grants :merge :occurrence])))))
 
@@ -489,7 +489,7 @@
    would have refused is never in a ledger, so evolve does not re-check it."
   (fn [_state event] (:event event)))
 
-(defmethod evolve :unit-opened [state {:keys [unit project goal session-cwd trigger first-turn]}]
+(defmethod evolve :unit-opened [state {:keys [unit project goal session-cwd trigger first-job]}]
   ;; :session-cwd is no longer admitted; a unit folded from an event that adopted one keeps it.
   (let [noted (get-in state [:mains project :commit])]
     (assoc-in state [:units unit] (cond-> {:id unit :project project :goal goal :status :open
@@ -498,7 +498,7 @@
                                                       {:status :ready :cwd session-cwd}
                                                       {:status :none})}
                                     trigger     (assoc :trigger trigger)
-                                    first-turn  (assoc :first-turn first-turn)
+                                    first-job  (assoc :first-job first-job)
                                     ;; opened while its project had a noted main: that main is its
                                     ;; base until it is brought onto another
                                     noted       (assoc :base noted)))))
@@ -546,15 +546,15 @@
 (defmethod evolve :review-claim-released [state _]
   (dissoc state :review-claim))
 
-(defmethod evolve :run-started [state {:keys [run spec]}]
+(defmethod evolve :unit-of-work-started [state {uow :unit-of-work spec :spec}]
   (-> state
-      (assoc :run run)
-      (evolve {:event :unit-opened :unit (:id run) :project (:project run) :goal (:goal run)
-               :trigger (:trigger run) :first-turn {:spec spec}})
-      (cond-> (:profile run) (assoc-in [:units (:id run) :profile] (:profile run)))))
+      (assoc :unit-of-work uow)
+      (evolve {:event :unit-opened :unit (:id uow) :project (:project uow) :goal (:goal uow)
+               :trigger (:trigger uow) :first-job {:spec spec}})
+      (cond-> (:profile uow) (assoc-in [:units (:id uow) :profile] (:profile uow)))))
 
 (defmethod evolve :unit-finished [state {:keys [unit]}]
-  ;; Its turn's outcome is heard by no conductor: a finished run owes nobody a decision, and an
+  ;; Its job's outcome is heard by no conductor: a finished UnitOfWork owes nobody a decision, and an
   ;; item left in the inbox would wake one the moment the workstream reopened.
   (-> state
       (assoc-in [:units unit :status] :finished)
@@ -571,17 +571,17 @@
                           ;; Only an :up that came up sets it; a ledger whose other outcomes
                           ;; carried one folds without it.
                           (and cwd (= :done outcome) (= :up want)) (assoc :cwd cwd)
-                          ;; The dirs a held turn may still edit, as the :up gave them: opaque
+                          ;; The dirs a held job may still edit, as the :up gave them: opaque
                           ;; paths, replaced whole by every :up so a session brought up again
                           ;; holds what that :up said and nothing an earlier one did.
                           (and (= :done outcome) (= :up want)) (as-> s (if (seq writable)
                                                                          (assoc s :writable (vec writable))
                                                                          (dissoc s :writable)))
                           detail (assoc :detail detail)))
-      ;; A run has no conductor to hear a failure; one whose session never came up is over.
-      (and (:run state) (= :failed outcome) (= :up want)) (assoc-in [:units unit :status] :finished)
-      (and (not (:run state)) (= :failed outcome)) (hear-later {:kind :session-failed :unit unit :want want :detail detail})
-      (and (not (:run state)) unit-ready?)         (hear-later {:kind :unit-ready :unit unit}))))
+      ;; A UnitOfWork has no conductor to hear a failure; one whose session never came up is over.
+      (and (:unit-of-work state) (= :failed outcome) (= :up want)) (assoc-in [:units unit :status] :finished)
+      (and (not (:unit-of-work state)) (= :failed outcome)) (hear-later {:kind :session-failed :unit unit :want want :detail detail})
+      (and (not (:unit-of-work state)) unit-ready?)         (hear-later {:kind :unit-ready :unit unit}))))
 
 (defmethod evolve :session-lost [state {:keys [unit]}]
   ;; Its worktree is kept: bringing the session up again is bringing up the same one.
@@ -594,14 +594,14 @@
   (assoc-in state [:units unit :status] :retracted))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} exhausted?
-  "Whether a turn's ending `detail` says the host refused its run resources — a process or thread
-   it could not start. Such a run says nothing about the turn's work, so it is retried later rather
+  "Whether a job's ending `detail` says the host refused its Attempt resources — a process or thread
+   it could not start. Such an Attempt says nothing about the job's work, so it is retried later rather
    than counted as the conductor failing."
   [detail]
   (= :resource-exhausted (:reason detail)))
 
 (defn ^{:malli/schema [:=> [:cat :int] :int]} exhaustion-backoff-ms
-  "How long the conductor waits before its next wake after its `n`th consecutive exhausted turn:
+  "How long the conductor waits before its next wake after its `n`th consecutive exhausted job:
    30s doubling, at most 15 minutes. The host's limit is shared, so waking at once only adds to
    what exhausted it."
   [n]
@@ -615,78 +615,78 @@
     (assoc state :conductor-exhaustions n
            :conductor-retry-at (some-> (:at detail) (+ (exhaustion-backoff-ms n))))))
 
-(defmethod evolve :turn-started [state {:keys [turn unit spec hears]}]
+(defmethod evolve :job-started [state {:keys [job unit spec hears]}]
   (let [heard (select-keys (:inbox state) hears)]
     (-> state
-        (assoc-in [:turns turn] (cond-> {:id turn :unit unit :status :running :spec spec :run 1
-                                         ;; Its place among the workstream's turns, by start —
-                                         ;; what tells a unit's latest turn; turns are never removed.
-                                         :started (count (:turns state))}
+        (assoc-in [:jobs job] (cond-> {:id job :unit unit :status :running :spec spec :attempt 1
+                                         ;; Its place among the workstream's jobs, by start —
+                                         ;; what tells a unit's latest job; jobs are never removed.
+                                         :started (count (:jobs state))}
                                   (nil? unit) (assoc :hears heard)))
         (update :inbox #(apply dissoc % hears)))))
 
-(defmethod evolve :turn-asked [state {:keys [turn call]}]
-  (let [{:keys [unit run]} (get-in state [:turns turn])]
-    (cond-> (update-in state [:turns turn] assoc :status :asked :call call :exited run)
-      unit       (hear-later {:kind :turn-asked :unit unit :turn turn :run run})
+(defmethod evolve :job-asked [state {:keys [job call]}]
+  (let [{:keys [unit attempt]} (get-in state [:jobs job])]
+    (cond-> (update-in state [:jobs job] assoc :status :asked :call call :exited attempt)
+      unit       (hear-later {:kind :job-asked :unit unit :job job :attempt attempt})
       (nil? unit) conductor-settled)))
 
-(defmethod evolve :turn-resumed [state {:keys [turn]}]
-  (update-in state [:turns turn] #(-> % (assoc :status :running) (update :run inc))))
+(defmethod evolve :job-resumed [state {:keys [job]}]
+  (update-in state [:jobs job] #(-> % (assoc :status :running) (update :attempt inc))))
 
-(defn ^{:malli/schema [:=> [:cat :string :int] :string]} run-unknown-key
-  "The unknown a turn's run leaves on its unit when what the run did cannot be known."
-  [turn run]
-  (str "turn " turn " run " run))
+(defn ^{:malli/schema [:=> [:cat :string :int] :string]} attempt-unknown-key
+  "The unknown a job's Attempt leaves on its unit when what the Attempt did cannot be known."
+  [job attempt]
+  (str "job " job " attempt " attempt))
 
-(defmethod evolve :turn-ended [state {:keys [turn outcome detail actions-unknown?]}]
-  (let [{:keys [unit run hears] :as t} (get-in state [:turns turn])
+(defmethod evolve :job-ended [state {:keys [job outcome detail actions-unknown?]}]
+  (let [{:keys [unit attempt hears] :as t} (get-in state [:jobs job])
         disposed? (= :completed outcome)]
     (cond-> (-> state
-                (update-in [:turns turn] #(cond-> (assoc % :status outcome :exited run)
+                (update-in [:jobs job] #(cond-> (assoc % :status outcome :exited attempt)
                                             detail (assoc :detail detail)))
-                (under-merge turn outcome))
+                (under-merge job outcome))
       (and actions-unknown? unit)
-      (update-in [:units unit :unknowns] conj (run-unknown-key turn run))
+      (update-in [:units unit :unknowns] conj (attempt-unknown-key job attempt))
 
-      (and unit (:run state)) (assoc-in [:units unit :status] :finished)
+      (and unit (:unit-of-work state)) (assoc-in [:units unit :status] :finished)
 
-      (and unit (not (:run state))) (hear-later (turn-ended-item t outcome actions-unknown?))
+      (and unit (not (:unit-of-work state))) (hear-later (job-ended-item t outcome actions-unknown?))
 
       (and (nil? unit) disposed?)       conductor-settled
       (and (nil? unit) (not disposed?)) (update :inbox merge hears)
       (and (nil? unit) (not disposed?) (exhausted? detail))       (conductor-exhausted detail)
       (and (nil? unit) (not disposed?) (not (exhausted? detail))) (update :conductor-failures inc))))
 
-(defmethod evolve :turn-stuck [state {:keys [turn run reason]}]
-  (assoc-in state [:turns turn :stuck] {:run run :reason reason}))
+(defmethod evolve :attempt-stuck [state {:keys [job attempt reason]}]
+  (assoc-in state [:jobs job :stuck] {:attempt attempt :reason reason}))
 
-(defmethod evolve :turn-waiting [state {:keys [turn run waiting?]}]
+(defmethod evolve :attempt-waiting [state {:keys [job attempt waiting?]}]
   (if waiting?
-    (assoc-in state [:turns turn :waiting-memory] run)
-    (update-in state [:turns turn] dissoc :waiting-memory)))
+    (assoc-in state [:jobs job :waiting-memory] attempt)
+    (update-in state [:jobs job] dissoc :waiting-memory)))
 
-(defmethod evolve :turn-exited [state {:keys [turn run]}]
-  ;; A store-cancelled turn's run ended: its exit is recorded, and it stays cancelled.
-  (assoc-in state [:turns turn :exited] run))
+(defmethod evolve :attempt-exited [state {:keys [job attempt]}]
+  ;; A store-cancelled job's Attempt ended: its exit is recorded, and it stays cancelled.
+  (assoc-in state [:jobs job :exited] attempt))
 
-(defmethod evolve :call-answered [state {:keys [turn answer]}]
-  (resolve-call state turn {:answered answer}))
+(defmethod evolve :call-answered [state {:keys [job answer]}]
+  (resolve-call state job {:answered answer}))
 
-(defmethod evolve :call-returned [state {:keys [turn instructions]}]
-  (resolve-call state turn {:returned instructions}))
+(defmethod evolve :call-returned [state {:keys [job instructions]}]
+  (resolve-call state job {:returned instructions}))
 
 (defmethod evolve :operator-ask-raised [state {:keys [ask binds concerns content]}]
-  ;; An ask is a halt for what it concerns: in the same commit, every running turn of a unit it
-  ;; holds still is cancelled, and the conductor hears so. Asked and resolved turns already halt.
+  ;; An ask is a halt for what it concerns: in the same commit, every running job of a unit it
+  ;; holds still is cancelled, and the conductor hears so. Asked and resolved jobs already halt.
   (let [state (assoc-in state [:operator-asks ask] {:id ask :binds (set binds) :concerns concerns
                                                     :status :open :content content})
         held  (concerned-units state (get-in state [:operator-asks ask]))
-        running (filter #(and (contains? held (:unit %)) (= :running (:status %))) (vals (:turns state)))]
+        running (filter #(and (contains? held (:unit %)) (= :running (:status %))) (vals (:jobs state)))]
     (reduce (fn [s t] (-> s
-                          (update-in [:turns (:id t)] assoc :status :cancelled :ended-by :concerned-ask)
+                          (update-in [:jobs (:id t)] assoc :status :cancelled :ended-by :concerned-ask)
                           (under-merge (:id t) :cancelled)
-                          (hear-later (turn-ended-item t :cancelled false))))
+                          (hear-later (job-ended-item t :cancelled false))))
             state running)))
 
 (defn- person-closed-ask
@@ -734,8 +734,8 @@
       (hear-later (cond-> {:kind :chat :message message :text text}
                     (seq images) (assoc :images (vec images))))))
 
-(defmethod evolve :chat-replied [state {:keys [message text turn]}]
-  (update state :chat (fnil conj []) {:id message :from :conductor :text text :turn turn}))
+(defmethod evolve :chat-replied [state {:keys [message text job]}]
+  (update state :chat (fnil conj []) {:id message :from :conductor :text text :job job}))
 
 (defmethod evolve :notice-posted [state {:keys [notice text]}]
   ;; A notice is nido's, never the person's: kept in :notices for the workstream's life and heard
@@ -751,19 +751,19 @@
   (hear-later state {:kind :arrival :arrival arrival :summary summary}))
 
 (defmethod evolve :unit-held [state {:keys [unit]}]
-  ;; The hold's one commit: the unit is held, its active turn is cancelled by takeover, a pending
+  ;; The hold's one commit: the unit is held, its active job is cancelled by takeover, a pending
   ;; call is closed as taken over, and every open operator ask binding one of its calls is
   ;; withdrawn, which resolves that ask's sibling calls with a refusal.
-  (let [unit-turns (set (map :id (active-turns state unit)))
-        withdrawn  (filter #(seq (set/intersection unit-turns (:binds %))) (awaiting-person state))
+  (let [unit-jobs (set (map :id (active-jobs state unit)))
+        withdrawn  (filter #(seq (set/intersection unit-jobs (:binds %))) (awaiting-person state))
         state      (reduce #(close-ask %1 (:id %2) :withdrawn {:refused :taken-over}) state withdrawn)]
     (reduce (fn [s t] (-> s
-                          (update-in [:turns t] #(-> % (assoc :status :cancelled :ended-by :takeover)
+                          (update-in [:jobs t] #(-> % (assoc :status :cancelled :ended-by :takeover)
                                                      (dissoc :call)))
                           (under-merge t :cancelled)
-                          (hear-later (turn-ended-item (get-in s [:turns t]) :cancelled false))))
+                          (hear-later (job-ended-item (get-in s [:jobs t]) :cancelled false))))
             (assoc-in state [:units unit :held?] true)
-            unit-turns)))
+            unit-jobs)))
 
 (defmethod evolve :unit-released [state {:keys [unit]}]
   (-> state
@@ -856,7 +856,7 @@
 (defn- accept [& events] {:events (vec events)})
 
 (defn- unit-blocker
-  "Why no turn may start on `unit-id` now, or nil when one may. The first that applies wins, in
+  "Why no job may start on `unit-id` now, or nil when one may. The first that applies wins, in
    the order a person reading the refusal would want them."
   [state unit-id]
   (let [unit (get-in state [:units unit-id])]
@@ -865,7 +865,7 @@
       (not= :open (:status unit))          :unit-not-open
       (:held? unit)                        :unit-held
       (seq (:unknowns unit))               :unit-has-unknowns
-      (seq (active-turns state unit-id))   :unit-has-active-turn
+      (seq (active-jobs state unit-id))   :unit-has-active-job
       (concerns-open-ask? state unit-id)   :unit-has-open-operator-ask)))
 
 (def ^{:malli/schema :int} question-max
@@ -924,7 +924,7 @@
   [{:keys [executor instructions]}]
   (and (string? instructions) (or (nil? executor) (keyword? executor))))
 
-(defmethod decide :open-unit [state {:keys [unit project goal session-cwd trigger first-turn]}]
+(defmethod decide :open-unit [state {:keys [unit project goal session-cwd trigger first-job]}]
   (cond
     ;; A unit's session is the core's to provision: its cwd is set only by an :up outcome. One
     ;; opened over a working copy the core did not make is one its destroy could not tell apart.
@@ -932,22 +932,22 @@
     (:closed? state)                       (refuse :workstream-closed)
     (contains? (:units state) unit)        (refuse :unit-exists :unit unit)
     (or (nil? project) (nil? goal))        (refuse :unit-needs-project-and-goal)
-    (and first-turn (not (spec-admitted? (:spec first-turn))))
-    (refuse :turn-needs-instructions)
+    (and first-job (not (spec-admitted? (:spec first-job))))
+    (refuse :job-needs-instructions)
     :else (accept (cond-> {:event :unit-opened :unit unit :project project :goal goal}
                     trigger     (assoc :trigger trigger)
-                    first-turn  (assoc :first-turn first-turn)))))
+                    first-job  (assoc :first-job first-job)))))
 
-(defmethod decide :start-run [state {:keys [run spec]}]
-  (let [{:keys [id project goal]} run]
+(defmethod decide :start-unit-of-work [state {uow :unit-of-work spec :spec}]
+  (let [{:keys [id project goal]} uow]
     (cond
       (not= empty-state state)                (refuse :stream-not-empty)
       (not (and (string? id) (string? project) (string? goal)))
-      (refuse :run-needs-id-project-and-goal)
+      (refuse :unit-of-work-needs-id-project-and-goal)
       (not (spec-admitted? spec))
-      (refuse :turn-needs-instructions)
-      :else (accept {:event :run-started
-                     :run (select-keys run [:id :project :trigger :goal :profile :payload :fired-at])
+      (refuse :job-needs-instructions)
+      :else (accept {:event :unit-of-work-started
+                     :unit-of-work (select-keys uow [:id :project :trigger :goal :profile :payload :fired-at])
                      :spec spec}))))
 
 (defmethod decide :open-journal [state {:keys [journal]}]
@@ -959,9 +959,9 @@
 (defmethod decide :append-record [state {:keys [record after]}]
   (let [n (record-count state)]
     (cond
-      (not (or (:journal state) (:run state) (:loop state))) (refuse :records-are-a-journals-or-a-runs)
-      (and (:run state) (not= :open (get-in state [:units (:id (:run state)) :status])))
-      (refuse :run-is-over)
+      (not (or (:journal state) (:unit-of-work state) (:loop state))) (refuse :not-a-record-stream)
+      (and (:unit-of-work state) (not= :open (get-in state [:units (:id (:unit-of-work state)) :status])))
+      (refuse :unit-of-work-is-over)
       (:loop-end state)                            (refuse :loop-is-over)
       (not (and (map? record) (keyword? (:kind record)))) (refuse :record-needs-a-kind)
       (contains? record :seq)                      (refuse :record-names-its-own-seq)
@@ -978,7 +978,7 @@
   [lp ws?]
   (cond
     (not (map? lp))                                   :loop-needs-an-identity
-    (not (string? (:run-id lp)))                      :loop-needs-a-run-id
+    (not (string? (:id lp)))                          :loop-needs-an-id
     (not (string? (:project lp)))                     :loop-needs-a-project
     (not (loop-kinds (:kind lp)))                     :loop-needs-a-kind
     (and ws? (not (string? (:ws lp))))                :loop-needs-a-workstream
@@ -989,7 +989,7 @@
     (not= empty-state state) (refuse :stream-not-empty)
     (loop-malformed loop true) (refuse (loop-malformed loop true))
     :else (accept {:event :loop-opened
-                   :loop (select-keys loop [:run-id :project :ws :kind :target :started-at :pid])})))
+                   :loop (select-keys loop [:id :project :ws :kind :target :started-at :pid])})))
 
 (defmethod decide :end-loop [state {:keys [status at rounds]}]
   (cond
@@ -1011,7 +1011,7 @@
     :else (apply accept
                  (concat
                   [{:event :loop-opened
-                    :loop (assoc (select-keys loop [:run-id :project :ws :kind :target :started-at])
+                    :loop (assoc (select-keys loop [:id :project :ws :kind :target :started-at])
                                  :imported? true)}]
                   (map-indexed (fn [i r] {:event :record-appended :record r :seq (inc i)}) records)
                   [(cond-> {:event :loop-ended :status status}
@@ -1024,13 +1024,13 @@
   (when-let [c (:review-claim state)]
     (when (> (:lease-until c) now) c)))
 
-(defn- claim-command-malformed [{:keys [run-id now lease-ms]} lease?]
+(defn- claim-command-malformed [{loop-id :loop :keys [now lease-ms]} lease?]
   (cond
-    (not (string? run-id))                      :claim-needs-a-run-id
+    (not (string? loop-id))                      :claim-needs-a-loop
     (not (int? now))                            :claim-needs-the-time
     (and lease? (not (pos-int? lease-ms)))      :claim-needs-a-lease))
 
-(defmethod decide :take-review-claim [state {:keys [run-id kind target now lease-ms] :as cmd}]
+(defmethod decide :take-review-claim [state {loop-id :loop :keys [kind target now lease-ms] :as cmd}]
   (let [held (when (int? now) (review-claim state now))]
     (cond
       (not (recorded? state))                    (refuse :no-such-workstream)
@@ -1038,21 +1038,21 @@
       (not (loop-kinds kind))                    (refuse :claim-needs-a-kind)
       ;; A taker that already holds it is answered as granted again: a reply lost on the way and
       ;; asked for under a new key must not read as a refusal by itself.
-      (and held (= run-id (:run-id held)))
+      (and held (= loop-id (:loop held)))
       (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)})
       held (refuse :claim-held :holder held :same-work? (and (= kind (:kind held))
                                                              (= target (:target held))))
       :else (accept {:event :review-claim-taken
-                     :claim {:run-id run-id :kind kind :target target
+                     :claim {:loop loop-id :kind kind :target target
                              :lease-until (+ now lease-ms)}}))))
 
 ;; The holder the state still names is granted its renewal even after its lease ran out: nobody
 ;; took the claim meanwhile, and a holder whose host slept through its lease is alive. A dead
 ;; holder never renews, so the lease still frees the workstream from it.
-(defmethod decide :renew-review-claim [state {:keys [run-id now lease-ms] :as cmd}]
+(defmethod decide :renew-review-claim [state {loop-id :loop :keys [now lease-ms] :as cmd}]
   (cond
     (claim-command-malformed cmd true)           (refuse (claim-command-malformed cmd true))
-    (not= run-id (get-in state [:review-claim :run-id]))
+    (not= loop-id (get-in state [:review-claim :loop]))
     (refuse :claim-not-held :holder (review-claim state now))
     :else (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)})))
 
@@ -1067,10 +1067,10 @@
       :else (accept {:event :review-claim-renewed
                      :lease-until (+ now (- (:lease-until c) stopped-at))}))))
 
-(defmethod decide :release-review-claim [state {:keys [run-id]}]
+(defmethod decide :release-review-claim [state {loop-id :loop}]
   (cond
-    (not (string? run-id))                              (refuse :claim-needs-a-run-id)
-    (not= run-id (get-in state [:review-claim :run-id])) (refuse :claim-not-held)
+    (not (string? loop-id))                              (refuse :claim-needs-a-loop)
+    (not= loop-id (get-in state [:review-claim :loop])) (refuse :claim-not-held)
     :else (accept {:event :review-claim-released})))
 
 ;; ── watches ──────────────────────────────────────────────────────────────────
@@ -1193,7 +1193,7 @@
   (case (:kind on)
     :review-claim-free (when-not (review-claim state now)
                          (if-let [c (:review-claim state)]
-                           {:review-claim :lapsed :run-id (:run-id c) :lease-until (:lease-until c)}
+                           {:review-claim :lapsed :loop (:loop c) :lease-until (:lease-until c)}
                            {:review-claim :free}))
     :session (let [s (get-in state [:units (:unit on) :session :status] :none)]
                (when (= (:status on) s) {:unit (:unit on) :session s}))
@@ -1388,19 +1388,19 @@
                       cwd    (assoc :cwd cwd)
                       (seq writable) (assoc :writable (vec writable))
                       detail (assoc :detail detail)
-                      ;; A unit that comes up with no first turn and none run yet has nothing to
+                      ;; A unit that comes up with no first job and none run yet has nothing to
                       ;; start it but the conductor, which wakes only on its inbox. Decided here and
                       ;; carried on the event, so a ledger recorded before the rule folds as it did.
                       (and (= :done outcome) (= :up (:want a))
-                           (not (get-in state [:units unit :first-turn]))
-                           (not-any? #(= unit (:unit %)) (vals (:turns state))))
+                           (not (get-in state [:units unit :first-job]))
+                           (not-any? #(= unit (:unit %)) (vals (:jobs state))))
                       (assoc :unit-ready? true))))))
 
 (defmethod decide :record-session-lost [state {:keys [unit]}]
   (cond
     (not= :ready (get-in state [:units unit :session :status])) (refuse :session-not-ready :unit unit)
-    ;; A turn running is running in it: its end is reported first, and the session is lost after.
-    (some #(= :running (:status %)) (active-turns state unit))  (refuse :turn-running :unit unit)
+    ;; A job running is running in it: its end is reported first, and the session is lost after.
+    (some #(= :running (:status %)) (active-jobs state unit))  (refuse :job-running :unit unit)
     :else (accept {:event :session-lost :unit unit})))
 
 (defmethod decide :retry-provision [state {:keys [unit now]}]
@@ -1418,62 +1418,62 @@
 (defmethod decide :retract-unit-goal [state {:keys [unit]}]
   (cond
     (not= :open (get-in state [:units unit :status])) (refuse :unit-not-open :unit unit)
-    (seq (active-turns state unit))                   (refuse :unit-has-active-turn :unit unit)
+    (seq (active-jobs state unit))                   (refuse :unit-has-active-job :unit unit)
     :else (accept {:event :unit-goal-retracted :unit unit})))
 
 (def ^{:malli/schema :string} rebase-verb
-  "nido's seat verb a unit rebases onto its workstream's noted main with, as a turn runs it."
+  "nido's seat verb a unit rebases onto its workstream's noted main with, as a job runs it."
   "bb --config ~/Code/nido/bb.edn nido:workstream:rebase")
 
 (def ^:private read-only-preamble
-  (str "nido's recipe runs on this workstream and its design is not cleared, so this turn may not "
+  (str "nido's recipe runs on this workstream and its design is not cleared, so this job may not "
        "change code: its file-editing tools are refused in its working copy, and it must not change files there any other way. Explore, "
        "and write what the recipe owes — the baseline, the design (/design) — through nido's verbs; "
        "a product question is a design question, to ask now rather than after building. "
        "nido's rebase verb (`" rebase-verb "`) is allowed: a unit owing a rebase onto a moved main "
-       "is rebased by a turn started as that rebase, which may resolve the conflicts it leaves."))
+       "is rebased by a job started as that rebase, which may resolve the conflicts it leaves."))
 
 (def ^:private held-rebase-preamble
-  (str "nido's recipe runs on this workstream and its design is not cleared, but this turn is the unit's "
+  (str "nido's recipe runs on this workstream and its design is not cleared, but this job is the unit's "
        "owed rebase onto its project's moved main: it may run nido's rebase verb (`" rebase-verb "`) and "
        "resolve the conflicts the rebase leaves, in whichever paths the arc touches — resolving reconciles "
        "what is already written with the new main and authors no new design. It changes nothing else: "
        "no building, no new design."))
 
 (defn- writable-preamble
-  "What a held turn is told of the dirs it may still edit: the declaration is the design's own half,
+  "What a held job is told of the dirs it may still edit: the declaration is the design's own half,
    so writing it is the recipe's work and not a change to code."
   [writable]
   (str "The one exception is the project's declared design: you may edit files under "
        (str/join ", " writable)
        " — the design's own half, which /design has you change — and must keep it loading."))
 
-(defmethod decide :start-turn [state {:keys [turn unit spec hears rebase?]}]
+(defmethod decide :start-job [state {:keys [job unit spec hears rebase?]}]
   (cond
     (:closed? state)                       (refuse :workstream-closed)
-    (contains? (:turns state) turn)        (refuse :turn-exists :turn turn)
+    (contains? (:jobs state) job)        (refuse :job-exists :job job)
     (not (spec-admitted? spec))
-    (refuse :turn-needs-instructions)
+    (refuse :job-needs-instructions)
     (nil? unit)
     (cond
-      (some #(= :running (:status %)) (active-turns state nil)) (refuse :conductor-turn-running)
+      (some #(= :running (:status %)) (active-jobs state nil)) (refuse :conductor-job-running)
       (not-every? (:inbox state) hears) (refuse :not-in-inbox :items (vec (remove (:inbox state) hears)))
-      :else (accept {:event :turn-started :turn turn :unit nil :spec spec :hears (vec (distinct hears))}))
+      :else (accept {:event :job-started :job job :unit nil :spec spec :hears (vec (distinct hears))}))
     (seq hears)                            (refuse :only-the-conductor-hears)
     :else
     (if-let [why (or (unit-blocker state unit)
                      (when-not (= :ready (get-in state [:units unit :session :status])) :session-not-ready))]
       (refuse why :unit unit)
-      ;; A unit turn works in its unit's session, whatever the command said — and changes no code
+      ;; A unit job works in its unit's session, whatever the command said — and changes no code
       ;; while the recipe holds it (`code-held`), whatever the command said either.
-      ;; ...save the turn the command marks as the rebase of a unit owing one: resolving the
+      ;; ...save the job the command marks as the rebase of a unit owing one: resolving the
       ;; rebase's conflicts reconciles what is written with the new main and authors no design.
-      ;; That held rebase turn is the only one a :read-only? the command gave is dropped from;
-      ;; every other turn keeps it [code-held-admits-the-rebase].
+      ;; That held rebase job is the only one a :read-only? the command gave is dropped from;
+      ;; every other job keeps it [code-held-admits-the-rebase].
       (let [writable (seq (get-in state [:units unit :session :writable]))
             rebase   (when rebase? (first (filter #(= unit (:unit %)) (rebases-owed state))))
             held     (code-held state)]
-        (accept {:event :turn-started :turn turn :unit unit
+        (accept {:event :job-started :job job :unit unit
                  :spec (cond-> (-> (assoc spec :cwd (get-in state [:units unit :session :cwd]))
                                    ;; never the command's to widen: the session's :up alone says it
                                    (dissoc :writable :rebase-onto))
@@ -1490,96 +1490,96 @@
                          (and held (not rebase) writable)
                          (assoc :writable (vec writable)))})))))
 
-(defmethod decide :record-outcome [state {:keys [turn run outcome call detail actions-unknown?]}]
-  (let [t (get-in state [:turns turn])]
+(defmethod decide :record-outcome [state {:keys [job attempt outcome call detail actions-unknown?]}]
+  (let [t (get-in state [:jobs job])]
     (cond
-      (nil? t)                             (refuse :no-such-turn :turn turn)
-      ;; A store-cancelled turn's run that has exited is recorded as exited, which clears a stuck
+      (nil? t)                             (refuse :no-such-job :job job)
+      ;; A store-cancelled job's Attempt that has exited is recorded as exited, which clears a stuck
       ;; report and refuses a later one, whichever arrives first; its outcome is discarded, so the
-      ;; turn stays cancelled.
-      (and (not= :running (:status t)) (run-awaited? t) (or (nil? run) (= run (:run t))))
-      (accept {:event :turn-exited :turn turn :run (:run t)})
-      ;; A report from a turn a takeover cancelled, or any turn no longer running, is discarded.
-      (not= :running (:status t))          (refuse :turn-not-running :turn turn :status (:status t))
-      ;; So is one from an earlier run of a turn since resumed. A report that names no run is
-      ;; taken as the current run's.
-      (and run (not= run (:run t)))        (refuse :stale-run :turn turn :run run :current (:run t))
-      ;; A run has nobody to ask: its turn is offered no ask tool, and one that asks anyway failed.
-      (and (:run state) (= outcome :asked))
-      (accept {:event :turn-ended :turn turn :outcome :failed :detail {:reason :asked-in-a-run}})
+      ;; job stays cancelled.
+      (and (not= :running (:status t)) (attempt-awaited? t) (or (nil? attempt) (= attempt (:attempt t))))
+      (accept {:event :attempt-exited :job job :attempt (:attempt t)})
+      ;; A report from a job a takeover cancelled, or any job no longer running, is discarded.
+      (not= :running (:status t))          (refuse :job-not-running :job job :status (:status t))
+      ;; So is one from an earlier Attempt of a job since resumed. A report that names no Attempt
+      ;; is taken as the current Attempt's.
+      (and attempt (not= attempt (:attempt t)))        (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
+      ;; A UnitOfWork has nobody to ask: its job is offered no ask tool, and one that asks anyway failed.
+      (and (:unit-of-work state) (= outcome :asked))
+      (accept {:event :job-ended :job job :outcome :failed :detail {:reason :asked-without-a-workstream}})
       (and (= outcome :asked) (not (:id call)))
       (refuse :ask-needs-a-call)
-      ;; An ask whose question breaks the form never reaches the person: the turn that wrote it
+      ;; An ask whose question breaks the form never reaches the person: the job that wrote it
       ;; failed, with what was wrong, for its conductor to hear.
       (and (= outcome :asked) (seq (ask-problems call)))
-      (accept {:event :turn-ended :turn turn :outcome :failed
+      (accept {:event :job-ended :job job :outcome :failed
                :detail {:reason :ask-malformed :problems (ask-problems call)}})
       (= outcome :asked)
-      (accept {:event :turn-asked :turn turn :call call})
+      (accept {:event :job-asked :job job :call call})
       (#{:completed :failed :cancelled} outcome)
-      (let [ended (cond-> {:event :turn-ended :turn turn :outcome outcome}
+      (let [ended (cond-> {:event :job-ended :job job :outcome outcome}
                     detail           (assoc :detail detail)
                     actions-unknown? (assoc :actions-unknown? true))]
         (accept ended))
       :else                                (refuse :unknown-outcome :outcome outcome))))
 
-(defmethod decide :record-stuck [state {:keys [turn run reason]}]
-  (let [t (get-in state [:turns turn])]
+(defmethod decide :record-stuck [state {:keys [job attempt reason]}]
+  (let [t (get-in state [:jobs job])]
     (cond
-      (nil? t)                       (refuse :no-such-turn :turn turn)
-      ;; A run the store cancelled is ended by the runner after its turn reads cancelled.
-      (not (run-awaited? t))
-      (refuse :turn-not-running :turn turn :status (:status t))
-      (and run (not= run (:run t)))  (refuse :stale-run :turn turn :run run :current (:run t))
-      (stuck? t)                     (refuse :already-stuck :turn turn :run (:run t))
-      :else (accept {:event :turn-stuck :turn turn :run (:run t) :reason reason}))))
+      (nil? t)                       (refuse :no-such-job :job job)
+      ;; An Attempt the store cancelled is ended by the runner after its job reads cancelled.
+      (not (attempt-awaited? t))
+      (refuse :job-not-running :job job :status (:status t))
+      (and attempt (not= attempt (:attempt t)))  (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
+      (stuck? t)                     (refuse :already-stuck :job job :attempt (:attempt t))
+      :else (accept {:event :attempt-stuck :job job :attempt (:attempt t) :reason reason}))))
 
-(defmethod decide :record-waiting [state {:keys [turn run waiting?]}]
-  (let [t (get-in state [:turns turn])]
+(defmethod decide :record-waiting [state {:keys [job attempt waiting?]}]
+  (let [t (get-in state [:jobs job])]
     (cond
-      (nil? t)                      (refuse :no-such-turn :turn turn)
-      (not (run-awaited? t))        (refuse :turn-not-running :turn turn :status (:status t))
-      (and run (not= run (:run t))) (refuse :stale-run :turn turn :run run :current (:run t))
-      :else (accept {:event :turn-waiting :turn turn :run (:run t) :waiting? (boolean waiting?)}))))
+      (nil? t)                      (refuse :no-such-job :job job)
+      (not (attempt-awaited? t))        (refuse :job-not-running :job job :status (:status t))
+      (and attempt (not= attempt (:attempt t))) (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
+      :else (accept {:event :attempt-waiting :job job :attempt (:attempt t) :waiting? (boolean waiting?)}))))
 
-(defmethod decide :resume-turn [state {:keys [turn]}]
-  (let [t (get-in state [:turns turn])]
+(defmethod decide :resume-job [state {:keys [job]}]
+  (let [t (get-in state [:jobs job])]
     (cond
-      (not= :resolved (:status t))  (refuse :turn-not-resolved :turn turn)
-      (conductor-turn? t)
-      (if (some #(= :running (:status %)) (active-turns state nil))
-        (refuse :conductor-turn-running)
-        (accept {:event :turn-resumed :turn turn}))
+      (not= :resolved (:status t))  (refuse :job-not-resolved :job job)
+      (conductor-job? t)
+      (if (some #(= :running (:status %)) (active-jobs state nil))
+        (refuse :conductor-job-running)
+        (accept {:event :job-resumed :job job}))
       (get-in state [:units (:unit t) :held?])        (refuse :unit-held :unit (:unit t))
       (concerns-open-ask? state (:unit t))            (refuse :unit-has-open-operator-ask :unit (:unit t))
       (seq (get-in state [:units (:unit t) :unknowns])) (refuse :unit-has-unknowns :unit (:unit t))
-      :else (accept {:event :turn-resumed :turn turn}))))
+      :else (accept {:event :job-resumed :job job}))))
 
 (defn- unit-call-for-buffer
-  "The refusal that keeps the conductor from disposing of `turn-id`'s call itself, or nil."
-  [state turn-id]
-  (let [t (get-in state [:turns turn-id])]
+  "The refusal that keeps the conductor from disposing of `job-id`'s call itself, or nil."
+  [state job-id]
+  (let [t (get-in state [:jobs job-id])]
     (cond
-      (not= :asked (:status t))  (refuse :turn-not-asked :turn turn-id)
-      (conductor-turn? t)        (refuse :conductor-ask-goes-to-the-person :turn turn-id)
-      (binding-ask state turn-id) (refuse :call-bound-by-operator-ask :turn turn-id))))
+      (not= :asked (:status t))  (refuse :job-not-asked :job job-id)
+      (conductor-job? t)        (refuse :conductor-ask-goes-to-the-person :job job-id)
+      (binding-ask state job-id) (refuse :call-bound-by-operator-ask :job job-id))))
 
-(defmethod decide :answer-call [state {:keys [turn answer]}]
-  (or (unit-call-for-buffer state turn)
-      (accept {:event :call-answered :turn turn :answer answer})))
+(defmethod decide :answer-call [state {:keys [job answer]}]
+  (or (unit-call-for-buffer state job)
+      (accept {:event :call-answered :job job :answer answer})))
 
-(defmethod decide :return-call [state {:keys [turn instructions]}]
-  (or (unit-call-for-buffer state turn)
-      (accept {:event :call-returned :turn turn :instructions instructions})))
+(defmethod decide :return-call [state {:keys [job instructions]}]
+  (or (unit-call-for-buffer state job)
+      (accept {:event :call-returned :job job :instructions instructions})))
 
 (defmethod decide :raise-operator-ask [state {:keys [ask binds concerns content]}]
-  (let [turns (map #(get-in state [:turns %]) binds)]
+  (let [jobs (map #(get-in state [:jobs %]) binds)]
     (cond
       (contains? (:operator-asks state) ask)        (refuse :ask-exists :ask ask)
       (empty? binds)                                (refuse :ask-binds-no-call)
-      (not (every? #(= :asked (:status %)) turns))  (refuse :binds-a-turn-not-asked)
+      (not (every? #(= :asked (:status %)) jobs))  (refuse :binds-a-job-not-asked)
       (some #(binding-ask state %) binds)           (refuse :call-already-bound)
-      (and (some conductor-turn? turns) (> (count binds) 1))
+      (and (some conductor-job? jobs) (> (count binds) 1))
       (refuse :conductor-ask-binds-only-its-own-call)
       (and concerns (not= :open (get-in state [:units concerns :status])))
       (refuse :concerns-no-open-unit :unit concerns)
@@ -1637,13 +1637,13 @@
     :else (accept (cond-> {:event :chat-posted :message message :text text}
                     (seq images) (assoc :images (vec images))))))
 
-(defmethod decide :reply-chat [state {:keys [message text turn]}]
+(defmethod decide :reply-chat [state {:keys [message text job]}]
   (cond
     (some #(= message (:id %)) (:chat state)) (refuse :message-exists :message message)
     (not (string? text))                      (refuse :chat-needs-text)
-    (not= :running (get-in state [:turns turn :status])) (refuse :turn-not-running :turn turn)
-    (some? (get-in state [:turns turn :unit]))           (refuse :only-the-conductor-replies)
-    :else (accept {:event :chat-replied :message message :text text :turn turn})))
+    (not= :running (get-in state [:jobs job :status])) (refuse :job-not-running :job job)
+    (some? (get-in state [:jobs job :unit]))           (refuse :only-the-conductor-replies)
+    :else (accept {:event :chat-replied :message message :text text :job job})))
 
 (defmethod decide :post-notice [state {:keys [notice text]}]
   ;; nido telling the conductor of an event it observed: posted once per id, for the workstream's
@@ -1831,20 +1831,20 @@
       :last-at       (:at last-e)
       :asks          asks
       :asking?       (boolean (and (seq asks) (not closed?)))
-      :running?      (boolean (some #(= :running (:status %)) (vals (:turns state))))
+      :running?      (boolean (some #(= :running (:status %)) (vals (:jobs state))))
       :held?         (boolean (and (seq open-us) (every? :held? open-us)))}
       (seq refused) (assoc :refused-sessions refused)
       (:review-claim state) (assoc :review-claim (:review-claim state)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} summary
   "What a reader of many workstreams needs of one, read off its state alone: its project, title,
-   refs, facets and birth, whether it is closed, where its ledger stands, whether a turn runs or a
+   refs, facets and birth, whether it is closed, where its ledger stands, whether a job runs or a
    person holds its units, and the ids of the asks awaiting the person. `:asking?` is whether a
    person owes it a move now — an open ask on a workstream that is not closed.
    `:refused-sessions` (`refused-sessions`) is there only when some unit's destroy was refused, so a
    summary kept before the key existed still reads equal to its state's.
 
-   A run's summary is its identity under :run, its `run-status`, the detail its turn or session
+   A UnitOfWork's summary is its identity under :unit-of-work, its `unit-of-work-status`, the detail its job or session
    ended with, and :closed? once it is over; it never asks. A journal's is its identity under
    :journal and how many records it holds. The records themselves are neither's: they are kept by
    (stream, seq) beside the state.
@@ -1852,12 +1852,12 @@
    A reading, never an event: core-store keeps it beside the state it is read from, in the same
    transaction, and rebuilds it with the state."
   [state]
-  (if-let [run (:run state)]
-    (let [u (get-in state [:units (:id run)])
-          t (first (vals (:turns state)))]
-      (cond-> {:project (:project run)
-               :run     run
-               :status  (run-status state)
+  (if-let [uow (:unit-of-work state)]
+    (let [u (get-in state [:units (:id uow)])
+          t (first (vals (:jobs state)))]
+      (cond-> {:project      (:project uow)
+               :unit-of-work uow
+               :status  (unit-of-work-status state)
                :detail  (or (:detail t) (get-in u [:session :detail]))
                :closed? (not= :open (:status u))
                :asking? false}
@@ -1907,9 +1907,9 @@
 (defmethod decide :discard-workstream [state _]
   (cond
     (not (recorded? state))                                         (refuse :no-such-workstream)
-    ;; An open unit or an active turn holds it; a merged or retracted unit and an ended turn do not.
+    ;; An open unit or an active job holds it; a merged or retracted unit and an ended job do not.
     (or (some #(= :open (:status %)) (vals (:units state)))
-        (some #(active-statuses (:status %)) (vals (:turns state)))) (refuse :work-in-flight)
+        (some #(active-statuses (:status %)) (vals (:jobs state)))) (refuse :work-in-flight)
     :else (accept {:event :workstream-discarded})))
 
 (defmethod decide :revise-identity [state {:keys [changes]}]
@@ -1970,14 +1970,14 @@
                       [{:event :grant-spent :grant :merge}]))))))
 
 ;; The person wakes a conductor that nothing else will: a stalled workstream's Wake. A stopped
-;; conductor is woken through its stop ask, and one whose turn runs or resumes needs no waking.
+;; conductor is woken through its stop ask, and one whose job runs or resumes needs no waking.
 (defmethod decide :wake-conductor [state {:keys [by]}]
   (cond
     (not (recorded? state))     (refuse :no-such-workstream)
     (:closed? state)            (refuse :workstream-closed)
     (:conductor-stopped? state) (refuse :conductor-stopped)
-    (some #(and (conductor-turn? %) (#{:running :resolved} (:status %))) (vals (:turns state)))
-    (refuse :conductor-turn-active)
+    (some #(and (conductor-job? %) (#{:running :resolved} (:status %))) (vals (:jobs state)))
+    (refuse :conductor-job-active)
     :else (accept {:event :conductor-woken :by (or by :person)})))
 
 (defmethod decide :append-entry [state {:keys [row] :as command}]
@@ -1998,28 +1998,28 @@
               (and (:events o) (:review-claim state))
               (update :events conj {:event :review-claim-released})))))
 
-(def run-commands
-  "The commands a run admits: its one unit's mechanics, and the records of what it did. Every
+(def unit-of-work-commands
+  "The commands a UnitOfWork admits: its one unit's mechanics, and the records of what it did. Every
    other command is a workstream's."
-  #{:record-provision-attempt :record-provision-outcome :record-session-lost :start-turn
+  #{:record-provision-attempt :record-provision-outcome :record-session-lost :start-job
     :record-outcome :append-record})
 
 (def loop-commands
   "The commands a loop admits: the records of what it emits, and its end."
   #{:append-record :end-loop})
 
-(defn- not-on-a-run
-  "Why `command` is refused on run state `state`, or nil when a run admits it."
+(defn- not-on-a-unit-of-work
+  "Why `command` is refused on UnitOfWork state `state`, or nil when it admits it."
   [state {:keys [command unit]}]
   (cond
-    (not (run-commands command))                       {:reason :not-a-run-command :command command}
-    (and (= :start-turn command) (nil? unit))          {:reason :a-run-has-no-conductor}))
+    (not (unit-of-work-commands command))                       {:reason :not-a-unit-of-work-command :command command}
+    (and (= :start-job command) (nil? unit))          {:reason :a-unit-of-work-has-no-conductor}))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :any]} step
   "Decide `command` against `state`: [new-state events] when admitted, [state nil refusal] when not."
   [state command]
   (let [why (cond
-              (:run state)     (not-on-a-run state command)
+              (:unit-of-work state)     (not-on-a-unit-of-work state command)
               (contains? state :running-sources)
               (when (not= :record-running-sources (:command command))
                 {:reason :not-a-workstream :command (:command command)})
@@ -2039,47 +2039,47 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} violations
   "Every invariant `state` breaks, as data; empty when the state is legal. These are the rules the
-   design states of every committed state (asks-equal-asked-turns, operator-ask-lives-with-its-call,
+   design states of every committed state (asks-equal-asked-jobs, operator-ask-lives-with-its-call,
    workstream-composes-units, attach-is-a-hold, conductor-hears-every-outcome), in the one form both the tests and core-store's
    constraints are checked against."
   [state]
-  (let [turns (vals (:turns state))
+  (let [jobs (vals (:jobs state))
         open  (awaiting-person state)]
     (concat
-     (for [t turns :when (not= (= :asked (:status t)) (some? (:call t)))]
-       {:violation :ask-without-asked-turn :turn (:id t)})
-     (for [[u ts] (group-by :unit (filter #(active-statuses (:status %)) turns))
+     (for [t jobs :when (not= (= :asked (:status t)) (some? (:call t)))]
+       {:violation :ask-without-asked-job :job (:id t)})
+     (for [[u ts] (group-by :unit (filter #(active-statuses (:status %)) jobs))
            :when (and u (> (count ts) 1))]
-       {:violation :unit-has-two-active-turns :unit u})
-     (when (> (count (filter #(and (conductor-turn? %) (= :running (:status %))) turns)) 1)
-       [{:violation :conductor-runs-two-turns}])
-     (for [a open, t (:binds a) :when (not= :asked (get-in state [:turns t :status]))]
-       {:violation :open-ask-binds-resolved-call :ask (:id a) :turn t})
+       {:violation :unit-has-two-active-jobs :unit u})
+     (when (> (count (filter #(and (conductor-job? %) (= :running (:status %))) jobs)) 1)
+       [{:violation :conductor-has-two-running-jobs}])
+     (for [a open, t (:binds a) :when (not= :asked (get-in state [:jobs t :status]))]
+       {:violation :open-ask-binds-resolved-call :ask (:id a) :job t})
      (for [a open :when (and (empty? (:binds a)) (not= :conductor-stopped (:kind a)))]
        {:violation :open-ask-binds-nothing :ask (:id a)})
-     (for [t turns
+     (for [t jobs
            :when (and (:unit t) (= :running (:status t)))
            :let [s (get-in state [:units (:unit t) :session])]
            :when (or (not= :ready (:status s)) (not= (:cwd s) (get-in t [:spec :cwd])))]
-       {:violation :unit-turn-outside-its-session :turn (:id t)})
+       {:violation :unit-job-outside-its-session :job (:id t)})
      (for [[t as] (group-by identity (mapcat :binds open)) :when (> (count as) 1)]
-       {:violation :call-bound-twice :turn t})
-     (for [u (vals (:units state)), t (active-turns state (:id u)) :when (:held? u)]
-       {:violation :held-unit-has-active-turn :unit (:id u) :turn (:id t)})
+       {:violation :call-bound-twice :job t})
+     (for [u (vals (:units state)), t (active-jobs state (:id u)) :when (:held? u)]
+       {:violation :held-unit-has-active-job :unit (:id u) :job (:id t)})
      (for [u (vals (:units state))
            :when (:landing? u)
            before (unmerged-predecessors state (:id u))]
        {:violation :landed-before-predecessor :unit (:id u) :waits-on before})
      (when (and (:closed? state) (some #(= :open (:status %)) (vals (:units state))))
        [{:violation :closed-with-open-unit}])
-     (for [a open, u (concerned-units state a), t (active-turns state u)
+     (for [a open, u (concerned-units state a), t (active-jobs state u)
            :when (= :running (:status t))]
-       {:violation :ask-concerns-a-running-unit :ask (:id a) :unit u :turn (:id t)})
-     (for [t turns
-           :when (and (conductor-turn? t) (active-statuses (:status t)))
+       {:violation :ask-concerns-a-running-unit :ask (:id a) :unit u :job (:id t)})
+     (for [t jobs
+           :when (and (conductor-job? t) (active-statuses (:status t)))
            id (keys (:hears t))
            :when (contains? (:inbox state) id)]
-       {:violation :heard-twice :item id :turn (:id t)})
+       {:violation :heard-twice :item id :job (:id t)})
      (when (and (:closed? state) (seq (:watches state)))
        [{:violation :closed-with-open-watch}])
      (when (> (count (:watches state)) max-watches)

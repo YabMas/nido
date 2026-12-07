@@ -63,7 +63,7 @@
   "One run's figures off its loop stream's summary in the core (`records/loops`), or nil for a
    loop that is not a finished review loop."
   [{lp :loop :keys [status rounds ended-at]}]
-  (let [run-id (str (:run-id lp))
+  (let [run-id (str (:id lp))
         kind   (kind-of run-id)
         start  (:started-at lp)
         status (some-> status name)]

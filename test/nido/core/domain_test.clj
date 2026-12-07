@@ -11,7 +11,7 @@
 (def spec {:executor :fake :instructions "do the thing"})
 
 (defn resolve-command
-  "A generated command as it is sent against `state`: a conductor turn's :whole-inbox becomes the
+  "A generated command as it is sent against `state`: a conductor job's :whole-inbox becomes the
    inbox's items."
   [state c]
   (cond-> c (= :whole-inbox (:hears c)) (assoc :hears (vec (keys (:inbox state))))))
@@ -41,73 +41,73 @@
 
 (deftest an-ask-halts-the-unit
   (let [[s] (run (conj two-units
-                       {:command :start-turn :turn "t1" :unit "brian" :spec spec}
-                       {:command :record-outcome :turn "t1" :outcome :asked :call {:id "c1" :question "Go?"}}))]
-    (testing "an asked turn is active, so no further turn starts on its unit"
-      (is (= :unit-has-active-turn (refusal s {:command :start-turn :turn "t2" :unit "brian" :spec spec}))))
+                       {:command :start-job :job "t1" :unit "brian" :spec spec}
+                       {:command :record-outcome :job "t1" :outcome :asked :call {:id "c1" :question "Go?"}}))]
+    (testing "an asked job is active, so no further job starts on its unit"
+      (is (= :unit-has-active-job (refusal s {:command :start-job :job "t2" :unit "brian" :spec spec}))))
     (testing "a sibling unit is unaffected"
-      (is (nil? (refusal s {:command :start-turn :turn "t3" :unit "babel" :spec spec}))))
-    (testing "an asked turn reports nothing further"
-      (is (= :turn-not-running (refusal s {:command :record-outcome :turn "t1" :outcome :completed}))))))
+      (is (nil? (refusal s {:command :start-job :job "t3" :unit "babel" :spec spec}))))
+    (testing "an asked job reports nothing further"
+      (is (= :job-not-running (refusal s {:command :record-outcome :job "t1" :outcome :completed}))))))
 
 (deftest the-buffer-disposes-of-a-unit-ask-in-exactly-one-way
   (let [[s] (run (conj two-units
-                       {:command :start-turn :turn "t1" :unit "brian" :spec spec}
-                       {:command :record-outcome :turn "t1" :outcome :asked :call {:id "c1" :question "Go?"}}))
-        [s2] (d/step s {:command :answer-call :turn "t1" :answer "yes"})]
-    (is (= :resolved (get-in s2 [:turns "t1" :status])) "answering records the resolution")
-    (is (= {:answered "yes"} (get-in s2 [:turns "t1" :resolution])))
-    (is (= :turn-not-asked (refusal s2 {:command :answer-call :turn "t1" :answer "again"}))
+                       {:command :start-job :job "t1" :unit "brian" :spec spec}
+                       {:command :record-outcome :job "t1" :outcome :asked :call {:id "c1" :question "Go?"}}))
+        [s2] (d/step s {:command :answer-call :job "t1" :answer "yes"})]
+    (is (= :resolved (get-in s2 [:jobs "t1" :status])) "answering records the resolution")
+    (is (= {:answered "yes"} (get-in s2 [:jobs "t1" :resolution])))
+    (is (= :job-not-asked (refusal s2 {:command :answer-call :job "t1" :answer "again"}))
         "a call is resolved once")
-    (is (= :unit-has-active-turn (refusal s2 {:command :start-turn :turn "t2" :unit "brian" :spec spec}))
-        "a resolved turn still holds its unit")
-    (let [[s3 events] (d/step s2 {:command :resume-turn :turn "t1"})]
-      (is (= [{:event :turn-resumed :turn "t1"}] events) "resuming is recorded before it is attempted")
-      (is (= :running (get-in s3 [:turns "t1" :status]))))))
+    (is (= :unit-has-active-job (refusal s2 {:command :start-job :job "t2" :unit "brian" :spec spec}))
+        "a resolved job still holds its unit")
+    (let [[s3 events] (d/step s2 {:command :resume-job :job "t1"})]
+      (is (= [{:event :job-resumed :job "t1"}] events) "resuming is recorded before it is attempted")
+      (is (= :running (get-in s3 [:jobs "t1" :status]))))))
 
 (deftest a-resolved-conductor-turn-waits-for-the-conductor
-  (let [[s] (run [{:command :start-turn :turn "k1" :unit nil :spec spec}
-                  {:command :record-outcome :turn "k1" :outcome :asked :call {:id "c" :question "Go?"}}
+  (let [[s] (run [{:command :start-job :job "k1" :unit nil :spec spec}
+                  {:command :record-outcome :job "k1" :outcome :asked :call {:id "c" :question "Go?"}}
                   {:command :raise-operator-ask :ask "a1" :binds ["k1"] :content ready}
-                  {:command :start-turn :turn "k2" :unit nil :spec spec}
+                  {:command :start-job :job "k2" :unit nil :spec spec}
                   {:command :answer-operator-ask :ask "a1" :answer "x"}])]
-    (is (= :resolved (get-in s [:turns "k1" :status])) "the person's answer is never refused")
-    (is (= :conductor-turn-running (refusal s {:command :resume-turn :turn "k1"})))
-    (let [[s2] (d/step s {:command :record-outcome :turn "k2" :outcome :completed})]
-      (is (nil? (refusal s2 {:command :resume-turn :turn "k1"}))))))
+    (is (= :resolved (get-in s [:jobs "k1" :status])) "the person's answer is never refused")
+    (is (= :conductor-job-running (refusal s {:command :resume-job :job "k1"})))
+    (let [[s2] (d/step s {:command :record-outcome :job "k2" :outcome :completed})]
+      (is (nil? (refusal s2 {:command :resume-job :job "k1"}))))))
 
 (deftest a-conductor-ask-goes-to-the-person
-  (let [[s] (run [{:command :start-turn :turn "k1" :unit nil :spec spec}
-                  {:command :record-outcome :turn "k1" :outcome :asked :call {:id "c" :question "Go?"}}])]
-    (is (= :conductor-ask-goes-to-the-person (refusal s {:command :answer-call :turn "k1" :answer "x"})))
-    (is (= :conductor-ask-goes-to-the-person (refusal s {:command :return-call :turn "k1" :instructions "x"})))
-    (testing "an asked conductor turn does not count against the conductor's one running turn"
-      (is (nil? (refusal s {:command :start-turn :turn "k2" :unit nil :spec spec}))))
-    (let [[s2] (d/step s {:command :start-turn :turn "k2" :unit nil :spec spec})]
-      (is (= :conductor-turn-running (refusal s2 {:command :start-turn :turn "k3" :unit nil :spec spec}))))))
+  (let [[s] (run [{:command :start-job :job "k1" :unit nil :spec spec}
+                  {:command :record-outcome :job "k1" :outcome :asked :call {:id "c" :question "Go?"}}])]
+    (is (= :conductor-ask-goes-to-the-person (refusal s {:command :answer-call :job "k1" :answer "x"})))
+    (is (= :conductor-ask-goes-to-the-person (refusal s {:command :return-call :job "k1" :instructions "x"})))
+    (testing "an asked conductor job does not count against the conductor's one running job"
+      (is (nil? (refusal s {:command :start-job :job "k2" :unit nil :spec spec}))))
+    (let [[s2] (d/step s {:command :start-job :job "k2" :unit nil :spec spec})]
+      (is (= :conductor-job-running (refusal s2 {:command :start-job :job "k3" :unit nil :spec spec}))))))
 
 (deftest operator-asks-live-with-their-calls
   (let [[s] (run (conj two-units
-                       {:command :start-turn :turn "t1" :unit "brian" :spec spec}
-                       {:command :start-turn :turn "t2" :unit "babel" :spec spec}
-                       {:command :record-outcome :turn "t1" :outcome :asked :call {:id "c1" :question "Go?"}}
-                       {:command :record-outcome :turn "t2" :outcome :asked :call {:id "c2" :question "Go?"}}
+                       {:command :start-job :job "t1" :unit "brian" :spec spec}
+                       {:command :start-job :job "t2" :unit "babel" :spec spec}
+                       {:command :record-outcome :job "t1" :outcome :asked :call {:id "c1" :question "Go?"}}
+                       {:command :record-outcome :job "t2" :outcome :asked :call {:id "c2" :question "Go?"}}
                        {:command :raise-operator-ask :ask "a1" :binds ["t1" "t2"] :content ready}))]
     (testing "a bound call is the person's, not the buffer's"
-      (is (= :call-bound-by-operator-ask (refusal s {:command :answer-call :turn "t1" :answer "x"}))))
+      (is (= :call-bound-by-operator-ask (refusal s {:command :answer-call :job "t1" :answer "x"}))))
     (testing "answering resolves every bound call in one commit"
       (let [[s2] (d/step s {:command :answer-operator-ask :ask "a1" :answer "go"})]
         (is (= :answered (get-in s2 [:operator-asks "a1" :status])))
-        (is (= #{:resolved} (set (map #(get-in s2 [:turns % :status]) ["t1" "t2"]))))
+        (is (= #{:resolved} (set (map #(get-in s2 [:jobs % :status]) ["t1" "t2"]))))
         (is (empty? (d/violations s2)))))
     (testing "withdrawing resolves every bound call with a refusal and its reason"
       (let [[s2] (d/step s {:command :withdraw-operator-ask :ask "a1" :reason "premise moved"})]
-        (is (= {:refused "premise moved"} (get-in s2 [:turns "t2" :resolution])))))
+        (is (= {:refused "premise moved"} (get-in s2 [:jobs "t2" :resolution])))))
     (testing "an ask binds at least one call, and is decision-ready"
       (is (= :ask-binds-no-call (refusal s {:command :raise-operator-ask :ask "a2" :binds [] :content ready})))
       (let [[s3] (run (conj two-units
-                            {:command :start-turn :turn "t9" :unit "brian" :spec spec}
-                            {:command :record-outcome :turn "t9" :outcome :asked :call {:id "c" :question "Go?"}}))]
+                            {:command :start-job :job "t9" :unit "brian" :spec spec}
+                            {:command :record-outcome :job "t9" :outcome :asked :call {:id "c" :question "Go?"}}))]
         (is (nil? (refusal s3 {:command :raise-operator-ask :ask "a3" :binds ["t9"]
                                :content (dissoc ready :recommendation)}))
             "a recommendation is optional")
@@ -134,19 +134,19 @@
       (is (re-find #"^`question` is missing" (first (d/ask-problems (dissoc ready :question)))))
       (is (= 1 (count (d/ask-problems {:question "Two?" :questions [{:question "A?"} {:question "b"}]}))))
       (is (re-find #"^`questions` entry 2" (first (d/ask-problems {:question "Two?" :questions [{:question "A?"} {:question "b"}]})))))
-    (let [[s] (run (conj two-units {:command :start-turn :turn "t1" :unit "brian" :spec spec}))]
-      (testing "a turn reporting an ask whose question breaks the form ended :failed, its problems in the detail"
-        (let [[s2 es] (d/step s {:command :record-outcome :turn "t1" :outcome :asked :call {:id "c" :question long-q}})]
-          (is (= :failed (get-in s2 [:turns "t1" :status])))
+    (let [[s] (run (conj two-units {:command :start-job :job "t1" :unit "brian" :spec spec}))]
+      (testing "a job reporting an ask whose question breaks the form ended :failed, its problems in the detail"
+        (let [[s2 es] (d/step s {:command :record-outcome :job "t1" :outcome :asked :call {:id "c" :question long-q}})]
+          (is (= :failed (get-in s2 [:jobs "t1" :status])))
           (is (= :ask-malformed (get-in (first es) [:detail :reason])))
           (is (re-find #"`question`" (first (get-in (first es) [:detail :problems]))))))
       (testing "a well-formed one with no recommendation asks"
-        (let [[s2] (d/step s {:command :record-outcome :turn "t1" :outcome :asked
+        (let [[s2] (d/step s {:command :record-outcome :job "t1" :outcome :asked
                               :call {:id "c" :question "Go?" :explored "x" :options [{:option "y"}]}})]
-          (is (= :asked (get-in s2 [:turns "t1" :status]))))))
+          (is (= :asked (get-in s2 [:jobs "t1" :status]))))))
     (let [[s] (run (conj two-units
-                         {:command :start-turn :turn "t1" :unit "brian" :spec spec}
-                         {:command :record-outcome :turn "t1" :outcome :asked :call {:id "c" :question "Go?"}}))
+                         {:command :start-job :job "t1" :unit "brian" :spec spec}
+                         {:command :record-outcome :job "t1" :outcome :asked :call {:id "c" :question "Go?"}}))
           raised (fn [content] (nth (d/step s {:command :raise-operator-ask :ask "a" :binds ["t1"] :content content}) 2))]
       (testing "decide refuses a malformed operator ask, naming each field under :problems"
         (let [r (raised (-> ready (assoc :question long-q) (dissoc :explored :options)))]
@@ -164,37 +164,37 @@
 
 (deftest an-ask-about-a-unit-holds-it
   (let [[s] (run (conj two-units
-                       {:command :start-turn :turn "k1" :unit nil :spec spec}
-                       {:command :record-outcome :turn "k1" :outcome :asked :call {:id "c" :question "Go?"}}
+                       {:command :start-job :job "k1" :unit nil :spec spec}
+                       {:command :record-outcome :job "k1" :outcome :asked :call {:id "c" :question "Go?"}}
                        {:command :raise-operator-ask :ask "a1" :binds ["k1"] :concerns "babel" :content ready}))]
-    (is (= :unit-has-open-operator-ask (refusal s {:command :start-turn :turn "t1" :unit "babel" :spec spec})))
-    (is (nil? (refusal s {:command :start-turn :turn "t1" :unit "brian" :spec spec})))))
+    (is (= :unit-has-open-operator-ask (refusal s {:command :start-job :job "t1" :unit "babel" :spec spec})))
+    (is (nil? (refusal s {:command :start-job :job "t1" :unit "brian" :spec spec})))))
 
 (deftest a-hold-takes-the-unit-over-in-one-commit
   (let [[s] (run (conj two-units
-                       {:command :start-turn :turn "t1" :unit "brian" :spec spec}
-                       {:command :start-turn :turn "t2" :unit "babel" :spec spec}
-                       {:command :record-outcome :turn "t1" :outcome :asked :call {:id "c1" :question "Go?"}}
-                       {:command :record-outcome :turn "t2" :outcome :asked :call {:id "c2" :question "Go?"}}
+                       {:command :start-job :job "t1" :unit "brian" :spec spec}
+                       {:command :start-job :job "t2" :unit "babel" :spec spec}
+                       {:command :record-outcome :job "t1" :outcome :asked :call {:id "c1" :question "Go?"}}
+                       {:command :record-outcome :job "t2" :outcome :asked :call {:id "c2" :question "Go?"}}
                        {:command :raise-operator-ask :ask "a1" :binds ["t1" "t2"] :content ready}))
         [s2 events] (d/step s {:command :hold-unit :unit "brian"})]
     (is (= [{:event :unit-held :unit "brian"}] events) "the event records the input alone")
-    (is (= :cancelled (get-in s2 [:turns "t1" :status])))
-    (is (= :takeover (get-in s2 [:turns "t1" :ended-by])))
+    (is (= :cancelled (get-in s2 [:jobs "t1" :status])))
+    (is (= :takeover (get-in s2 [:jobs "t1" :ended-by])))
     (is (= :withdrawn (get-in s2 [:operator-asks "a1" :status])))
-    (is (= {:refused :taken-over} (get-in s2 [:turns "t2" :resolution]))
+    (is (= {:refused :taken-over} (get-in s2 [:jobs "t2" :resolution]))
         "the sibling's call is resolved with a refusal, and the sibling runs on")
-    (is (= :resolved (get-in s2 [:turns "t2" :status])))
-    (is (= :unit-held (refusal s2 {:command :start-turn :turn "t3" :unit "brian" :spec spec})))
-    (is (= :turn-not-running (refusal s2 {:command :record-outcome :turn "t1" :outcome :completed}))
-        "a late report from the cancelled turn is discarded")
+    (is (= :resolved (get-in s2 [:jobs "t2" :status])))
+    (is (= :unit-held (refusal s2 {:command :start-job :job "t3" :unit "brian" :spec spec})))
+    (is (= :job-not-running (refusal s2 {:command :record-outcome :job "t1" :outcome :completed}))
+        "a late report from the cancelled job is discarded")
     (is (empty? (d/violations s2)))))
 
 (deftest unknowns-stop-a-unit-until-settled
   (let [[s] (run (conj two-units {:command :record-unknown :unit "brian" :key "push-1"}))]
-    (is (= :unit-has-unknowns (refusal s {:command :start-turn :turn "t1" :unit "brian" :spec spec})))
+    (is (= :unit-has-unknowns (refusal s {:command :start-job :job "t1" :unit "brian" :spec spec})))
     (let [[s2] (d/step s {:command :settle-unknown :unit "brian" :key "push-1" :how :observed})]
-      (is (nil? (refusal s2 {:command :start-turn :turn "t1" :unit "brian" :spec spec}))))))
+      (is (nil? (refusal s2 {:command :start-job :job "t1" :unit "brian" :spec spec}))))))
 
 (deftest landings-follow-the-order
   (let [[s] (run (conj two-units {:command :set-landing-order :pairs [["babel" "brian"]]}))]
@@ -223,17 +223,17 @@
         mturn (gen/elements turn-ids)
         ask   (gen/elements ask-ids)]
     (gen/one-of
-     [(gen/fmap (fn [[t u]] (cond-> {:command :start-turn :turn t :unit u :spec spec}
+     [(gen/fmap (fn [[t u]] (cond-> {:command :start-job :job t :unit u :spec spec}
                                (nil? u) (assoc :hears :whole-inbox)))
                 (gen/tuple mturn (gen/one-of [unit (gen/return nil)])))
-      (gen/fmap (fn [[t o r u?]] (cond-> {:command :record-outcome :turn t :outcome o :call {:id (str "c-" t)}}
-                                   r  (assoc :run r)
+      (gen/fmap (fn [[t o r u?]] (cond-> {:command :record-outcome :job t :outcome o :call {:id (str "c-" t)}}
+                                   r  (assoc :attempt r)
                                    u? (assoc :actions-unknown? true)))
                 (gen/tuple mturn (gen/elements [:asked :completed :failed :cancelled])
                            (gen/elements [nil 1 2]) gen/boolean))
-      (gen/fmap (fn [t] {:command :answer-call :turn t :answer "a"}) mturn)
-      (gen/fmap (fn [t] {:command :resume-turn :turn t}) mturn)
-      (gen/fmap (fn [t] {:command :return-call :turn t :instructions "i"}) mturn)
+      (gen/fmap (fn [t] {:command :answer-call :job t :answer "a"}) mturn)
+      (gen/fmap (fn [t] {:command :resume-job :job t}) mturn)
+      (gen/fmap (fn [t] {:command :return-call :job t :instructions "i"}) mturn)
       (gen/fmap (fn [[a ts c]] {:command :raise-operator-ask :ask a :binds (vec (distinct ts))
                                 :concerns c :content ready})
                 (gen/tuple ask (gen/vector mturn 1 2) (gen/one-of [unit (gen/return nil)])))
@@ -266,15 +266,15 @@
       (gen/fmap (fn [g] {:command :spend-grant :grant g}) (gen/elements [:merge :intent]))
       (gen/fmap (fn [m] {:command :post-chat :message m :text "hi"}) (gen/elements ["m1" "m2"]))
       (gen/fmap (fn [n] {:command :post-notice :notice n :text "census"}) (gen/elements ["n1" "n2" "m1"]))
-      (gen/fmap (fn [[m t]] {:command :reply-chat :message m :text "yo" :turn t}) (gen/tuple (gen/elements ["r1" "r2"]) mturn))
+      (gen/fmap (fn [[m t]] {:command :reply-chat :message m :text "yo" :job t}) (gen/tuple (gen/elements ["r1" "r2"]) mturn))
       (gen/return {:command :hand-over :summary "s"})
       (gen/fmap (fn [a] {:command :answer-operator-ask :ask a :answer "x" :by :person}) ask)
       (gen/fmap (fn [a] {:command :raise-conductor-stop :ask a :content ready}) ask)
-      (gen/fmap (fn [[r k n]] {:command :take-review-claim :run-id r :kind k :target nil :now n :lease-ms 50})
+      (gen/fmap (fn [[r k n]] {:command :take-review-claim :loop r :kind k :target nil :now n :lease-ms 50})
                 (gen/tuple (gen/elements ["r1" "r2"]) (gen/elements [:diff-review :design-round]) (gen/choose 0 200)))
-      (gen/fmap (fn [[r n]] {:command :renew-review-claim :run-id r :now n :lease-ms 50})
+      (gen/fmap (fn [[r n]] {:command :renew-review-claim :loop r :now n :lease-ms 50})
                 (gen/tuple (gen/elements ["r1" "r2"]) (gen/choose 0 200)))
-      (gen/fmap (fn [r] {:command :release-review-claim :run-id r}) (gen/elements ["r1" "r2"]))
+      (gen/fmap (fn [r] {:command :release-review-claim :loop r}) (gen/elements ["r1" "r2"]))
       (gen/fmap (fn [[p c n h]] {:command :note-main-moved :project p :commit c :observed-at n :holding h})
                 (gen/tuple (gen/elements ["u1" "u2"]) (gen/elements ["c1" "c2" "c3"]) (gen/choose 0 50)
                            (gen/vector unit 0 2)))
@@ -303,66 +303,66 @@
 
 (deftest an-outcome-names-its-run-and-an-unknown-run-stops-the-unit
   (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-                  {:command :start-turn :turn "t" :unit "u" :spec spec}
-                  {:command :record-outcome :turn "t" :run 1 :outcome :asked :call {:id "c" :question "Go?"}}
-                  {:command :answer-call :turn "t" :answer "yes"}
-                  {:command :resume-turn :turn "t"}])]
-    (is (= 2 (get-in s [:turns "t" :run])) "a resumption is the turn's next run")
-    (is (= :stale-run (refusal s {:command :record-outcome :turn "t" :run 1 :outcome :completed}))
+                  {:command :start-job :job "t" :unit "u" :spec spec}
+                  {:command :record-outcome :job "t" :attempt 1 :outcome :asked :call {:id "c" :question "Go?"}}
+                  {:command :answer-call :job "t" :answer "yes"}
+                  {:command :resume-job :job "t"}])]
+    (is (= 2 (get-in s [:jobs "t" :attempt])) "a resumption is the job's next run")
+    (is (= :stale-attempt (refusal s {:command :record-outcome :job "t" :attempt 1 :outcome :completed}))
         "a report from the earlier run is refused")
-    (let [[s2] (d/step s {:command :record-outcome :turn "t" :run 2 :outcome :failed
+    (let [[s2] (d/step s {:command :record-outcome :job "t" :attempt 2 :outcome :failed
                           :detail {:reason :ended-without-outcome} :actions-unknown? true})]
-      (is (= #{(d/run-unknown-key "t" 2)} (get-in s2 [:units "u" :unknowns])))
-      (is (= :unit-has-unknowns (refusal s2 {:command :start-turn :turn "t2" :unit "u" :spec spec}))
+      (is (= #{(d/attempt-unknown-key "t" 2)} (get-in s2 [:units "u" :unknowns])))
+      (is (= :unit-has-unknowns (refusal s2 {:command :start-job :job "t2" :unit "u" :spec spec}))
           "nothing proceeds on the unit until what the run did is settled"))))
 
 (deftest the-conductor-hears-each-outcome-once
   (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-                  {:command :start-turn :turn "t" :unit "u" :spec spec}
-                  {:command :record-outcome :turn "t" :outcome :completed}])
+                  {:command :start-job :job "t" :unit "u" :spec spec}
+                  {:command :record-outcome :job "t" :outcome :completed}])
         ;; Its session coming up with nothing to run put a :unit-ready before it.
-        item (some (fn [[id i]] (when (= :turn-ended (:kind i)) id)) (:inbox s))
+        item (some (fn [[id i]] (when (= :job-ended (:kind i)) id)) (:inbox s))
         all  (vec (keys (:inbox s)))]
-    (is (= {:id item :kind :turn-ended :unit "u" :turn "t" :run 1 :outcome :completed} (get-in s [:inbox item])))
-    (is (= :only-the-conductor-hears (refusal s {:command :start-turn :turn "x" :unit "u" :spec spec :hears [item]})))
-    (let [[s2] (d/step s {:command :start-turn :turn "k1" :unit nil :spec spec :hears all})]
+    (is (= {:id item :kind :job-ended :unit "u" :job "t" :attempt 1 :outcome :completed} (get-in s [:inbox item])))
+    (is (= :only-the-conductor-hears (refusal s {:command :start-job :job "x" :unit "u" :spec spec :hears [item]})))
+    (let [[s2] (d/step s {:command :start-job :job "k1" :unit nil :spec spec :hears all})]
       (is (empty? (:inbox s2)) "hearing takes the item out")
-      (is (= :not-in-inbox (refusal (assoc-in s2 [:turns "k1" :status] :completed)
-                                    {:command :start-turn :turn "k2" :unit nil :spec spec :hears [item]}))
-          "so no other conductor turn hears it again")
-      (testing "a conductor turn that fails puts back what it heard"
-        (let [[s3] (d/step s2 {:command :record-outcome :turn "k1" :outcome :failed})]
+      (is (= :not-in-inbox (refusal (assoc-in s2 [:jobs "k1" :status] :completed)
+                                    {:command :start-job :job "k2" :unit nil :spec spec :hears [item]}))
+          "so no other conductor job hears it again")
+      (testing "a conductor job that fails puts back what it heard"
+        (let [[s3] (d/step s2 {:command :record-outcome :job "k1" :outcome :failed})]
           (is (contains? (:inbox s3) item))
           (is (= 1 (:conductor-failures s3)))))
       (testing "one that completes has disposed of it"
-        (let [[s3] (d/step s2 {:command :record-outcome :turn "k1" :outcome :completed})]
+        (let [[s3] (d/step s2 {:command :record-outcome :job "k1" :outcome :completed})]
           (is (empty? (:inbox s3)))
           (is (zero? (:conductor-failures s3))))))
     (testing "a hold's cancellation, a release and a merge reach it too"
       (let [[s2] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-                       {:command :start-turn :turn "t" :unit "u" :spec spec}
+                       {:command :start-job :job "t" :unit "u" :spec spec}
                        {:command :hold-unit :unit "u"}
                        {:command :release-unit :unit "u"}
                        {:command :record-merge :unit "u"}])]
-        (is (= [[:turn-ended :cancelled] [:unit-released nil] [:unit-merged nil]]
+        (is (= [[:job-ended :cancelled] [:unit-released nil] [:unit-merged nil]]
                (map (juxt :kind :outcome) (remove #(= :unit-ready (:kind %)) (sort-by :id (vals (:inbox s2)))))))))))
 
 (deftest an-ask-halts-every-unit-it-concerns-in-its-own-commit
   (let [[s] (run [{:command :open-unit :unit "x" :project "p" :goal "g" :session-cwd "/w"}
                   {:command :open-unit :unit "y" :project "p" :goal "g" :session-cwd "/w"}
-                  {:command :start-turn :turn "tx" :unit "x" :spec spec}
-                  {:command :start-turn :turn "ty" :unit "y" :spec spec}
-                  {:command :record-outcome :turn "ty" :outcome :asked :call {:id "c" :question "Go?"}}])]
-    (testing "an ask naming x cancels x's running turn"
+                  {:command :start-job :job "tx" :unit "x" :spec spec}
+                  {:command :start-job :job "ty" :unit "y" :spec spec}
+                  {:command :record-outcome :job "ty" :outcome :asked :call {:id "c" :question "Go?"}}])]
+    (testing "an ask naming x cancels x's running job"
       (let [[s2] (d/step s {:command :raise-operator-ask :ask "a" :binds ["ty"] :concerns "x" :content ready})]
-        (is (= {:status :cancelled :ended-by :concerned-ask} (select-keys (get-in s2 [:turns "tx"]) [:status :ended-by])))
-        (is (some #(and (= "tx" (:turn %)) (= :cancelled (:outcome %))) (vals (:inbox s2))) "and the conductor hears it")
+        (is (= {:status :cancelled :ended-by :concerned-ask} (select-keys (get-in s2 [:jobs "tx"]) [:status :ended-by])))
+        (is (some #(and (= "tx" (:job %)) (= :cancelled (:outcome %))) (vals (:inbox s2))) "and the conductor hears it")
         (is (empty? (d/violations s2)))))
     (testing "an ask naming no unit concerns every unit"
       (let [[s2] (d/step s {:command :raise-operator-ask :ask "a" :binds ["ty"] :concerns nil :content ready})]
-        (is (= :cancelled (get-in s2 [:turns "tx" :status])))
+        (is (= :cancelled (get-in s2 [:jobs "tx" :status])))
         (let [s3 (steps s2 [{:command :open-unit :unit "z" :project "p" :goal "g" :session-cwd "/w"}])]
-          (is (= :unit-has-open-operator-ask (refusal s3 {:command :start-turn :turn "tz" :unit "z" :spec spec}))
+          (is (= :unit-has-open-operator-ask (refusal s3 {:command :start-job :job "tz" :unit "z" :spec spec}))
               "a unit opened while it is open is held still too"))))))
 
 (def ^:private id* {:project :nido :external-refs [] :created-at "2026-11-23T00:00:00Z"})
@@ -401,10 +401,10 @@
             [s4 _ r] (d/step s3 {:command :discard-workstream})]
         (is (nil? r))
         (is (= :destroyed (d/session-want s4 (get-in s4 [:units "u"]))))))
-    (testing "nor is one with a turn running discarded"
+    (testing "nor is one with a job running discarded"
       (let [s2 (steps s [{:command :open-unit :unit "u" :project "nido" :goal "g" :session-cwd "/w"}])
-            [s3 _ r] (d/step s2 {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "i"}})]
-        (is (nil? r) "the turn starts")
+            [s3 _ r] (d/step s2 {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}})]
+        (is (nil? r) "the job starts")
         (is (= :work-in-flight (refusal s3 {:command :discard-workstream})))))))
 
 (deftest the-events-the-retired-import-committed-still-fold
@@ -445,8 +445,8 @@
                                                           {:command :open-unit :unit "u" :project "brian"
                                                            :goal "g" :session-cwd "/w"}]))
                                      kinds))
-        started (fn [s] (get-in (first (d/step s {:command :start-turn :turn "t" :unit "u" :spec spec}))
-                                [:turns "t" :spec]))]
+        started (fn [s] (get-in (first (d/step s {:command :start-job :job "t" :unit "u" :spec spec}))
+                                [:jobs "t" :spec]))]
     (testing "a workstream the recipe does not run on changes code freely"
       (is (nil? (d/code-held (ledger :ticket))))
       (is (nil? (:read-only? (started (ledger :ticket))))))
@@ -456,7 +456,7 @@
                  (ledger :activated :design :design-cleared :retraction)]]
         (is (= :design-not-cleared (d/code-held s)) (pr-str (map :kind (:ledger s))))
         (let [sp (started s)]
-          (is (:read-only? sp) "the turn starts read-only, whatever the command said")
+          (is (:read-only? sp) "the job starts read-only, whatever the command said")
           (is (re-find #"may not change code" (:instructions sp)))
           (is (re-find #"do the thing$" (:instructions sp)) "and keeps its own instructions"))))
     (testing "a cleared design frees it, and so does taking the recipe off"
@@ -466,7 +466,7 @@
       (is (nil? (:read-only? (started (ledger :activated :design :design-cleared))))))))
 
 (deftest a-held-turn-may-write-its-declaration-dirs
-  ;; A held unit turn owes the design's half of the work, and /design has it write the declaration;
+  ;; A held unit job owes the design's half of the work, and /design has it write the declaration;
   ;; denied it, a canvas an amender broke waited on a person editing by hand. The dirs reach the
   ;; core only as the session verb's :up gave them, opaque.
   (let [append  (fn [s kind] (first (d/step s {:command :append-entry :after (d/latest-seq s)
@@ -480,9 +480,9 @@
                                       outcome)])))
         held    (fn [s] (reduce append s [:activated :design]))
         started (fn [s cmd-spec]
-                  (get-in (first (d/step s {:command :start-turn :turn "t" :unit "u" :spec cmd-spec}))
-                          [:turns "t" :spec]))]
-    (testing "a held turn carries the dirs its session's :up recorded"
+                  (get-in (first (d/step s {:command :start-job :job "t" :unit "u" :spec cmd-spec}))
+                          [:jobs "t" :spec]))]
+    (testing "a held job carries the dirs its session's :up recorded"
       (let [sp (started (held (up {:writable ["/w/canvas"]})) spec)]
         (is (:read-only? sp))
         (is (= ["/w/canvas"] (:writable sp)))
@@ -492,7 +492,7 @@
         (is (:read-only? sp))
         (is (not (contains? sp :writable)))
         (is (not (re-find #"may edit files under" (:instructions sp))))))
-    (testing "the command cannot widen it, and an unheld turn needs none"
+    (testing "the command cannot widen it, and an unheld job needs none"
       (is (not (contains? (started (held (up {})) (assoc spec :writable ["/"])) :writable)))
       (is (not (contains? (started (reduce append (up {:writable ["/w/canvas"]})
                                            [:activated :design :design-cleared])
@@ -515,12 +515,12 @@
   (let [up (fn [u] [{:command :record-provision-attempt :unit u :attempt (str "p-" u) :want :up}
                     {:command :record-provision-outcome :unit u :attempt (str "p-" u) :outcome :done :cwd "/w"}])
         items (fn [s] (map (juxt :kind :unit) (vals (:inbox s))))]
-    (testing "a person's promote opens a unit with no first turn: once its session is up, the conductor hears it"
+    (testing "a person's promote opens a unit with no first job: once its session is up, the conductor hears it"
       (let [[s] (run (into [{:command :open-unit :unit "u" :project "p" :goal "g"}] (up "u")))]
         (is (= [[:unit-ready "u"]] (items s)))))
-    (testing "a trigger's unit starts on its own first turn, so the conductor is not woken for it"
+    (testing "a trigger's unit starts on its own first job, so the conductor is not woken for it"
       (let [[s] (run (into [{:command :open-unit :unit "u" :project "p" :goal "g"
-                             :first-turn {:spec spec}}] (up "u")))]
+                             :first-job {:spec spec}}] (up "u")))]
         (is (empty? (:inbox s)))))
     (testing "a provisioning recorded before the rule folds as it did: no item, no shifted inbox ids"
       (is (empty? (:inbox (d/fold [{:event :unit-opened :unit "u" :project "p" :goal "g"}
@@ -543,25 +543,25 @@
         kind    #(:kind (d/activity (after %)))
         open    {:command :open-unit :unit "u" :project "p" :goal "g"}
         ready   {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-        unit-t  {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "i"}}
-        cond-t  {:command :start-turn :turn "c" :unit nil :spec {:executor :fake :instructions "i"}}
-        asked   {:command :record-outcome :turn "t" :run 1 :outcome :asked
+        unit-t  {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}
+        cond-t  {:command :start-job :job "c" :unit nil :spec {:executor :fake :instructions "i"}}
+        asked   {:command :record-outcome :job "t" :attempt 1 :outcome :asked
                  :call {:id "k" :question "q?"}}
         ask     {:command :raise-operator-ask :ask "a" :binds #{"c"}
                  :content {:question "q?" :explored "x" :options ["y" "n"] :recommendation "y"}}]
     (is (nil? (d/activity d/empty-state)) "nothing opened: nothing doing")
     (is (= :starting (kind [open])) "a unit whose session is not up yet is starting")
     (is (= :deciding (kind [ready])) "a unit come up with nothing to run wakes the conductor")
-    (is (nil? (kind [ready {:command :start-turn :turn "c0" :unit nil :hears :whole-inbox
+    (is (nil? (kind [ready {:command :start-job :job "c0" :unit nil :hears :whole-inbox
                             :spec {:executor :fake :instructions "i"}}
-                     {:command :record-outcome :turn "c0" :run 1 :outcome :completed}]))
+                     {:command :record-outcome :job "c0" :attempt 1 :outcome :completed}]))
         "once it has heard so, a ready unit with nothing to run is idle")
-    (is (= {:kind :working :turn "t" :unit "u"} (d/activity (after [ready unit-t]))))
+    (is (= {:kind :working :job "t" :unit "u"} (d/activity (after [ready unit-t]))))
     (is (= :deciding (kind [ready unit-t asked])) "a unit's call waits on the conductor")
     (is (= :deciding (kind [ready cond-t])) "the conductor running")
-    (is (= :deciding (kind [ready unit-t {:command :record-outcome :turn "t" :run 1 :outcome :completed}]))
-        "a turn ended: the conductor is owed a wake to hear it")
-    (is (= :asking (kind [ready cond-t {:command :record-outcome :turn "c" :run 1 :outcome :asked
+    (is (= :deciding (kind [ready unit-t {:command :record-outcome :job "t" :attempt 1 :outcome :completed}]))
+        "a job ended: the conductor is owed a wake to hear it")
+    (is (= :asking (kind [ready cond-t {:command :record-outcome :job "c" :attempt 1 :outcome :asked
                                         :call {:id "k2" :question "q?"}}
                           ask]))
         "an ask awaiting the person outranks everything else")))
@@ -569,82 +569,82 @@
 (deftest a-run-cancelled-by-an-ask-reads-stuck-beside-the-ask
   (let [[s] (run [{:command :open-unit :unit "x" :project "p" :goal "g" :session-cwd "/w"}
                   {:command :open-unit :unit "y" :project "p" :goal "g" :session-cwd "/w"}
-                  {:command :start-turn :turn "tx" :unit "x" :spec spec}
-                  {:command :start-turn :turn "ty" :unit "y" :spec spec}
-                  {:command :record-outcome :turn "ty" :outcome :asked :call {:id "c" :question "q?"}}
+                  {:command :start-job :job "tx" :unit "x" :spec spec}
+                  {:command :start-job :job "ty" :unit "y" :spec spec}
+                  {:command :record-outcome :job "ty" :outcome :asked :call {:id "c" :question "q?"}}
                   {:command :raise-operator-ask :ask "a" :binds ["ty"] :concerns "x" :content ready}
-                  {:command :record-stuck :turn "tx" :run 1 :reason :concerned-ask}])]
-    (is (= :cancelled (get-in s [:turns "tx" :status])))
-    (is (= {:kind :asking :stuck {:turn "tx" :unit "x"}} (d/activity s))
+                  {:command :record-stuck :job "tx" :attempt 1 :reason :concerned-ask}])]
+    (is (= :cancelled (get-in s [:jobs "tx" :status])))
+    (is (= {:kind :asking :stuck {:job "tx" :unit "x"}} (d/activity s))
         "the ask outranks it, and carries the run that will not end")
-    (let [[s2] (d/step s {:command :record-outcome :turn "tx" :run 1 :outcome :cancelled})]
+    (let [[s2] (d/step s {:command :record-outcome :job "tx" :attempt 1 :outcome :cancelled})]
       (is (= {:kind :asking} (d/activity s2)) "until its exit is recorded"))))
 
 (deftest a-run-waiting-for-memory-reads-waiting-not-working
   (let [ready  {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-        unit-t {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "i"}}
-        on     {:command :record-waiting :turn "t" :run 1 :waiting? true}
-        off    {:command :record-waiting :turn "t" :run 1 :waiting? false}
+        unit-t {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}
+        on     {:command :record-waiting :job "t" :attempt 1 :waiting? true}
+        off    {:command :record-waiting :job "t" :attempt 1 :waiting? false}
         [s]    (run [ready unit-t on])]
-    (is (= {:kind :waiting-memory :turn "t" :unit "u"} (d/activity s)) "launched, not yet admitted")
-    (is (= :stale-run (refusal s (assoc on :run 2))))
+    (is (= {:kind :waiting-memory :job "t" :unit "u"} (d/activity s)) "launched, not yet admitted")
+    (is (= :stale-attempt (refusal s (assoc on :attempt 2))))
     (let [[s] (run [ready unit-t on off])]
       (is (= :working (:kind (d/activity s))) "admitted: its agent works"))
-    (testing "a conductor's turn waits the same way"
-      (let [[s] (run [{:command :start-turn :turn "c" :spec {:executor :fake :instructions "i"}}
-                      {:command :record-waiting :turn "c" :run 1 :waiting? true}])]
+    (testing "a conductor's job waits the same way"
+      (let [[s] (run [{:command :start-job :job "c" :spec {:executor :fake :instructions "i"}}
+                      {:command :record-waiting :job "c" :attempt 1 :waiting? true}])]
         (is (= :waiting-memory (:kind (d/activity s))))))
     (testing "a run that ended waiting is not waiting"
-      (let [[s] (run [ready unit-t on {:command :record-outcome :turn "t" :run 1 :outcome :failed}])]
+      (let [[s] (run [ready unit-t on {:command :record-outcome :job "t" :attempt 1 :outcome :failed}])]
         (is (not= :waiting-memory (:kind (d/activity s))))
-        (is (= :turn-not-running (refusal s off)))))))
+        (is (= :job-not-running (refusal s off)))))))
 
 (deftest a-run-that-will-not-end-reads-stuck-until-it-does
   (let [ready {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-        unit-t {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake :instructions "i"}}
-        stuck {:command :record-stuck :turn "t" :run 1 :reason :settled}
+        unit-t {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}
+        stuck {:command :record-stuck :job "t" :attempt 1 :reason :settled}
         [s] (run [ready unit-t stuck])]
-    (is (= {:kind :stuck :turn "t" :unit "u"} (d/activity s)) "stuck, not working")
-    (is (= {:run 1 :reason :settled} (get-in s [:turns "t" :stuck])))
-    (is (= {:turn "t" :run 1 :reason :settled :unit "u"} (d/stuck-run s)))
+    (is (= {:kind :stuck :job "t" :unit "u"} (d/activity s)) "stuck, not working")
+    (is (= {:attempt 1 :reason :settled} (get-in s [:jobs "t" :stuck])))
+    (is (= {:job "t" :attempt 1 :reason :settled :unit "u"} (d/stuck-attempt s)))
     (is (= :already-stuck (refusal s stuck)) "reported once per run")
-    (is (= :stale-run (refusal s (assoc stuck :run 2))))
-    (testing "its outcome, once it ends, is recorded as any turn's"
-      (let [[s] (run [ready unit-t stuck {:command :record-outcome :turn "t" :run 1 :outcome :completed}])]
-        (is (= :completed (get-in s [:turns "t" :status])))
+    (is (= :stale-attempt (refusal s (assoc stuck :attempt 2))))
+    (testing "its outcome, once it ends, is recorded as any job's"
+      (let [[s] (run [ready unit-t stuck {:command :record-outcome :job "t" :attempt 1 :outcome :completed}])]
+        (is (= :completed (get-in s [:jobs "t" :status])))
         (is (= :deciding (:kind (d/activity s))))
-        (is (= :turn-not-running (refusal s stuck)))))
+        (is (= :job-not-running (refusal s stuck)))))
     (testing "a stuck run is still stuck once its workstream closes, until its exit clears it"
-      (is (= {:kind :stuck :turn "t" :unit "u"} (d/activity (assoc s :closed? true))))
-      (let [[s] (run [ready unit-t stuck {:command :record-outcome :turn "t" :run 1 :outcome :completed}])]
+      (is (= {:kind :stuck :job "t" :unit "u"} (d/activity (assoc s :closed? true))))
+      (let [[s] (run [ready unit-t stuck {:command :record-outcome :job "t" :attempt 1 :outcome :completed}])]
         (is (nil? (d/activity (assoc s :closed? true))))))
-    (testing "every recorded outcome records its run's exit, so a turn taken over after it asked awaits nothing"
-      (let [[s] (run [ready unit-t {:command :record-outcome :turn "t" :run 1 :outcome :asked
+    (testing "every recorded outcome records its run's exit, so a job taken over after it asked awaits nothing"
+      (let [[s] (run [ready unit-t {:command :record-outcome :job "t" :attempt 1 :outcome :asked
                                     :call {:id "k" :question "q?"}}
                       {:command :hold-unit :unit "u"}])]
-        (is (= :cancelled (get-in s [:turns "t" :status])))
-        (is (= 1 (get-in s [:turns "t" :exited])))
-        (is (not (d/run-awaited? (get-in s [:turns "t"]))))
-        (is (= :turn-not-running (refusal s stuck)) "nor can it be reported stuck")))
-    (testing "a conductor turn that will not end is stuck too"
-      (let [[s] (run [ready {:command :start-turn :turn "c" :unit nil :spec {:executor :fake :instructions "i"}}
-                      {:command :record-stuck :turn "c" :run 1 :reason :deadline}])]
-        (is (= {:kind :stuck :turn "c"} (d/activity s)))))
-    (testing "a run the store cancelled that will not end is stuck, and its exit clears it without reviving the turn"
+        (is (= :cancelled (get-in s [:jobs "t" :status])))
+        (is (= 1 (get-in s [:jobs "t" :exited])))
+        (is (not (d/attempt-awaited? (get-in s [:jobs "t"]))))
+        (is (= :job-not-running (refusal s stuck)) "nor can it be reported stuck")))
+    (testing "a conductor job that will not end is stuck too"
+      (let [[s] (run [ready {:command :start-job :job "c" :unit nil :spec {:executor :fake :instructions "i"}}
+                      {:command :record-stuck :job "c" :attempt 1 :reason :deadline}])]
+        (is (= {:kind :stuck :job "c"} (d/activity s)))))
+    (testing "a run the store cancelled that will not end is stuck, and its exit clears it without reviving the job"
       (let [hold {:command :hold-unit :unit "u"}
             [s] (run [ready unit-t hold (assoc stuck :reason :takeover)])]
-        (is (= {:run 1 :reason :takeover} (get-in s [:turns "t" :stuck])))
+        (is (= {:attempt 1 :reason :takeover} (get-in s [:jobs "t" :stuck])))
         (is (= :stuck (:kind (d/activity s))))
         (let [[s] (run [ready unit-t hold (assoc stuck :reason :takeover)
-                        {:command :record-outcome :turn "t" :run 1 :outcome :cancelled}])]
-          (is (= :cancelled (get-in s [:turns "t" :status])))
-          (is (= 1 (get-in s [:turns "t" :exited])) "its exit is recorded")
-          (is (nil? (d/stuck-run s)) "and the stuck reading derives from it: no run is stuck")
+                        {:command :record-outcome :job "t" :attempt 1 :outcome :cancelled}])]
+          (is (= :cancelled (get-in s [:jobs "t" :status])))
+          (is (= 1 (get-in s [:jobs "t" :exited])) "its exit is recorded")
+          (is (nil? (d/stuck-attempt s)) "and the stuck reading derives from it: no run is stuck")
           (is (not= :stuck (:kind (d/activity s))))
-          (is (= :turn-not-running (refusal s {:command :record-outcome :turn "t" :run 1 :outcome :completed}))))
+          (is (= :job-not-running (refusal s {:command :record-outcome :job "t" :attempt 1 :outcome :completed}))))
         (testing "its exit recorded before the stuck report refuses the report, so no mark outlives the process"
-          (let [[s] (run [ready unit-t hold {:command :record-outcome :turn "t" :run 1 :outcome :cancelled}])]
-            (is (= :turn-not-running (refusal s (assoc stuck :reason :takeover))))
+          (let [[s] (run [ready unit-t hold {:command :record-outcome :job "t" :attempt 1 :outcome :cancelled}])]
+            (is (= :job-not-running (refusal s (assoc stuck :reason :takeover))))
             (is (not= :stuck (:kind (d/activity s))))))))))
 
 (deftest a-granted-landing-is-the-conductors-to-direct
@@ -670,15 +670,15 @@
           "a grant given again after it was spent is another occurrence"))))
 
 (defn- sent-back-state
-  "A recorded workstream whose conductor turn asked, with operator ask `a1` open on it about
+  "A recorded workstream whose conductor job asked, with operator ask `a1` open on it about
    landing, a machine-failure ask `stop` open beside it, and the person's :merge grant held."
   []
   (first (run [{:command :create-workstream :identity {:project :p :created-at "t"}}
-               {:command :start-turn :turn "k1" :unit nil :spec spec}
-               {:command :record-outcome :turn "k1" :outcome :asked :call {:id "c" :question "Land?"}}
+               {:command :start-job :job "k1" :unit nil :spec spec}
+               {:command :record-outcome :job "k1" :outcome :asked :call {:id "c" :question "Land?"}}
                {:command :raise-operator-ask :ask "a1" :binds ["k1"] :content ready}
-               {:command :start-turn :turn "k2" :unit nil :spec spec}
-               {:command :record-outcome :turn "k2" :outcome :asked :call {:id "c2" :question "Other?"}}
+               {:command :start-job :job "k2" :unit nil :spec spec}
+               {:command :record-outcome :job "k2" :outcome :asked :call {:id "c2" :question "Other?"}}
                {:command :raise-operator-ask :ask "a2" :binds ["k2"] :content ready}
                {:command :give-grant :grant :merge :by "person"}])))
 
@@ -700,7 +700,7 @@
     (is (= :withdrawn (get-in s2 [:operator-asks "a1" :status])))
     (is (= :open (get-in s2 [:operator-asks "a2" :status])) "an ask it was not handed stands")
     (is (not (contains? (:grants s2) :merge)))
-    (is (= :resolved (get-in s2 [:turns "k1" :status])) "the withdrawn ask's call is refused, as any withdrawal's")))
+    (is (= :resolved (get-in s2 [:jobs "k1" :status])) "the withdrawn ask's call is refused, as any withdrawal's")))
 
 (deftest a-send-back-spends-only-the-grant-it-read
   (let [s  (sent-back-state)
@@ -739,12 +739,12 @@
       (nothing-changed? (send-back s :row {:kind :note :at "t" :ext "edn"}) :send-back-needs-a-sent-back))))
 
 (deftest a-completed-turn-leaves-its-workstream-open
-  ;; Work that is over when its turn completes is a run (`:start-run`), never a unit: a unit's
-  ;; turn completing finishes nothing, whatever the command opening it carried.
+  ;; Work that is over when its job completes is a run (`:start-unit-of-work`), never a unit: a unit's
+  ;; job completing finishes nothing, whatever the command opening it carried.
   (let [[s]  (run [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"
                     :background? true}
-                   {:command :start-turn :turn "t" :unit "u" :spec spec}])
-        [s2] (d/step s {:command :record-outcome :turn "t" :outcome :completed})]
+                   {:command :start-job :job "t" :unit "u" :spec spec}])
+        [s2] (d/step s {:command :record-outcome :job "t" :outcome :completed})]
     (is (not (:closed? s2)))
     (is (= :open (get-in s2 [:units "u" :status])))
     (is (not (contains? (get-in s2 [:units "u"]) :background?)) "the flag is not kept")))
@@ -756,51 +756,51 @@
         "the only ask is the machine's own: the person owes a recovery, not an answer")
     (is (every? d/machine-ask? (d/awaiting-person s)))
     (testing "a question beside it is asked as well: the failure still stands, and is not the only ask"
-      (let [[s2] (run [{:command :start-turn :turn "k1" :unit nil :spec spec}
-                       {:command :record-outcome :turn "k1" :outcome :asked :call {:id "c" :question "Go?"}}
+      (let [[s2] (run [{:command :start-job :job "k1" :unit nil :spec spec}
+                       {:command :record-outcome :job "k1" :outcome :asked :call {:id "c" :question "Go?"}}
                        {:command :raise-operator-ask :ask "a1" :binds ["k1"] :content ready}
                        stop])]
         (is (= {:kind :asking :failed? true} (d/activity s2)))
         (is (= [false true] (map d/machine-ask? (sort-by :id (d/awaiting-person s2)))))))))
 
-(deftest an-ask-carries-its-failure-and-a-stuck-run-independently
+(deftest an-ask-carries-its-failure-and-a-stuck-attempt-independently
   ;; :failed? and :stuck are separate facts about an :asking reading; either may be set alone or
   ;; with the other, and a reader of :asking accepts both.
   (let [[s] (run [{:command :open-unit :unit "x" :project "p" :goal "g" :session-cwd "/w"}
-                  {:command :start-turn :turn "tx" :unit "x" :spec spec}
-                  {:command :record-stuck :turn "tx" :run 1 :reason :settled}
+                  {:command :start-job :job "tx" :unit "x" :spec spec}
+                  {:command :record-stuck :job "tx" :attempt 1 :reason :settled}
                   {:command :raise-conductor-stop :ask "stop" :content ready}])]
-    (is (= {:kind :asking :failed? true :failure-only? true :stuck {:turn "tx" :unit "x"}}
+    (is (= {:kind :asking :failed? true :failure-only? true :stuck {:job "tx" :unit "x"}}
            (d/activity s)))
-    (let [[s2] (d/step s {:command :record-outcome :turn "tx" :run 1 :outcome :completed})]
+    (let [[s2] (d/step s {:command :record-outcome :job "tx" :attempt 1 :outcome :completed})]
       (is (= {:kind :asking :failed? true :failure-only? true} (d/activity s2))
           "the run's exit clears :stuck and leaves the failure"))))
 
 ;; ── runs ─────────────────────────────────────────────────────────────────────
 
 (def a-run
-  {:command :start-run
-   :run {:id "review-queue-ab12" :project "brian" :trigger "review-queue" :goal "groom"
+  {:command :start-unit-of-work
+   :unit-of-work {:id "review-queue-ab12" :project "brian" :trigger "review-queue" :goal "groom"
          :profile :lite :payload {:id "nightly-2026-11-25"}}
    :spec (assoc spec :ask? false)})
 
 (defn- run-up
-  "A run whose session came up at /w, and whose first turn has started."
+  "A run whose session came up at /w, and whose first job has started."
   []
   (first (run [a-run
                {:command :record-provision-attempt :unit "review-queue-ab12" :want :up :attempt "a"}
                {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :outcome :done :cwd "/w"}
-               {:command :start-turn :turn "review-queue-ab12 first" :unit "review-queue-ab12"
+               {:command :start-job :job "review-queue-ab12 first" :unit "review-queue-ab12"
                 :spec (assoc spec :ask? false)}])))
 
 (deftest a-run-is-one-unit-provisioned-with-its-profile
   (let [[s] (run [a-run])]
-    (is (= :starting (d/run-status s)))
+    (is (= :starting (d/unit-of-work-status s)))
     (is (= [{:unit "review-queue-ab12" :want :up}] (d/sessions-owed s)))
     (let [[s2] (run [a-run {:command :record-provision-attempt :unit "review-queue-ab12" :want :up :attempt "a"}])]
       (is (= :lite (:profile (first (d/attempts-pending s2))))))
-    (testing "its first turn starts once its session is up"
-      (is (= :running (d/run-status (run-up)))))
+    (testing "its first job starts once its session is up"
+      (is (= :running (d/unit-of-work-status (run-up)))))
     (testing "only an empty stream starts a run"
       (is (= :stream-not-empty (refusal (first (run two-units)) a-run))))))
 
@@ -811,13 +811,13 @@
                {:command :append-entry :row {:seq 1 :kind :note :at "t" :ext "md"} :content "x"}
                {:command :close-workstream}
                a-run]]
-      (is (= :not-a-run-command (refusal s c)) (pr-str (:command c))))
-    (is (= :a-run-has-no-conductor (refusal s {:command :start-turn :turn "c" :unit nil :spec spec})))))
+      (is (= :not-a-unit-of-work-command (refusal s c)) (pr-str (:command c))))
+    (is (= :a-unit-of-work-has-no-conductor (refusal s {:command :start-job :job "c" :unit nil :spec spec})))))
 
 (deftest a-run-is-over-when-its-turn-ends
   (doseq [[outcome status] [[:completed :done] [:failed :failed] [:cancelled :cancelled]]]
-    (let [[s] (d/step (run-up) {:command :record-outcome :turn "review-queue-ab12 first" :outcome outcome})]
-      (is (= status (d/run-status s)))
+    (let [[s] (d/step (run-up) {:command :record-outcome :job "review-queue-ab12 first" :outcome outcome})]
+      (is (= status (d/unit-of-work-status s)))
       (is (empty? (:inbox s)) "nobody hears a run's outcome")
       (is (= [{:unit "review-queue-ab12" :want :destroyed}] (d/sessions-owed s)))
       (is (empty? (d/violations s)))
@@ -825,10 +825,10 @@
              (select-keys (d/summary s) [:project :status :closed? :asking?]))))))
 
 (deftest a-run-that-asks-failed
-  (let [[s] (d/step (run-up) {:command :record-outcome :turn "review-queue-ab12 first" :outcome :asked
+  (let [[s] (d/step (run-up) {:command :record-outcome :job "review-queue-ab12 first" :outcome :asked
                               :call {:id "c" :question "Go?"}})]
-    (is (= :failed (d/run-status s)))
-    (is (= {:reason :asked-in-a-run} (get-in s [:turns "review-queue-ab12 first" :detail])))
+    (is (= :failed (d/unit-of-work-status s)))
+    (is (= {:reason :asked-without-a-workstream} (get-in s [:jobs "review-queue-ab12 first" :detail])))
     (is (empty? (d/awaiting-person s)))))
 
 (deftest a-run-whose-session-never-came-up-failed
@@ -836,17 +836,17 @@
                   {:command :record-provision-attempt :unit "review-queue-ab12" :want :up :attempt "a"}
                   {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :outcome :failed
                    :detail "no disk"}])]
-    (is (= :failed (d/run-status s)))
+    (is (= :failed (d/unit-of-work-status s)))
     (is (= "no disk" (:detail (d/summary s))))
     (is (empty? (:inbox s)))
-    (is (empty? (d/first-turns-owed s)))))
+    (is (empty? (d/first-jobs-owed s)))))
 
 (deftest a-run-folds-from-its-events
   (let [s (run-up)
         [_ events] (run [a-run
                          {:command :record-provision-attempt :unit "review-queue-ab12" :want :up :attempt "a"}
                          {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :outcome :done :cwd "/w"}
-                         {:command :start-turn :turn "review-queue-ab12 first" :unit "review-queue-ab12"
+                         {:command :start-job :job "review-queue-ab12 first" :unit "review-queue-ab12"
                           :spec (assoc spec :ask? false)}])]
     (is (= s (d/fold events)))))
 
@@ -860,9 +860,9 @@
     (is (empty? (d/violations s2)))
     (testing "only a session recorded ready is lost"
       (is (= :session-not-ready (refusal s2 {:command :record-session-lost :unit "u"}))))
-    (testing "never under a turn still running in it"
-      (let [[s3] (d/step s {:command :start-turn :turn "t" :unit "u" :spec spec})]
-        (is (= :turn-running (refusal s3 {:command :record-session-lost :unit "u"})))))))
+    (testing "never under a job still running in it"
+      (let [[s3] (d/step s {:command :start-job :job "t" :unit "u" :spec spec})]
+        (is (= :job-running (refusal s3 {:command :record-session-lost :unit "u"})))))))
 
 ;; ── records: what a run did, and journals ────────────────────────────────────
 
@@ -893,15 +893,15 @@
       (is (= :stream-not-empty (refusal (first (run two-units)) a-journal))))))
 
 (deftest a-workstream-holds-no-records
-  (is (= :records-are-a-journals-or-a-runs
+  (is (= :not-a-record-stream
          (refusal (first (run two-units)) {:command :append-record :record {:kind :x} :after 0}))))
 
 (deftest a-run-records-what-it-did-while-it-runs
   (let [[s] (d/step (run-up) {:command :append-record :record {:kind :proposal :obs 1} :after 0})]
     (is (= 1 (d/record-count s)))
     (is (not (contains? (d/summary s) :records)) "a summary carries no records")
-    (let [[over] (d/step s {:command :record-outcome :turn "review-queue-ab12 first" :outcome :completed})]
-      (is (= :run-is-over (refusal over {:command :append-record :record {:kind :proposal} :after 1}))
+    (let [[over] (d/step s {:command :record-outcome :job "review-queue-ab12 first" :outcome :completed})]
+      (is (= :unit-of-work-is-over (refusal over {:command :append-record :record {:kind :proposal} :after 1}))
           "once its unit finished, nothing is added to what the run did"))))
 
 (deftest records-fold-from-their-events
@@ -993,7 +993,7 @@
     (is (= :notice-exists (refusal s {:command :post-notice :notice "wake:census:3" :text "again"})))
     (testing "once heard, its id is still held"
       (let [[s2] (run [{:command :post-notice :notice "wake:census:3" :text "t"}
-                       {:command :start-turn :turn "c1" :unit nil :spec spec :hears :whole-inbox}])]
+                       {:command :start-job :job "c1" :unit nil :spec spec :hears :whole-inbox}])]
         (is (empty? (:inbox s2)))
         (is (= :notice-exists (refusal s2 {:command :post-notice :notice "wake:census:3" :text "t"})))))
     (is (= :workstream-closed
@@ -1001,47 +1001,47 @@
 
 (def ^:private landing-unit
   [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}
-   {:command :start-turn :turn "t1" :unit "u" :spec spec}])
+   {:command :start-job :job "t1" :unit "u" :spec spec}])
 
 (deftest a-unit-turn-ending-under-the-merge-grant-is-marked
   (testing "ended failed while the grant is held: marked"
     (let [[s] (run (into landing-unit [{:command :give-grant :grant :merge :by "person"}
-                                       {:command :record-outcome :turn "t1" :outcome :failed}]))]
-      (is (true? (get-in s [:turns "t1" :ended-under-merge?])))))
-  (testing "a turn already running when the grant is given is marked too"
+                                       {:command :record-outcome :job "t1" :outcome :failed}]))]
+      (is (true? (get-in s [:jobs "t1" :ended-under-merge?])))))
+  (testing "a job already running when the grant is given is marked too"
     (let [[s] (run (into landing-unit [{:command :give-grant :grant :merge :by "person"}
-                                       {:command :record-outcome :turn "t1" :outcome :cancelled}]))]
-      (is (true? (get-in s [:turns "t1" :ended-under-merge?])))))
+                                       {:command :record-outcome :job "t1" :outcome :cancelled}]))]
+      (is (true? (get-in s [:jobs "t1" :ended-under-merge?])))))
   (testing "completed, or ended with no grant held: not marked"
     (let [[s] (run (into landing-unit [{:command :give-grant :grant :merge :by "person"}
-                                       {:command :record-outcome :turn "t1" :outcome :completed}]))]
-      (is (nil? (get-in s [:turns "t1" :ended-under-merge?]))))
-    (let [[s] (run (conj landing-unit {:command :record-outcome :turn "t1" :outcome :failed}))]
-      (is (nil? (get-in s [:turns "t1" :ended-under-merge?])))))
-  (testing "a hold cancelling the unit's turn under the grant marks it"
+                                       {:command :record-outcome :job "t1" :outcome :completed}]))]
+      (is (nil? (get-in s [:jobs "t1" :ended-under-merge?]))))
+    (let [[s] (run (conj landing-unit {:command :record-outcome :job "t1" :outcome :failed}))]
+      (is (nil? (get-in s [:jobs "t1" :ended-under-merge?])))))
+  (testing "a hold cancelling the unit's job under the grant marks it"
     (let [[s] (run (into landing-unit [{:command :give-grant :grant :merge :by "person"}
                                        {:command :hold-unit :unit "u"}]))]
-      (is (true? (get-in s [:turns "t1" :ended-under-merge?])))))
-  (testing "an ask concerning the unit, cancelling its running turn under the grant, marks it"
+      (is (true? (get-in s [:jobs "t1" :ended-under-merge?])))))
+  (testing "an ask concerning the unit, cancelling its running job under the grant, marks it"
     (let [[s] (run (into landing-unit [{:command :open-unit :unit "v" :project "brian" :goal "g" :session-cwd "/w"}
-                                       {:command :start-turn :turn "t2" :unit "v" :spec spec}
-                                       {:command :record-outcome :turn "t2" :outcome :asked :call {:id "c" :question "Go?" :explored "x" :options [{:option "A" :consequence "x"}] :recommendation "A"}}
+                                       {:command :start-job :job "t2" :unit "v" :spec spec}
+                                       {:command :record-outcome :job "t2" :outcome :asked :call {:id "c" :question "Go?" :explored "x" :options [{:option "A" :consequence "x"}] :recommendation "A"}}
                                        {:command :give-grant :grant :merge :by "person"}
                                        {:command :raise-operator-ask :ask "a" :binds ["t2"] :concerns "u" :content ready}]))]
-      (is (true? (get-in s [:turns "t1" :ended-under-merge?])))))
+      (is (true? (get-in s [:jobs "t1" :ended-under-merge?])))))
   (testing "once the unit merged, the grant is gone and nothing is marked"
     (let [[s] (run (into landing-unit [{:command :give-grant :grant :merge :by "person"}
                                        {:command :record-merge :unit "u"}]))]
-      (is (nil? (get-in s [:turns "t1" :ended-under-merge?]))))))
+      (is (nil? (get-in s [:jobs "t1" :ended-under-merge?]))))))
 
 ;; [landing-refusal-marked]: both halves of a failed landing carry the occurrence of the grant
 ;; held when the fold marked them, so a reader tells a failure of the grant held now from one of a
 ;; grant since spent and given again.
 (deftest a-failed-landing-is-marked-with-the-grant-it-failed-under
-  (testing "a turn's mark names the occurrence of the grant held"
+  (testing "a job's mark names the occurrence of the grant held"
     (let [[s] (run (into landing-unit [{:command :give-grant :grant :merge :by "person"}
-                                       {:command :record-outcome :turn "t1" :outcome :failed}]))]
-      (is (= (get-in s [:grants :merge :occurrence]) (get-in s [:turns "t1" :merge-occurrence])))))
+                                       {:command :record-outcome :job "t1" :outcome :failed}]))]
+      (is (= (get-in s [:grants :merge :occurrence]) (get-in s [:jobs "t1" :merge-occurrence])))))
   (let [base (into [{:command :create-workstream :identity id*}] landing-unit)
         refused "{:format :landing :step :refused :words \"no\"}"]
     (testing "a :landing step refused under the held grant marks the open unit with its occurrence"
@@ -1122,24 +1122,24 @@
       (is (= :conductor-stopped (refusal s {:command :wake-conductor :by :person}))
           "a stopped conductor is woken through its stop ask"))
     (let [[s] (run [{:command :create-workstream :identity id*}
-                    {:command :start-turn :turn "k" :unit nil :spec spec :hears []}])]
-      (is (= :conductor-turn-active (refusal s {:command :wake-conductor :by :person}))
-          "a conductor turn already runs"))))
+                    {:command :start-job :job "k" :unit nil :spec spec :hears []}])]
+      (is (= :conductor-job-active (refusal s {:command :wake-conductor :by :person}))
+          "a conductor job already runs"))))
 
 (deftest a-turn-spec-may-leave-its-executor-to-the-runner
   (let [s (steps d/empty-state [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}])]
-    (is (nil? (refusal s {:command :start-turn :turn "t" :unit "u" :spec {:instructions "go"}}))
+    (is (nil? (refusal s {:command :start-job :job "t" :unit "u" :spec {:instructions "go"}}))
         "no executor named: the runner's default runs it")
-    (is (= :turn-needs-instructions (refusal s {:command :start-turn :turn "t" :unit "u" :spec {:executor :fake}}))
-        "but never a turn with nothing to do")
-    (is (= :turn-needs-instructions (refusal s {:command :start-turn :turn "t" :unit "u"
+    (is (= :job-needs-instructions (refusal s {:command :start-job :job "t" :unit "u" :spec {:executor :fake}}))
+        "but never a job with nothing to do")
+    (is (= :job-needs-instructions (refusal s {:command :start-job :job "t" :unit "u"
                                                 :spec {:executor "fake" :instructions "go"}}))
         "an executor that is named is named as a keyword")))
 
 ;; ── loops: a review loop's stream, and the workstream's review claim ──────────
 
 (def ^:private a-loop
-  {:command :open-loop :loop {:run-id "review-1" :project "nido" :ws "nido/ws-1" :kind :diff-review
+  {:command :open-loop :loop {:id "review-1" :project "nido" :ws "nido/ws-1" :kind :diff-review
                               :target {:base "main"} :started-at "t0"}})
 
 (deftest a-loop-holds-what-it-emits-until-it-ends
@@ -1152,7 +1152,7 @@
     (is (= s (d/fold events)))
     (testing "a loop admits nothing but its own commands"
       (doseq [c [{:command :open-unit :unit "x" :project "nido" :goal "g"}
-                 {:command :take-review-claim :run-id "r" :kind :diff-review :now 1 :lease-ms 10}
+                 {:command :take-review-claim :loop "r" :kind :diff-review :now 1 :lease-ms 10}
                  {:command :create-workstream :identity id*}
                  a-journal a-loop]]
         (is (= :not-a-loop-command (refusal s c)) (pr-str (:command c)))))
@@ -1170,7 +1170,7 @@
 
 (deftest an-old-loop-is-imported-whole-in-one-command
   (let [c {:command :import-loop
-           :loop {:run-id "design-loop-1" :project "nido" :kind :design-round :target {:seq 3}}
+           :loop {:id "design-loop-1" :project "nido" :kind :design-round :target {:seq 3}}
            :records [{:kind :round-finished :n 1} {:kind :round-finished :n 2}]
            :status :converged :at "t9"}
         [s events refused] (d/step d/empty-state c)]
@@ -1185,9 +1185,9 @@
 
 (deftest a-review-claim-is-held-by-one-unexpired-lease
   (let [take (fn [run-id kind target now]
-               {:command :take-review-claim :run-id run-id :kind kind :target target :now now :lease-ms 100})
+               {:command :take-review-claim :loop run-id :kind kind :target target :now now :lease-ms 100})
         [s] (d/step (claimable) (take "r1" :diff-review {:base "main"} 1000))]
-    (is (= {:run-id "r1" :kind :diff-review :target {:base "main"} :lease-until 1100} (d/review-claim s 1050)))
+    (is (= {:loop "r1" :kind :diff-review :target {:base "main"} :lease-until 1100} (d/review-claim s 1050)))
     (is (= (d/review-claim s 1050) (:review-claim (d/summary s))))
     (testing "a taker of the same work is answered with the holder; any other is refused"
       (is (= {:reason :claim-held :holder (d/review-claim s 1050) :same-work? true}
@@ -1197,41 +1197,41 @@
     (testing "the holder taking it again renews it"
       (is (= 1150 (:lease-until (d/review-claim (first (d/step s (take "r1" :diff-review {:base "main"} 1050))) 1050)))))
     (testing "renewal extends only the holder's lease"
-      (let [[s2] (d/step s {:command :renew-review-claim :run-id "r1" :now 1090 :lease-ms 100})]
+      (let [[s2] (d/step s {:command :renew-review-claim :loop "r1" :now 1090 :lease-ms 100})]
         (is (= 1190 (:lease-until (d/review-claim s2 1150)))))
-      (is (= :claim-not-held (refusal s {:command :renew-review-claim :run-id "r2" :now 1090 :lease-ms 100}))))
+      (is (= :claim-not-held (refusal s {:command :renew-review-claim :loop "r2" :now 1090 :lease-ms 100}))))
     (testing "a holder whose lease ran out with nobody taking the claim is granted it again"
-      (let [[s2] (d/step s {:command :renew-review-claim :run-id "r1" :now 5000 :lease-ms 100})]
+      (let [[s2] (d/step s {:command :renew-review-claim :loop "r1" :now 5000 :lease-ms 100})]
         (is (= 5100 (:lease-until (d/review-claim s2 5000)))))
       (let [[s2] (d/step s (take "r2" :design-round {:seq 4} 1100))]
-        (is (= :claim-not-held (refusal s2 {:command :renew-review-claim :run-id "r1" :now 1110 :lease-ms 100}))
+        (is (= :claim-not-held (refusal s2 {:command :renew-review-claim :loop "r1" :now 1110 :lease-ms 100}))
             "but not once another run took it")))
     (testing "a claim not renewed before its lease ends no longer holds"
       (is (nil? (d/review-claim s 1100)))
       (is (nil? (refusal s (take "r2" :design-round {:seq 4} 1100)))))
     (testing "a start resumes a claim that held at the core's stop with the lease it had left then"
       (let [[s2] (d/step s {:command :resume-review-claim :stopped-at 1060 :now 5000})]
-        (is (= {:run-id "r1" :kind :diff-review :target {:base "main"} :lease-until 5040}
+        (is (= {:loop "r1" :kind :diff-review :target {:base "main"} :lease-until 5040}
                (d/review-claim s2 5000))))
       (is (= :claim-not-held-at-stop (refusal s {:command :resume-review-claim :stopped-at 1100 :now 5000}))
           "a lease that had ended before the stop is not resumed")
       (is (= :claim-not-held-at-stop (refusal (claimable) {:command :resume-review-claim :stopped-at 1 :now 5}))))
     (testing "only its holder releases it"
-      (is (= :claim-not-held (refusal s {:command :release-review-claim :run-id "r2"})))
-      (is (nil? (:review-claim (first (d/step s {:command :release-review-claim :run-id "r1"}))))))
+      (is (= :claim-not-held (refusal s {:command :release-review-claim :loop "r2"})))
+      (is (nil? (:review-claim (first (d/step s {:command :release-review-claim :loop "r1"}))))))
     (is (= :no-such-workstream (refusal d/empty-state (take "r1" :diff-review nil 1))))
     (is (= :claim-needs-the-time (refusal (claimable) (dissoc (take "r1" :diff-review nil 1) :now))))))
 
 (deftest a-generation-opens-only-while-no-claim-holds
   (let [gen-row {:kind :generation :at "a" :ext "edn"}
         open    (fn [now] {:command :open-generation :after 0 :row gen-row :content "{}" :now now})
-        [s]     (d/step (claimable) {:command :take-review-claim :run-id "r1" :kind :design-round
+        [s]     (d/step (claimable) {:command :take-review-claim :loop "r1" :kind :design-round
                                      :target {:seq 2} :now 1000 :lease-ms 100})]
     (is (= :review-claim-held (refusal s (open 1050))))
     (is (nil? (refusal s (open 1100))) "once the lease ended, the generation opens")
     (is (= :claim-not-held
            (refusal (first (d/step s (open 1100)))
-                    {:command :renew-review-claim :run-id "r1" :now 1110 :lease-ms 100}))
+                    {:command :renew-review-claim :loop "r1" :now 1110 :lease-ms 100}))
         "and the holder of the lease that ran out is not granted it again over the generation")
     (is (= :a-generation-opens-by-its-own-command
            (refusal (claimable) {:command :append-entry :after 0 :row gen-row :content "{}"})))
