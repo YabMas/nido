@@ -5,9 +5,11 @@
    from an observation whose observing failed, it is unknown: never absent, never empty, never
    the last value seen.
 
-   The reaper (`reap!`) ends by owner: a Job whose Launcher is gone, and the Enclosure of a Job that
-   has ended. It reaches processes only through the Enclosure port and platform-launch, whose
-   bounded call is every command it makes.
+   The reaper (`reap!`) ends by owner: a Job whose Launcher is gone, the Enclosure of a Job that
+   has ended, and a Session's service Jobs — each ended with its Enclosure once a down of its
+   Session is committed, and failed once its process is gone while the Session is up. It reaches
+   processes only through the Enclosure port and platform-launch, whose bounded call is every
+   command it makes.
 
    A reconciler converges on events and resyncs at most once a `:resync-ms` (default a minute),
    so a fact an event delivers is never polled for. Idle, its thread blocks."
@@ -96,6 +98,41 @@
   [t]
   (and (contains? ended-statuses (:status t)) (not (d/attempt-awaited? t))))
 
+(defn- service-job?
+  "Whether `t` is a session service's Job — owned by its Session — whose Attempt's record is
+   committed and whose end the core still awaits."
+  [t]
+  (and (= :session (get-in t [:owner :kind])) (= :running (:status t))
+       (d/attempt-recorded? t) (string? (get-in t [:launch :bound :session]))))
+
+(defn- service-jobs
+  "[stream-key job down?] for every service Job of `states` (`service-job?`): down? when a down
+   of its Session was committed at or after the Job was opened [service-launch-unawaited]."
+  [states]
+  (for [[k st] states
+        :when (:session-stream st)
+        t (sort-by :id (vals (:jobs st)))
+        :when (service-job? t)
+        :let [opened (get-in t [:machine :opened-at])
+              down   (:down-at st)]]
+    [k t (boolean (and down opened (>= down opened)))]))
+
+(defn- service-launch-id
+  "The launch id a service Job's Attempt is started under — its stream and its Job, as the
+   job-client names every Job it opens — which is how its run directory, and the exit its wrapper
+   kept there, is found again."
+  [stream job]
+  (str stream "/" job))
+
+(defn- service-outcome
+  "The command recording service Job `t` of stream `k` ended as `outcome`, keyed as its starter
+   would have, with the exit its process was seen to end with where one is known."
+  [k t outcome detail exit]
+  (let [n (get-in t [:launch :attempt])]
+    {:key (str "outcome/" k "/" (:id t) "/" n) :ws k
+     :command (cond-> {:command :record-outcome :job (:id t) :attempt n :outcome outcome :detail detail}
+                exit (assoc :exit exit))}))
+
 (defn- until-answered
   "Call `f` until `answered?` holds of what it answers, waiting `retry-ms` between calls, while
    `stop?` does not hold; its answer, or nil when stopped first."
@@ -116,17 +153,31 @@
      :end!      (fn [enclosure-id]) -> the port's Ended (default likewise)
      :retry-ms  how long to wait before making again a reading or an end not answered (default 2s)
      :stop?     (fn []) -> whether the reaper is stopping, which alone cuts a pass short
+     :exit-of   (fn [stream job attempt]) -> how a service Attempt's process ended, platform-launch's
+                Exit (default: `launch/exit-of` of its run directory)
+     :now       (fn []) -> epoch ms (default the wall clock)
+     :start-grace-ms how long after its record a service Attempt with no member and no exit
+                written is taken as still starting rather than gone (default 60s)
    It ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed, and
    every live Enclosure an Attempt's record names whose Job has ended, through the driver. A
    reading answered Unavailable, or an end not confirmed, is made again within the pass, never read
    as an empty Enclosure or an ended one, and the pass returns only once each has answered. An
    Enclosure no record of this store names is another's — another clutch's on this machine — and
-   left alone."
-  [{:keys [states submit alive? live end! retry-ms stop?]
-    :or {alive? launcher-alive? retry-ms 2000 stop? (constantly false)}}]
-  (let [live  (or live #(enclosure/live launch/call!))
-        end!  (or end! #(enclosure/end! launch/call! %))
-        sts   (states)]
+   left alone.
+
+   A session service's Job is ended from committed state [service-launch-unawaited]: once a down
+   of its Session is committed since it was opened, its Enclosure is ended, whatever it still
+   holds, and only once that end is confirmed is the Job committed :succeeded; while no such down
+   is committed, a reading in which its Enclosure has no live member commits it :failed, its
+   Attempt carrying the exit `exit-of` reads, or none where the process went without one."
+  [{:keys [states submit alive? live end! retry-ms stop? exit-of now start-grace-ms]
+    :or {alive? launcher-alive? retry-ms 2000 stop? (constantly false)
+         now #(System/currentTimeMillis) start-grace-ms 60000}}]
+  (let [live    (or live #(enclosure/live launch/call!))
+        end!    (or end! #(enclosure/end! launch/call! %))
+        exit-of (or exit-of (fn [k job n] (launch/exit-of (str "attempt:" n ":" (service-launch-id k job)))))
+        await!  (fn [p] (when (instance? clojure.lang.IDeref p) (deref p 60000 nil)))
+        sts     (states)]
     ;; Each answered before the Enclosures are read: a Job ended here is ended before anything
     ;; that runs after the pass reads it.
     (doseq [p (mapv submit (launcher-gone sts alive?))]
@@ -138,7 +189,25 @@
         (doseq [id (sort (:live reading))
                 :let [t (get owners id)]
                 :when (and t (owner-ended? t))]
-          (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?))))
+          (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?)))
+      ;; A Session's service Jobs, from the same reading.
+      (doseq [[k t down?] (service-jobs (states))
+              :let [enc   (get-in t [:launch :enclosure])
+                    n     (get-in t [:launch :attempt])
+                    live? (contains? (:live reading) enc)]]
+        (cond
+          down?
+          (when (or (not live?) (until-answered #(end! enc) #(true? (:ended %)) retry-ms stop?))
+            (await! (submit (service-outcome k t :completed {:reason :session-down} nil))))
+
+          (not live?)
+          (let [exit (try (exit-of k (:id t) n) (catch Throwable _ {:unrecorded true}))
+                code (:exit exit)]
+            (when (or (int? code)
+                      (and (not (:running exit))
+                           (> (- (now) (or (get-in t [:launch :at]) 0)) start-grace-ms)))
+              (await! (submit (service-outcome k t :failed {:reason :service-exited}
+                                               (if (int? code) {:code code} {:unrecorded true})))))))))
     nil))
 
 ;; ── reconcilers ──────────────────────────────────────────────────────────────

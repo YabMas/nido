@@ -16,6 +16,7 @@
             [nido.executor.claude :as claude]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as pcore]
+            [nido.platform.enclosure]
             [nido.platform.launch :as launch]
             [nido.test.sessions :as sessions])
   (:import [java.lang ProcessHandle]
@@ -343,6 +344,104 @@
       (is (await-until #(= :failed (:status (turn-of s "ws" "t"))) 10000))
       (is (= {:reason :launcher-gone :legacy true} (:detail (turn-of s "ws" "t"))))
       (is (nil? (:started-ms (launch/kept-record "ws/t" 1))) "and nothing is started in its place"))))
+
+;; ── a Session's service Jobs ────────────────────────────────────────────────
+
+(def ^:private session-k "session:p/inst")
+
+(defn- session-with-service
+  "A Session's stream whose service Job `pg` was opened at 1000 and its Attempt recorded in
+   Enclosure e-pg at `recorded-at`, then `more` applied."
+  [recorded-at & more]
+  (reduce (fn [st c] (let [[s' _ refused] (d/step st c)] (assert (not refused) (pr-str c refused)) s'))
+          d/empty-state
+          (concat [{:command :open-session :session {:id session-k :project "p" :instance-id "inst"}}
+                   {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k}
+                    :spec {} :now 1000}
+                   {:command :record-attempt :job "pg" :attempt 1 :enclosure "e-pg"
+                    :bound {:session session-k} :now recorded-at}]
+                  more)))
+
+(defn- reap-service! [st opts]
+  (let [submitted (atom []) ends (atom [])]
+    (rec/reap! (merge {:states (constantly {session-k st})
+                       :submit #(do (swap! submitted conj (:command %)) nil)
+                       :end! (fn [id] (swap! ends conj id) {:ended true})
+                       :retry-ms 10 :now (constantly 2000)}
+                      opts))
+    {:submitted @submitted :ends @ends}))
+
+(deftest a-sessions-down-ends-its-service-jobs-enclosure-then-records-it-succeeded
+  (let [{:keys [submitted ends]}
+        (reap-service! (session-with-service 1001 {:command :commit-session-down :now 1500})
+                       {:live (constantly {:live #{"e-pg"}})})]
+    (is (= ["e-pg"] ends) "its Enclosure is ended, whatever it still holds")
+    (is (= [{:command :record-outcome :job "pg" :attempt 1 :outcome :completed
+             :detail {:reason :session-down}}]
+           submitted)
+        "and only then is the Job recorded, :completed — succeeded")))
+
+(deftest a-down-before-the-job-was-opened-ends-nothing
+  ;; A down of the Session's previous bring-up is not this Job's.
+  (let [st (reduce (fn [st c] (first (d/step st c)))
+                   d/empty-state
+                   [{:command :open-session :session {:id session-k :project "p" :instance-id "inst"}}
+                    {:command :commit-session-down :now 900}
+                    {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k}
+                     :spec {} :now 1000}
+                    {:command :record-attempt :job "pg" :attempt 1 :enclosure "e-pg"
+                     :bound {:session session-k} :now 1001}])
+        {:keys [submitted ends]} (reap-service! st {:live (constantly {:live #{"e-pg"}})})]
+    (is (= [] ends))
+    (is (= [] submitted))))
+
+(deftest a-service-whose-process-is-gone-while-its-session-is-up-is-failed
+  (testing "with the exit its wrapper kept"
+    (let [{:keys [submitted ends]}
+          (reap-service! (session-with-service 1001)
+                         {:live (constantly {:live #{}}) :exit-of (fn [k job n] (is (= [session-k "pg" 1] [k job n])) {:exit 3})})]
+      (is (= [] ends))
+      (is (= [{:command :record-outcome :job "pg" :attempt 1 :outcome :failed
+               :detail {:reason :service-exited} :exit {:code 3}}]
+             submitted))))
+  (testing "with none, gone with no exit written, once its start is past the grace"
+    (is (= [{:unrecorded true}]
+           (map :exit (:submitted (reap-service! (session-with-service 1001)
+                                                 {:live (constantly {:live #{}}) :start-grace-ms 500
+                                                  :exit-of (constantly {:unrecorded true})}))))))
+  (testing "a start not yet past the grace is still starting"
+    (is (= [] (:submitted (reap-service! (session-with-service 1900)
+                                         {:live (constantly {:live #{}}) :start-grace-ms 500
+                                          :exit-of (constantly {:unrecorded true})})))))
+  (testing "a service that runs, its Session up, is left alone"
+    (is (= {:submitted [] :ends []}
+           (reap-service! (session-with-service 1001) {:live (constantly {:live #{"e-pg"}})})))))
+
+(deftest a-service-job-ends-with-its-real-process
+  (with-core [{:keys [s w cmd!]} {}]
+    (let [enc (launch/start-service! {:id "x" :attempt 1 :argv ["true"]} {:id "none"})]
+      (is (false? (:started enc)) "no recorder bound: nothing starts unrecorded"))
+    (cmd! session-k {:command :open-session :session {:id session-k :project "p" :instance-id "inst"}})
+    (cmd! session-k {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k} :spec {}})
+    (let [encl (nido.platform.enclosure/make {:kind :session :id session-k} :session {})
+          st   (binding [launch/*recorder*
+                         {:attempt (fn [{:keys [attempt enclosure bound]}]
+                                     (let [o (cmd! session-k {:command :record-attempt :job "pg" :attempt attempt
+                                                              :enclosure enclosure :bound bound})]
+                                       {:recorded :committed :committed-at (:at (first (:events o)))}))}]
+                 (launch/start-service! {:id (str session-k "/pg") :attempt 1 :argv ["sh" "-c" "sleep 0.3; exit 7"]
+                                         :session session-k}
+                                        encl))
+          reap (fn [] (rec/reap! {:states (fn [] {session-k (store/state s session-k)})
+                                  :submit #(writer/submit! w %) :retry-ms 50}))]
+      (is (:started st))
+      (reap)
+      (is (= :running (:status (turn-of s session-k "pg"))) "running while its process runs")
+      (is (await-until #(= {:exit 7} (launch/exit-of (str "attempt:1:" session-k "/pg"))) 10000))
+      (reap)
+      (is (= :failed (get-in (turn-of s session-k "pg") [:machine :state])))
+      (is (= {:code 7} (get-in (turn-of s session-k "pg") [:machine :attempts 0 :exit]))
+          "it is failed with the exit its process ended with"))))
 
 ;; ── the Claude adapter ───────────────────────────────────────────────────────
 

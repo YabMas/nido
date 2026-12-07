@@ -5,6 +5,7 @@
             [clojure.test.check.properties :as prop]
             [clojure.string :as str]
             [nido.core.domain :as d]
+            [nido.core.job :as job]
             [nido.test.sessions :as sessions]))
 
 (def ready {:question "Go?" :explored "tried A and B" :options [{:option "A" :consequence "x"}] :recommendation "A"})
@@ -1301,6 +1302,63 @@
     (do
       (is (= :cancelled (get-in s2 [:jobs "j" :status])))
       (is (= {:reason :owner-ended} (:detail (first (filter #(= "j" (:job %)) es))))))))
+
+;; ── a Session's service Jobs ────────────────────────────────────────────────
+
+(def ^:private session-k "session:nido/inst-1")
+(def ^:private session-owner {:kind :session :id session-k})
+
+(def ^:private session-opened
+  (steps d/empty-state [{:command :open-session
+                         :session {:id session-k :project "nido" :instance-id "inst-1"}}]))
+
+(defn- service-job-of [id session]
+  {:command :open-job :job id :type :service/pg :owner {:kind :session :id session} :spec {} :now 1000})
+
+(defn- service-job [id] (service-job-of id session-k))
+
+(deftest a-sessions-service-job-is-budgetless-and-admitted-as-it-opens
+  (let [[s es] (d/step session-opened (service-job "pg"))
+        t      (get-in s [:jobs "pg"])]
+    (is (= [:job-opened :job-admitted] (mapv :event es)) "it requests nothing, so nothing waits")
+    (is (= {:until :session-down} (get-in t [:machine :timeouts])) "no clock: it runs until its Session goes down")
+    (is (= [] (get-in t [:machine :requests])))
+    (is (= :running (get-in t [:machine :state])))
+    (is (nil? (job/expired (:machine t) Long/MAX_VALUE)) "no Job clock ever runs out on it"))
+  (testing "refused"
+    (is (= :service-job-has-no-budget (refusal session-opened (assoc (service-job "pg") :budget-ms 1000))))
+    (is (= :owner-not-held (refusal session-opened (open-job "j" ws-owner)))
+        "a Session's stream holds its service Jobs alone")
+    (is (= :owner-not-held (refusal session-opened (service-job-of "pg" "session:nido/other")))
+        "and only those of its own Session")
+    (is (= :owner-not-held (refusal d/empty-state (service-job "pg")))
+        "nothing is owned by a Session not recorded")
+    (is (= :stream-not-empty (refusal session-opened {:command :open-session
+                                                      :session {:id session-k :project "nido"
+                                                                :instance-id "inst-1"}})))
+    (is (= :not-a-session-command (refusal session-opened {:command :close-workstream :at "t"})))))
+
+(deftest a-sessions-down-is-committed-without-ending-its-owner
+  (let [s        (steps session-opened [(service-job "pg")])
+        [s2 es]  (d/step s {:command :commit-session-down :now 2000})]
+    (is (= [{:event :session-down :at 2000}] es))
+    (is (= 2000 (:down-at s2)))
+    (is (= :running (get-in s2 [:jobs "pg" :status])) "its service Jobs are the reaper's to end")
+    (is (= [:job-opened :job-admitted] (mapv :event (second (d/step s2 (assoc (service-job "pg2") :now 3000)))))
+        "the Session's Owner stays held: its next bring-up opens Jobs under it again")
+    (is (= :not-a-session (refusal d/empty-state {:command :commit-session-down :now 1})))))
+
+(deftest a-service-job-gone-with-no-exit-is-recorded-so
+  (let [s (steps session-opened [(service-job "pg")
+                                 {:command :record-attempt :job "pg" :attempt 1 :enclosure "e"
+                                  :bound {:session session-k} :now 1001}])
+        [s2] (d/step s {:command :record-outcome :job "pg" :attempt 1 :outcome :failed
+                        :detail {:reason :service-exited} :exit {:unrecorded true} :now 1500})]
+    (is (= :failed (get-in s2 [:jobs "pg" :machine :state])))
+    (is (= {:unrecorded true} (get-in s2 [:jobs "pg" :machine :attempts 0 :exit])))
+    (let [[s3] (d/step s {:command :record-outcome :job "pg" :attempt 1 :outcome :failed
+                          :exit {:code 3} :now 1500})]
+      (is (= {:code 3} (get-in s3 [:jobs "pg" :machine :attempts 0 :exit])) "or with the code it exited with"))))
 
 (deftest a-client-job-s-attempt-is-recorded-on-a-unit-of-work-too
   ;; A UnitOfWork's Attempts are recorded before they start, as a workstream's are.

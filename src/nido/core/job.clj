@@ -15,7 +15,9 @@
      :attempt-started  — :attempt, an Attempt value
      :attempt-ended    — :n, :outcome (the launcher's Outcome), :report (what its executor
                          reported: {:status :completed :output …}, {:status :asked} or
-                         {:status :failed})
+                         {:status :failed}) and, optionally, :exit — how its process's end was
+                         observed where no launcher awaited it ({:code n}, or {:unrecorded true}
+                         for one gone with no exit written), as the reaper reads a service's
      :held / :resumed  — the person's wait, begun and ended (resumed Jobs are Pending again)
      :expired          — :clock, a Job clock `expired` answered
      :cancelled        — its owner ended, or a person cancelled it
@@ -93,8 +95,9 @@
                          (if-not live
                            {:refused :no-live-attempt}
                            (let [to   (outcome-state outcome report)
-                                 exit (when (= :exited (:ended outcome))
-                                        {:code (:exit outcome)})
+                                 exit (or (:exit e)
+                                          (when (= :exited (:ended outcome))
+                                            {:code (:exit outcome)}))
                                  job  (end-attempt job n at to exit)]
                              (case to
                                :succeeded (-> job (to-terminal :succeeded at) (assoc :output (:output report)))

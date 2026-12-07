@@ -888,10 +888,10 @@
 
 (defn- of-projects?
   "Whether key `ws` belongs to one of `projects`: its workstream `<p>/…`, UnitOfWork `work:<p>/…`,
-   journal `journal:<p>/…` or review loop `loop:<p>/…`."
+   journal `journal:<p>/…`, review loop `loop:<p>/…` or Session `session:<p>/…`."
   [projects ws]
   (let [p (project-of (current-key ws))
-        p (some-> p (str/replace #"^(work|journal|loop):" ""))]
+        p (some-> p (str/replace #"^(work|journal|loop|session):" ""))]
     (contains? projects p)))
 
 (defn- keys-of [c projects]

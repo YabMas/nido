@@ -15,6 +15,7 @@
    [nido.session.launcher :as launcher]
    [nido.session.run-link :as run-link]
    [nido.session.service :as service]
+   [nido.session.service-job :as service-job]
    [nido.session.shared-pg :as shared-pg]
    ;; Load service implementations (must be loaded before state for the
    ;; defmethods to register; state itself has no transitive deps on them).
@@ -522,12 +523,26 @@
    ran (a join) that did not complete left its record and no state. Last, the runtime's claim on
    a shared cluster is released by its id, whatever the definitions name: a claim is the
    runtime's, and a start that took one may have been killed before any record of the service
-   that took it was kept. Saved and unsaved services alike are stopped in reverse of the order
+   that took it was kept.
+
+   Before anything is stopped, a down of the runtime's Session is committed
+   [service-launch-unawaited]: the reaper then ends each of its service Jobs, with its Enclosure,
+   and records it succeeded rather than failed. A runtime that runs a service Job stops nothing
+   when the down is not committed — this throws, naming why; one that runs none commits it where
+   the core takes it and stops either way. Saved and unsaved services alike are stopped in reverse of the order
    the project declares them in — the order they start in — so a service that holds what a later
    one runs on (a claim the JVM's connections draw on) is stopped after it; one no longer
    declared keeps its place after the saved service before it. A stop that throws is reported
    and the other stops are still made."
   [session instance-id]
+  (when instance-id
+    (let [down (service-job/commit-down! (:project-name session) instance-id)]
+      (when (and (not= :committed (:answer down))
+                 (some :job (vals (:service-states session))))
+        (throw (ex-info (str "Runtime " instance-id "'s down was not committed, so none of its"
+                             " services is stopped: "
+                             (or (some-> (:reason down) name) (:cause down) (name (:answer down))))
+                        {:reason :down-not-committed :instance-id instance-id :down down})))))
   (let [saved    (or (:service-defs session) [])
         declared (try (:services (read-session-edn (:project-name session)))
                       (catch Exception e

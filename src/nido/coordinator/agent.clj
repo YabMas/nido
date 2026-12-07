@@ -195,9 +195,12 @@
         (:refused o)            {:answer :core-refused :reason (or (get-in o [:refused :reason]) :refused)}
         (:error o)              {:answer :unreachable :cause (pr-str (:error o))}))
 
-(defn- recorder
-  "The recorder port for Attempt `n` of client Job `job` on stream `k`: its record committed through
-   the core client, answered :committed with the commit's time, :refused or :unreachable."
+(defn ^{:malli/schema [:=> [:cat :string :string] :map]}
+  recorder
+  "The recorder port platform-launch is bound to while it starts an Attempt of client Job `job` on
+   stream `k`, in a process outside the core: the Attempt's record committed through the core
+   client, answered :committed with the commit's time, :refused or :unreachable. It confirms no
+   Owner: an owned process is no client Job's Attempt."
   [k job]
   {:attempt (fn [{:keys [attempt enclosure bound]}]
               (let [o (client/command! k (str "attempt/" k "/" job "/" attempt)
@@ -563,3 +566,47 @@
     (when loop-launch
       (keep-launch! loop-launch agent answer started (System/currentTimeMillis)))
     answer))
+
+;; ── a Session's service Jobs ─────────────────────────────────────────────────
+
+(defn- open-session!
+  "Record Session `session` — its stream's key and its Owner's id — once: answers the core's
+   outcome, a Session already recorded read as recorded."
+  [{:keys [session project instance-id]}]
+  (let [o (client/command! session (str "open/" session)
+                           {:command :open-session
+                            :session {:id session :project (str (name project)) :instance-id (str instance-id)}})]
+    (if (= :stream-not-empty (get-in o [:refused :reason])) {:events []} o)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :Handed]}
+  open-handed!
+  "Open a session service's Job — owned by its Session, of the service JobType `:type`, carrying
+   `:spec` — whose Attempt is started where it is handed, and answer it once the core admits it.
+   `opts`: :session (its key, `client/session-key`), :project, :instance-id, :type, :spec. The
+   Session's Owner is recorded first, so the Job is owned before it exists. A service Job requests
+   nothing and carries no budget, so the core admits it as it opens it. Answers, a value and never
+   thrown, :admitted with the Job's id — its Attempt is started under the launch id
+   \"<session>/<job>\", with `recorder` bound — or the core's refusal, or that it was not reached."
+  [{:keys [session type spec] :as opts}]
+  (or (not-reached (open-session! opts))
+      (let [job    (str (name type) "-" (subs (str (random-uuid)) 0 8))
+            opened (client/command! session (str "open/" session "/" job)
+                                    {:command :open-job :job job :type type
+                                     :owner {:kind :session :id session} :spec (or spec {})})]
+        (or (not-reached opened)
+            (let [adm (admitted session job)]
+              (cond (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
+                    (:ended adm)       {:answer :core-refused :reason :ended-before-admission}
+                    :else              {:answer :admitted :job job}))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :DownCommitted]}
+  commit-session-down!
+  "Commit a down of Session `(:session opts)` on its :session Owner, which stays held, for the
+   program bringing it down — which stops none of its service processes before this answers
+   :committed [service-launch-unawaited]: the reaper then ends every service Job opened before
+   it, with its Enclosure, and records it succeeded. Answers, a value and never thrown,
+   :committed, the core's refusal (:not-a-session for a Session no service Job was ever opened
+   under), or that it was not reached."
+  [{:keys [session]}]
+  (let [o (client/command! session (str "down/" session "/" (random-uuid)) {:command :commit-session-down})]
+    (or (not-reached o) {:answer :committed :session session})))

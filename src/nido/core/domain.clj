@@ -553,6 +553,15 @@
 (defmethod evolve :loop-opened [state {:keys [loop]}]
   (assoc state :loop loop))
 
+(defmethod evolve :session-opened [state {:keys [session]}]
+  (assoc state :session-stream session))
+
+(defmethod evolve :session-down [state {:keys [at]}]
+  ;; The Session's latest down. It ends nothing here: the reaper ends every service Job opened
+  ;; before it, and its Enclosure [service-launch-unawaited]; the Session's Owner stays held, so
+  ;; its next bring-up opens Jobs under it again.
+  (assoc state :down-at at))
+
 (defmethod evolve :loop-ended [state {:keys [status at rounds]}]
   (assoc state :loop-end (cond-> {:status status} at (assoc :at at) rounds (assoc :rounds rounds))))
 
@@ -655,10 +664,17 @@
 
 (defn- move-in [state job e] (update-in state [:jobs job] move e))
 
+(declare ended-event*)
+
 (defn- ended-event
   "The core-job event a job's recorded `outcome` is: its Attempt ending exited 0 with a completed
    report, exited non-zero, or the job cancelled."
-  [t outcome at & [{:keys [launched output]}]]
+  [t outcome at & [{:keys [launched output exit]}]]
+  (cond-> (ended-event* t outcome at launched output)
+    exit (assoc :exit exit)))
+
+(defn- ended-event*
+  [t outcome at launched output]
   (case (if (and launched (not= :asked outcome)) :launched outcome)
     ;; A client Job's opener records the launcher's own Outcome and, once it succeeded, its typed
     ;; output: the machine moves by those rather than by the outcome's word alone.
@@ -761,7 +777,7 @@
         disposed? (= :completed outcome)]
     (cond-> (-> state
                 (update-in [:jobs job] #(cond-> (-> (assoc % :status outcome :exited attempt)
-                                                    (move (ended-event t outcome at (select-keys e [:launched :output]))))
+                                                    (move (ended-event t outcome at (select-keys e [:launched :output :exit]))))
                                             detail (assoc :detail detail)))
                 (under-merge job outcome))
       (and actions-unknown? unit)
@@ -1102,6 +1118,19 @@
     (not= empty-state state)                                    (refuse :stream-not-empty)
     (not (and (string? (:project journal)) (string? (:name journal)))) (refuse :journal-needs-project-and-name)
     :else (accept {:event :journal-opened :journal journal})))
+
+(defmethod decide :open-session [state {:keys [session]}]
+  (cond
+    (not= empty-state state) (refuse :stream-not-empty)
+    (not (and (string? (:id session)) (string? (:project session)) (string? (:instance-id session))))
+    (refuse :session-needs-id-project-and-instance)
+    :else (accept {:event :session-opened :session (select-keys session [:id :project :instance-id])})))
+
+(defmethod decide :commit-session-down [state {:keys [now]}]
+  (cond
+    (not (:session-stream state)) (refuse :not-a-session)
+    (nil? now)                    (refuse :down-needs-a-clock)
+    :else (accept {:event :session-down :at now})))
 
 (defmethod decide :append-record [state {:keys [record after]}]
   (let [n (record-count state)]
@@ -1652,7 +1681,7 @@
                          (assoc :writable (vec writable)))}
                 now))))))
 
-(defmethod decide :record-outcome [state {:keys [job attempt outcome call detail actions-unknown? launched output now]}]
+(defmethod decide :record-outcome [state {:keys [job attempt outcome call detail actions-unknown? launched output exit now]}]
   (let [t (get-in state [:jobs job])]
     (cond
       (nil? t)                             (refuse :no-such-job :job job)
@@ -1691,7 +1720,10 @@
                     ;; the launcher's Outcome and the typed output, which only a client Job's
                     ;; opener records: the core's own executor reports the outcome's word alone
                     (and (client-job? t) launched) (assoc :launched launched)
-                    (and (client-job? t) launched (= :completed outcome)) (assoc :output output))]
+                    (and (client-job? t) launched (= :completed outcome)) (assoc :output output)
+                    ;; how a service Job's process was seen to end, which no launcher awaited:
+                    ;; {:code n}, or {:unrecorded true} for one gone with no exit written
+                    (and (client-job? t) (map? exit)) (assoc :exit exit))]
         (accept ended))
       :else                                (refuse :unknown-outcome :outcome outcome))))
 
@@ -1789,8 +1821,14 @@
       :else (accept {:event :job-expired :job job :clock clock :at now}))))
 
 (def ^:private owner-kinds
-  "The Owners a client Job may be opened under on a stream: a Job of it, or the stream itself."
-  #{:job :workstream :unit-of-work})
+  "The Owners a client Job may be opened under on a stream: a Job of it, or the stream itself — a
+   workstream, a UnitOfWork, or a Session (`:open-session`), whose service Jobs it owns."
+  #{:job :workstream :unit-of-work :session})
+
+(def ^:private service-lifetime
+  "A session service Job's Timeouts: no clock — it runs until its Session goes down or its
+   process ends [service-jobs]."
+  {:until :session-down})
 
 (defmethod decide :open-job [state {:keys [job type owner spec budget-ms now]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
@@ -1800,12 +1838,23 @@
       (contains? (:jobs state) job)             (refuse :job-exists :job job)
       (not (keyword? type))                     (refuse :job-needs-a-type)
       (not (and (owner-kinds (:kind owner)) (string? (:id owner)))) (refuse :owner-not-held :owner owner)
-      (not (and (int? budget-ms) (pos? budget-ms))) (refuse :job-needs-a-budget)
+      (and (not= :session (:kind owner)) (not (and (int? budget-ms) (pos? budget-ms))))
+      (refuse :job-needs-a-budget)
+      (and (= :session (:kind owner)) (some? budget-ms)) (refuse :service-job-has-no-budget)
       (and (= :job (:kind owner)) (nil? parent)) (refuse :no-such-owner :owner owner)
       (and parent (not (active-statuses (:status parent)))) (refuse :owner-ended :owner owner)
       (and (= :workstream (:kind owner)) (:unit-of-work state)) (refuse :owner-not-held :owner owner)
       (and (= :unit-of-work (:kind owner)) (not (:unit-of-work state))) (refuse :owner-not-held :owner owner)
+      (and (= :session (:kind owner)) (not= (:id owner) (get-in state [:session-stream :id])))
+      (refuse :owner-not-held :owner owner)
+      (and (:session-stream state) (not= :session (:kind owner))) (refuse :owner-not-held :owner owner)
       (:closed? state)                          (refuse :workstream-closed)
+      ;; A session service Job: owned by its Session, budgetless, requesting nothing, so admitted
+      ;; in the commit that opens it — its program is started where it is handed.
+      (= :session (:kind owner))
+      (accept {:event :job-opened :job job :type type :owner owner :spec spec :at now
+               :requests [] :timeouts service-lifetime}
+              {:event :job-admitted :job job :at now})
       :else
       (let [requests [memory-request]]
         ;; Its :budget is its own — no clock of its opener's cuts it; a Job owned by another is
@@ -2292,6 +2341,11 @@
   "The commands a loop admits: the records of what it emits, and its end."
   #{:append-record :end-loop})
 
+(def session-commands
+  "The commands a Session's stream admits: its service Jobs opened, their Attempts recorded and
+   ended, and its downs — and its opening again, which it refuses as already recorded."
+  #{:open-session :open-job :record-attempt :record-outcome :commit-session-down})
+
 (defn- not-on-a-unit-of-work
   "Why `command` is refused on UnitOfWork state `state`, or nil when it admits it."
   [state {:keys [command unit]}]
@@ -2307,6 +2361,9 @@
               (contains? state :running-sources)
               (when (not= :record-running-sources (:command command))
                 {:reason :not-a-workstream :command (:command command)})
+              (:session-stream state)
+              (when-not (session-commands (:command command))
+                {:reason :not-a-session-command :command (:command command)})
               (:journal state) (when (not= :append-record (:command command))
                                  {:reason :not-a-journal-command :command (:command command)})
               (:loop state)    (when-not (loop-commands (:command command))

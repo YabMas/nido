@@ -88,9 +88,14 @@
      :delegates [parse-budget-ms launch/start-attempt! launch/await-outcome!]})
   (Operation open-handed!
     "Open a Job whose Attempt is started where it is handed — a Session's service Job, owned by
-     that Session — and answer it once the core admits it, or with the core's refusal or
-     unreachability, as a value."
+     that Session, whose Owner it records first — and answer it once the core admits it, or with
+     the core's refusal or unreachability, as a value."
     {:signature [:=> [:catn [:opts :map]] Handed]})
+  (Operation recorder
+    "The recorder port a process outside the core binds platform-launch to while it starts an
+     Attempt of a Job it opened — one it awaits, or one handed to it: the Attempt's record
+     committed through the core client before any process of it starts [owned-before-it-exists]."
+    {:signature [:=> [:catn [:stream :string] [:job :string]] :map]})
   (Operation commit-session-down!
     "Commit a Session's down on its :session Owner, without ending that Owner, for the
      composition-root program bringing it down, which stops none of the Session's service

@@ -8,6 +8,7 @@
    [nido.platform.process :as proc]
    [nido.session.context :as ctx]
    [nido.session.service :as service]
+   [nido.session.service-job :as service-job]
    [nido.session.state :as state])
   (:import
    [java.util.zip CRC32]))
@@ -329,6 +330,45 @@
                           "pg/with-start-admission before any lock the start runs under")
                      {:data-dir data-dir})))))
 
+(defn- await-foreground!
+  "Wait until the postmaster service Job `job` started answers on `pg-port`; throws, with its log,
+   when it exits first or `timeout-ms` pass."
+  [job pg-port log-path timeout-ms]
+  (let [deadline (+ (proc/awake-ms) timeout-ms)]
+    (loop []
+      (cond
+        (proc/tcp-open? pg-port) true
+        (:exit (service-job/exit job))
+        (throw (ex-info "PostgreSQL exited before it accepted connections"
+                        {:port pg-port :exit (:exit (service-job/exit job)) :log-path log-path
+                         :pg-log (when (fs/exists? log-path) (try (slurp log-path) (catch Exception _ nil)))}))
+        (> (proc/awake-ms) deadline)
+        (throw (ex-info "Timed out waiting for PostgreSQL" {:port pg-port :log-path log-path}))
+        :else (do (Thread/sleep 100) (recur))))))
+
+(defn- start-session-postmaster!
+  "Start runtime `instance-id`'s own cluster over `data-dir` as its Session's :pg service Job — the
+   postmaster in the foreground of its wrapper, never daemonized through pg_ctl, so its Job's
+   Enclosure holds it and its exit is kept [service-jobs] — and wait until it accepts connections.
+   Started only inside an admitted session start, as `pg-ctl-start!` is. Answers the Job."
+  [bin-dir data-dir pg-port log-path socket-dir project-name instance-id]
+  (core/log-step (str "Starting PostgreSQL on port " pg-port " (data-dir=" data-dir ")"))
+  (fs/create-dirs socket-dir)
+  (when-not (or *start-leased?* *start-scope?*)
+    (throw (ex-info (str "PostgreSQL start not admitted (data-dir=" data-dir ")") {:data-dir data-dir})))
+  (let [cmd (str/join " " (map proc/quoted
+                               [(pg-cmd bin-dir "postgres") "-D" (str data-dir) "-p" (str pg-port)
+                                "-k" (str socket-dir) "-h" "127.0.0.1"]))
+        job (admission/admitted-start
+             :session-start {}
+             #(service-job/start! {:project project-name :instance-id instance-id :service :pg
+                                   ;; The locale is set before the postmaster starts: an empty one
+                                   ;; makes its startup multithreaded on macOS, which it refuses.
+                                   :argv ["bash" "-c" (str "exec " cmd " >> " (proc/quoted (str log-path)) " 2>&1")]
+                                   :env {"LC_ALL" "en_US.UTF-8" "LANG" "en_US.UTF-8"}}))]
+    (await-foreground! job pg-port log-path 60000)
+    job))
+
 (defn ^{:malli/schema [:=> [:cat :int [:? :any]] :any]}
   wait-for-tcp!
   "Block until the given port accepts TCP connections, or throw on timeout."
@@ -631,8 +671,9 @@
                             ", port " pg-port ", data-dir=" data-dir ")"))
         cloned? (clone-pgdata! (state/template-pg-data-dir project-name) data-dir)
         :else (initdb! bin-dir data-dir db-user nil))
-      (when-not adopted?
-        (pg-ctl-start! bin-dir data-dir pg-port log-path socket-base-dir))
+      (let [job (when-not adopted?
+                  (start-session-postmaster! bin-dir data-dir pg-port log-path socket-base-dir
+                                             project-name instance-id))]
       (wait-for-tcp! pg-port)
       (when-not (or adopted? cloned? already-initialized?)
         (setup-fresh-database! {:bin-dir bin-dir :pg-port pg-port :db-user db-user
@@ -646,12 +687,13 @@
                                   cloned?  ", cloned from template"
                                   :else    "")
                             ")"))
-        {:state {:pg-port pg-port :pg-pid pg-pid
-                 :pg-data-dir data-dir :instance-id instance-id :cloned? cloned?
-                 :adopted? adopted?}
+        {:state (cond-> {:pg-port pg-port :pg-pid pg-pid
+                         :pg-data-dir data-dir :instance-id instance-id :cloned? cloned?
+                         :adopted? adopted?}
+                  job (assoc :job job))
          :context {:port pg-port :db-name db-name :db-user db-user
                    :db-password db-password
-                   :flyway-migrate? flyway-migrate?}}))))
+                   :flyway-migrate? flyway-migrate?}})))))
 
 (defmethod service/stop-service! :postgresql
   [_service-def saved-state]

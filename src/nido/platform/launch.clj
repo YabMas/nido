@@ -415,15 +415,20 @@
 
 (defn- kept-dir ^File [kept]
   (let [f (io/file kept)]
-    (if (.isAbsolute f)
-      f
+    (cond
+      (.isAbsolute f) f
+      (str/starts-with? (str kept) "attempt:")
+      (let [[_ n job] (str/split (str kept) #":" 3)]
+        (attempt-dir job (parse-long n)))
+      :else
       (let [[enc pid] (str/split (str kept) #"/" 2)]
         (io/file (owned-dir enc) (str pid))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :Exit]}
   exit-of
   "How a service Attempt or an owned process ended, from the exit record its wrapper kept. `kept`
-   is an Attempt's run directory (its absolute path) or an owned process's \"<enclosure>/<pid>\".
+   names an Attempt — \"attempt:<n>:<job>\", Attempt n of the Job it was started under, or its run
+   directory's absolute path — or an owned process, \"<enclosure>/<pid>\".
    Its exit code once it has ended; :running while its wrapper still runs; :unrecorded once it is
    gone with no exit written — a SIGKILL or an out-of-memory kill."
   [kept]

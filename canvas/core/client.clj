@@ -82,10 +82,18 @@
     "The core's name for a project's named journal, which no read of its workstreams or runs
      returns."
     {:signature [:=> [:catn [:project :any] [:jname :string]] :string]})
+  (Operation session-key
+    "The core's name for the Session a project's runtime is — the stream holding its service Jobs
+     and its downs, and its Owner's id — filed under no project's workstreams."
+    {:signature [:=> [:catn [:project :any] [:instance-id :string]] :string]})
+  (Operation session-key?
+    "Whether a core key names a Session."
+    {:signature [:=> [:catn [:k :any]] :boolean]})
   (Operation workstream-key?
-    "Whether a core key names a workstream — neither a UnitOfWork with no workstream nor a journal."
+    "Whether a core key names a workstream — neither a UnitOfWork with no workstream, a journal,
+     a loop nor a Session."
     {:signature [:=> [:catn [:k :any]] :boolean]
-     :delegates [unit-of-work-key?]})
+     :delegates [unit-of-work-key? session-key?]})
   (Operation split-key
     "The project and workstream id of a core key, or nil — a run's or a journal's key included."
     {:signature [:=> [:catn [:k :string]] [:maybe [:tuple :string :string]]]})

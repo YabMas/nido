@@ -13,6 +13,7 @@
    [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.service :as service]
+   [nido.session.service-job :as service-job]
    [nido.session.services.eval :as eval-svc]
    [nido.session.shared-pg :as shared-pg]
    [nido.session.state :as state]
@@ -287,6 +288,53 @@
             (is (not (proc/process-alive? pid)))
             (finally (proc/stop-process! pid)))))
       (finally (fs/delete-tree tmp)))))
+
+;; ---------------------------------------------------------------------------
+;; A runtime's down is committed before any of its services is stopped [service-launch-unawaited]
+;; ---------------------------------------------------------------------------
+
+(defn- stop-with-down
+  "Stop a runtime running one :repl service — its saved state `saved` — with the job port's down
+   answering `down`: the events, in order — :down, then :stopped once its process was stopped —
+   and what was thrown."
+  [saved down]
+  (let [tmp    (fs/create-temp-dir)
+        events (atom [])]
+    (try
+      (with-redefs [core/nido-home (constantly (str tmp))
+                    core/log-step (constantly nil)
+                    engine/resolve-instance-id (constantly "p--s")
+                    state/read-session (constantly {:project-dir (str tmp) :name "s" :project-name "p"
+                                                    :instance-id "p--s"
+                                                    :service-defs fake-services
+                                                    :service-states {:repl saved}})
+                    state/delete-session! (fn [_] nil)
+                    state/remove-from-registry! (fn [_] nil)
+                    launcher/remove-artifacts! (fn [& _] nil)
+                    proc/stop-process! (fn [_] (swap! events conj :stopped))]
+        (binding [service-job/*port* {:session-key (fn [p i] (str "session:" p "/" i))
+                                      :down (fn [o] (swap! events conj [:down (:session o)]) down)}]
+          (let [thrown (try (with-out-str (engine/stop-session! (str tmp))) nil
+                            (catch clojure.lang.ExceptionInfo e (ex-data e)))]
+            {:events @events :thrown thrown})))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-runtime-s-down-is-committed-before-its-services-stop
+  (let [{:keys [events thrown]}
+        (stop-with-down {:pid 999999 :job {:job "service-repl-1"}} {:answer :committed})]
+    (is (nil? thrown))
+    (is (= [:down "session:p/p--s"] (first events))
+        "the Session's down is committed first, so the reaper reads the end as its down")))
+
+(deftest a-runtime-whose-down-is-not-committed-stops-none-of-its-service-jobs
+  (let [{:keys [events thrown]}
+        (stop-with-down {:pid (.pid (java.lang.ProcessHandle/current)) :job {:job "service-repl-1"}}
+                        {:answer :unreachable :cause "the core did not answer"})]
+    (is (= :down-not-committed (:reason thrown)))
+    (is (not-any? #{:stopped} events) "nothing is stopped"))
+  (testing "a runtime running no service Job stops whatever the core answers"
+    (let [{:keys [thrown]} (stop-with-down {:pid 999999} {:answer :core-refused :reason :not-a-session})]
+      (is (nil? thrown)))))
 
 ;; ---------------------------------------------------------------------------
 ;; One runtime per key: sessions join it, and it stops with its last member

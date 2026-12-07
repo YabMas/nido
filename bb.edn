@@ -36,7 +36,13 @@
                      opts'      (if (contains? opts :shutdown)
                                   opts
                                   (assoc opts :shutdown nil))]
-                 (apply orig opts' cmd))))))
+                 (apply orig opts' cmd)))))
+          ;; The composition root's job port for the Session band: a session service starts
+          ;; only as a Job its Session owns, opened through the job-client. Installed lazily — the
+          ;; job-client is loaded only by a task that starts or stops a session service.
+          (require 'nido.session.service-job)
+          (alter-var-root (resolve 'nido.session.service-job/*port*)
+                          (constantly (delay ((requiring-resolve 'nido.boot.jobs/port))))))
 
   nido:help
   {:requires ([tasks.nido-help :as nido-help])

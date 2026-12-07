@@ -62,10 +62,26 @@
   [k]
   (str/starts-with? (str k) loop-prefix))
 
-(defn ^{:malli/schema [:=> [:cat :any] :boolean]} workstream-key?
-  "Whether `k` names a workstream — neither a UnitOfWork with no workstream, a journal nor a loop."
+(def ^:private session-prefix "session:")
+
+(defn ^{:malli/schema [:=> [:cat :any :string] :string]} session-key
+  "The core's name for the Session that runtime `instance-id` of `project` is: `session:<project>/<instance-id>`,
+   the stream holding its service Jobs and its downs, which no read of a project's workstreams,
+   units of work, journals or loops returns. It is also the id of that Session's Owner."
+  [project instance-id]
+  (str session-prefix (name project) "/" instance-id))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} session-key?
+  "Whether `k` names a Session."
   [k]
-  (not (or (unit-of-work-key? k) (loop-key? k) (str/starts-with? (str k) journal-prefix))))
+  (str/starts-with? (str k) session-prefix))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} workstream-key?
+  "Whether `k` names a workstream — neither a UnitOfWork with no workstream, a journal, a loop nor
+   a Session."
+  [k]
+  (not (or (unit-of-work-key? k) (loop-key? k) (session-key? k)
+           (str/starts-with? (str k) journal-prefix))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe [:tuple :string :string]]]} split-key
   "[project ws-id] of a core workstream key, or nil when it is not one — a UnitOfWork's or a journal's

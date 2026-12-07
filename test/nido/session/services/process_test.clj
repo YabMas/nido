@@ -7,8 +7,21 @@
    [nido.platform.core :as core]
    [nido.platform.process :as proc]
    [nido.session.service :as service]
+   [nido.session.service-job :as service-job]
    [nido.session.services.process]
    [nido.session.state :as state]))
+
+;; A service's program runs under the launcher's wrapper, which writes the exit it kept into the
+;; home as the program ends: a test deletes its home only once every wrapper there is done.
+
+(defn- delete-home! [home]
+  (let [dirs (fs/glob (fs/path home "launch" "jobs") "*/attempt-*")
+        done? (fn [d] (or (fs/exists? (fs/path d "exit"))
+                          (not (some-> (fs/path d "pid") str slurp str/trim parse-long proc/process-alive?))))]
+    (loop [n 0]
+      (when (and (< n 250) (not (every? #(try (done? %) (catch Exception _ true)) dirs)))
+        (Thread/sleep 20) (recur (inc n)))))
+  (fs/delete-tree home))
 
 ;; wait-for-port-file! used to collapse two very different endings into a bare
 ;; nil: "the process is gone" and "the process is still working, we ran out of
@@ -40,7 +53,7 @@
         (is (= {:port 51818}
                (#'nido.session.services.process/wait-for-port-file!
                 port-file 999999 1000))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 ;; A Run spawned while the laptop sleeps gets CPU only in ~2s DarkWake windows;
 ;; a deadline on the wall clock expired across the sleep and threw at the next
@@ -58,7 +71,7 @@
         (is (= {:port 51818}
                (#'nido.session.services.process/wait-for-port-file!
                 port-file 999999 100))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 ;; End-to-end on the shape that actually bit us: the command exits before ever
 ;; writing its port file. The thrown message must say the process died — not
@@ -84,7 +97,7 @@
               "names process death as the cause")
           (is (not (str/includes? msg "Timed out"))
               "does not blame the timeout when the process died")))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 ;; A boot the `bb` running it never finished — killed, not merely failed — used
 ;; to leave its JVM detached with no record: the pid was written only in
@@ -109,7 +122,7 @@
             (is (not (fs/exists? pid-file)) "stopping the service removes it")
             (is (not (proc/process-alive? (:pid state))) "and the process is gone")
             (finally (proc/stop-process! (:pid state))))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 ;; A runtime run out of its own checkout is outside every git repository; its processes are told
 ;; where git is, or a project that shells to git at boot dies before writing its port file.
@@ -124,16 +137,21 @@
                     :command (str "printf %s \"$GIT_DIR\" > " seen ".tmp && mv " seen ".tmp " seen)}
               run  (fn [session]
                      (fs/delete-if-exists seen)
-                     (service/start-service! svc {:session (merge {:project-name "proj"
-                                                                   :project-dir (str tmp)
-                                                                   :instance-id "inst-git"}
-                                                                  session)} {})
-                     (loop [n 0]
-                       (cond (fs/exists? seen) (slurp seen)
-                             (< n 100) (do (Thread/sleep 20) (recur (inc n))))))]
+                     (let [{:keys [state]} (service/start-service! svc {:session (merge {:project-name "proj"
+                                                                                         :project-dir (str tmp)
+                                                                                         :instance-id "inst-git"}
+                                                                                        session)} {})
+                           out (loop [n 0]
+                                 (cond (fs/exists? seen) (slurp seen)
+                                       (< n 100) (do (Thread/sleep 20) (recur (inc n)))))]
+                       ;; Its wrapper is done writing — the exit it keeps — before the home goes.
+                       (loop [n 0]
+                         (when (and (not (:exit (service-job/exit (:job state)))) (< n 250))
+                           (Thread/sleep 20) (recur (inc n))))
+                       out))]
           (is (= "/src/.git" (run {:git-dir "/src/.git"})))
           (is (= "" (run {})) "and nothing, when the session names none")))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest start-service-removes-the-pid-file-of-a-process-that-died-at-boot
   (let [tmp (fs/create-temp-dir)]
@@ -148,7 +166,7 @@
           (is (thrown? clojure.lang.ExceptionInfo (service/start-service! svc ctx {})))
           (is (not (fs/exists? (state/pid-file "inst-dead" :repl)))
               "a failed boot leaves no pid file to be mistaken for a live process")))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 ;; The pid file is the only record of a process a start spawned and never saw
 ;; through to session.edn — its bb was killed, or its rollback could not stop it.
@@ -178,7 +196,7 @@
                 "and the record names the one process left")
             (finally (proc/stop-process! (:pid first-start))
                      (proc/stop-process! (:pid second-start))))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest start-service-leaves-a-recycled-pid-running
   (let [tmp (fs/create-temp-dir)]
@@ -200,7 +218,7 @@
               (is (= (str (:pid state)) (slurp pid-file)))
               (finally (proc/stop-process! stranger)
                        (proc/stop-process! (:pid state)))))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest stop-service-with-only-a-pid-file-stops-the-process-it-names
   (let [tmp (fs/create-temp-dir)]
@@ -216,7 +234,7 @@
             (is (not (proc/process-alive? (:pid state))))
             (is (not (fs/exists? pid-file)))
             (finally (proc/stop-process! (:pid state))))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest stop-service-keeps-the-record-of-a-process-that-survives
   (let [tmp (fs/create-temp-dir)
@@ -230,7 +248,7 @@
                      (service/stop-service! {:type :process :name :repl}
                                             {:pid 4242 :pid-file pid-file})))
         (is (fs/exists? pid-file) "the only record of a running process is not thrown away"))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest stop-service-stops-what-the-pid-file-names-beside-a-dead-saved-pid
   ;; session.edn from an earlier start whose process died; a later start killed
@@ -249,7 +267,7 @@
             (is (not (proc/process-alive? (:pid state))) "the process the file names is stopped")
             (is (not (fs/exists? pid-file)))
             (finally (proc/stop-process! (:pid state))))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest start-service-names-the-process-when-the-shell-output-is-not-a-pid
   ;; `bash -l` runs the login profile, which may print. Reading the pid from
@@ -268,7 +286,7 @@
             (is (proc/process-alive? (:pid state)))
             (is (= (str (:pid state)) (str/trim (slurp (state/pid-file "inst" :repl)))))
             (finally (proc/stop-process! (:pid state))))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 ;; tools.deps expands dependencies in parallel, and Maven's model validator races on a shared
 ;; HashMap often enough to have failed five brian starts with `Error building classpath.`, each
@@ -291,7 +309,7 @@
             (is (= 4242 (:port state)) "the second spawn's port is the service's")
             (is (proc/process-alive? (:pid state)))
             (finally (proc/stop-process! (:pid state))))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest start-service-does-not-start-again-a-process-that-died-otherwise
   (let [tmp (fs/create-temp-dir)]
@@ -304,7 +322,7 @@
                    :command (str "bash -c 'echo x >> " count-file "; exit 3'")}]
           (is (thrown? clojure.lang.ExceptionInfo (service/start-service! svc ctx {})))
           (is (= 1 (count (str/split-lines (slurp count-file)))) "spawned exactly once")))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest an-on-demand-jvm-is-heard-of-when-it-is-spawned-not-when-it-answers
   (let [heard (atom [])
@@ -339,29 +357,55 @@
             (is (fs/sym-link? (fs/path home "bin" "nido-front"))))))
       (finally (fs/delete-tree home)))))
 
-;; A session's service is placed on its own, whoever starts it: a scope in nido-sessions.slice at
-;; rank 200, uncapped — the placement platform-process gives, asked for by name.
+;; A session's service runs as its own Job, owned by its Session, its process started through the
+;; launcher in a :session Enclosure of its own — whatever starts it [service-jobs].
 
-(deftest start-service-places-the-process-as-a-session
-  (let [tmp (fs/create-temp-dir)
-        asked (atom [])]
+(deftest start-service-runs-the-process-as-its-sessions-service-job
+  (let [tmp    (fs/create-temp-dir)
+        opened (atom [])
+        recs   (atom [])]
     (try
       (with-redefs [core/nido-home (constantly (str tmp))
-                    core/log-step (constantly nil)
-                    proc/place (fn [placement limits owner] (swap! asked conj [placement limits owner]) [])]
-        (let [svc {:type :process :name :repl :command "sleep 30"}
-              {:keys [state]} (service/start-service! svc {:session {:project-name "proj"
-                                                                    :project-dir (str tmp)
-                                                                    :instance-id "inst-placed"}} {})]
-          (try
-            (is (= [:session] (mapv first @asked)))
-            (is (= {:kind :service :parts ["inst-placed" "repl"]} (nth (first @asked) 2))
-                "owned by its runtime and service, which the scope's name gives back")
-            (is (= {:kind :service :parts ["inst-placed" "repl"]}
-                   (proc/scope-owner (proc/scope-name (nth (first @asked) 2)))))
-            (is (not (contains? (second (first @asked)) :memory-max)) "no memory cap")
-            (finally (proc/stop-process! (:pid state))))))
-      (finally (fs/delete-tree tmp)))))
+                    core/nido-root (constantly (str tmp))
+                    core/log-step (constantly nil)]
+        (binding [service-job/*port*
+                  {:session-key (fn [p i] (str "session:" p "/" i))
+                   :open        (fn [o] (swap! opened conj o) {:answer :admitted :job "service-repl-1"})
+                   :recorder    (fn [session job]
+                                  {:attempt (fn [r] (swap! recs conj [session job r])
+                                              {:recorded :committed :position 1
+                                               :committed-at (System/currentTimeMillis)})})
+                   :fail        (fn [& _] nil)
+                   :down        (fn [_] {:answer :committed})}]
+          (let [svc {:type :process :name :repl :command "sleep 30"}
+                {:keys [state]} (service/start-service! svc {:session {:project-name "proj"
+                                                                      :project-dir (str tmp)
+                                                                      :instance-id "inst-placed"}} {})]
+            (try
+              (is (= [{:session "session:proj/inst-placed" :project "proj" :instance-id "inst-placed"
+                       :type :service/repl}]
+                     (mapv #(dissoc % :spec) @opened))
+                  "its Job is opened under the runtime's Session, of the service's JobType")
+              (let [[session job r] (first @recs)]
+                (is (= ["session:proj/inst-placed" "service-repl-1"] [session job]))
+                (is (= {:session "session:proj/inst-placed"} (:bound r)) "bound to its Session, not to its starter")
+                (is (str/includes? (:enclosure r) "session") "in a :session Enclosure"))
+              (is (= "service-repl-1" (get-in state [:job :job])) "the Job is kept with what it saved")
+              (is (proc/process-alive? (:pid state)) "and its program runs")
+              (finally (proc/stop-process! (:pid state)))))))
+      (finally (delete-home! tmp)))))
+
+(deftest start-service-starts-nothing-without-a-job-port
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-home (constantly (str tmp))
+                    core/log-step (constantly nil)]
+        (binding [service-job/*port* nil]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"No job port"
+                                (service/start-service! {:type :process :name :repl :command "sleep 30"}
+                                                        {:session {:project-name "proj" :project-dir (str tmp)
+                                                                   :instance-id "inst-unowned"}} {})))))
+      (finally (delete-home! tmp)))))
 
 (deftest start-service-refuses-a-command-not-given-its-picked-port
   ;; A REPL that announces its port in a file is given the port platform-process picked; a
@@ -379,7 +423,7 @@
                                                      ctx {})))]
           (is (str/includes? (ex-message e) "{{repl.port}}"))
           (is (not (fs/exists? (fs/path tmp ".nrepl-port"))) "nothing was started")))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))
 
 (deftest start-service-refuses-a-process-announcing-another-port
   (let [tmp (fs/create-temp-dir)]
@@ -394,4 +438,4 @@
                                                       :port-file ".nrepl-port" :port-timeout-ms 15000}
                                                      ctx {})))]
           (is (str/includes? (ex-message e) "announced port 55555"))))
-      (finally (fs/delete-tree tmp)))))
+      (finally (delete-home! tmp)))))

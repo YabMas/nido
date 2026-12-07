@@ -7,6 +7,7 @@
    [nido.platform.io :as io]
    [nido.platform.process :as proc]
    [nido.session.service :as service]
+   [nido.session.service-job :as service-job]
    [nido.session.state :as state]))
 
 (defn- wait-for-port-file!
@@ -150,6 +151,52 @@
     (core/log-step (str "Started " (name svc-name) " process (pid " pid ")"))
     pid))
 
+(defn- launch-env
+  "The environment a service's program is started with, as `launch/start-service!` takes it:
+   `proc/project-shell-env` of `extra`, every variable it leaves out of nido's own removed."
+  [extra]
+  (let [env (proc/project-shell-env extra)]
+    (merge (zipmap (remove #(contains? env %) (keys (System/getenv))) (repeat nil)) env)))
+
+(defn- await-pid!
+  "The pid the program of service Job `job` wrote to `pid-path` as it started, once it has; throws
+   when its process ends first or ten seconds pass."
+  [job pid-path svc-name log-path]
+  (let [deadline (+ (proc/awake-ms) 10000)]
+    (loop []
+      (let [pid (recorded-pid pid-path)
+            ex  (service-job/exit job)]
+        (cond
+          (pos-int? pid) pid
+          (:exit ex) (throw (ex-info (str (name svc-name) " exited before it started")
+                                     {:exit (:exit ex) :log-path log-path
+                                      :log-tail (proc/log-tail log-path 20)}))
+          (> (proc/awake-ms) deadline)
+          (throw (ex-info (str "Failed to read the pid of " (name svc-name) " from " pid-path)
+                          {:pid-file pid-path}))
+          :else (do (Thread/sleep 50) (recur)))))))
+
+(defn- start-job!
+  "Start `command` in `project-dir` as service `svc-name`'s Job of runtime `instance-id`, its
+   output to `log-path`, and return {:pid :job}: the program writes its own pid to `pid-path` and
+   replaces the shell, so the pid is the program's, in the wrapper's foreground, in its Job's
+   Enclosure — never detached from it, so how it ended is kept [service-launch-unawaited].
+
+   The pid file is written before anything else, so a start that never reaches session.edn still
+   leaves on disk the one record of its process."
+  [{:keys [command project-dir git-dir log-path pid-path svc-name instance-id project-name]}]
+  (fs/delete-if-exists pid-path)
+  ;; `bash -c` execs a simple command in place, so the pid is the program's; a compound one (`a
+  ;; && b`) keeps that shell as its parent, as a detached start's subshell did.
+  (let [script (str "printf %s $$ > " (proc/quoted pid-path) "; exec bash -c " (proc/quoted command)
+                    " > " (proc/quoted log-path) " 2>&1")
+        job    (service-job/start! {:project project-name :instance-id instance-id :service svc-name
+                                    :argv ["bash" "-lc" script] :dir project-dir
+                                    :env (launch-env (when git-dir {"GIT_DIR" git-dir}))})
+        pid    (await-pid! job pid-path svc-name log-path)]
+    (core/log-step (str "Started " (name svc-name) " process (pid " pid ")"))
+    {:pid pid :job job}))
+
 (defn- start-eager!
   "Start the service's process now, waiting for its port file when it declares one. A service that
    announces its port in a file is given the port platform-process picked for it (the context's
@@ -169,9 +216,9 @@
         pid-path (state/pid-file instance-id svc-name)
         pf (when port-file (str (fs/path project-dir port-file)))
         picked (when pf (get-in ctx [(keyword svc-name) :port]))
-        spawn #(spawn! {:command command :project-dir project-dir :git-dir git-dir
-                        :log-path log-path :pid-path pid-path :svc-name svc-name
-                        :instance-id instance-id})]
+        spawn #(start-job! {:command command :project-dir project-dir :git-dir git-dir
+                            :log-path log-path :pid-path pid-path :svc-name svc-name
+                            :instance-id instance-id :project-name project-name})]
 
     (when (str/blank? command)
       (throw (ex-info ":process service missing :command or :command-template"
@@ -193,13 +240,13 @@
     (when pf (fs/delete-if-exists pf))
 
     (if-not pf
-      (let [pid (spawn)]
-        {:state {:pid pid :port nil :log-path log-path :pid-file pid-path}
+      (let [{:keys [pid job]} (spawn)]
+        {:state {:pid pid :port nil :log-path log-path :pid-file pid-path :job job}
          :context {:pid pid}})
-      (let [{:keys [pid port outcome]}
+      (let [{:keys [pid port outcome job]}
             (loop [attempt 1]
-              (let [pid (spawn)
-                    r   (assoc (wait-for-port-file! pf pid port-timeout-ms) :pid pid)]
+              (let [{:keys [pid job]} (spawn)
+                    r   (assoc (wait-for-port-file! pf pid port-timeout-ms) :pid pid :job job)]
                 (if (and (= 1 attempt) (= :process-died (:outcome r)) (classpath-race? log-path))
                   (do (core/log-step (str (name svc-name) " died building its classpath;"
                                           " starting it once more"))
@@ -223,7 +270,7 @@
                            :log-path log-path
                            :log-tail (proc/log-tail log-path 20)})))
         (core/log-step (str (name svc-name) " available on port " port))
-        {:state {:pid pid :port port :log-path log-path :pid-file pid-path}
+        {:state {:pid pid :port port :log-path log-path :pid-file pid-path :job job}
          :context {:pid pid :port port}}))))
 
 (defn- stop-saved!
@@ -343,12 +390,13 @@
     (retire-recorded! (:pid-file cfg))
     (retire-recorded! pid-path)
     (io/write-edn! cfg-path cfg)
-    (let [pid (spawn! {:command (str/join " " (map proc/quoted
+    (let [{:keys [pid job]}
+          (start-job! {:command (str/join " " (map proc/quoted
                                                    [(front-executable) "--config" (str nido-dir "/bb.edn")
                                                     "nido:session:front" instance-id (name svc-name)]))
                        :project-dir nido-dir :log-path log-path :pid-path pid-path
                        :svc-name (keyword (str (name svc-name) "-front"))
-                       :instance-id instance-id})]
+                       :instance-id instance-id :project-name (get-in ctx [:session :project-name])})]
       (try (wait-for-front! pid (cons nrepl-port (map :port apps)) log-path)
            (catch Exception e
              (try (retire-recorded! pid-path) (catch Exception _ nil))
@@ -358,7 +406,7 @@
                           " — the JVM starts on its first call"))
       {:state   {:pid pid :port nrepl-port :log-path log-path :pid-file pid-path
                  :on-demand? true :front-config cfg-path :socket (:socket cfg)
-                 :jvm-pid-file (:pid-file cfg)}
+                 :jvm-pid-file (:pid-file cfg) :job job}
        :context {:pid nil :port nrepl-port :socket (:socket cfg) :on-demand true}})))
 
 (defn- wait-for-socket!
