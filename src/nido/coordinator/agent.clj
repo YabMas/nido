@@ -15,68 +15,38 @@
    See spec §Agent launch."
   (:require
    [babashka.fs :as fs]
-   [nido.platform.admission :as admission]
-   [nido.platform.process :as nprocess]
-   [babashka.process :as p]
    [cheshire.core :as json]
-   [clojure.java.io :as jio]
    [clojure.string :as str]
+   [nido.core.client :as client]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
-   [nido.executor.registry :as registry]))
+   [nido.executor.registry :as registry]
+   [nido.platform.enclosure :as enclosure]
+   [nido.platform.launch :as launch]
+   [nido.platform.process :as nprocess]))
 
-(defn ^{:malli/schema [:=> [:cat :string] :int]}
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]]
+                        [:or :int [:map {:closed true}
+                                   [:refused [:enum :budget-undeclared :budget-unreadable]]
+                                   [:budget {:optional true} :any]]]]}
   parse-budget-ms
-  "Parse a budget string like '30m', '45m', '2h' into milliseconds, or throw.
+  "A budget string like '30m', '45m', '2h' in milliseconds, or, as a value and never thrown, the
+   refusal naming why there is none: {:refused :budget-undeclared} for an absent or blank one,
+   {:refused :budget-unreadable :budget s} for one it cannot read.
 
-   REFUSES rather than degrading, and that is the change. It used to answer nil
-   for an absent budget and — quietly — for an unparseable one too, and the sole
-   reader armed a kill timer only `when budget-ms`. So nil meant no timer at all:
-   an agent launched with no budget, or with `1w`, or with `30 minutes`, ran
-   until it finished or the machine did.
-
-   A brake that silently is not there is worse than no brake, because the
-   surrounding text goes on claiming it. So an undeclared or unreadable budget is
-   now an error at the point of launch, where the caller can be named."
+   Never nil. It used to answer nil for an absent budget and — quietly — for an unparseable one
+   too, and the sole reader armed a kill timer only `when budget-ms`: an agent launched with no
+   budget, or with `1w`, or with `30 minutes`, ran until it finished or the machine did. A brake
+   that silently is not there is worse than no brake, so its caller is handed the refusal and
+   launches nothing on it."
   [s]
-  (when (or (nil? s) (and (string? s) (str/blank? s)))
-    (throw (ex-info "no wall-clock budget declared — refusing to launch unbounded"
-                    {:reason :budget-undeclared
-                     :hint (str "declare :limits {:budget \"8h\"} on the trigger, or pass "
-                                ":budget to launch!. A missing budget used to mean "
-                                "infinite; it now means refuse.")})))
-  (let [[_ n unit] (re-matches #"(\d+)([smhd])" (str s))]
-    (when-not n
-      (throw (ex-info (str "unreadable wall-clock budget " (pr-str s)
-                           " — refusing to launch unbounded")
-                      {:reason :budget-unreadable :budget s
-                       :hint "expected <digits><s|m|h|d>, e.g. 30m, 2h, 8h"})))
-    (* (Long/parseLong n)
-       (case unit "s" 1000 "m" 60000 "h" 3600000 "d" 86400000))))
-
-(def ^:dynamic *deadline-ms*
-  "Epoch milliseconds after which no launch made on this thread may still be running, or nil for
-   none. A review loop binds it to its own wall clock, so every agent it launches — judge, warden,
-   fixer, amender — is cut to what the run has left, and a run cannot outlast its cap by a round.
-   Conveyed into futures by `binding`, as dynamic vars are."
-  nil)
-
-(def ^:dynamic *deadline-source*
-  "What set `*deadline-ms*`: `:own` for a run's own wall clock, `:turn-deadline` for the hosting
-   core turn's deadline that cut it shorter, or nil when nothing says. A launch killed at the
-   deadline names this, because a run's clock and its turn's are remedied in different places."
-  nil)
-
-(defn ^{:malli/schema [:=> [:cat [:maybe :int]] [:maybe :int]]}
-  capped-budget-ms
-  "`budget-ms` cut to what `*deadline-ms*` leaves, never below zero; `budget-ms` itself when no
-   deadline is bound. Zero means the deadline has passed: a caller launches nothing."
-  [budget-ms]
-  (if-let [d *deadline-ms*]
-    (let [left (max 0 (- d (System/currentTimeMillis)))]
-      (if budget-ms (min budget-ms left) left))
-    budget-ms))
+  (if (or (nil? s) (and (string? s) (str/blank? s)))
+    {:refused :budget-undeclared}
+    (if-let [[_ n unit] (re-matches #"(\d+)([smhd])" (str s))]
+      (* (Long/parseLong n)
+         (case unit "s" 1000 "m" 60000 "h" 3600000 "d" 86400000))
+      {:refused :budget-unreadable :budget s})))
 
 (defn ^{:malli/schema [:=> [:cat] [:set :keyword]]}
   agents
@@ -128,101 +98,44 @@
    so a line that never ends is still asked about."
   65536)
 
-(defn- copy-stream!
-  "Copy the call's stream from Reader `in` to the log at `log-path` (appended), each complete line
-   as `line-fn` keeps it, until `in` ends — answering nil — or `degenerate` (nil for none) says the
-   stream turned degenerate, answering its reason with nothing after that point copied.
-
-   `degenerate` is asked of each line as it completes and of a line still being written each time
-   it has grown by `watch-every` characters; blank lines run on into the line after them, so a
-   whitespace run that spans newlines is asked about whole. The stream is read in chunks rather
-   than lines, because the line to stop is the one that never ends. Once `abandoned` (an atom)
-   holds true it copies nothing more and answers nil."
-  [^java.io.Reader in log-path line-fn degenerate abandoned]
-  (with-open [^java.io.Writer out (jio/writer log-path :append true)]
-    (let [buf  (char-array 8192)
-          line (StringBuilder.)
-          seg  (StringBuilder.)]
-      (loop [asked-at 0]
-        (let [n (.read in buf)]
-          (cond
-            @abandoned nil
-            (neg? n)
-            (do (.write out (str line)) (.flush out) nil)
-            :else
-            (let [why (loop [i 0 asked-at asked-at]
-                        (if (= i n)
-                          (if (and degenerate (>= (- (.length seg) asked-at) watch-every))
-                            (or (degenerate (str seg)) [::asked (.length seg)])
-                            [::asked asked-at])
-                          (let [c (aget buf i)]
-                            (if (= c \newline)
-                              (let [l (str line)]
-                                (.write out (str (line-fn l) "\n"))
-                                (.setLength line 0)
-                                (if-let [why (when degenerate (degenerate (str seg)))]
-                                  why
-                                  (do (if (str/blank? l) (.append seg \newline) (.setLength seg 0))
-                                      (recur (inc i) (min asked-at (.length seg))))))
-                              (do (.append line c) (.append seg c)
-                                  (recur (inc i) asked-at))))))]
-              (.flush out)
-              (if (vector? why)
-                (recur (second why))
-                (do (.write out (str line)) (.flush out) why)))))))))
-
-(defn- silent-for?
-  "Block until `proc` exits — nil — or the file at `log-path` has not grown for `idle-ms` while
-   it runs — true. Polled, so a silence is caught up to a tenth of `idle-ms` (at most 30s) late.
-
-   A silence after the log has come to its agent's concluding message — `concluded?`, asked once
-   per silence — is no stall: the agent is composing its answer, and only its budget ends that.
-   Should the log grow again, the next silence is judged afresh."
-  [^Process proc log-path idle-ms concluded?]
-  (let [poll-ms (min 30000 (max 100 (quot idle-ms 10)))
-        size    #(if (fs/exists? log-path) (fs/size log-path) -1)]
-    (loop [seen (size) since (System/currentTimeMillis) excused? false]
-      (Thread/sleep poll-ms)
-      (when (.isAlive proc)
-        (let [now (System/currentTimeMillis) s (size)]
-          (cond (not= s seen)                                (recur s now false)
-                excused?                                     (recur seen since true)
-                (< (- now since) idle-ms)                    (recur seen since false)
-                (and concluded? (concluded? (str log-path))) (recur seen since true)
-                :else                                        (.isAlive proc)))))))
-
-(def ^:dynamic *drain-ms*
-  "How long the call's stream may stay open once its process has exited. A test seam: only a test
-   binds it, to spend less of its run waiting out a drain it checks is bounded."
-  10000)
-
-(def ^:dynamic *kill-grace-ms*
-  "How long an agent asked to stop at its budget or idle has before its whole tree is killed. A
-   test seam, as `*drain-ms*` is."
-  10000)
-
-(def ^:dynamic *admit*
-  "What launch! runs a call's argv through to be admitted: the argv that runs it, given it. Bound
-   to the admission wrapper of an :agent-run; a test seam, which a test binds to `identity` to run
-   its scripted agents without starting a wrapper process for each."
-  (fn [argv] (admission/wrap-command :agent-run argv)))
-
-(defn- stop!
-  "SIGTERM `proc`, then a forcible kill of it alone `admission/wrapper-stop-ms` later if it is
-   still alive: it runs the admission wrapper, which ends what it runs first."
-  [^Process proc]
-  (.destroy proc)
-  (when-not (.waitFor proc admission/wrapper-stop-ms java.util.concurrent.TimeUnit/MILLISECONDS)
-    (.destroyForcibly proc)))
+(defn- follower
+  "A follower of a call's output, which the launcher keeps in the Attempt's record: `feed!` hands
+   it what was written since it last read, and it hands each complete line, as `line-fn` keeps it,
+   to `out` — appended to a log, or echoed — asking `degenerate` (nil for none) of each line as it
+   completes and of a line still being written each time it has grown by `watch-every`
+   characters — blank lines run on into the line after them, so a whitespace run that spans
+   newlines is asked about whole. `feed!` answers the first reason `degenerate` gives, after
+   which nothing more is appended; `flush!` writes the unfinished last line."
+  [out line-fn degenerate]
+  (let [line (StringBuilder.) seg (StringBuilder.) asked-at (volatile! 0) why (volatile! nil)]
+    {:feed!  (fn [^String chunk]
+               (when-not @why
+                 (let [sb (StringBuilder.)]
+                   (loop [i 0]
+                     (when (and (< i (count chunk)) (not @why))
+                       (let [c (.charAt chunk i)]
+                         (if (= c \newline)
+                           (let [l (str line)]
+                             (.append sb (str (line-fn l) "\n"))
+                             (.setLength line 0)
+                             (if-let [w (when degenerate (degenerate (str seg)))]
+                               (vreset! why w)
+                               (do (if (str/blank? l) (.append seg \newline) (.setLength seg 0))
+                                   (vswap! asked-at min (.length seg)))))
+                           (do (.append line c) (.append seg c))))
+                       (recur (inc i))))
+                   (when (and (not @why) degenerate (>= (- (.length seg) @asked-at) watch-every))
+                     (if-let [w (degenerate (str seg))] (vreset! why w) (vreset! asked-at (.length seg))))
+                   (when (pos? (.length sb)) (out (str sb)))))
+               @why)
+     :flush! (fn [] (when (and (not @why) (pos? (.length line))) (out (str line)) (.setLength line 0)))}))
 
 (defn- call-env
   "The child's environment: this process's with the clutch it acts for (`nprocess/child-env` — a
    headless agent runs in a checkout outside the home, so its clutch reaches it only so), the
    caller's :env over it, the adapter's over both — a nil there removes the variable."
   [caller-env adapter-env]
-  (reduce-kv (fn [m k v] (if (nil? v) (dissoc m k) (assoc m k v)))
-             (merge (nprocess/child-env) (or caller-env {}))
-             (or adapter-env {})))
+  (merge (nprocess/child-env) (or caller-env {}) (or adapter-env {})))
 
 (defn- write-answer!
   "Keep `answer` at `out-path` as JSON text (a string verbatim)."
@@ -259,169 +172,178 @@
                         "it answered with no structured answer"
                         (str "exited " exit)))))))
 
-(defn- run-call!
-  "One agent call run to completion and its report — `launch!` without the loop launch it keeps."
-  [{:keys [agent run-id cwd budget idle out-file err-file env out-path schema session-id fresh-log?] :as call}]
-  (let [;; BEFORE the spawn, and that ordering is the whole point: refused after it, the agent
-        ;; would already be running with no timer to stop it.
-        budget-ms (capped-budget-ms (parse-budget-ms budget))
-        idle-ms   (some-> idle parse-budget-ms)
-        agent     (call-agent agent)
-        caller    (caller-of agent)
-        log-path  (or out-file (when run-id (cstate/run-agent-log run-id))
-                      (throw (ex-info "a call needs a :run-id or an :out-file for its log"
-                                      {:reason :no-log})))
-        facts     {:agent agent :schema schema :session-id session-id :log-path log-path}
-        failed    (fn [exit why] (settle {:status :failed :result-text why} (assoc facts :exit exit)))
-        ;; Everything up to the spawn, any step of which a full disk or a missing dir can refuse:
-        ;; a call that could not be set up is a failed call, not a throw.
-        prepared  (if (activity/lapsed?)
-                    {:lapsed "not launched: the review claim this runs under lapsed"}
-                    (try
-                      (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path))]
-                        ;; The log's and stderr's directories, made here: nothing else writes into a
-                        ;; run's directory before its first launch, and a redirect into a missing
-                        ;; directory throws before the agent starts.
-                        (doseq [f [log-path err-file] :when f]
-                          (fs/create-dirs (fs/parent (fs/absolutize f))))
-                        ;; What a caller reads after the call is this call's or absent, never an
-                        ;; earlier one's left in place by a call that wrote nothing.
-                        (when out-path (fs/delete-if-exists out-path))
-                        (when fresh-log? (fs/delete-if-exists log-path))
-                        (if refused
-                          {:refused refused}
-                          (let [_ (doseq [f (:clears argv-of)] (fs/delete-if-exists f))
-                                ;; Where this call's stream starts in a log earlier calls may have
-                                ;; written: its report is read from here on, never from a previous
-                                ;; call's output.
-                                log-from (if (fs/exists? log-path) (fs/size log-path) 0)
-                                _ (doseq [[path content] (:files argv-of)] (spit path content))
-                                ;; the agent waits for memory inside the launched process, under
-                                ;; its lease — whichever adapter's agent it is. Admitted, it runs
-                                ;; as a job in a scope of its own under a core run's caps, owned by
-                                ;; its run (its log where it has none), so its use is not counted
-                                ;; in its caller's scope. The scope is placed inside the wait, so a
-                                ;; waiting call holds none, and systemd-run --scope execs the
-                                ;; command: the agent stays the wrapper's child, which the budget
-                                ;; kill and the lease's process cover both reach. Empty where the
-                                ;; host places nothing.
-                                owner    {:kind :agent :parts [(str (or run-id log-path))]}
-                                admitted (*admit*
-                                          (into (nprocess/place :job nprocess/run-limits owner) argv))]
-                            (assoc argv-of :cmd admitted :log-from log-from))))
-                      (catch Exception e
-                        {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))})))
-        {:keys [cmd stdin line refused lapsed log-from] adapter-env :env} prepared]
-    (cond
-      lapsed
-      (settle {:status :failed :result-text lapsed} (assoc facts :exit -1 :lapsed? true))
+;; ── the Job ──────────────────────────────────────────────────────────────────
 
-      refused
-      (failed -1 refused)
+(defn- opener
+  "The Owner a call's Job is opened under and the stream it is opened on: the Owner the call names
+   — `:owner`, a Job owner on the `:stream` it names, any other on its own stream — else the Job
+   this process runs as (`NIDO_CORE_JOB`, on `NIDO_CORE_WS` or `NIDO_CORE_WORK`); nil when neither."
+  [{:keys [owner stream]}]
+  (if owner
+    (when-let [k (or stream (when (not= :job (:kind owner)) (:id owner)))]
+      {:owner owner :stream k})
+    (let [job (not-empty (System/getenv "NIDO_CORE_JOB"))
+          k   (or (not-empty (System/getenv "NIDO_CORE_WS")) (not-empty (System/getenv "NIDO_CORE_WORK")))]
+      (when (and job k) {:owner {:kind :job :id job} :stream k}))))
 
-      :else
-      (let [;; The agent's pid, beside its log, for as long as it runs: the record by which a
-            ;; reader of the home (adopt, split) sees it still running, one its daemon's death
-            ;; left behind included. Gone once it exits.
-            pid-file (str log-path "." (random-uuid) ".pid")
-            proc (try (p/process cmd (cond-> {:dir cwd
-                                              :env (call-env env adapter-env)
-                                              ;; Closed when there is no prompt to give, so the
-                                              ;; agent doesn't wait for input.
-                                              :in  (or stdin "")
-                                              :out :stream
-                                              :err (if err-file :write :out)
-                                              :shutdown nil}
-                                       err-file (assoc :err-file (jio/file err-file))))
-                      (catch Exception e e))
-            proc (if (instance? Exception proc)
-                   proc
-                   (let [^Process jp (:proc proc)]
-                     (.thenRun (.onExit jp) #(fs/delete-if-exists pid-file))
-                     ;; unrecorded, it is not left running: nothing would hold or wait for it
-                     (try (spit pid-file (str (.pid jp) "\n")) proc
-                          (catch Exception e (p/destroy-tree proc) e))))]
-        (if (instance? Exception proc)
-          (failed -1 (str "could not start " (name agent) ": " (ex-message proc)))
-          (let [jproc     ^Process (:proc proc)
-                ;; read once, on the caller's thread: the kill and the drain run on others
-                grace-ms  *kill-grace-ms*
-                drain-ms  *drain-ms*
-                timed-out (atom false)
-                lapsed    (atom false)
-                stalled   (atom nil)
-                kill!     (fn []
-                            (p/destroy proc)
-                            (.waitFor jproc grace-ms java.util.concurrent.TimeUnit/MILLISECONDS)
-                            (when (.isAlive jproc)
-                              (p/destroy-tree proc)))
-                timer     (future
-                            (Thread/sleep budget-ms)
-                            (when (.isAlive jproc)
-                              (reset! timed-out true)
-                              (kill!)))
-                watch     (when idle-ms
-                            (future (when (silent-for? jproc log-path idle-ms (:concluded? caller))
-                                      (reset! stalled idle)
-                                      (kill!))))]
-            (nprocess/with-child-registered
-              jproc
-              (fn []
-                ;; Launched under a review claim, the agent is ended with the claim when the claim
-                ;; lapses: its holder can no longer say it runs, and another loop may take the
-                ;; workstream.
-                (let [unlapse (activity/on-lapse! #(when (.isAlive jproc)
-                                                     (reset! lapsed true)
-                                                     (p/destroy-tree proc)))]
-                (try
-                (let [abandoned  (atom false)
-                      copied     (future
-                                   (try
-                                     (with-open [r (jio/reader (:out proc))]
-                                       (when-let [why (copy-stream! r log-path (or line identity)
-                                                                    (:degenerate caller) abandoned)]
-                                         (stop! jproc)
-                                         why))
-                                     ;; A log that cannot be written stops the agent: nothing it
-                                     ;; says from here on could be read back as its report.
-                                     (catch Exception e
-                                       (stop! jproc)
-                                       [::copy-failed (str "could not keep " (name agent) "'s output: "
-                                                           (ex-message e))])))
-                      exit       (try (:exit @proc)
-                                          (finally (future-cancel timer)
-                                                   (some-> watch future-cancel)))
-                      ;; Bounded: a command the agent left running can hold its stdout open past
-                      ;; the agent itself, and nothing would ever end that wait. Abandoned, the
-                      ;; copy writes nothing more to the log, which a later call may share.
-                      copy       (let [d (deref copied drain-ms ::undrained)]
-                                   (if (= ::undrained d) (do (reset! abandoned true) nil) d))
-                      copy-fail  (when (vector? copy) (second copy))
-                      degenerate (when (keyword? copy) copy)
-                      reading    (if copy-fail
-                                   {:status :failed :result-text copy-fail}
-                                   (try ((:read-call caller) log-path log-from)
-                                        (catch Exception e
-                                          {:status :failed
-                                           :result-text (str "could not read " (name agent) "'s output: "
-                                                             (ex-message e))})))
-                      report     (settle reading
-                                         (assoc facts :exit exit :timed-out? @timed-out :lapsed? @lapsed
-                                                :degenerate degenerate :stalled @stalled))]
-                  (if (and out-path (= :answered (:status report)))
-                    (try (write-answer! out-path (:answer report))
-                         report
-                         (catch Exception e
-                           (assoc report :status :failed
-                                  :why (str "could not keep its answer at " out-path ": " (ex-message e)))))
-                    report))
-                (finally (unlapse) (fs/delete-if-exists pid-file))))))))))))
+(defn- not-reached
+  "A core client's answer `o` as the JobAnswer saying the core refused it or was not reached, or
+   nil when it committed."
+  [o]
+  (cond (client/unavailable? o) {:answer :unreachable
+                                 :cause (str (get-in o [:unavailable :message] "the core did not answer"))}
+        (:refused o)            {:answer :core-refused :reason (or (get-in o [:refused :reason]) :refused)}
+        (:error o)              {:answer :unreachable :cause (pr-str (:error o))}))
+
+(defn- recorder
+  "The recorder port for Attempt `n` of client Job `job` on stream `k`: its record committed through
+   the core client, answered :committed with the commit's time, :refused or :unreachable."
+  [k job]
+  {:attempt (fn [{:keys [attempt enclosure bound]}]
+              (let [o (client/command! k (str "attempt/" k "/" job "/" attempt)
+                                       {:command :record-attempt :job job :attempt attempt
+                                        :enclosure enclosure :bound bound})
+                    e (first (:events o))]
+                (cond
+                  (client/unavailable? o) {:recorded :unreachable :cause (str (get-in o [:unavailable :message]))}
+                  (:refused o)            {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
+                  (:at e)                 {:recorded :committed :position (or (:position o) 0) :committed-at (:at e)}
+                  :else                   {:recorded :unreachable :cause (pr-str o)})))
+   :owner   (fn [_] {:recorded :refused :reason :not-an-owned-process})})
+
+(def ^:private terminal-statuses #{:completed :failed :cancelled})
+
+(defn- job-of
+  "Job `job` of stream `k` as last committed, or ::unreachable."
+  [k job]
+  (let [r (client/state k)]
+    (if (client/unavailable? r) ::unreachable (get-in r [:state :jobs job]))))
+
+(def ^:dynamic *poll-ms*
+  "How often an opener reads its Job back while it waits for its admission or watches it run. A
+   test seam: only a test binds it shorter."
+  1000)
+
+(def ^:private unreachable-for-ms
+  "How long the core may go unanswering while an opener waits on it before it gives up."
+  (* 5 60 1000))
+
+(defn- admitted
+  "Wait until client Job `job` of stream `k` is admitted — its machine began an Attempt — or ends:
+   :admitted, {:ended <status>}, or {:unreachable cause} once the core has not answered for
+   `unreachable-for-ms`. Waiting on capacity is waiting, never a refusal: a Starved Job is admitted
+   once its Requests fit."
+  [k job]
+  (loop [silent-since nil]
+    (let [t (job-of k job) now (System/currentTimeMillis)]
+      (cond
+        (= ::unreachable t)
+        (if (and silent-since (> (- now silent-since) unreachable-for-ms))
+          {:unreachable "the core stopped answering while the Job waited to be admitted"}
+          (do (Thread/sleep (long *poll-ms*)) (recur (or silent-since now))))
+        (terminal-statuses (:status t)) {:ended (:status t)}
+        (seq (get-in t [:machine :attempts])) :admitted
+        :else (do (Thread/sleep (long *poll-ms*)) (recur nil))))))
+
+(defn- end-job!
+  "Record client Job `job` of stream `k` ended as `outcome`, its Attempt ended as `launched` where
+   one ran and with `output` once it succeeded; whatever the core answers — a Job its owner's end
+   already ended is refused, and that is the Job's word."
+  [k job outcome launched output]
+  (client/command! k (str "outcome/" k "/" job "/1")
+                   (cond-> {:command :record-outcome :job job :attempt 1 :outcome outcome}
+                     launched (assoc :launched launched)
+                     (= :completed outcome) (assoc :output output))))
+
+(defn- ended-state
+  "The JobState an ended Attempt's Outcome, as nido read it, leaves its Job in: :cancelled when its
+   owner's end or its review claim's lapse stopped it, :aborted on a clock, else :failed — a stream
+   nido stopped as degenerate among them."
+  [{:keys [ended]} cancelled? degenerate?]
+  (cond cancelled?                                   :cancelled
+        (= :clock ended)                             :aborted
+        (and (= :on-request ended) (not degenerate?)) :cancelled
+        :else                                        :failed))
+
+(defn- launch-key [k job] (str k "/" job))
+
+(defn- prepare!
+  "Everything up to the start of call `call`'s process, any step of which a full disk or a missing
+   dir can refuse: {:argv :stdin :line :env :log-from} or {:refused why}. A command call's argv is
+   its own."
+  [{:keys [out-path fresh-log? err-file] :as call} caller log-path agent]
+  (if-let [argv (:argv call)]
+    {:argv argv :log-from 0}
+    (try
+      (let [{:keys [argv refused] :as argv-of} ((:call-argv caller) (assoc call :log-path log-path))]
+        ;; The log's and stderr's directories, made here: nothing else writes into a run's directory
+        ;; before its first launch.
+        (doseq [f [log-path err-file] :when f] (fs/create-dirs (fs/parent (fs/absolutize f))))
+        ;; What a caller reads after the call is this call's or absent, never an earlier one's left
+        ;; in place by a call that wrote nothing.
+        (when out-path (fs/delete-if-exists out-path))
+        (when fresh-log? (fs/delete-if-exists log-path))
+        (if refused
+          {:refused refused}
+          (do (doseq [f (:clears argv-of)] (fs/delete-if-exists f))
+              (doseq [[path content] (:files argv-of)] (spit path content))
+              ;; Where this call's stream starts in a log earlier calls may have written: its report
+              ;; is read from here on, never from a previous call's output.
+              (assoc argv-of :log-from (if (fs/exists? log-path) (fs/size log-path) 0)))))
+      (catch Exception e
+        {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))}))))
+
+(defn- watch!
+  "Watch the running Attempt of client Job `job` of stream `k`, awaited on `awaiting`: every
+   `*poll-ms*` hand `feed!` what its output gained, and interrupt `awaiting` — which ends the
+   Attempt with its tree — when its output turns degenerate (setting `degenerate`) or the core
+   reads the Job cancelled, its owner having ended (setting `cancelled`). Answers a fn that stops
+   the watch and hands `feed!` the rest of the output."
+  [k job ^Thread awaiting feed! degenerate cancelled]
+  (let [stop?  (volatile! false)
+        seen   (volatile! 0)
+        lkey   (launch-key k job)
+        drain! (fn []
+                 (let [out (or (:stdout (launch/kept-record lkey 1)) "")]
+                   (when (> (count out) @seen)
+                     (let [chunk (subs out @seen)]
+                       (vreset! seen (count out))
+                       (when-let [why (feed! chunk)]
+                         (when (compare-and-set! degenerate nil why) (.interrupt awaiting)))))))
+        t (doto (Thread. ^Runnable
+                         (fn []
+                           (loop [n 0]
+                             (when-not @stop?
+                               (try (drain!)
+                                    ;; the Job read back every fifth pass: its owner's end cancels it
+                                    (when (zero? (mod n 5))
+                                      (let [t (job-of k job)]
+                                        (when (and (map? t) (= :cancelled (:status t))
+                                                   (compare-and-set! cancelled false true))
+                                          (.interrupt awaiting))))
+                                    (catch Throwable _ nil))
+                               (try (Thread/sleep (long *poll-ms*)) (catch InterruptedException _ nil))
+                               (recur (inc n)))))
+                         (str "nido-follow-" job))
+            (.setDaemon true) (.start))]
+    ;; Stopping is never cut short by an interrupt meant for the awaiting thread.
+    (fn [] (vreset! stop? true) (.interrupt t)
+      (try (.join t 5000) (catch InterruptedException _ nil))
+      (try (drain!) (catch Throwable _ nil)))))
+
+(defn- answer-of
+  "The JobAnswer for client Job `job` whose Attempt ended as `outcome` with `report`, nido having
+   recorded it; :succeeded with the report as its typed output once it answered."
+  [job outcome report cancelled? degenerate?]
+  (if (and (= :answered (:status report)) (not cancelled?))
+    {:answer :succeeded :job job :output report}
+    {:answer :ended :job job :state (ended-state outcome cancelled? degenerate?) :outcome outcome}))
 
 (defn- keep-launch!
   "Keep the :agent-launch record of the call that ran on `agent` as `loop-launch` and answered
-   `report`, started at `started` and ended at `ended` (epoch ms), on that loop's stream. Never
+   `answer`, started at `started` and ended at `ended` (epoch ms), on that loop's stream. Never
    throws: a record that could not be kept is said on stderr, and the launch it is of stands."
-  [{:keys [project loop stage round role attempt]} agent report started ended]
+  [{:keys [project loop stage round role attempt]} agent answer started ended]
   (try
     (cond
       (not (and project loop (keyword? stage) (int? round) role attempt))
@@ -432,32 +354,49 @@
                                  [{:kind         :agent-launch
                                    :loop         (str loop)
                                    :launch       (str (random-uuid))
-                                   :conversation (some-> (:session-id report) str)
-                                   :provider     (or (:agent report) agent)
+                                   :conversation (some-> (get-in answer [:output :session-id]) str)
+                                   :provider     (or (get-in answer [:output :agent]) agent)
                                    :stage        stage
                                    :round        round
                                    :role         role
                                    :attempt      attempt
                                    :started-at   started
                                    :ended-at     ended
-                                   :outcome      (:status report)}]))
+                                   :outcome      (case (:answer answer)
+                                                   :succeeded (get-in answer [:output :status] :answered)
+                                                   :ended (if (= {:ended :clock :clock :start-to-close} (:outcome answer))
+                                                            :timed-out
+                                                            :failed)
+                                                   :failed)}]))
       (binding [*out* *err*]
         (println "nido: the launch record of loop" loop "did not reach its stream in time")))
     (catch Throwable t
       (binding [*out* *err*]
         (println "nido: the launch record of loop" loop "was not kept -" (ex-message t))))))
 
-(defn ^{:malli/schema [:=> [:cat :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :map] :JobAnswer]}
   launch!
-  "Run one agent call headlessly to completion, killed at its budget. Blocks.
+  "Open a Job of a named JobType for one agent call, have the core admit it, start its Attempt
+   through platform-launch in this process and await it. Blocks.
 
-   Nothing the agent starts may outlive the call — nobody is left to come back to a headless run
-   — so its adapter offers it no background tasks and no self-scheduling, and lifts the provider's
-   own idle ceiling on pending work: the budget, and the caller's :idle where it names one, are
-   its clocks.
+   The Job is owned by the calling Job — the one this process runs as (`NIDO_CORE_JOB`, on
+   `NIDO_CORE_WS` or `NIDO_CORE_WORK`) — or by the Owner the call names (`:owner`, with `:stream`
+   for a Job owner), and opened on that Owner's stream under the call's `:job-type` (default the
+   review role its `:loop-launch` names, else :agent-call). Its :budget is the call's own; no clock
+   of its caller's cuts it, and a Job owned by another is ended when that one ends: the core
+   cancels it, this call stops awaiting it and its Enclosure is reaped [owner-ends-enclosure-ends].
+   It waits Pending or Starved until the dispatcher admits it — the machine's memory is among its
+   Requests. Its Attempt runs in an Enclosure of its own, bound to this process as its Launcher,
+   under its budget as its start-to-close and the call's :idle as its heartbeat.
+
+   Nothing the agent starts may outlive the call — nobody is left to come back to a headless run —
+   so its adapter offers it no background tasks and no self-scheduling, and lifts the provider's
+   own idle ceiling on pending work: the budget and the :idle are its clocks.
 
    `call`, provider-neutral:
      :agent          the agent to run (default: the one a turn runs on by default)
+     :job-type       the JobType it runs as
+     :owner :stream  the Owner it is opened under, when not the calling Job
      :run-id         the run it belongs to, whose agent.log is the default log; optional when
                      :out-file names the log
      :cwd            working directory
@@ -471,47 +410,156 @@
      :model          a tier (:light, :strong) or a model's name from configuration
      :session-id     the resume handle, recorded under or — :resume? — continued
      :budget         REQUIRED. \"30m\" / \"2h\"; absent or unreadable is refused before anything is
-                     spawned, cut to what `*deadline-ms*` leaves
-     :idle           optional, \"15m\": the call is stopped once its log has not grown for this
-                     long, and answers :unavailable with signal :stalled — a stream that went
-                     silent, told apart from a call still working when its budget ran out. A log
-                     its adapter reads as ending in the agent's concluding message (its caller's
-                     :concluded?) is never stalled: the agent is writing its answer, and its
-                     budget alone ends it
+                     opened
+     :idle           optional, \"15m\": the Attempt is ended once its output has not grown for this
+                     long
      :out-file       the log this call's stream goes to, instead of the run's shared agent.log
      :fresh-log?     start the log empty rather than appending to what earlier calls wrote
-     :err-file       where stderr goes; absent, it is merged into the log
+     :err-file       where stderr goes, copied from the Attempt's record once it ends
      :env            extra environment, under the adapter's
+     :argv           a command to run instead of an agent: no adapter, its output echoed to this
+                     process's stdout (and kept at :out-file where one is named), and the Job it
+                     runs as is told it in NIDO_CORE_JOB, so what runs inside it opens its own Jobs
+                     under it; it answered once it exited 0
 
-   Answers the call's report, never throwing for a call that could not finish. Tagged by how it
-   ended — :status :answered, :timed-out (at its budget), :lapsed (ended with the review claim it
-   runs under, :lapsed? true: none is launched once that claim has lapsed, and one running is
-   killed when it does — `nido.coordinator.record.activity/on-lapse!`), :unavailable (the agent
-   could not be run: :unavailable {:signal :message :retry-at}), or :failed (:why) — and carrying
-   what the adapter read: :answer, :result-text, :result-error?, :num-turns, :cause, :session-id,
-   :tool-calls, :tool-failed?, :refused-reads, :usage, :usage-limit, :last-line; with :exit-code,
-   :timed-out?, :agent and :log-path.
-
-   :num-turns is nil when no final result arrived — killed, or died mid-turn — and 0 when the agent
-   did no work: a clean exit with no turns is no completion.
-
-   Where the host places jobs the agent runs in a transient scope of its own
-   (`nido.platform.process/place`), owned by {:kind :agent :parts [<run-id, else the log>]}, under
-   the caps of a core run (`nido.platform.process/run-limits`); it stays this process's child.
-   While it runs its pid is kept in a `<log>.<uuid>.pid` file beside its log, removed once it exits.
-   It runs in the clutch this process acts for (`nido.platform.process/child-env`).
+   Answers a JobAnswer, a value and never thrown: :succeeded with the call's report as its typed
+   output once the agent answered — :status :answered, with what the adapter read (:answer,
+   :result-text, :num-turns, :session-id, :tool-calls, :usage, …), :exit-code, :agent and
+   :log-path; :ended with the Job's other terminal state and the Outcome its Attempt ended with —
+   the adapter's reading of it is `read-log`'s; or that nothing ran: :budget-refused,
+   :core-refused (a lapsed review claim among the reasons — none is opened once the claim it runs
+   under lapsed, and one running is ended when it lapses), :unreachable or :not-started.
 
    A call a review loop makes is handed `:loop-launch`, the loop launch it is —
-   {:project :loop :stage :round :role :attempt}: the loop's project and run id, the stage and
-   round that make it and the review role it runs as, from the loop, and which attempt it is
-   (:first, :retry, :relaunch or :stand-in), from whoever makes the attempt. As it ends, and
-   before it answers, it keeps one :agent-launch record on that loop's stream
-   (`nido.coordinator.record.records/append-loop!`) from its own report: the conversation its
-   provider started, the agent it ran on, when it started and ended, and its :status as the
-   outcome. A record that cannot be kept never fails the call. A call handed none keeps none."
+   {:project :loop :stage :round :role :attempt}. As it ends, and before it answers, it keeps one
+   :agent-launch record on that loop's stream (`nido.coordinator.record.records/append-loop!`):
+   the conversation its provider started, the agent it ran on, when it started and ended, and
+   how it ended. A record that cannot be kept never fails the call."
   [{:keys [loop-launch] :as call}]
   (let [started (System/currentTimeMillis)
-        report  (run-call! (dissoc call :loop-launch))]
+        agent   (call-agent (:agent call))
+        budget  (parse-budget-ms (:budget call))
+        idle    (some-> (:idle call) parse-budget-ms)
+        answer
+        (cond
+          (map? budget) {:answer :budget-refused :refused (:refused budget)}
+          (map? idle)   {:answer :budget-refused :refused (:refused idle)}
+          (activity/lapsed?) {:answer :core-refused :reason :review-claim-lapsed}
+          :else
+          (if-let [{:keys [owner stream]} (opener call)]
+            (let [command? (some? (:argv call))
+                  caller   (when-not command? (caller-of agent))
+                  log-path (or (:out-file call) (when (:run-id call) (cstate/run-agent-log (:run-id call)))
+                               (when-not command?
+                                 (throw (ex-info "a call needs a :run-id or an :out-file for its log"
+                                                 {:reason :no-log}))))
+                  type     (or (:job-type call) (:role loop-launch) (if command? :command :agent-call))
+                  job      (str (name type) "-" (subs (str (random-uuid)) 0 8))
+                  opened   (client/command! stream (str "open/" stream "/" job)
+                                            {:command :open-job :job job :type type :owner owner
+                                             :budget-ms budget
+                                             :spec (if command?
+                                                     {:argv (vec (:argv call))}
+                                                     {:agent agent :log-path log-path})})]
+              (or (not-reached opened)
+                  (let [ended (volatile! false)
+                        end!  (fn [outcome launched output]
+                                (vreset! ended true)
+                                (end-job! stream job outcome launched output))]
+                    (try
+                      (let [adm (admitted stream job)]
+                        (cond
+                          (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
+                          (:ended adm)       (do (vreset! ended true)
+                                                 {:answer :ended :job job
+                                                  :state (if (= :failed (:ended adm)) :failed :cancelled)})
+                          :else
+                          (let [{:keys [argv stdin line refused log-from] adapter-env :env}
+                                (prepare! call caller log-path agent)]
+                            (if refused
+                              (do (end! :failed nil nil)
+                                  {:answer :not-started :job job :refused :host-refused :because refused})
+                              (let [lkey    (launch-key stream job)
+                                    enc     (enclosure/make {:kind :job :id lkey} :job {})
+                                    st      (binding [launch/*recorder* (recorder stream job)]
+                                              (launch/start-attempt!
+                                               (cond-> {:id lkey :attempt 1 :argv (vec argv)
+                                                        :dir (str (or (:cwd call) "."))
+                                                        ;; A command is the Job: what runs inside
+                                                        ;; it opens its own Jobs under it.
+                                                        :env (cond-> (call-env (:env call) adapter-env)
+                                                               command?
+                                                               (assoc "NIDO_CORE_JOB" job
+                                                                      (if (client/unit-of-work-key? stream)
+                                                                        "NIDO_CORE_WORK" "NIDO_CORE_WS")
+                                                                      stream))
+                                                        :timeouts (cond-> {:start-to-close budget}
+                                                                    idle (assoc :heartbeat idle))}
+                                                 (string? stdin) (assoc :stdin stdin))
+                                               enc))]
+                                (if-not (:started st)
+                                  (do (when-not (= :unrecorded (:refused st)) (end! :failed nil nil))
+                                      {:answer :not-started :job job :refused (:refused st)
+                                       :because (:because st)})
+                                  (let [degenerate (atom nil)
+                                        cancelled  (atom false)
+                                        lapsed     (atom false)
+                                        me         (Thread/currentThread)
+                                        sink       (fn [^String x]
+                                                     (when log-path (spit log-path x :append true))
+                                                     ;; a command's output is its caller's to see
+                                                     (when command? (print x) (flush)))
+                                        {:keys [feed! flush!]} (follower sink (or line identity)
+                                                                         (:degenerate caller))
+                                        stop-watch (watch! stream job me feed! degenerate cancelled)
+                                        unlapse    (activity/on-lapse! #(do (reset! lapsed true) (.interrupt me)))
+                                        outcome    (try (launch/await-outcome! st)
+                                                        (finally (Thread/interrupted) (unlapse) (stop-watch)
+                                                                 (Thread/interrupted)))
+                                        _          (flush!)
+                                        kept       (launch/kept-record lkey 1)
+                                        ;; stderr to its own file where the call names one, else
+                                        ;; after the stream in the log: a vendor's refusal printed
+                                        ;; there is where its adapter reads it
+                                        _          (try (if-let [f (:err-file call)]
+                                                          (spit f (or (:stderr kept) ""))
+                                                          (when (and log-path (seq (:stderr kept)))
+                                                            (spit log-path (:stderr kept) :append true)))
+                                                        (catch Exception _ nil))
+                                        exit       (if (= :exited (:ended outcome)) (:exit outcome) -1)
+                                        reading    (if command?
+                                                     {:status (if (zero? exit) :answered :failed)}
+                                                     (try ((:read-call caller) log-path log-from)
+                                                          (catch Exception e
+                                                            {:status :failed
+                                                             :result-text (str "could not read " (name agent)
+                                                                               "'s output: " (ex-message e))})))
+                                        report     (settle reading
+                                                           {:exit exit :agent agent :schema (:schema call)
+                                                            :session-id (:session-id call) :log-path log-path
+                                                            :timed-out? (= {:ended :clock :clock :start-to-close} outcome)
+                                                            :stalled (when (= {:ended :clock :clock :heartbeat} outcome)
+                                                                       (:idle call))
+                                                            :lapsed? @lapsed :degenerate @degenerate})
+                                        report     (if (and (:out-path call) (= :answered (:status report)))
+                                                     (try (write-answer! (:out-path call) (:answer report)) report
+                                                          (catch Exception e
+                                                            (assoc report :status :failed
+                                                                   :why (str "could not keep its answer at "
+                                                                             (:out-path call) ": " (ex-message e)))))
+                                                     report)
+                                        answer     (answer-of job outcome report @cancelled (some? @degenerate))]
+                                    ;; the core keeps what says how it went, never the transcript
+                                    (end! (if (= :succeeded (:answer answer)) :completed
+                                              (if (= :cancelled (:state answer)) :cancelled :failed))
+                                          outcome (select-keys report [:status :agent :session-id :exit-code
+                                                                       :num-turns :usage]))
+                                    answer)))))))
+                      (finally
+                        ;; Every way out but one that recorded an end ends the Job, so nothing is
+                        ;; left Pending in the dispatcher's queue for an opener that has gone.
+                        (when-not @ended (end-job! stream job :cancelled nil nil)))))))
+            {:answer :core-refused :reason :no-owner}))]
     (when loop-launch
-      (keep-launch! loop-launch (call-agent (:agent call)) report started (System/currentTimeMillis)))
-    report))
+      (keep-launch! loop-launch agent answer started (System/currentTimeMillis)))
+    answer))

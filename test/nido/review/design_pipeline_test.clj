@@ -4,6 +4,7 @@
    a convergence — everything derivable is derived so that what reaches a human
    is only the judgement that cannot be. Both agents are seams."
   (:require
+   [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.edn :as edn]
@@ -946,7 +947,7 @@
                                         (when ask-throws? (throw (ex-info "the ledger said no" {})))
                                         (swap! decided conj (read-string payload))
                                         6)
-                  agent/launch! (fn [{:keys [first-message out-file]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message out-file]}]
                                   (some-> prompts (swap! conj first-message))
                                   (when writes
                                     (writes (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))))
@@ -959,7 +960,7 @@
                                                        {:type "assistant"
                                                         :message {:content [{:type "tool_use" :name "Edit"
                                                                              :input {:file_path (str "/w/" m)}}]}})))))
-                                  launch)]
+                                  launch))]
       [(run record/design-amend-stage
             (assoc-in c [:record :recommend] recommend))
        @appended
@@ -1324,8 +1325,8 @@
                   ws/latest-entry (fn [_ _ _] a-design)
                   stages/cited-baseline (fn [_ _] nil)
                   stages/working-copy-state (fn [_] {:identity "t" :entries {}})
-                  agent/launch! (fn [{:keys [first-message]}]
-                                  (swap! prompts conj first-message) {:num-turns 1})]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
+                                  (swap! prompts conj first-message) {:num-turns 1}))]
       (doseq [r [:amend :recut]]
         (run record/design-amend-stage
              (assoc (ctx :findings [(check :decomposable :broken)])
@@ -1342,8 +1343,8 @@
                   ws/latest-entry (fn [_ _ _] a-design)
                   stages/cited-baseline (fn [_ _] nil)
                   stages/working-copy-state (fn [_] {:identity "t" :entries {}})
-                  agent/launch! (fn [{:keys [first-message]}]
-                                  (reset! prompt first-message) {:num-turns 1})]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
+                                  (reset! prompt first-message) {:num-turns 1}))]
       (run record/design-amend-stage
            (ctx :findings [{:claim-ids ["c1"] :claim "a second writer reorders"}]
                 :record (decision :amend)
@@ -1375,12 +1376,12 @@
                   ;; is the tree tests' business, and "/w" is no repository to read one from.
                   tree/reading (fn [_ _ cwd _] {:dir cwd})
                   ws/append-entry! (fn [_ _ _ payload] (reset! appended payload) "/e")
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! prompt first-message)
                                   (when amends
                                     (amends (second (re-find #"Write EDN to:\n\n  (\S+)"
                                                              first-message))))
-                                  {:num-turns 3})]
+                                  {:num-turns 3}))]
       [(run record/design-amend-stage c) @prompt @appended])))
 
 (deftest the-amender-is-told-the-number-it-is-asked-to-cite
@@ -1428,7 +1429,7 @@
                   ws/latest-entry (fn [_ _ kind] (if (= :baseline kind) corrected-baseline a-design))
                   stages/cited-baseline (fn [_ _] {:format :baseline :seq 8})
                   stages/working-copy-state (fn [_] {:identity "t" :entries {}})
-                  agent/launch! (fn [_] {:num-turns 1})]
+                  agent/launch! (launches/as-answer (fn [_] {:num-turns 1}))]
       (doseq [config [{:cwd "/w" :run-id "r1" :code-cwd "/design-tree"}
                       {:cwd "/w" :run-id "r1" :code-cwd "/named" :survey-cwd "/named"}]]
         (run record/design-amend-stage
@@ -1473,7 +1474,7 @@
                   ws/latest-entry (fn [_ _ _] a-design)
                   stages/cited-baseline (fn [_ _] {:format :baseline :seq 8})
                   stages/working-copy-state (fn [_] {:identity "t" :entries {}})
-                  agent/launch! (fn [_] {:num-turns 0})]
+                  agent/launch! (launches/as-answer (fn [_] {:num-turns 0}))]
       (run record/design-amend-stage
            (assoc (ctx :findings []) :record (decision :resurvey)))
       (is (= {:format :baseline :seq 8} (:baseline @seen))
@@ -1529,11 +1530,11 @@
                   stages/cited-baseline (fn [_ _] surveyed)
                   stages/working-copy-state (fn [_] {:identity "t" :entries {}})
                   ws/append-entry! (fn [_ _ _ _] "/e")
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! prompt first-message)
                                   (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                         (pr-str {:record (assoc a-design :baseline {:seq 11 :relation :extends :note "n"})}))
-                                  {:num-turns 1})]
+                                  {:num-turns 1}))]
       [(run record/design-amend-stage
             (assoc (ctx :findings [])
                    :record (decision :resurvey
@@ -1577,7 +1578,7 @@
                   ws/latest-entry (fn [_ _ _] a-design)
                   stages/cited-baseline (fn [_ _] nil)
                   stages/working-copy-state (fn [_] {:identity "t" :entries {}})
-                  agent/launch! (fn [_] {:num-turns 0})]
+                  agent/launch! (launches/as-answer (fn [_] {:num-turns 0}))]
       (doseq [prior (range 5)]
         (let [hist (vec (repeat prior {:resurveyed :sufficient}))
               out  (run record/design-amend-stage
@@ -1600,10 +1601,10 @@
                   stages/cited-baseline (fn [_ _] nil)
                   stages/working-copy-state (fn [_] {:identity "t" :entries {}})
                   ws/append-entry! (fn [_ _ _ _] 5)
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                         (pr-str {:record a-design}))
-                                  {:num-turns 3})]
+                                  {:num-turns 3}))]
       (let [out (clearing #(rloop/run-loop {:run-id "r-design" :cwd "/w"
                                             :pipeline record/design-pipeline
                                             :finding-key record/design-finding-key}))]
@@ -1618,10 +1619,10 @@
                 stages/cited-baseline (fn [_ _] nil)
                 stages/working-copy-state (fn [_] {:identity "t" :entries {}})
                 ws/append-entry! (fn [_ _ _ _] 5)
-                agent/launch! (fn [{:keys [first-message]}]
+                agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                 (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                       (pr-str {:record a-design}))
-                                {:num-turns 3})]
+                                {:num-turns 3}))]
     (let [out (rloop/run-loop {:run-id "r-stall-design" :cwd "/w"
                                :pipeline record/design-pipeline
                                :finding-key record/design-finding-key})]
@@ -1685,8 +1686,8 @@
              (with-redefs-fn {#'record/resurvey! (fn [c] (assoc c :resurveyed-baseline {:seq 9}))
                               #'record/amend-design! (fn [c & _] (swap! launched inc) c)
                               #'stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])}
-               #(binding [agent/*deadline-ms* (+ (System/currentTimeMillis) left-ms)
-                          agent/*deadline-source* :turn-deadline]
+               #(binding [nido.review.launch/*deadline-ms* (+ (System/currentTimeMillis) left-ms)
+                          nido.review.launch/*deadline-source* :turn-deadline]
                   (run record/design-amend-stage
                        (assoc (ctx :findings [] :shortest-round-ms 600000)
                               :record (decision :resurvey))))))]

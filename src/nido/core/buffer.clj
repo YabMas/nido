@@ -46,7 +46,7 @@
 ;; ── the rules ────────────────────────────────────────────────────────────────
 
 (defn- conductor-jobs [state]
-  (filter #(nil? (:unit %)) (vals (:jobs state))))
+  (filter #(and (nil? (:unit %)) (nil? (:owner %))) (vals (:jobs state))))
 
 (defn- call-bound? [state job-id]
   (some #(contains? (:binds %) job-id) (d/awaiting-person state)))

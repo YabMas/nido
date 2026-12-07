@@ -5,6 +5,7 @@
    codex judge through `baseline-review!`, the amender through `agent/launch!` —
    so nothing here spawns a process."
   (:require
+   [nido.test.launches :as launches]
    [nido.core.client :as client]
  [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -389,14 +390,14 @@
                                        (throw (ex-info "schema said no" {})))
                                      (reset! appended payload)
                                      2)
-                  agent/launch! (fn [{:keys [first-message out-file]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message out-file]}]
                                   (some-> prompts (swap! conj first-message))
                                   (when writes
                                     (writes (second (re-find #"Write EDN to:\n\n  (\S+)"
                                                              first-message))))
                                   (transcript! out-file calls)
                                   (reset! state (or tree-after @state))
-                                  launch)]
+                                  launch))]
       [(run record/amend-stage c) @appended])))
 
 (deftest an-amender-repairs-the-baseline-its-judge-read
@@ -449,7 +450,7 @@
 
 (deftest a-dry-run-never-launches-an-amender
   (let [launched (atom false)]
-    (with-redefs [agent/launch! (fn [_] (reset! launched true) {})]
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] (reset! launched true) {}))]
       (let [out (run record/amend-stage (ctx :config {:cwd "/w" :run-id "r1" :dry-run? true}))]
         (is (= :dry-run (:status out)))
         (is (false? @launched))))))
@@ -525,7 +526,7 @@
     (with-redefs [stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/latest-entry (fn [_ _ _] a-baseline)
                   stages/working-copy-state (fn [_] (tree {}))
-                  agent/launch! (fn [opts] (reset! launched opts) {:num-turns 1})]
+                  agent/launch! (launches/as-answer (fn [opts] (reset! launched opts) {:num-turns 1}))]
       (run record/amend-stage (ctx :findings [a-finding])))
     (let [{:keys [tools writable-files exact-commands first-message]} @launched]
       (is (= :confined tools) "a confined launch")
@@ -717,14 +718,14 @@
                           ws/latest-entry (fn [_ _ _] a-baseline)
                           stages/working-copy-state (fn [_] @state)
                           ws/append-entry! (fn [& _] (throw (ex-info "schema said no" {})))
-                          agent/launch! (fn [{:keys [first-message out-file]}]
+                          agent/launch! (launches/as-answer (fn [{:keys [first-message out-file]}]
                                           (if (= 2 (swap! launches inc))
                                             (do (reset! state (tree {"src/x.clj" "new"}))
                                                 (transcript! out-file [{:name "Edit" :input {:file_path "/w/src/x.clj"}}]))
                                             (transcript! out-file []))
                                           (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                                 (pr-str a-baseline))
-                                          {:num-turns 1})]
+                                          {:num-turns 1}))]
               (run record/amend-stage (ctx :findings [a-finding])))]
     (is (= :amend-touched-code (:status out)))
     (is (= ["src/x.clj"] (get-in out [:amend-tree :attributed])))))
@@ -811,10 +812,10 @@
                   ws/latest-entry (fn [_ _ _] a-baseline)
                   stages/working-copy-state (fn [_] "")
                   ws/append-entry! (fn [_ _ _ _] 2)
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                         (pr-str a-baseline))
-                                  {:num-turns 3})]
+                                  {:num-turns 3}))]
       (let [out (rloop/run-loop {:run-id "r-conv" :cwd "/w"
                                  :pipeline record/baseline-pipeline
                                  :finding-key record/baseline-finding-key})]
@@ -847,10 +848,10 @@
                   ws/entry-at-seq (fn [_ _ n] (assoc fixed :seq n :at "t"))
                   stages/working-copy-state (fn [_] "")
                   ws/append-entry! (fn [_ _ _ _] 7)
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                         (pr-str fixed))
-                                  {:num-turns 3})]
+                                  {:num-turns 3}))]
       (let [out (rloop/run-loop {:run-id "r-nested" :cwd "/w"
                                  :baseline start
                                  :pipeline record/baseline-pipeline
@@ -873,10 +874,10 @@
                 ws/latest-entry (fn [_ _ _] a-baseline)
                 stages/working-copy-state (fn [_] "")
                 ws/append-entry! (fn [_ _ _ _] 2)
-                agent/launch! (fn [{:keys [first-message]}]
+                agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                 (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                       (pr-str a-baseline))
-                                {:num-turns 3})]
+                                {:num-turns 3}))]
     (let [out (rloop/run-loop {:run-id "r-stall" :cwd "/w"
                                :pipeline record/baseline-pipeline
                                :finding-key record/baseline-finding-key})]
@@ -943,11 +944,11 @@
                   stages/working-copy-state (fn [_] "")
                   design-check/design-of (fn [_ _] nil)
                   stages/read-stance (fn [_] nil)
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! prompt first-message)
                                   (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                         (pr-str (dissoc baseline :seq)))
-                                  {:num-turns 3})]
+                                  {:num-turns 3}))]
       (let [out (rloop/run-loop {:run-id "r-spent-rest" :cwd "/w" :max-iters 1 :judged-after :judge
                                  :pipeline record/baseline-pipeline
                                  :finding-key record/baseline-finding-key
@@ -1125,10 +1126,10 @@
                               ws/latest-entry (fn [_ _ _] a-baseline)
                               stages/working-copy-state (fn [_] "")
                               ws/append-entry! (fn [_ _ _ _] 2)
-                              agent/launch! (fn [{:keys [first-message]}]
+                              agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                               (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                                                     (pr-str (assoc a-baseline :area (str "amended " @round))))
-                                              {:num-turns 3})]
+                                              {:num-turns 3}))]
                   (rloop/run-loop (cond-> {:run-id "r-narrow" :cwd "/w"
                                            :pipeline record/baseline-pipeline
                                            :finding-key record/baseline-finding-key}

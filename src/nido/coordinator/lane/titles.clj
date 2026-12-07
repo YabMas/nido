@@ -9,11 +9,17 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
+   [nido.core.client :as client]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.view.workstreams :as wsv]
    [nido.platform.core :as core]
    [nido.session.state :as session-state]))
+
+(def ^:private ^:dynamic *owner*
+  "The workstream whose title `generate` is asked for, as the Owner of the Job it opens — bound by
+   `refresh-project!` for each row it regenerates; nil opens none."
+  nil)
 
 (def ^:private budget
   "How long a title may take before the sweep gives up on it until the next one."
@@ -39,16 +45,18 @@
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
   generate
   "Ask the light model tier, with no tools, for a title summarising `basis`, through
-   coordinator-agent's one-shot call. nil when the call fails, times out or replies with something
+   coordinator-agent's one-shot call, as a :board-title Job owned by the workstream
+   `refresh-project!` regenerates it for. nil when the call fails, times out or replies with something
    that is not a title — the row then keeps its fallback label, and the next sweep tries again."
   [basis]
   (let [log (str (fs/create-temp-file {:prefix "nido-title-" :suffix ".log"}))]
     (try
-      (let [{:keys [status result-text]} (agent/launch! {:first-message (prompt basis)
-                                                         :tools :none :model :light
-                                                         :budget budget :out-file log
-                                                         :err-file (str log ".err")})]
-        (when (= :answered status) (clean result-text)))
+      (let [answer (agent/launch! {:first-message (prompt basis)
+                                   :job-type :board-title :owner *owner*
+                                   :tools :none :model :light
+                                   :budget budget :out-file log
+                                   :err-file (str log ".err")})]
+        (when (= :succeeded (:answer answer)) (clean (get-in answer [:output :result-text]))))
       (catch Exception _ nil)
       (finally (fs/delete-if-exists log) (fs/delete-if-exists (str log ".err"))))))
 
@@ -71,7 +79,9 @@
                     (ws/clear-title! project (:id w))
 
                     (and basis (not= basis (get-in w [:title :basis])))
-                    (when-let [text (gen basis)]
+                    (when-let [text (binding [*owner* {:kind :workstream
+                                                       :id (client/ws-key project (:id w))}]
+                                      (gen basis))]
                       (ws/set-title! project (:id w) text basis))))))
         count)))
 

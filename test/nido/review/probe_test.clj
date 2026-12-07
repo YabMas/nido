@@ -116,8 +116,9 @@
         kept     (atom [])]
     (try
       (with-redefs [core/nido-root       (constantly tmp)
-                    agent/run-call!      (fn [_] (swap! launched inc)
-                                           {:status :answered :exit-code 0 :agent :claude :session-id "c"})
+                    agent/launch!        (fn [_] (swap! launched inc)
+                                           {:answer :succeeded :job "j"
+                                            :output {:status :answered :exit-code 0 :agent :claude :session-id "c"}})
                     records/append-loop! (fn [& args] (swap! kept conj args) true)]
         (binding [launch/*loop-launch* {:project :nido :loop "review-1" :stage :review :round 1}]
           (probe/grade! "p-1" [{:round 1 :variant "control" :rep 1

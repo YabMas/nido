@@ -2099,7 +2099,7 @@
    run wrote there when the core kept it."
   [state]
   (->> (vals (:jobs state))
-       (filter #(nil? (:unit %)))
+       (filter #(and (nil? (:unit %)) (nil? (:owner %))))
        (sort-by turn-pos)
        reverse
        (take-while #(#{:failed :cancelled} (:status %)))

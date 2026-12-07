@@ -13,8 +13,6 @@
    [babashka.process :as p]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.coordinator.agent :as agent]
-   [nido.coordinator.record.state :as cstate]
    [nido.design.explorer :as explorer]
    [nido.platform.admission :as admission]
    [nido.platform.core :as core]
@@ -83,25 +81,3 @@
             (is (no-admission-line? (:error a)))
             (finally (explorer/stop! h)))))
       (finally (fs/delete-tree d)))))
-
-(deftest an-agent-takes-its-lease-in-the-suite-s-gate
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
-        (let [bin (str (fs/path tmp "agent"))
-              _   (spit bin (str "#!/bin/sh\n" (where-the-lease-is 2) "\n"))
-              _   (fs/set-posix-file-permissions bin "rwxr-xr-x")
-              call {:cwd (str tmp) :first-message "/x" :bin bin :budget "5m"}]
-          (testing "stderr to its own file"
-            (fs/create-dirs (cstate/run-dir "r-err"))
-            (let [err (str (fs/path tmp "agent.err.log"))
-                  r   (bounded #(agent/launch! (assoc call :run-id "r-err" :err-file err)))]
-              (is (not= ::stuck r) "launched at once")
-              (is (= (str in-suite-gate "\n") (slurp err)))))
-          (testing "stderr into the log"
-            (fs/create-dirs (cstate/run-dir "r-log"))
-            (let [r (bounded #(agent/launch! (assoc call :run-id "r-log")))]
-              (is (not= ::stuck r))
-              (is (str/includes? (slurp (cstate/run-agent-log "r-log")) in-suite-gate))
-              (is (no-admission-line? (slurp (cstate/run-agent-log "r-log"))))))))
-      (finally (fs/delete-tree tmp)))))

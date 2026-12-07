@@ -328,7 +328,8 @@
           :let [{job :id n :attempt} t
                 k [ws job n]]]
     (cond
-      (and (= :running (:status t)) (d/attempt-awaited? t) (not (d/attempt-recorded? t))
+      ;; a client Job's Attempt is its opener's to start (`nido.coordinator.agent`)
+      (and (= :running (:status t)) (nil? (:owner t)) (d/attempt-awaited? t) (not (d/attempt-recorded? t))
            (not (contains? @live k)))
       (let [rdir (legacy-run-dir (job-dir root ws job) n)]
         (if (.exists (io/file rdir "launched"))

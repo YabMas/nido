@@ -5,7 +5,6 @@
    Pure control logic; stages and emit are injectable for tests. The engine
    never prints and never builds the report — it only emits."
   (:require
-   [nido.coordinator.agent :as agent]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
    [nido.review.launch :as launch])
@@ -394,7 +393,7 @@
    {:cwd :base :run-id :max-iters :wall-clock-ms :pipeline :finding-key :emit :clock :budget
     :dry-run?}.
    :wall-clock-ms caps the RUN: every launch inside it is cut to what is left
-   (`agent/*deadline-ms*`), and a round does not start past it, nor with less left
+   (`launch/*deadline-ms*`), and a round does not start past it, nor with less left
    than the shortest round this run has finished took — the run ends :timed-out. :round-need-ms
    stands in for that shortest until round 1 has finished, so round 1 is held to the same test;
    nil leaves round 1 untested. Each round's ctx carries the
@@ -403,7 +402,7 @@
    review claim lapsed starts no round after it, and ends :claim-lapsed. Either stop between
    rounds puts the loop's sentence on the terminal ctx as `:stopped`, which no stage sets.
    :wall-clock-source names what set :wall-clock-ms — `:own`, or `:turn-deadline` when the
-   hosting core turn's deadline cut it — and the sentence and `agent/*deadline-source*` say so.
+   hosting core turn's deadline cut it — and the sentence and `launch/*deadline-source*` say so.
    A round that could not finish would only be killed mid-step, recording no
    verdict. nil leaves the run uncapped.
    :pipeline and :finding-key are REQUIRED: the engine runs what its caller
@@ -559,10 +558,10 @@
                      :iter iter :counted counted :max-iters max-iters}
                end? (fn [c prior judged?] (terminal cfg c prior judged?))
                ctx  (try
-                      (binding [agent/*deadline-ms* (or deadline agent/*deadline-ms*)
-                                agent/*deadline-source* (if deadline
-                                                          (:wall-clock-source config :own)
-                                                          agent/*deadline-source*)]
+                      (binding [launch/*deadline-ms* (or deadline launch/*deadline-ms*)
+                                launch/*deadline-source* (if deadline
+                                                           (:wall-clock-source config :own)
+                                                           launch/*deadline-source*)]
                         (run-pipeline ctx0 pipeline emit clock judged-after end? owed ends-run?
                                       repair-before-escalate?))
                       (catch clojure.lang.ExceptionInfo e

@@ -8,7 +8,6 @@
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.coordinator.agent :as agent]
    [nido.core.release :as release]
    [nido.platform.admission :as admission]
    [nido.design.check :as design]
@@ -22,7 +21,6 @@
   {"src/nido/session/services/process.clj"    "nido.session.services.process-test"
    "src/nido/session/services/postgresql.clj" "this file: a cluster in each home"
    "src/nido/design/check.clj"                "this file: fukan-argv"
-   "src/nido/coordinator/agent.clj"           "this file: launch!"
    "src/tasks/nido_core.clj"                  "this file: the upgrade's adopt"})
 
 (deftest every-call-site-is-known
@@ -68,23 +66,6 @@
       (is (= ["fukan" "check" "--x"] (vec (design/fukan-argv ["fukan"] "/w/a b" "check" ["--x"]))))
       (is (= {:kind :fukan :parts ["check" "/w/a b"]} @seen))
       (resolves! @seen))))
-
-(deftest a-headless-agent-is-placed-for-its-run-under-a-runs-caps
-  (let [tmp (fs/create-temp-dir)
-        seen (atom nil)]
-    (try
-      (with-redefs [core/nido-root (constantly (str tmp))
-                    proc/place (fn [placement limits owner] (reset! seen [placement limits owner]) [])
-                    babashka.process/process (fn [& _] (throw (ex-info "not started in this test" {})))]
-        (is (= :failed (:status (agent/launch! {:run-id "run-20261130-x" :cwd (str tmp) :first-message "/x"
-                                                 :budget "5m"})))
-            "a launch that could not start is a failed call")
-        (let [[placement limits owner] @seen]
-          (is (= :job placement))
-          (is (= proc/run-limits limits) "the caps of a core run")
-          (is (= {:kind :agent :parts ["run-20261130-x"]} owner))
-          (resolves! owner)))
-      (finally (fs/delete-tree tmp)))))
 
 (deftest the-upgrade-adopts-each-tree-for-the-record-that-claims-it
   (let [claims {101 {:kind :service :parts ["brian--a" "repl"]}

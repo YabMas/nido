@@ -7817,14 +7817,14 @@
         files      (when (seq permitted) (canvas-files code-cwd permitted))]
     (fs/create-dirs dir)
     (spit (str (fs/path dir (str label "-prompt.txt"))) first-message)
-    (let [launched (agent/launch!
-                    (merge {:run-id run-id :cwd code-cwd :budget budget
-                            :first-message first-message
-                            :err-file (str (fs/path dir (str label ".err.log")))
-                            :out-file transcript :fresh-log? true
-                            :loop-launch (some-> launch/*loop-launch* (assoc :role :review-amender :attempt :first))}
-                           (stages/amender-tools {:cwd code-cwd :out-path out-path
-                                                  :permitted permitted :check-cmd check-cmd})))]
+    (let [launched (let [call (merge {:run-id run-id :cwd code-cwd :budget budget
+                                      :first-message first-message
+                                      :err-file (str (fs/path dir (str label ".err.log")))
+                                      :out-file transcript :fresh-log? true
+                                      :loop-launch (some-> launch/*loop-launch* (assoc :role :review-amender :attempt :first))}
+                                     (stages/amender-tools {:cwd code-cwd :out-path out-path
+                                                            :permitted permitted :check-cmd check-cmd}))]
+                     (launch/answer-report (agent/launch! call) call))]
       {:launch   (amender-launch launched transcript)
        :trespass (assoc (stages/amender-trespass {:before before :after (stages/working-copy-state code-cwd)
                                                   :transcript transcript :cwd code-cwd
@@ -14358,11 +14358,11 @@
    need the loop holds every round to (`:shortest-round-ms`). The amendment it would write is one
    no round of this run could judge, and one cut short records nothing."
   [ctx]
-  (let [left (some-> agent/*deadline-ms* (- (System/currentTimeMillis)))
+  (let [left (some-> launch/*deadline-ms* (- (System/currentTimeMillis)))
         need (:shortest-round-ms ctx)]
     (when (and left need (< left need))
       (str "the re-survey left " (max 0 left) "ms of the run's wall clock"
-           (when (= :turn-deadline agent/*deadline-source*) " (cut to its core turn's deadline)")
+           (when (= :turn-deadline launch/*deadline-source*) " (cut to its core turn's deadline)")
            ", less than the " need "ms a round needs, so the design amender did not start"))))
 
 (defn- run-design-amend-stage

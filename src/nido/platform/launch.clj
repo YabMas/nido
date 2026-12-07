@@ -224,14 +224,17 @@
     :kept    ProcessBuilder$Redirect/DISCARD))
 
 (defn- spawn!
-  "Start `argv` with `env` added, in `dir`, its streams per `streams` ({:in :out :err}); the
+  "Start `argv` with `env` added (a nil value removing the variable), in `dir`, its streams per `streams` ({:in :out :err}); the
    Process, or {:host-refused why}."
   [argv env dir {:keys [in out err]}]
   (try
     (let [pb (ProcessBuilder. ^java.util.List (vec argv))]
       (when dir (.directory pb (io/file dir)))
-      (let [e (.environment pb)] (doseq [[k v] env] (.put e (str k) (str v))))
-      (.redirectInput pb (if (= :kept in) (ProcessBuilder$Redirect/from (io/file "/dev/null")) (redirect in)))
+      (let [e (.environment pb)]
+        (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v)))))
+      (.redirectInput pb (cond (= :kept in)        (ProcessBuilder$Redirect/from (io/file "/dev/null"))
+                               (instance? File in) (ProcessBuilder$Redirect/from ^File in)
+                               :else               (redirect in)))
       (.redirectOutput pb ^ProcessBuilder$Redirect (redirect out))
       (.redirectError pb ^ProcessBuilder$Redirect (redirect err))
       (.start pb))
@@ -244,7 +247,7 @@
 (defn- start-recorded!
   "Start a Job's Attempt — one-shot (`awaited?`) or a session service's — in `enc`, once its record
    is committed, bound as `bound`."
-  [{:keys [id attempt argv dir env timeouts] :as job} enc bound awaited?]
+  [{:keys [id attempt argv dir env timeouts stdin] :as job} enc bound awaited?]
   (let [rec (recorder-answer :attempt {:job id :attempt attempt :enclosure (:id enc) :bound bound})]
     (if-not (= :committed (:recorded rec))
       {:started false :refused :unrecorded
@@ -258,12 +261,15 @@
           (when-let [n (cgroup-pid-refusals)] (spit (file-in rdir "pid-refusals-before") (str n))))
         (let [wrapped (try (enclosure/wrap enc (wrapper-argv (str rdir)
                                                              {:lock (if awaited? 1 0) :piddir 0 :tether 0
-                                                              :refusals 1 :in :kept :out :kept :err :kept}
+                                                              :refusals 1 :in (if (string? stdin) :given :kept)
+                                                              :out :kept :err :kept}
                                                              (:id enc) argv))
                            (catch Exception e {:failed (or (ex-message e) (str e))}))]
           (if-let [why (:failed wrapped)]
             {:started false :refused :enclosure-failed :because why}
-            (let [p (spawn! (:argv wrapped) (merge env (:env wrapped)) dir {:in :kept :out :kept :err :kept})]
+            ;; Given a standard input, the wrapper reads it from the file kept beside the record.
+            (let [in (if (string? stdin) (doto (file-in rdir "stdin") (spit stdin)) :kept)
+                  p  (spawn! (:argv wrapped) (merge env (:env wrapped)) dir {:in in :out :kept :err :kept})]
               (if-let [why (:host-refused p)]
                 {:started false :refused :host-refused :because why}
                 (do (when awaited? (swap! live-attempts assoc [id attempt] p))
@@ -274,8 +280,9 @@
   start-attempt!
   "Start a one-shot Job's admitted Attempt in its Enclosure once its record is durable, bound to the
    calling process as its Launcher; answers the Attempt's handle, or why nothing started. `job` is
-   {:id :attempt :argv, optional :dir :env :timeouts}: its argv runs in :dir with :env added, and
-   :timeouts' :start-to-close and :heartbeat are the clocks `await-outcome!` watches."
+   {:id :attempt :argv, optional :dir :env :timeouts :stdin}: its argv runs in :dir with :env added — a nil
+   value removes the variable —, reading :stdin (a string, kept in its run directory) as its standard input where one is given,
+   and :timeouts' :start-to-close and :heartbeat are the clocks `await-outcome!` watches."
   [job enclosure]
   (start-recorded! job enclosure {:launcher (self-launcher)} true))
 

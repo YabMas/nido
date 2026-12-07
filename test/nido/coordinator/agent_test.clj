@@ -1,6 +1,7 @@
 (ns nido.coordinator.agent-test
-  "The one-shot call seam: launch! runs whatever the named agent's adapter says, under the budget,
-   and answers the adapter's report. The command lines themselves are the adapters' (see
+  "The job-client: launch! opens a Job for one agent call under its Owner, has the core admit it,
+   runs its Attempt through platform-launch whatever the named agent's adapter says, under its
+   budget, and answers a JobAnswer. The command lines themselves are the adapters' (see
    nido.executor.claude-test, nido.executor.codex-test)."
   (:require
    [babashka.fs :as fs]
@@ -8,7 +9,6 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
-   [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.coordinator.agent :as agent]
@@ -16,29 +16,24 @@
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.core.client :as client]
-   [nido.executor.registry :as registry]))
-
-(def ^:private unset
-  "The launcher's seams as nothing binds them — read at load, outside every fixture."
-  {:drain-ms agent/*drain-ms* :kill-grace-ms agent/*kill-grace-ms* :admit agent/*admit*})
+   [nido.executor.registry :as registry]
+   [nido.review.launch :as launch]))
 
 (use-fixtures :each
-  ;; The scripted agents here need no admission, and the waits these tests check are bounded, not
-  ;; how long the bounds are — so a launch starts no wrapper process, and the drain and the kill
-  ;; grace are short. `launch!-captures-session-id-and-answers` runs through the real wrapper.
-  (fn [t] (binding [agent/*admit* identity agent/*drain-ms* 1000 agent/*kill-grace-ms* 500] (t))))
-
-(deftest the-timing-seams-default-to-what-they-were
-  (is (= 10000 (:drain-ms unset)) "a 10000ms drain")
-  (is (= 10000 (:kill-grace-ms unset)) "a 10000ms kill grace")
-  (with-redefs [admission/wrap-command (fn [kind argv] (into [(str kind)] argv))]
-    (is (= [":agent-run" "x"] ((:admit unset) ["x"])) "the admission wrapper of an :agent-run")))
+  ;; The waits these tests check are bounded, not how long the bounds are: an opener reads its Job
+  ;; back often.
+  (fn [t] (binding [agent/*poll-ms* 100] (t))))
 
 (def fake-claude
   (str (fs/canonicalize "resources/test/fake-claude/claude")))
 
+(def ^:private stream "nido/ws-agent")
+
+(def ^:private owner {:kind :workstream :id stream})
+
 (defmacro with-home
-  "Run `body` with the nido root at a fresh temp dir bound to `tmp`, the run `run-id`'s dir made."
+  "Run `body` with the nido root — and so the in-process core — at a fresh temp dir bound to `tmp`,
+   the run `run-id`'s dir made."
   [[tmp run-id] & body]
   `(let [~tmp (fs/create-temp-dir)]
      (try
@@ -48,7 +43,16 @@
        (finally (fs/delete-tree ~tmp)))))
 
 (defn- call [tmp run-id & {:as more}]
-  (merge {:run-id run-id :cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"} more))
+  (merge {:run-id run-id :cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"
+          :owner owner}
+         more))
+
+(defn- output [answer] (:output answer))
+
+(defn- report
+  "What a review reads of `answer` for call `c` (`nido.review.launch/answer-report`)."
+  [answer c]
+  (launch/answer-report answer c))
 
 (defn- script
   "An executable shell script in `dir` running `body`."
@@ -57,6 +61,11 @@
     (spit f (str "#!/bin/sh\n" body "\n"))
     (p/shell "chmod" "+x" f)
     f))
+
+(defn- job
+  "The one Job of the in-process core's stream `k` whose id starts with `prefix`."
+  [k prefix]
+  (first (filter #(str/starts-with? (:id %) prefix) (vals (:jobs (:state (client/state k)))))))
 
 ;; ── the registry's answers, passed on ───────────────────────────────────────
 
@@ -68,20 +77,104 @@
   (is (= (registry/executes? :codex) (agent/executes? :codex)))
   (is (false? (agent/executes? nil))))
 
+;; ── a budget ────────────────────────────────────────────────────────────────
+
+(deftest a-budget-is-read-or-refused-as-a-value
+  (doseq [[label b refusal] [["absent"     nil          {:refused :budget-undeclared}]
+                             ["blank"      ""           {:refused :budget-undeclared}]
+                             ["wrong unit" "1w"         {:refused :budget-unreadable :budget "1w"}]
+                             ["prose"      "30 minutes" {:refused :budget-unreadable :budget "30 minutes"}]]]
+    (is (= refusal (agent/parse-budget-ms b)) (str label " is refused, never nil and never thrown")))
+  (is (= 28800000 (agent/parse-budget-ms "8h")))
+  (is (= 1000 (agent/parse-budget-ms "1s"))))
+
+(deftest launch!-refuses-an-undeclared-or-unreadable-budget-before-anything-is-opened
+  (with-home [tmp "r1"]
+    (let [marker (str (fs/path tmp "spawned"))]
+      (is (= {:answer :budget-refused :refused :budget-undeclared}
+             (agent/launch! (call tmp "r1" :budget nil :bin (script tmp (str "touch " marker))))))
+      (is (= {:answer :budget-refused :refused :budget-unreadable}
+             (agent/launch! (call tmp "r1" :budget "1w"))))
+      (is (not (fs/exists? marker)) "nothing was spawned")
+      (is (empty? (:jobs (:state (client/state stream)))) "and no Job was opened"))))
+
+;; ── the Job ─────────────────────────────────────────────────────────────────
+
+(deftest a-call-is-a-job-its-owner-owns-admitted-run-and-ended-once
+  (with-home [tmp "r1"]
+    (let [r (agent/launch! (call tmp "r1" :job-type :review-judge
+                                 :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"}))
+          t (job stream "review-judge-")]
+      (is (= :succeeded (:answer r)))
+      (is (= (:id t) (:job r)) "the answer names the Job")
+      (is (= {:status :completed :owner owner :type :review-judge}
+             (select-keys t [:status :owner :type])))
+      (is (= :succeeded (get-in t [:machine :state])))
+      (is (= 1 (count (get-in t [:machine :attempts]))) "one Attempt, recorded before it started")
+      (is (= {:code 0} (get-in t [:machine :attempts 0 :exit])))
+      (is (string? (get-in t [:machine :attempts 0 :enclosure])) "in an Enclosure of its own")
+      (is (map? (get-in t [:machine :attempts 0 :bound :launcher])) "bound to this process")
+      (is (= "session-xyz" (get-in t [:machine :output :session-id]))
+          "the core keeps what says how it went")
+      (is (nil? (get-in t [:machine :output :tool-calls])) "never the transcript"))))
+
+(deftest a-call-no-owner-owns-is-refused
+  (with-home [tmp "r1"]
+    (is (= {:answer :core-refused :reason :no-owner}
+           (agent/launch! (dissoc (call tmp "r1") :owner))))))
+
+(deftest a-call-whose-owner-ends-is-cancelled-and-its-attempt-ended
+  (with-home [tmp "r1"]
+    (is (:events (client/command! stream "open/parent"
+                                  {:command :open-job :job "review-1" :type :review :owner owner
+                                   :budget-ms 600000 :spec {}})))
+    (let [ended (future (Thread/sleep 1500)
+                        (client/command! stream "outcome/parent"
+                                         {:command :record-outcome :job "review-1" :attempt 1
+                                          :outcome :failed}))
+          t0    (System/currentTimeMillis)
+          r     (agent/launch! (call tmp "r1" :owner {:kind :job :id "review-1"} :stream stream
+                                     :job-type :review-judge :env {"FAKE_CLAUDE_HANG_MS" "30000"}))]
+      @ended
+      (is (= :ended (:answer r)))
+      (is (= :cancelled (:state r)) "its owner's end cancelled it")
+      (is (< (- (System/currentTimeMillis) t0) 15000) "and its Attempt was ended, not awaited out")
+      (is (= {:reason :owner-ended} (:detail (job stream "review-judge-")))))))
+
+(deftest a-call-under-an-owner-that-ended-is-refused
+  (with-home [tmp "r1"]
+    (client/command! stream "open/parent" {:command :open-job :job "review-1" :type :review
+                                           :owner owner :budget-ms 600000 :spec {}})
+    (client/command! stream "outcome/parent" {:command :record-outcome :job "review-1" :attempt 1
+                                              :outcome :completed})
+    (is (= {:answer :core-refused :reason :owner-ended}
+           (agent/launch! (call tmp "r1" :owner {:kind :job :id "review-1"} :stream stream))))))
+
+(deftest a-command-runs-as-the-job-it-opens
+  (with-home [tmp "r1"]
+    (let [out (java.io.StringWriter.)
+          r   (binding [*out* out]
+                (agent/launch! {:argv ["sh" "-c" "echo \"job=$NIDO_CORE_JOB ws=$NIDO_CORE_WS\""]
+                                :job-type :review :owner owner :budget "1m" :cwd (str tmp)}))
+          t   (job stream "review-")]
+      (is (= :succeeded (:answer r)))
+      (is (= (str "job=" (:id t) " ws=" stream "\n") (str out))
+          "its output is its caller's, and what runs in it is told the Job it is"))
+    (let [r (binding [*out* (java.io.StringWriter.)]
+              (agent/launch! {:argv ["sh" "-c" "exit 3"] :owner owner :budget "1m" :cwd (str tmp)}))]
+      (is (= {:ended :exited :exit 3} (:outcome r))))))
+
 ;; ── a call, run ─────────────────────────────────────────────────────────────
 
 (deftest launch!-returns-the-given-session-id
   (with-home [tmp "r1"]
     (let [r (agent/launch! (call tmp "r1" :session-id "preset-id"
                                  :env {"FAKE_CLAUDE_SESSION_ID" "ignored-emitted-id"}))]
-      (is (= "preset-id" (:session-id r)) "a pre-generated handle is returned, not the emitted one"))))
+      (is (= "preset-id" (:session-id (output r))) "a pre-generated handle is returned, not the emitted one"))))
 
 (deftest launch!-captures-session-id-and-answers
   (with-home [tmp "r1"]
-    (let [r (binding [agent/*admit* (:admit unset)]
-              ;; its wrapper waits on records of its own, not the host's
-              (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"
-                                                  "NIDO_ADMISSION_ROOT" (str (fs/path tmp "admission"))})))]
+    (let [r (output (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"})))]
       (is (= :answered (:status r)))
       (is (= :claude (:agent r)) "a call naming no agent runs on the one a turn runs on by default")
       (is (= 0 (:exit-code r)))
@@ -90,31 +183,34 @@
 
 (deftest launch!-surfaces-result-event-fields
   (with-home [tmp "r1"]
-    (let [worked (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_NUM_TURNS" "4"}))]
+    (let [worked (output (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_NUM_TURNS" "4"})))]
       (is (= 4 (:num-turns worked)))
       (is (false? (:result-error? worked))))
-    (let [no-op (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_NUM_TURNS" "0"
-                                                    "FAKE_CLAUDE_RESULT_TEXT" "Unknown command: /triage-bug"}))]
+    (let [no-op (output (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_NUM_TURNS" "0"
+                                                            "FAKE_CLAUDE_RESULT_TEXT" "Unknown command: /triage-bug"})))]
       (is (= 0 (:num-turns no-op)) "zero turns surfaced for a no-op exit")
       (is (= "Unknown command: /triage-bug" (:result-text no-op))))))
 
-(deftest launch!-records-non-zero-exit-as-failed
+(deftest launch!-ends-a-non-zero-exit-failed
   (with-home [tmp "r1"]
-    (let [r (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_EXIT_CODE" "7"}))]
-      (is (= 7 (:exit-code r)))
-      (is (= :failed (:status r)))
-      (is (string? (:why r))))))
+    (let [c (call tmp "r1" :env {"FAKE_CLAUDE_EXIT_CODE" "7"} :out-file (str tmp "/l.log"))
+          r (agent/launch! c)]
+      (is (= {:answer :ended :state :failed :outcome {:ended :exited :exit 7}} (dissoc r :job)))
+      (let [rep (report r c)]
+        (is (= 7 (:exit-code rep)))
+        (is (= :failed (:status rep)))
+        (is (string? (:why rep)))))))
 
 (deftest a-stream-a-leftover-command-holds-open-does-not-hold-the-call
   ;; The agent answers and exits, but a command it started still holds its stdout: the call
-  ;; answers once the drain's bound passes, not when that command ends.
+  ;; answers once the agent exits, not when that command ends.
   (with-home [tmp "r1"]
     (let [bin (script tmp (str "cat >/dev/null\n"
                                "echo '{\"type\":\"result\",\"subtype\":\"success\",\"num_turns\":2,\"result\":\"ok\"}'\n"
                                "sleep 60 &"))
           t0  (System/currentTimeMillis)
           r   (agent/launch! (call tmp "r1" :bin bin))]
-      (is (= :answered (:status r)))
+      (is (= :succeeded (:answer r)))
       (is (< (- (System/currentTimeMillis) t0) 30000) "bounded after the agent exits"))))
 
 (deftest a-call-is-read-from-its-own-output-not-the-log-before-it
@@ -125,51 +221,26 @@
                                                          "FAKE_CLAUDE_RESULT_TEXT" "earlier"}))
           bin        (script tmp "cat >/dev/null; echo died mid-turn; exit 1")
           later      (agent/launch! (call tmp "r1" :bin bin))]
-      (is (= 4 (:num-turns first-call)))
-      (is (nil? (:num-turns later)) "no result arrived in this call")
-      (is (nil? (:result-text later)))
-      (is (= "died mid-turn" (:last-line later)))
-      (is (str/includes? (slurp (cstate/run-agent-log "r1")) "earlier") "the log keeps both calls"))))
+      (is (= 4 (:num-turns (output first-call))))
+      (is (= :ended (:answer later)) "no result arrived in this call")
+      (is (str/includes? (slurp (cstate/run-agent-log "r1")) "earlier") "the log keeps both calls")
+      (is (str/includes? (slurp (cstate/run-agent-log "r1")) "died mid-turn")))))
 
-(deftest launch!-times-out-and-sigterms
+(deftest launch!-aborts-at-its-budget
   (with-home [tmp "r1"]
     (let [t0 (System/currentTimeMillis)
-          r  (agent/launch! (call tmp "r1" :budget "1s" :env {"FAKE_CLAUDE_HANG_MS" "10000"}))
+          c  (call tmp "r1" :budget "1s" :env {"FAKE_CLAUDE_HANG_MS" "10000"} :out-file (str tmp "/l.log"))
+          r  (agent/launch! c)
           elapsed (- (System/currentTimeMillis) t0)]
-      (is (true? (:timed-out? r)))
-      (is (= :timed-out (:status r)))
+      (is (= :aborted (:state r)))
+      (is (= {:ended :clock :clock :start-to-close} (:outcome r)))
+      (is (= :timed-out (:status (report r c))))
+      (is (true? (:timed-out? (report r c))))
       (is (< elapsed 12000) (str "took " elapsed "ms")))))
 
 (deftest launch!-does-not-time-out-inside-its-budget
   (with-home [tmp "r1"]
-    (is (false? (:timed-out? (agent/launch! (call tmp "r1")))))))
-
-(deftest launch!-refuses-an-undeclared-or-unreadable-budget
-  ;; The refusal has to happen BEFORE the spawn: parsed beside the timer it arms, it would throw
-  ;; with the agent already running and nothing left to stop it.
-  (doseq [[label b reason] [["absent"     nil          :budget-undeclared]
-                            ["blank"      ""           :budget-undeclared]
-                            ["wrong unit" "1w"         :budget-unreadable]
-                            ["prose"      "30 minutes" :budget-unreadable]]]
-    (let [e (try (agent/parse-budget-ms b) nil
-                 (catch clojure.lang.ExceptionInfo e e))]
-      (is (some? e) (str label " must be refused"))
-      (is (= reason (:reason (ex-data e))) label)
-      (is (seq (:hint (ex-data e))) (str label " must say what to do"))))
-  (is (= 28800000 (agent/parse-budget-ms "8h")))
-  (is (= 1000 (agent/parse-budget-ms "1s")))
-  (with-home [tmp "r1"]
-    (let [marker (str (fs/path tmp "spawned"))]
-      (is (thrown? clojure.lang.ExceptionInfo
-                   (agent/launch! (call tmp "r1" :budget nil :bin (script tmp (str "touch " marker))))))
-      (is (not (fs/exists? marker)) "nothing was spawned"))))
-
-(deftest a-budget-is-cut-to-the-deadline
-  (binding [agent/*deadline-ms* (+ (System/currentTimeMillis) 60000)]
-    (is (<= 55000 (agent/capped-budget-ms 3600000) 60000)))
-  (binding [agent/*deadline-ms* (- (System/currentTimeMillis) 1)]
-    (is (zero? (agent/capped-budget-ms 3600000))))
-  (is (= 5 (agent/capped-budget-ms 5)) "no deadline bound: the budget itself"))
+    (is (false? (:timed-out? (output (agent/launch! (call tmp "r1"))))))))
 
 (deftest launch!-redirects-stderr-to-err-file-when-given
   (with-home [tmp "r-err"]
@@ -179,7 +250,7 @@
       (is (= "oops\n" (slurp err-path)) "stderr is captured to the given file")
       (is (not (str/includes? (slurp (cstate/run-agent-log "r-err")) "oops")) "and not into the log"))))
 
-(deftest launch!-merges-stderr-into-the-log-when-no-err-file-is-named
+(deftest launch!-puts-stderr-in-the-log-when-no-err-file-is-named
   (with-home [tmp "r-err"]
     (agent/launch! (call tmp "r-err" :bin (script tmp "echo oops >&2")))
     (is (str/includes? (slurp (cstate/run-agent-log "r-err")) "oops")
@@ -188,8 +259,8 @@
 (deftest launch!-writes-its-transcript-to-out-file-when-given
   (with-home [tmp "r-out"]
     (let [out-path (str (fs/path tmp "fix-lower-round-1.log"))
-          r        (agent/launch! (call tmp "r-out" :env {"FAKE_CLAUDE_SESSION_ID" "s-out"}
-                                        :out-file out-path))]
+          r        (output (agent/launch! (call tmp "r-out" :env {"FAKE_CLAUDE_SESSION_ID" "s-out"}
+                                                :out-file out-path)))]
       (is (str/includes? (slurp out-path) "\"subtype\":\"init\""))
       (is (not (fs/exists? (cstate/run-agent-log "r-out")))
           "and nothing goes to the run's shared log")
@@ -197,17 +268,16 @@
       (is (= out-path (:log-path r))))))
 
 (deftest a-call-outside-any-run-names-its-log
-  (let [tmp (fs/create-temp-dir)]
-    (try
-      (is (thrown? clojure.lang.ExceptionInfo
-                   (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"}))
-          "no run and no log: nowhere to read its report from")
-      (let [log (str (fs/path tmp "judge.log"))
-            r   (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"
-                                :out-file log})]
-        (is (= :answered (:status r)))
-        (is (fs/exists? log)))
-      (finally (fs/delete-tree tmp)))))
+  (with-home [tmp "r1"]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"
+                                 :owner owner}))
+        "no run and no log: nowhere to read its report from")
+    (let [log (str (fs/path tmp "judge.log"))
+          r   (agent/launch! {:cwd (str tmp) :first-message "/x" :bin fake-claude :budget "5m"
+                              :out-file log :owner owner})]
+      (is (= :answered (:status (output r))))
+      (is (fs/exists? log)))))
 
 (deftest launch!-runs-the-agent-on-the-model-it-was-given
   (with-home [tmp "r-model"]
@@ -235,12 +305,13 @@
 
 (deftest launch!-surfaces-the-usage-limit-that-rejected-it
   (with-home [tmp "r1"]
-    (let [r (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_EXIT_CODE" "1"
-                                                "FAKE_CLAUDE_RATE_LIMIT_STATUS" "rejected"}))]
+    (let [c (call tmp "r1" :env {"FAKE_CLAUDE_EXIT_CODE" "1" "FAKE_CLAUDE_RATE_LIMIT_STATUS" "rejected"}
+                  :out-file (str tmp "/l.log") :fresh-log? true)
+          r (report (agent/launch! c) c)]
       (is (= :unavailable (:status r)))
       (is (= "five_hour" (-> r :usage-limit :type)))
       (is (= :usage-limit (-> r :unavailable :signal))))
-    (is (nil? (:usage-limit (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_RATE_LIMIT_STATUS" "allowed"})))))))
+    (is (nil? (:usage-limit (output (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_RATE_LIMIT_STATUS" "allowed"}))))))))
 
 (deftest an-answered-schema-call-keeps-its-answer-at-out-path
   (with-home [tmp "r1"]
@@ -249,29 +320,25 @@
                                       :structured_output {:findings []}})
           r    (agent/launch! (call tmp "r1" :schema "{}" :out-path out
                                     :bin (script tmp (str "echo '" ev "'"))))]
-      (is (= :answered (:status r)))
+      (is (= :answered (:status (output r))))
       (is (= {:findings []} (json/parse-string (slurp out) true))))
     (testing "a schema call that ended in prose answered nothing the schema asked for"
       (let [out (str (fs/path tmp "out2.json"))
             r   (agent/launch! (call tmp "r1" :schema "{}" :out-path out))]
-        (is (= :failed (:status r)))
+        (is (= :failed (:state r)))
         (is (not (fs/exists? out)))))))
 
 (deftest a-call-whose-output-cannot-be-kept-is-failed-not-thrown
   (with-home [tmp "r1"]
     (testing "a log that cannot be written"
-      (let [log (str (fs/create-dirs (fs/path tmp "a-dir.log")))
-            r   (agent/launch! (call tmp "r1" :out-file log))]
-        (is (= :failed (:status r)))
-        (is (string? (:why r)))))
+      (let [log (str (fs/create-dirs (fs/path tmp "a-dir.log")))]
+        (is (= :failed (:state (agent/launch! (call tmp "r1" :out-file log)))))))
     (testing "an answer that cannot be kept"
       (let [out (str (fs/path tmp "no-such-dir" "out.json"))
             ev  (json/generate-string {:type "result" :subtype "success" :is_error false :result ""
-                                       :structured_output {:findings []}})
-            r   (agent/launch! (call tmp "r1" :schema "{}" :out-path out
-                                     :bin (script tmp (str "echo '" ev "'"))))]
-        (is (= :failed (:status r)))
-        (is (str/includes? (:why r) "could not keep its answer"))))))
+                                       :structured_output {:findings []}})]
+        (is (= :failed (:state (agent/launch! (call tmp "r1" :schema "{}" :out-path out
+                                                    :bin (script tmp (str "echo '" ev "'")))))))))))
 
 (deftest a-failed-call-leaves-no-earlier-answer-behind
   (with-home [tmp "r1"]
@@ -279,7 +346,7 @@
       (spit out "{\"findings\": [\"an earlier call's\"]}")
       (let [r (agent/launch! (call tmp "r1" :schema "{}" :out-path out
                                    :env {"FAKE_CLAUDE_EXIT_CODE" "7"}))]
-        (is (= :failed (:status r)))
+        (is (= :failed (:state r)))
         (is (not (fs/exists? out)) "the earlier answer is cleared before the call starts")))))
 
 (deftest a-fresh-log-holds-only-this-call
@@ -289,27 +356,22 @@
       (agent/launch! (call tmp "r1" :out-file log :fresh-log? true))
       (is (not (str/includes? (slurp log) "an earlier call's line"))))))
 
-(deftest a-call-its-agent-cannot-make-is-failed-without-a-spawn
+(deftest a-call-its-agent-cannot-make-starts-nothing
   (with-home [tmp "r1"]
     (let [marker (str (fs/path tmp "spawned"))
           r (agent/launch! (call tmp "r1" :agent :codex :tools :full
                                  :bin (script tmp (str "touch " marker))))]
-      (is (= :failed (:status r)))
-      (is (str/includes? (:why r) "read-only"))
-      (is (not (fs/exists? marker))))))
+      (is (= :not-started (:answer r)))
+      (is (str/includes? (:because r) "read-only"))
+      (is (not (fs/exists? marker)))
+      (is (= :failed (:status (job stream "agent-call-"))) "and its Job is ended, never left waiting"))))
 
 (deftest a-call-whose-agent-will-not-start-is-failed-not-thrown
-  ;; Unplaced: a placed agent is exec'd by systemd-run, which reports a missing binary in its own
-  ;; words. Placement is nido.platform.every-placement-resolves-test's subject.
-  (with-redefs [nido.platform.process/place (fn [_ _ _] [])]
   (with-home [tmp "r1"]
-    (let [r (agent/launch! (call tmp "r1" :bin (str tmp "/no-such-binary")))]
-      (is (= :failed (:status r)) "under a run, the lock wrapper's exec fails and says so in the log")
-      (is (str/includes? (:why r) "No such file")))
-    (let [r (agent/launch! (-> (call tmp "r1" :bin (str tmp "/no-such-binary") :out-file (str tmp "/l.log"))
-                               (dissoc :run-id)))]
-      (is (= :failed (:status r)))
-      (is (str/includes? (:why r) "could not start"))))))
+    (let [log (str tmp "/l.log")
+          r   (agent/launch! (call tmp "r1" :bin (str tmp "/no-such-binary") :out-file log))]
+      (is (= :failed (:state r)))
+      (is (str/includes? (slurp log) "No such file") "the wrapper's exec fails and says so in the log"))))
 
 (deftest an-unknown-agent-is-refused
   (with-home [tmp "r1"]
@@ -318,64 +380,69 @@
 
 ;; ── a degenerate stream ─────────────────────────────────────────────────────
 
-(defn- copied
-  "`copy-stream!` over `s` with `degenerate`: [what it answered, what it wrote]."
+(defn- followed
+  "A follower over `s`, fed in one chunk, with `degenerate`: [what it answered, what it wrote]."
   [s degenerate]
-  (let [f (str (fs/create-temp-file))]
-    [(#'agent/copy-stream! (java.io.StringReader. s) f identity degenerate (atom false)) (slurp f)]))
+  (let [out (StringBuilder.)
+        {:keys [feed! flush!]} (#'agent/follower #(.append out ^String %) identity degenerate)
+        why (feed! s)]
+    (flush!)
+    [why (str out)]))
 
-(deftest the-copier-stops-where-the-watch-trips
+(deftest the-follower-stops-where-the-watch-trips
   (let [watch (fn [l] (cond (> (count l) (* 4 1024 1024)) :line-cap
                             (re-find #"\s{65537}" l) :whitespace-run))
-        [why out] (copied (str "codex\n{\"findings\": []}" (apply str (repeat 200000 \space)) "}") watch)]
+        [why out] (followed (str "codex\n{\"findings\": []}" (apply str (repeat 200000 \space)) "}") watch)]
     (is (= :whitespace-run why))
     (is (< (count out) 140000) "cut near where it tripped, not copied whole"))
-  (is (= :whitespace-run (first (copied (apply str (repeat 70000 "\n")) #(when (re-find #"\s{65537}" %) :whitespace-run))))
+  (is (= :whitespace-run (first (followed (apply str (repeat 70000 "\n")) #(when (re-find #"\s{65537}" %) :whitespace-run))))
       "blank lines run on into one whitespace run")
-  (is (= [nil "a\nb\nc"] (copied "a\nb\nc" (constantly nil))) "an ordinary stream is copied whole")
-  (is (= [nil "a\n"] (copied "a\n" nil)) "with no watch, nothing is asked")
+  (is (= [nil "a\nb\nc"] (followed "a\nb\nc" (constantly nil))) "an ordinary stream is copied whole")
+  (is (= [nil "a\n"] (followed "a\n" nil)) "with no watch, nothing is asked")
   (let [asked (atom [])]
-    (copied "abc\n" #(do (swap! asked conj %) nil))
+    (followed "abc\n" #(do (swap! asked conj %) nil))
     (is (= ["abc"] @asked) "a completed line is asked about once, not doubled")))
 
 (deftest a-running-codex-that-runs-to-whitespace-is-stopped
-  ;; Through the real pipe: the watch, not the budget, ends a reply that never stops.
-  (let [dir (fs/create-temp-dir)
-        log (str (fs/path dir "l.log"))
-        bin (script dir "cat >/dev/null; printf 'exec\\nrg x\\n'; yes ' ' | tr -d '\\n'")
-        t0  (System/currentTimeMillis)
-        r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
-                            :bin bin :budget "60s" :out-file log})]
-    (is (= :unavailable (:status r)))
-    (is (= :degenerate-output (-> r :unavailable :signal)))
-    (is (not (:timed-out? r)))
-    (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its stream, long before its budget")
-    (is (re-find #"^exec \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\nrg x\n" (slurp log))
-        "the adapter keeps each line: the exec header carries the time it was seen")))
+  ;; Through the real record: the watch, not the budget, ends a reply that never stops.
+  (with-home [tmp "r1"]
+    (let [log (str (fs/path tmp "l.log"))
+          bin (script tmp "cat >/dev/null; printf 'exec\\nrg x\\n'; yes ' ' | tr -d '\\n'")
+          t0  (System/currentTimeMillis)
+          c   {:agent :codex :tools :read-only :cwd (str tmp) :first-message "p"
+               :bin bin :budget "60s" :out-file log :owner owner}
+          r   (agent/launch! c)]
+      (is (= {:ended :on-request} (:outcome r)))
+      (is (= :degenerate-output (-> (report r c) :unavailable :signal)))
+      (is (not (:timed-out? (report r c))))
+      (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its stream, long before its budget")
+      (is (re-find #"^exec \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\nrg x\n" (slurp log))
+          "the adapter keeps each line: the exec header carries the time it was seen"))))
 
 ;; ── :idle — a stream gone silent ───────────────────────────────────────────
 
 (deftest a-call-silent-past-its-idle-is-stopped-as-stalled
-  (let [dir (fs/create-temp-dir)
-        log (str (fs/path dir "l.log"))
-        bin (script dir "cat >/dev/null; echo working; sleep 60")
-        t0  (System/currentTimeMillis)
-        r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
-                            :bin bin :budget "60s" :idle "1s" :out-file log})]
-    (is (= :unavailable (:status r)))
-    (is (= :stalled (-> r :unavailable :signal)))
-    (is (str/includes? (-> r :unavailable :message) "wrote nothing for 1s"))
-    (is (not (:timed-out? r)) "the budget did not stop it")
-    (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its silence, long before its budget")))
+  (with-home [tmp "r1"]
+    (let [log (str (fs/path tmp "l.log"))
+          bin (script tmp "cat >/dev/null; echo working; sleep 60")
+          t0  (System/currentTimeMillis)
+          c   {:agent :codex :tools :read-only :cwd (str tmp) :first-message "p"
+               :bin bin :budget "60s" :idle "1s" :out-file log :owner owner}
+          r   (agent/launch! c)]
+      (is (= {:ended :clock :clock :heartbeat} (:outcome r)))
+      (is (= :stalled (-> (report r c) :unavailable :signal)))
+      (is (str/includes? (-> (report r c) :unavailable :message) "wrote nothing for 1s"))
+      (is (not (:timed-out? (report r c))) "the budget did not stop it")
+      (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its silence, long before its budget"))))
 
 (deftest a-call-that-keeps-writing-is-not-stalled
-  (let [dir (fs/create-temp-dir)
-        log (str (fs/path dir "l.log"))
-        bin (script dir "cat >/dev/null; for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 0.25; done")
-        r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
-                            :bin bin :budget "60s" :idle "1s" :out-file log})]
-    (is (not= :stalled (-> r :unavailable :signal)) "2s of output, never 1s without")
-    (is (str/includes? (slurp log) "tick 8") "ran to its end")))
+  (with-home [tmp "r1"]
+    (let [log (str (fs/path tmp "l.log"))
+          bin (script tmp "cat >/dev/null; for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 0.25; done")
+          r   (agent/launch! {:agent :codex :tools :read-only :cwd (str tmp) :first-message "p"
+                              :bin bin :budget "60s" :idle "1s" :out-file log :owner owner})]
+      (is (not= {:ended :clock :clock :heartbeat} (:outcome r)) "2s of output, never 1s without")
+      (is (str/includes? (slurp log) "tick 8") "ran to its end"))))
 
 (deftest a-codex-silent-after-its-concluding-message-runs-to-its-budget
   ;; codex writes a long answer after its last message without streaming it: that silence is
@@ -412,7 +479,7 @@
 
 (deftest an-agent-leaves-its-log-and-no-lock-in-its-run-directory
   (with-home [tmp "r-nolock"]
-    (is (= 0 (:exit-code (agent/launch! (call tmp "r-nolock")))))
+    (is (= 0 (:exit-code (output (agent/launch! (call tmp "r-nolock"))))))
     (is (= ["agent.log"] (mapv (comp str fs/file-name) (fs/list-dir (cstate/run-dir "r-nolock"))))
         "no locks/ and no run.edn: the core is what says a loop runs")))
 
@@ -429,14 +496,15 @@
           (activity/with-claim :nido "ws-7" {:kind :diff-review :run-id "review-abc"}
             (fn []
               (let [t0 (System/currentTimeMillis)
-                    r  (agent/launch! (call tmp "r-claim" :env {"FAKE_CLAUDE_DELAY_MS" "30000"}))]
-                (is (= :lapsed (:status r)) "an agent killed by the lapse answers the lapse")
-                (is (:lapsed? r))
-                (is (not (:timed-out? r)) "and not its budget, which it never reached")
+                    c  (call tmp "r-claim" :env {"FAKE_CLAUDE_DELAY_MS" "30000"} :out-file (str tmp "/c.log"))
+                    r  (agent/launch! c)]
+                (is (= {:ended :on-request} (:outcome r)) "an agent killed by the lapse")
+                (is (= :lapsed (:status (report r c))) "answers the lapse")
+                (is (not (:timed-out? (report r c))) "and not its budget, which it never reached")
                 (is (< (- (System/currentTimeMillis) t0) 10000)))
               (let [r (agent/launch! (call tmp "r-claim" :out-file (str tmp "/never.log")))]
-                (is (= :lapsed (:status r)) "a call under a lapsed claim reads as lapsed")
-                (is (not (:timed-out? r)))
+                (is (= {:answer :core-refused :reason :review-claim-lapsed} r)
+                    "a call under a lapsed claim opens nothing")
                 (is (not (fs/exists? (str tmp "/never.log"))) "and nothing is launched")))))))))
 
 (deftest an-agent-launched-into-a-run-directory-nothing-made-yet-makes-it
@@ -444,23 +512,17 @@
   ;; written into the run directory, and its stderr redirect needs the directory to exist.
   (with-home [tmp "r-made"]
     (let [err (str (fs/path (cstate/run-dir "r-fresh") "agent.err.log"))]
-      (is (= 0 (:exit-code (agent/launch! (call tmp "r-fresh" :err-file err)))))
+      (is (= 0 (:exit-code (output (agent/launch! (call tmp "r-fresh" :err-file err))))))
       (is (fs/exists? err)))))
 
-(deftest launch!-acts-for-its-clutch-and-records-its-pid-while-it-runs
+(deftest launch!-acts-for-its-clutch
   ;; a headless agent runs in a checkout outside the home, so its clutch reaches it only through
-  ;; its environment; and its pid is what adopt and split read to see it still running
+  ;; its environment
   (with-home [tmp "r1"]
-    (let [log (str (cstate/run-agent-log "r1"))
-          bin (script tmp (str "until ls " log ".*.pid >/dev/null 2>&1; do sleep 0.05; done\n"
-                               "echo \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt\n"
-                               "cat " log ".*.pid > " tmp "/pid.txt"))]
+    (let [bin (script tmp (str "echo \"$NIDO_HOME $NIDO_MACHINE\" > " tmp "/env.txt"))]
       (with-redefs [clutch/current (constantly [:clutch {:name "x" :home "/m-x" :machine "/m"}])]
         (agent/launch! (call tmp "r1" :bin bin)))
-      (is (= "/m-x /m" (str/trim (slurp (str (fs/path tmp "env.txt"))))))
-      (is (some? (parse-long (str/trim (slurp (str (fs/path tmp "pid.txt"))))))
-          "its pid is recorded while it runs")
-      (is (empty? (fs/glob (fs/parent log) "*.pid")) "and the record goes once it exits"))))
+      (is (= "/m-x /m" (str/trim (slurp (str (fs/path tmp "env.txt")))))))))
 
 ;; ── a loop's launch, kept ───────────────────────────────────────────────────
 
@@ -474,7 +536,8 @@
           r      (agent/launch! (call tmp "r1" :env {"FAKE_CLAUDE_SESSION_ID" "session-xyz"}
                                       :loop-launch a-loop-launch))
           [l :as ls] (records/loop-records k {:kinds [:agent-launch]})]
-      (is (= :answered (:status r)))
+      (is (= :succeeded (:answer r)))
+      (is (= :review-judge (:type (job stream "review-judge-"))) "the role it runs as is its JobType")
       (is (= 1 (count ls)) "one record, kept before launch! answered")
       (is (= {:kind :agent-launch :loop "review-1" :conversation "session-xyz" :provider :claude
               :stage :review :round 2 :role :review-judge :attempt :first :outcome :answered}
@@ -500,5 +563,5 @@
       (let [err (java.io.StringWriter.)
             r   (binding [*err* err]
                   (agent/launch! (call tmp "r1" :loop-launch a-loop-launch)))]
-        (is (= :answered (:status r)))
+        (is (= :succeeded (:answer r)))
         (is (str/includes? (str err) "was not kept"))))))

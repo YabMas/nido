@@ -18,9 +18,98 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.coordinator.agent :as agent]
+   [nido.coordinator.record.activity :as activity]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]))
+
+(def ^:dynamic *deadline-ms*
+  "Epoch milliseconds after which a review launches nothing more, or nil for none. A review loop
+   binds it to its own wall clock, and every agent it launches — judge, warden, fixer, amender — is
+   handed a budget no longer than what the run has left (`budget-left-ms`): the review names its
+   Jobs' budgets, and no clock of the review's cuts a Job it opened once it runs. Conveyed into
+   futures by `binding`, as dynamic vars are."
+  nil)
+
+(def ^:dynamic *deadline-source*
+  "What set `*deadline-ms*`: `:own` for a run's own wall clock, `:turn-deadline` for the hosting
+   core turn's deadline that cut it shorter, or nil when nothing says. A launch killed at the
+   deadline names this, because a run's clock and its turn's are remedied in different places."
+  nil)
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :int]] [:maybe :int]]}
+  budget-left-ms
+  "`budget-ms` cut to what the review's deadline (`*deadline-ms*`) leaves, never below zero —
+   `budget-ms` itself when none is bound; zero once it has passed, and a caller launches nothing.
+   What a review names as the budget of a Job it opens."
+  [budget-ms]
+  (if-let [d *deadline-ms*]
+    (let [left (max 0 (- d (System/currentTimeMillis)))]
+      (if budget-ms (min budget-ms left) left))
+    budget-ms))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] :int]}
+  budget-ms!
+  "A review's duration, like `30m` or `2h`, in milliseconds — or thrown, naming the refusal
+   `agent/parse-budget-ms` answers, for one absent or unreadable: a review that cannot say how
+   long it may run launches nothing."
+  [s]
+  (let [ms (agent/parse-budget-ms s)]
+    (if (map? ms)
+      (throw (ex-info (case (:refused ms)
+                        :budget-undeclared "no wall-clock budget declared — refusing to launch unbounded"
+                        (str "unreadable wall-clock budget " (pr-str s) " — refusing to launch unbounded"))
+                      {:reason (:refused ms) :budget s
+                       :hint "expected <digits><s|m|h|d>, e.g. 30m, 2h, 8h"}))
+      ms)))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] :map]}
+  answer-report
+  "The report a review reads of one agent call: `answer`, `agent/launch!`'s JobAnswer for `call`.
+   A succeeded Job's typed output is the report itself. An ended Job's is its log read again by
+   its agent's adapter (`agent/read-log`, over the call's own `:out-file`), under the Outcome its
+   Attempt ended with: its start-to-close clock is :timed-out; its heartbeat a stall
+   (:unavailable, signal :stalled); an end on request :lapsed once the review claim it ran under
+   lapsed, else a stream stopped as degenerate (:unavailable, signal :degenerate-output); an exit
+   the adapter's own reading, :answered read as :failed. A call that ran nothing — its budget or
+   the core refused it, the core was unreachable, or its Attempt never started — is :failed,
+   :why saying which."
+  [answer {:keys [agent out-file idle]}]
+  (let [who (or agent (agent/default-agent))]
+    (case (:answer answer)
+      :succeeded (:output answer)
+      :ended
+      (let [{:keys [ended clock exit] :as o} (:outcome answer)
+            r    (if (and out-file (fs/exists? out-file))
+                   (try (agent/read-log agent out-file)
+                        (catch Exception e {:status :failed :result-text (ex-message e)}))
+                   {:status :failed})
+            code (if (= :exited ended) exit -1)
+            base (assoc r :agent who :exit-code code :log-path out-file :timed-out? false)
+            why  (or (some-> (:result-text r) str str/trim not-empty) (:last-line r)
+                     (if o (str "exited " code) (str "its Job was " (name (:state answer)))))]
+        (cond
+          (= [:clock :start-to-close] [ended clock])
+          (assoc base :status :timed-out :timed-out? true)
+          (= [:clock :heartbeat] [ended clock])
+          (assoc base :status :unavailable
+                 :unavailable {:signal :stalled
+                               :message (str (name who) " was stopped: it wrote nothing for " (or idle "its idle limit"))})
+          (and (= :on-request ended) (activity/lapsed?))
+          (assoc base :status :lapsed :lapsed? true)
+          (and (= :on-request ended) (not= :cancelled (:state answer)))
+          (assoc base :status :unavailable
+                 :unavailable {:signal :degenerate-output
+                               :message (str (name who) " was stopped: its stream turned degenerate")})
+          (= :unavailable (:status r)) (assoc base :status :unavailable)
+          :else (assoc base :status :failed :why why)))
+      {:status :failed :agent who :exit-code -1 :log-path out-file :timed-out? false
+       :why (case (:answer answer)
+              :budget-refused (str "its budget was refused: " (name (:refused answer)))
+              :core-refused   (str "the core refused its Job: " (name (:reason answer)))
+              :unreachable    (str "the core could not be reached: " (:cause answer))
+              :not-started    (str "it did not start: " (:because answer))
+              (str "no answer: " (pr-str answer)))})))
 
 (def ^:private reviewer-commands
   "The shell commands a reviewer whose shell is narrowed may run, as prefixes: the two `jj` reads
@@ -269,17 +358,19 @@
     (if (instance? Exception schema)
       ;; A launch that could not be made answers as one, like every launch! that could not finish.
       {:status :failed :exit-code -1 :why (str "could not read the answer schema: " (ex-message schema))}
-      (agent/launch! {:agent reviewer :cwd cwd :first-message prompt
-                      :schema schema :out-path out-path
-                      :tools :read-only :commands reviewer-commands
-                      :readable (read-roots log-path prompt)
-                      :model :strong
-                      ;; In whole seconds, rounded up: launch! cuts it to the deadline again anyway.
-                      :budget (str (max 1 (quot (+ budget-ms 999) 1000)) "s")
-                      :idle judge-idle
-                      :out-file log-path
-                      :fresh-log? true
-                      :loop-launch (attempt opts a)}))))
+      (let [call {:agent reviewer :cwd cwd :first-message prompt
+                  :schema schema :out-path out-path
+                  :tools :read-only :commands reviewer-commands
+                  :readable (read-roots log-path prompt)
+                  :model :strong
+                  ;; What the run's deadline leaves of it now, in whole seconds rounded up: the
+                  ;; review names its judge's budget, and nothing cuts it once it runs.
+                  :budget (str (max 1 (quot (+ (budget-left-ms budget-ms) 999) 1000)) "s")
+                  :idle judge-idle
+                  :out-file log-path
+                  :fresh-log? true
+                  :loop-launch (attempt opts a)}]
+        (answer-report (agent/launch! call) call)))))
 
 (defn- ran
   "What `run-reviewer!` answers of one launch's `report`."
@@ -295,7 +386,7 @@
 (defn- room?
   "Whether the caller's deadline leaves any of `budget-ms` for another launch."
   [budget-ms]
-  (pos? (agent/capped-budget-ms budget-ms)))
+  (pos? (budget-left-ms budget-ms)))
 
 (defn- keep-stalled-log!
   "Move a stalled launch's log aside before the same reviewer is run again over `log-path`: the
@@ -370,7 +461,7 @@
    :unavailable like any other signal.
 
    Every launch runs under `:budget` (`judge-budget` when absent) and `judge-idle`, each cut to
-   what the caller's `agent/*deadline-ms*` leaves, and no retry or stand-in is launched once that
+   what the run's `*deadline-ms*` leaves, and no retry or stand-in is launched once that
    leaves nothing. A launch killed on its budget answers :timed-out true: it was still working,
    and another launch would work as long. One stopped on `judge-idle` is a stall, retried and
    then stood in for like a refusal; a stall nothing recovered answers :timed-out true with
@@ -388,8 +479,8 @@
    none, and its launches keep none."
   [{:keys [reviewer log-path budget] :as opts}]
   (let [reviewer  (or reviewer (agent/default-agent))
-        own-ms    (agent/parse-budget-ms (or budget judge-budget))
-        budget-ms (agent/capped-budget-ms own-ms)
+        own-ms    (budget-ms! (or budget judge-budget))
+        budget-ms (budget-left-ms own-ms)
         opts      (assoc opts :budget-ms budget-ms)
         judged-by {:reviewer reviewer :executes? (executes? reviewer)}
         r         (if (zero? budget-ms)
@@ -403,12 +494,12 @@
   killed-line
   "How `who`, a launch `run-reviewer!` answered :timed-out for, was killed, by the clock
    `killed-on` names: its own budget, or the run's wall clock — saying so when the hosting core
-   turn's deadline had cut that clock (`agent/*deadline-source*`), since more :wall-clock then
+   turn's deadline had cut that clock (`*deadline-source*`), since more :wall-clock then
    buys nothing."
   [who killed-on]
   (case killed-on
     :wall-clock (str who " was killed on the run's wall clock"
-                     (when (= :turn-deadline agent/*deadline-source*)
+                     (when (= :turn-deadline *deadline-source*)
                        ", which its core turn's deadline had cut"))
     :budget     (str who " was killed on its launch :budget")
     (str who " was killed on its wall-clock budget")))

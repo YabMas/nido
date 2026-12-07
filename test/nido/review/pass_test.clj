@@ -1,5 +1,6 @@
 (ns nido.review.pass-test
   (:require
+   [nido.test.launches :as launches]
    [clojure.string :as str]
    [clojure.test :refer [deftest is use-fixtures]]
    [nido.coordinator.agent :as agent]
@@ -207,10 +208,10 @@
                                      {:exit 0 :out "diff --git a/x b/x\n+bug" :err ""}
                                      {:exit 0 :out "BASEREV\n" :err ""}))  ; merge-base
                   cstate/run-dir (fn [_] tmp)
-                  agent/launch! (as-launch (fn [_opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [_opts]
                                      (spit (str (fs/path tmp "stack-round-1-out.json"))
                                            sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (let [{:keys [status findings overall-correctness]}
             (pass/review! {:cwd "/w" :from "BASEREV" :run-id "r1"})]
         (is (nil? status))
@@ -227,10 +228,10 @@
                                      {:exit 0 :out "src/x.clj\n" :err ""}
                                      {:exit 0 :out "BASEREV\n" :err ""}))
                   cstate/run-dir (fn [_] tmp)
-                  agent/launch! (as-launch (fn [opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [opts]
                                      (reset! given (:prompt opts))
                                      (spit (str (fs/path tmp "section-tree-round-2-out.json")) sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (pass/review! {:cwd "/w" :from "BASEREV" :run-id "r1" :label "section-tree" :iter 2})
       (is (some? @given))
       (is (= @given (slurp (str (fs/path tmp "section-tree-round-2-prompt.txt"))))))))
@@ -239,7 +240,7 @@
   (let [tmp (str (fs/create-temp-dir))]
     (with-redefs [jj/jj!           (fn [_ & _] {:exit 0 :out "diff --git a/x b/x" :err ""})
                   cstate/run-dir   (fn [_] tmp)
-                  agent/launch! (as-launch (fn [_] {:exit 1}))]
+                  agent/launch! (launches/as-answer (as-launch (fn [_] {:exit 1})))]
       (is (thrown? clojure.lang.ExceptionInfo
                    (pass/review! {:cwd "/w" :from "BASEREV" :run-id "r1"}))))))
 
@@ -266,11 +267,11 @@
                                        {:exit 0 :out "src/a.clj\nsrc/b.clj" :err ""}
                                        {:exit 0 :out "BASEREV\n" :err ""}))
                   cstate/run-dir   (fn [_] tmp)
-                  agent/launch! (as-launch (fn [opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [opts]
                                      (reset! captured (:prompt opts))
                                      (spit (str (fs/path tmp "stack-round-1-out.json"))
                                            sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (pass/review! {:cwd "/w" :from "BASEREV" :run-id "r1" :label "stack"
                       :composition {:layers [{:label "a" :from "F" :tip "cA"
                                               :files ["src/a.clj"]}
@@ -301,11 +302,11 @@
                                        ;; merge-base resolution
                                        {:exit 0 :out "BASEREV\n" :err ""}))
                   cstate/run-dir   (fn [_] tmp)
-                  agent/launch! (as-launch (fn [opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [opts]
                                      (reset! captured (:prompt opts))
                                      (spit (str (fs/path tmp "stack-round-1-out.json"))
                                            sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (pass/review! {:cwd "/w" :from "BASEREV" :run-id "r1"})
       (is (re-find #"src/a\.clj" @captured) "changed files appear in the prompt")
       (is (re-find #"src/b\.clj" @captured)))))
@@ -393,11 +394,11 @@
                                      (reset! diff-args (vec args))
                                      {:exit 0 :out "src/a.clj" :err ""})
                   cstate/run-dir   (fn [_] tmp)
-                  agent/launch! (as-launch (fn [opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [opts]
                                      (reset! captured (:prompt opts))
                                      (spit (str (fs/path tmp "drop-legacy-round-2-out.json"))
                                            sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (pass/review! {:cwd "/w" :from "LOWTIP" :to "OWNTIP" :run-id "r1"
                       :iter 2 :label "drop-legacy"})
       (is (= "LOWTIP" (second (drop-while #(not= "--from" %) @diff-args))))
@@ -412,10 +413,10 @@
         paths (atom [])]
     (with-redefs [jj/jj!           (fn [& _] {:exit 0 :out "src/a.clj" :err ""})
                   cstate/run-dir   (fn [_] tmp)
-                  agent/launch! (as-launch (fn [opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [opts]
                                      (swap! paths conj (:out-path opts))
                                      (spit (:out-path opts) sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (pass/review! {:cwd "/w" :from "A" :to "B" :run-id "r" :iter 1 :label "l1"})
       (pass/review! {:cwd "/w" :from "B" :to "C" :run-id "r" :iter 1 :label "l2"})
       (is (= 2 (count (distinct @paths))) "each layer writes its own output file"))))
@@ -460,11 +461,11 @@
         schema   (atom nil)]
     (with-redefs [jj/jj!           (fn [& _] {:exit 0 :out "src/a.clj" :err ""})
                   cstate/run-dir   (fn [_] tmp)
-                  agent/launch! (as-launch (fn [opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [opts]
                                      (reset! captured (:prompt opts))
                                      (reset! schema (:schema opts))
                                      (spit (:out-path opts) sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (pass/review! {:cwd "/w" :from "FORK" :to "@" :run-id "r" :iter 1
                       :label "stack" :composition stack-of-two})
       (is (re-find #"COMPOSITION PASS" @captured))
@@ -483,11 +484,11 @@
         schema   (atom nil)]
     (with-redefs [jj/jj!           (fn [& _] {:exit 0 :out "src/a.clj" :err ""})
                   cstate/run-dir   (fn [_] tmp)
-                  agent/launch! (as-launch (fn [opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [opts]
                                      (reset! captured (:prompt opts))
                                      (reset! schema (:schema opts))
                                      (spit (:out-path opts) sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (pass/review! {:cwd "/w" :from "cA" :to "cB" :run-id "r" :iter 1
                       :label "banner"
                       :brief {:claims "renders the banner"
@@ -504,10 +505,10 @@
         captured (atom nil)]
     (with-redefs [jj/jj!           (fn [& _] {:exit 0 :out "src/a.clj" :err ""})
                   cstate/run-dir   (fn [_] tmp)
-                  agent/launch! (as-launch (fn [opts]
+                  agent/launch! (launches/as-answer (as-launch (fn [opts]
                                      (reset! captured (:prompt opts))
                                      (spit (:out-path opts) sample-output)
-                                     {:exit 0}))]
+                                     {:exit 0})))]
       (pass/review! {:cwd "/w" :from "cA" :to "cB" :run-id "r" :iter 1
                       :label "banner"
                       :standing {:round 4 :verdict :strained
@@ -535,9 +536,9 @@
               (with-redefs [jj/jj!           (fn [_ & _] {:exit 0 :out "diff --git a/x b/x"
                                                           :err ""})
                             cstate/run-dir   (fn [_] tmp)
-                            agent/launch! (as-launch (fn [_]
+                            agent/launch! (launches/as-answer (as-launch (fn [_]
                                                (spit (str (fs/path tmp "stack-round-1.log")) log)
-                                               {:exit 1}))]
+                                               {:exit 1})))]
                 (try (pass/review! {:cwd "/w" :from "BASEREV" :run-id "r1"})
                      nil
                      (catch clojure.lang.ExceptionInfo e e))))]
@@ -561,7 +562,7 @@
   ;; design goes above, and this is the assembly that puts it there.
   (let [captured (atom nil)]
     (with-redefs [pass/diff-name-only (fn [_ _ _] {:exit 0 :out "src/a.clj\n" :err ""})
-                  agent/launch! (as-launch (fn [m] (reset! captured (:prompt m)) {:exit 1}))]
+                  agent/launch! (launches/as-answer (as-launch (fn [m] (reset! captured (:prompt m)) {:exit 1})))]
       (try
         (pass/review! {:cwd "/w" :from "a" :to "b" :run-id "r-prompt" :iter 1
                         :label "lower"
@@ -583,7 +584,7 @@
   ;; — but it must not render an empty heading either.
   (let [captured (atom nil)]
     (with-redefs [pass/diff-name-only (fn [_ _ _] {:exit 0 :out "src/a.clj\n" :err ""})
-                  agent/launch! (as-launch (fn [m] (reset! captured (:prompt m)) {:exit 1}))]
+                  agent/launch! (launches/as-answer (as-launch (fn [m] (reset! captured (:prompt m)) {:exit 1})))]
       (try (pass/review! {:cwd "/w" :from "a" :to "b" :run-id "r-nod" :iter 1
                            :label "lower" :design nil})
            (catch Throwable _ nil)))
@@ -600,8 +601,8 @@
                  {:exit (if answers? 0 1)}))]
     (with-redefs [jj/jj!             (fn [_ & _] {:exit 0 :out "diff --git a/x b/x" :err ""})
                   cstate/run-dir     (fn [_] tmp)
-                  agent/launch!      (as-launch (fn [{a :agent :as call}]
-                                                  ((stub (if (= :claude a) claude codex)) call)))]
+                  agent/launch!      (launches/as-answer (as-launch (fn [{a :agent :as call}]
+                                                  ((stub (if (= :claude a) claude codex)) call))))]
       (try (pass/review! {:cwd "/w" :from "BASEREV" :run-id "r1"})
            (catch clojure.lang.ExceptionInfo e e)))))
 

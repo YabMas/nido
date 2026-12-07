@@ -1237,3 +1237,77 @@
            (refusal (claimable) {:command :append-entry :after 0 :row gen-row :content "{}"})))
     (is (= :open-generation-appends-a-generation
            (refusal (claimable) (assoc (open 1) :row {:kind :note :at "a" :ext "md"}))))))
+
+;; ── client Jobs: opened under an Owner, ended with it ───────────────────────
+
+(defn- open-job [id owner & {:as more}]
+  (merge {:command :open-job :job id :type :review-judge :owner owner :budget-ms 60000
+          :spec {} :now 1000}
+         more))
+
+(def ^:private ws-owner {:kind :workstream :id "nido/ws-1"})
+
+(defn- opened-admitted
+  "The state after `ids` are opened under `ws-owner` and admitted."
+  [& ids]
+  (steps d/empty-state (mapcat (fn [id] [(open-job id ws-owner)
+                                         {:command :admit-job :job id :now 1001}])
+                               ids)))
+
+(deftest a-client-job-is-opened-under-an-owner-it-names
+  (let [[s es] (d/step d/empty-state (open-job "j1" ws-owner))
+        t      (get-in s [:jobs "j1"])]
+    (is (= [:job-opened] (mapv :event es)))
+    (is (= {:owner ws-owner :type :review-judge :status :running :unit nil}
+           (select-keys t [:owner :type :status :unit])))
+    (is (= :pending (get-in t [:machine :state])) "it waits for the dispatcher")
+    (is (= {:budget 60000} (get-in t [:machine :timeouts])) "its budget is its own")
+    (is (empty? (#'d/active-jobs s nil)) "a client Job is no conductor's work"))
+  (testing "refused"
+    (is (= :open-needs-a-clock (refusal d/empty-state (dissoc (open-job "j" ws-owner) :now))))
+    (is (= :job-needs-a-budget (refusal d/empty-state (open-job "j" ws-owner :budget-ms nil))))
+    (is (= :job-needs-a-type (refusal d/empty-state (open-job "j" ws-owner :type nil))))
+    (is (= :owner-not-held (refusal d/empty-state (open-job "j" {:kind :person :id "x"}))))
+    (is (= :no-such-owner (refusal d/empty-state (open-job "j" {:kind :job :id "nope"}))))
+    (is (= :job-exists (refusal (opened-admitted "j") (open-job "j" ws-owner))))
+    (is (= :owner-ended
+           (refusal (steps (opened-admitted "p") [{:command :record-outcome :job "p" :attempt 1
+                                                   :outcome :completed}])
+                    (open-job "c" {:kind :job :id "p"})))
+        "nothing is opened under an Owner that has ended")))
+
+(deftest a-client-job-cannot-ask
+  (is (= :client-job-cannot-ask
+         (refusal (opened-admitted "j") {:command :record-outcome :job "j" :attempt 1 :outcome :asked
+                                         :ask ready}))))
+
+(deftest a-client-job-ends-with-its-owner-and-so-does-what-it-owns
+  (let [s  (steps (opened-admitted "p")
+                  [(open-job "c" {:kind :job :id "p"}) {:command :admit-job :job "c" :now 1002}
+                   (open-job "g" {:kind :job :id "c"})
+                   (open-job "other" ws-owner)])
+        [s2 es] (d/step s {:command :record-outcome :job "p" :attempt 1 :outcome :failed})]
+    (is (= [["p" nil] ["c" :owner-ended] ["g" :owner-ended]]
+           (for [e es :when (= :job-ended (:event e))] [(:job e) (get-in e [:detail :reason])]))
+        "its children, then theirs, in the same commit")
+    (is (= :cancelled (get-in s2 [:jobs "c" :status])))
+    (is (= :cancelled (get-in s2 [:jobs "g" :status])) "a pending child too")
+    (is (= :running (get-in s2 [:jobs "other" :status])) "a sibling another owns runs on")))
+
+(deftest a-workstream-s-close-ends-the-jobs-it-owns
+  (let [s (opened-admitted "j")
+        [s2 es] (d/step s {:command :close-workstream :at "t"})]
+    (is (seq es))
+    (do
+      (is (= :cancelled (get-in s2 [:jobs "j" :status])))
+      (is (= {:reason :owner-ended} (:detail (first (filter #(= "j" (:job %)) es))))))))
+
+(deftest a-client-job-s-attempt-is-recorded-on-a-unit-of-work-too
+  ;; A UnitOfWork's Attempts are recorded before they start, as a workstream's are.
+  (let [uow (assoc d/empty-state :unit-of-work {:id "nido/u"})
+        s   (steps uow [(open-job "j" {:kind :unit-of-work :id "nido/u"})
+                        {:command :admit-job :job "j" :now 1001}])
+        [_ es r] (d/step s {:command :record-attempt :job "j" :attempt 1 :enclosure "e"
+                            :bound {:launcher {:host "h" :pid 1}} :now 1002})]
+    (is (nil? r))
+    (is (= [:attempt-recorded] (mapv :event es)))))

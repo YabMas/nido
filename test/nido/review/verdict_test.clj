@@ -1,6 +1,7 @@
 ;; test/nido/review/verdict_test.clj
 (ns nido.review.verdict-test
   (:require
+   [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
@@ -426,10 +427,10 @@
                   stages/discover-baseline (fn [_ _] nil)
                   stages/read-stance (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! seen first-message)
                                   {:num-turns 1
-                                   :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")})]
+                                   :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")}))]
       (verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                      :final {:status :fix-rolled-back
                              :findings [{:handle "40d93891" :title "t" :body "b"
@@ -1181,10 +1182,10 @@
                   stages/read-stance (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] ["nido" "ws-1"])
                   ws/entry-at-seq (fn [_ _ n] (when (= 12 n) standing))
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! seen first-message)
                                   {:num-turns 1
-                                   :result-text (fenced "{\"verdict\":\"strained\",\"reason\":\"unmoved\"}")})]
+                                   :result-text (fenced "{\"verdict\":\"strained\",\"reason\":\"unmoved\"}")}))]
       (verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                      :final {:status :escalated
                              :findings [{:title "t" :body "b" :disposition :park}]
@@ -1205,7 +1206,7 @@
   (let [launched (atom false)]
     (with-redefs [stages/discover-design-record (fn [_] design)
                   stages/discover-prior-verdict (fn [_ _] standing)
-                  agent/launch! (fn [_] (reset! launched true) {:num-turns 1 :result-text ""})]
+                  agent/launch! (launches/as-answer (fn [_] (reset! launched true) {:num-turns 1 :result-text ""}))]
       (let [v (verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                              :final {:status :clean :findings [] :history []
                                      :patch-hashes same-tree}
@@ -1220,10 +1221,10 @@
                   stages/discover-baseline (fn [_ _] nil)
                   stages/read-stance (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! seen first-message)
                                   {:num-turns 1
-                                   :result-text (fenced "{\"verdict\":\"strained\",\"reason\":\"unmoved\"}")})]
+                                   :result-text (fenced "{\"verdict\":\"strained\",\"reason\":\"unmoved\"}")}))]
       (let [v (verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                              :final {:status :escalated
                                      :findings [{:title "t" :body "b" :disposition :park}]
@@ -1246,7 +1247,7 @@
                    stages/discover-baseline (fn [_ _] nil)
                    stages/read-stance (fn [_] nil)
                    stages/project+ws-from-cwd (fn [_] nil)
-                   agent/launch! (fn [{:keys [first-message]}] (reset! seen first-message) launch)]
+                   agent/launch! (launches/as-answer (fn [{:keys [first-message]}] (reset! seen first-message) launch))]
        [(verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                        :final (merge {:status :escalated
                                       :findings [{:title "t" :body "b" :disposition :park}]
@@ -1316,10 +1317,10 @@
                   stages/read-stance (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                   ws/read-ws (fn [& _] (throw (ex-info "malformed ledger" {})))
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! seen first-message)
                                   {:num-turns 1
-                                   :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")})]
+                                   :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")}))]
       (verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                      :final {:status :clean :findings [] :history []}
                      :report {:summary {:rounds 1 :fix-attempts 0}}})
@@ -1351,10 +1352,10 @@
                   ws/read-ws (fn [& _] {:entries [{:seq 12 :kind :design-verdict}
                                                   {:seq 14 :kind :phase-gate
                                                    :opens "the old writer is removed"}]})
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! launched first-message)
                                   {:num-turns 1
-                                   :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")})]
+                                   :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")}))]
       (let [v (verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                              :final {:status :clean :findings [] :history []}
                              :report {:summary {:rounds 2 :fix-attempts 0}}})]
@@ -1676,10 +1677,10 @@
                   stages/discover-baseline (fn [_ _] nil)
                   stages/read-stance (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! seen first-message)
                                   {:num-turns 1
-                                   :result-text (fenced "{\"verdict\":\"strained\",\"reason\":\"r\"}")})]
+                                   :result-text (fenced "{\"verdict\":\"strained\",\"reason\":\"r\"}")}))]
       (verdict/run! {:cwd "/w" :run-id "r" :budget "30m" :final final
                      :report {:summary {:rounds 2 :fix-attempts 0}}})
       @seen)))
@@ -1857,10 +1858,10 @@
                                  stages/discover-baseline (fn [_ _] nil)
                                  stages/read-stance (fn [_] nil)
                                  stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
-                                 agent/launch! (fn [{:keys [first-message]}]
+                                 agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                                  (reset! seen first-message)
                                                  {:num-turns 1
-                                                  :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")})]
+                                                  :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")}))]
                          (verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                                         :final {:status :clean :findings [] :history []}
                                         :report {:summary {:rounds 1 :fix-attempts 0}}}))]
@@ -1916,10 +1917,10 @@
                   stages/discover-baseline (fn [_ _] nil)
                   stages/read-stance (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
-                  agent/launch! (fn [{:keys [first-message]}]
+                  agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! seen first-message)
                                   {:num-turns 1
-                                   :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")})]
+                                   :result-text (fenced "{\"verdict\":\"sound\",\"reason\":\"r\"}")}))]
       (verdict/run! {:cwd "/w" :run-id "r" :budget "30m"
                      :final {:status :clean :findings [] :history []}
                      :report {:summary {:rounds 1 :fix-attempts 0}}})

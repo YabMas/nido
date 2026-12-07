@@ -3,6 +3,7 @@
    stack, the stage orchestration, and the record rounds."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.agent :as agent]
             [canvas.coordinator.record.state :refer [Path WorkstreamId]]
             [canvas.platform.project :refer [ProjectName]]
             [canvas.review.core :refer [Finding]]
@@ -79,7 +80,24 @@
     "How a reviewer run-reviewer! answered killed was killed: on its own launch budget, or on the
      run's wall clock — and whether the hosting core turn's deadline had cut that clock, where a
      longer wall clock buys nothing."
-    {:signature [:=> [:catn [:who :string] [:killed-on [:maybe :keyword]]] :string]}))
+    {:signature [:=> [:catn [:who :string] [:killed-on [:maybe :keyword]]] :string]})
+  (Operation budget-left-ms
+    "A launch budget cut to what the review's own deadline leaves, zero once it has passed: the
+     budget a review names for a Job it opens [judges-are-child-jobs]. Nothing cuts that Job's
+     budget once it runs; the review only names it."
+    {:signature [:=> [:catn [:budget-ms [:maybe :int]]] [:maybe :int]]})
+  (Operation budget-ms!
+    "A review's duration in milliseconds, or thrown, naming the refusal coordinator-agent's
+     parse-budget-ms answers: a review that cannot say how long it may run launches nothing."
+    {:signature [:=> [:catn [:s [:maybe :string]]] :int]
+     :delegates [agent/parse-budget-ms]})
+  (Operation answer-report
+    "The report a review reads of one agent call, from the JobAnswer launch! gave: a succeeded
+     Job's typed output; an ended Job's log read again by its agent's adapter, under the Outcome
+     its Attempt ended with; and, for a call that ran nothing, why — so a review reads every
+     launch's report in one shape whatever became of its Job."
+    {:signature [:=> [:catn [:answer :map] [:call :map]] :map]
+     :delegates [agent/read-log]}))
 
 (Module review-pass
   "The diff review pass: one revision range reviewed against the design, and what the reviewer

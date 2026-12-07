@@ -4659,11 +4659,16 @@
                     ;; repo, and two wardens reported the branch as sitting at
                     ;; main. Nothing it rules from may come from anywhere but
                     ;; this prompt.
-                    (agent/launch! {:run-id run-id :cwd run-dir
-                                    :first-message message :budget budget
-                                    :tools :none
-                                    :err-file (str (fs/path run-dir "agent.err.log"))
-                                    :loop-launch (some-> launch/*loop-launch* (assoc :role :review-warden :attempt attempt))})
+                    ;; Its own log, beside its prompt: an ended Job's report is that log read
+                    ;; again, which a log shared with other calls cannot give.
+                    (let [call {:run-id run-id :cwd run-dir
+                                :first-message message :budget budget
+                                :tools :none
+                                :out-file (str (fs/path run-dir (str (str/replace file #"-prompt\.txt$" "") ".log")))
+                                :fresh-log? true
+                                :err-file (str (fs/path run-dir "agent.err.log"))
+                                :loop-launch (some-> launch/*loop-launch* (assoc :role :review-warden :attempt attempt))}]
+                      (launch/answer-report (agent/launch! call) call))
                     decision (-> (parse-warden-decision result-text design)
                                  (update :rulings #(some->> %
                                                             (attributed-before (:iter ctx))
@@ -6288,9 +6293,9 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
    budget `agent/parse-budget-ms` cannot read is handed on untouched, so the
    launch refuses it in the one place whose message names the caller."
   [budget handed]
-  (if-let [base (try (agent/parse-budget-ms budget) (catch Exception _ nil))]
+  (if-let [base (let [b (agent/parse-budget-ms budget)] (when (int? b) b))]
     (-> (* base (inc (max 1 (long handed))))
-        (min (agent/parse-budget-ms fix-budget-ceiling))
+        (min (launch/budget-ms! fix-budget-ceiling))
         (max base)
         budget-str)
     budget))
@@ -6862,46 +6867,46 @@ Called the arbiter until it absorbed the stage in front of it — a per-layer
                        ;; would do about the kill.
                        wall   (fix-budget budget (count findings))
                        {:keys [tool-calls result-text timed-out? exit-code result-error?] :as launch}
-                       (agent/launch!
-                        {:run-id run-id :cwd cwd
-                         :system-prompt sys-prompt
-                         ;; nil unless a caller named one, and then it is the
-                         ;; FIXER's alone: the reviewers are codex and the warden
-                         ;; is a different launch, so a model chosen here says
-                         ;; nothing about how this branch was judged.
-                         :model fixer-model
-                         :first-message (prompts/fix-prompt
-                                         {:findings findings
-                                          :layer (assoc (toc-row (:toc ctx) label)
-                                                        :label label)
-                                          ;; The whole stack, not just this
-                                          ;; layer's row: what a fixer must not
-                                          ;; touch lives in the rows ABOVE its
-                                          ;; own, and the row alone cannot say
-                                          ;; where its own sits.
-                                          :stack (:toc ctx)
-                                          :design (:design ctx)
-                                          :scratch (fixer-log run-id label (:iter ctx) "-scratch")
-                                          :files flat-files
-                                          :base-rev flat-base
-                                          :settled (get decided label)
-                                          :handoffs (accounts-naming
-                                                     @!said
-                                                     (:files (toc-row (:toc ctx) label)))})
-                         :budget wall
-                         :session-id (layer-fixer-session impl-session-id label)
-                         :resume? (session-opened? (get-in acc [:carry :fixer-launches])
-                                                   label)
-                         :err-file (fixer-log run-id label (:iter ctx) ".err.log")
-                         ;; Its own transcript, not the run's shared agent.log.
-                         ;; A fixer emits an order of magnitude more than the
-                         ;; warden does, so the shared file was mostly one
-                         ;; fixer's lines with the warden's lost among them —
-                         ;; and how a fixer spent its budget is read off the
-                         ;; order of its own tool calls, which a merge of
-                         ;; several destroys.
-                         :out-file (fixer-log run-id label (:iter ctx) ".log")
-                         :loop-launch (some-> launch/*loop-launch* (assoc :role :review-fixer :attempt :first))})
+                       (let [call {:run-id run-id :cwd cwd
+                                   :system-prompt sys-prompt
+                                   ;; nil unless a caller named one, and then it is the
+                                   ;; FIXER's alone: the reviewers are codex and the warden
+                                   ;; is a different launch, so a model chosen here says
+                                   ;; nothing about how this branch was judged.
+                                   :model fixer-model
+                                   :first-message (prompts/fix-prompt
+                                                   {:findings findings
+                                                    :layer (assoc (toc-row (:toc ctx) label)
+                                                                  :label label)
+                                                    ;; The whole stack, not just this
+                                                    ;; layer's row: what a fixer must not
+                                                    ;; touch lives in the rows ABOVE its
+                                                    ;; own, and the row alone cannot say
+                                                    ;; where its own sits.
+                                                    :stack (:toc ctx)
+                                                    :design (:design ctx)
+                                                    :scratch (fixer-log run-id label (:iter ctx) "-scratch")
+                                                    :files flat-files
+                                                    :base-rev flat-base
+                                                    :settled (get decided label)
+                                                    :handoffs (accounts-naming
+                                                               @!said
+                                                               (:files (toc-row (:toc ctx) label)))})
+                                   :budget wall
+                                   :session-id (layer-fixer-session impl-session-id label)
+                                   :resume? (session-opened? (get-in acc [:carry :fixer-launches])
+                                                             label)
+                                   :err-file (fixer-log run-id label (:iter ctx) ".err.log")
+                                   ;; Its own transcript, not the run's shared agent.log.
+                                   ;; A fixer emits an order of magnitude more than the
+                                   ;; warden does, so the shared file was mostly one
+                                   ;; fixer's lines with the warden's lost among them —
+                                   ;; and how a fixer spent its budget is read off the
+                                   ;; order of its own tool calls, which a merge of
+                                   ;; several destroys.
+                                   :out-file (fixer-log run-id label (:iter ctx) ".log")
+                                   :loop-launch (some-> launch/*loop-launch* (assoc :role :review-fixer :attempt :first))}]
+                         (launch/answer-report (agent/launch! call) call))
                        ;; Whatever becomes of this repair below, the stage
                        ;; launches nothing after it — see `until-usage-limited`.
                        _      (vreset! !limited (usage-limited "fixer" launch))

@@ -2051,13 +2051,17 @@
                                  (stages/session-repl cwd))})
               _ (write-prompt! run-id prompt)
               {:keys [num-turns result-error? result-text] :as launch}
-              (agent/launch! {:run-id run-id :cwd cwd
-                              :first-message prompt :budget budget
-                              :err-file (str (fs/path (cstate/run-dir run-id) "agent.err.log"))
-                              ;; After the rounds, as the loop's last stage.
-                              :loop-launch (some-> launch/*loop-launch*
-                                                   (assoc :stage :verdict :round rounds
-                                                          :role :review-judge :attempt :first))})
+              (let [call {:run-id run-id :cwd cwd
+                          :first-message prompt :budget budget
+                          ;; its own log: an ended Job's report is that log read again
+                          :out-file (str (fs/path (cstate/run-dir run-id) "verdict.log"))
+                          :fresh-log? true
+                          :err-file (str (fs/path (cstate/run-dir run-id) "agent.err.log"))
+                          ;; After the rounds, as the loop's last stage.
+                          :loop-launch (some-> launch/*loop-launch*
+                                               (assoc :stage :verdict :round rounds
+                                                      :role :review-judge :attempt :first))}]
+                (launch/answer-report (agent/launch! call) call))
               because (or (some-> result-text str/trim not-empty)
                           "the agent exited with an error and said nothing")]
           (cond

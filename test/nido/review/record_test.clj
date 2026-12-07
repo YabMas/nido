@@ -4,6 +4,7 @@
    look like to be recorded. The codex call itself is a seam and is not exercised
    here."
   (:require
+   [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.java.shell :as shell]
@@ -4971,7 +4972,7 @@
                                        (swap! appended conj payload)
                                        5)
                     nido.coordinator.agent/launch!
-                    (fn [{:keys [first-message out-file]}]
+                    (launches/as-answer (fn [{:keys [first-message out-file]}]
                       (swap! prompts conj first-message)
                       (let [before (slurp core-clj)
                             record (amend wt (count @prompts) first-message)
@@ -4987,7 +4988,7 @@
                         (when person (person wt (count @prompts)))
                         (spit (second (re-find #"Write EDN to:\n\n  (\S+)" first-message))
                               (pr-str {:record record})))
-                      {:num-turns 2 :exit-code 0})]
+                      {:num-turns 2 :exit-code 0}))]
         (let [config (if home-wt
                        (let [h (record/declaration-home home-wt wt ["canvas"])]
                          (when home-edit (home-edit home-wt))

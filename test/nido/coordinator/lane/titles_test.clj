@@ -1,5 +1,6 @@
 (ns nido.coordinator.lane.titles-test
   (:require
+   [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
    [nido.coordinator.lane.titles :as titles]
@@ -82,12 +83,13 @@
 (deftest generation-is-a-one-shot-call-on-the-light-tier-with-no-tools
   ;; Which flags that is, and that it loads no local settings, is the adapter's: its tests pin it.
   (let [call (atom nil)]
-    (with-redefs [nido.coordinator.agent/launch! (fn [c] (reset! call c)
-                                                   {:status :answered :result-text "A title\n"})]
+    (with-redefs [nido.coordinator.agent/launch! (launches/as-answer (fn [c] (reset! call c)
+                                                   {:status :answered :result-text "A title\n"}))]
       (is (= "A title" (titles/generate "basis"))))
     (is (= :none (:tools @call)))
     (is (= :light (:model @call)))
     (is (nil? (:agent @call)) "no provider named: the default runs it")
     (is (string? (:budget @call))))
-  (with-redefs [nido.coordinator.agent/launch! (fn [_] {:status :timed-out :result-text "half a"})]
+  (with-redefs [nido.coordinator.agent/launch! (fn [_] {:answer :ended :job "j" :state :aborted
+                                                        :outcome {:ended :clock :clock :start-to-close}})]
     (is (nil? (titles/generate "basis")) "a call that did not answer gives no title")))

@@ -1,6 +1,7 @@
 (ns nido.review.launch-test
   "Launching a reviewer: who judges, through the one-shot seam, with its stand-in and retries."
   (:require
+   [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [babashka.process :as p]
    [clojure.string :as str]
@@ -113,7 +114,7 @@
         (is (contains? roots (canon brian))))
       (testing "the launched reviewer is handed every one of them as readable, read-only"
         (let [seen (atom nil)]
-          (with-redefs [agent/launch! (fn [call] (reset! seen call) {:status :answered :exit-code 0})]
+          (with-redefs [agent/launch! (launches/as-answer (fn [call] (reset! seen call) {:status :answered :exit-code 0}))]
             (launch/run-reviewer! {:reviewer :claude :cwd brian :prompt prompt
                                    :schema-path (doto (str run "/s.json") (spit "{}"))
                                    :out-path (str run "/out.json") :log-path (str run "/round-1.log")}))
@@ -156,7 +157,7 @@
          left  (atom answers)
          calls (atom [])
          slept (atom [])]
-     (with-redefs [agent/launch!       (fn [{a :agent :keys [out-file budget]}]
+     (with-redefs [agent/launch!       (launches/as-answer (fn [{a :agent :keys [out-file budget]}]
                                          (swap! calls conj [a (str (fs/file-name out-file)) budget])
                                          (let [[r & more] (get @left a [:answered])]
                                            (when more (swap! left assoc a more))
@@ -164,7 +165,7 @@
                                                                   :usage {:total 7}}
                                                  (:status r)     r
                                                  :else {:status :unavailable :exit-code 1
-                                                        :unavailable (:unavailable r)})))
+                                                        :unavailable (:unavailable r)}))))
                    launch/sleep!       #(swap! slept conj %)]
        (assoc (launch/run-reviewer! (merge {:cwd dir :prompt "p"
                                             :schema-path (doto (str dir "/s.json") (spit "{}"))
@@ -261,7 +262,7 @@
 (deftest a-judge-launches-under-its-idle-clock
   (let [idles (atom [])
         dir   (str (fs/create-temp-dir))]
-    (with-redefs [agent/launch! (fn [{:keys [idle]}] (swap! idles conj idle) {:status :answered :exit-code 0})]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [idle]}] (swap! idles conj idle) {:status :answered :exit-code 0}))]
       (launch/run-reviewer! {:cwd dir :prompt "p" :schema-path (doto (str dir "/s.json") (spit "{}"))
                              :out-path (str dir "/o.json") :log-path (str dir "/r.log")}))
     (is (= [launch/judge-idle] @idles))))
@@ -270,12 +271,12 @@
   (let [dir   (str (fs/create-temp-dir))
         log   (str dir "/r.log")
         calls (atom 0)]
-    (with-redefs [agent/launch! (fn [{:keys [out-file]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [out-file]}]
                                   (swap! calls inc)
                                   (spit out-file "hung here")
                                   (Thread/sleep 300)
-                                  {:status :unavailable :exit-code 143 :unavailable stalled})]
-      (let [r (binding [agent/*deadline-ms* (+ (System/currentTimeMillis) 200)]
+                                  {:status :unavailable :exit-code 143 :unavailable stalled}))]
+      (let [r (binding [launch/*deadline-ms* (+ (System/currentTimeMillis) 200)]
                 (launch/run-reviewer! {:reviewer :codex :cwd dir :prompt "p"
                                        :schema-path (doto (str dir "/s.json") (spit "{}"))
                                        :out-path (str dir "/o.json") :log-path log}))]
@@ -287,11 +288,11 @@
   (let [dir (str (fs/create-temp-dir))
         log (str dir "/r.log")
         n   (atom 0)]
-    (with-redefs [agent/launch! (fn [{:keys [out-file]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [out-file]}]
                                   (spit out-file (str "attempt " (swap! n inc)))
                                   (if (= 1 @n)
                                     {:status :unavailable :exit-code 143 :unavailable stalled}
-                                    {:status :answered :exit-code 0}))
+                                    {:status :answered :exit-code 0})))
                   launch/sleep! (fn [_])]
       (launch/run-reviewer! {:reviewer :codex :cwd dir :prompt "p"
                              :schema-path (doto (str dir "/s.json") (spit "{}"))
@@ -310,11 +311,11 @@
 (deftest a-killed-judge-names-the-clock-that-killed-it
   (is (= :budget (:killed-on (attempted {:codex [{:status :timed-out :exit-code 143}]} {:budget "2m"})))
       "its own budget, which the deadline left whole")
-  (is (= :wall-clock (:killed-on (binding [agent/*deadline-ms* (+ (System/currentTimeMillis) 60000)]
+  (is (= :wall-clock (:killed-on (binding [launch/*deadline-ms* (+ (System/currentTimeMillis) 60000)]
                                    (attempted {:codex [{:status :timed-out :exit-code 143}]}
                                               {:budget "2m"}))))
       "the run's wall clock, which had cut its budget")
-  (is (str/includes? (binding [agent/*deadline-source* :turn-deadline]
+  (is (str/includes? (binding [launch/*deadline-source* :turn-deadline]
                        (launch/killed-line "codex" :wall-clock))
                      "core turn's deadline")
       "a wall clock the turn's deadline cut says so")
@@ -323,13 +324,13 @@
 (deftest a-judge-runs-under-the-default-budget-cut-to-the-deadline
   (is (= ["1800s"] (:budgets (attempted {}))) "judge-budget when the caller names none")
   (is (= ["3600s"] (:budgets (attempted {} {:budget "60m"}))) "the caller's, when it names one")
-  (let [[b] (binding [agent/*deadline-ms* (+ (System/currentTimeMillis) 60000)]
+  (let [[b] (binding [launch/*deadline-ms* (+ (System/currentTimeMillis) 60000)]
               (:budgets (attempted {})))]
     (is (<= 55 (parse-long (str/replace b "s" "")) 60) "cut to what the deadline leaves")))
 
 (deftest a-judge-past-the-deadline-is-not-launched
   (let [{:keys [timed-out exit calls]}
-        (binding [agent/*deadline-ms* (- (System/currentTimeMillis) 1)] (attempted {}))]
+        (binding [launch/*deadline-ms* (- (System/currentTimeMillis) 1)] (attempted {}))]
     (is timed-out)
     (is (= -1 exit))
     (is (empty? calls))))
@@ -347,21 +348,24 @@
 
 (defn- kept-launches
   "`run-reviewer!` over `opts` with each agent's calls answered from `answers` as `attempted`
-   does, every report naming a conversation of its own, through the real `agent/launch!`: the
-   records it kept, as [attempt conversation provider]."
+   does, every report naming a conversation of its own, each kept as launch! keeps a launch's
+   record (`keep-launch!`): the records it kept, as [attempt conversation provider]."
   [answers opts]
   (let [dir  (str (fs/create-temp-dir))
         left (atom answers)
         n    (atom 0)
         kept (atom [])]
-    (with-redefs [agent/run-call!      (fn [{a :agent}]
+    (with-redefs [agent/launch!        (fn [{a :agent ll :loop-launch}]
                                          (let [[r & more] (get @left a [:answered])
-                                               conv (str "conv-" (swap! n inc))]
-                                           (when more (swap! left assoc a more))
-                                           (if (= :answered r)
-                                             {:status :answered :exit-code 0 :agent a :session-id conv}
-                                             {:status :unavailable :exit-code 1 :agent a :session-id conv
-                                              :unavailable (:unavailable r)})))
+                                               conv (str "conv-" (swap! n inc))
+                                               _ (when more (swap! left assoc a more))
+                                               report (if (= :answered r)
+                                                        {:status :answered :exit-code 0 :agent a :session-id conv}
+                                                        {:status :unavailable :exit-code 1 :agent a :session-id conv
+                                                         :unavailable (:unavailable r)})
+                                               answer {:answer :succeeded :job "j" :output report}]
+                                           (when ll (#'agent/keep-launch! ll a answer 0 1))
+                                           answer))
                   records/append-loop! (fn [k [r]] (swap! kept conj [k r]) true)
                   launch/sleep!        (fn [_])]
       (launch/run-reviewer! (merge {:cwd dir :prompt "p"

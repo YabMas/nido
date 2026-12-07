@@ -12,10 +12,10 @@
 
    See docs/superpowers/specs/2026-06-30-review-tui-frontend-design.md."
   (:require
-   [nido.coordinator.agent :as agent]
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
+   [nido.coordinator.agent :as agent]
    [nido.coordinator.control :as control]
    [nido.coordinator.daemon.pid :as daemon-pid]
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -1123,7 +1123,7 @@
    reads as inexplicable beside a requested two hours."
   ([wall-clock need-ms] (run-clock wall-clock need-ms (System/getenv) (System/currentTimeMillis)))
   ([wall-clock need-ms env now]
-   (let [own       (agent/parse-budget-ms (or wall-clock default-run-wall-clock))
+   (let [own       (launch/budget-ms! (or wall-clock default-run-wall-clock))
          turn-left (some-> (get env "NIDO_CORE_DEADLINE") parse-long (- now))
          left      (some-> turn-left (- finalisation-margin-ms))]
      (cond
@@ -2163,7 +2163,7 @@
                     :wall-clock-source (:wall-clock-source clock-ran)
                     ;; No run of the diff loop is read for how long its rounds take, so round 1
                     ;; is held to what one launch is given.
-                    :round-need-ms (agent/parse-budget-ms (or budget default-launch-budget))
+                    :round-need-ms (launch/budget-ms! (or budget default-launch-budget))
                     ;; The per-launch wall clock, which is a different thing and
                     ;; DOES default — see default-launch-budget.
                     :budget    (or budget default-launch-budget)
@@ -2281,7 +2281,7 @@
         ;; way; the diff loop did not.
         given      (or cwd (System/getProperty "user.dir"))
         cwd        (or (lifecycle/worktree-from-cwd given) given)
-        clock-ran  (run-clock wall-clock (agent/parse-budget-ms (or budget default-launch-budget)))]
+        clock-ran  (run-clock wall-clock (launch/budget-ms! (or budget default-launch-budget)))]
     ;; BEFORE the run id, the report and the claim, because a refusal that has
     ;; already minted those leaves a run directory and an activity record for a
     ;; review nobody performed — and `reconcile/orphans` then has to tell that
@@ -2297,6 +2297,49 @@
       (loop-cmd-run! {:cwd cwd :base base :max-iters max-iters :clock-ran clock-ran
                       :dry-run? dry-run? :budget budget
                       :fixer-model fixer-model :reviewer reviewer}))))
+
+(def ^:private review-job-margin-ms
+  "What a review Job's :budget allows past the run's own wall clock: the run ends itself at its
+   wall clock, and this is its report's and its ledger entry's time after that."
+  (* 15 60 1000))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :any] fn?] :any]}
+  as-review-job
+  "Run review verb `task` with `args` — `run`, which runs it here — as a person runs it by hand:
+   in no Job (no `NIDO_CORE_JOB`), the verb opens a :review Job owned by the workstream its cwd
+   resolves, through coordinator-agent, and runs itself again as that Job's Attempt, so every
+   judge, warden, fixer and amender it opens is a Job owned by the review's
+   [judges-are-child-jobs]. Its :budget is the run's wall clock (`:wall-clock`, else
+   `default-run-wall-clock`) and `review-job-margin-ms`. Inside a Job — a core turn, or that
+   Attempt — and for a dry run, `run` runs here and its answer is answered. Otherwise this process
+   exits with the exit of the Attempt that ran the verb — 2 when no workstream owns it or no Job
+   could be run, saying why. The verbs' bb tasks call it; the verbs themselves run where called."
+  [task args run]
+  (let [[_ opts] (task-args/split-args args)]
+    (if (or (System/getenv "NIDO_CORE_JOB") (:dry-run? opts))
+      (run)
+      (let [cwd       (str (or (:cwd opts) (System/getProperty "user.dir")))
+            [p ws-id] (stages/project+ws-from-cwd (or (lifecycle/worktree-from-cwd cwd) cwd))]
+        (if-not (and p ws-id)
+          (do (binding [*out* *err*]
+                (println (str "nido: a review runs as a Job its workstream owns, and " cwd
+                              " resolves none — run it from a session's worktree or home")))
+              (System/exit 2))
+          (let [wall   (launch/budget-ms! (or (some-> (:wall-clock opts) str) default-run-wall-clock))
+                config (or (System/getProperty "babashka.config")
+                           (str (fs/path (pcore/nido-source-dir) "bb.edn")))
+                answer (agent/launch! {:argv (into ["bb" "--config" config task] (map str args))
+                                       :job-type :review
+                                       :owner {:kind :workstream :id (client/ws-key p ws-id)}
+                                       :budget (str (quot (+ wall review-job-margin-ms 999) 1000) "s")
+                                       :cwd cwd})]
+            (System/exit
+             (case (:answer answer)
+               :succeeded 0
+               :ended (let [{:keys [ended exit]} (:outcome answer)] (if (= :exited ended) exit 1))
+               (do (binding [*out* *err*]
+                     (println "nido: the review's Job did not run —" (pr-str answer)))
+                   2)))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   loop-cmd [& args]
@@ -2777,7 +2820,7 @@
         ledger (claimed-workstream cwd)
         ;; Before the run id, the report and the claim, as the diff loop's refusals are: a run
         ;; opened on a clock too short for a round leaves a run nobody performed.
-        need   (record/round-need-ms ledger (keyword kind) (agent/parse-budget-ms budget))
+        need   (record/round-need-ms ledger (keyword kind) (launch/budget-ms! budget))
         ran-under (let [c (run-clock wall-clock need)]
                     (when (:refused c)
                       (throw (ex-info (str/join "\n" (:lines c))

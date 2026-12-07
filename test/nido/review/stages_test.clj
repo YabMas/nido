@@ -1,6 +1,7 @@
 ;; test/nido/review/stages_test.clj
 (ns nido.review.stages-test
   (:require
+   [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
@@ -524,8 +525,8 @@
       (is (= :clean (:status ctx))))))
 
 (deftest warden-stage-continue
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "```json\n{\"decision\":\"continue\",\"reason\":\"r\",\"findings\":[{\"id\":\"aa11\",\"disposition\":\"fix\"}]}\n```"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "```json\n{\"decision\":\"continue\",\"reason\":\"r\",\"findings\":[{\"id\":\"aa11\",\"disposition\":\"fix\"}]}\n```"}))
                 stages/discover-design-record (fn [_] nil)
                 stages/project+ws-from-cwd (fn [_] nil)]
     (let [ctx ((:run stages/warden-stage)
@@ -539,10 +540,10 @@
   ;; what it was shown about prior answers and parks.
   (let [tmp  (str (fs/create-temp-dir))
         sent (atom nil)]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! sent first-message)
                                   {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"})
+                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"}))
                   cstate/run-dir (fn [_] tmp)
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
@@ -602,10 +603,10 @@
 
 (deftest warden-prompt-uses-the-design-record-as-its-yardstick
   (let [captured (atom nil)]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
                                   {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"})
+                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"}))
                   stages/discover-design-record
                   (fn [_] {:shape "one rounding boundary at the aggregate"
                            :invariants ["a total is rounded exactly once"]
@@ -627,10 +628,10 @@
   ;; The carry holds every round's set-asides for the verdict; an earlier
   ;; round's was already in front of that round's warden, while a fixer ran.
   (let [captured (atom nil)]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
                                   {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"})
+                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"}))
                   stages/discover-design-record
                   (fn [_] {:shape "two named projections" :invariants ["the route reads a projection"]
                            :standing {:relation :conforms}})
@@ -644,10 +645,10 @@
 
 (deftest warden-without-a-design-record-is-told-not-to-escalate
   (let [captured (atom nil)]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
                                   {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"})
+                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       ((:run stages/warden-stage)
@@ -660,9 +661,9 @@
   ;; prompt. An MCP server leaked from cwd handed it partial code access (and
   ;; incident writes) that its ruling then leaned on.
   (let [opts (atom nil)]
-    (with-redefs [agent/launch! (fn [o] (reset! opts o)
+    (with-redefs [agent/launch! (launches/as-answer (fn [o] (reset! opts o)
                                   {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"})
+                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       ((:run stages/warden-stage)
@@ -680,8 +681,8 @@
   [answers]
   (let [launches (atom [])
         queue    (atom answers)]
-    (with-redefs [agent/launch! (fn [o] (swap! launches conj o)
-                                  (let [a (first @queue)] (swap! queue rest) a))
+    (with-redefs [agent/launch! (launches/as-answer (fn [o] (swap! launches conj o)
+                                  (let [a (first @queue)] (swap! queue rest) a)))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       [((:run stages/warden-stage)
@@ -781,7 +782,7 @@
         "and it has a sanctioned move for a fact it cannot settle")))
 
 (deftest warden-stage-noop-is-indeterminate
-  (with-redefs [agent/launch! (fn [_] {:num-turns 0 :result-error? false :result-text ""})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 0 :result-error? false :result-text ""}))
                 stages/discover-design-record (fn [_] nil)
                 stages/project+ws-from-cwd (fn [_] nil)]
     (let [ctx ((:run stages/warden-stage)
@@ -801,7 +802,7 @@
 
 (deftest fix-stage-commits-when-changed
   (let [commits (atom [])]
-    (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   jj/jj! (fn [_dir & args] (swap! commits conj (vec args))
                            {:exit 0 :out "" :err ""})]
@@ -818,8 +819,8 @@
   ;; landed repairs published as none and nothing named the fixer it died under.
   (let [events (atom [])
         seen   (atom nil)]
-    (with-redefs [agent/launch! (fn [_] (reset! seen (last @events))
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] (reset! seen (last @events))
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   jj/jj! (fn [_dir & _] {:exit 0 :out "" :err ""})]
       ((:run stages/fix-stage)
@@ -885,8 +886,8 @@
   ;; was never handed to one. The conflict is a fact about the layer that just
   ;; landed, not about the repairs the round has not attempted yet.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   ;; lower lands and conflicts; the rollback clears it; upper
@@ -916,7 +917,7 @@
   ;; it anyway; every launch after the first on an exhausted account is one more
   ;; error turn with the identical sentence.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m) weekly-limit)
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m) weekly-limit))
                   stages/working-copy-dirty? (fn [_] false)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   jj/jj! (jj-scripted [[] []])]
@@ -937,8 +938,8 @@
   ;; beside it.
   (let [launches (atom [])
         why      "Commit e848548925a5 is immutable"]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   layers/read-only (fn [& _] {"lower" why})
@@ -957,7 +958,7 @@
 
 (deftest a-round-owed-only-on-read-only-layers-stops-stack-unmovable
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m) {:num-turns 1 :tool-calls [{:op :read}]})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m) {:num-turns 1 :tool-calls [{:op :read}]}))
                   stages/session-stack (fn [_ _] two-layer-stack)
                   layers/read-only (fn [& _] {"lower" "Commit e848 is immutable"})
                   jj/jj! (jj-scripted [])]
@@ -980,8 +981,8 @@
   ;; project naming its running nREPL spent 22. The nREPL was up both times and
   ;; its port was in nido's registry both times.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   lifecycle/session-from-cwd (fn [_] {:instance-id "p--s" :worktree "/w"})
@@ -1000,8 +1001,8 @@
   ;; running one: a review run outside a nido worktree resolves to no session,
   ;; and a session with no services renders nothing.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   lifecycle/session-from-cwd (fn [_] (throw (ex-info "no registry" {})))
@@ -1063,8 +1064,8 @@
   ;; Resolved once per run and carried on the config, so every fixer reads what the verdict
   ;; judge reads.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   stages/session-repl (fn [_] (throw (ex-info "resolved again" {})))
@@ -1083,8 +1084,8 @@
   ;; layered branch the merged lines were not tedious to attribute but
   ;; impossible.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   jj/jj! (jj-scripted [[] []])]
@@ -1105,7 +1106,7 @@
   ;; `restore-op!` is best-effort by design, so whether it took is asked rather
   ;; than assumed. When it did not, the markers are on the stack: the next round
   ;; would read them as source and spend its reviewers repairing them.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (jj-with-conflicts ["xuspsuww" "b4927669"])]
     (let [ctx ((:run stages/fix-stage)
@@ -1125,7 +1126,7 @@
   ;; still owed. Recorded as nothing, it is indistinguishable from a finding a
   ;; fixer read and let stand — one run dropped three that way, and the only
   ;; trace was a fix-<layer>-round-1.err.log that did not exist.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                 stages/working-copy-dirty? (fn [_] true)
                 stages/session-stack (fn [_ _] two-layer-stack)
                 jj/jj! (jj-with-conflicts ["xuspsuww"])]
@@ -1139,7 +1140,7 @@
           "the layer the abort skipped, with the findings it was owed — by the
            same :handed key a landed fix carries, so the two join")))
   (testing "an abort on the last layer of the plan forfeits nothing"
-    (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   jj/jj! (jj-with-conflicts ["xuspsuww"])]
@@ -1154,7 +1155,7 @@
   ;; Both leave the tree as the reviewers read it, and they ask a human for
   ;; different things: a decline is a fixer arguing the finding, a rollback is
   ;; the stack refusing an edit the fixer stood behind.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (jj-scripted [["xuspsuww"] []])]
     (let [ctx ((:run stages/fix-stage)
@@ -1166,7 +1167,7 @@
       (is (= ["xuspsuww"] (:conflicted (first (:rolled-back ctx))))))))
 
 (deftest a-clean-rebase-after-a-fix-does-not-stop-the-round
-  (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (jj-with-conflicts [])]
     (let [ctx ((:run stages/fix-stage)
@@ -1179,8 +1180,8 @@
   ;; It ran, it decided, and its reason was the only account of why the round
   ;; did nothing. Discarded, the run ended on "no changes" with the explanation
   ;; stated on no channel at all.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "the seam spans two layers; no minimal edit here is right"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "the seam spans two layers; no minimal edit here is right"}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -1320,11 +1321,11 @@
           "an answer the fixer wrote is its word on that finding"))))
 
 (deftest a-fix-round-keeps-open-the-finding-whose-repair-made-a-sibling
-  (with-redefs [agent/launch! (fn [_] {:num-turns 6 :tool-calls [{:op :read}] :result-error? false
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 6 :tool-calls [{:op :read}] :result-error? false
                                        :result-text
                                        (str "Repaired aa11.\n"
                                             "SIBLING src/convert.clj:155 — a missing binary now throws; breaks contract-unchanged\n"
-                                            "VERIFIED ran — convert-test, green")})
+                                            "VERIFIED ran — convert-test, green")}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (fn [dir & args]
                          (if (some #{"--name-only"} args)
@@ -1349,14 +1350,14 @@
   ;; residual, a refuted finding the fixer hardened anyway and an absent one
   ;; all published as repairs, and the residual came back a round later only
   ;; because a reviewer happened to re-find it.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 6 :tool-calls [{:op :read}] :result-error? false
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 6 :tool-calls [{:op :read}] :result-error? false
                                        :result-text
                                        (str "Repaired aa11.\n"
                                             "UNREPAIRED bb22 absent src/b.clj:3 — already reads file-id\n"
                                             "UNREPAIRED cc33 residual — the build job is still missing\n"
                                             "UNREPAIRED dd44 refuted src/d.clj:9 — every row has the key; hardened anyway\n"
                                             "SIBLING src/e.clj:40 — same class, outside this change\n"
-                                            "VERIFIED nothing — the covering tests are integration-only here")})
+                                            "VERIFIED nothing — the covering tests are integration-only here")}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (jj-with-conflicts [])]
     (let [ctx ((:run stages/fix-stage)
@@ -1391,8 +1392,8 @@
 (deftest a-fixer-that-ended-on-an-error-landed-no-repair
   ;; A fixer the API cut off five turns in, its last test run failing, was
   ;; landed as a complete repair of its finding.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 5 :tool-calls [{:op :read}] :result-error? true
-                                       :result-text "API Error: overloaded"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 5 :tool-calls [{:op :read}] :result-error? true
+                                       :result-text "API Error: overloaded"}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (jj-with-conflicts [])]
     (let [ctx ((:run stages/fix-stage)
@@ -1423,8 +1424,8 @@
   ;; review-d28d73aa: the fixer said both findings were already fixed in the
   ;; tree, :fixes was empty, and the run stopped :fix-declined — a decision a
   ;; person reads — over a tip that was right.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "UNREPAIRED aa11 absent chat/message.clj:212 — reads file-id"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "UNREPAIRED aa11 absent chat/message.clj:212 — reads file-id"}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -1446,8 +1447,8 @@
   ;; The confirming round read the code after the fixer's evidence and raised the
   ;; finding anyway. Settling it on the fixer's word a second time would end that
   ;; disagreement for it.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "UNREPAIRED aa11 absent chat/message.clj:212 — gone"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "UNREPAIRED aa11 absent chat/message.clj:212 — gone"}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -1464,12 +1465,12 @@
   ;; change, as its prompt told it to, and the run ended :fix-declined before
   ;; anything could reach the layer that owns the file.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m]
+    (with-redefs [agent/launch! (launches/as-answer (fn [m]
                                   (swap! launches conj m)
                                   (if (str/includes? (str (:err-file m)) "fix-lower-")
                                     {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
                                      :result-text "UNREPAIRED aa11 belongs-in b.clj — group on the normalised key"}
-                                    {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
+                                    {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})))
                   stages/working-copy-dirty? (let [n (atom 0)] (fn [_] (> (swap! n inc) 1)))
                   stages/session-stack (fn [_ _] two-layer-stack)
                   jj/jj! (jj-with-conflicts [])]
@@ -1495,9 +1496,9 @@
   ;; was closed absent-at-head on the upper fixer's word; the lower layer's next
   ;; reviewer raised it again, as its tip still held it, and a second warden
   ;; ruling had to call it a deviation. Run 6754f509 lost 10 of 13 dispatches so.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
                                        :result-text (str "UNREPAIRED aa11 absent b.clj:4 — rewritten here\n"
-                                                         "UNREPAIRED bb22 absent b.clj:9 — already guarded")})
+                                                         "UNREPAIRED bb22 absent b.clj:9 — already guarded")}))
                 stages/working-copy-dirty? (fn [_] false)
                 stages/session-stack (fn [_ _] two-layer-stack)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
@@ -1564,8 +1565,8 @@
   ;; fixed and 1763 tests green, `jj diff` was refusing a stale working copy, and
   ;; the round recorded a fixer that read the findings and let them stand.
   (let [declined (atom nil)]
-    (with-redefs [agent/launch! (fn [_] {:num-turns 52 :tool-calls [{:op :read}] :result-error? false
-                                         :result-text "Both findings fixed; suite green"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 52 :tool-calls [{:op :read}] :result-error? false
+                                         :result-text "Both findings fixed; suite green"}))
                   jj/jj! (fn [_dir & args]
                            (if (= ["diff" "--git"] (vec args))
                              {:exit 1 :out "" :err stale-err}
@@ -1604,7 +1605,7 @@
   ;; a fixer — and the throw that ended the round carried none of it, so the run
   ;; was published as `fix-attempts 0` with the unreached layer named nowhere.
   (let [dirty (atom [true :refused])]
-    (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done"}))
                   stages/working-copy-dirty? (fn [_]
                                                (let [a (first @dirty)]
                                                  (swap! dirty rest)
@@ -1639,7 +1640,7 @@
         ctx     {:config {:cwd "/w" :run-id "r1" :base "main"} :iter 1 :findings finding}
         restore-refused (fn [& _] (throw (refused "could not return the working copy to the top of the stack")))]
     (testing "refused before its fixer was launched: still owed, and no session opened"
-      (with-redefs [agent/launch! (fn [_] (throw (ex-info "never launched" {})))
+      (with-redefs [agent/launch! (launches/as-answer (fn [_] (throw (ex-info "never launched" {}))))
                     layers/position-for-fix! (fn [& _] (throw (refused "could not position")))
                     stages/session-stack (fn [_ _] two-layer-stack)
                     jj/jj! (jj-scripted [])]
@@ -1647,7 +1648,7 @@
           (is (= [{:layer "lower" :handed ["h-lower"]}] (:unattempted left)))
           (is (empty? (get-in left [:carry :fixer-launches]))))))
     (testing "landed, then the restore after it refused: a landed repair, not a stranded one"
-      (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done"})
+      (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done"}))
                     stages/working-copy-dirty? (fn [_] true)
                     layers/restore-top! restore-refused
                     stages/session-stack (fn [_ _] two-layer-stack)
@@ -1659,7 +1660,7 @@
                to a patch for an edit the branch already holds"))))
     (testing "landed onto a conflict, then the re-read after the rollback refused"
       (let [asked (atom 0)]
-        (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done"})
+        (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done"}))
                       stages/working-copy-dirty? (fn [_] true)
                       stages/session-stack (fn [_ _] two-layer-stack)
                       jj/jj! (fn [_dir & args]
@@ -1675,7 +1676,7 @@
                 "whether the rollback took is exactly what jj would not say, so the
                  conflict it last reported is what a person is sent to look at")))))
     (testing "declined, then the restore refused: a decline, with its argument"
-      (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-text "the seam spans two layers"})
+      (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-text "the seam spans two layers"}))
                     stages/working-copy-dirty? (fn [_] false)
                     layers/restore-top! restore-refused
                     stages/session-stack (fn [_ _] two-layer-stack)
@@ -1687,7 +1688,7 @@
                  (get-in left [:carry :fixer-declines "lower" :reason]))
               "and the next warden is still told the case it made"))))
     (testing "never started, then the restore refused: a launch failure"
-      (with-redefs [agent/launch! (fn [_] {:exit-code 1 :num-turns nil})
+      (with-redefs [agent/launch! (launches/as-answer (fn [_] {:exit-code 1 :num-turns nil}))
                     layers/restore-top! restore-refused
                     stages/session-stack (fn [_ _] two-layer-stack)
                     jj/jj! (jj-scripted [])]
@@ -1701,8 +1702,8 @@
   ;; refusal with no reason given, and the exit code that said otherwise was
   ;; discarded on the way in.
   (testing "claude refused the launch outright"
-    (with-redefs [agent/launch! (fn [_] {:exit-code 1 :num-turns nil :result-error? false
-                                         :result-text nil :timed-out? false})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:exit-code 1 :num-turns nil :result-error? false
+                                         :result-text nil :timed-out? false}))
                   stages/working-copy-dirty? (fn [_] false)
                   jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
       (let [ctx ((:run stages/fix-stage)
@@ -1718,8 +1719,8 @@
             "a round that landed nothing because its fixer never started ends on
              the machinery, not on a refusal"))))
   (testing "claude answered having taken no turn"
-    (with-redefs [agent/launch! (fn [_] {:exit-code 0 :num-turns 0 :result-error? false
-                                         :result-text ""})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:exit-code 0 :num-turns 0 :result-error? false
+                                         :result-text ""}))
                   stages/working-copy-dirty? (fn [_] false)
                   jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
       (let [ctx ((:run stages/fix-stage)
@@ -1738,8 +1739,8 @@
   ;; left on the working copy, where `restore-top!` stranded it mid-stack as an
   ;; undescribed, unbookmarked commit inside the layer above's range.
   (let [commits (atom [])]
-    (with-redefs [agent/launch! (fn [_] {:num-turns nil :tool-calls [{:op :edit}] :result-error? false
-                                         :result-text nil :timed-out? true})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns nil :tool-calls [{:op :edit}] :result-error? false
+                                         :result-text nil :timed-out? true}))
                   stages/working-copy-dirty? (fn [_] true)
                   layers/conflicted (fn [& _] [])
                   jj/jj! (fn [_dir & args] (swap! commits conj (vec args))
@@ -1762,8 +1763,8 @@
   ;; is an argument a human reads, a kill decided nothing. Recorded as a
   ;; decline, one 30-minute fixer was published as `fix-declined`, whose own
   ;; comment glosses the status as fixers reading the findings and saying no.
-  (with-redefs [agent/launch! (fn [_] {:num-turns nil :tool-calls [{:op :read}] :result-error? false
-                                       :result-text nil :timed-out? true})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns nil :tool-calls [{:op :read}] :result-error? false
+                                       :result-text nil :timed-out? true}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -1785,9 +1786,9 @@
   ;; calls, edits among them, was filed as never having started, and
   ;; `restore-top!` moved `@` off its repair. Its own transcript says it ran.
   (let [commits (atom [])]
-    (with-redefs [agent/launch! (fn [_] {:exit-code 134 :num-turns nil :result-error? false
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:exit-code 134 :num-turns nil :result-error? false
                                          :result-text nil :timed-out? false
-                                         :tool-calls [{:op :read} {:op :edit :path "src/a.clj"}]})
+                                         :tool-calls [{:op :read} {:op :edit :path "src/a.clj"}]}))
                   stages/working-copy-dirty? (fn [_] true)
                   layers/conflicted (fn [& _] [])
                   jj/jj! (fn [_dir & args] (swap! commits conj (vec args))
@@ -1807,8 +1808,8 @@
 (deftest a-tree-the-launch-moved-says-the-fixer-ran
   ;; The tree is the other witness: a launch whose transcript holds no tool call
   ;; but whose working copy differs from where it started wrote something.
-  (with-redefs [agent/launch! (fn [_] {:exit-code 134 :num-turns nil :result-error? false
-                                       :result-text nil :timed-out? false})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:exit-code 134 :num-turns nil :result-error? false
+                                       :result-text nil :timed-out? false}))
                 layers/working-copy-patch (fn [_ _] "diff --git a/x b/x\n")
                 stages/working-copy-dirty? (fn [_] true)
                 layers/conflicted (fn [& _] [])
@@ -1824,8 +1825,8 @@
   ;; did nothing, so anything the working copy holds was there before it — a
   ;; human's uncommitted work on an unstacked branch — and is not landed.
   (let [commits (atom [])]
-    (with-redefs [agent/launch! (fn [_] {:num-turns nil :result-error? false
-                                         :result-text nil :timed-out? true})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns nil :result-error? false
+                                         :result-text nil :timed-out? true}))
                   stages/working-copy-dirty? (fn [_] true)
                   jj/jj! (fn [_dir & args] (swap! commits conj (vec args))
                            {:exit 0 :out "" :err ""})]
@@ -1845,9 +1846,9 @@
    never reaches the agent still fails."
   [budget n]
   (let [seen (atom nil)]
-    (with-redefs [agent/launch! (fn [opts]
+    (with-redefs [agent/launch! (launches/as-answer (fn [opts]
                                   (reset! seen (:budget opts))
-                                  {:num-turns 0 :result-error? false :result-text ""})
+                                  {:num-turns 0 :result-error? false :result-text ""}))
                   stages/working-copy-dirty? (fn [_] false)
                   jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
       ((:run stages/fix-stage)
@@ -1906,8 +1907,8 @@
   ;; number by implication — and the number is the whole of what a reader does
   ;; about the kill: raise it, or stop reading the fixer as merely slow.
   (let [run (fn [dirty?]
-              (with-redefs [agent/launch! (fn [_] {:num-turns nil :tool-calls [{:op :edit}] :result-error? false
-                                                   :result-text nil :timed-out? true})
+              (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns nil :tool-calls [{:op :edit}] :result-error? false
+                                                   :result-text nil :timed-out? true}))
                             stages/working-copy-dirty? (fn [_] dirty?)
                             layers/conflicted (fn [& _] [])
                             jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
@@ -1926,8 +1927,8 @@
   ;; so whatever the working copy holds was already there — and on an unstacked
   ;; branch `position-for-fix!` is a no-op, which makes that a human's own
   ;; uncommitted work about to be committed under a fixer's name.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 0 :result-error? false
-                                       :result-text "" :timed-out? false})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 0 :result-error? false
+                                       :result-text "" :timed-out? false}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (fn [_dir & args]
                          (when (= "commit" (first args))
@@ -1944,7 +1945,7 @@
 (deftest nothing-routed-to-a-fixable-layer-is-its-own-status
   ;; No finding was owed to any layer, so no fixer was launched. Distinct from a
   ;; fixer declining: this one is a routing question, not a refusal.
-  (with-redefs [agent/launch! (fn [_] (throw (ex-info "no fixer should launch" {})))
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] (throw (ex-info "no fixer should launch" {}))))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -1955,7 +1956,7 @@
 
 (deftest fix-stage-dry-run-skips-fix
   (let [launched (atom false)]
-    (with-redefs [agent/launch! (fn [_] (reset! launched true) {:num-turns 5 :tool-calls [{:op :read}] :result-error? false :result-text "x"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] (reset! launched true) {:num-turns 5 :tool-calls [{:op :read}] :result-error? false :result-text "x"}))
                   stages/working-copy-dirty? (fn [_] true)
                   jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
       (let [ctx ((:run stages/fix-stage)
@@ -2538,8 +2539,8 @@
                  {:decision "continue" :reason "one sibling" :findings []
                   :promote [(promotion {:owner_layer nil
                                         :file "/w/src/brian/ui/modals.clj"})]})]
-    (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                         :result-text (str "```json\n" answer "\n```")})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                         :result-text (str "```json\n" answer "\n```")}))
                   stages/discover-design-record (fn [_] nil)
                   stages/read-stance (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
@@ -2558,8 +2559,8 @@
                 {:decision "stop" :reason "nothing left" :findings []
                  :standing [{:what "bb format is red" :why_no_finding "not a fixer's work"}]
                  :promote [(promotion {:owner_layer nil :file "/w/vendor/transport.clj"})]})]
-    (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                         :result-text (str "```json\n" answer "\n```")})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                         :result-text (str "```json\n" answer "\n```")}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       (let [ctx ((:run stages/warden-stage)
@@ -2579,8 +2580,8 @@
   (let [answer (json/generate-string
                 {:decision "stop" :reason "nothing left" :findings []
                  :promote [(promotion {})]})]
-    (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                         :result-text (str "```json\n" answer "\n```")})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                         :result-text (str "```json\n" answer "\n```")}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       (let [ctx ((:run stages/warden-stage)
@@ -2595,8 +2596,8 @@
 
 (deftest a-round-that-promotes-nothing-decides-for-itself
   (let [answer "```json\n{\"decision\":\"stop\",\"reason\":\"clean\",\"findings\":[]}\n```"]
-    (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                         :result-text answer})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                         :result-text answer}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       (let [ctx ((:run stages/warden-stage)
@@ -2825,8 +2826,8 @@
 
 (deftest fix-stage-records-implementer-session-first-round
   (let [seen (atom nil)]
-    (with-redefs [agent/launch! (fn [opts] (reset! seen opts)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [opts] (reset! seen opts)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   jj/jj! (fn [& _] {:out "cid-1" :err "" :exit 0})]
       ((:run stages/fix-stage)
@@ -2844,15 +2845,15 @@
    the layer and not to what it was first opened for."
   [first & {:keys [dirty? conflicts between] :or {dirty? true conflicts [] between identity}}]
   (let [cfg  {:cwd "/w" :run-id "r1" :base "main" :impl-session-id "impl-1"}
-        r1   (with-redefs [agent/launch! (fn [_] first)
+        r1   (with-redefs [agent/launch! (launches/as-answer (fn [_] first))
                            stages/working-copy-dirty? (fn [_] dirty?)
                            jj/jj! (jj-scripted conflicts)]
                ((:run stages/fix-stage)
                 {:config cfg :iter 1
                  :findings [{:id "aa11" :title "x" :disposition :fix}]}))
         seen (atom nil)]
-    (with-redefs [agent/launch! (fn [opts] (reset! seen opts)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [opts] (reset! seen opts)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   jj/jj! (jj-scripted [])]
       ((:run stages/fix-stage)
@@ -2907,7 +2908,7 @@
   ;; read the ruling alone: two runs ended `unfixable` on findings three launches
   ;; were aimed at and one fixer ever read, while the same run's report counted
   ;; the dispatches that had a fixer and published a different number.
-  (with-redefs [agent/launch! lower-never-starts
+  (with-redefs [agent/launch! (launches/as-answer lower-never-starts)
                 stages/working-copy-dirty? (fn [_] true)
                 stages/session-stack (fn [_ _] two-layer-stack)
                 jj/jj! (jj-scripted [])]
@@ -2939,7 +2940,7 @@
   ;; in every round the rest of the stack lands a repair in, and nothing ends
   ;; the run over it.
   (let [run  (fn [prior]
-               (with-redefs [agent/launch! lower-never-starts
+               (with-redefs [agent/launch! (launches/as-answer lower-never-starts)
                              stages/working-copy-dirty? (fn [_] true)
                              stages/session-stack (fn [_ _] two-layer-stack)
                              jj/jj! (jj-scripted [])]
@@ -2985,9 +2986,9 @@
   ;; after round from the absence of commits, in prose nothing read.
   (let [captured (atom nil)
         ruling "```json\n{\"decision\":\"continue\",\"reason\":\"r\",\"findings\":[{\"id\":\"aa11\",\"disposition\":\"fix\",\"because\":\"untried\"}]}\n```"]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
-                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text ruling})
+                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text ruling}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       (let [launches {"core" [{:round 2 :handed ["aa11"] :ran? false :exit-code 1}]}
@@ -3003,9 +3004,9 @@
 
 (deftest warden-stage-launches-report-only
   (let [seen (atom nil)]
-    (with-redefs [agent/launch! (fn [opts] (reset! seen opts)
+    (with-redefs [agent/launch! (launches/as-answer (fn [opts] (reset! seen opts)
                                   {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                   :result-text "```json\n{\"decision\":\"stop\"}\n```"})]
+                                   :result-text "```json\n{\"decision\":\"stop\"}\n```"}))]
       ((:run stages/warden-stage)
        {:config {:cwd "/w" :run-id "r1"} :iter 1 :findings [{:title "x"}]})
       (is (= :none (:tools @seen)) "warden launches with tools disabled (report-only)"))))
@@ -3238,9 +3239,9 @@
   ;; rebase of the layer above conflicted, and the whole repair was restored
   ;; away. The run had already built the map that names the overlap.
   (let [captured (atom nil)]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
-                                  {:num-turns 0 :result-error? false :result-text ""})
+                                  {:num-turns 0 :result-error? false :result-text ""}))
                   stages/session-stack (fn [& _] [{:bookmark "s--bench" :slug "bench" :tip "cA"}
                                                   {:bookmark "s--doc" :slug "doc" :tip "cB"}])
                   jj/jj! (fn [& _] {:out "" :err "" :exit 0})]
@@ -3348,9 +3349,9 @@
                   stages/project+ws-from-cwd (fn [_] nil)
                   stages/discover-design-record (fn [_] nil)
                   conformance/reading (fn [& _] {:findings []})
-                  agent/launch!        (fn [_] (swap! wardens inc)
+                  agent/launch!        (launches/as-answer (fn [_] (swap! wardens inc)
                                          {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                          :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"nothing\"}\n```"})
+                                          :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"nothing\"}\n```"}))
                   pass/review!        (fn [_] (swap! rounds inc)
                                         {:status nil :findings []})]
       (let [out (rloop/run-loop {:run-id "r" :cwd "/w" :base "main" :max-iters 5
@@ -3476,8 +3477,8 @@
                   stages/read-stance (fn [_] nil)
                   cache/read-cache (fn [& _] {})
                   cache/write! (fn [_ _ c] (swap! written conj c) true)
-                  agent/launch! (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                         :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"all settled\",\"findings\":[{\"id\":\"aa11\",\"disposition\":\"closed\",\"because\":\"out of scope\"}]}\n```"})]
+                  agent/launch! (launches/as-answer (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
+                                         :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"all settled\",\"findings\":[{\"id\":\"aa11\",\"disposition\":\"closed\",\"because\":\"out of scope\"}]}\n```"}))]
       (let [ctx {:config {:cwd "/w" :run-id "r"} :iter 2
                  :history [{:iter 1 :findings [{:id "aa11" :handle "aa11" :disposition :closed}]}]
                  :reviews [{:target {:label "core" :patch-hash "h-core"}}]
@@ -3502,8 +3503,8 @@
                                 stages/read-stance (fn [_] nil)
                                 cache/read-cache (fn [& _] {})
                                 cache/write! (fn [_ _ c] (swap! written conj c) true)
-                                agent/launch! (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                                       :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"settled\",\"findings\":[{\"id\":\"bb22\",\"disposition\":\"closed\",\"owner_layer\":\"reconcile\",\"because\":\"out of scope\"}]}\n```"})]
+                                agent/launch! (launches/as-answer (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
+                                                       :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"settled\",\"findings\":[{\"id\":\"bb22\",\"disposition\":\"closed\",\"owner_layer\":\"reconcile\",\"because\":\"out of scope\"}]}\n```"}))]
                     ((:run stages/warden-stage) ctx)))
         base    {:config {:cwd "/w" :run-id "r"} :iter 2
                  :reviews [{:target {:label "summaries" :patch-hash "h-s"}}]
@@ -3530,8 +3531,8 @@
                 stages/read-stance (fn [_] nil)
                 cache/read-cache (fn [& _] {})
                 cache/write! (fn [& _] true)
-                agent/launch! (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "```json\n{\"decision\":\"continue\",\"reason\":\"r\",\"findings\":[{\"id\":\"cc33\",\"disposition\":\"fix\",\"owner_layer\":\"markers\"}]}\n```"})]
+                agent/launch! (launches/as-answer (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "```json\n{\"decision\":\"continue\",\"reason\":\"r\",\"findings\":[{\"id\":\"cc33\",\"disposition\":\"fix\",\"owner_layer\":\"markers\"}]}\n```"}))]
     (let [out ((:run stages/warden-stage)
                {:config {:cwd "/w" :run-id "r"} :iter 4
                 :reviews [{:target {:label "markers" :patch-hash "h-m"}}
@@ -3553,8 +3554,8 @@
                 stages/read-stance (fn [_] nil)
                 cache/read-cache (fn [& _] {})
                 cache/write! (fn [& _] true)
-                agent/launch! (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"a person decides\",\"standing\":[{\"what\":\"the deadline question\"}],\"findings\":[{\"id\":\"aa11\",\"disposition\":\"park\",\"because\":\"which deadline\"}]}\n```"})]
+                agent/launch! (launches/as-answer (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"a person decides\",\"standing\":[{\"what\":\"the deadline question\"}],\"findings\":[{\"id\":\"aa11\",\"disposition\":\"park\",\"because\":\"which deadline\"}]}\n```"}))]
     (let [out ((:run stages/warden-stage)
                {:config {:cwd "/w" :run-id "r"} :iter 3
                 :reviews [{:target {:label "core" :patch-hash "h-core"}}]
@@ -3915,7 +3916,7 @@
                                               (throw (ex-info (str "cannot position " (:bookmark layer))
                                                               {:reason :stack-unmovable})))
                   layers/restore-top!       (fn [_ s] (swap! restored conj (:bookmark (last s))))
-                  agent/launch!             (fn [_] {:num-turns 1 :tool-calls [{:op :read}]})]
+                  agent/launch!             (launches/as-answer (fn [_] {:num-turns 1 :tool-calls [{:op :read}]}))]
       (let [e (is (thrown? clojure.lang.ExceptionInfo
                            ((:run stages/fix-stage)
                             {:config {:cwd "/w" :run-id "r1" :impl-session-id "impl-1"} :iter 1
@@ -3930,7 +3931,7 @@
                 layers/current-op        (fn [_] "0a1b2c3d")
                 layers/position-for-fix! (fn [& _] (throw (ex-info "the real problem" {:reason :stack-unmovable})))
                 layers/restore-top!      (fn [& _] (throw (ex-info "restore also failed" {})))
-                agent/launch!            (fn [_] {:num-turns 1 :tool-calls [{:op :read}]})]
+                agent/launch!            (launches/as-answer (fn [_] {:num-turns 1 :tool-calls [{:op :read}]}))]
     (let [e (is (thrown? clojure.lang.ExceptionInfo
                          ((:run stages/fix-stage)
                           {:config {:cwd "/w" :run-id "r1" :impl-session-id "impl-1"} :iter 1
@@ -4361,7 +4362,7 @@
                               :title "[P2] the lower layer reads an undefined name"}]}]
     (try
       (with-redefs [stages/session-stack (fn [cwd base] (layers/stack cwd "sess" base))
-                    agent/launch! (fn [m] (swap! launched conj m) {:num-turns 0})]
+                    agent/launch! (launches/as-answer (fn [m] (swap! launched conj m) {:num-turns 0}))]
         (let [reshaped ((:run stages/reshape-stage) ctx)
               out      ((:run stages/fix-stage) reshaped)]
           (is (= ["fold"] (mapv :outcome (:reshapes reshaped)))
@@ -4573,12 +4574,12 @@
   "A warden round answering `rulings` while the run holds one park under the
    handle \"h1\" — first raised as \"r1\" — and reviewers raised `aa11`."
   [rulings]
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
                                        :result-text (str "```json\n"
                                                          (json/generate-string
                                                           {:decision "continue" :reason "r"
                                                            :findings rulings})
-                                                         "\n```")})
+                                                         "\n```")}))
                 stages/discover-design-record (fn [_] nil)
                 stages/project+ws-from-cwd (fn [_] nil)]
     ((:run stages/warden-stage)
@@ -4640,7 +4641,7 @@
   (with-redefs [stages/session-stack (fn [& _] [])
                 layers/descends-from? (fn [_ _] false)
                 layers/resolve-rev (fn [_ _] "NOWREV")
-                agent/launch! (fn [_] (throw (ex-info "no fixer should launch" {})))]
+                agent/launch! (launches/as-answer (fn [_] (throw (ex-info "no fixer should launch" {}))))]
     (let [ctx ((:run stages/fix-stage)
                {:config {:cwd "/w" :run-id "r1"} :iter 2
                 :reviewed-at "THENREV"
@@ -4659,7 +4660,7 @@
   (with-redefs [stages/session-stack (fn [& _] two-layer-stack)
                 layers/descends-from? (fn [_ _] false)
                 layers/resolve-rev (fn [_ _] "NOWREV")
-                agent/launch! (fn [_] (throw (ex-info "no fixer should launch" {})))]
+                agent/launch! (launches/as-answer (fn [_] (throw (ex-info "no fixer should launch" {}))))]
     (let [ctx ((:run stages/fix-stage)
                {:config {:cwd "/w" :run-id "r1"} :iter 2
                 :reviewed-at "THENREV"
@@ -4678,7 +4679,7 @@
   ;; the review phase of the same round had seen both layers.
   (with-redefs [stages/session-stack (fn [& _] [])
                 layers/staleness (fn [_] {:since-op "aaa111"})
-                agent/launch! (fn [_] (throw (ex-info "no fixer should launch" {})))]
+                agent/launch! (launches/as-answer (fn [_] (throw (ex-info "no fixer should launch" {}))))]
     (let [ctx ((:run stages/fix-stage)
                {:config {:cwd "/w" :run-id "r1"} :iter 1 :reviewed-at "THENREV"
                 :toc [{:label "lower"} {:label "upper"}]
@@ -4695,7 +4696,7 @@
                    :description "rebase commit abc" :args "jj rebase -b explore/x -d main"}]]
     (with-redefs [stages/session-stack (fn [& _] two-layer-stack)
                   layers/staleness (fn [_] {:since-op "77aa00" :moved-by moved-by})
-                  agent/launch! (fn [_] (throw (ex-info "no fixer should launch" {})))]
+                  agent/launch! (launches/as-answer (fn [_] (throw (ex-info "no fixer should launch" {}))))]
       (let [ctx ((:run stages/fix-stage)
                  {:config {:cwd "/w" :run-id "r1"} :iter 2 :reviewed-at "THENREV"
                   :findings [{:id "aa11" :title "x" :disposition :fix :owner-layer "lower"}]})]
@@ -4736,7 +4737,7 @@
 (deftest a-round-whose-tree-did-not-move-fixes-normally
   (with-redefs [stages/session-stack (fn [& _] [])
                 layers/descends-from? (fn [_ _] true)
-                agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+                agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -4750,7 +4751,7 @@
   ;; round proceeds exactly as it did before there was a check.
   (with-redefs [stages/session-stack (fn [& _] [])
                 layers/descends-from? (fn [& _] (throw (ex-info "no jj here" {})))
-                agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+                agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -4765,7 +4766,7 @@
   (with-redefs [stages/session-stack (fn [& _] two-layer-stack)
                 layers/staleness (fn [_] {})
                 layers/descends-from? (fn [& _] (throw (ex-info "never asked" {})))
-                agent/launch! (fn [_] (throw (ex-info "no fixer should launch" {})))]
+                agent/launch! (launches/as-answer (fn [_] (throw (ex-info "no fixer should launch" {}))))]
     (let [ctx ((:run stages/fix-stage)
                {:config {:cwd "/w" :run-id "r1"} :iter 2 :reviewed-at nil
                 :findings [{:id "aa11" :title "x" :disposition :fix :owner-layer "lower"}]})]
@@ -4782,8 +4783,8 @@
   ;; the first thing that touches jj.
   (let [seen (atom [])]
     (with-redefs [stages/session-stack (fn [& _] two-layer-stack)
-                  agent/launch! (fn [_] (swap! seen conj :fixer)
-                                  {:num-turns 7 :tool-calls [{:op :read}] :result-text "fixed; suite green"})
+                  agent/launch! (launches/as-answer (fn [_] (swap! seen conj :fixer)
+                                  {:num-turns 7 :tool-calls [{:op :read}] :result-text "fixed; suite green"}))
                   jj/current-change-id (fn [_] "seatchange")
                   layers/working-copy-patch (fn [_ _] (swap! seen conj :patch) "+fixed\n")
                   layers/staleness (fn [_] (swap! seen conj :guard) nil)
@@ -4867,11 +4868,11 @@
     (try
       (with-redefs [core/nido-root (constantly (str (fs/path root "home")))
                     stages/session-stack (fn [cwd base] (layers/stack cwd "sess" base))
-                    agent/launch! (fn [{:keys [err-file]}]
+                    agent/launch! (launches/as-answer (fn [{:keys [err-file]}]
                                     (let [l (second (re-find #"fix-(.+)-round-" err-file))]
                                       (spit (str (fs/path work (str l ".txt"))) (str "fixed " l "\n"))
                                       (when (= "middle" l) (rewrite-main-from! elsewhere))
-                                      {:num-turns 19 :tool-calls [{:op :read}] :result-text (str "fixed " l "; suite green")}))]
+                                      {:num-turns 19 :tool-calls [{:op :read}] :result-text (str "fixed " l "; suite green")})))]
         (fs/create-dirs (cstate/run-dir "r1"))
         (let [out ((:run stages/fix-stage)
                    {:config {:cwd work :base "main" :run-id "r1"} :iter 1
@@ -5103,10 +5104,10 @@
   ;; reviewer that cannot go there. The warden holds the file lists; it is the
   ;; one reader that can place a named path in another layer.
   (let [captured (atom nil)]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
                                   {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"})
+                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       ((:run stages/warden-stage)
@@ -5175,9 +5176,9 @@
   ;; the reviewer, so the one reader that could change the remedy was the one
   ;; never shown that the last remedy had failed.
   (let [seen (atom nil)]
-    (with-redefs [agent/launch! (fn [opts]
+    (with-redefs [agent/launch! (launches/as-answer (fn [opts]
                                   (reset! seen (:first-message opts))
-                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "no"})
+                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "no"}))
                   stages/working-copy-dirty? (fn [_] false)
                   jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
       ((:run stages/fix-stage)
@@ -5196,9 +5197,9 @@
   ;; warden rules and the fixers run inside one round, and :history does not
   ;; hold the round until the fixes have landed.
   (let [seen (atom nil)]
-    (with-redefs [agent/launch! (fn [opts]
+    (with-redefs [agent/launch! (launches/as-answer (fn [opts]
                                   (reset! seen (:first-message opts))
-                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "no"})
+                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "no"}))
                   stages/working-copy-dirty? (fn [_] false)
                   jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
       ((:run stages/fix-stage)
@@ -5315,8 +5316,8 @@
   ;; :handed on the decline row for the same reason it is on a landed fix and on
   ;; an unattempted layer: the four lists are one account of every :fix ruling
   ;; the round held, and this was the row that named a layer and nothing else.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "the seam spans two layers"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "the seam spans two layers"}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -5328,8 +5329,8 @@
   ;; A fixer that changes nothing leaves the finding at :fix, so the round after
   ;; it re-derives the same repair from a fresh session and puts it to a warden
   ;; that has never read the refutation the last fixer spent its turns building.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "Datastar binds $ to one global root"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "Datastar binds $ to one global root"}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -5348,8 +5349,8 @@
   ;; byte-identical, so without this the round after re-reads the same patch
   ;; cold: one did, and returned `correct` on a P2 whose repair had been
   ;; written and refused twenty minutes earlier.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "added the digest to all five contracts"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "added the digest to all five contracts"}))
                 stages/working-copy-dirty? (fn [_] true)
                 stages/session-stack (fn [_ _] two-layer-stack)
                 jj/jj! (jj-scripted [["xuspsuww"] [] []])]
@@ -5573,7 +5574,7 @@
 (deftest a-fixer-that-never-ran-carries-no-argument
   ;; Zero turns is a no-show, not a refutation. Carried, it would tell the next
   ;; warden a fixer argued something nobody ever said.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 0 :result-error? false :result-text ""})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 0 :result-error? false :result-text ""}))
                 stages/working-copy-dirty? (fn [_] false)
                 jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
     (let [ctx ((:run stages/fix-stage)
@@ -5601,8 +5602,8 @@
   ;; decline branch alone, the second half of every such message was deleted —
   ;; one fixer reported that neither gate it was told to run could build a
   ;; classpath in that worktree, and it survived only in agent.log.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false
-                                       :result-text "fixed; bb lint:comments cannot resolve a private dep"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false
+                                       :result-text "fixed; bb lint:comments cannot resolve a private dep"}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (fn [& _] {:out "cid-1" :err "" :exit 0})]
     (let [ctx ((:run stages/fix-stage)
@@ -5614,7 +5615,7 @@
 (deftest a-silent-fixer-adds-no-empty-account
   ;; An empty string on the row reads as a fixer that was asked and said
   ;; nothing, which is not what a missing result-text means.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text ""})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text ""}))
                 stages/working-copy-dirty? (fn [_] true)
                 jj/jj! (fn [& _] {:out "cid-1" :err "" :exit 0})]
     (let [ctx ((:run stages/fix-stage)
@@ -5625,9 +5626,9 @@
 (deftest the-warden-reads-a-carried-decline-and-drops-it-once-it-has-answered
   (let [captured (atom nil)
         ruling "```json\n{\"decision\":\"stop\",\"reason\":\"r\",\"findings\":[{\"id\":\"aa11\",\"disposition\":\"declined\",\"because\":\"the bundle behaves as the fixer says\"}]}\n```"]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
-                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text ruling})
+                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text ruling}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       (let [ctx ((:run stages/warden-stage)
@@ -5648,9 +5649,9 @@
   ;; account for the layer existed while the refused row held 2.6 KB of one.
   (let [captured (atom nil)
         ruling "```json\n{\"decision\":\"continue\",\"reason\":\"r\",\"findings\":[{\"id\":\"aa11\",\"disposition\":\"fix\",\"because\":\"b\"}]}\n```"]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
-                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text ruling})
+                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text ruling}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       ((:run stages/warden-stage)
@@ -6398,8 +6399,8 @@
   ;; generates is thinking. The reviewers are codex and the warden answers in one
   ;; turn, so a model named here says nothing about how the branch was judged.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   lifecycle/session-from-cwd (fn [_] nil)
@@ -6411,8 +6412,8 @@
       (is (= ["sonnet" "sonnet"] (mapv :model @launches))
           "every fixer of the round, and nothing else in the loop")))
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   lifecycle/session-from-cwd (fn [_] nil)
@@ -6669,10 +6670,10 @@
   ;; arrived with no history, was ruled fix, and cost a fixer and a round before
   ;; the recurrence brake parked it again.
   (let [captured (atom nil)]
-    (with-redefs [agent/launch! (fn [{:keys [first-message]}]
+    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [first-message]}]
                                   (reset! captured first-message)
                                   {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
-                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"})
+                                   :result-text "```json\n{\"decision\":\"stop\",\"reason\":\"r\"}\n```"}))
                   stages/discover-design-record (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
       ((:run stages/warden-stage)
@@ -6695,9 +6696,9 @@
 
 (deftest a-warden-ruling-lands-on-an-inherited-row
   (letfn [(warden [json-findings]
-            (with-redefs [agent/launch! (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
+            (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 1 :tool-calls [{:op :read}] :result-error? false
                                                  :result-text (str "```json\n{\"decision\":\"continue\",\"reason\":\"r\",\"findings\":"
-                                                                   json-findings "}\n```")})
+                                                                   json-findings "}\n```")}))
                           stages/discover-design-record (fn [_] nil)
                           stages/project+ws-from-cwd (fn [_] nil)]
               ((:run stages/warden-stage)
@@ -6861,8 +6862,8 @@
                 {:decision "continue" :reason "one fix"
                  :findings [{:id "f1" :disposition "fix" :owner_layer "creation-step"
                              :because "caused in the creation step"}]})]
-    (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
-                                         :result-text (str "```json\n" answer "\n```")})
+    (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+                                         :result-text (str "```json\n" answer "\n```")}))
                   stages/discover-design-record (fn [_] nil)
                   stages/read-stance (fn [_] nil)
                   stages/project+ws-from-cwd (fn [_] nil)]
@@ -6981,8 +6982,8 @@
   ;; The escalation's parks are the question; a `fix` beside them is a defect the warden already
   ;; judged repairable alone. One ruled under a parked handle is the question's own subject.
   (let [launches (atom [])]
-    (with-redefs [agent/launch! (fn [m] (swap! launches conj m)
-                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"})
+    (with-redefs [agent/launch! (launches/as-answer (fn [m] (swap! launches conj m)
+                                  {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "done"}))
                   stages/working-copy-dirty? (fn [_] true)
                   stages/session-stack (fn [_ _] two-layer-stack)
                   jj/jj! (jj-scripted [[] []])]
@@ -7001,7 +7002,7 @@
 (deftest a-declined-repair-under-an-escalation-does-not-replace-it
   ;; A fixer saying no beside a design question leaves the question what the person is asked;
   ;; :fix-declined there would read as the whole story.
-  (with-redefs [agent/launch! (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "no"})
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-error? false :result-text "no"}))
                 stages/working-copy-dirty? (fn [_] false)
                 stages/session-stack (fn [_ _] two-layer-stack)
                 jj/jj! (jj-scripted [[] []])]
@@ -7219,14 +7220,14 @@
     (is (= ruled (:findings (stages/with-repair-history ruled class-swept-twice))))))
 
 (deftest the-warden-round-escalates-on-a-met-repair-history
-  (with-redefs [agent/launch! (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
+  (with-redefs [agent/launch! (launches/as-answer (fn [_] {:num-turns 3 :tool-calls [{:op :read}] :result-error? false
                                        :result-text (str "```json\n"
                                                          (json/generate-string
                                                           {:decision "continue" :reason "keep going"
                                                            :findings [{:id "h3" :disposition "fix"
                                                                        :sibling_of "h2" :sweep true}
                                                                       {:id "bb22" :disposition "fix"}]})
-                                                         "\n```")})
+                                                         "\n```")}))
                 stages/discover-design-record (fn [_] nil)
                 stages/project+ws-from-cwd (fn [_] nil)]
     (let [ctx ((:run stages/warden-stage)
@@ -7267,9 +7268,9 @@
   ;; one in the same files were, run after run, where a later round's defect
   ;; came from — and the fixer had never been shown the record.
   (let [seen (atom nil)]
-    (with-redefs [agent/launch! (fn [opts]
+    (with-redefs [agent/launch! (launches/as-answer (fn [opts]
                                   (reset! seen (:first-message opts))
-                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "no"})
+                                  {:num-turns 3 :tool-calls [{:op :read}] :result-error? false :result-text "no"}))
                   stages/working-copy-dirty? (fn [_] false)
                   jj/jj! (fn [& _] {:exit 0 :out "" :err ""})]
       ((:run stages/fix-stage)

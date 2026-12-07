@@ -7,6 +7,7 @@
    work plane and make it shallow."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.agent :as agent]
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.review.passes :as passes]
             [canvas.coordinator.record.state :refer [Path WorkstreamId]]
@@ -153,6 +154,13 @@
   (Operation loop-cmd
     "The `loop-cmd` entry point."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation as-review-job
+    "A review verb as a person runs it by hand, in no Job: a :review Job opened through job-client
+     under the workstream its cwd resolves, running the verb again as that Job's Attempt, so the
+     agents the review opens are Jobs that review's Job owns [judges-are-child-jobs]; run where
+     called inside a Job, or for a dry run."
+    {:signature [:=> [:catn [:task :string] [:args [:sequential :any]] [:run fn?]] :any]
+     :delegates [agent/launch!]})
   (Operation baseline-cmd*
     "Verify a baseline against the code, and keep correcting it until the code stops refuting it.
      `:seq` names WHICH baseline; the newest by default."

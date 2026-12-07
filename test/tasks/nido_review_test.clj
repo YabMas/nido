@@ -1,5 +1,6 @@
 (ns tasks.nido-review-test
   (:require
+   [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
@@ -952,7 +953,7 @@
                                   (assoc :control :continue
                                          :warden {:decision :continue
                                                   :standing [{:what "a continuation's transcript basis grows without bound"}]})))}]
-    (with-redefs [agent/launch!        (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done\nUNREPAIRED none"})
+    (with-redefs [agent/launch!        (launches/as-answer (fn [_] {:num-turns 4 :tool-calls [{:op :read}] :result-text "done\nUNREPAIRED none"}))
                   stages/session-stack (fn [_ _] [{:bookmark "s--lower" :slug "lower"}
                                                   {:bookmark "s--middle" :slug "middle"}
                                                   {:bookmark "s--upper" :slug "upper"}])

@@ -41,6 +41,15 @@
                                          (assoc :watcher ws
                                                 :running-sources
                                                 (vec (sort (get-in c [:states d/sources-stream :running-sources]))))))
+          ;; It runs no dispatcher and holds no catalogue, so a client Job it opens is admitted in
+          ;; the same commit — the daemon's dispatcher would admit it once its Requests fit, and
+          ;; its opener waits on that.
+          [st' evs] (reduce (fn [[s es] {:keys [event job at]}]
+                              (if (= :job-opened event)
+                                (let [[s' more] (d/step s {:command :admit-job :job job :now at})]
+                                  [s' (into es more)])
+                                [s es]))
+                            [st' (vec evs)] evs)
           o (if refused {:refused refused} {:events (vec evs)})]
       [(cond-> (assoc-in c [:outcomes key] o)
          (seq evs) (-> (assoc-in [:states ws] st')

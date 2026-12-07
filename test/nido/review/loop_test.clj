@@ -922,7 +922,7 @@
 
 (deftest every-launch-in-a-round-sees-what-set-the-run-s-deadline
   (let [seen (atom nil)
-        pipe [(stage :review (fn [c] (reset! seen nido.coordinator.agent/*deadline-source*)
+        pipe [(stage :review (fn [c] (reset! seen launch/*deadline-source*)
                                (assoc c :control :stop)))]]
     (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 60000 :wall-clock-source :turn-deadline})
     (is (= :turn-deadline @seen))
@@ -952,7 +952,7 @@
 
 (deftest every-launch-in-a-round-sees-the-run-s-deadline
   (let [seen (atom nil)
-        pipe [(stage :review (fn [c] (reset! seen nido.coordinator.agent/*deadline-ms*)
+        pipe [(stage :review (fn [c] (reset! seen launch/*deadline-ms*)
                                (assoc c :control :stop)))]]
     (run-loop {:run-id "r1" :pipeline pipe :wall-clock-ms 60000})
     (is (some? @seen))

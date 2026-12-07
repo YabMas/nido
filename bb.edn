@@ -830,13 +830,15 @@
   nido:review:loop
   {:requires ([tasks.nido-review :as nido-review])
    :doc "Run the review loop on the session's branch diff. Runs until it converges/stops progressing unless capped. The reviewer is codex unless :reviewer or the project's :reviewer in projects.edn names claude; a codex out of quota hands its reviews to claude opus. [:base main] [:max-iters <n>] [:cwd <dir>] [:dry-run? false] [:fixer-model sonnet|opus|<full name>] [:reviewer codex|claude] [:ignore-unavailable? true] — refused for five minutes after a run on the same reviewer ended reviewer-unavailable, unless :ignore-unavailable?"
-   :task (System/exit (nido-review/exit-code
-                        (apply nido-review/loop-cmd *command-line-args*)))}
+   :task (nido-review/as-review-job "nido:review:loop" *command-line-args*
+                                    (fn [] (System/exit (nido-review/exit-code
+                                                         (apply nido-review/loop-cmd *command-line-args*)))))}
 
   nido:review:baseline
   {:requires ([tasks.nido-review :as nido-review])
    :doc "Loop the baseline round: judge the survey against the code, amend it, repeat until it holds. Uncapped unless :max-iters. :seq names WHICH survey when the workstream holds more than one; the default is the newest. The survey is judged at the revision it was surveyed at (:surveyed-at, stamped at append; main's fork point, with a warning, when it names none), and refused when jj cannot produce it, unless :code-cwd names another tree. [:cwd <dir>] [:code-cwd <dir>] [:seq <n>] [:max-iters <n>] [:budget 30m] [:dry-run? true] [:reviewer codex|claude]"
-   :task (apply nido-review/baseline-cmd *command-line-args*)}
+   :task (nido-review/as-review-job "nido:review:baseline" *command-line-args*
+                                    (fn [] (apply nido-review/baseline-cmd *command-line-args*)))}
 
   nido:review:trend
   {:requires ([tasks.nido-trend :as nido-trend])
@@ -896,7 +898,8 @@
   nido:review:amend:append
   {:requires ([tasks.nido-review :as nido-review])
    :doc "Append the answer an amend-touched-code stop left unappended, verbatim — the loop's citation and ledger checks, its weakenings printed — then run the round again from it. Refuses when the ledger already holds a newer record of the kind. :run <run-id> [:max-iters <n>] [:budget 30m] [:reviewer codex|claude]"
-   :task (apply nido-review/amend-append-cmd *command-line-args*)}
+   :task (nido-review/as-review-job "nido:review:amend:append" *command-line-args*
+                                    (fn [] (apply nido-review/amend-append-cmd *command-line-args*)))}
 
   nido:review:analysis:backfill
   {:requires ([tasks.nido-review :as nido-review])
@@ -906,7 +909,8 @@
   nido:review:design
   {:requires ([tasks.nido-review :as nido-review])
    :doc "Loop the decision round over the latest design record: derive, amend, re-survey if the premise is wrong, escalate only the ask. The design is judged at the revision its cited baseline was surveyed at (main's fork point, with a warning, when it names none) under the worktree's canvas/, and refused when jj cannot produce it, unless :code-cwd names another tree. [:cwd <dir>] [:code-cwd <dir>] [:max-iters <n>] [:budget 30m] [:dry-run? true] [:reviewer codex|claude]"
-   :task (apply nido-review/design-cmd *command-line-args*)}
+   :task (nido-review/as-review-job "nido:review:design" *command-line-args*
+                                    (fn [] (apply nido-review/design-cmd *command-line-args*)))}
 
   nido:commit:gate
   {:requires ([tasks.nido-commit-gate :as nido-commit-gate])
