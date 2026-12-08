@@ -4,6 +4,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.metrology.sample :as sample]
             [canvas.metrology.store :as store]
+            [canvas.coordinator.record.operator-day :as operator-day]
             [fukan.common.typing.malli]))
 
 (Module daemon-collector
@@ -11,12 +12,19 @@
 
    HIDES the cadence of each pass, that passes run on a thread of their own beside the intake
    loop, and that a pass that throws or overruns costs only its own sample. Whether this clutch
-   runs the :agents pass it asks the store's agents-clutch?."
+   runs the :agents pass it asks the store's agents-clutch?. Beside the passes it accounts the
+   operator chat's finished days, hourly [operator-day-row]."
   (Operation collect!
     "Run one pass: sample it and append the pass — its kind, time, coverage and points — or, for a
      pass sample! answers failed, append nothing. The store holds its minute open while it reads, up to a deadline."
     {:signature [:=> [:catn [:pass :keyword] [:now :int] [:opts :map]] :any]
      :delegates [store/holding-open sample/sample! store/downsample!]})
+  (Operation account-operator-days!
+    "Account each of the last seven finished UTC days whose operator row the core does not hold:
+     what each conversation run in this clutch's operator directory spent that day. Answers the
+     days committed, or why the core could not say which it holds."
+    {:signature [:=> [:catn [:now :int]] :any]
+     :delegates [operator-day/accounted operator-day/account! sample/dir-conversations]})
   (Operation start!
     "Start the collector on its own thread; answers a function that stops it."
     {:signature [:=> [:catn [:opts :map]] :any]

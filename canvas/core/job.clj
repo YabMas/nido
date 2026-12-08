@@ -66,9 +66,8 @@
 
 (Kind JobType
   "A kind of work with a static goal: its input and output schemas, its executor (agent, command,
-   service bring-up, a session service, or the person), its default Timeouts and Requests, and the Enclosure drivers
-   it may run under. A Dispose JobType's :input is core-recipe's DisposeInput, whose :transitions
-   are the closed set its output must name one of.
+   a session service, or the person), its default Timeouts and Requests, and the Enclosure drivers
+   it may run under.
 
    A :person Job runs no Attempt: it is Held from the moment it is admitted until the person
    answers, and their answer, validated against :output, is its output.
@@ -85,7 +84,7 @@
    [:map {:closed true}
     [:name :keyword]
     [:input :any] [:output :any]
-    [:executor [:enum :agent :command :bring-up :person]]
+    [:executor [:enum :agent :command :person]]
     [:timeouts BoundedTimeouts]
     [:requests [:vector Request]]
     [:enclosures [:vector :keyword]]]
@@ -184,32 +183,55 @@
   [:map {:closed true} [:name :string] [:scope [:enum :machine :clutch]] [:capacity :int]
    [:held-by [:enum :job :unit-of-work :workstream]]])
 
+(Kind Tokens
+  "Tokens by model, then kind."
+  [:map-of :string [:map-of :keyword :int]])
+
 (Kind AccountingRow
-  "One of two alternatives, told apart by which identity it names: a terminal Job's row, naming
-   the Job under :job with its JobType's name as :type (never :session), or a downed Session's
-   row, naming the Session under :session with :type :session — its chat's tokens, since each of its
-   services is a Job with a row of its own. Either carries: owner chain,
-   Recipe stage, requests, queue wait (opened to its first Attempt running — pending and starved
-   together) and, within it, starved time, held and running milliseconds, Attempts, terminal
-   outcome, tokens by model and kind, and peak memory, CPU and I/O where its Enclosure driver
-   measured them, each marked partial where it could not. This is the value core-job's
-   accounting-row and session-row return; how the store persists it is the store's."
+  "One of three alternatives, told apart by which identity it names: a terminal Job's row, naming
+   the Job under :job with its JobType's name as :type (never :session or :operator); a downed
+   Session's row, naming the Session under :session with :type :session — its chat, since each of
+   its services is a Job with a row of its own; or an operator day's row, naming its clutch under
+   :operator and the UTC day under :day with :type :operator — the conversations a person ran in
+   its clutch's operator Enclosure that day. Each carries its owner chain and :conversations, each
+   agent conversation it metered with that conversation's Tokens; a Job's and a Session's also
+   requests, queue wait (opened to its first Attempt running — pending and starved together) and,
+   within it, starved time, held and running milliseconds, Attempts, terminal outcome, and peak
+   memory, CPU and I/O where its Enclosure driver measured them, each marked partial where it
+   could not. A Job's also names the Enclosure each Attempt ran in, its Recipe stage, the trigger
+   whose fire opened the UnitOfWork it served, and — for a Job a review loop opened — that loop,
+   its round, the review role it ran as and which attempt it was. These are the facts knowable
+   only when the row is folded; everything a reader derives besides — the project, a loop's
+   terminal status — it derives at read [accounting-is-the-read]. A row folded before rows named
+   their conversations carries :tokens in their place. This is the value core-job's
+   accounting-row, session-row and operator-row return, and metered-row amends; how the store
+   persists it is the store's."
   [:or
    [:map {:closed true}
-    [:job :string] [:type [:and :keyword [:not= :session]]] [:owners [:vector Owner]]
+    [:job :string] [:type [:and :keyword [:not= :session] [:not= :operator]]] [:owners [:vector Owner]]
+    [:conversations {:optional true} [:map-of :string Tokens]]
+    [:tokens {:optional true} Tokens]
+    [:enclosures {:optional true} [:vector :string]]
+    [:trigger {:optional true} :string]
+    [:review {:optional true}
+     [:map {:closed true} [:loop :string] [:round :int] [:role :keyword]
+      [:attempt [:enum :first :retry :relaunch :stand-in]]]]
     [:stage {:optional true} :keyword]
     [:outcome TerminalState]
     [:requests [:vector Request]]
     [:queue-ms :int] [:starved-ms :int] [:held-ms :int] [:running-ms :int] [:attempts :int]
-    [:tokens [:map-of :string [:map-of :keyword :int]]]
     [:usage [:map-of :keyword [:map [:value [:maybe :int]] [:partial :boolean]]]]]
    [:map {:closed true}
     [:session :string] [:type [:= :session]] [:owners [:vector Owner]]
-    [:stage {:optional true} :keyword]
+    [:conversations {:optional true} [:map-of :string Tokens]]
+    [:tokens {:optional true} Tokens]
     [:outcome TerminalState]
     [:requests [:vector Request]]
     [:queue-ms :int] [:starved-ms :int] [:held-ms :int] [:running-ms :int] [:attempts :int]
-    [:tokens [:map-of :string [:map-of :keyword :int]]]
+    [:usage [:map-of :keyword [:map [:value [:maybe :int]] [:partial :boolean]]]]]
+   [:map {:closed true}
+    [:operator :string] [:day :string] [:type [:= :operator]] [:owners [:vector Owner]]
+    [:conversations [:map-of :string Tokens]]
     [:usage [:map-of :keyword [:map [:value [:maybe :int]] [:partial :boolean]]]]]])
 
 (Kind UnitOfWork
@@ -222,13 +244,13 @@
 (Module core-job
   "The Job's rules, pure: which transitions of JobState are legal and what each requires, whether
    a Job's Requests fit what the catalogue has free, which Timeout has run out, a JobType's
-   memory Request from its measured rows, and the one AccountingRow a terminal Job or a downed
-   Session yields.
+   memory Request from its measured rows, and the one AccountingRow a terminal Job, a downed
+   Session or an operator day yields.
 
    HIDES the transition table of JobState — which state a launch Outcome, with what its executor
    reports, moves a Job to — the fit computation over the catalogue, the measured Request, and
    how an AccountingRow is folded from Attempts and an Enclosure's measurements."
-  {:child [Owner JobState TerminalState BoundedTimeouts ServiceLifetime Timeouts Request JobType Launcher Binding Attempt Admission Job Pipeline Resource AccountingRow UnitOfWork]}
+  {:child [Owner JobState TerminalState BoundedTimeouts ServiceLifetime Timeouts Request JobType Launcher Binding Attempt Admission Job Pipeline Resource Tokens AccountingRow UnitOfWork]}
   (Operation transition
     "A Job moved by an event to its next state, or a refusal naming why the move is illegal."
     {:signature [:=> [:catn [:job Job] [:event :map]] [:or Job [:map [:refused :keyword]]]]})
@@ -244,8 +266,25 @@
     {:signature [:=> [:catn [:job Job] [:now :int]]
                  [:maybe [:enum :schedule-to-start :budget]]]})
   (Operation accounting-row
-    "The one AccountingRow of a terminal Job."
+    "The one AccountingRow of a terminal Job, folded from its record and the meter of every
+     Attempt whose end was reported [every-attempt-is-metered], with the owner chain, starved time,
+     trigger and review loop the core hands it."
     {:signature [:=> [:catn [:job Job] [:measured :map]] AccountingRow]})
+  (Operation conversation-key
+    "The conversation an Attempt's meter is counted under on a row: the one its executor recorded,
+     else <job>/<n>."
+    {:signature [:=> [:catn [:job :string] [:meter :map]] :string]})
+  (Operation conversations
+    "A Job's Attempt meters' tokens by the conversation each is counted under."
+    {:signature [:=> [:catn [:job :string] [:meters [:sequential :map]]] :map]})
+  (Operation row-tokens
+    "What a row spent, by model and kind: its conversations' tokens summed, with the :tokens of a
+     row folded before rows named conversations."
+    {:signature [:=> [:catn [:row :map]] :map]})
+  (Operation metered-row
+    "A row amended by an Attempt metered after it was folded: the meter's tokens added under its
+     conversation, its usage the larger."
+    {:signature [:=> [:catn [:row AccountingRow] [:amendment :map]] AccountingRow]})
   (Operation measured-request
     "A JobType's memory Request, given its AccountingRows of the last fourteen days, which the
      dispatcher reads from committed state: the 95th-percentile measured peak once five rows
@@ -253,5 +292,10 @@
     {:signature [:=> [:catn [:job-type JobType] [:rows [:vector AccountingRow]]] Request]})
   (Operation session-row
     "The one AccountingRow of a Session's Enclosure, folded when a down of the Session is
-     committed: what its chat was metered at."
-    {:signature [:=> [:catn [:session :string] [:owners [:vector Owner]] [:measured :map]] AccountingRow]}))
+     committed: what its chat's conversations were metered at."
+    {:signature [:=> [:catn [:session :string] [:owners [:vector Owner]] [:measured :map]] AccountingRow]})
+  (Operation operator-row
+    "The one AccountingRow of a clutch's operator Enclosure for a finished UTC day, committed by
+     the collector's :operator-days pass [operator-day-row]: what each conversation run in it that
+     day spent."
+    {:signature [:=> [:catn [:clutch :string] [:day :string] [:measured :map]] AccountingRow]}))

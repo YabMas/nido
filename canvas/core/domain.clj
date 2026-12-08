@@ -5,7 +5,6 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.job :as job]
-            [canvas.core.recipe :as recipe]
             [fukan.common.typing.malli]))
 
 (Kind Watch
@@ -43,7 +42,7 @@
    HIDES how a command against current state becomes events or a refusal and how events fold into
    state, so that an illegal state (an open ask whose Job is not Held, a workstream landed before
    its UnitOfWorks) has no command that produces it. A Job's transitions and whether its Requests
-   fit it takes from core-job, and a UnitOfWork's next stage from core-recipe's advance; it holds
+   fit it takes from core-job; it holds
    neither rule. A workstream's identity and its ledger of work records are part of its state: an
    entry is appended only after the seq its author read, so a ledger that moved under an author
    refuses the append rather than numbering past it.
@@ -63,7 +62,7 @@
      why, which changes nothing."
     {:signature [:=> [:catn [:state :map] [:command :map]]
                  [:or [:map [:events [:vector :map]]] [:map [:refused :map]]]]
-     :delegates [job/transition job/fits? recipe/advance]})
+     :delegates [job/transition job/fits?]})
   (Operation ask-problems
     "The question-form problems of an ask's content — its question and each entry of its questions
      — each an instruction naming its field; none when every question is well formed."
@@ -121,6 +120,16 @@
   (Operation stuck-attempt
     "The workstream's stuck Attempt, or nothing: the one reading every stuck mark comes from."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
+  (Operation live-enclosures
+    "Every Enclosure an Attempt of a stream's not-yet-ended Jobs recorded, with its Job, JobType and
+     owner chain read by the rules a Job's AccountingRow is folded by: what the store's and the
+     in-process core's enclosures read answer for a live Job."
+    {:signature [:=> [:catn [:ws :string] [:state :map]] [:sequential :map]]})
+  (Operation session-up-since
+    "When the Session whose stream state it is last came up — its first service Job opened after
+     its previous down — or nil: the one reading its row's up time and its chat's metering window
+     are both taken from."
+    {:signature [:=> [:catn [:state :map]] [:maybe :int]]})
   (Operation violations
     "Every invariant a state breaks, as data; empty when the state is legal."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})

@@ -22,8 +22,8 @@
      platform-launch's start-service! in a :session Enclosure of its own, never a :job one; that
      Job is opened through job-client by the composition-root program bringing the Session up and
      handed in admitted. A service that makes its Session's database in a project-wide cluster
-     Sessions share — shared-mode :postgresql and :test-pg — is set up by the Session's bring-up
-     Job, and the cluster, the project's and no Session's, runs in a :session Enclosure of its own
+     Sessions share — shared-mode :postgresql and :test-pg — is set up by the Session's bring-up,
+     and the cluster, the project's and no Session's, runs in a :session Enclosure of its own
      owned by its clutch's :operator Owner; where the systemd driver encloses, that class places it
      in nido-sessions.slice at oom_score_adj 200 with no memory cap."
     {:signature [:=> [:catn [:service-def :map] [:ctx :map] [:opts :any]] :map]

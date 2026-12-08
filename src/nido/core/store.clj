@@ -48,6 +48,7 @@
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
             [nido.core.domain :as d]
+            [nido.core.job :as job]
             [nido.platform.clutch :as clutch])
   (:import [java.sql Connection]))
 
@@ -380,15 +381,22 @@
 
 (defn- insert-accounting!
   "Keep the AccountingRow event `e`, committed at position `pos` of stream `ws`, carries — a Job's
-   under its id, a Session's down under the position — and nothing for any other event."
+   under its id, a Session's down under the position — or apply a :job-metered to the row of its
+   Job (`nido.core.job/metered-row`); nothing for any other event."
   [c home ws pos e]
-  (when-let [ref (case (:event e)
-                   :job-accounted     (:job e)
-                   :session-accounted (str "down/" pos)
-                   nil)]
-    (jdbc/execute! c ["INSERT OR IGNORE INTO accounting(ws,ref,type,ended_at,data) VALUES (?,?,?,?,?)"
-                      ws ref (name (get-in e [:row :type])) (or (:at e) (:ended-at e) 0)
-                      (enc home (:row e))])))
+  (if (= :job-metered (:event e))
+    (when-let [{:keys [data]} (jdbc/execute-one! c ["SELECT data FROM accounting WHERE ws = ? AND ref = ?" ws (:job e)]
+                                                 {:builder-fn rs/as-unqualified-lower-maps})]
+      (jdbc/execute! c ["UPDATE accounting SET data = ? WHERE ws = ? AND ref = ?"
+                        (enc home (job/metered-row (dec* home data) e)) ws (:job e)]))
+    (when-let [ref (case (:event e)
+                     :job-accounted          (:job e)
+                     :session-accounted      (str "down/" pos)
+                     :operator-day-accounted (str "day/" (:day e))
+                     nil)]
+      (jdbc/execute! c ["INSERT OR IGNORE INTO accounting(ws,ref,type,ended_at,data) VALUES (?,?,?,?,?)"
+                        ws ref (name (get-in e [:row :type])) (or (:at e) (:ended-at e) 0)
+                        (enc home (:row e))]))))
 
 (defn- store-version [c]
   (:user_version (jdbc/execute-one! c ["PRAGMA user_version"] {:builder-fn rs/as-unqualified-lower-maps})))
@@ -931,11 +939,13 @@
 (defn ^{:malli/schema [:=> [:cat :map :int :int [:? [:maybe :string]]] [:vector :map]]} accounting
   "Every AccountingRow the core folded whose Job or Session ended in [from, to) — of streams whose
    key starts with `prefix` where one is given — oldest first, each the row with :ws, its stream's
-   key, and :ended-at."
+   key, and :ended-at. The key, and every stream an owner chain names, read in today's form
+   (`current-key`): a row keeps the key its stream had when it was folded."
   ([store from to] (accounting store from to nil))
   ([store from to prefix]
-   (let [home (:home store)]
-     (mapv (fn [{:keys [ws ended_at data]}] (assoc (dec* home data) :ws ws :ended-at ended_at))
+   (let [home (:home store)
+         today (fn [row] (update row :owners (fn [os] (mapv #(cond-> % (string? (:id %)) (update :id current-key)) os))))]
+     (mapv (fn [{:keys [ws ended_at data]}] (assoc (today (dec* home data)) :ws (current-key ws) :ended-at ended_at))
            (jdbc/execute! (:conn store)
                           (cond-> [(str "SELECT ws, ended_at, data FROM accounting WHERE ended_at >= ? AND ended_at < ?"
                                         (when prefix " AND substr(ws, 1, ?) = ?")
@@ -943,6 +953,29 @@
                                    from to]
                             prefix (conj (count prefix) prefix))
                           {:builder-fn rs/as-unqualified-lower-maps})))))
+
+(defn ^{:malli/schema [:=> [:cat :map :int :int] [:vector :map]]} enclosures
+  "Every Enclosure an Attempt recorded whose Job is live now or ended in [from, to), each as
+   {:enclosure id :ws its stream's key :job :type :owners [:ended-at]} — :ended-at absent while its
+   Job runs. Ended ones are read from the AccountingRows (`accounting`), which name their Attempts'
+   Enclosures; live ones from the states of the streams the jobs table holds a Job running, asked
+   or resolved on — so a read costs the span's rows and the live streams' states, never a scan of
+   every stream. Keys and owner chains in today's form."
+  [store from to]
+  (let [today (fn [os] (mapv #(cond-> % (string? (:id %)) (update :id current-key)) os))
+        ended (for [{:keys [job type owners ws ended-at] :as r} (accounting store from to)
+                    :when job
+                    enc (:enclosures r)]
+                {:enclosure enc :ws ws :job job :type type :owners owners :ended-at ended-at})
+        live  (for [{:keys [ws pos]} (jdbc/execute! (:conn store)
+                                                    ["SELECT DISTINCT w.ws, w.pos FROM jobs j JOIN workstreams w ON w.ws = j.ws
+                                                      WHERE j.status IN ('running','asked','resolved') ORDER BY w.ws"]
+                                                    {:builder-fn rs/as-unqualified-lower-maps})
+                    :let [st (parsed-state store ws pos)]
+                    :when st
+                    e (d/live-enclosures (current-key ws) st)]
+                (update e :owners today))]
+    (vec (concat ended live))))
 
 ;; ── moving a project group between stores ────────────────────────────────────
 

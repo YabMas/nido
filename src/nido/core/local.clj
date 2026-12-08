@@ -8,6 +8,7 @@
    that ends takes its core with it. Never installed in a process that serves a person."
   (:require [clojure.string :as str]
             [nido.core.domain :as d]
+            [nido.core.job :as job]
             [nido.platform.core :as core]))
 
 (defonce ^:private cores
@@ -22,10 +23,17 @@
   (for [{:keys [event record seq]} evs :when (= :record-appended event)] (assoc record :seq seq)))
 
 (defn- kept-rows
-  "The AccountingRows `evs` of stream `ws` carry, as the store keeps them (`nido.core.store/accounting`)."
-  [ws evs]
-  (for [{:keys [event row at]} evs :when (#{:job-accounted :session-accounted} event)]
-    (assoc row :ws ws :ended-at (or at 0))))
+  "`rows` with the AccountingRows `evs` of stream `ws` carry, as the store keeps them
+   (`nido.core.store/accounting`): each new row added, and each :job-metered applied to the row of
+   its Job (`nido.core.job/metered-row`)."
+  [rows ws evs]
+  (reduce (fn [rows {:keys [event row at job] :as e}]
+            (case event
+              (:job-accounted :session-accounted :operator-day-accounted)
+              (conj rows (assoc row :ws ws :ended-at (or at 0)))
+              :job-metered (mapv #(if (and (= ws (:ws %)) (= job (:job %))) (job/metered-row % e) %) rows)
+              rows))
+          (vec rows) evs))
 
 (defn- records-in [rs {:keys [from to kinds]}]
   (let [ks (some-> kinds set)]
@@ -64,7 +72,7 @@
                                                    :when (= :entry-appended event)]
                                                [[ws (:seq row)] content]))
                        (update-in [:records ws] (fnil into []) (kept-records evs))
-                       (update :accounting (fnil into []) (kept-rows ws evs))))
+                       (update :accounting kept-rows ws evs)))
        o])))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]} answer
@@ -125,6 +133,14 @@
                                          (< (:ended-at %) (or (:to req) Long/MAX_VALUE))
                                          (str/starts-with? (:ws %) (str (:prefix req))))
                                    (:accounting (c)))}
+      :enclosures  {:enclosures (vec (concat
+                                      (for [{:keys [job type owners ws ended-at] :as r} (:accounting (c))
+                                            :when (and job (>= ended-at (:from req)) (< ended-at (:to req)))
+                                            enc (:enclosures r)]
+                                        {:enclosure enc :ws ws :job job :type type :owners owners :ended-at ended-at})
+                                      (for [[ws st] (sort-by key (:states (c)))
+                                            e (d/live-enclosures ws st)]
+                                        e)))}
       {:error :unknown-op :op (:op req)})))
 
 (defn ^{:malli/schema [:=> [:cat :string :any [:? [:map-of :int :string]]] :nil]} put!

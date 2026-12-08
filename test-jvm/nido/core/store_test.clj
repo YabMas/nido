@@ -456,6 +456,31 @@
             "a second conductor Job is still refused")
         (finally (store/close s))))))
 
+(deftest every-enclosure-an-attempt-recorded-is-read-live-or-ended
+  (with-store [s]
+    (let [ws "nido/ws-1"
+          owner {:kind :workstream :id ws}
+          step! (fn [k c] (let [before (store/state s ws)
+                                [state events] (d/step before (assoc c :stream ws))]
+                            (store/commit! s [{:key k :ws ws :events (vec events) :state state :outcome {}}])))
+          attempt! (fn [k job enc now] (step! k {:command :record-attempt :job job :attempt 1 :enclosure enc
+                                                 :bound {:launcher {:pid 1}} :now now}))]
+      (step! "c" {:command :create-workstream :identity {:project :nido :created-at "t"}})
+      (step! "o1" {:command :open-job :job "a" :type :review-judge :owner owner :budget-ms 60000 :spec {} :now 1000})
+      (step! "a1" {:command :admit-job :job "a" :now 1100})
+      (attempt! "r1" "a" "enc-a" 1150)
+      (step! "o2" {:command :open-job :job "b" :type :land :owner {:kind :job :id "a"} :budget-ms 60000 :spec {} :now 1200})
+      (step! "a2" {:command :admit-job :job "b" :now 1300})
+      (attempt! "r2" "b" "enc-b" 1350)
+      (is (= [{:enclosure "enc-a" :ws ws :job "a" :type :review-judge :owners [owner]}
+              {:enclosure "enc-b" :ws ws :job "b" :type :land :owners [{:kind :job :id "a"} owner]}]
+             (store/enclosures s 5000 6000))
+          "a live Job's, whatever the span: its owner chain as its row will carry it")
+      (step! "e1" {:command :record-outcome :job "a" :attempt 1 :outcome :failed :now 2000})
+      (is (= #{["enc-a" 2000] ["enc-b" 2000]} (set (map (juxt :enclosure :ended-at) (store/enclosures s 0 3000))))
+          "an ended Job's, read from its AccountingRow: its owner's end cancelled the other")
+      (is (empty? (store/enclosures s 2001 3000)) "none live, none ended in the span"))))
+
 (deftest every-accounting-row-is-kept-with-the-event-that-carries-it
   (with-store [s]
     (let [ws "nido/ws-1"
@@ -474,9 +499,20 @@
       (let [[row :as rows] (store/accounting s 0 Long/MAX_VALUE)]
         (is (= 1 (count rows)))
         (is (= {:job "a" :type :review-judge :outcome :failed :ws ws :ended-at 2000 :owners [owner]
-                :tokens {"m" {:output 4}}}
-               (select-keys row [:job :type :outcome :ws :ended-at :owners :tokens]))))
-      (is (empty? (store/accounting s 2001 Long/MAX_VALUE)) "read by when it ended")
+                :conversations {"a/1" {"m" {:output 4}}}}
+               (select-keys row [:job :type :outcome :ws :ended-at :owners :conversations]))))
+      (testing "a meter that arrives after the row amends the one row the store keeps"
+        (step! "o3" {:command :open-job :job "c" :type :review-judge :owner {:kind :job :id "b"}
+                     :budget-ms 60000 :spec {} :now 1200})
+        (step! "a3" {:command :admit-job :job "c" :now 1300})
+        (step! "e2" {:command :record-outcome :job "b" :attempt 1 :outcome :failed :now 2500})
+        (let [c-row #(first (filter (fn [r] (= "c" (:job r))) (store/accounting s 0 Long/MAX_VALUE)))]
+          (is (= {} (:conversations (c-row))) "its owner's end cancelled it, its process still running")
+          (step! "x1" {:command :record-outcome :job "c" :attempt 1 :outcome :failed :now 3000
+                       :measured {:conversation "conv-c" :tokens {"m" {:input 7}}}})
+          (is (= {"conv-c" {"m" {:input 7}}} (:conversations (c-row))))
+          (is (= 3 (count (store/accounting s 0 Long/MAX_VALUE))) "still one row per Job")))
+      (is (empty? (store/accounting s 2001 2500)) "read by when it ended")
       (is (empty? (store/accounting s 0 Long/MAX_VALUE "fukan/")) "and by its stream's key")
       (testing "two client Jobs ran in one stream beside each other"
-        (is (= :running (get-in (store/state s ws) [:jobs "b" :status])))))))
+        (is (= :failed (get-in (store/state s ws) [:jobs "b" :status])))))))

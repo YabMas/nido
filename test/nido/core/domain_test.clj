@@ -1414,16 +1414,73 @@
         rows (into {} (map (juxt :job :row)) (accounted es))]
     (is (= #{"p" "c"} (set (keys rows))) "the Job, and the child its end cancelled, each once")
     (is (= {:job "p" :type :review-judge :outcome :failed :attempts 1
-            :tokens {"claude-x" {:input 10 :output 5}} :usage {:mem-peak {:value 7 :partial false}}}
-           (select-keys (rows "p") [:job :type :outcome :attempts :tokens :usage]))
-        "the command's measurements are the ended Job's")
+            :conversations {"p/1" {"claude-x" {:input 10 :output 5}}} :usage {:mem-peak {:value 7 :partial false}}}
+           (select-keys (rows "p") [:job :type :outcome :attempts :conversations :usage]))
+        "the command's measurements are the ended Attempt's, under the name of an Attempt that recorded no conversation")
+    (is (= {"claude-x" {:input 10 :output 5}} (job/row-tokens (rows "p"))))
     (is (= [ws-owner] (:owners (rows "p"))))
     (is (= [{:kind :job :id "p"} ws-owner] (:owners (rows "c"))) "a child's owner chain runs up to its stream's")
-    (is (= {} (:tokens (rows "c"))) "a Job cancelled beside it carries what the core alone knows")
+    (is (= {} (:conversations (rows "c"))) "a Job cancelled beside it carries what the core alone knows")
     (is (= 3999 (:running-ms (rows "p"))) "admitted at 1001, ended at 5000")
     (testing "a Job already terminal is never accounted again"
       (let [[_ es3] (d/step s2 {:command :record-outcome :job "p" :attempt 1 :outcome :failed :now 6000})]
         (is (empty? (accounted es3)))))))
+
+(deftest every-attempts-meter-is-on-the-row-by-its-conversation
+  (let [s (steps (opened-admitted "j")
+                 [{:command :record-attempt :job "j" :attempt 1 :enclosure "e1" :now 1100 :bound {:launcher {:pid 1}}
+                   :executor-state {:conversation "conv-a"}}])
+        [s2 es] (d/step s {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 3000
+                           :measured {:tokens {"m" {:input 4}} :usage {:mem-peak {:value 9 :partial false}}}})
+        row (:row (first (accounted es)))]
+    (is (= [:job-ended :attempt-metered :job-accounted] (mapv :event es)))
+    (is (= {"conv-a" {"m" {:input 4}}} (:conversations row))
+        "counted under the conversation its executor recorded")
+    (is (= {:mem-peak {:value 9 :partial false}} (:usage row)))
+    (is (= {"conv-a" {"m" {:input 4}}} (get-in (first (accounted es)) [:row :conversations])))
+    (is (= 1 (count (get-in s2 [:jobs "j" :meters]))))))
+
+(deftest a-meter-after-the-row-amends-it-rather-than-being-lost
+  (let [s (steps (opened-admitted "p")
+                 [(open-job "c" {:kind :job :id "p"}) {:command :admit-job :job "c" :now 1002}])
+        [s2 es] (d/step s {:command :record-outcome :job "p" :attempt 1 :outcome :failed :now 5000})
+        c-row (:row (first (filter #(= "c" (:job %)) (accounted es))))]
+    (is (= {} (:conversations c-row)) "its owner's end cancelled it, its process still running")
+    (testing "its Attempt's process exits later and reports what it spent"
+      (let [[_ es2] (d/step s2 {:command :record-outcome :job "c" :attempt 1 :outcome :failed :now 7000
+                                :measured {:conversation "conv-c" :tokens {"m" {:output 6}}}})]
+        (is (= [:attempt-metered :job-metered] (mapv :event es2))
+            "the reaper ended its Attempt with its owner, so the outcome is refused and the meter kept")
+        (is (empty? (accounted es2)) "still one row per Job")
+        (is (= {"conv-c" {"m" {:output 6}}} (:conversations (last es2))))
+        (is (= {"conv-c" {"m" {:output 6}}}
+               (:conversations (job/metered-row c-row (last es2))))
+            "which the store applies to the row it keeps")))))
+
+(deftest a-review-loops-job-names-its-loop-on-the-row
+  (let [review {:loop "run-1" :round 2 :role :review-judge :attempt :relaunch}
+        s (steps d/empty-state [(open-job "j" ws-owner :review (assoc review :stage :design))
+                                {:command :admit-job :job "j" :now 1001}])
+        [_ es] (d/step s {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 2000})]
+    (is (= review (:review (:row (first (accounted es)))))
+        "the loop, round, role and attempt its opener named, nothing else")))
+
+(deftest an-operator-day-is-accounted-once-it-is-over
+  (let [day-end 1765324800000 ; 2025-12-10T00:00Z, the end of 2025-12-09
+        cmd {:command :account-operator-day :day "2025-12-09" :clutch "mothership"
+             :measured {:conversations {"conv-o" {"m" {:input 2}}}}}
+        [s es] (d/step operator-opened (assoc cmd :now day-end))
+        row (:row (first es))]
+    (is (= [:operator-day-accounted] (mapv :event es)))
+    (is (= day-end (:at (first es))) "it ended when the day did")
+    (is (= {:operator "mothership" :day "2025-12-09" :type :operator
+            :owners [{:kind :operator :id "mothership"}]
+            :conversations {"conv-o" {"m" {:input 2}}} :usage {}}
+           row))
+    (is (= :operator-day-accounted (refusal s (assoc cmd :now (+ day-end 5)))) "one row a day")
+    (is (= :operator-day-not-over (refusal operator-opened (assoc cmd :now (dec day-end)))))
+    (is (= :not-an-operator (refusal d/empty-state (assoc cmd :now day-end))))
+    (is (= :operator-day-needs-a-day (refusal operator-opened (assoc cmd :day "yesterday" :now day-end))))))
 
 (deftest a-starved-wait-is-on-the-row
   (let [s (steps d/empty-state [(open-job "j" ws-owner)
@@ -1436,9 +1493,9 @@
 (deftest a-sessions-down-yields-its-sessions-row
   (let [s       (steps session-opened [(service-job "pg")])
         [_ es]  (d/step s {:command :commit-session-down :now 4000
-                           :measured {:tokens {"m" {:output 3}}}})
+                           :measured {:conversations {"conv-1" {"m" {:output 3}}}}})
         row     (:row (first (filter #(= :session-accounted (:event %)) es)))]
-    (is (= {:session session-k :type :session :owners [session-owner] :tokens {"m" {:output 3}}
-            :running-ms 3000}
-           (select-keys row [:session :type :owners :tokens :running-ms]))
+    (is (= {:session session-k :type :session :owners [session-owner]
+            :conversations {"conv-1" {"m" {:output 3}}} :running-ms 3000}
+           (select-keys row [:session :type :owners :conversations :running-ms]))
         "up from its first service Job's opening to the down")))

@@ -178,14 +178,6 @@
 
 ;; ── the Job ──────────────────────────────────────────────────────────────────
 
-(defn- open-operator!
-  "Record its clutch's operator — its stream's key and its Owner's id — once: answers the core's
-   outcome, an operator already recorded read as recorded."
-  []
-  (let [k (client/operator-key)
-        o (client/command! k (str "open/" k) {:command :open-operator :operator {:id k}})]
-    (if (= :stream-not-empty (get-in o [:refused :reason])) {:events []} o)))
-
 (defn- opener
   "The Owner a call's Job is opened under and the stream it is opened on: the Owner the call names
    — `:owner`, a Job owner on the `:stream` it names, any other on its own stream — else the Job
@@ -212,12 +204,12 @@
 
 (defn- owner-recorded
   "The recorder port's answer for whether `owner` is durable in the core store: its clutch's
-   operator, recorded first if it is not yet (`open-operator!`), or a Session already recorded —
+   operator, recorded first if it is not yet (`client/open-operator!`), or a Session already recorded —
    :committed with the time its stream was opened; any other Owner owns no process that is not a
    Job's Attempt."
   [{:keys [kind id] :as owner}]
   (let [o (case kind
-            :operator (open-operator!)
+            :operator (client/open-operator!)
             :session  {:events []}
             nil)]
     (cond
@@ -321,12 +313,13 @@
 
 (defn- measured
   "What was measured of a client Job's ended Attempt, for its AccountingRow: the tokens its
-   provider's report names (`report` :tokens, by model and kind) and what Enclosure `enc`'s driver
-   could sample of it."
+   provider's report names (`report` :tokens, by model and kind), the conversation it ran in
+   (`report` :session-id) and what Enclosure `enc`'s driver could sample of it."
   [report enc]
   (let [usage (try (:usage (enclosure/sample launch/call! (:id enc))) (catch Exception _ nil))]
     (cond-> {:tokens (or (:tokens report) {})}
-      (seq usage) (assoc :usage usage))))
+      (:session-id report) (assoc :conversation (str (:session-id report)))
+      (seq usage)          (assoc :usage usage))))
 
 (defn- ended-state
   "The JobState an ended Attempt's Outcome, as nido read it, leaves its Job in: :cancelled when its
@@ -539,7 +532,7 @@
           (activity/lapsed?) {:answer :core-refused :reason :review-claim-lapsed}
           :else
           (if-let [{:keys [owner stream]} (opener call)]
-            (let [_        (when (= :operator (:kind owner)) (open-operator!))
+            (let [_        (when (= :operator (:kind owner)) (client/open-operator!))
                   command? (some? (:argv call))
                   caller   (when-not command? (caller-of agent))
                   log-path (or (:out-file call) (when (:run-id call) (cstate/run-agent-log (:run-id call)))
@@ -549,11 +542,14 @@
                   type     (or (:job-type call) (:role loop-launch) (if command? :command :agent-call))
                   job      (str (name type) "-" (subs (str (random-uuid)) 0 8))
                   opened   (client/command! stream (str "open/" stream "/" job)
-                                            {:command :open-job :job job :type type :owner owner
-                                             :budget-ms budget
-                                             :spec (if command?
-                                                     {:argv (vec (:argv call))}
-                                                     {:agent agent :log-path log-path})})]
+                                            (cond-> {:command :open-job :job job :type type :owner owner
+                                                     :budget-ms budget
+                                                     :spec (if command?
+                                                             {:argv (vec (:argv call))}
+                                                             {:agent agent :log-path log-path})}
+                                              ;; the review loop it is part of, which its row is
+                                              ;; attributed by
+                                              loop-launch (assoc :review (select-keys loop-launch [:loop :round :role :attempt]))))]
               (or (not-reached opened)
                   (let [ended (volatile! false)
                         end!  (fn [outcome launched output & [m]]
@@ -702,7 +698,7 @@
    :committed [service-launch-unawaited]: the reaper then ends every service Job opened before
    it, with its Enclosure, and records it succeeded. Answers, a value and never thrown,
    :committed, the core's refusal (:not-a-session for a Session no service Job was ever opened
-   under), or that it was not reached. `:measured` — what its chat was metered at, {:tokens} —
+   under), or that it was not reached. `:measured` — what its chat was metered at, {:conversations} —
    goes on the Session's AccountingRow [session-row]."
   [{:keys [session measured]}]
   (let [o (client/command! session (str "down/" session "/" (random-uuid))

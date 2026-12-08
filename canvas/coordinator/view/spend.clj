@@ -211,7 +211,8 @@
 (Kind FlowSnapshot
   "The flow of the Jobs that ended in a window, dated by its end: per JobType how many ended, at
    what rate a day, how many did not succeed, and its queue wait and running time at the median
-   and the 95th percentile — what a look-back compares against."
+   and the 95th percentile. It is not the flow snapshot a landing records
+   [flow-snapshot-and-lookback], which is a record on its workstream."
   [:map {:closed true} [:from :int] [:to :int]
    [:types [:vector [:map {:closed true} [:type :keyword] [:ended :int] [:per-day number?]
                      [:not-succeeded :int] [:queue-p50 :int] [:queue-p95 :int]

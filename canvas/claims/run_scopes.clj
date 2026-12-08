@@ -41,7 +41,7 @@
   {:about [turn/core-turn turn/classify-exhaustion launch/start-attempt!] :evidence "test"})
 
 (Claim an-exhausted-conductor-backs-off
-  "An Attempt of a conductor's Dispose Job that ends :resource-exhausted does not end that Job, which waits for a later Attempt at the first wake after the backoff, so it Holds no UnitOfWork; a Dispose Job that does end unsuccessfully still Holds it [dispose-is-closed]. Such an Attempt puts its heard items back in the inbox and does not count toward :conductor-failures, so it never raises the stop ask. It increments :conductor-exhaustions and sets :conductor-retry-at to the detail's :at plus a backoff of 30s, doubling with each consecutive exhaustion and capped at 15m. A Dispose Attempt that succeeds or asks, or an answered stop ask, clears all three counters."
+  "An Attempt of a conductor's Dispose Job that ends :resource-exhausted does not end that Job, which waits for a later Attempt at the first wake after the backoff. Such an Attempt puts its heard items back in the inbox and does not count toward :conductor-failures, so it never raises the stop ask. It increments :conductor-exhaustions and sets :conductor-retry-at to the detail's :at plus a backoff of 30s, doubling with each consecutive exhaustion and capped at 15m. A Dispose Attempt that succeeds or asks, or an answered stop ask, clears all three counters."
   {:about [domain/evolve domain/exhausted? domain/exhaustion-backoff-ms] :evidence "test"})
 
 (Claim nothing-wakes-a-backing-off-conductor

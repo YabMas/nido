@@ -10,8 +10,9 @@
 (Kind CoreRequest
   "A request the core answers: a keyed command, or a read of one state, the states under a key
    prefix, entry contents by seq, a project's summaries, the states of a project's workstreams a
-   person owes a move, a project's workstreams in one read, the workstreams held, or the
-   AccountingRows that ended in a span."
+   person owes a move, a project's workstreams in one read, the workstreams held, the
+   AccountingRows that ended in a span, or the Enclosures Attempts recorded whose Jobs are live or
+   ended in a span."
   [:multi {:dispatch :op}
    [:command     [:map [:op [:= :command]] [:key :string] [:ws :string] [:command :map]
                   [:input? {:optional true} :boolean]]]
@@ -28,7 +29,8 @@
                      [:newest-of {:optional true} [:vector :keyword]]]]
    [:workstreams [:map [:op [:= :workstreams]]]]
    [:accounting  [:map [:op [:= :accounting]] [:from :int] [:to :int]
-                  [:prefix {:optional true} :string]]]])
+                  [:prefix {:optional true} :string]]]
+   [:enclosures  [:map [:op [:= :enclosures]] [:from :int] [:to :int]]]])
 
 (Kind Unavailable
   "No core answered: the daemon at the socket named is not running, or did not reply. Answered as
@@ -58,6 +60,7 @@
         [:contents {:optional true} [:map-of :string [:map-of :int :string]]]]
        [:map [:workstreams [:vector :string]]]
        [:map [:rows [:vector :map]]]
+       [:map [:enclosures [:vector :map]]]
        [:map [:error :any]]
        Unavailable])
 
@@ -101,6 +104,11 @@
   (Operation operator-key?
     "Whether a core key names its clutch's operator."
     {:signature [:=> [:catn [:k :any]] :boolean]})
+  (Operation open-operator!
+    "Record its clutch's operator once, read first and sent under a key of its own, so an opening
+     a core refused before it knew the command never answers for the cores after it."
+    {:signature [:=> [:catn] CommandOutcome]
+     :delegates [state command!]})
   (Operation workstream-key?
     "Whether a core key names a workstream — neither a UnitOfWork with no workstream, a journal,
      a loop, a Session nor its clutch's operator."
@@ -133,10 +141,17 @@
     {:signature [:=> [:catn [:req CoreRequest]] [:or CommandOutcome ReadReply]]
      :delegates [api/connect api/request local/answer]})
   (Operation accounting
-    "Every AccountingRow the core folded for a Job or a Session that ended in [from, to) — of
-     streams whose key starts with `prefix` where one is given — oldest first, each with its
-     stream's key and when it ended, as a ReadReply."
+    "Every AccountingRow the core folded for a Job, a Session or an operator day that ended in
+     [from, to) — of streams whose key starts with `prefix` where one is given — oldest first, each
+     with its stream's key, when it ended and, for a row naming a review loop, that loop's terminal
+     status where it has ended, as a ReadReply."
     {:signature [:=> [:catn [:from :int] [:to :int] [:prefix [:? [:maybe :string]]]] ReadReply]
+     :delegates [request!]})
+  (Operation enclosures
+    "Every Enclosure an Attempt recorded whose Job is live now or ended in [from, to) — its id, its
+     Job, that Job's stream, JobType and owner chain, and when it ended where it has — as a
+     ReadReply."
+    {:signature [:=> [:catn [:from :int] [:to :int]] ReadReply]
      :delegates [request!]})
   (Operation workstreams
     "The key of every workstream, run and journal the core holds, whatever project it names and

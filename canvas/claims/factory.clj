@@ -1,8 +1,7 @@
 (ns canvas.claims.factory
   "The claims the factory design (ws-20261205-0d3cbd) commits nido to: one Job primitive, owned
    before it exists, admitted against one resource catalogue, placed in an Enclosure, metered into
-   one AccountingRow and reaped when its owner ends; Recipes the core advances; the one process
-   seam.
+   one AccountingRow and reaped when its owner ends; the one process seam.
 
    Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
    it is about — the same three the design record states, which the landing check compares."
@@ -18,7 +17,6 @@
             [canvas.review.passes :as passes]
             [canvas.review.record :as review-record]
             [canvas.tasks.nido-review :as nido-review]
-            [canvas.core.recipe :as recipe]
             [canvas.core.reconcile :as reconcile]
             [canvas.core.turn :as turn]
             [canvas.metrology.sample :as sample]
@@ -27,7 +25,8 @@
             [canvas.core.store :as store]
             [canvas.platform.kept-run :as kept-run]
             [canvas.platform.desk :as desk]
-            [canvas.coordinator.record.triggers :as triggers]))
+            [canvas.coordinator.record.triggers :as triggers]
+            [canvas.coordinator.record.workstream :as record-ws]))
 
 (Claim one-spawn-seam
   "Only nido.platform.launch starts an operating-system process; every other namespace that needs one has it started through it, whoever owns the process and whatever ends it — a Job's Attempt, an owned process, a bounded call or the desk's tethered process [desk-owned-by-its-lifetime] — and the SpawnSeam law job-launch is the only seam declared."
@@ -62,20 +61,12 @@
   {:about [job/core-job buffer/core-buffer admission/platform-admission] :evidence "round"})
 
 (Claim measured-admission-costs
-  "A Job type's memory Request is the 95th-percentile peak its AccountingRows measured over the last fourteen days once at least five rows measured one, and the static cost table's figure before that."
+  "core-job's measured-request answers a JobType's memory Request as the 95th-percentile peak its AccountingRows measured over the last fourteen days once at least five rows measured one, and the static cost table's figure before that. The dispatcher does not ask it yet: every agent Job requests memory-request, the memory gate's static figure for its kind — a seam spun out as FU-1022."
   {:about [job/core-job admission/platform-admission] :evidence "round"})
 
 (Claim tokens-metered-only
   "Tokens are recorded on every AccountingRow and never requested: no admission, dispatch or abort decision reads a token count."
   {:about [job/core-job job/AccountingRow] :evidence "round"})
-
-(Claim core-advances-recipes
-  "The core takes every stage transition of a UnitOfWork from core-recipe's advance over the terminal Job that served the stage; no core path runs `bb nido:owed` or any subprocess to learn what comes next."
-  {:about [recipe/core-recipe buffer/core-buffer] :evidence "round"})
-
-(Claim dispose-is-closed
-  "The conductor's judgement is a Dispose Job whose output must name one of the transitions its input declares; an output naming none Holds the UnitOfWork for the person instead of taking a transition."
-  {:about [recipe/core-recipe job/JobType] :evidence "round"})
 
 (Claim trigger-budget-bounds-jobs
   "A trigger's :limits :budget is the :budget Timeout of every Job its fire starts to do its work — every one but the service Jobs of a Session it brings up — so such a Job is Aborted once it has been admitted for that long."
@@ -95,7 +86,7 @@
   {:about [enclosure/platform-enclosure enclosure/enclosure-systemd enclosure/enclosure-darwin] :evidence "round"})
 
 (Claim accounting-is-the-read
-  "Spend and Machine are read models over AccountingRows; an Enclosure's id is the unit name metrology records its usage under, so metrology still measures named units and knows no work."
+  "Spend and Machine are read models over the core's AccountingRows — one per Job that ended, one per Session down and one per operator day — read through record-accounting: no owner, role, stage, trigger or token figure is joined from a conversation series, a ledger, a loop's launch records or a unit's name. A row carries what was only knowable when it was folded — its owner chain, each conversation's tokens, the Enclosure each Attempt ran in, the trigger a UnitOfWork was fired by, the review loop, round, role and attempt a loop's Job was opened as — and the reader derives the rest: the project from the stream's key read in today's form, a review loop's terminal status from that loop's stream at read time. An Enclosure's id is the unit name metrology records its usage under, so metrology still measures named units and knows no work."
   {:about [spend/view-spend machine/view-machine sample/metrology-sample] :evidence "round"})
 
 (Claim darwin-is-honest
@@ -107,11 +98,11 @@
   {:about [enclosure/enclosure-container job/JobType] :evidence "round"})
 
 (Claim session-enclosure
-  "A person's chat in a Session runs in an Enclosure owned by the Session, opened by the Session's bring-up Job and ended when the Session goes down; the chat is metered there and is never a Job."
+  "A person's chat in a Session runs in an Enclosure owned by the Session, opened as the Session is brought up and ended when the Session goes down; the chat is metered there and is never a Job."
   {:about [enclosure/platform-enclosure job/Owner] :evidence "round"})
 
 (Claim service-jobs
-  "Each service a Session declares that starts a program of its own runs as its own Job of a service JobType, owned by the Session, its Attempt started through job-launch in an Enclosure of its own; it carries no :budget, is bound by no trigger's budget, and runs until the Session goes down, which ends it :succeeded, and its process exiting while the Session is up ends it :failed; a service that starts no program of its own — a generated config file, a form run in another service's REPL, its Session's database in a project-wide cluster Sessions share, the shared cluster or the test cluster, which is the project's and no Session's even when that Session's bring-up starts it — is set up by the Session's bring-up Job and is no Job of its own."
+  "Each service a Session declares that starts a program of its own runs as its own Job of a service JobType, owned by the Session, its Attempt started through job-launch in an Enclosure of its own; it carries no :budget, is bound by no trigger's budget, and runs until the Session goes down, which ends it :succeeded, and its process exiting while the Session is up ends it :failed; a service that starts no program of its own — a generated config file, a form run in another service's REPL, its Session's database in a project-wide cluster Sessions share, the shared cluster or the test cluster, which is the project's and no Session's even when that Session's bring-up starts it — is set up by the Session's bring-up and is no Job of its own."
   {:about [job/JobType job/Owner service/session-service] :evidence "round"})
 
 (Claim history-folds
@@ -138,9 +129,21 @@
   "After this change lands, a scripted check, run by the person on this Mac and on the Linux devbox, SIGKILLs the core and, separately, the dashboard while Jobs they started, a Session's service Jobs and a landing started through start-owned! run, and once the reconciler's next pass has run asserts both halves: no process whose Owner is gone is alive [owner-ends-enclosure-ends], and every process whose Owner is still alive is — a Session's service Jobs while the Session is up [service-launch-unawaited], a landing or core update started through start-owned! in the operator Enclosure [kept-verb-outlives-starter]; its result on each machine is recorded on this workstream, and it is not a condition of the landing."
   {:about [reconcile/core-reconcile enclosure/platform-enclosure] :evidence "round"})
 
+(Claim every-attempt-is-metered
+  "An Attempt's meter — the tokens its executor read, by model and kind, under the conversation it recorded (else under <job>/<n>), and its Enclosure's usage — is a fact of its end, kept on its Job whatever the Job's state: a Job's AccountingRow folds every Attempt's meter, not only the last; and an Attempt whose end is reported after its Job's row was folded — a Job its owner's end cancelled, whose outcome is then refused — is still metered once, and amends that one row (:job-metered) in the store and the in-process core alike, so a row is never short of what a late Attempt spent and never written twice."
+  {:about [job/core-job] :evidence "round"})
+
+(Claim operator-day-row
+  "The operator chat, which is neither a Job nor a Session, is accounted one AccountingRow per finished UTC day: the collector's :operator-days pass, hourly, reads each conversation run in its clutch's operator directory that day off its transcripts and commits that day's row as one keyed command, which the core refuses for a day not yet over or one already accounted; it looks back seven days."
+  {:about [job/core-job] :evidence "round"})
+
+(Claim status-agrees-with-machine
+  "A Job's :status and its JobState machine agree on whether it has ended in every committed state: core-domain's violations name a Job where they disagree, so a machine transition core-job refused is visible to the generated-sequence test and to the store's verify rather than silent."
+  {:about [job/core-job] :evidence "round"})
+
 (Claim flow-snapshot-and-lookback
-  "After this change lands, a dated snapshot of cycle time per recipe, hand-off-to-person rate, review rounds, tokens per landed change, orphaned processes and job queue wait, read from Spend and metrology for the weeks before the landing, is recorded on this workstream, and a look-back comparing the same figures over the two weeks after it is recorded there about two weeks after the landing; neither is a condition of the landing."
-  {:about [spend/view-spend] :evidence "round"})
+  "Before this change lands, a dated snapshot of six figures over the weeks before the landing — cycle time per recipe, hand-off-to-person rate, review rounds, tokens per landed change, orphaned processes and job queue wait — is recorded on this workstream's ledger as a :measurement record, read from the ledger, transcripts and process table rather than from Spend, and a look-back comparing the same figures over the two weeks after the landing is scheduled to run about two weeks after it, its result to be recorded there; the snapshot and the scheduled look-back are conditions of the landing, the look-back's result is not."
+  {:about [record-ws/record-workstream] :evidence "round"})
 
 (Claim container-measured
   "After this change lands, one judge Job and one test-suite Job are each run under the OrbStack container driver and natively, and their wall clock, peak memory and failure modes, with the decision they lead to about which JobTypes the container driver is offered to, are recorded on this workstream; it is not a condition of the landing."
@@ -159,7 +162,7 @@
   {:about [launch/platform-launch] :evidence "round"})
 
 (Claim jobs-by-type
-  "Agent judges, fukan checks, test suites, session bring-ups, session services that start a program of their own, landings and the core's own agent work each run as Jobs of a named JobType; a bounded call is a short command such as a jj, git, gh, psql or sysctl call, and none of those seven is made as one."
+  "Agent judges, fukan checks, test suites, session services that start a program of their own, landings and the core's own agent work each run as Jobs of a named JobType; a bounded call is a short command such as a jj, git, gh, psql or sysctl call, and none of those six is made as one."
   {:about [job/JobType launch/platform-launch turn/core-turn agent/coordinator-agent] :evidence "round"})
 
 (Claim session-row

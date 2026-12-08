@@ -104,11 +104,13 @@
     (cmd! "ws" {:command :start-job :job "t" :unit "u" :spec (spec "echo '{:outcome :completed :detail {:summary \"done\"}}'")})
     (is (await-until #(= :completed (:status (turn-of s "ws" "t"))) 10000))
     (is (= {:summary "done"} (:detail (turn-of s "ws" "t"))))
-    (let [{[ended accounted :as events] :events} (store/command-outcome s "outcome/ws/t/1")]
+    (let [{[ended :as events] :events} (store/command-outcome s "outcome/ws/t/1")
+          accounted (first (filter #(= :job-accounted (:event %)) events))]
       (is (= {:event :job-ended :job "t" :outcome :completed :detail {:summary "done"}}
              (dissoc ended :at))
           "the outcome is a command keyed by its Attempt")
-      (is (= 2 (count events)))
+      (is (= 2 (count (remove #(= :attempt-metered (:event %)) events)))
+          "beside the Attempt's meter")
       (is (= {:event :job-accounted :job "t" :outcome :succeeded :attempts 1}
              {:event (:event accounted) :job (:job accounted)
               :outcome (get-in accounted [:row :outcome]) :attempts (get-in accounted [:row :attempts])})

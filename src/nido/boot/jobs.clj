@@ -7,25 +7,21 @@
   (:require [babashka.fs :as fs]
             [nido.coordinator.agent :as agent]
             [nido.core.client :as client]
+            [nido.core.domain :as domain]
             [nido.metrology.sample :as sample]))
 
 (defn- up-since
-  "When Session `session` last came up, as its stream records it: its first service Job opened
-   after its previous down — the window its chat is metered over at the next down. Nil where the
-   core cannot say."
+  "When Session `session` last came up, as its stream records it (`domain/session-up-since`) — the
+   window its chat is metered over at the next down. Nil where the core cannot say."
   [session]
-  (let [st (:state (client/state session))
-        prev (or (:down-at st) 0)
-        opened (keep #(let [at (get-in % [:machine :opened-at])] (when (and at (> at prev)) at))
-                     (vals (:jobs st)))]
-    (when (seq opened) (apply min opened))))
+  (some-> (:state (client/state session)) domain/session-up-since))
 
-(defn- chat-tokens
-  "What Session `session`'s chat spent in `dirs` since it came up, by model and kind — the tokens
-   its AccountingRow carries [session-row]; none where nothing could be read."
+(defn- chat-conversations
+  "What Session `session`'s chat spent in `dirs` since it came up, by conversation, model and kind
+   — what its AccountingRow carries [session-row]; none where nothing could be read."
   [session dirs]
   (or (when (seq dirs)
-        (try (sample/dir-tokens (str (fs/path (fs/home) ".claude" "projects")) dirs (up-since session))
+        (try (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs (up-since session))
              (catch Exception _ nil)))
       {}))
 
@@ -43,7 +39,7 @@
    :down        (fn [{:keys [session dirs]}]
                   (agent/commit-session-down!
                    {:session session
-                    :measured {:tokens (chat-tokens session dirs)}}))})
+                    :measured {:conversations (chat-conversations session dirs)}}))})
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   launcher-ports

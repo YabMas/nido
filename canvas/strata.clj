@@ -13,6 +13,8 @@
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.record.generation :refer [record-generation]]
             [canvas.coordinator.record.seats :refer [record-seats]]
+            [canvas.coordinator.lane.drive :refer [lane-pipeline]]
+            [canvas.coordinator.lane.reentry :refer [lane-reentry]]
             [canvas.review.core :refer [review-analysis review-cache review-conformance review-loop
                                         review-prompts review-reconcile review-retreat]]
             [canvas.review.merge :refer [review-merge]]
@@ -32,7 +34,6 @@
             [canvas.core.ask-tool :refer [core-ask-tool]]
             [canvas.core.reconcile :refer [core-reconcile]]
             [canvas.core.job :refer [core-job]]
-            [canvas.core.recipe :refer [core-recipe]]
             [canvas.platform.launch :refer [platform-launch]]
             [canvas.platform.enclosure :refer [platform-enclosure]]
             [canvas.coordinator.agent :refer [coordinator-agent]]
@@ -79,9 +80,14 @@
    ;; through the ledger.
    :rests-on    [ledger record-model record-vocabulary]})
 
-;; lane-pipeline and lane-reentry belong to none: a workstream's position is a projection its
-;; readers combine with the core's activity and re-place themselves (coordinator-work), a feature
-;; split off the top level, not a level anything is written in.
+(Stratum workstream-position
+  "Where a workstream is, what it owes next and in which mode, who owes it, whether nido's recipe
+   runs on it and whether a person's pause stands — read off the records' standing and the arc
+   they travelled. Whether anything is working on it is not offered here: the core says what runs,
+   and view-activity reads it beside these record facts. What the board, attach and the driver
+   are written in."
+  {:provided-by [lane-pipeline lane-reentry]
+   :rests-on    [record-status ledger record-vocabulary]})
 
 (Stratum seats
   "A workstream as the seats an embodiment may occupy: one per id the current generation fixes, or
@@ -204,17 +210,16 @@
 ;; ── the coordination core, floor first ──────────────────────────────────────
 ;;
 ;; core-buffer belongs to none: the dispatcher is an application program written in
-;; core-commit's commands and core-rules' Job and Recipe decisions, and nothing is written in
+;; core-commit's commands and core-rules' Job decisions, and nothing is written in
 ;; what it does. core-release, the daemon's program, is what core-outside is written for.
 ;; The provider adapters (executor-claude, executor-codex) and executor-registry belong to none
 ;; either: each adapter implements the ports core-turn and coordinator-agent define, the registry
 ;; only wires them, and nothing is written in what they do.
 
 (Stratum core-rules
-  "What a workstream, a UnitOfWork, a Job and an ask may be and how each changes, and how a
-   Recipe advances: a command decided against current state to events or a refusal, an event
+  "What a workstream, a UnitOfWork, a Job and an ask may be and how each changes: a command decided against current state to events or a refusal, an event
    folded into state. Pure."
-  {:provided-by [core-domain core-job core-recipe]})
+  {:provided-by [core-domain core-job]})
 
 (Stratum core-persistence
   "Committed state: a batch of events and the rows they fold to, made durable together, refused
@@ -233,7 +238,7 @@
    :rests-on    [core-persistence core-rules]})
 
 (Stratum core-outside
-  "The world nido does not own, as the core sees it: the Attempt of a Job the dispatcher opened,
+  "The world nido does not own, as the core sees it: the Attempt of a Job the dispatcher admitted,
    of any executor, executed with one outcome, the ask an agent raises, the external effects a commit recorded attempted under their
    key, observations that carry their age and expire, and the reaper ending what no owner holds.
    What the core daemon's program, core-release, is written in beside core-commit: it starts the
@@ -250,8 +255,11 @@
    not be reached, or its Attempt did not start, with the launcher's reason. A Job whose Attempt is started where it is
    handed, such as a Session's service Job, is answered once admitted, or with the core's refusal
    or unreachability, and a Session's down is committed for the program bringing it down, answered
-   once committed or with the core's refusal or unreachability. What review-language's launch is
-   written in."
+   once committed or with the core's refusal or unreachability. And the recorder port, with the
+   operator Enclosure, that a process outside the core binds job-launch to for an owned process
+   that is no Job's Attempt: the level offers it because confirming that process's Owner durable
+   is a core-commit read job-launch cannot make and its callers above may not, the same reach it
+   makes for a Job's Attempt. What review-language's launch is written in."
   ;; core-commit for opening and admitting the Job as keyed commands; job-launch for its Attempt.
   {:provided-by [coordinator-agent]
    :rests-on    [core-commit job-launch]})

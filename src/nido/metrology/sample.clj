@@ -946,30 +946,48 @@
   [dir]
   (str/replace (str dir) #"[^A-Za-z0-9]" "-"))
 
-(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:maybe :int]]
-                       [:map-of :string [:map-of :keyword :int]]]}
-  dir-tokens
-  "The tokens Claude Code conversations run in any of `dirs` spent from `since-ms` on (every one,
-   where it is nil), read from the transcripts under `claude-root` (~/.claude/projects), their
-   subagents' included: by model and kind, each message once, by its id, at its earliest time, as
-   the :agents pass counts it. A directory none ran in spends nothing; a file that does not read
-   costs only its own messages."
-  [claude-root dirs since-ms]
+(defn- transcript-conversation
+  "The conversation a transcript file under a project directory is of: its own name for a
+   conversation's, its parent's for a subagent's (`<conversation>/subagents/agent-*.jsonl`)."
+  [root f]
+  (let [rel (str (fs/relativize root f))]
+    (first (str/split (str/replace rel #"\.jsonl$" "") #"/"))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:maybe :int] [:? [:maybe :int]]]
+                       [:map-of :string [:map-of :string [:map-of :keyword :int]]]]}
+  dir-conversations
+  "The tokens each Claude Code conversation run in any of `dirs` spent from `since-ms` on (every
+   one, where it is nil) and before `until-ms` (where one is given), by the conversation's id — its transcript's name — then model and kind,
+   read from the transcripts under `claude-root` (~/.claude/projects), a subagent's under its
+   parent conversation: each message once, by its id, at its earliest time, as the :agents pass
+   counts it, under the first conversation that holds it. A directory none ran in spends nothing;
+   a file that does not read costs only its own messages."
+  [claude-root dirs since-ms & [until-ms]]
   (let [files (for [d (distinct dirs)
                     :let [root (str (fs/path claude-root (project-dir-name d)))]
                     :when (fs/directory? root)
                     f (concat (try (glob root "*.jsonl") (catch Exception _ nil))
                               (try (glob root "*/subagents/agent-*.jsonl") (catch Exception _ nil)))]
-                f)
-        ds    (keep #(try (file-data :claude %) (catch Exception _ nil)) files)
-        msgs  (apply merge-with merge-usage {} (map :msgs ds))
-        times (apply merge-with min {} (map :times ds))]
-    (reduce-kv (fn [acc id u]
-                 (if (and since-ms (< (get times id Long/MAX_VALUE) since-ms))
-                   acc
-                   (update acc (or (:model u) "unknown")
-                           #(merge-with + (or % {}) (into {} (keep (fn [k] (when-let [v (get u k)] [k v]))) token-kinds)))))
-               {} msgs)))
+                [(transcript-conversation root f) f])
+        by-conv (reduce (fn [acc [conv f]]
+                          (if-let [d (try (file-data :claude f) (catch Exception _ nil))] (update acc conv (fnil conj []) d) acc))
+                        (sorted-map) files)
+        times (apply merge-with min {} (map :times (mapcat val by-conv)))]
+    (first
+     (reduce-kv
+      (fn [[acc seen] conv ds]
+        (let [msgs (apply merge-with merge-usage {} (map :msgs ds))
+              ids  (remove seen (keys msgs))
+              toks (reduce (fn [t id]
+                             (let [u (get msgs id)]
+                               (if (or (and since-ms (< (get times id Long/MAX_VALUE) since-ms))
+                                       (and until-ms (>= (get times id 0) until-ms)))
+                                 t
+                                 (update t (or (:model u) "unknown")
+                                         #(merge-with + (or % {}) (into {} (keep (fn [k] (when-let [v (get u k)] [k v]))) token-kinds))))))
+                           {} ids)]
+          [(cond-> acc (seq toks) (assoc conv toks)) (into seen ids)]))
+      [{} #{}] by-conv))))
 
 (def ^:private rollout-id-re
   #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")

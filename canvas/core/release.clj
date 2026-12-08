@@ -5,16 +5,19 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.clutch :as clutch]
             [canvas.platform.core :as core]
-            [canvas.platform.process :as process]
+            [canvas.platform.enclosure :as enclosure]
+            [canvas.platform.launch :as launch]
             [fukan.common.typing.malli]))
 
 (Module core-release
-  "The core daemon's composition root: store, writer, feed, api, turn runner, conductor rules and
-   provisioner assembled into one supervised JVM process, started, health-gated and upgraded.
+  "The core daemon's composition root: store, writer, feed, api, Attempt executor, conductor rules
+   and provisioner assembled into one supervised JVM process. What callers depend on is the public
+   vars of nido.core.release that its requirers in src/ use, and the daemon, rebuild and
+   decode-store entries its -main runs.
 
    HIDES how the daemon is assembled from its modules, what its health gate checks, how an
    upgrade hands the command socket from one release to the next, and what its start takes of
-   what the last stop left in its cgroup.
+   what the last stop left in its unit.
 
    It supplies the conductor rules the readers that ask nido's own verbs in the checkout: what the
    recipe owes a workstream, and a drain's coordinator brief."
@@ -111,13 +114,14 @@
     {:signature [:=> [:catn [:home :string]] [:set :int]]
      :delegates [session-claims]})
   (Operation leftovers
-    "Of the pids in the core's cgroup, those its start takes: all but its own JVM and the claimed
+    "Of the members of the core's unit, those its start takes: all but its own JVM and the claimed
      roots, each with its descendants."
     {:signature [:=> [:catn [:in :map]] [:vector :int]]})
   (Operation sweep!
-    "At start, once the runs recorded running are read, end every process in the core's unit —
-     the current clutch's core service, as platform-clutch names it — other than the core's JVM
-     that no running run and no live session claims, judged then. Only the unit's own main process
-     sweeps."
-    {:signature [:=> [:catn [:paths :map] [:run-pids [:sequential :int]]] :any]
-     :delegates [leftovers session-claimed-pids clutch/service-name process/cgroup-of process/cgroup-pids]}))
+    "At start, once the Attempts its store records live are read, end every member of the core's
+     unit — the current clutch's core service, as platform-clutch names it, read through the
+     Enclosure port's members — other than the core's JVM that no live Attempt and no live session
+     claims, judged then; a members reading that answers Unavailable ends nothing. Only the unit's
+     own main process sweeps."
+    {:signature [:=> [:catn [:paths :map] [:attempt-pids [:sequential :int]]] :any]
+     :delegates [leftovers session-claimed-pids clutch/service-name enclosure/members launch/call!]}))

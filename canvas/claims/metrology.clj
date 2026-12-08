@@ -1,7 +1,6 @@
 (ns canvas.claims.metrology
-  "The claims the metrology design (ws-20261130-dc4f70) commits nido to: every scope nido places
-   is named for its owner and the owner is recovered from the name alone; a headless agent runs
-   in a scope of its own; and Metrology measures named units into an append-only tiered store,
+  "The claims the metrology design (ws-20261130-dc4f70) commits nido to, as the factory design
+   (ws-20261205-0d3cbd) restates them: a headless agent runs in an Enclosure of its own; and Metrology measures named units into an append-only tiered store,
    from pure samplers, on a collector loop the daemon runs.
 
    Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
@@ -13,32 +12,22 @@
             [canvas.metrology.sample :as sample]
             [canvas.metrology.series :as series]
             [canvas.metrology.store :as store]
-            [canvas.platform.process :as process]
+            [canvas.platform.enclosure :as enclosure]
+            [canvas.platform.launch :as launch]
             [canvas.session.fleet :as fleet]
             [canvas.tasks.nido-metrology-cmd :as cmd]))
 
-(Claim placement-hidden-in-platform-process
-  "Only platform-process builds a systemd-run argv, a StartTransientUnit call or a scope's unit name, and only it reads a unit name's form: the placing call sites — a run's through place, like every other — pass a placement, a limits map with no unit name in it, and an owner, and run the prefix it returns; and code that asks whose a scope is, the upgrade's search for session processes sitting in run scopes among it, asks scope-owner rather than matching the name."
-  {:about [process/platform-process process/place process/adopt! process/scope-name process/scope-owner] :evidence "round"})
-
-(Claim a-scope-is-named-for-its-owner
-  "place and adopt! take the scope's owner — a kind and its key parts: :run [<stream key> <turn id> <run number>], :agent [<the run id it was launched for>], :service [<runtime instance id> <service name>], :pg [<the cluster's home: state, shared, templates or test-pg> <its instance id, or its project for shared, templates and test-pg>], :fukan [<verb> <the worktree it reads>] — and build the unit name themselves with scope-name. The upgrade's adopt! names each tree it adopts by the record that claims its root: :service [<the state directory's instance id> <the service its session record holds the pid under>] for a service pid, :pg [<state, shared, templates or test-pg> <the directory>] for a postmaster. Where the encoded name fits the 255-character unit-name limit it is nido-<kind>-<parts>-<nonce>.scope, each part with every byte outside [A-Za-z0-9_.:] (\"-\" included) written \\xNN, the parts joined by \"-\", and a nonce unique to the call; where it does not, it is the shortened form nido_s-<kind>-<a prefix of each encoded part>-<digest of the whole encoded owner>-<nonce>.scope. Either way the scope's Description is the full owner, so systemctl --user status shows it. No caller passes a unit name, so every scope nido places is named for an owner, except platform-process's own availability probe: a job running `true` that systemd names and that exits within 10 seconds."
-  {:about [process/place process/adopt! process/scope-name] :evidence "round"})
-
-(Claim the-name-gives-back-the-owner
-  "scope-owner is a pure function of a unit name. For a name scope-name built in the full form, for any owner place and adopt! take — a :pg owner in each of its four homes, test-pg among them — it returns exactly the kind and parts scope-name was given. For a name in the shortened form it returns the kind marked :shortened true with the part prefixes and the digest, and no :parts, so no reader can take it for a full owner; the full owner is in the scope's Description. For a unit name scope-name did not build it returns nil. It never returns a wrong owner."
-  {:about [process/scope-name process/scope-owner] :evidence "round"})
-
-(Claim every-placement-resolves
-  "A test covers every call site of place and adopt! under src/ and fails when the owner a site passes builds a unit name scope-owner answers nil for; a Postgres start is exercised for a cluster in each of the four homes, test-pg's included."
-  {:about [process/place process/adopt! process/scope-owner] :evidence "round"})
+;; placement-hidden-in-platform-process, a-scope-is-named-for-its-owner, the-name-gives-back-the-owner
+;; and every-placement-resolves are retired by the factory design (ws-20261205-0d3cbd): placement is
+;; the Enclosure drivers' [placement-is-platforms], and an owner is recorded in the core store, never
+;; read back from a scope's name [owner-from-the-name].
 
 (Claim an-agent-in-a-scope-of-its-own
-  "Where platform-process can place jobs, each headless agent launch! starts is placed as a job in a scope of its own owned by {:kind :agent :parts [<the run id it was launched for>]}, under the same process and memory caps as a core run, and it stays a child of its caller, so the caller's budget kill and a cancel of the caller's process tree still reach it. Its use is no longer counted in its caller's scope. Where placement is unavailable it starts as it does today."
-  {:about [agent/launch! process/place] :evidence "round"})
+  "Each headless agent launch! starts is a Job owned by its calling Job, or by the Owner the call names, recorded in the core before its process starts; its Attempt runs in an Enclosure of its own, started through platform-launch with this process as its Launcher, so its use is metered on its own Job's row rather than counted in its caller's, and its caller ending — the core cancelling the calling Job, or the Launcher exiting — ends the Enclosure and everything in it."
+  {:about [agent/launch! launch/platform-launch] :evidence "round"})
 
 (Claim metrology-measures-named-units
-  "Every point Metrology reads or stores names its unit by a unit name (a scope or service unit), \"host\", a block device or a named directory, and nothing in nido.metrology resolves a unit to a session, run or workstream; owners are decoded only through scope-owner, by its readers."
+  "Every point Metrology reads or stores names its unit by a unit name (a scope or service unit), \"host\", a block device or a named directory, and nothing in nido.metrology resolves a unit to a session, run or workstream; Machine, its reader, reads a unit's owner from the Enclosure the core records under its name."
   {:about [sample/metrology-sample store/metrology-store] :evidence "round"})
 
 (Claim samplers-read-fixtures
@@ -54,8 +43,8 @@
   {:about [sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points sample/sample!] :evidence "round"})
 
 (Claim unit-io-from-io-stat
-  "A unit's I/O bytes are read from its cgroup's io.stat. Where the unit's cgroup has no io.stat (the io controller is not delegated to the user manager), they are the sum of /proc/<pid>/io over the unit's live member processes, and every such point carries :partial true, because the I/O of members that already exited is not in it; a unit's I/O comes from one source per pass, never both. host-points reports io-controller as 1 when io is listed in the cgroup.controllers of nido.slice and 0 when it is not, read from the root like any other figure. platform-process places every scope with IOAccounting=yes, so where io is delegated, systemd enables it down to each scope. nido's docs give the person's one-time root step: the drop-in /etc/systemd/system/user@.service.d/50-nido-io-delegate.conf holding [Service] Delegate=cpu cpuset io memory pids, then systemctl daemon-reload, then a restart of the user manager — logging out of every session and back in, or, where lingering keeps the manager running, a reboot."
-  {:about [sample/unit-points sample/host-points process/place] :evidence "round"})
+  "A unit's I/O bytes are read from its cgroup's io.stat. Where the unit's cgroup has no io.stat (the io controller is not delegated to the user manager), they are the sum of /proc/<pid>/io over the unit's live member processes, and every such point carries :partial true, because the I/O of members that already exited is not in it; a unit's I/O comes from one source per pass, never both. host-points reports io-controller as 1 when io is listed in the cgroup.controllers of nido.slice and 0 when it is not, read from the root like any other figure. The systemd driver places every Enclosure's scope with IOAccounting=yes, so where io is delegated, systemd enables it down to each scope. nido's docs give the person's one-time root step: the drop-in /etc/systemd/system/user@.service.d/50-nido-io-delegate.conf holding [Service] Delegate=cpu cpuset io memory pids, then systemctl daemon-reload, then a restart of the user manager — logging out of every session and back in, or, where lingering keeps the manager running, a reboot."
+  {:about [sample/unit-points sample/host-points enclosure/enclosure-systemd] :evidence "round"})
 
 (Claim pg-reads-as-the-owner
   "sample! reads each running cluster nido placed — a :pg scope's postmaster, whose owner names the cluster's home — with one psql over TCP to 127.0.0.1 at the port the cluster's own postmaster.pid records, against the maintenance database postgres, as the cluster's :db-user with no password, which it is handed per cluster home — state, shared, templates and test-pg — in its :db-user-by-home: one login per home, the :db-user of the first project by name that declares a cluster there. sample! reads no session state to find a cluster. Where the projects declaring clusters in one home declare different :db-users, boot-intake's run! warns once at start, naming the home, each :db-user with the projects declaring it, and the login the collector uses there."

@@ -1,7 +1,8 @@
 (ns nido.coordinator.record.accounting-test
   (:require [clojure.test :refer [deftest is]]
             [nido.coordinator.record.accounting :as sut]
-            [nido.core.client :as client]))
+            [nido.core.client :as client]
+            [nido.platform.core :as core]))
 
 (defn- fact [ws owners & {:as row}]
   {:ws ws :ended-at 1 :row (merge {:job "j" :type :implement :owners owners :outcome :succeeded
@@ -33,3 +34,27 @@
     (is (= {:unreadable "the core did not answer: down"} (sut/rows 0 1))))
   (with-redefs [client/accounting (fn [& _] {:rows [{:ws "nido/ws-1" :ended-at 5 :job "j" :type :land}]})]
     (is (= {:rows [{:ws "nido/ws-1" :ended-at 5 :row {:job "j" :type :land}}]} (sut/rows 0 10)))))
+
+(deftest every-enclosure-is-read-with-whose-it-is
+  (let [tmp (str (java.nio.file.Files/createTempDirectory "enclosures" (make-array java.nio.file.attribute.FileAttribute 0)))
+        ws (client/ws-key :nido "ws-1")
+        session (client/session-key :nido "nido--feat")
+        ok! (fn [k key c] (let [r (client/command! k key c)] (is (:events r) (pr-str [key r])) r))
+        attempt! (fn [k key job enc bound] (ok! k key {:command :record-attempt :job job :attempt 1 :enclosure enc
+                                                      :bound bound :now 1150}))]
+    (with-redefs [core/nido-root (constantly tmp)]
+      (ok! ws "c" {:command :create-workstream :identity {:project :nido :created-at "t"}})
+      (ok! ws "o" {:command :open-job :job "a" :type :review-judge :owner {:kind :workstream :id ws}
+                   :budget-ms 60000 :spec {} :now 1000})
+      (attempt! ws "r" "a" "enc-a" {:launcher {:pid 1}})
+      (ok! session "s" {:command :open-session :session {:id session :project "nido" :instance-id "nido--feat"}})
+      (ok! session "so" {:command :open-job :job "pg" :type :service/postgres :owner {:kind :session :id session}
+                         :spec {} :now 1000})
+      (attempt! session "sr" "pg" "enc-pg" {:session session})
+      (is (= {:enclosures {"enc-a" {:class :job :owners [{:kind :workstream :id ws}] :of {:job "a" :type :review-judge}}
+                           "enc-pg" {:class :session :owners [{:kind :session :id session}] :of {:session session}}}}
+             (sut/enclosures 0 2000))
+          "a Job's by its JobType; a Session service's, made for the Session, the Session's")
+      (is (= session (sut/session-key "nido" "nido--feat"))))
+    (with-redefs [client/enclosures (fn [& _] {:unavailable {:socket "s" :message "down"}})]
+      (is (= {:unreadable "the core did not answer: down"} (sut/enclosures 0 1))))))

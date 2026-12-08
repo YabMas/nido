@@ -124,15 +124,17 @@
 
    Two things it deliberately is NOT. Not a checker — fukan owns what a violation is, and a
    second opinion here would be a second design. And not an opinion about what to DO with one: a
-   briefing warns, a landing gate refuses, a review loop hands it to a fixer, which is why every
-   reading returns a status rather than exiting.
+   briefing warns, a landing gate refuses, a review loop hands it to a fixer, which is why a check
+   returns a status rather than exiting. What callers depend on is the public vars of
+   nido.design.check that its requirers in src/ use.
 
-   Every fukan verb runs as a job — a scope of its own in nido-jobs.slice, capped at 8G — wherever
-   it is called from; the placement is platform-process's, and a verb the cap kills reads as
-   undecidable.
+   Every fukan verb runs as a Job — a :job Enclosure of its own, capped at 8G — wherever it is
+   called from; the placement is the Enclosure driver's [placement-is-platforms], and a verb the
+   cap kills reads as undecidable.
 
-   Every fukan process it starts waits for a lease of the fukan kind from platform-admission, held
-   for the process's life; a reading's budget counts that wait."
+   Every fukan verb's Job is admitted on a lease of the fukan kind from platform-admission, held
+   for its process's life; the wait for that lease is the Job's queue wait, and spends none of its
+   budget [budget-counts-admitted-time]."
   {:child [DesignConfig FukanRevision CheckResult DesignDocument Refusal DesignDiff DeclaredElements]}
   (Operation design-of
     "A project's design configuration, or nil when it declares none."

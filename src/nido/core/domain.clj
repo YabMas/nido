@@ -559,6 +559,9 @@
 (defmethod evolve :operator-opened [state {:keys [operator]}]
   (assoc state :operator-stream operator))
 
+(defmethod evolve :operator-day-accounted [state {:keys [day]}]
+  (update state :operator-days (fnil conj #{}) day))
+
 (defmethod evolve :session-down [state {:keys [at]}]
   ;; The Session's latest down. It ends nothing here: the reaper ends every service Job opened
   ;; before it, and its Enclosure [service-launch-unawaited]; the Session's Owner stays held, so
@@ -728,10 +731,11 @@
                                                                :timeouts (or timeouts {})})))
         (update :inbox #(apply dissoc % hears)))))
 
-(defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts]}]
+(defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts review]}]
   ;; A client Job: no unit and no inbox — its opener starts its Attempt and awaits it.
   (assoc-in state [:jobs job] {:id job :unit nil :owner owner :type type :status :running :spec spec
                                :attempt 1 :started (count (:jobs state))
+                               :review review
                                :machine {:id job :type type :owner owner :state :pending :opened-at at
                                          :admissions [] :attempts []
                                          :requests (vec requests) :timeouts (or timeouts {})}}))
@@ -831,6 +835,12 @@
 (defmethod evolve :attempt-exited [state {:keys [job attempt]}]
   ;; A store-cancelled job's Attempt ended: its exit is recorded, and it stays cancelled.
   (assoc-in state [:jobs job :exited] attempt))
+
+(defmethod evolve :attempt-metered [state {:keys [job attempt conversation tokens usage]}]
+  ;; What an Attempt's end was metered at, by Attempt: its row folds every one [one-terminal-row].
+  (assoc-in state [:jobs job :meters attempt]
+            (cond-> {:attempt attempt :tokens (or tokens {}) :usage (or usage {})}
+              conversation (assoc :conversation conversation))))
 
 (defmethod evolve :call-answered [state {:keys [job answer]}]
   (resolve-call state job {:answered answer}))
@@ -1187,6 +1197,26 @@
     (loop-malformed loop true) (refuse (loop-malformed loop true))
     :else (accept {:event :loop-opened
                    :loop (select-keys loop [:id :project :ws :kind :target :started-at :pid])})))
+
+(defn- day-end-ms
+  "The first millisecond after UTC day `day` (YYYY-MM-DD), or nil when `day` is no such day."
+  [day]
+  (try (-> (java.time.LocalDate/parse (str day)) (.plusDays 1) (.atStartOfDay java.time.ZoneOffset/UTC)
+           .toInstant .toEpochMilli)
+       (catch Exception _ nil)))
+
+(defmethod decide :account-operator-day [state {:keys [day clutch measured now]}]
+  ;; The operator chat is no Job and no Session: what a person ran in its clutch's operator
+  ;; Enclosure is accounted one row per UTC day, once that day is over [operator-row].
+  (let [end (day-end-ms day)]
+    (cond
+      (not (:operator-stream state))           (refuse :not-an-operator)
+      (nil? end)                               (refuse :operator-day-needs-a-day :day day)
+      (not (and (string? clutch) (seq clutch))) (refuse :operator-day-needs-a-clutch)
+      (and now (< now end))                    (refuse :operator-day-not-over :day day)
+      (contains? (:operator-days state) day)   (refuse :operator-day-accounted :day day)
+      :else (accept {:event :operator-day-accounted :day day :at end
+                     :row (job/operator-row clutch day (or measured {}))}))))
 
 (defmethod decide :end-loop [state {:keys [status at rounds]}]
   (cond
@@ -1702,7 +1732,35 @@
                          (assoc :writable (vec writable)))}
                 now))))))
 
-(defmethod decide :record-outcome [state {:keys [job attempt outcome call detail actions-unknown? launched output exit now]}]
+(declare terminal-machine?)
+
+(defn- metered
+  "`decision` with the meter of the Attempt its command reports the end of: what `measured` names
+   of it, the conversation its executor recorded where the command names none. An Attempt's meter
+   is a fact of its end whatever the Job's state, so it is kept on a Job already ended too — one
+   its owner's end cancelled, whose Attempt the reaper ended, refuses the outcome and keeps the
+   meter — once per Attempt."
+  [decision state {:keys [job attempt measured now]}]
+  (let [t (get-in state [:jobs job])
+        n (or (some #(when (= job (:job %)) (:attempt %)) (:events decision)) attempt (:attempt t))
+        conversation (or (:conversation measured) (get-in t [:launch :executor-state :conversation]))
+        meter (cond-> {:event :attempt-metered :job job :attempt n
+                       :tokens (or (:tokens measured) {}) :usage (or (:usage measured) {})}
+                conversation (assoc :conversation (str conversation))
+                now          (assoc :at now))]
+    (cond
+      (not (and (map? measured) t (int? n)))   decision
+      (:events decision)                       (update decision :events conj meter)
+      (and (terminal-machine? t) (nil? (get-in t [:meters n])))
+      (accept meter)
+      :else                                    decision)))
+
+(declare record-outcome)
+
+(defmethod decide :record-outcome [state command]
+  (metered (record-outcome state command) state command))
+
+(defn- record-outcome [state {:keys [job attempt outcome call detail actions-unknown? launched output exit now]}]
   (let [t (get-in state [:jobs job])]
     (cond
       (nil? t)                             (refuse :no-such-job :job job)
@@ -1852,7 +1910,7 @@
    process ends [service-jobs]."
   {:until :session-down})
 
-(defmethod decide :open-job [state {:keys [job type owner spec budget-ms now]}]
+(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
     (cond
       (nil? now)                                (refuse :open-needs-a-clock)
@@ -1884,8 +1942,11 @@
       (let [requests [memory-request]]
         ;; Its :budget is its own — no clock of its opener's cuts it; a Job owned by another is
         ;; ended when that one ends (`owner-ended-events`).
-        (accept {:event :job-opened :job job :type type :owner owner :spec spec :at now
-                 :requests requests :timeouts {:budget budget-ms}})))))
+        (accept (cond-> {:event :job-opened :job job :type type :owner owner :spec spec :at now
+                         :requests requests :timeouts {:budget budget-ms}}
+                  ;; a review loop's Job names the loop, round, role and attempt it is, as its
+                  ;; opener knows them — what its AccountingRow is attributed by
+                  (map? review) (assoc :review (select-keys review [:loop :round :role :attempt]))))))))
 
 (defn- unit-call-for-buffer
   "The refusal that keeps the conductor from disposing of `job-id`'s call itself, or nil."
@@ -2392,22 +2453,50 @@
 
 (defn- terminal-machine? [t] (contains? #{:succeeded :failed :aborted :cancelled} (get-in t [:machine :state])))
 
-(defn- session-up-ms
-  "How long a Session was up when a down at `now` is committed against `state`: since the first of
-   its service Jobs opened after its previous down; nil when none was."
-  [state now]
+(declare stream-owner owner-chain job-type)
+
+(defn ^{:malli/schema [:=> [:cat :string :map] [:sequential :map]]}
+  live-enclosures
+  "Every Enclosure an Attempt of a not-yet-ended Job of stream `ws` recorded, read from its
+   committed `state`: {:enclosure :ws :job :type :owners}, the owner chain and JobType by the
+   rules a Job's AccountingRow is folded by, so a Job reads the same live as ended."
+  [ws state]
+  (let [owner (stream-owner state ws)]
+    (for [[id t] (sort-by key (:jobs state))
+          :when (not (terminal-machine? t))
+          enc (distinct (concat (keep :enclosure (get-in t [:machine :attempts]))
+                                (some-> (get-in t [:launch :enclosure]) vector)))]
+      {:enclosure enc :ws ws :job id
+       :type (or (get-in t [:machine :type]) (job-type t))
+       :owners (owner-chain state t owner)})))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :int]]}
+  session-up-since
+  "When the Session whose stream state is `state` last came up: the first of its service Jobs
+   opened after its previous down; nil when none was. The one reading both its row's up time and
+   the window its chat is metered over are taken from."
+  [state]
   (let [prev (or (:down-at state) 0)
         opened (keep #(let [at (get-in % [:machine :opened-at])] (when (and at (> at prev)) at))
                      (vals (:jobs state)))]
-    (when (and now (seq opened)) (max 0 (- now (apply min opened))))))
+    (when (seq opened) (apply min opened))))
+
+(defn- session-up-ms
+  "How long a Session was up when a down at `now` is committed against `state`; nil when it never
+   came up."
+  [state now]
+  (when-let [since (session-up-since state)]
+    (when now (max 0 (- now since)))))
 
 (defn- accounting-events
   "One :job-accounted event for every Job of `after` whose machine `events` moved to a terminal
    state — each Job's one AccountingRow, folded as it terminates [one-terminal-row] — and one
-   :session-accounted for a Session's committed down [session-row]. What was measured beside the
-   Job's own record comes on the command that ended it (`:measured` — its tokens, and its
-   Enclosure's usage), so only that command's Job carries it; a Job its owner's end cancelled in
-   the same commit carries what the core alone knows."
+   :session-accounted for a Session's committed down [session-row]. A Job's row folds the meter
+   of every Attempt whose end was reported (`:attempt-metered` — its conversation, tokens and
+   Enclosure usage); an Attempt metered after its Job's row was folded, as a cancelled Job's
+   process that exits later is, amends that row with a :job-metered rather than being lost. A
+   UnitOfWork's Job's row names the trigger whose fire opened it, and a review loop's Job its loop,
+   round, role and attempt."
   [before after events command]
   (let [now   (or (:now command) (some :at events))
         owner (stream-owner after (:stream command))
@@ -2416,20 +2505,30 @@
                 [id t])]
     (concat
      (for [[id t] (sort-by first jobs)
-           :let [m (when (= id (:job command)) (:measured command))
-                 t (starved-ended t now)]]
+           :let [t (starved-ended t now)
+                 trigger (get-in after [:unit-of-work :trigger])]]
        {:event :job-accounted :job id :at (or now 0)
         :row (job/accounting-row (cond-> (:machine t) (nil? (get-in t [:machine :type])) (assoc :type (job-type t)))
                                  (cond-> {:owners (owner-chain after t owner)
                                           :starved-ms (or (:starved-ms t) 0)
-                                          :tokens (or (:tokens m) {})
-                                          :usage (or (:usage m) {})}
-                                   now (assoc :ended-at now)))})
+                                          :meters (vec (vals (sort (:meters t))))}
+                                   now           (assoc :ended-at now)
+                                   trigger       (assoc :trigger (str trigger))
+                                   (:review t)   (assoc :review (:review t))))})
+     ;; An Attempt metered after its Job's row was folded — the process of a Job its owner's end
+     ;; cancelled, which exits later — amends that one row with what it spent.
+     (for [{:keys [job attempt] :as e} events
+           :when (= :attempt-metered (:event e))
+           :let [t (get-in after [:jobs job])]
+           :when (and (terminal-machine? t) (terminal-machine? (get-in before [:jobs job])))]
+       {:event :job-metered :job job :at (or now 0)
+        :conversations (job/conversations job [(get-in t [:meters attempt])])
+        :usage (or (:usage e) {})})
      (when (and owner (some #(= :session-down (:event %)) events))
        (let [m (:measured command)]
          [{:event :session-accounted :session (:id owner) :at (or now 0)
            :row (job/session-row (:id owner) [owner]
-                                 {:tokens (or (:tokens m) {}) :usage (or (:usage m) {})
+                                 {:conversations (or (:conversations m) {}) :usage (or (:usage m) {})
                                   :up-ms (or (:up-ms m) (session-up-ms before now) 0)})}])))))
 
 (defmethod evolve :job-accounted [state _]
@@ -2438,6 +2537,10 @@
   state)
 
 (defmethod evolve :session-accounted [state _] state)
+
+(defmethod evolve :job-metered [state _]
+  ;; The amendment is the store's to apply to the row it keeps; nothing the core decides reads it.
+  state)
 
 (def unit-of-work-commands
   "The commands a UnitOfWork admits: its one unit's mechanics, and the records of what it did. Every
@@ -2459,7 +2562,7 @@
   "The commands a clutch's operator stream admits: its opening, the Jobs a person's verb opens
    under it — each admitted, starved or expired by the dispatcher, its Attempt recorded and ended."
   #{:open-operator :open-job :admit-job :starve-job :expire-job :record-attempt :record-stuck
-    :record-waiting :record-outcome})
+    :record-waiting :record-outcome :account-operator-day})
 
 (defn- not-on-a-unit-of-work
   "Why `command` is refused on UnitOfWork state `state`, or nil when it admits it."
@@ -2510,6 +2613,14 @@
     (concat
      (for [t jobs :when (not= (= :asked (:status t)) (some? (:call t)))]
        {:violation :ask-without-asked-job :job (:id t)})
+     ;; A Job's :status and its machine are moved together by every evolve; a transition core-job
+     ;; refused leaves the machine where it was (`move`), and this is where that shows rather than
+     ;; the two quietly disagreeing about whether the Job has ended.
+     (for [t jobs :when (and (:machine t)
+                             (not= (contains? #{:completed :failed :cancelled} (:status t))
+                                   (terminal-machine? t)))]
+       {:violation :status-disagrees-with-machine :job (:id t)
+        :status (:status t) :machine (get-in t [:machine :state])})
      (for [[u ts] (group-by :unit (filter #(active-statuses (:status %)) jobs))
            :when (and u (> (count ts) 1))]
        {:violation :unit-has-two-active-jobs :unit u})

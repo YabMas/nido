@@ -104,6 +104,7 @@
      :prefix-records #(store/prefix-records reader %1 %2)
      :workstreams #(store/workstreams reader)
      :accounting  #(store/accounting reader %1 %2 %3)
+     :enclosures  #(store/enclosures reader %1 %2)
      :subscribe   (fn [from]
                     (let [sub (subscribe! feed reader from {})]
                       {:next  #(take! sub %)

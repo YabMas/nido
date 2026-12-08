@@ -7,15 +7,15 @@
             [fukan.common.typing.malli]))
 
 (Module core-turn
-  "The Attempt executor: it executes the Attempt of a Job the dispatcher opened — agent, command
-   or bring-up — through platform-launch, starting it with start-attempt! and awaiting its one
+  "The Attempt executor: it executes the Attempt of a Job the dispatcher admitted — agent or
+   command — through platform-launch, starting it with start-attempt! and awaiting its one
    Outcome with await-outcome!, and reports one outcome with its executor state. Placement, the
    Enclosure, the run directory and every reading of it (kept-record), and the start-to-close and
    heartbeat watch are platform-launch's;
    admission is the dispatcher's, so nothing here waits for memory or counts a deadline.
 
    HIDES which provider runs an agent Attempt and how its conversation is continued, the argv a
-   :command Attempt runs and the session provision verb a :bring-up Attempt runs, and how each
+   :command Attempt runs, and how each
    Attempt's output is parsed to its JobType's output schema: output that does not parse is the
    outcome failed."
   (Operation parse-outcome

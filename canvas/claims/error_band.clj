@@ -10,7 +10,7 @@
             [canvas.coordinator.work :refer [gate resolve-gate! person-says!]]))
 
 (Claim an-error-says-what-failed
-  "A stopped conductor's :system-error card names what failed, says why from the conductor turns that failed since one last did not — each turn's recorded reason in words and, when the core kept it, the last its run wrote to stderr — and offers one action, :wake, and no question. A conductor run that ends without an outcome has that stderr tail recorded on its turn's :detail."
+  "A stopped conductor's :system-error card names what failed, says why from its Dispose Job's Attempts that failed since one last did not — each Attempt's recorded reason in words and, when the core kept it, the last its process wrote to stderr — and offers one action, :wake, and no question. A Dispose Attempt that ends without an outcome has that stderr tail recorded on its :detail."
   {:about [gate kept-record] :evidence "test"})
 
 (Claim wake-is-the-only-way-through-a-stop

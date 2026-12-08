@@ -115,11 +115,19 @@
     {:signature [:=> [:catn [:store :map] [:prefix :string] [:opts [:? :map]]] [:map-of :string [:vector :map]]]
      :delegates [clutch/resolve-home-refs]})
   (Operation accounting
-    "Every AccountingRow kept for a Job or a Session that ended in [from, to) — of streams whose
-     key starts with `prefix` where one is given — oldest first, each with its stream's key and
-     when it ended. A row is kept by the commit whose event carries it, and moves with its stream."
+    "Every AccountingRow kept for a Job, a Session or an operator day that ended in [from, to) — of
+     streams whose key starts with `prefix` where one is given — oldest first, each with its
+     stream's key, when it ended and, for a row naming a review loop, the terminal status that
+     loop's stream recorded at its end, where it has ended. A row is kept by the commit whose event carries it, and moves with its stream."
     {:signature [:=> [:catn [:store :map] [:from :int] [:to :int] [:prefix [:? [:maybe :string]]]] [:vector :map]]
      :delegates [clutch/resolve-home-refs]})
+  (Operation enclosures
+    "Every Enclosure an Attempt recorded whose Job is live now or ended in [from, to), with its
+     Job, that Job's stream, JobType and owner chain, and when it ended where it has: the ended
+     ones read from the AccountingRows that name them, the live ones from the states of the
+     streams holding a Job not yet ended. A read; it keeps nothing of its own."
+    {:signature [:=> [:catn [:store :map] [:from :int] [:to :int]] [:vector :map]]
+     :delegates [accounting]})
   (Operation move-workstreams!
     "Move everything the store keeps for the named projects from one store to another: every
      workstream's events in their order, the command outcomes, the entries and the records, with

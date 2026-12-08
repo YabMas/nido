@@ -48,7 +48,10 @@
    for a caller running in no Job, by the Owner it names (the workstream it acts for, or its
    clutch's :operator Owner). Or open a Job whose Attempt is started where it is handed — a
    Session's service Job — and answer once the core admits it. Or commit a Session's down for the
-   program bringing it down, before that program stops any of its service processes.
+   program bringing it down, before that program stops any of its service processes. What callers
+   depend on is the public vars of nido.coordinator.agent that its requirers in src/ use: these
+   three, the recorder ports and operator Enclosure a process outside the core binds
+   platform-launch to, a finished call's log, the registry's answers and the budget vocabulary.
 
    HIDES how a caller outside the core opens a Job and has the core admit it, which executor runs
    its Attempt in the caller's process and how its output is parsed to its JobType's schema, and

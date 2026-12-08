@@ -106,8 +106,10 @@
    [:map {:closed true} [:unrecorded [:= true]]]])
 
 (Module platform-launch
-  "Starts processes, and nothing else does. Every process it starts sits on two independent axes,
-   and each entry point is one point on them.
+  "Starts processes, and nothing else does. What callers depend on is the public vars of
+   nido.platform.launch that its requirers use: the entry points that start a process, and the
+   helpers a start is composed with or read back through. Every process it starts sits on two
+   independent axes, and each entry point is one point on them.
 
    WHOSE it is. A recorded Owner: the start asks first through the recorder port each process's
    composition root binds — the core daemon to its writer; the verb that sets up a clutch, for what

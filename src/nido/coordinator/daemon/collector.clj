@@ -10,9 +10,15 @@
    keeps beside it — and that each kind runs on a
    thread of its own, so a pass that throws or overruns costs only its own sample: a pass due while
    the previous one of its kind still runs is skipped, and no other kind waits on it. Nothing here
-   reads the halt flag or the intake tick; a halt stops intake, never measurement."
+   reads the halt flag or the intake tick; a halt stops intake, never measurement.
+
+   Beside the passes, :operator-days accounts the operator chat: every hour, each of the seven UTC
+   days before today whose operator row the core does not hold yet is read off the transcripts of
+   this clutch's operator directory and committed as that day's row [operator-row] — one keyed
+   command a day, so a day read twice keeps one row."
   (:require
    [babashka.fs :as fs]
+   [nido.coordinator.record.operator-day :as operator-day]
    [nido.metrology.sample :as sample]
    [nido.metrology.store :as store]
    [nido.platform.clutch :as clutch]
@@ -20,7 +26,40 @@
 
 (def cadence
   "How often each pass kind is due, in ms."
-  {:fast 15000 :jvm 60000 :pg 300000 :dirs 3600000 :agents 60000})
+  {:fast 15000 :jvm 60000 :pg 300000 :dirs 3600000 :agents 60000 :operator-days 3600000})
+
+(def ^:private operator-lookback-days
+  "How many finished UTC days back an :operator-days pass accounts: a clutch down for longer
+   leaves the days before that unaccounted."
+  7)
+
+(defn- day-start-ms [^java.time.LocalDate d]
+  (.toEpochMilli (.toInstant (.atStartOfDay d java.time.ZoneOffset/UTC))))
+
+(defn ^{:malli/schema [:=> [:cat :int] :any]}
+  account-operator-days!
+  "Account, as of `now`, each of the `operator-lookback-days` finished UTC days whose operator row
+   the core does not hold: what each conversation run in this clutch's operator directory spent
+   that day. Answers the days committed, or {:failed why} when the core could not say which it
+   holds."
+  [now]
+  (let [held (operator-day/accounted)]
+    (if-let [why (:unreadable held)]
+      {:failed why}
+      (let [[tag c] (clutch/current)
+            name    (if (= :clutch tag) (str (:name c)) "legacy")
+            dir     (str (fs/path (core/nido-home) "operator"))
+            today   (.toLocalDate (.atZone (java.time.Instant/ofEpochMilli now) java.time.ZoneOffset/UTC))
+            days    (for [i (range operator-lookback-days 0 -1)] (.minusDays today (long i)))]
+        {:accounted
+         (vec (for [d days
+                    :let [day (str d)]
+                    :when (not (contains? (:days held) day))
+                    :let [convs (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) [dir]
+                                                          (day-start-ms d) (day-start-ms (.plusDays d 1)))
+                          o (operator-day/account! name day convs)]
+                    :when (seq (:events o))]
+                day))}))))
 
 (defn- store-root
   "Where the store lives under the nido home — ~/.nido/metrology, which `bb nido:metrology:show`
@@ -119,8 +158,10 @@
           (try (Thread/sleep wait) (catch InterruptedException _ nil))))
       (when @running
         (try
-          (let [r (collect! kind (System/currentTimeMillis)
-                            (cond-> opts (= :agents kind) (assoc :since-ms @since :unread @unread)))]
+          (let [r (if (= :operator-days kind)
+                    (account-operator-days! (System/currentTimeMillis))
+                    (collect! kind (System/currentTimeMillis)
+                              (cond-> opts (= :agents kind) (assoc :since-ms @since :unread @unread))))]
             (when (and (= :agents kind) (not (:failed r)))
               (reset! since (:at r))
               (reset! unread (set (:unread r))))

@@ -39,7 +39,7 @@
   {:about [acp-client] :evidence "test"})
 
 (Claim timing-seams-default-unchanged
-  "launch!'s wait for its stream after the agent exits, its grace between asking the agent to stop at its budget or idle and killing its tree, and the admission wrapping of its command, and ui-server's running of a gate resolve off the request thread, are each settable by a caller through a dynamic var or an option; left unset, each is what it was: a 10000ms drain, a 10000ms kill grace, admission/wrap-command :agent-run, a background future."
+  "launch!'s wait for its stream after the agent exits, its grace between asking the agent to stop at its budget or idle and killing its tree, and the admission lease its command runs under, and ui-server's running of a gate resolve off the request thread, are each settable by a caller through a dynamic var or an option; left unset, each is what it was: a 10000ms drain, a 10000ms kill grace, the :agent-run lease its Job was admitted on before its budget runs [budget-counts-admitted-time], a background future."
   {:about [launch! ui-server] :evidence "round"})
 
 (Claim wrapper-grace-carried

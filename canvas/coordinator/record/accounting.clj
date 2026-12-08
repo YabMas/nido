@@ -9,9 +9,20 @@
             [fukan.common.typing.malli]))
 
 (Kind RowFact
-  "One AccountingRow as a reader gets it: the row, the key of the stream it was recorded on, and
-   when its Job or Session ended."
-  [:map {:closed true} [:ws :string] [:ended-at :int] [:row job/AccountingRow]])
+  "One AccountingRow as a reader gets it: the row, the key of the stream it was recorded on, when
+   its Job, Session or operator day ended, and, for a row naming a review loop, the terminal status
+   the core recorded when that loop ended — absent while the loop runs."
+  [:map {:closed true} [:ws :string] [:ended-at :int] [:row job/AccountingRow]
+   [:loop-status {:optional true} :keyword]])
+
+(Kind EnclosureFact
+  "One Enclosure as the core records it: its class, its Owner chain, and the Job or Session it is
+   the Enclosure of, or the clutch whose operator Enclosure it is."
+  [:map {:closed true}
+   [:class [:enum :job :session :operator]] [:owners [:vector job/Owner]]
+   [:of [:or [:map {:closed true} [:job :string] [:type :keyword]]
+             [:map {:closed true} [:session :string]]
+             [:map {:closed true} [:operator :string]]]]])
 
 (Kind Figures
   "What a set of row facts sums to: how many Jobs and Session downs, their terminal outcomes,
@@ -25,19 +36,38 @@
    [:mem-peak [:maybe :int]] [:partial :boolean]])
 
 (Module record-accounting
-  "The core's AccountingRows — one per Job that ended and one per Session down — read for Spend and
-   Machine, which are read models over them.
+  "The core's AccountingRows — one per Job that ended, one per Session down and one per operator
+   day — and the Enclosures the core records, read for Spend and Machine, which are read models
+   over them.
 
-   HIDES that the rows are read through core-client from the core's store, and how a row's owner
-   chain names the workstream it was for; a reader gets facts and their sums, never a store."
-  {:child [RowFact Figures]}
+   HIDES that the rows and Enclosures are read through core-client from the core's store, and how
+   a row's owner chain names the workstream it was for; a reader gets facts and their sums, never
+   a store."
+  {:child [RowFact EnclosureFact Figures]}
+  (Operation enclosures
+    "Every Enclosure the core records as live or ended in a span, by its id — the unit name
+     metrology records its usage under — or why they could not be read."
+    {:signature [:=> [:catn [:from :int] [:to :int]]
+                 [:or [:map {:closed true} [:enclosures [:map-of :string EnclosureFact]]]
+                  [:map {:closed true} [:unreadable :string]]]]
+     :delegates [client/enclosures]})
   (Operation rows
-    "Every AccountingRow of a Job or a Session that ended in a span, oldest first, as RowFacts — or
-     why they could not be read."
+    "Every AccountingRow of a Job, a Session or an operator day that ended in a span, oldest first,
+     as RowFacts — a row naming a review loop with that loop's terminal status where it has ended —
+     or why they could not be read."
     {:signature [:=> [:catn [:from :int] [:to :int]]
                  [:or [:map {:closed true} [:rows [:vector RowFact]]]
                   [:map {:closed true} [:unreadable :string]]]]
      :delegates [client/accounting]})
+  (Operation project-of
+    "The project a row fact was for, read from the key of the stream it was recorded on in today's
+     form; nil for an operator day's."
+    {:signature [:=> [:catn [:fact RowFact]] [:maybe :string]]})
+  (Operation session-key
+    "The id the core records a runtime's Session under, which an EnclosureFact of that Session
+     names."
+    {:signature [:=> [:catn [:project :any] [:instance-id :string]] :string]
+     :delegates [client/session-key]})
   (Operation workstream-of
     "The workstream a row fact was for: the nearest workstream Owner its owner chain names, else the
      stream it was recorded on where that is a workstream's; nil for one no workstream owns."

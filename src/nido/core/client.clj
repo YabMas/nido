@@ -199,7 +199,8 @@
                      [:newest-of {:optional true} [:vector :keyword]]]]
    [:workstreams [:map [:op [:= :workstreams]]]]
    [:accounting  [:map [:op [:= :accounting]] [:from :int] [:to :int]
-                  [:prefix {:optional true} :string]]]])
+                  [:prefix {:optional true} :string]]]
+   [:enclosures  [:map [:op [:= :enclosures]] [:from :int] [:to :int]]]])
 
 (def Unavailable
   "No core answered: the daemon at `:socket` is not running, or did not reply."
@@ -228,6 +229,7 @@
         [:contents {:optional true} [:map-of :string [:map-of :int :string]]]]
        [:map [:workstreams [:vector :string]]]
        [:map [:rows [:vector :map]]]
+       [:map [:enclosures [:vector :map]]]
        [:map [:error :any]]
        Unavailable])
 
@@ -307,6 +309,14 @@
   ([from to prefix]
    (let [r (request! (cond-> {:op :accounting :from from :to to} prefix (assoc :prefix prefix)))]
      (if (unavailable? r) r (update r :rows #(vec (or % [])))))))
+
+(defn ^{:malli/schema [:=> [:cat :int :int] ReadReply]} enclosures
+  "{:enclosures [{:enclosure :ws :job :type :owners [:ended-at]} …]}: every Enclosure an Attempt
+   recorded whose Job is live now — no :ended-at — or ended in [from, to), with its Job's stream,
+   JobType and owner chain; or `Unavailable`."
+  [from to]
+  (let [r (request! {:op :enclosures :from from :to to})]
+    (if (unavailable? r) r (update r :enclosures #(vec (or % []))))))
 
 (defn ^{:malli/schema [:=> [:cat] ReadReply]} workstreams
   "{:workstreams [key …]}: the key of every workstream, UnitOfWork and journal the core holds, whatever
@@ -462,6 +472,27 @@
       (if (and (> tries 1) (or (unavailable? o) (= :timeout (:error o))))
         (recur (dec tries))
         o))))
+
+;; ── the operator ─────────────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat] CommandOutcome]} open-operator!
+  "Record its clutch's operator once: {:events []} when it is recorded already, else the core's
+   outcome of recording it, or `Unavailable`.
+
+   Read before it is sent, and sent under a key of its own each time rather than one fixed key.
+   Recording it is idempotent by state — a second is refused :stream-not-empty — so the key buys
+   nothing, and a fixed one costs a clutch its operator: a key is answered by the outcome first
+   committed under it, so one refused by a core that did not know the command yet would answer
+   that refusal to every core after it."
+  []
+  (let [k (operator-key)
+        r (state k)]
+    (cond
+      (unavailable? r)                     r
+      (get-in r [:state :operator-stream]) {:events []}
+      :else
+      (let [o (command! k (str "open/" k "/" (random-uuid)) {:command :open-operator :operator {:id k}})]
+        (if (= :stream-not-empty (get-in o [:refused :reason])) {:events []} o)))))
 
 ;; ── records: what a UnitOfWork did, and journals ────────────────────────────────────
 

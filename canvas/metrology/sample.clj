@@ -33,8 +33,8 @@
    pure function of the roots and captured outputs it is handed, so a fixture tests it; the live
    read is a separate step.
 
-   Outside, the store appends Points and the collector calls sample!; a read model decodes an
-   agent conversation's unit name with agent-unit; nothing else here is depended on."
+   Outside, the store appends Points and the collector calls sample!; a reader of agent series
+   reads an agent conversation's unit name back with agent-unit; nothing else here is depended on."
   {:child [Point]}
   (Operation metric-catalog
     "Every metric: its layer, whether it is a counter or a gauge, its unit of measure and its source."
@@ -70,13 +70,15 @@
     "One Postgres cluster's points from its catalog query output, under its scope's unit: each
      database's size labelled with its name, its connections and its connection limit."
     {:signature [:=> [:catn [:unit :string] [:psql-out :string] [:t :int]] [:vector Point]]})
-  (Operation dir-tokens
-    "The tokens Claude Code conversations run in any of the named directories spent from a time
-     on, read from their transcripts, subagents' included: by model and kind, each message once by
-     its id — what a Session's chat is metered at when its down is committed. It knows directories,
-     never the work they are for."
-    {:signature [:=> [:catn [:claude-root :string] [:dirs [:sequential :string]] [:since-ms [:maybe :int]]]
-                 [:map-of :string [:map-of :keyword :int]]]})
+  (Operation dir-conversations
+    "The tokens each Claude Code conversation run in any of the named directories spent from a
+     time on, and before another where one is given, read from their transcripts: by conversation
+     id — a subagent's under its parent's — then model and kind, each message once by its id. What
+     a Session's chat is metered at when its down is committed, and an operator day at its end. It
+     knows directories, never the work they are for."
+    {:signature [:=> [:catn [:claude-root :string] [:dirs [:sequential :string]] [:since-ms [:maybe :int]]
+                         [:until-ms [:? [:maybe :int]]]]
+                 [:map-of :string [:map-of :string [:map-of :keyword :int]]]]})
   (Operation dir-points
     "Named directories' sizes, each under the path it was asked about, from [path du-output] pairs:
      only the size is read from each call's output."

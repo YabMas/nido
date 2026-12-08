@@ -2,7 +2,7 @@
   "The Job's rules, pure (the factory design, ws-20261205-0d3cbd): which transitions of the one
    JobState machine are legal and what each requires, whether a Job's Requests fit what the
    catalogue has free, which Job clock has run out, a JobType's memory Request from its measured
-   rows, and the one AccountingRow a terminal Job or a downed Session yields.
+   rows, and the one AccountingRow a terminal Job, a downed Session or an operator day yields.
 
    Every Job type moves through the same machine. :pending is opened and not yet considered;
    :starved waits on capacity; :running holds its execution resources; :held waits on the person
@@ -151,29 +151,71 @@
 (defn- first-start [job]
   (or (some-> (first (:attempts job)) :started-at) (some-> (first (:admissions job)) :from)))
 
+(defn- add-tokens [a b] (merge-with #(merge-with + %1 %2) a b))
+
+(defn- merge-usage
+  "Two Enclosure usage readings as one: each figure the larger value, partial where either was."
+  [a b]
+  (merge-with (fn [x y]
+                {:value   (let [u (:value x) v (:value y)] (if (and (int? u) (int? v)) (max u v) (or u v)))
+                 :partial (boolean (or (:partial x) (:partial y)))})
+              a b))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] :string]}
+  conversation-key
+  "The key Attempt `meter` of Job `job` is counted under on a row's :conversations: the
+   conversation its executor recorded, else `<job>/<n>` — an Attempt that named none is still
+   counted once, under its own name."
+  [job {:keys [attempt conversation]}]
+  (if (and (string? conversation) (seq conversation)) conversation (str job "/" attempt)))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :map]] :map]}
+  conversations
+  "The tokens of Attempt meters `meters` of Job `job`, by the conversation each was counted under
+   (`conversation-key`) — an Attempt that continued a conversation adds to its count."
+  [job meters]
+  (reduce (fn [acc m] (update acc (conversation-key job m) #(add-tokens (or % {}) (or (:tokens m) {}))))
+          {} meters))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  row-tokens
+  "What an AccountingRow spent, by model and kind: its conversations' tokens summed, with the
+   :tokens a row folded before rows named their conversations carried (none on any other)."
+  [row]
+  (reduce add-tokens (or (:tokens row) {}) (vals (:conversations row))))
+
 (defn ^{:malli/schema [:=> [:cat :Job :map] :AccountingRow]}
   accounting-row
   "The one AccountingRow of a terminal Job. `measured` carries what the core and the Enclosure
    measured beside the Job's own record: :owners (its owner chain, else its Owner alone),
-   :starved-ms, :ended-at (when a Job that never ran ended, for its queue wait), :tokens (by model
-   and kind) and :usage (each figure {:value :partial}, as the driver sampled it)."
+   :starved-ms, :ended-at (when a Job that never ran ended, for its queue wait), :meters — one
+   {:attempt :conversation :tokens :usage} per Attempt whose end was metered, tokens by model and
+   kind and each usage figure {:value :partial} as the driver sampled it — and, where they apply,
+   :trigger (the trigger whose fire opened the UnitOfWork the Job served) and :review (the loop,
+   round, role and attempt of a Job a review loop opened). Tokens are kept per conversation alone
+   (`row-tokens` sums them); usage is the largest any Attempt's Enclosure measured; :enclosures
+   names the Enclosure each Attempt was recorded in, the unit Metrology measured it under."
   [job measured]
   (when-not (terminal (:state job))
     (throw (ex-info "Only a terminal Job yields an AccountingRow" {:job (:id job) :state (:state job)})))
-  (let [start (first-start job)]
-    (cond-> {:job        (:id job)
-             :type       (:type job)
-             :owners     (vec (or (:owners measured) [(:owner job)]))
-             :outcome    (:state job)
-             :requests   (vec (:requests job))
-             :queue-ms   (max 0 (- (or start (:ended-at measured) (:opened-at job)) (:opened-at job)))
-             :starved-ms (or (:starved-ms measured) 0)
-             :held-ms    (held-ms job)
-             :running-ms (admitted-ms job (or (:ended-at measured) 0))
-             :attempts   (count (:attempts job))
-             :tokens     (or (:tokens measured) {})
-             :usage      (or (:usage measured) {})}
-      (:stage job) (assoc :stage (:stage job)))))
+  (let [start  (first-start job)
+        meters (:meters measured)]
+    (cond-> {:job           (:id job)
+             :type          (:type job)
+             :owners        (vec (or (:owners measured) [(:owner job)]))
+             :outcome       (:state job)
+             :requests      (vec (:requests job))
+             :queue-ms      (max 0 (- (or start (:ended-at measured) (:opened-at job)) (:opened-at job)))
+             :starved-ms    (or (:starved-ms measured) 0)
+             :held-ms       (held-ms job)
+             :running-ms    (admitted-ms job (or (:ended-at measured) 0))
+             :attempts      (count (:attempts job))
+             :conversations (conversations (:id job) meters)
+             :enclosures    (vec (distinct (keep :enclosure (:attempts job))))
+             :usage         (reduce merge-usage {} (keep :usage meters))}
+      (:stage job)        (assoc :stage (:stage job))
+      (:trigger measured) (assoc :trigger (:trigger measured))
+      (:review measured)  (assoc :review (:review measured)))))
 
 (def ^:private min-measured 5)
 
@@ -197,18 +239,42 @@
 (defn ^{:malli/schema [:=> [:cat :string [:vector :Owner] :map] :AccountingRow]}
   session-row
   "The one AccountingRow of a Session's Enclosure, folded when a down of the Session is committed:
-   what its chat was metered at — `measured`'s :tokens and :usage — and how long it was up
-   (:up-ms). Each of its services is a Job with a row of its own."
+   what its chat was metered at — `measured`'s :conversations (tokens by model and kind, per
+   conversation the chat ran) and :usage — and how long it was up (:up-ms). Each of its services
+   is a Job with a row of its own."
   [session owners measured]
-  {:session    session
-   :type       :session
-   :owners     (vec owners)
-   :outcome    :succeeded
-   :requests   []
-   :queue-ms   0
-   :starved-ms 0
-   :held-ms    0
-   :running-ms (or (:up-ms measured) 0)
-   :attempts   0
-   :tokens     (or (:tokens measured) {})
-   :usage      (or (:usage measured) {})})
+  {:session       session
+   :type          :session
+   :owners        (vec owners)
+   :outcome       :succeeded
+   :requests      []
+   :queue-ms      0
+   :starved-ms    0
+   :held-ms       0
+   :running-ms    (or (:up-ms measured) 0)
+   :attempts      0
+   :conversations (or (:conversations measured) {})
+   :usage         (or (:usage measured) {})})
+
+(defn ^{:malli/schema [:=> [:cat :string :string :map] :AccountingRow]}
+  operator-row
+  "The one AccountingRow of clutch `clutch`'s operator Enclosure for `day` (YYYY-MM-DD, UTC): the
+   conversations a person ran in it that day, each with what it spent that day (`measured`'s
+   :conversations)."
+  [clutch day measured]
+  {:operator      clutch
+   :day           day
+   :type          :operator
+   :owners        [{:kind :operator :id clutch}]
+   :conversations (or (:conversations measured) {})
+   :usage         {}})
+
+(defn ^{:malli/schema [:=> [:cat :AccountingRow :map] :AccountingRow]}
+  metered-row
+  "AccountingRow `row` amended by a meter that arrived after it was folded (`amendment`, a
+   :job-metered event's :conversations and :usage): its tokens added under each conversation, its
+   usage the larger of the two."
+  [row {:keys [conversations usage]}]
+  (-> row
+      (update :conversations #(merge-with add-tokens (or % {}) (or conversations {})))
+      (update :usage #(merge-usage (or % {}) (or usage {})))))

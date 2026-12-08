@@ -42,7 +42,7 @@
   {:about [vs/gather vs/model passes/run-reviewer!] :evidence "round"})
 
 (Claim turns-name-their-conversation
-  "record-turns answers every core turn, each naming the stream it belongs to — a workstream's turn its workstream, a trigger run's turn its run id and trigger, and never both — and its unit (nil for the conductor's), status or outcome, the conversation its executor ran it in, and each run's launch time, last write and whether it ended asking. It reads the core's state through core-client and what was kept of each run through platform-launch's kept-record."
+  "record-turns answers every Job the core executes, each naming the stream it belongs to — a workstream's Job its workstream, a Job of a trigger's UnitOfWork with no workstream that UnitOfWork and its trigger, and never both — and its UnitOfWork (nil for a Dispose Job), status or outcome, the conversation its executor ran it in, and each Attempt's launch time, last write and whether it ended asking. It reads the core's state through core-client and what was kept of each Attempt through platform-launch's kept-record."
   {:about [rturns/turns launch/kept-record] :evidence "round"})
 
 (Claim loop-launches-recorded

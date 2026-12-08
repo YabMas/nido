@@ -76,11 +76,24 @@
                 {:event :attempt-started :at 460 :attempt (attempt 2 460)}
                 {:event :attempt-ended :at 500 :n 2 :outcome {:ended :exited :exit 0}
                  :report {:status :completed :output {}}})
-        row (job/accounting-row j {:tokens {"opus" {:input 10}} :starved-ms 5})]
+        row (job/accounting-row j {:starved-ms 5
+                                   :meters [{:attempt 1 :conversation "c" :tokens {"opus" {:input 10}}
+                                             :usage {:mem-peak {:value 7 :partial false}}}
+                                            {:attempt 2 :conversation "c" :tokens {"opus" {:input 3 :output 2}}
+                                             :usage {:mem-peak {:value 5 :partial true}}}]
+                                   :review {:loop "l" :round 1 :role :review-judge :attempt :first}})]
     (is (= {:job "j" :type :judge :owners [{:kind :job :id "parent"}] :stage :design :outcome :succeeded
             :requests [] :queue-ms 110 :starved-ms 5 :held-ms 150 :running-ms 150 :attempts 2
-            :tokens {"opus" {:input 10}} :usage {}}
-           row)))
+            :conversations {"c" {"opus" {:input 13 :output 2}}} :enclosures ["e"]
+            :usage {:mem-peak {:value 7 :partial true}}
+            :review {:loop "l" :round 1 :role :review-judge :attempt :first}}
+           row)
+        "both Attempts continued one conversation; usage is the larger, partial where either was")
+    (is (= {"opus" {:input 13 :output 2}} (job/row-tokens row)))
+    (is (= {"j/1" {"m" {:input 1}}} (job/conversations "j" [{:attempt 1 :tokens {"m" {:input 1}}}]))
+        "an Attempt that recorded no conversation is counted under its own name"))
+  (testing "a row folded before rows named their conversations reads as the tokens it carried"
+    (is (= {"m" {:input 2}} (job/row-tokens {:tokens {"m" {:input 2}}}))))
   (is (thrown? clojure.lang.ExceptionInfo (job/accounting-row (opened) {}))))
 
 (deftest the-memory-request-is-measured-once-five-rows-measured-it

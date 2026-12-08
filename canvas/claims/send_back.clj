@@ -18,7 +18,7 @@
             [canvas.ui.surface :as surface]))
 
 (Claim send-back-is-a-record
-  "That the person's word sent a workstream back is one typed ledger entry, :sent-back, carrying the person's words and the landing position it was sent back from. record-workstream refuses it in every generic append, as refuse-unguarded-gate! refuses a :phase-gate, and appends it only through a guarded writer that nido-workstream's send-back verb alone calls, under the append lock and only if the ledger has not moved since the verb read the position. The verb appends it only while the workstream is placed :release-candidate, :published or :land-granted; at any other position it refuses, naming the position, and appends nothing."
+  "That the person's word sent a workstream back is one typed ledger entry, :sent-back, carrying the person's words and the landing position it was sent back from. record-workstream refuses it in every generic append, as refuse-unguarded-gate! refuses a :phase-gate, and appends it only through a guarded writer that nido-workstream's send-back verb alone calls, under the append lock and only if the ledger has not moved since the verb read the position. The verb appends it only while the workstream is placed :release-candidate, :published, :land-granted or :landing-refused; at any other position it refuses, naming the position, and appends nothing."
   {:about [report/coordinator-report nido-workstream/nido-workstream workstream/record-workstream] :evidence "round"})
 
 (Claim send-back-withdraws-the-asks

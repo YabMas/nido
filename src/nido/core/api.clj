@@ -23,6 +23,9 @@
      {:op :accounting :from t :to t [:prefix p]}
                                     -> {:rows [row]}, every AccountingRow ended in [from, to), of
                                        streams whose key starts with p
+     {:op :enclosures :from t :to t} -> {:enclosures [enclosure]}, every Enclosure an Attempt
+                                       recorded whose Job is live or ended in [from, to)
+                                       (`nido.core.store/enclosures`)
      {:op :subscribe :from pos}     -> a stream of feed messages, one per line: the catch-up,
                                        then {:caught-up true :pos p}, then live, ending in
                                        {:cut-off true :resume-from pos} if the reader falls behind
@@ -34,7 +37,7 @@
                      :records (fn [ws opts]) :prefix-records (fn [prefix opts])
                      :summaries (fn [project]) :asking (fn [project])
                      :project-states (fn [project opts]) :accounting (fn [from to prefix])
-                     :workstreams (fn []) :subscribe (fn [from]) :close (fn [])}, one per connection, opened on its first read; :subscribe
+                     :enclosures (fn [from to]) :workstreams (fn []) :subscribe (fn [from]) :close (fn [])}, one per connection, opened on its first read; :subscribe
                      answers {:next (fn [timeout-ms]) -> message, nil or a cut-off; :close (fn [])}
    Reads never go through the writer: a session reads committed state through a read-only handle
    of its own, so a read never waits on a commit. Each connection is served by a virtual thread
@@ -109,6 +112,9 @@
     :accounting  (if (and (int? (:from req)) (int? (:to req)))
                    {:rows ((:accounting @session) (:from req) (:to req) (:prefix req))}
                    {:error :accounting-needs-from-and-to})
+    :enclosures  (if (and (int? (:from req)) (int? (:to req)))
+                   {:enclosures ((:enclosures @session) (:from req) (:to req))}
+                   {:error :enclosures-need-from-and-to})
     {:error :unknown-op :op (:op req)}))
 
 (defn- serve-connection!
