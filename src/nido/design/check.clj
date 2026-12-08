@@ -22,9 +22,12 @@
             [clojure.edn :as edn]
             [clojure.string :as str]
             [nido.platform.admission :as admission]
+            [nido.platform.clutch :as clutch]
             [nido.platform.process :as proc]
             [nido.platform.project :as project])
-  (:import [java.security MessageDigest]))
+  (:import [java.nio.channels FileChannel]
+           [java.nio.file OpenOption StandardOpenOption]
+           [java.security MessageDigest]))
 
 (def default-design
   "What a modelled project looks like when it says nothing: fukan's own conventions.
@@ -382,6 +385,139 @@
   (try (let [r (edn/read-string out)] (when (map? r) r))
        (catch Exception _ nil)))
 
+;; ---------------------------------------------------------------------------------------------
+;; The heavy readings — `check` and `elements` — are each a cold JVM and a model build over the
+;; whole code tree, CPU-bound and single-threaded for minutes. Started side by side from every
+;; session, review round and landing on the host, they starved each other until none finished
+;; inside its budget (five at once on a loaded 14-core host each got ~7% of a core and all timed
+;; out at 600s), and every design check and review on the host answered undecidable together.
+;; Two things stop that: a reading whose inputs were already read is answered from what was
+;; printed then, and at most `fukan-slots` readings run on the host at once, each one's budget
+;; starting only once it holds a slot.
+
+(def ^:private fukan-slots
+  "How many heavy fukan readings may run on the host at once."
+  2)
+
+(def ^:private slot-wait-ms
+  "How long a heavy reading waits for its turn — an identical reading in flight, then a slot —
+   before it answers as one that did not finish. Not counted against its run budget."
+  (* 60 60 1000))
+
+(def ^:private cache-max-age-ms
+  "How long a remembered reading is kept on disk."
+  (* 3 24 60 60 1000))
+
+(defn- gate-dir
+  "The machine's directory for fukan's slots, in-flight locks and remembered readings: one per
+   machine directory, so every clutch on the host shares it and a test run (its own
+   NIDO_MACHINE) has its own."
+  []
+  (fs/path (clutch/machine-dir) "fukan-gate"))
+
+(defn- try-lock
+  "The open channel of `f` holding its exclusive lock, or nil when another holds it."
+  [f]
+  (fs/create-dirs (fs/parent f))
+  (let [ch (FileChannel/open (.toPath (fs/file f))
+                             (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE]))]
+    (try
+      (if (.tryLock ch) ch (do (.close ch) nil))
+      ;; OverlappingFileLockException: another thread of this process holds it
+      (catch IllegalStateException _ (.close ch) nil)
+      (catch Throwable t (.close ch) (throw t)))))
+
+(defn- with-any-lock
+  "Call `(f)` holding the lock of the first of `files` that can be taken, waiting until one can;
+   `::busy` when none could by `deadline` (epoch ms)."
+  [files deadline f]
+  (loop []
+    (if-let [ch (some try-lock files)]
+      (try (f) (finally (.close ch)))
+      (if (> (System/currentTimeMillis) deadline)
+        ::busy
+        (do (Thread/sleep 1000) (recur))))))
+
+(defn- hex [^bytes bs] (apply str (map #(format "%02x" (bit-and 0xff %)) bs)))
+
+(defn- reading-key
+  "A name for everything a heavy reading of `worktree` reads, or nil when that cannot be told: the
+   verb, its flags and command, the fukan commit that answers, and the path and bytes of every file
+   under the design's `src` and spec dirs and of deps.edn. Only a fukan read as a jj workspace at a
+   commit, with no edits of its own, is named — an edited or unread fukan could answer otherwise
+   from one run to the next."
+  [{:keys [cmd src spec-dirs]} worktree verb flags revision]
+  (when (and (= :workspace (:kind revision)) (false? (:edited revision)) (:commit revision))
+    (try
+      (let [md   (MessageDigest/getInstance "SHA-256")
+            add! (fn [^String s] (.update md (.getBytes s "UTF-8")) (.update md (byte-array 1)))
+            root (fs/path (str worktree))
+            files (->> (distinct (concat [src] spec-dirs ["deps.edn"]))
+                       (mapcat (fn [d]
+                                 (let [p (fs/path root d)]
+                                   (cond
+                                     (fs/directory? p)
+                                     (let [real (fs/canonicalize p)]
+                                       (for [f (fs/glob real "**" {:hidden true :follow-links true})
+                                             :when (fs/regular-file? f)]
+                                         [(str d "/" (fs/relativize real f)) f]))
+                                     (fs/regular-file? p) [[(str d) p]]))))
+                       (sort-by first))]
+        (add! (pr-str [verb (vec flags) (vec cmd) (:root revision) (:commit revision)]))
+        (doseq [[rel f] files]
+          (add! rel)
+          (.update md ^bytes (fs/read-all-bytes f))
+          (.update md (byte-array 1)))
+        (hex (.digest md)))
+      (catch Exception _ nil))))
+
+(defn- remembered [k]
+  (let [f (fs/path (gate-dir) "cache" (str k ".edn"))]
+    (when (fs/exists? f)
+      (try (let [r (edn/read-string (slurp (fs/file f)))] (when (map? r) r))
+           (catch Exception _ nil)))))
+
+(defn- remember!
+  "Keep `done` under `k` when it is an answer fukan would print again for the same inputs: exit 0
+   or 1 with a report on stdout. A signal, an OOM kill or a crash is not remembered."
+  [k {:keys [exit out] :as done}]
+  (when (and k (#{0 1} (some-> exit long)) (parse-report out))
+    (try
+      (let [dir (fs/path (gate-dir) "cache")
+            tmp (fs/path dir (str k ".edn.tmp" (System/nanoTime)))]
+        (fs/create-dirs dir)
+        (spit (fs/file tmp) (pr-str (select-keys done [:exit :out :err])))
+        (fs/move tmp (fs/path dir (str k ".edn")) {:replace-existing true :atomic-move true})
+        (let [cutoff (- (System/currentTimeMillis) cache-max-age-ms)]
+          (doseq [f (fs/list-dir dir)
+                  :when (< (.toMillis (fs/last-modified-time f)) cutoff)]
+            (fs/delete-if-exists f))))
+      (catch Exception _ nil))))
+
+(defn- run-reading
+  "Run heavy fukan verb `verb` (`check`, `elements`) over `worktree` as `run-fukan` does, but
+   answered from a remembered reading of the same inputs when there is one, behind an identical
+   reading already in flight, and in one of the host's `fukan-slots`. `timeout-ms` is the run's
+   own budget and starts once it holds a slot; `::timeout` when it ran out, or when no turn came
+   within `slot-wait-ms`."
+  ([design worktree verb flags timeout-ms]
+   (run-reading design worktree verb flags timeout-ms (fukan-revision design worktree)))
+  ([design worktree verb flags timeout-ms revision]
+   (let [k        (reading-key design worktree verb flags revision)
+         deadline (+ (System/currentTimeMillis) slot-wait-ms)
+         slots    (for [i (range fukan-slots)] (fs/path (gate-dir) "slots" (str i ".lock")))
+         run      (fn []
+                    (or (some-> k remembered)
+                        (let [done (with-any-lock slots deadline
+                                     #(run-fukan design worktree verb flags timeout-ms))]
+                          (if (map? done)
+                            (do (remember! k done) done)
+                            ::timeout))))]
+     (if k
+       (let [done (with-any-lock [(fs/path (gate-dir) "inflight" (str k ".lock"))] deadline run)]
+         (if (= ::busy done) ::timeout done))
+       (run)))))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName :string [:? [:maybe :DesignConfig]]] :CheckResult]}
   check
   "Run the checker over `worktree` and return what it found:
@@ -407,8 +543,8 @@
            ;; read as the check starts, in the worktree the check is about to run fukan in, so it
            ;; names the fukan that run resolves
            fukan (fukan-revision design worktree)
-           done (run-fukan design worktree "check"
-                           ["--src" src "--spec-dirs" (str/join "," spec-dirs)] check-timeout-ms)
+           done (run-reading design worktree "check"
+                             ["--src" src "--spec-dirs" (str/join "," spec-dirs)] check-timeout-ms fukan)
            ;; carried on every modelled answer, not just the ones that print it. A caller that
            ;; had to ask for the files separately was re-resolving a config this call already
            ;; holds, and two resolutions of "where is the declaration" can disagree once a
@@ -516,8 +652,8 @@
   ([project-name worktree] (elements project-name worktree nil))
   ([project-name worktree changed]
    (if-let [{:keys [src spec-dirs] :as design} (design-of project-name worktree)]
-     (let [done (run-fukan design worktree "elements"
-                           ["--src" src "--spec-dirs" (str/join "," spec-dirs)] check-timeout-ms)]
+     (let [done (run-reading design worktree "elements"
+                             ["--src" src "--spec-dirs" (str/join "," spec-dirs)] check-timeout-ms)]
        (if (= ::timeout done)
          {:status :undecidable
           :cause  :timeout

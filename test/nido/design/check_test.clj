@@ -528,3 +528,75 @@
                 (is (= base (:commit (design/fukan-revision (cfg) (str wt))))))
               (finally (fs/delete-tree other))))))
       (finally (fs/delete-tree fukan) (fs/delete-tree bin) (fs/delete-tree wt)))))
+
+(defn- counting
+  "A `:cmd` that prints `out`, exits `code`, and appends a line to `counter` each time it runs."
+  [counter out code]
+  ["sh" "-c" (str "echo run >> '" counter "'\ncat <<'EOF'\n" out "\nEOF\nexit " code)])
+
+(defn- runs [counter] (if (fs/exists? counter) (count (fs/read-all-lines counter)) 0))
+
+(def ^:private pinned-fukan
+  {:kind :workspace :root "/fukan-pin" :commit "abc" :edited false :working-copy false})
+
+(deftest a-heavy-reading-of-inputs-already-read-is-answered-from-memory
+  (testing "fukan is a cold JVM and minutes of model build; the same code read by the same fukan
+            commit prints the same listing, so it is read once, not once per caller"
+    (let [wt      (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          gate    (fs/create-temp-dir)
+          counter (str (fs/path gate "count"))
+          listed  (fn [cmd revision]
+                    (with-redefs-fn {#'project/get-project (constantly {:design {:cmd cmd}})
+                                     #'design/fukan-revision (constantly revision)
+                                     #'design/gate-dir (constantly (fs/path gate "g"))}
+                      #(design/elements "p" wt)))
+          ok      (counting counter "{:elements []}" 0)]
+      (try
+        (is (= :listed (:status (listed ok pinned-fukan))))
+        (is (= :listed (:status (listed ok pinned-fukan))))
+        (is (= 1 (runs counter)) "the second identical reading ran nothing")
+        (spit (str (fs/path wt "src/a.clj")) "(ns a) (def x 1)")
+        (is (= :listed (:status (listed ok pinned-fukan))))
+        (is (= 2 (runs counter)) "an edit to the code is a new reading")
+        (listed ok (assoc pinned-fukan :edited true))
+        (listed ok (assoc pinned-fukan :edited true))
+        (is (= 4 (runs counter)) "a fukan with edits of its own is never answered from memory")
+        (finally (fs/delete-tree wt) (fs/delete-tree gate))))))
+
+(deftest a-failed-heavy-reading-is-not-remembered
+  (let [wt      (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+        gate    (fs/create-temp-dir)
+        counter (str (fs/path gate "count"))
+        listed  (fn [] (with-redefs-fn {#'project/get-project (constantly {:design {:cmd (counting counter "" 137)}})
+                                        #'design/fukan-revision (constantly pinned-fukan)
+                                        #'design/gate-dir (constantly (fs/path gate "g"))}
+                         #(design/elements "p" wt)))]
+    (try
+      (is (= :undecidable (:status (listed))))
+      (is (= :undecidable (:status (listed))))
+      (is (= 2 (runs counter)) "a killed run is asked again, never answered from memory")
+      (finally (fs/delete-tree wt) (fs/delete-tree gate)))))
+
+(deftest a-heavy-reading-waits-for-a-slot-and-gives-up-past-the-wait
+  (testing "at most fukan-slots readings run on the host; one that finds every slot taken waits,
+            and past the wait answers as a reading that did not finish — without running"
+    (let [wt      (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          gate    (fs/create-temp-dir)
+          counter (str (fs/path gate "count"))
+          g       (fs/path gate "g")
+          held    (doall (for [i (range @#'design/fukan-slots)]
+                           (#'design/try-lock (fs/path g "slots" (str i ".lock")))))]
+      (try
+        (with-redefs-fn {#'project/get-project (constantly {:design {:cmd (counting counter "{:elements []}" 0)}})
+                         #'design/gate-dir (constantly g)}
+          (fn []
+            (with-redefs-fn {#'design/slot-wait-ms 1500}
+              #(let [r (design/elements "p" wt)]
+                 (is (= :undecidable (:status r)))
+                 (is (= :timeout (:cause r)))
+                 (is (zero? (runs counter)) "nothing ran while every slot was held")))
+            (doseq [^java.nio.channels.FileChannel ch held] (.close ch))
+            (is (= :listed (:status (design/elements "p" wt))) "a freed slot is taken")
+            (is (= 1 (runs counter)))))
+        (finally (doseq [^java.nio.channels.FileChannel ch held] (.close ch))
+                 (fs/delete-tree wt) (fs/delete-tree gate))))))
