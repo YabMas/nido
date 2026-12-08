@@ -1,0 +1,597 @@
+(ns nido.libraries.murmur.engine
+  "The maintenance step.
+
+   HIDES how a position is applied. A step nets its transaction into a delta per base relation;
+   marks dirty the groups whose input slices that delta, or an upstream group's emitted delta,
+   touched; repairs them in height order, each at most once; cuts off at a group whose output equals
+   what it was; and emits each derived relation's delta. A group function is re-run over its
+   group's slices; a fold is driven by the entries that reached its group — :add for a row that
+   arrived, :retract for one that left — with its rows kept sorted when it declares :needs-rows.
+
+   The engine's state is one value, swapped in whole once a position has been applied, so every
+   reader sees the derived state of a whole log prefix, and a position that fails — answered as
+   its position, relation and rule, or thrown — leaves the engine at the position before it.
+
+   A derivation is called with its group key, as a map of the group's attributes, and the slices it
+   declares, as maps of row key to row; nothing else. A :broadcast slice is withheld from a group
+   its relation's tier reads as cold: the derivation is handed no such slice, the group's trace
+   records no position for it, and the broadcast's change touches only hot groups.
+
+   Which groups are kept follows the policies declared apart from the vocabulary: an :eager
+   relation, and any relation another relation reads, is maintained at every step; a :lazy one is
+   computed per group when read, kept, and computed again once its trace is stale; a :none one is
+   computed when read and never kept. A user's fold must reach the same accumulator whatever order
+   its rows are added in — the engine adds rows as they arrive, a batch adds them in any order."
+  (:require [nido.libraries.murmur.log :as log]
+            [nido.libraries.murmur.trace :as trace]
+            [nido.libraries.murmur.zset :as zset]))
+
+(def Failure
+  "Why a workflow over the log failed: the position, the relation, the rule broken and why."
+  [:map {:closed true} [:pos :int] [:rel :keyword] [:rule :keyword] [:why :string]])
+
+(def StepResult
+  "What stepping the engine answers: the derived deltas each applied position emitted, stamped
+   with it; or the failure, beside the deltas of the positions applied before it."
+  [:or [:map {:closed true} [:ok [:sequential :map]]]
+   [:map {:closed true} [:failed Failure] [:applied [:sequential :map]]]])
+
+(def ReadResult
+  "What reading a derived relation answers: its rows by row key, or the failure computing them."
+  [:or [:map {:closed true} [:ok :map]]
+   [:map {:closed true} [:failed Failure]]])
+
+(def ^:private empty-state {:pos 0 :base {} :rels {} :idx {} :moved {} :hot {} :maintained #{}})
+
+;; ---------------------------------------------------------------------------------------------
+;; Failures
+
+(defn- fail!
+  ([rule why] (throw (ex-info why {:murmur/rule rule})))
+  ([rule rel why] (throw (ex-info why {:murmur/rule rule :murmur/rel rel}))))
+
+(defn- failure-of
+  "The Failure an ex-info thrown while computing `rel` at `pos` carries, or nil for a throwable
+   that is not one of ours."
+  [e pos rel]
+  (if-let [rule (:murmur/rule (ex-data e))]
+    {:pos pos :rel (or (:murmur/rel (ex-data e)) rel) :rule rule :why (ex-message e)}))
+
+(defmacro ^:private guarded
+  "Run `body` computing `rel`; a derivation that throws is a :threw failure of `rel`."
+  [rel & body]
+  `(try ~@body
+        (catch clojure.lang.ExceptionInfo e#
+          (if (:murmur/rule (ex-data e#))
+            (throw (ex-info (ex-message e#) (update (ex-data e#) :murmur/rel #(or % ~rel))))
+            (throw (ex-info (str ~rel "'s derivation threw: " (ex-message e#)) {:murmur/rule :threw :murmur/rel ~rel} e#))))
+        (catch Exception e#
+          (throw (ex-info (str ~rel "'s derivation threw: " e#) {:murmur/rule :threw :murmur/rel ~rel} e#)))))
+
+;; ---------------------------------------------------------------------------------------------
+;; Policies
+
+(defn- policy-of [policies rel] (get-in policies [rel :policy] :eager))
+
+(defn- maintained-set
+  "The derived relations kept at every step: the :eager ones and every one another relation reads."
+  [vocab policies]
+  (into #{} (filter #(or (= :eager (policy-of policies %)) (seq (get-in vocab [:readers %]))))
+        (:order vocab)))
+
+(defn- check-policies! [vocab policies]
+  (doseq [[rel {:keys [policy evict]}] policies]
+    (when-not (contains? (:plans vocab) rel)
+      (throw (ex-info (str "a policy names " rel ", which is not a derived relation") {:rel rel})))
+    (when-not (#{:eager :lazy :none} policy)
+      (throw (ex-info (str rel "'s policy " (pr-str policy) " is not :eager, :lazy or :none") {:rel rel})))
+    (when (and evict (not (pos-int? (:max-groups evict))))
+      (throw (ex-info (str rel "'s :evict declares :max-groups as a positive integer") {:rel rel})))))
+
+;; ---------------------------------------------------------------------------------------------
+;; Rows, slices and indexes
+
+(defn- rows-of
+  "Every row of `rel` the state holds, row key to row."
+  [vocab state rel]
+  (if (contains? (:base vocab) rel)
+    (get-in state [:base rel] {})
+    (reduce (fn [acc g] (into acc (:out g))) {} (vals (get-in state [:rels rel])))))
+
+(defn- slice [state rel by vals] (get-in state [:idx [rel by] vals] {}))
+
+(defn- specs-of [vocab rel] (filter #(= rel (first %)) (:index-specs vocab)))
+
+(defn- prune-index [state spec vals]
+  (if (empty? (get-in state [:idx spec vals])) (update-in state [:idx spec] dissoc vals) state))
+
+(defn- index-delta
+  "The state with relation `rel`'s delta folded into every index some reader slices it by, and
+   every slice the delta touched marked as moved at `pos`."
+  [vocab state rel delta pos]
+  (reduce (fn [state [_ by :as spec]]
+            (reduce-kv (fn [state k {:keys [op after before change]}]
+                         (let [[b a] (case op :added [nil after] :removed [before nil] :changed change)]
+                           (cond-> state
+                             b (as-> s (let [bv (mapv b by)]
+                                         (-> (update-in s [:idx spec bv] dissoc k)
+                                             (prune-index spec bv)
+                                             (assoc-in [:moved [rel by bv]] pos))))
+                             a (as-> s (let [av (mapv a by)]
+                                         (-> (assoc-in s [:idx spec av k] a)
+                                             (assoc-in [:moved [rel by av]] pos)))))))
+                       state delta))
+          state (specs-of vocab rel)))
+
+(defn- ensure-indexes
+  "The state with an index for every slice spec the vocabulary reads, built from the rows held
+   where it is missing."
+  [vocab state]
+  (reduce (fn [state [rel by :as spec]]
+            (if (contains? (:idx state) spec)
+              state
+              (assoc-in state [:idx spec]
+                        (reduce-kv (fn [m k row] (assoc-in m [(mapv row by) k] row))
+                                   {} (rows-of vocab state rel)))))
+          state (:index-specs vocab)))
+
+;; ---------------------------------------------------------------------------------------------
+;; Groups
+
+(defn- gkey-from
+  "The group key a row of the read `rd`'s relation belongs to: its :by values placed at the group
+   attributes its :on names."
+  [group {:keys [by on]} row]
+  (let [m (zipmap on (map row by))] (mapv m group)))
+
+(defn- cold?
+  "Whether `rel`'s tier reads the group `gkey` as cold: the tier relation holds a row in it."
+  [vocab state {:keys [tier]} gkey]
+  (boolean (and tier (seq (slice state tier (get-in vocab [:plans tier :group]) gkey)))))
+
+(defn- group-reads
+  "The slices the group `gkey` of `plan` reads now, as `{name {:slice [rel by vals] :rows rows}}`,
+   a :broadcast read withheld when the group is cold. Throws when a bounded slice is over its bound."
+  [vocab state rel {:keys [group reads] :as plan} gkey]
+  (let [gm (zipmap group gkey)
+        cold (cold? vocab state plan gkey)]
+    (reduce-kv (fn [acc n {in :rel :keys [by on bounded broadcast]}]
+                 (if (and broadcast cold)
+                   acc
+                   (let [vals (mapv gm on)
+                         rows (slice state in by vals)]
+                     (when (and bounded (< bounded (count rows)))
+                       (fail! :bound-exceeded rel
+                              (str rel "'s slice " n " of " in " at " (pr-str vals) " holds "
+                                   (count rows) " rows, over its bound " bounded)))
+                     (assoc acc n {:slice [in by vals] :rows rows}))))
+               {} reads)))
+
+(defn- trace-reads [vocab state {:keys [tier]} reads gkey]
+  (cond-> (into {} (map (fn [{s :slice}] [s (get-in state [:moved s] 0)])) (vals reads))
+    tier (assoc [tier (get-in vocab [:plans tier :group]) gkey]
+                (get-in state [:moved [tier (get-in vocab [:plans tier :group]) gkey]] 0))))
+
+(defn- exists?
+  "Whether a group exists: some keyed (non-broadcast) slice it reads holds a row."
+  [{:keys [reads]} rs]
+  (boolean (some (fn [[n {:keys [rows]}]] (and (not (:broadcast (get reads n))) (seq rows))) rs)))
+
+(defn- rows->out
+  "The rows a derivation returned, by row key; a row outside its group, or two at one key, fails."
+  [{:keys [key group]} gkey rows]
+  (reduce (fn [out row]
+            (when-not (map? row) (fail! :shape (str "a derivation returned " (pr-str row) ", not a row")))
+            (let [k (mapv row key)]
+              (when-not (= gkey (mapv row group))
+                (fail! :row-outside-group (str "a derivation of the group " (pr-str gkey) " returned a row of "
+                                               (pr-str (mapv row group)))))
+              (when (contains? out k) (fail! :duplicate-key (str "two rows at the key " (pr-str k))))
+              (assoc out k row)))
+          {} rows))
+
+(defn- ms-key [order row k] [(order row) (pr-str k)])
+
+(defn- fold-add [{:keys [add needs-rows order]} g k row]
+  (let [ms (when needs-rows (assoc (:ms g) (ms-key order row k) row))]
+    (-> g (update :n inc)
+        (assoc :ms ms)
+        (assoc :acc (if needs-rows (add (:acc g) row ms) (add (:acc g) row))))))
+
+(defn- fold-retract [rel {:keys [retract needs-rows order]} g k row]
+  (when-not retract (fail! :fold-needs-retract (str "the fold " rel " has no :retract for a row that left it")))
+  (let [ms (when needs-rows (dissoc (:ms g) (ms-key order row k)))]
+    (-> g (update :n dec)
+        (assoc :ms ms)
+        (assoc :acc (if needs-rows (retract (:acc g) row ms) (retract (:acc g) row))))))
+
+(defn- fresh-fold [{:keys [init needs-rows]}]
+  {:acc init :n 0 :ms (when needs-rows (sorted-map))})
+
+(defn- compute-group
+  "The group `gkey` of `rel` computed whole from the slices it reads now: `{:group g :exists? b}`,
+   where `g` holds its :out (and, for a fold, its accumulator) but no trace yet. `record` is called
+   with each read's name and rows as the derivation is handed them."
+  [vocab state rel {:keys [kind compute fold group] :as plan} gkey record]
+  (let [rs (group-reads vocab state rel plan gkey)
+        ex (exists? plan rs)]
+    {:reads rs
+     :exists? ex
+     :group
+     (guarded rel
+       (case kind
+         :fn   {:out (if ex
+                       (rows->out plan gkey (compute (zipmap group gkey)
+                                                     (into {} (map (fn [[n {:keys [rows]}]] [n (record n rows)])) rs)))
+                       {})}
+         :fold (let [[n {:keys [rows]}] (first rs)
+                     _ (record n rows)
+                     g (reduce-kv (fn [g k row] (fold-add fold g k row)) (fresh-fold fold) rows)]
+                 (assoc g :out (if (pos? (:n g)) (rows->out plan gkey ((:extract fold) (:acc g))) {})))))}))
+
+;; ---------------------------------------------------------------------------------------------
+;; Hot groups
+
+(defn- update-hot
+  "The state with the group `gkey` of `rel` listed under every broadcast read it is hot for when
+   `hot?`, and unlisted otherwise."
+  [state rel {:keys [group reads]} gkey hot?]
+  (reduce-kv (fn [state n {:keys [broadcast on]}]
+               (if-not broadcast
+                 state
+                 (let [vals (mapv (zipmap group gkey) on)]
+                   (if hot?
+                     (update-in state [:hot [rel n] vals] (fnil conj #{}) gkey)
+                     (let [s (update-in state [:hot [rel n] vals] disj gkey)]
+                       (if (empty? (get-in s [:hot [rel n] vals])) (update-in s [:hot [rel n]] dissoc vals) s))))))
+             state reads))
+
+;; ---------------------------------------------------------------------------------------------
+;; The step
+
+(defn- touched-groups
+  "The groups of `rel` the pending deltas reach, each with the fold operations (`[:add k row]` or
+   `[:retract k row]`) its keyed read received."
+  [vocab state rel {:keys [group reads tier]} pending]
+  (let [add-op (fn [acc gkey op] (update acc gkey (fnil conj []) op))
+        acc (reduce-kv
+             (fn [acc n {in :rel :keys [broadcast by] :as rd}]
+               (reduce-kv
+                (fn [acc k {:keys [op before after change]}]
+                  (let [[b a] (case op :added [nil after] :removed [before nil] :changed change)]
+                    (if broadcast
+                      (reduce (fn [acc row]
+                                (reduce #(update %1 %2 (fnil identity [])) acc
+                                        (get-in state [:hot [rel n] (mapv row by)])))
+                              acc (remove nil? [b a]))
+                      (cond-> acc
+                        b (add-op (gkey-from group rd b) [:retract k b])
+                        a (add-op (gkey-from group rd a) [:add k a])))))
+                acc (get pending in {})))
+             {} reads)]
+    (if tier
+      (reduce-kv (fn [acc _ {:keys [op before after change]}]
+                   (reduce #(update %1 (mapv %2 group) (fnil identity [])) acc
+                           (remove nil? (case op :added [after] :removed [before] :changed change))))
+                 acc (get pending tier {}))
+      acc)))
+
+(defn- repair
+  "Repair the group `gkey` of `rel` at `pos`: re-run a group function over its slices, or drive a
+   fold with the operations that reached it. Answers `[state delta]`, the delta empty when the
+   group's output is what it was."
+  [vocab state pos rel {:keys [kind fold] :as plan} gkey ops]
+  (let [prior (get-in state [:rels rel gkey])
+        computed (when (= kind :fn) (compute-group vocab state rel plan gkey (fn [_ r] r)))
+        rs (if computed (:reads computed) (group-reads vocab state rel plan gkey))
+        [g ex] (case kind
+                 :fn [(:group computed) (:exists? computed)]
+                 :fold (let [g (guarded rel
+                                 (reduce (fn [g [op k row]]
+                                           (if (= op :add) (fold-add fold g k row) (fold-retract rel fold g k row)))
+                                         (or prior (fresh-fold fold))
+                                         (sort-by #(if (= :retract (first %)) 0 1) ops)))
+                             out (if (pos? (:n g))
+                                   (guarded rel (rows->out plan gkey ((:extract fold) (:acc g))))
+                                   {})]
+                         [(assoc g :out out) (pos? (:n g))]))
+        old-out (:out prior {})
+        delta (zset/diff old-out (:out g))
+        tr (trace/record (trace-reads vocab state plan rs gkey) (get-in vocab [:hashes rel]) pos
+                         (:trace prior) (boolean (seq delta)))
+        state (if ex
+                (assoc-in state [:rels rel gkey] (assoc g :trace tr))
+                (update-in state [:rels rel] dissoc gkey))]
+    [(update-hot state rel plan gkey (and ex (not (cold? vocab state plan gkey)))) delta]))
+
+(defn- advance
+  "The state after applying `changes` at position `pos`, with what the position emitted:
+   `[state {:pos pos :deltas {rel delta} :repaired n}]`. Throws ex-info carrying :murmur/rule on
+   a failure."
+  [vocab policies state pos changes]
+  (let [maintained (:maintained state)
+        base-delta (zset/net vocab (:base state) changes)
+        state (reduce-kv (fn [s rel d]
+                           (-> (update-in s [:base rel] zset/apply-delta d)
+                               (#(index-delta vocab % rel d pos))))
+                         (assoc state :pos pos) base-delta)]
+    (loop [rels (:order vocab) state state pending base-delta out {} repaired 0]
+      (if-let [rel (first rels)]
+        (if-not (contains? maintained rel)
+          (recur (rest rels) state pending out repaired)
+          (let [plan (get-in vocab [:plans rel])
+                touched (touched-groups vocab state rel plan pending)
+                [state delta] (reduce-kv (fn [[state delta] gkey ops]
+                                           (let [[s d] (repair vocab state pos rel plan gkey ops)]
+                                             [s (merge delta d)]))
+                                         [state {}] touched)
+                state (if (seq delta) (index-delta vocab state rel delta pos) state)]
+            (recur (rest rels) state
+                   (cond-> pending (seq delta) (assoc rel delta))
+                   (cond-> out (seq delta) (assoc rel delta))
+                   (+ repaired (count touched)))))
+        [state {:pos pos :deltas out :repaired repaired}]))))
+
+;; ---------------------------------------------------------------------------------------------
+;; Filling relations whole
+
+(defn- group-keys
+  "Every group of `rel` that exists now: the group keys its keyed slices hold rows for."
+  [state {:keys [group reads]}]
+  (into #{}
+        (for [[_ {:keys [rel by broadcast] :as rd}] reads
+              :when (not broadcast)
+              [vals rows] (get-in state [:idx [rel by]])
+              :when (seq rows)]
+          (gkey-from group rd (zipmap by vals)))))
+
+(defn- drop-rel
+  "The state without anything it holds for the derived relation `rel`."
+  [state rel]
+  (-> state
+      (update :rels dissoc rel)
+      (update :idx #(into {} (remove (fn [[[r] _]] (= r rel))) %))
+      (update :hot #(into {} (remove (fn [[[r] _]] (= r rel))) %))))
+
+(defn- fill-rel
+  "The state with every group of `rel` computed whole at the state's position."
+  [vocab state rel]
+  (let [plan (get-in vocab [:plans rel])
+        pos (:pos state)
+        state (drop-rel state rel)
+        state (reduce (fn [state gkey]
+                        (let [{:keys [group exists? reads]} (compute-group vocab state rel plan gkey (fn [_ r] r))]
+                          (if exists?
+                            (-> (assoc-in state [:rels rel gkey]
+                                          (assoc group :trace (trace/record (trace-reads vocab state plan reads gkey)
+                                                                            (get-in vocab [:hashes rel]) pos nil true)))
+                                (update-hot rel plan gkey (not (cold? vocab state plan gkey))))
+                            state)))
+                      state (group-keys state plan))]
+    (ensure-indexes vocab state)))
+
+(defn- normalize
+  "A state made whole for `vocab`: what it holds of relations the vocabulary does not declare
+   dropped, every needed index built where it is missing — a snapshot carries none — every fold
+   that keeps its rows sorted sorted again, and the hot groups listed afresh. The positions at
+   which slices moved are kept, so a kept lazy group's staleness still reads true."
+  [vocab state]
+  (let [state (merge empty-state (dissoc state :hot))
+        state (update state :rels #(select-keys % (keys (:plans vocab))))
+        state (reduce-kv (fn [s rel groups]
+                           (if (get-in vocab [:plans rel :fold :needs-rows])
+                             (assoc-in s [:rels rel]
+                                       (update-vals groups #(update % :ms (fn [ms] (into (sorted-map) ms)))))
+                             s))
+                         state (:rels state))
+        state (ensure-indexes vocab state)]
+    (reduce-kv (fn [s rel groups]
+                 (let [plan (get-in vocab [:plans rel])]
+                   (reduce (fn [s gkey] (update-hot s rel plan gkey (not (cold? vocab s plan gkey))))
+                           s (keys groups))))
+               state (select-keys (:rels state) (:maintained state)))))
+
+;; ---------------------------------------------------------------------------------------------
+;; The engine
+
+(declare ^:private explain-support)
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  engine
+  "An engine over `(:log opts)` maintaining the checked vocabulary `(:vocab opts)` under the
+   materialization `(:policies opts)` — relation to `{:policy :eager|:lazy|:none :evict
+   {:max-groups n}}`, :eager when absent — from `(:state opts)`, a state another engine or a
+   snapshot held (by default the empty state at position 0)."
+  [{:keys [log vocab policies state]}]
+  (check-policies! vocab policies)
+  (let [maintained (maintained-set vocab policies)
+        st (if state
+             (normalize vocab state)
+             (assoc empty-state :maintained maintained))
+        db (atom {:vocab vocab :policies (or policies {}) :state (ensure-indexes vocab st)})
+        e {:log log :lock (Object.) :db db}]
+    (assoc e :explain (explain-support e))))
+
+(defn- apply-one
+  "Apply the transaction `tx` to the engine's database value, answering the new value and what the
+   position emitted, or the Failure."
+  [{:keys [vocab policies state] :as v} {:keys [pos changes]}]
+  (try
+    (let [[s out] (advance vocab policies state pos changes)]
+      [(assoc v :state s) out])
+    (catch clojure.lang.ExceptionInfo e
+      (if-let [f (failure-of e pos :step)] [nil f] (throw e)))))
+
+(defn ^{:malli/schema [:=> [:cat :any] StepResult]}
+  step!
+  "Apply the transactions after the engine's position, one position at a time, answering the
+   derived deltas each position emitted, stamped with it — `{:pos p :deltas {rel delta}
+   :repaired n}` — or the failed position, relation and rule beside the positions applied before
+   it. Each position is published whole: the engine is at the last position that applied."
+  [engine]
+  (locking (:lock engine)
+    (loop [applied []]
+      (let [txs (log/read-from (:log engine) (get-in @(:db engine) [:state :pos]) {:limit 256})]
+        (if (empty? txs)
+          {:ok applied}
+          (let [r (reduce (fn [applied tx]
+                            (let [[v out] (apply-one @(:db engine) tx)]
+                              (if v
+                                (do (reset! (:db engine) v) (conj applied out))
+                                (reduced {:failed out :applied applied}))))
+                          applied txs)]
+            (if (map? r) r (recur r))))))))
+
+(defn ^{:malli/schema [:=> [:cat :any] StepResult]}
+  batch!
+  "Apply every transaction after the engine's position as one batch: their changes netted
+   together, in order, and every group they reach repaired once, as one step stamped with the last
+   position. A cold start folds its log this way."
+  [engine]
+  (locking (:lock engine)
+    (let [txs (log/read-from (:log engine) (get-in @(:db engine) [:state :pos]))]
+      (if (empty? txs)
+        {:ok []}
+        (let [[v out] (apply-one @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs))})]
+          (if v
+            (do (reset! (:db engine) v) {:ok [out]})
+            {:failed out :applied []}))))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :map :map] :map]}
+  rebuilt
+  "The state `state`, computed under the definition hashes `hashes`, made the state of the checked
+   vocabulary `vocab` under `policies`: every relation whose hash is unchanged is kept as it is,
+   and every other one the policies maintain is computed whole from its inputs, as one batch,
+   beside them. Answers `{:ok state}`, or `{:failed f}` — with the rule :base-redefined when a base
+   relation's hash differs, since then the log itself has to be folded again."
+  [vocab policies state hashes]
+  (let [pos (:pos state 0)]
+    (if-let [b (first (filter #(not= (get hashes %) (get-in vocab [:hashes %])) (:base vocab)))]
+      {:failed {:pos pos :rel b :rule :base-redefined :why (str "the base relation " b "'s declaration changed")}}
+      (let [maintained (maintained-set vocab policies)
+            kept (into #{} (filter #(= (get hashes %) (get-in vocab [:hashes %]))) (:order vocab))
+            state (merge empty-state state)
+            state (reduce drop-rel state (remove kept (keys (:rels state))))
+            held (into #{} (filter kept) (:maintained state))
+            fill (filter #(and (contains? maintained %) (not (contains? held %))) (:order vocab))
+            state (normalize vocab (assoc state :maintained held))]
+        (try
+          {:ok (assoc (reduce #(fill-rel vocab %1 %2) state fill) :maintained maintained)}
+          (catch clojure.lang.ExceptionInfo e
+            (if-let [f (failure-of e pos :rebuild)] {:failed f} (throw e))))))))
+
+(defn ^{:malli/schema [:=> [:cat :any :map] :map]}
+  adopt!
+  "Replace the engine's vocabulary, policies and state with those in `opts` — the state built
+   beside the engine at some earlier position — first stepping that state over every position the
+   engine has applied since, then swapping all three in at once. Steps wait while it catches up;
+   reads keep being answered from the old state until the swap. Answers `{:ok pos}`, or the
+   failure catching up met, leaving the engine as it was."
+  [engine {:keys [vocab policies state]}]
+  (locking (:lock engine)
+    (let [cur @(:db engine)
+          v {:vocab (or vocab (:vocab cur)) :policies (or policies (:policies cur)) :state state}
+          _ (check-policies! (:vocab v) (:policies v))
+          target (get-in cur [:state :pos])
+          r (reduce (fn [v tx]
+                      (let [[v' out] (apply-one v tx)]
+                        (if v' v' (reduced {:failed out}))))
+                    v (log/read-from (:log engine) (:pos state) {:limit (max 0 (- target (:pos state)))}))]
+      (if (:failed r)
+        r
+        (do (reset! (:db engine) r) {:ok target})))))
+
+;; ---------------------------------------------------------------------------------------------
+;; Reading
+
+(defn- where-rows [rows where]
+  (if (seq where)
+    (into {} (filter (fn [[_ row]] (every? (fn [[a v]] (= v (get row a))) where))) rows)
+    rows))
+
+(defn- covered-gkey [group where] (when (every? #(contains? where %) group) (mapv where group)))
+
+(defn- evict [state rel max-groups]
+  (let [groups (get-in state [:rels rel])]
+    (if (and max-groups (< max-groups (count groups)))
+      (let [victims (take (- (count groups) max-groups) (sort-by (comp :verified-at :trace val) groups))]
+        (update-in state [:rels rel] #(apply dissoc % (map key victims))))
+      state)))
+
+(defn- lazy-groups
+  "The groups `gkeys` of the unmaintained relation `rel`, from what the state keeps where it is
+   fresh and computed now where it is not: `[groups computed]`, `computed` the groups to keep."
+  [vocab state rel plan gkeys]
+  (reduce (fn [[groups computed] gkey]
+            (let [held (get-in state [:rels rel gkey])]
+              (if (and held (not (trace/stale? (:trace held) (:moved state) (get-in vocab [:hashes rel]))))
+                [(assoc groups gkey held) computed]
+                (let [{:keys [group exists? reads]} (compute-group vocab state rel plan gkey (fn [_ r] r))
+                      g (assoc group :trace (trace/record (trace-reads vocab state plan reads gkey)
+                                                          (get-in vocab [:hashes rel]) (:pos state)
+                                                          (:trace held) (not= (:out held) (:out group))))]
+                  (if exists?
+                    [(assoc groups gkey g) (assoc computed gkey g)]
+                    [groups (assoc computed gkey nil)])))))
+          [{} {}] gkeys))
+
+(defn ^{:malli/schema [:=> [:cat :any :keyword [:? :map]] ReadResult]}
+  read-rel
+  "The rows of `rel` at the engine's position, row key to row, those whose attributes equal
+   `where`'s. A :lazy group the engine does not hold, or holds stale, is computed — never read as
+   empty — and kept; a :none relation is computed and never kept; a computation that fails answers
+   the failure and keeps nothing."
+  ([engine rel] (read-rel engine rel {}))
+  ([engine rel where]
+   (let [{:keys [vocab policies state]} @(:db engine)
+         pos (:pos state)
+         plan (get-in vocab [:plans rel])]
+     (cond
+       (contains? (:base vocab) rel) {:ok (where-rows (get-in state [:base rel] {}) where)}
+       (nil? plan) {:failed {:pos pos :rel rel :rule :unknown-relation :why (str "no relation " rel " is declared")}}
+       (contains? (:maintained state) rel)
+       {:ok (where-rows (if-let [gkey (covered-gkey (:group plan) where)]
+                          (get-in state [:rels rel gkey :out] {})
+                          (rows-of vocab state rel))
+                        where)}
+       :else
+       (try
+         (let [gkeys (if-let [gkey (covered-gkey (:group plan) where)] [gkey] (group-keys state plan))
+               [groups computed] (lazy-groups vocab state rel plan gkeys)]
+           (when (= :lazy (policy-of policies rel))
+             (swap! (:db engine)
+                    (fn [v]
+                      (if (= pos (get-in v [:state :pos]))
+                        (update v :state
+                                #(evict (reduce-kv (fn [s gkey g]
+                                                     (if g (assoc-in s [:rels rel gkey] g) (update-in s [:rels rel] dissoc gkey)))
+                                                   % computed)
+                                        rel (get-in policies [rel :evict :max-groups])))
+                        v))))
+           {:ok (where-rows (reduce (fn [acc g] (into acc (:out g))) {} (vals groups)) where)})
+         (catch clojure.lang.ExceptionInfo e
+           (if-let [f (failure-of e pos rel)] {:failed f} (throw e))))))))
+
+(defn- explain-support
+  "What explain needs of an engine, handed to it as capabilities so the trace module never reaches
+   the engine's state itself: locate a row's group, and re-run one group with its reads recorded."
+  [engine]
+  {:locate (fn [rel k]
+             (let [{:keys [vocab state]} @(:db engine)
+                   {:keys [group key] :as plan} (get-in vocab [:plans rel])]
+               (if (or (nil? plan) (not (and (vector? k) (= (count k) (count key)))))
+                 {:failed {:pos (:pos state) :rel rel :rule :unknown-relation
+                           :why (str rel " is not a derived relation keyed by " (pr-str k))}}
+                 (let [gm (select-keys (zipmap key k) group)
+                       r (read-rel engine rel gm)]
+                   (cond
+                     (:failed r) r
+                     (not (contains? (:ok r) k)) {:absent k}
+                     :else {:gkey (mapv gm group) :row (get (:ok r) k)})))))
+   :rerun (fn [rel gkey record]
+            (let [{:keys [vocab state]} @(:db engine)
+                  plan (get-in vocab [:plans rel])]
+              (try
+                {:ok (:out (:group (compute-group vocab state rel plan gkey record))) :pos (:pos state)}
+                (catch clojure.lang.ExceptionInfo e
+                  (if-let [f (failure-of e (:pos state) rel)] {:failed f} (throw e))))))})
