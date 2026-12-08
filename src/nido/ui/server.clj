@@ -1541,13 +1541,61 @@
 ;; ---------------------------------------------------------------------------
 ;; Server lifecycle
 
+(defn- poll-key
+  "What a polling fragment's response is read from, for `req` — its path, query string and focus
+   cookie — when `req` is a GET of one of the fragments the board's pages poll: Needs you's, the
+   board list's, or a workstream pane's. nil for every other request. Those fragments read nothing
+   else of the request: view-state/parse reads only these three."
+  [{:keys [request-method uri query-string headers]}]
+  (when (and (= :get request-method)
+             (let [segs (parse-path uri)]
+               (or (#{["_fragment" "needs"] ["_fragment" "workstreams"]} segs)
+                   (and (= 4 (count segs)) (= ["_fragment" "workstream"] (subvec segs 0 2))))))
+    [uri query-string
+     (some->> (get headers "cookie")
+              (re-find (re-pattern (str "(?:^|;\\s*)" view-state/focus-cookie "=([^;]*)")))
+              second)]))
+
+(defonce ^:private polls-in-flight
+  ;; poll-key -> the FutureTask computing that poll's response, while it computes.
+  (java.util.concurrent.ConcurrentHashMap.))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  coalesce-polls
+  "Wrap a handler so concurrent requests for the same polling fragment (`poll-key`) share one
+   computation: a request arriving while one is computing is answered with that computation's
+   response, or rethrows its failure, and starts none. The computation leaves the in-flight table
+   before it finishes, so a request arriving after it has finished computes afresh — no response
+   is answered from a computation that had finished before the request arrived. Every other
+   request passes through."
+  [handler]
+  (fn [req]
+    (if-let [k (poll-key req)]
+      (let [self (volatile! nil)
+            task (java.util.concurrent.FutureTask.
+                  ^java.util.concurrent.Callable
+                  (fn [] (try (handler req)
+                              (finally (.remove ^java.util.concurrent.ConcurrentHashMap polls-in-flight
+                                                k @self)))))
+            _    (vreset! self task)
+            prior (.putIfAbsent ^java.util.concurrent.ConcurrentHashMap polls-in-flight k task)
+            ^java.util.concurrent.FutureTask t (or prior task)]
+        (when-not prior (.run task))
+        (try (.get t)
+             (catch java.util.concurrent.ExecutionException e
+               (throw (or (.getCause e) e)))))
+      (handler req))))
+
 (defonce ^:private server-atom (atom nil))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
   start!
   "Start the dashboard server on `:port` of the loopback interface only. From
    another machine it is reached through the port a desk forwards over its ssh
-   connection, never over the network directly."
+   connection, never over the network directly. Every request runs through
+   handle-request and its wrappers — the slow-request log around the poll
+   coalescing — called through their vars, so a reload's definitions answer the
+   next request."
   [{:keys [port] :or {port 8800}}]
   (when-let [old @server-atom]
     (old))
@@ -1555,7 +1603,7 @@
   (work/hold!)
   ;; Through the vars, on every request: a reload redefines them, and a value captured here would
   ;; go on answering with the code the server started on.
-  (let [stop-fn (http/run-server (fn [req] ((#'wrap-slow-request-log #'handle-request) req))
+  (let [stop-fn (http/run-server (fn [req] ((#'wrap-slow-request-log (#'coalesce-polls #'handle-request)) req))
                                  {:ip "127.0.0.1" :port port})]
     (reload/remember-loaded!)
     (reset! server-atom stop-fn)

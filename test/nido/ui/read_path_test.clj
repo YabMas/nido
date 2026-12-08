@@ -176,3 +176,82 @@
         (is (not (work/held? :brian)) "and no render built them")
         (is (re-find #"Reading brian(&apos;|')s workstreams" (str (:body (get answers "/_fragment/workstreams"))))
             "the board draws the project as loading, not as one with no workstreams")))))
+
+(defn- concurrently
+  "Send `reqs` through `wrapped` at once while its handler is held at `gate`: the first is let in,
+   the rest arrive while it computes, then the gate opens. Answers each request's response, or the
+   exception it threw."
+  [wrapped entered gate reqs]
+  (let [[first-req & more] reqs
+        first-f (future (try (wrapped first-req) (catch Throwable t t)))]
+    (.await ^java.util.concurrent.CountDownLatch entered)
+    (let [more-fs (mapv (fn [r] (future (try (wrapped r) (catch Throwable t t)))) more)]
+      ;; Let every later request reach the in-flight computation before it finishes.
+      (Thread/sleep 300)
+      (.countDown ^java.util.concurrent.CountDownLatch gate)
+      (into [@first-f] (map deref) more-fs))))
+
+(defn- counting-handler
+  "A handler that counts its computations and holds each at `gate` once it has started, answering
+   (or throwing) what `answer` makes of the computation's number."
+  [n entered gate answer]
+  (fn [_]
+    (let [i (swap! n inc)]
+      (.countDown ^java.util.concurrent.CountDownLatch entered)
+      (.await ^java.util.concurrent.CountDownLatch gate)
+      (answer i))))
+
+(defn- poll [uri & {:keys [qs cookie]}]
+  (cond-> {:request-method :get :uri uri}
+    qs     (assoc :query-string qs)
+    cookie (assoc :headers {"cookie" cookie})))
+
+(deftest identical-overlapping-polls-share-one-computation
+  ;; [one-computation-per-poll], shown by [poll-read-path-verified]: the fragment's computations
+  ;; counted under concurrent identical requests.
+  (doseq [uri ["/_fragment/needs" "/_fragment/workstreams" "/_fragment/workstream/brian/ws-1"]]
+    (testing uri
+      (let [n (atom 0) entered (java.util.concurrent.CountDownLatch. 1) gate (java.util.concurrent.CountDownLatch. 1)
+            wrapped (server/coalesce-polls (counting-handler n entered gate (fn [i] {:status 200 :body (str "computation " i)})))
+            ;; Same path, query string and focus cookie; another cookie beside it is not read.
+            reqs    [(poll uri :qs "sel=brian:ws-1" :cookie "nido-focus=brian")
+                     (poll uri :qs "sel=brian:ws-1" :cookie "nido-focus=brian; nido-chat=open")
+                     (poll uri :qs "sel=brian:ws-1" :cookie "other=1; nido-focus=brian")
+                     (poll uri :qs "sel=brian:ws-1" :cookie "nido-focus=brian")]
+            resps   (concurrently wrapped entered gate reqs)]
+        (is (= 1 @n) "four overlapping requests, one computation")
+        (is (apply = {:status 200 :body "computation 1"} resps) "each answered with its response")
+        (let [after (wrapped (first reqs))]
+          (is (= 2 @n) "a request after it finished computes afresh")
+          (is (= "computation 2" (:body after))))))))
+
+(deftest polls-that-read-differently-compute-apart
+  (let [n (atom 0) entered (java.util.concurrent.CountDownLatch. 1) gate (java.util.concurrent.CountDownLatch. 1)
+        wrapped (server/coalesce-polls (counting-handler n entered gate (fn [i] {:status 200 :body (str i)})))
+        resps   (concurrently wrapped entered gate
+                              [(poll "/_fragment/workstreams" :cookie "nido-focus=brian")
+                               (poll "/_fragment/workstreams" :cookie "nido-focus=nido")
+                               (poll "/_fragment/workstreams" :qs "sel=brian:ws-2" :cookie "nido-focus=brian")
+                               (poll "/_fragment/needs" :cookie "nido-focus=brian")])]
+    (is (= 4 @n) "another focus, query string or fragment is another computation")
+    (is (= 4 (count (set (map :body resps)))))))
+
+(deftest a-failed-computation-fails-every-request-sharing-it
+  (let [n (atom 0) entered (java.util.concurrent.CountDownLatch. 1) gate (java.util.concurrent.CountDownLatch. 1)
+        wrapped (server/coalesce-polls (counting-handler n entered gate (fn [_] (throw (ex-info "the core did not answer" {})))))
+        resps   (concurrently wrapped entered gate (repeat 3 (poll "/_fragment/needs")))]
+    (is (= 1 @n))
+    (is (every? #(and (instance? clojure.lang.ExceptionInfo %) (= "the core did not answer" (ex-message %))) resps)
+        "each request rethrows the computation's failure")))
+
+(deftest other-requests-are-never-shared
+  (let [n (atom 0) entered (java.util.concurrent.CountDownLatch. 3) gate (java.util.concurrent.CountDownLatch. 1)
+        wrapped (server/coalesce-polls (counting-handler n entered gate (fn [i] {:status 200 :body (str i)})))
+        fs      (mapv #(future (wrapped %))
+                      [{:request-method :post :uri "/_fragment/needs"}
+                       (poll "/workstreams")
+                       (poll "/_fragment/operations")])]
+    (.await entered)
+    (.countDown gate)
+    (run! deref fs)
+    (is (= 3 @n) "a POST, a page and an unlisted fragment each compute")))
