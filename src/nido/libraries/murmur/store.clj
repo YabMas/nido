@@ -1,0 +1,99 @@
+(ns nido.libraries.murmur.store
+  "Materialization kept across restarts.
+
+   HIDES where derived state is kept beyond the engine's memory and how it is brought back.
+   Snapshots are plain EDN — the engine's state at a position, keyed by the vocabulary's definition
+   hashes, base relations' included — written by this namespace with no eval and read back with
+   clojure.edn, one file per snapshot in a directory of their own, never in the log's database.
+   Indexes are not written: they are rebuilt from the rows on load.
+
+   A cold start loads the newest snapshot whose base relations' hashes are the vocabulary's,
+   keeps every derived relation whose hash is unchanged, computes the others whole from their
+   inputs, and folds only the log after the snapshot's position, as one batch. With no such
+   snapshot it folds the whole log as one batch.
+
+   Rebuilding a running engine onto a changed vocabulary is blue/green: the relations whose hash
+   moved, and so everything that reads them, are computed beside the engine from the state it held
+   when the rebuild began, while the old relations keep serving; then the new state is stepped over
+   whatever the engine applied meanwhile and swapped in at once. A base relation redefined is
+   refused here — the log has to be read again under its new declaration, which is a cold start.
+
+   The policies themselves — :eager, :lazy with its eviction, :none — are the engine's to honour;
+   they are declared apart from the vocabulary and no part of any hash."
+  (:require [clojure.edn :as edn]
+            [nido.libraries.murmur.engine :as engine]
+            [nido.libraries.murmur.log :as log])
+  (:import (java.io File)
+           (java.nio.file Files StandardCopyOption)))
+
+(defn- snapshot-files [dir]
+  (->> (.listFiles (File. ^String dir))
+       (filter #(re-matches #"snapshot-\d{20}\.edn" (.getName ^File %)))
+       (sort-by #(.getName ^File %))
+       reverse))
+
+(defn- write-edn! [^File dir ^String name data]
+  (let [tmp (File/createTempFile "snapshot" ".tmp" dir)]
+    (binding [*print-length* nil *print-level* nil *print-meta* false *print-namespace-maps* false]
+      (spit tmp (pr-str data)))
+    (Files/move (.toPath tmp) (.toPath (File. dir name))
+                (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE]))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  snapshot!
+  "Write the engine's state at its position to its snapshot directory, keyed by the definition
+   hashes it was computed under; answers the position written."
+  [engine]
+  (let [dir (doto (File. ^String (:snapshots engine)) (.mkdirs))
+        {:keys [vocab state]} @(:db engine)
+        pos (:pos state)]
+    (write-edn! dir (format "snapshot-%020d.edn" pos)
+                {:murmur/snapshot 1 :pos pos :hashes (:hashes vocab) :state (dissoc state :idx :hot)})
+    pos))
+
+(defn- log-reaches? [lg pos]
+  (or (zero? pos) (= pos (:pos (first (log/read-from lg (dec pos) {:limit 1}))))))
+
+(defn- usable [lg vocab f]
+  (let [snap (try (edn/read-string (slurp f)) (catch Exception _ nil))]
+    (when (and (= 1 (:murmur/snapshot snap))
+               (every? #(= (get-in snap [:hashes %]) (get-in vocab [:hashes %])) (:base vocab))
+               (log-reaches? lg (:pos snap)))
+      snap)))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  cold-start
+  "An engine over `(:log opts)` for the checked vocabulary `(:vocab opts)` under `(:policies
+   opts)`, keeping its snapshots in the directory `(:snapshots opts)`: from the newest usable
+   snapshot there, then the log after it folded as one batch. Answers `{:ok engine :from pos}` —
+   `pos` the snapshot's position, 0 with none — or `{:failed f}`."
+  [{:keys [log vocab policies snapshots]}]
+  (let [lg log
+        snap (when snapshots
+               (some #(usable lg vocab %) (when (.isDirectory (File. ^String snapshots)) (snapshot-files snapshots))))
+        state (if snap
+                (engine/rebuilt vocab policies (:state snap) (:hashes snap))
+                {:ok nil})]
+    (if (:failed state)
+      state
+      (let [e (assoc (engine/engine {:log lg :vocab vocab :policies policies :state (:ok state)})
+                     :snapshots snapshots)
+            r (engine/batch! e)]
+        (if (:failed r)
+          {:failed (:failed r)}
+          {:ok e :from (:pos snap 0)})))))
+
+(defn ^{:malli/schema [:=> [:cat :any :map] :map]}
+  rebuild!
+  "Move a running engine onto the checked vocabulary `vocab`, blue/green: every relation whose
+   definition hash changed is computed beside the old ones, which keep serving, then caught up and
+   swapped in at once. Answers `{:ok {:rebuilt [rel …]}}`, or the failure, leaving the engine as
+   it was."
+  [engine vocab]
+  (let [{old :vocab :keys [policies state]} @(:db engine)
+        changed (vec (filter #(not= (get-in old [:hashes %]) (get-in vocab [:hashes %])) (:order vocab)))
+        r (engine/rebuilt vocab policies state (:hashes old))]
+    (if (:failed r)
+      r
+      (let [a (engine/adopt! engine {:vocab vocab :state (:ok r)})]
+        (if (:failed a) a {:ok {:rebuilt changed}})))))

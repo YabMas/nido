@@ -1,0 +1,91 @@
+(ns nido.libraries.murmur.store-test
+  "Snapshots, cold start and blue/green rebuild (snapshots-and-blue-green,
+   materialization-declared-apart, definitions-hashed-from-declarations)."
+  (:require [clojure.test :refer [deftest is testing]]
+            [nido.libraries.murmur.engine :as engine]
+            [nido.libraries.murmur.fns :as fns]
+            [nido.libraries.murmur.log :as log]
+            [nido.libraries.murmur.store :as store]
+            [nido.libraries.murmur.vocab :as vocab])
+  (:import (java.io File)
+           (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)))
+
+(def checked (:ok (vocab/vocabulary fns/decl)))
+
+(defn- tmp-dir [] (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0))))
+
+(def txs
+  [[{:op :assert :rel :unit :key ["a"] :row {:project "p" :closed false}}
+    {:op :assert :rel :main :key ["p"] :row {:rev 1}}]
+   [{:op :assert :rel :ask :key ["a" 1] :row {:open true :v 2}}
+    {:op :assert :rel :unit :key ["b"] :row {:project "p" :closed true}}]
+   [{:op :assert :rel :ask :key ["b" 1] :row {:open true :v 5}}]
+   [{:op :assert :rel :main :key ["p"] :row {:rev 2}}]
+   [{:op :retract :rel :ask :key ["a" 1]}]])
+
+(defn- all-rows [e v] (into {} (for [rel (:order v)] [rel (:ok (engine/read-rel e rel))])))
+
+(defn- recording-reads
+  "The log with every read's starting position recorded in `seen`."
+  [lg seen]
+  (update-in lg [:storage :read] (fn [read] (fn [from limit] (swap! seen conj from) (read from limit)))))
+
+(defn- batch-of [lg v]
+  (let [e (engine/engine {:log lg :vocab v})] (engine/batch! e) (all-rows e v)))
+
+(deftest cold-start-from-a-snapshot
+  (let [dir (tmp-dir)
+        lg (log/open (str dir "/log.db") checked)
+        snaps (str dir "/snapshots")]
+    (doseq [t (take 3 txs)] (log/append! lg t))
+    (let [{e :ok} (store/cold-start {:log lg :vocab checked :snapshots snaps})]
+      (is (= 3 (store/snapshot! e))))
+    (doseq [t (drop 3 txs)] (log/append! lg t))
+    (testing "the snapshot is plain EDN in a directory of its own"
+      (is (= ["snapshot-00000000000000000003.edn"] (vec (.list (File. snaps))))))
+    (testing "a cold start loads it and folds only the log after it"
+      (let [seen (atom [])
+            {e :ok from :from} (store/cold-start {:log (recording-reads lg seen) :vocab checked :snapshots snaps})]
+        (is (= 3 from))
+        (is (every? #(<= 2 %) @seen) "nothing before the snapshot's position is read again")
+        (is (= (batch-of lg checked) (all-rows e checked)))))
+    (testing "a derived relation whose hash moved is rebuilt; the others are loaded"
+      (let [v2 (:ok (vocab/vocabulary (assoc-in fns/decl [:derived :summary :fn] `fns/summary-v2)))
+            {e :ok from :from} (store/cold-start {:log lg :vocab v2 :snapshots snaps})]
+        (is (= 3 from))
+        (is (every? #(= 2 (:v %)) (vals (:ok (engine/read-rel e :summary)))))
+        (is (= (batch-of lg v2) (all-rows e v2)))))
+    (testing "a snapshot written under another base declaration is never loaded"
+      (let [v3 (:ok (vocab/vocabulary (assoc-in fns/decl [:base :main :attrs :note] :string)))
+            {e :ok from :from} (store/cold-start {:log lg :vocab v3 :snapshots snaps})]
+        (is (= 0 from))
+        (is (= (batch-of lg v3) (all-rows e v3)))))
+    (log/close! lg)))
+
+(deftest blue-green-rebuild
+  (let [lg (log/in-memory checked)
+        e (engine/engine {:log lg :vocab checked})]
+    (doseq [t (take 3 txs)] (log/append! lg t))
+    (engine/step! e)
+    (let [v2 (:ok (vocab/vocabulary (assoc-in fns/decl [:derived :summary :fn] `fns/summary-v2)))
+          before @(:db e)
+          {built :ok} (engine/rebuilt v2 {} (:state before) (:hashes checked))]
+      (testing "the new relation is built beside the old one, which keeps serving"
+        (is (every? #(nil? (:v %)) (vals (:ok (engine/read-rel e :summary)))))
+        (is (identical? (get-in before [:state :rels :standing ["a"]]) (get-in built [:rels :standing ["a"]]))
+            "a relation whose hash did not move is kept, not rebuilt"))
+      (doseq [t (drop 3 txs)] (log/append! lg t))
+      (engine/step! e)
+      (testing "and is caught up over what the engine applied meanwhile before the swap"
+        (is (= {:ok 5} (engine/adopt! e {:vocab v2 :state built})))
+        (is (every? #(= 2 (:v %)) (vals (:ok (engine/read-rel e :summary)))))
+        (is (= (batch-of lg v2) (all-rows e v2))))))
+  (testing "store/rebuild! names what it rebuilt"
+    (let [lg (log/in-memory checked)
+          e (engine/engine {:log lg :vocab checked})
+          v2 (:ok (vocab/vocabulary (assoc-in fns/decl [:derived :standing :version] 2)))]
+      (doseq [t txs] (log/append! lg t))
+      (engine/step! e)
+      (is (= {:ok {:rebuilt [:standing :summary]}} (store/rebuild! e v2)))
+      (is (= (batch-of lg v2) (all-rows e v2))))))
