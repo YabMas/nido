@@ -496,7 +496,7 @@ Every session start that throws — `session:up`, the TUI or dashboard, a reply 
 
 Recovery is part of every clutch: its intake host builds in a `:session-recovery` trigger for each project it holds (no `triggers.edn` entry; one a project declares on the `:session-failure` source is ignored), and one start-failures source runs over the kept failures of all of the clutch's projects. It fires `/recover-session` once per cause, filed under the project of the cause's earliest owed failure. The recovery diagnoses the cause, then repairs it: a project defect becomes a PR, and a one-off gets session-private remediation. It then restores every failed session and whatever that session's failure interrupted, with `bb nido:recovery:restore`. A recovery parks only when restoring would destroy shared or uncommitted state. A cause whose recoveries fail is retried after a doubling delay, up to `:ceiling`. Closing its recovery workstream is how a person stops it.
 
-A recovery never lands nido's source. A **nido defect** is recorded on the diagnosis with the release the clutch runs and phoned home to the mothership (`bb nido:phonehome :kind defect :body …`), where a `fix-nido-defect` workstream fixes and lands it. The failed sessions it names stay failed, and the cause is held — fired again only once a different release runs.
+A recovery never lands nido's source. A **nido defect** is recorded on the diagnosis with the release the clutch runs and phoned home to the mothership (`bb nido:phonehome :kind defect :body …`, run in the recovery run's own turn), where a `fix-nido-defect` workstream fixes and lands it. The failed sessions it names stay failed, and the cause is held — fired again only once a different release runs. A person can phone a nido defect home without a recovery, too: `bb nido:phonehome :kind defect :asked "<their words>" :body …`, run outside every turn the core runs — the operator chat or their own shell. It is sent behind a header saying it was reported at the person's request, quoting their words and naming the origin clutch and its release, under an id derived from those, so sending it twice sends it once; it records nothing and holds no cause. Any other turn — a conductor's, a unit's — is refused, and its agent raises the defect to the person instead; `:asked` is refused in every turn.
 
 The built-in trigger is today's, declared in code:
 
@@ -692,8 +692,9 @@ nido, and runs the improvement sweep. `bb nido:clutch:adopt` turns the legacy
 home into the mothership; `bb nido:clutch:split :name <c> :projects [...]` moves
 a project group, with its workstreams, runs, casualties and credentials, into a
 new clutch. Other clutches reach the mothership only through **phonehome**
-(`bb nido:phonehome`): a recovery's nido defects, and a daily report of their
-review-loop analyses. Each Slack source has exactly one owning clutch; an intake
+(`bb nido:phonehome`): a recovery's nido defects, a nido defect a person reports
+with their words under `:asked` from outside every turn, and a daily report of
+their review-loop analyses. Each Slack source has exactly one owning clutch; an intake
 host never starts a source another clutch owns.
 
 **A mothership on another machine.** The mothership may run on a different

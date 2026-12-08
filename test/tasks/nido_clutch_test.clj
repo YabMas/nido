@@ -893,11 +893,20 @@
         (let [{:keys [out exited phoned inbox]} (phonehome! h env ":kind" "defect" ":body" "b")]
           (is (= 1 exited))
           (is (str/includes? out "a turn phones home only a recovery's defect"))
+          (is (str/includes? out "Raise the defect to the person") "the refusal names the way out")
+          (is (str/includes? out "under :asked, from outside every turn"))
           (is (empty? phoned) "phone-home! is never reached")
           (is (empty? inbox) "nothing is sent"))
-        (let [{:keys [exited phoned inbox]} (phonehome! h env ":kind" "defect" ":asked" "report it" ":body" "b")]
+        (let [{:keys [out exited phoned inbox]} (phonehome! h env ":kind" "defect" ":asked" "report it" ":body" "b")]
           (is (= 1 exited) ":asked does not make a turn a person")
+          (is (str/includes? out "a turn phones home only a recovery's defect")
+              "a run-less turn's :defect gets the way-out refusal whether or not :asked is passed")
+          (is (str/includes? out "Raise the defect to the person"))
           (is (empty? phoned))
+          (is (empty? inbox)))
+        (let [{:keys [out exited inbox]} (phonehome! h env ":kind" "daily-report" ":asked" "report it" ":body" "b")]
+          (is (= 1 exited) ":asked stays refused in a run-less turn for every other kind")
+          (is (str/includes? out ":asked is not taken"))
           (is (empty? inbox)))))))
 
 (deftest phonehome-sends-a-persons-report-from-no-turn-once
@@ -909,6 +918,8 @@
         (is (nil? exited))
         (is (empty? phoned) "a person's report records nothing on any run")
         (is (str/includes? out "phoned home · report-"))
+        (is (str/includes? out (str "phoned home · " (:id m) " · the person's report, attached to no run"))
+            "the success line names the message id and says it is attached to no run")
         (is (= 1 (count inbox)))
         (is (= :defect (:kind m)))
         (is (= "legacy" (:origin m)))

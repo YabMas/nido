@@ -1506,11 +1506,13 @@
 
    - In a turn the core runs (its NIDO_CORE_* variables set), a :defect is a recovery's:
      lane-restore's phone-home! phones it home for the run the turn runs in and records it on that
-     run before it sends anything. A turn that names no run — a conductor's, a unit's — is refused.
+     run before it sends anything. A turn that names no run — a conductor's, a unit's — is refused,
+     and told to raise the defect to the person, who reports it with :asked from outside every turn.
    - In no turn — the operator chat, the person's own shell — a :defect is a person's report: it
      needs the person's words under :asked and a body, both non-blank, and is handed to send! behind
      a header naming it the person's, their words, the origin clutch and its release, under an id
-     derived from those, so sending it twice sends it once. It records nothing and holds no cause.
+     derived from those, so sending it twice sends it once. It records nothing and holds no cause, and
+     its success line names the message id and says it is the person's report, attached to no run.
 
    :asked is refused in every turn, and the verb takes no run option. A process whose NIDO_CORE_*
    variables were removed reads as no turn. Exits 1 on any refusal, before anything is sent."
@@ -1521,10 +1523,12 @@
         refuse   (fn [why] (println (str "phonehome REFUSED · " why)) (exit! 1))]
     (when (contains? opts :run)
       (refuse ":run is not taken — a defect is phoned home from the recovery run's own turn"))
+    ;; Before the :asked check, so a run-less turn's :defect is told the way out with or without :asked.
+    (when (and (= :defect kind) (seq env) (not (get env "NIDO_CORE_RUN")))
+      (refuse (str "a turn phones home only a recovery's defect, from that recovery run's own turn — this turn runs no run. "
+                   "Raise the defect to the person: they report it with their words under :asked, from outside every turn")))
     (when (and (seq env) (contains? opts :asked))
       (refuse ":asked is not taken in a turn the core runs — only a person reports a defect, from outside every turn"))
-    (when (and (= :defect kind) (seq env) (not (get env "NIDO_CORE_RUN")))
-      (refuse "a turn phones home only a recovery's defect, from that recovery run's own turn — this turn runs no run"))
     (when (and (= :defect kind) (empty? env))
       (when (str/blank? (str (:asked opts)))
         (refuse "a person's report needs their words, :asked \"…\" — report a defect only when the person asks"))
@@ -1538,7 +1542,7 @@
 
         (= :defect kind)
         (let [{:keys [id]} (phonehome/send! (persons-report (str (:asked opts)) (str (:body opts))))]
-          (println "phoned home ·" id "· the person's report"))
+          (println "phoned home ·" id "· the person's report, attached to no run"))
 
         :else
         (let [{:keys [id]} (phonehome/send! {:kind kind :body (str (:body opts))})]
