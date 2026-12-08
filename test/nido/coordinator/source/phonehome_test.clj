@@ -28,3 +28,19 @@
       (src/poll-once! {:type :phonehome} #(swap! emitted conj %))
       (is (= ["1" "1"] (map :id @emitted)) "the message is not lost; the second emit carries the same id")
       (is (= #{"1"} @acked)))))
+
+(deftest a-defect-carries-its-headline-as-the-title-its-workstream-is-named-by
+  (let [emitted (atom [])]
+    (with-redefs [phonehome/pending (constantly
+                                     [{:id "1" :kind :defect :origin "brian" :sent-at "t"
+                                       :body "# Defect: a failing destroy retries with no backoff\n\nbody"}
+                                      {:id "2" :kind :defect :origin "brian" :sent-at "t"
+                                       :body "Preamble line.\nThe person asked: \"fix it\"\n\nReplay copies masquerade"}
+                                      {:id "3" :kind :daily-report :origin "brian" :sent-at "t" :body "[]"}])
+                  phonehome/ack!    (fn [_])]
+      (src/poll-once! {:type :phonehome} #(swap! emitted conj %))
+      (is (= ["a failing destroy retries with no backoff"
+              "Preamble line. The person asked: \"fix it\" Replay copies masquerade"
+              nil]
+             (map :title @emitted))
+          "a heading is the title, else the body on one line; a daily report opens no workstream"))))

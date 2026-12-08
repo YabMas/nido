@@ -9,21 +9,41 @@
    once its event is admitted: a crash in between emits it again on the next pass, and the event's
    id — the message's — answers the second emit as a duplicate rather than run it twice."
   (:require
+   [clojure.string :as str]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.source.registry :as sources]
    [nido.platform.phonehome :as phonehome]))
 
+(def ^:private headline-max
+  "How much of a body with no heading a defect's title carries: enough for the title generator to
+   read past a preamble to what broke."
+  400)
+
+(defn- headline
+  "What a defect message says broke, as the :title of the workstream it opens: its first markdown
+   heading, else the start of its body on one line. Without it the workstream's only name is its
+   session's, `phonehome-defect-<hex>`, and every defect is titled the same."
+  [body]
+  (or (some (fn [l] (when-let [[_ h] (re-matches #"\s*#+\s+(.*\S)\s*" l)]
+                      (str/replace h #"^(?i)defect:\s*" "")))
+            (str/split-lines body))
+      (let [flat (str/trim (str/replace body #"\s+" " "))]
+        (not-empty (subs flat 0 (min headline-max (count flat)))))))
+
 (defn ^{:malli/schema [:=> [:cat :map :any] :map]}
   poll-once!
   "Emit each pending message — {:id :kind :origin :body :sent-at}, its :kind a string, which the
-   built-in triggers filter on — acknowledge it once its event is admitted, and return the state to
-   persist. An emit answered :failed throws before its message is acknowledged, leaving it and every
+   built-in triggers filter on, and a defect's `headline` as :title, which names the workstream it
+   opens — acknowledge it once its event is admitted, and return the state to persist. An emit answered :failed throws before its message is acknowledged, leaving it and every
    later one pending for the next pass."
   [source-config emit-fn]
   (let [msgs (phonehome/pending)]
     (doseq [{:keys [id kind origin body sent-at]} msgs]
-      (when (= :failed (emit-fn {:id id :kind (name kind) :origin origin :sent-at sent-at
-                                 :body (if (string? body) body (pr-str body))}))
+      (when (= :failed (emit-fn (let [body (if (string? body) body (pr-str body))
+                                      t    (when (= :defect (keyword kind)) (headline body))]
+                                  (cond-> {:id id :kind (name kind) :origin origin :sent-at sent-at
+                                           :body body}
+                                    t (assoc :title t)))))
         (throw (ex-info "a phoned-home message's event was not admitted" {:id id})))
       (phonehome/ack! id))
     {:type             :phonehome
