@@ -123,7 +123,7 @@
   {:about [domain/core-domain job/core-job] :evidence "round"})
 
 (Claim spawn-law-on-main
-  "With the job-launch SpawnSeam law in force, `bb nido:design:check` passes on main when this change lands."
+  "After this change lands, and once the fukan the mothership's :fukan alias resolves to attributes :spawn as [spawn-classified] states, `bb nido:design:check` is run on main with the job-launch SpawnSeam law in force and whether it passes is recorded on this workstream; it is checked after landing and is not a condition of the landing."
   {:about [launch/platform-launch] :evidence "round"})
 
 (Claim killed-job-accounted
@@ -135,15 +135,15 @@
   {:about [triggers/record-triggers buffer/core-buffer] :evidence "round"})
 
 (Claim sigkill-leaves-nothing
-  "A scripted check, run on this Mac and on the Linux devbox, SIGKILLs the core and, separately, the dashboard while Jobs they started, a Session's service Jobs and a landing started through start-owned! run, and once the reconciler's next pass has run asserts both halves: no process whose Owner is gone is alive [owner-ends-enclosure-ends], and every process whose Owner is still alive is — a Session's service Jobs while the Session is up [service-launch-unawaited], a landing or core update started through start-owned! in the operator Enclosure [kept-verb-outlives-starter]."
+  "After this change lands, a scripted check, run by the person on this Mac and on the Linux devbox, SIGKILLs the core and, separately, the dashboard while Jobs they started, a Session's service Jobs and a landing started through start-owned! run, and once the reconciler's next pass has run asserts both halves: no process whose Owner is gone is alive [owner-ends-enclosure-ends], and every process whose Owner is still alive is — a Session's service Jobs while the Session is up [service-launch-unawaited], a landing or core update started through start-owned! in the operator Enclosure [kept-verb-outlives-starter]; its result on each machine is recorded on this workstream, and it is not a condition of the landing."
   {:about [reconcile/core-reconcile enclosure/platform-enclosure] :evidence "round"})
 
 (Claim flow-snapshot-and-lookback
-  "Before this change lands, a dated snapshot of cycle time per recipe, hand-off-to-person rate, review rounds, tokens per landed change, orphaned processes and job queue wait is recorded on this workstream, and a look-back comparing the same figures is scheduled for about two weeks after the landing."
+  "After this change lands, a dated snapshot of cycle time per recipe, hand-off-to-person rate, review rounds, tokens per landed change, orphaned processes and job queue wait, read from Spend and metrology for the weeks before the landing, is recorded on this workstream, and a look-back comparing the same figures over the two weeks after it is recorded there about two weeks after the landing; neither is a condition of the landing."
   {:about [spend/view-spend] :evidence "round"})
 
 (Claim container-measured
-  "One judge Job and one test-suite Job are each run under the OrbStack container driver and natively, and their wall clock, peak memory and failure modes, with the decision they lead to, are recorded on this workstream."
+  "After this change lands, one judge Job and one test-suite Job are each run under the OrbStack container driver and natively, and their wall clock, peak memory and failure modes, with the decision they lead to about which JobTypes the container driver is offered to, are recorded on this workstream; it is not a condition of the landing."
   {:about [enclosure/enclosure-container] :evidence "round"})
 
 (Claim vocabulary-grep
@@ -155,7 +155,7 @@
   {:about [launch/platform-launch] :evidence "round"})
 
 (Claim spawn-classified
-  "fukan's effect classifier attributes :spawn to every babashka.process function that starts a process, to clojure.java.shell, to ProcessBuilder construction and to Runtime.exec, and a fixture shows the job-launch law naming an offender of each of those four kinds outside the seam."
+  "After fukan PR #53 merges and the person moves the fukan pin onto it — both the person's to do, and neither a condition of this landing — fukan's effect classifier attributes :spawn to every babashka.process function that starts a process, to clojure.java.shell, to ProcessBuilder construction and to Runtime.exec, and a fixture shows the job-launch law naming an offender of each of those four kinds outside the seam; it is checked then, and until then the job-launch law reads only what the pinned fukan attributes."
   {:about [launch/platform-launch] :evidence "round"})
 
 (Claim jobs-by-type
