@@ -54,7 +54,20 @@
                                                            :outcome :completed :now 600})
               ds2 (remove nil? (#'b/dispatch s2 700 (constantly true)))]
           (is (= [["work:p/b" :admit-job]] (mapv (juxt :ws (comp :command :command)) ds2)))
-          (is (= :starved (job-state (apply-all s2 700 ds2) "work:p/c"))))))))
+          (let [s3 (apply-all s2 700 ds2)]
+            (is (= :starved (job-state s3 "work:p/c")))
+            (is (empty? (remove nil? (#'b/dispatch s3 750 (constantly true))))
+                "one unit frees one fire: the third still waits while the second runs")
+            (testing "and the second's end frees the unit for the third, the last to arrive, unfired again"
+              (let [job-b (key (first (get-in s3 ["work:p/b" :state :jobs])))
+                    s4    (update-in s3 ["work:p/b" :state] step! {:command :record-outcome :job job-b :attempt 1
+                                                                   :outcome :completed :now 800})
+                    ds3   (remove nil? (#'b/dispatch s4 900 (constantly true)))
+                    s5    (apply-all s4 900 ds3)]
+                (is (= [["work:p/c" :admit-job]] (mapv (juxt :ws (comp :command :command)) ds3)))
+                (is (= :running (job-state s5 "work:p/c")))
+                (is (= [1 1 1] (mapv #(count (get-in s5 [% :state :jobs])) ["work:p/a" "work:p/b" "work:p/c"]))
+                    "each fire still holds the one Job it opened: none was fired again")))))))))
 
 (deftest every-job-requests-the-machine-s-memory-and-waits-for-its-lease
   (let [s (fire "a" 100 nil)
