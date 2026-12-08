@@ -1,0 +1,342 @@
+(ns canvas.libraries.murmur
+  "Self-spec: `nido.libraries.murmur.*` — Murmur, a functional-relational library: derived
+   relations kept up to date over an append-only log of facts, at a cost proportional to the
+   change. Its design is docs/relational-lib-design.md §3–§7.
+
+   It knows nothing of nido. A user declares a vocabulary of base and derived relations as data,
+   and the library maintains, explains, materializes and publishes them. The engine runs on the
+   JVM (its log is SQLite, through sqlite-jdbc); the subscription client is portable .cljc that
+   babashka runs unchanged.
+
+   Every module name carries the `murmur-` prefix because fukan pairs a Module to a namespace by
+   a dotted suffix: `murmur-log` answers to `nido.libraries.murmur.log` and to nothing else."
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [fukan.common.typing.malli]))
+
+(Kind Change
+  "One change to a base relation, tagged by :op. A row's identity is its declared key, never its
+   value: an :assert carries the row it asserts at that key, and a :retract carries only the
+   relation and the key it retracts."
+  [:multi {:dispatch :op}
+   [:assert [:map {:closed true} [:op [:= :assert]] [:rel :keyword] [:key :any] [:row :map]]]
+   [:retract [:map {:closed true} [:op [:= :retract]] [:rel :keyword] [:key :any]]]])
+
+(Kind DeltaEntry
+  "What one row key's row did in a step, comparing the row it held before the step with the row
+   it holds after, tagged by :op: :added carries the row it holds after, :removed the row it held
+   before, and :changed the [before after] pair, two rows that differ. A key whose row is the same
+   before and after has no entry, so an entry whose rows are both absent cannot be written."
+  [:multi {:dispatch :op}
+   [:added [:map {:closed true} [:op [:= :added]] [:after :map]]]
+   [:removed [:map {:closed true} [:op [:= :removed]] [:before :map]]]
+   [:changed [:and [:map {:closed true} [:op [:= :changed]] [:change [:tuple :map :map]]]
+              [:fn {:error/message "a changed entry's before and after rows differ"}
+               (fn [{[before after] :change}] (not= before after))]]]])
+
+(Kind Delta
+  "A net Z-set delta of one relation: row key to the DeltaEntry of the one key whose row changed,
+   so a changed value at a key is one entry."
+  [:map-of :any DeltaEntry])
+
+(Kind Vocabulary
+  "A checked vocabulary: the declaration's relations, each relation's height in the DAG, and every
+   relation's definition hash, base and derived. Only murmur-vocab's vocabulary produces one."
+  [:map [:relations [:map-of :keyword :map]] [:heights [:map-of :keyword :int]]
+   [:hashes [:map-of :keyword :string]]])
+
+(Kind VocabResult
+  "What checking a declaration answers, one arm per outcome: :ok carries the Vocabulary; :refused
+   carries the rule the declaration breaks, the relation it names and why."
+  [:or [:map {:closed true} [:ok Vocabulary]]
+   [:map {:closed true} [:refused :keyword] [:rel :keyword] [:why :string]]])
+
+(Kind Failure
+  "Why a workflow over the log failed: the position it failed at, the relation, the rule it broke
+   and why."
+  [:map {:closed true} [:pos :int] [:rel :keyword] [:rule :keyword] [:why :string]])
+
+(Kind AppendResult
+  "What appending a transaction answers, one arm per outcome: :ok carries the position it was
+   appended at; :failed carries the Failure naming the position it would have taken, the relation
+   and the rule a change breaks, and nothing is appended."
+  [:or [:map {:closed true} [:ok :int]]
+   [:map {:closed true} [:failed Failure]]])
+
+(Kind StepResult
+  "What stepping the engine answers, one arm per outcome: :ok carries the derived deltas each
+   applied position emitted, stamped with it; :failed carries the Failure naming the position that
+   failed, the relation and the rule, beside the deltas of the positions applied before it, and the
+   engine stays at the position before the failed one."
+  [:or [:map {:closed true} [:ok [:sequential :map]]]
+   [:map {:closed true} [:failed Failure] [:applied [:sequential :map]]]])
+
+(Kind ReadResult
+  "What reading a derived relation answers, one arm per outcome: :ok carries its rows by row key;
+   :failed carries the Failure naming the engine's position, the relation and the rule computing a
+   group broke, and the materialization is left as it was."
+  [:or [:map {:closed true} [:ok :map]]
+   [:map {:closed true} [:failed Failure]]])
+
+(Kind ExplainResult
+  "What explaining a derived row answers, one arm per outcome: :ok carries the rows of each input
+   slice its group's derivation read; :absent carries the row key when no row holds at it;
+   :failed carries the Failure re-running the group met."
+  [:or [:map {:closed true} [:ok :map]]
+   [:map {:closed true} [:absent :any]]
+   [:map {:closed true} [:failed Failure]]])
+
+(Kind ReplayResult
+  "What a replay answers, one arm per outcome: :ok carries the per-step costs and the engine at the
+   end; :failed carries the Failure a step met beside the costs of the steps applied before it;
+   :unopened carries why the foreign store could not be opened read-only."
+  [:or [:map {:closed true} [:ok [:map [:costs [:sequential :map]] [:engine :any]]]]
+   [:map {:closed true} [:failed Failure] [:costs [:sequential :map]]]
+   [:map {:closed true} [:unopened :string]]])
+
+(Kind View
+  "A subscriber's view of a derived relation: the position it reflects and its rows by row key."
+  [:map {:closed true} [:pos :int] [:rows [:map-of :any :map]]])
+
+(Kind Message
+  "One subscription message, tagged by :type: a :snapshot of the subscribed rows at a position, a
+   :delta of one step stamped with that step's position, a :progress marker, a :digest of the
+   subscribed set at a position, or a :cut-off naming the position to resume from."
+  [:multi {:dispatch :type}
+   [:snapshot [:map {:closed true} [:type [:= :snapshot]] [:pos :int] [:rows [:map-of :any :map]]]]
+   [:delta [:map {:closed true} [:type [:= :delta]] [:pos :int] [:delta Delta]]]
+   [:progress [:map {:closed true} [:type [:= :progress]] [:pos :int]]]
+   [:digest [:map {:closed true} [:type [:= :digest]] [:pos :int] [:digest :string]]]
+   [:cut-off [:map {:closed true} [:type [:= :cut-off]] [:resume-from :int]]]])
+
+(Kind ApplyResult
+  "What applying a message answers, one arm per outcome: :ok carries the updated View; :resync
+   says why the view must be fetched again and from where — :now after a digest disagreed, the
+   resume position after a cut-off; :malformed carries why the message is not a Message."
+  [:or [:map {:closed true} [:ok View]]
+   [:map {:closed true} [:resync [:= :digest-mismatch]] [:from [:= :now]]]
+   [:map {:closed true} [:resync [:= :cut-off]] [:from :int]]
+   [:map {:closed true} [:malformed :string]]])
+
+(Module murmur-log
+  "The log: transactions of changes at strictly increasing positions.
+
+   HIDES where and how transactions are kept — the SQLite schema, the WAL and durability settings,
+   how a change's attributes are encoded — behind a storage protocol whose other implementation is
+   in memory. One writer appends a transaction atomically; readers, in this process or another JVM,
+   read from a position."
+  (Operation append!
+    "Append one transaction, its attributes parsed against the vocabulary's declared types, at the
+     next position; answers that position, or a failure naming the change that does not parse."
+    {:signature [:=> [:catn [:log :any] [:changes [:sequential Change]]] AppendResult]})
+  (Operation read-from
+    "The transactions after a position, in position order, up to an optional limit."
+    {:signature [:=> [:catn [:log :any] [:from :int] [:opts [:? :map]]] [:sequential :map]]})
+  (Operation in-memory
+    "A log held in memory over a checked vocabulary, optionally naming the blob store its :blob
+     attributes' digests must be held by."
+    {:signature [:=> [:catn [:vocab :map] [:opts [:? :map]]] :map]})
+  (Operation open
+    "The log kept in a SQLite database, created when absent; opened read-only, it must exist and
+     takes no appends."
+    {:signature [:=> [:catn [:path :string] [:vocab :map] [:opts [:? :map]]] :map]})
+  (Operation close!
+    "Release the log's storage."
+    {:signature [:=> [:catn [:log :map]] :nil]}))
+
+(Module murmur-blob
+  "Content-addressed blobs.
+
+   HIDES where a large value's bytes live and how they are named: a :blob attribute is held in the
+   log as a SHA-256 digest, and its bytes are written, durably, before any transaction naming the
+   digest is appended. Reading a blob by digest is pure: the digest fixes the bytes."
+  (Operation put!
+    "Store bytes, answering their digest; storing the same bytes again is a no-op."
+    {:signature [:=> [:catn [:blobs :any] [:bytes :any]] :string]})
+  (Operation fetch
+    "The bytes a digest names, or nil when the store holds none."
+    {:signature [:=> [:catn [:blobs :any] [:digest :string]] :any]})
+  (Operation memory
+    "A blob store held in memory."
+    {:signature [:=> [:catn] :map]})
+  (Operation directory
+    "A blob store kept in a directory, created when absent."
+    {:signature [:=> [:catn [:path :string]] :map]}))
+
+(Module murmur-vocab
+  "The vocabulary, declared as data and checked once.
+
+   HIDES how a declaration is validated, how every relation's definition hash is computed from its
+   whole canonical declaration — functions named by qualified symbol, each relation it reads
+   standing as that relation's hash — how the DAG of relations is ordered into heights, and how a
+   group's tier is read. A :broadcast read is
+   withheld from a group its tier predicate reads as cold. Every refusal a definition can earn is
+   raised here, at definition time."
+  (Operation vocabulary
+    "A checked vocabulary from its declaration, or a refusal naming the relation and the rule it
+     breaks."
+    {:signature [:=> [:catn [:decl :map]] VocabResult]}))
+
+(Module murmur-zset
+  "Keyed deltas.
+
+   HIDES the arithmetic of deltas keyed by row key: applying a transaction's changes in order to
+   the rows their keys held before it and keeping the keys whose row differs, the delta between
+   two sets of rows, and applying a delta to a relation's rows."
+  (Operation net
+    "A transaction's changes applied in order to the rows their keys held before it, given per
+     relation as row key to row, answering per relation an entry for each key whose row before
+     differs from its row after."
+    {:signature [:=> [:catn [:vocab Vocabulary] [:before [:map-of :keyword [:map-of :any :map]]]
+                      [:changes [:sequential Change]]]
+                 [:map-of :keyword Delta]]})
+  (Operation diff
+    "The delta that takes one set of rows, row key to row, to another."
+    {:signature [:=> [:catn [:old [:map-of :any :map]] [:new [:map-of :any :map]]] Delta]})
+  (Operation apply-delta
+    "A set of rows with a delta applied."
+    {:signature [:=> [:catn [:rows [:map-of :any :map]] [:delta Delta]] [:map-of :any :map]]}))
+
+(Module murmur-engine
+  "The maintenance step.
+
+   HIDES how a position is applied: which groups the net delta dirties, the height-ordered repair
+   of eager and subscribed groups — each at most once per step — the cutoff on equal output, how a
+   fold's :add, :retract and sorted multiset are driven, and how a group function is re-run over
+   its slices. A step applies whole or not at all, so state is always a whole prefix of the log."
+  (Operation step!
+    "Apply the transactions after the engine's position, answering the derived deltas each
+     position emitted, stamped with it, or the failed position, relation and rule."
+    {:signature [:=> [:catn [:engine :any]] StepResult]})
+  (Operation read-rel
+    "A derived relation's rows at the engine's position, filtered by a keyed slice; a lazy group
+     absent from the materialization is computed, never read as empty, and a computation that
+     fails answers the failure."
+    {:signature [:=> [:catn [:engine :any] [:rel :keyword] [:where [:? :map]]] ReadResult]})
+  (Operation engine
+    "An engine over a log maintaining a checked vocabulary under the materialization policies
+     declared apart from it, from the empty state or from one another engine or a snapshot held."
+    {:signature [:=> [:catn [:opts :map]] :map]})
+  (Operation batch!
+    "Apply every transaction after the engine's position as one batch — their changes netted
+     together and every group they reach repaired once — as one step stamped with the last
+     position. A cold start folds its log this way."
+    {:signature [:=> [:catn [:engine :any]] StepResult]})
+  (Operation rebuilt
+    "A state computed under one set of definition hashes made the state of a checked vocabulary:
+     every relation whose hash is unchanged kept, every other one computed whole from its inputs
+     as one batch beside them; refused when a base relation's hash differs."
+    {:signature [:=> [:catn [:vocab :map] [:policies :map] [:state :map] [:hashes :map]] :map]})
+  (Operation adopt!
+    "Swap in a vocabulary, policies and a state built beside the engine, first stepping that state
+     over every position the engine applied since; reads are answered from the old state until
+     the swap."
+    {:signature [:=> [:catn [:engine :any] [:opts :map]] :map]}))
+
+(Module murmur-ops
+  "Keyed relational operators across groups.
+
+   HIDES how :union, :join, :group-by and :select are maintained from their inputs' deltas, and
+   the per-key indexes a join keeps of its two sides. Cross-group structure lives here, as data
+   a reader of the vocabulary can see; opaque functions stay inside one group."
+  (Operation plan
+    "What the engine maintains for an operator's relation: the attributes grouping its rows, the
+     keyed slices each group reads, and a derivation over them or a fold; refused, naming the
+     rule, when the operator is malformed or a slice it needs is unbounded."
+    {:signature [:=> [:catn [:rel :keyword] [:decl :map] [:relations :map]] :map]}))
+
+(Module murmur-trace
+  "Traces and explanation.
+
+   HIDES what a derived group's trace records — the position of each input slice it read, its
+   definition hash, changed-at and verified-at — how staleness is read from it, and how explain
+   re-runs one group with read-recording on."
+  (Operation explain
+    "Why a derived row holds: the rows of each input slice its group's derivation read, at the
+     engine's position; or that no row holds at the key, or the failure re-running the group met."
+    {:signature [:=> [:catn [:engine :any] [:rel :keyword] [:k :any]] ExplainResult]})
+  (Operation record
+    "The trace of a group just computed: the position each slice it read last moved at, its
+     definition hash, changed-at — kept where it was when the output did not change — and
+     verified-at."
+    {:signature [:=> [:catn [:reads :map] [:def-hash :string] [:pos :int] [:prior [:maybe :map]]
+                      [:changed? :boolean]]
+                 :map]})
+  (Operation stale?
+    "Whether a group must be computed again: a slice it read moved past the position its trace
+     holds, or its relation's hash is no longer the one it was computed under."
+    {:signature [:=> [:catn [:trace [:maybe :map]] [:moved :map] [:def-hash :string]] :boolean]}))
+
+(Module murmur-store
+  "Materialization.
+
+   HIDES where derived state is kept and for how long: the declared :eager, :lazy and :none
+   policies, eviction, the secondary indexes a policy declares, snapshots written as plain data
+   keyed by the vocabulary's definition hashes, base relations' included, and position, and the blue/green rebuild that brings a changed
+   definition up beside the old one before swapping. Its snapshots live in a store of their own,
+   never in the log's."
+  (Operation snapshot!
+    "Write the engine's materialized state at its position, keyed by definition hashes."
+    {:signature [:=> [:catn [:engine :any]] :any]})
+  (Operation cold-start
+    "An engine from the newest snapshot whose base relations' hashes are the vocabulary's — its
+     unchanged derived relations kept, the others computed whole — with the log after it folded
+     as one batch; with no such snapshot, the whole log folded as one batch."
+    {:signature [:=> [:catn [:opts :map]] :map]})
+  (Operation rebuild!
+    "Move a running engine onto a changed vocabulary blue/green: the relations whose hash moved
+     computed beside the old, which keep serving, then caught up and swapped in at once."
+    {:signature [:=> [:catn [:engine :any] [:vocab :map]] :map]}))
+
+(Module murmur-serve
+  "Subscriptions.
+
+   HIDES how a subscription is served: the snapshot at a position, the per-step deltas, progress
+   markers, resume within retained history, the periodic digest, the bound on concurrent snapshot
+   builds, the coalescing of identical subscriptions and each subscriber's bounded queue. The
+   transport is the caller's: a subscription is a sequence of messages as data."
+  (Operation subscribe!
+    "Subscribe to a derived relation, filtered by a keyed slice, from a position or :now."
+    {:signature [:=> [:catn [:server :any] [:rel :keyword] [:opts :map]] :any]})
+  (Operation server
+    "A subscription server over an engine, with its retention, digest interval, queue bound and
+     bound on concurrent snapshot builds."
+    {:signature [:=> [:catn [:engine :any] [:opts [:? :map]]] :map]})
+  (Operation publish!
+    "Step the server's engine and publish every position it applied to every subscriber."
+    {:signature [:=> [:catn [:server :map]] :map]})
+  (Operation take!
+    "A subscription's next message, waiting a bounded time for one."
+    {:signature [:=> [:catn [:sub :map] [:timeout-ms :int]] [:maybe :map]]})
+  (Operation unsubscribe!
+    "Stop serving a subscription."
+    {:signature [:=> [:catn [:server :map] [:sub :map]] :nil]}))
+
+(Module murmur-client
+  "The portable subscription client, .cljc, which babashka runs unchanged.
+
+   HIDES how messages are applied to a subscriber's view and how the view's digest is computed:
+   the one canonical serialization — sorted keys — that the server's digest is computed by too.
+   Plain maps only: no records, protocols, deftypes or Java collections."
+  (Operation apply-message
+    "A subscriber's view with one subscription message applied. The message arrives untrusted and
+     is read against Message here: a snapshot replaces the view, a delta updates it, progress
+     advances its position, a digest is checked, answering resync when it disagrees, and a cut-off
+     answers resync from its resume position."
+    {:signature [:=> [:catn [:view View] [:msg :any]] ApplyResult]})
+  (Operation digest
+    "The SHA-256 of a set of rows in the canonical serialization."
+    {:signature [:=> [:catn [:rows :map]] :string]}))
+
+(Module murmur-replay
+  "The replay harness.
+
+   HIDES how a foreign SQLite store is opened read-only and paged through, and how each step's cost
+   is measured. A caller supplies the query, a translator from a foreign row to transactions and a
+   vocabulary; the harness steps an engine over them and reports, and ships no translator of its
+   own."
+  (Operation replay
+    "Step an engine over a foreign store's rows, translated by the caller, answering per-step cost
+     and the engine at the end, or the failure it met beside the costs of the steps before it."
+    {:signature [:=> [:catn [:opts :map]] ReplayResult]}))
