@@ -185,7 +185,9 @@
   "Run a DEV-ENVIRONMENT lifecycle action for one session on a background
    thread, tracking optimistic state in app-states (keyed by the canonical
    instance-id). `start` reuses the session's persisted profile (so a :lite
-   session doesn't get all services). `stop` brings it down."
+   session doesn't get all services). `stop` brings it down. Once the act returns, that thread
+   makes the workstream's selection refresh (`work/refresh-selected!`) before the pending mark
+   clears."
   [project ws-id session action]
   (let [{:keys [instance-id]} (coords project session ws-id)
         profile (engine/read-profile-for-session (name project) session)
@@ -193,24 +195,29 @@
         pending (case action "start" :starting "stop" :stopping "restart" :restarting nil)]
     (when pending (set-app-state! instance-id pending))
     (future
-      (try
-        (case action
-          "start"
-          (do (lifecycle/up! session opts)
-              ;; Probe the runtime the start put it on, which the board now reads too.
-              (let [on   (:instance-id (coords project session ws-id))
-                    port (app-port-for-instance on)]
-                (clear-app-state! instance-id)
-                (when-not (and (pos-int? port) (proc/tcp-open? port))
-                  (set-app-state! on :failed
-                                  "App did not open its port within the timeout — see eval log"))))
-          "stop"
-          (stop-session-blocking! session opts instance-id)
-          "restart"
-          (do (lifecycle/restart! session opts)
-              (clear-app-state! instance-id))
-          (do (println "[nido ui] unknown dev action:" action)
-              (clear-app-state! instance-id)))
-        (catch Exception e
-          (set-app-state! instance-id :failed
-                          (or (:error-msg (ex-data e)) (ex-message e))))))))
+      (let [failed (try
+                     (case action
+                       "start"
+                       (do (lifecycle/up! session opts)
+                           ;; Probe the runtime the start put it on, which the board now reads too.
+                           (let [on   (:instance-id (coords project session ws-id))
+                                 port (app-port-for-instance on)]
+                             (when-not (and (pos-int? port) (proc/tcp-open? port))
+                               [on "App did not open its port within the timeout — see eval log"])))
+                       "stop"
+                       (do (lifecycle/down! session opts) nil)
+                       "restart"
+                       (do (lifecycle/restart! session opts) nil)
+                       (do (println "[nido ui] unknown dev action:" action) nil))
+                     (catch Exception e
+                       [instance-id (or (:error-msg (ex-data e)) (ex-message e))]))]
+        ;; The workstream's held row reads its sessions: refreshed once the act has returned and
+        ;; before its pending mark clears, so a render made after that draws what it did.
+        (try (work/refresh-selected! project ws-id)
+             (catch Throwable t
+               (println "[nido ui] refreshing" (str project "/" ws-id) "after a dev action failed:"
+                        (ex-message t))))
+        (if (= instance-id (first failed))
+          (set-app-state! instance-id :failed (second failed))
+          (do (clear-app-state! instance-id)
+              (when failed (set-app-state! (first failed) :failed (second failed)))))))))

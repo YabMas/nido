@@ -1,0 +1,97 @@
+(ns nido.ui.read-path-test
+  "The dashboard's read path: what a render, a poll and an acting POST do to the rows this process
+   holds. Renders draw the held rows as they are and never refresh or build them; a POST that acted
+   on a workstream refreshes that workstream before the act reads as done; the pane's question card
+   is computed afresh; identical overlapping polls share one computation."
+  (:require
+   [babashka.fs :as fs]
+   [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.lane.pipeline :as pipeline]
+   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.workstream :as workstream]
+   [nido.coordinator.source.notion-cache :as notion-cache]
+   [nido.coordinator.work :as work]
+   [nido.platform.core :as core]
+   [nido.platform.project :as project]
+   [nido.test.fake-core :as fake-core]
+   [nido.ui.dev :as dev]
+   [nido.ui.server :as server]))
+
+(defn- with-held
+  "Call `(f core ws-id position)` with a fresh nido home holding one brian workstream, a fake core,
+   and this process holding its rows with no sweep and no feed — so nothing but what the test
+   does moves a held row. `position` is an atom holding the pipeline position the workstream reads
+   at; it starts owed to the person, so the workstream's row carries a ledger card."
+  [f]
+  (let [tmp      (fs/create-temp-dir)
+        position (atom {:at :recipe-proposed :next {:stage :approve-recipe :mode :human}})]
+    (try
+      (with-redefs [core/nido-root                  (constantly (str tmp))
+                    project/list-projects           (fn [] {:brian {:directory (str tmp)}})
+                    notion-cache/project-page-facts (constantly {})
+                    work/live-session-names         (constantly #{})
+                    pipeline/of                     (fn [& _] @position)
+                    standing/activated?             (constantly true)
+                    server/read-rail-daemon         (constantly {:state :up})]
+        (cstate/ensure-dirs!)
+        (let [w (workstream/create! :brian {:external-refs []})]
+          (workstream/append-entry! :brian (:id w) {:kind :scratch} (pr-str {:format :scratch}))
+          (fake-core/with-fake-core
+            (fn [c]
+              (try
+                (work/hold! {:sweep? false})
+                (f c (:id w) position)
+                (finally (work/release!)))))))
+      (finally (fs/delete-tree tmp)))))
+
+(defn- carded
+  "The ws-ids Needs you cards, as `read-gates` answers them."
+  []
+  (set (map :ws-id (:gates (work/read-gates)))))
+
+(defn- act-off-the-record!
+  "What answering the card does to the workstream's records, made without the dashboard: its
+   position no longer owed to the person, and a ledger entry, so its stamp moves."
+  [ws-id position]
+  (Thread/sleep 15)
+  (reset! position {:at :recipe-approved :next {:stage :drain :mode :agent}})
+  (workstream/append-entry! :brian ws-id {:kind :note} (pr-str {:format :note :text "answered"})))
+
+(deftest an-acting-post-refreshes-its-workstream-before-the-act-reads-as-done
+  ;; [acting-post-refreshes], shown by [poll-read-path-verified]: a gate answered through the
+  ;; dashboard is drawn as answered on the next render once its pending mark clears.
+  (with-held
+    (fn [_ ws-id position]
+      (work/grouped :brian)
+      (is (contains? (carded) ws-id) "the held row carries the card")
+      (testing "an act made off the dashboard leaves the held card as it was: renders refresh nothing"
+        (act-off-the-record! ws-id position)
+        (is (contains? (carded) ws-id)))
+      (testing "answered through the dashboard, the card is gone once the pending mark clears"
+        (let [mark-at-refresh (atom ::unseen)
+              refresh         work/refresh-selected!]
+          (with-redefs [work/resolve-gate!      (fn [& _] {:decision :approved})
+                        work/refresh-selected!  (fn [p id]
+                                                  (reset! mark-at-refresh
+                                                          (contains? (dev/pending-resolve-keys) (str p "/" id)))
+                                                  (refresh p id))
+                        server/*run-resolve*    (fn [g] (g))]
+            (server/handle-request {:request-method :post
+                                    :uri            (str "/workstreams/brian/" ws-id "/gate/approve-recipe")
+                                    :body           (java.io.ByteArrayInputStream. (.getBytes "{}" "UTF-8"))}))
+          (is (true? @mark-at-refresh) "the refresh is made while the act is still pending")
+          (is (not (contains? (dev/pending-resolve-keys) (str "brian/" ws-id))) "the mark has cleared")
+          (is (not (contains? (carded) ws-id)) "the next render draws the act's effect"))))))
+
+(deftest a-request-thread-act-refreshes-before-it-answers
+  (with-held
+    (fn [_ ws-id position]
+      (work/grouped :brian)
+      (act-off-the-record! ws-id position)
+      (is (contains? (carded) ws-id))
+      (with-redefs [work/pause!              (fn [& _] nil)
+                    work/machine-facts        (constantly {})
+                    dev/ws-session-dev-states (constantly {})]
+        (server/handle-request {:request-method :post :uri (str "/workstreams/brian/" ws-id "/pause")}))
+      (is (not (contains? (carded) ws-id)) "the response came back after the refresh"))))

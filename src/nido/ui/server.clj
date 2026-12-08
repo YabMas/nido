@@ -693,6 +693,20 @@
                                  (when status (str " " status)))
     nil))
 
+(defn- refresh-acted!
+  "The selection refresh a POST that acted on workstream `ws-id` makes once its act has taken
+   effect (`work/refresh-selected!`), so a render made after it draws the act's effect on the held
+   row rather than waiting for the feed or the sweep to carry it there. Made on whichever thread
+   ran the act — the request's, or the background thread of a resolve or a wind-down, before its
+   pending mark clears. A refresh that fails leaves the held row to the feed and the sweep: the
+   act itself was made, so its failure is only logged."
+  [project ws-id]
+  (try (work/refresh-selected! project ws-id)
+       (catch Throwable t
+         (binding [*out* *err*]
+           (println (str "[nido ui] refreshing " project "/" ws-id " after an act failed: "
+                         (or (ex-message t) (str t))))))))
+
 (def ^:dynamic *run-resolve*
   "How gate-resolve! runs a resolve it started: handed the resolve as a function of no arguments,
    it runs it off the request thread — a background future. A test seam: a test binds it to call
@@ -728,12 +742,13 @@
                                 :resuming :resolving))
         (*run-resolve*
          (fn []
-           (try
-             (if-let [msg (resolve-failure-msg (work/resolve-gate! project ws-id action-id input))]
+           (let [msg (try (resolve-failure-msg (work/resolve-gate! project ws-id action-id input))
+                          (catch Exception e (or (:reason (ex-data e)) (ex-message e))))]
+             ;; Before the mark clears: a render made once it has draws the resolve's effect.
+             (refresh-acted! project ws-id)
+             (if msg
                (dev/set-app-state! k :failed msg)
-               (dev/clear-app-state! k))
-             (catch Exception e
-               (dev/set-app-state! k :failed (or (:reason (ex-data e)) (ex-message e)))))))
+               (dev/clear-app-state! k)))))
         true))))
 
 (defn- card-answers
@@ -868,6 +883,7 @@
       (let [project (nth segs 1) ws-id (nth segs 2)
             session (java.net.URLDecoder/decode (nth segs 4) "UTF-8")
             action  (nth segs 6)]
+        ;; The act runs on a background thread, which refreshes the workstream when it returns.
         (dev/dev-action! project ws-id session action)
         (ws-pane-fragment-response project ws-id))
 
@@ -904,6 +920,7 @@
         (if (= "pause" (nth segs 3))
           (work/pause! project ws-id nil)
           (work/resume! project ws-id))
+        (refresh-acted! project ws-id)
         (ws-pane-fragment-response project ws-id))
 
       ;; POST /workstreams/:project/:ws-id/winddown — bring a closed workstream's
@@ -913,10 +930,12 @@
       (let [project (nth segs 1) ws-id (nth segs 2) k (str project "/" ws-id)]
         (dev/set-app-state! k :stopping)
         (future
-          (try (work/bring-down! project ws-id)
-               (dev/clear-app-state! k)
-               (catch Exception e
-                 (dev/set-app-state! k :failed (ex-message e)))))
+          (let [err (try (work/bring-down! project ws-id) nil
+                         (catch Exception e (ex-message e)))]
+            (refresh-acted! project ws-id)
+            (if err
+              (dev/set-app-state! k :failed err)
+              (dev/clear-app-state! k))))
         (workstreams-fragment-response (derive-screen (view-state req))))
 
       ;; POST /workstreams/:project/:ws-id/findings — file a staging findings round
@@ -931,6 +950,7 @@
                                  {:items items :staging-ref (not-empty (:staging b))})
             (catch Exception e
               (println "[nido ui] work/file-findings! failed:" (ex-message e)))))
+        (refresh-acted! project ws-id)
         (ws-pane-fragment-response project ws-id))
 
       ;; POST /operations/release/update — the person's Update: bring this clutch's nido checkout
