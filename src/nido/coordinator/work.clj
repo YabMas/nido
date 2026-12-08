@@ -2906,12 +2906,25 @@
     (swap-project! project (fn [pr p] (refresh-one pr p ws-id)))
     nil))
 
+(defn- install-over
+  "A sweep run's reading `run` of one keyed part of a project's held value, installed over `cur`,
+   the part as held now, given `read`, the part as the run read it: each of `ks` that `cur` still
+   holds as the run read it (`same?`) takes the run's value — dropped when the run has none — and
+   each that something else moved since keeps `cur`'s. The one rule every part of a sweep's
+   install follows: the rows, the page facts, and each session name's liveness."
+  [same? ks read run cur]
+  (reduce (fn [m k]
+            (if (same? (get read k ::absent) (get cur k ::absent))
+              (if-let [[_ v] (find run k)] (assoc m k v) (dissoc m k))
+              m))
+          cur ks))
+
 (defn- sweep-project!
   "The sweep's refresh of `project`, read outside the project's lock so no render waits on it,
-   then installed under it. A row something else refreshed meanwhile keeps that reading, with
-   the liveness of its own sessions as that refresh read it; the sweep's stands for every row
-   nothing else moved, and its page facts and live session names for everything else. A
-   project not yet built is built under the lock, as a render's first read would."
+   then installed under it. Whatever something else installed meanwhile — a row, a page's facts,
+   a session's liveness — keeps that reading; the sweep's stands for everything nothing else
+   moved (`install-over`). A project not yet built is built under the lock, as a render's first
+   read would."
   [project]
   (let [pname (name project)
         p0    (get-in @model [:projects pname])]
@@ -2922,19 +2935,16 @@
                        (fn [pr cur]
                          (if (identical? cur p0)
                            p1
-                           (let [moved (remove (fn [[id e]] (identical? e (get (:entries p0) id)))
-                                               (:entries cur))]
+                           (let [ks     (fn [& ms] (into #{} (mapcat keys) ms))
+                                 by-name (fn [p] (zipmap (:live p) (repeat true)))
+                                 [l0 l1 lc] (map by-name [p0 p1 cur])]
                              (index-project
-                              pr (update (assoc cur
-                                                :facts (:facts p1)
-                                                :live  (with-own-liveness (:live p1) (:live cur) (vals moved)))
-                                         :entries
-                                         (fn [es]
-                                           (reduce (fn [m id]
-                                                     (if (identical? (get m id) (get (:entries p0) id))
-                                                       (if-let [e (get (:entries p1) id)] (assoc m id e) (dissoc m id))
-                                                       m))
-                                                   es (keys (:entries p0))))))))))))))
+                              pr (assoc cur
+                                        :entries (install-over identical? (keys (:entries p0))
+                                                               (:entries p0) (:entries p1) (:entries cur))
+                                        :facts   (install-over = (ks (:facts p0) (:facts p1) (:facts cur))
+                                                               (:facts p0) (:facts p1) (:facts cur))
+                                        :live    (set (keys (install-over = (ks l0 l1 lc) l0 l1 lc)))))))))))))
 
 (defn- persist!
   "Write `project`'s snapshot when its rows moved since this process last wrote it — the

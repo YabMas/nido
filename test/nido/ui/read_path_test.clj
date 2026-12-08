@@ -277,8 +277,7 @@
 
 (deftest a-sweep-install-carries-its-own-facts-and-liveness-past-a-concurrent-refresh
   ;; [refresh-paths]: a sweep run whose project moved under it installs its page facts and live
-  ;; session names all the same; a row something else refreshed meanwhile keeps that reading,
-  ;; its own sessions' liveness included.
+  ;; session names all the same; a row something else refreshed meanwhile keeps that reading.
   (let [model  @#'work/model
         before @model
         p0     (#'work/index-project :brian {:order ["w" "x"] :facts {"old" {:br "BR-1"}} :live #{"w-s" "x-s"}
@@ -295,6 +294,29 @@
         (#'work/sweep-project! :brian))
       (let [p (get-in @model [:projects "brian"])]
         (is (= {} (:facts p)) "the run's page facts are installed: the bare row it no longer reads is gone")
-        (is (= #{"x-s"} (:live p)) "the run's liveness — w-s read down — but the moved row keeps its own")
+        (is (= #{} (:live p)) "the run's liveness: the refresh of x moved its row and no session's liveness")
         (is (= "refreshed" (get-in p [:entries "x" :row :note])) "the moved row keeps its reading"))
+      (finally (reset! model before)))))
+
+(deftest a-sweep-install-keeps-a-liveness-only-refresh-made-meanwhile
+  ;; [acting-post-refreshes] past a sweep: a wind-down's refresh that moves only the live session
+  ;; names — its row's stamp unchanged — is not undone by a sweep run that read them before it.
+  (let [model  @#'work/model
+        before @model
+        p0     (#'work/index-project :brian {:order ["w"] :facts {} :live #{"w-s" "y-s"}
+                                             :entries {"w" (wind-entry "w" ["w-s"])}})
+        p1     (#'work/index-project :brian (assoc p0 :live #{"w-s"}))]
+    (try
+      (reset! model {:projects {"brian" p0}})
+      (with-redefs [nido.coordinator.work/refresh-project
+                    (fn [_ _ _]
+                      ;; The wind-down's selection refresh: w-s now down, the row itself unchanged.
+                      (swap! model update-in [:projects "brian"]
+                             #(#'work/index-project :brian (update % :live disj "w-s")))
+                      p1)]
+        (#'work/sweep-project! :brian))
+      (let [p (get-in @model [:projects "brian"])]
+        (is (identical? (get-in p0 [:entries "w"]) (get-in p [:entries "w"])))
+        (is (= #{} (:live p)) "w-s stays down as the refresh read it; y-s down as the run read it")
+        (is (= [] (#'work/held-winding-down p))))
       (finally (reset! model before)))))
