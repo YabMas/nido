@@ -1523,7 +1523,7 @@
                  (and (< (:seq %) r) (landing-kinds (:kind %))))
             entries)))
 
-(declare gate error pause-of)
+(declare fresh-gate error pause-of)
 
 (defn- arc-at
   "The arc of stages `entries` travelled, read at `position`: the stage the work is in marked
@@ -1803,12 +1803,13 @@
         :arc          (assoc arc :land (land-rung ledger entries arc position
                                                   (get-in row [:status :live]) granted?
                                                   (workstream-qa project ws-id (:qa position))))
-        ;; This workstream's card on the needs-you list, when it holds one: its question, the
-        ;; actions that answer it and the session a reply reaches, which the pane renders through
-        ;; the question card. Read from the core as the list's is, so the two cannot ask different
-        ;; things. A core that does not answer leaves the pane without a card — the rail badge
-        ;; says the project was not read — rather than failing the whole pane.
-        :gate         (try (gate project ws-id) (catch Exception _ nil))
+        ;; This workstream's card, when it owes one: its question, the actions that answer it
+        ;; and the session a reply reaches, which the pane renders through the question card.
+        ;; Computed afresh (`gate`), of the row read above, so it is the card Needs you will
+        ;; hold once its held row catches up and never lags it. A core that does not answer
+        ;; leaves the pane without a card — the rail badge says the project was not read —
+        ;; rather than failing the whole pane.
+        :gate         (try (fresh-gate project ws-id row) (catch Exception _ nil))
         ;; Its card on the Errors list, when its machine stopped on a failure: what failed, and
         ;; the recovery. Read as the gate is.
         :error        (try (error project ws-id) (catch Exception _ nil))
@@ -2405,18 +2406,45 @@
                  (for [r (remove #(= :dismissed (:stage %)) (list-workstreams project))]
                    [r (when (owes? r) (row-gate project r))]))))
 
-(declare project-gates)
+
+(declare owes-card?)
+
+(defn- record-gate
+  "The card the Needs you derivation makes (`row-gate`) of `row`, workstream `ws-id`'s row as
+   computed from its own records on this call — never the row this process holds — when that row
+   owes one (`owes-card?`); nil otherwise, or when the workstream no longer exists. Without `row`
+   it is computed here. Installs nothing into the held rows and takes no project lock."
+  [project ws-id row]
+  (when-let [row (or row
+                     (some->> (cws/read-ws project ws-id)
+                              (#(wsv/workstream-row project % (notion-cache/project-page-facts project)))
+                              (with-status project)))]
+    (let [settled? (and (= :settled (:engagement row)) (not (get-in row [:status :stuck])))]
+      (when (owes-card? row settled?)
+        (row-gate project row)))))
+
+(defn- fresh-gate
+  "`gate` of workstream `ws-id`, its card made of `row` when a caller has just computed that row
+   from the workstream's records (the pane's detail), else of one computed here."
+  [project ws-id row]
+  (or (first (asking-gates project ws-id))
+      (first (stall-gates project #{} ws-id))
+      ;; The core's ask and its stall were read just now; a row's own reading of them is not.
+      (some-> (record-gate project ws-id row)
+              (#(when (and (nil? (:core-ask %)) (not (get-in % [:status :stalled]))) %)))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :Gate]]}
   gate
-  "Full gate detail for one workstream — the card the Needs you list holds for it, as `read-gates`
-   derives its project's (`project-gates`) — or nil when it holds none. Throws when the core does
-   not answer."
+  "Full gate detail for one workstream, answered afresh on each call: the core's ask for it, else
+   its stall, both read from its project's states as the core holds them now (`asking-gates`,
+   `stall-gates`), else the card a landing, a failed start or a move its position owes makes of
+   its row computed from its own records now (`record-gate`) — never of the row this process
+   holds, so the pane's card may lead the held one Needs you lists until a refresh installs it.
+   nil when it is not gating. Refreshes and installs no held row and takes no project lock.
+   Throws when the core does not answer."
   [project ws-id]
   ;; Only this workstream's: the pane polls it every few seconds.
-  (->> (project-gates project ws-id)
-       (filter #(= ws-id (:ws-id %)))
-       first))
+  (fresh-gate project ws-id nil))
 
 ;; Defined below, with the session functions it reads — the liveness oracle
 ;; belongs beside those, and both cross-project projections need it up here.
@@ -2436,16 +2464,14 @@
   "`project`'s gates as `read-gates` lists them: the core's asks, in key order, from one request
    (`asking-gates`), then every stall the core holds (`stall-gates`), then the cards of the rows
    this process holds that neither makes (`held-ledger-gates`). Throws when the core does not
-   answer. With `only`, that workstream's alone."
-  ([project] (project-gates project nil))
-  ([project only]
-   (let [asked     (asking-gates project only)
-         asked-ids (into #{} (map :ws-id) asked)
-         stalled   (stall-gates project asked-ids only)]
-     (-> asked
-         (into stalled)
-         (into (cond->> (held-ledger-gates project (into asked-ids (map :ws-id) stalled))
-                 only (filter #(= only (:ws-id %)))))))))
+   answer."
+  [project]
+  (let [asked     (asking-gates project)
+        asked-ids (into #{} (map :ws-id) asked)
+        stalled   (stall-gates project asked-ids)]
+    (-> asked
+        (into stalled)
+        (into (held-ledger-gates project (into asked-ids (map :ws-id) stalled))))))
 
 (defn ^{:malli/schema [:=> [:cat] GateReading]}
   read-gates
@@ -2557,6 +2583,18 @@
     (entry-stamp files e facts core (loop-stamp project core)
                  (relatives-stamp project (:relatives-of e)))))
 
+(defn- owes-card?
+  "Whether spine row `row`, `settled?` as its engagement reads it, gets a Needs you card — the
+   rule gates* applies, and the one the held rows and `gate`'s fresh reading share: not
+   dismissed, needing the person, and not settled unless it awaits a gate. A denial alone makes
+   no gate (all-denials notices it)."
+  [row settled?]
+  (boolean (and (not= :dismissed (:stage row))
+                (:needs-you row)
+                ;; Between phases is closed, so it reads :settled — and is still owed a person's
+                ;; :assert-gate, which only a gate carries.
+                (not (and settled? (not= :awaiting-gate (:stage row)))))))
+
 (defn- compute-entry
   "One held row for `ws-id`, read whole from its records, or nil when it no longer exists.
    Carries what the refreshes compare it by and what the passes answer from."
@@ -2575,12 +2613,7 @@
           ;; :settled whatever runs on it; a row whose process will not exit is never at rest.
           settled?  (and (= :settled (:engagement row)) (not (get-in row [:status :stuck])))
           page-id   (:page-id (wsv/notion-ref w))
-          ;; The rule gates* applies: a denial alone makes no gate (all-denials notices it).
-          gate?     (and (not= :dismissed (:stage row))
-                         (:needs-you row)
-                         ;; Between phases is closed, so it reads :settled — and is still owed
-                         ;; a person's :assert-gate, which only a gate carries.
-                         (not (and settled? (not= :awaiting-gate (:stage row)))))
+          gate?     (owes-card? row settled?)
           closed    (cws/closure w)
           ;; Not finished while stuck: a listing refresh reaches the row, so its exit is seen.
           done?     (finished? w closed (:stage row) (get-in row [:status :stuck]))

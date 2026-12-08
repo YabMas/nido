@@ -58,6 +58,14 @@
   (reset! position {:at :recipe-approved :next {:stage :drain :mode :agent}})
   (workstream/append-entry! :brian ws-id {:kind :note} (pr-str {:format :note :text "answered"})))
 
+(defn- pane-body
+  "The pane poll's response body for `ws-id`."
+  [ws-id]
+  (with-redefs [work/machine-facts        (constantly {})
+                dev/ws-session-dev-states (constantly {})]
+    (str (:body (server/handle-request
+                 {:request-method :get :uri (str "/_fragment/workstream/brian/" ws-id)})))))
+
 (deftest an-acting-post-refreshes-its-workstream-before-the-act-reads-as-done
   ;; [acting-post-refreshes], shown by [poll-read-path-verified]: a gate answered through the
   ;; dashboard is drawn as answered on the next render once its pending mark clears.
@@ -95,3 +103,26 @@
                     dev/ws-session-dev-states (constantly {})]
         (server/handle-request {:request-method :post :uri (str "/workstreams/brian/" ws-id "/pause")}))
       (is (not (contains? (carded) ws-id)) "the response came back after the refresh"))))
+
+(deftest the-pane-s-question-card-follows-the-records-not-the-held-row
+  ;; [pane-gate-from-the-core], shown by [poll-read-path-verified]: a pane drawn while its held
+  ;; row still carries a card its records no longer owe draws no card, and one its records newly
+  ;; owe is drawn before the held row has it.
+  (with-held
+    (fn [_ ws-id position]
+      (work/grouped :brian)
+      (is (some? (work/gate :brian ws-id)) "the records owe the card, as the held row does")
+      (is (re-find #"Approve recipe" (pane-body ws-id)) "the pane draws it")
+      (act-off-the-record! ws-id position)
+      (is (contains? (carded) ws-id) "the held row still carries the card")
+      (is (nil? (work/gate :brian ws-id)) "the pane's card follows the records")
+      (is (nil? (:gate (work/workstream :brian ws-id))) "and so does the pane's detail")
+      (is (not (re-find #"Approve recipe" (pane-body ws-id))) "the pane's poll draws no card")
+      (testing "a card the records newly owe is drawn before the held row has it"
+        (work/refresh-selected! :brian ws-id)
+        (is (not (contains? (carded) ws-id)))
+        (Thread/sleep 15)
+        (reset! position {:at :recipe-proposed :next {:stage :approve-recipe :mode :human}})
+        (workstream/append-entry! :brian ws-id {:kind :note} (pr-str {:format :note :text "again"}))
+        (is (not (contains? (carded) ws-id)) "the held row has not caught up")
+        (is (some? (work/gate :brian ws-id)) "the pane's card has")))))

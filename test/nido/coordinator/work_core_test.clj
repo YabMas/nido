@@ -478,12 +478,15 @@
          (#'work/inbox-gates :brian [[{:ws-id "s" :origin :slice} {:ws-id "s"}] [{:ws-id "d" :origin :drain} nil]]))
       "a slice's card is its own, never folded into its drain's"))
 
-(deftest the-pane-s-gate-is-the-held-card-too
+(deftest the-pane-s-gate-follows-the-records-not-the-held-card
+  ;; [pane-gate-from-the-core]: a held row still carrying a landing card its records no longer
+  ;; owe puts that card on Needs you until it catches up, and never on the pane.
   (with-ws
     (fn [_ ws-id]
       (with-redefs [work/held-ledger-gates (fn [_ asked] (when-not (asked ws-id) [{:ws-id ws-id :needs :landing}]))]
-        (is (= {:ws-id ws-id :needs :landing} (work/gate :brian ws-id))
-            "the pane answers from the selection the list holds")))))
+        (is (= [ws-id] (map :ws-id (:gates (work/read-gates)))) "Needs you lists the held card")
+        (is (nil? (work/gate :brian ws-id))
+            "the pane's card is computed from the records, which owe nothing")))))
 
 (deftest a-ledger-blocker-s-answer-is-recorded-on-the-ledger
   (with-ws
