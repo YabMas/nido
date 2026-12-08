@@ -1,0 +1,91 @@
+(ns nido.libraries.murmur.log-test
+  "The log and blobs (log-is-the-only-essential-state), and netting a transaction by key
+   (changes-net-by-key)."
+  (:require [clojure.test :refer [deftest is testing]]
+            [nido.libraries.murmur.blob :as blob]
+            [nido.libraries.murmur.fns :as fns]
+            [nido.libraries.murmur.log :as log]
+            [nido.libraries.murmur.vocab :as vocab]
+            [nido.libraries.murmur.zset :as zset])
+  (:import (java.io File)
+           (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)
+           (java.sql DriverManager)))
+
+(def checked (:ok (vocab/vocabulary (assoc-in fns/decl [:base :doc] {:key [:id] :attrs {:id :int :body :blob}}))))
+
+(defn- tmp-dir [] (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0))))
+
+(defn- failure [r] (select-keys (:failed r) [:pos :rel :rule]))
+
+(defn- appends-and-refuses [lg blobs]
+  (is (= {:ok 1} (log/append! lg [{:op :assert :rel :unit :key ["a"] :row {:project "p" :closed false}}])))
+  (is (= {:ok 2} (log/append! lg [{:op :assert :rel :entry :key ["a" 1] :row {:kind :note}}])))
+  (testing "a change that does not parse appends nothing and names itself"
+    (is (= {:pos 3 :rel :nope :rule :unknown-relation} (failure (log/append! lg [{:op :assert :rel :nope :key [1] :row {}}]))))
+    (is (= {:pos 3 :rel :unit :rule :attr-type} (failure (log/append! lg [{:op :assert :rel :unit :key ["b"] :row {:closed "no"}}]))))
+    (is (= {:pos 3 :rel :unit :rule :unknown-attr} (failure (log/append! lg [{:op :assert :rel :unit :key ["b"] :row {:x 1}}]))))
+    (is (= {:pos 3 :rel :unit :rule :key-arity} (failure (log/append! lg [{:op :assert :rel :unit :key ["b" 2] :row {}}]))))
+    (is (= {:pos 3 :rel :unit :rule :key-mismatch} (failure (log/append! lg [{:op :assert :rel :unit :key ["b"] :row {:s "c"}}]))))
+    (is (= {:pos 3 :rel :entry :rule :append-only} (failure (log/append! lg [{:op :retract :rel :entry :key ["a" 1]}]))))
+    (is (= {:pos 3 :rel :entry :rule :append-only} (failure (log/append! lg [{:op :assert :rel :entry :key ["a" 1] :row {}}]))))
+    (is (= {:pos 3 :rel :entry :rule :append-only}
+           (failure (log/append! lg [{:op :assert :rel :entry :key ["a" 2] :row {}}
+                                     {:op :assert :rel :entry :key ["a" 2] :row {}}])))
+        "twice within one transaction")
+    (is (= {:pos 3 :rel :doc :rule :blob-missing}
+           (failure (log/append! lg [{:op :assert :rel :doc :key [1] :row {:body (apply str (repeat 64 "0"))}}]))))
+    (is (= 2 (count (log/read-from lg 0)))))
+  (testing "a blob's digest is appended once its bytes are held"
+    (let [d (blob/put! blobs (.getBytes "a large body" "UTF-8"))]
+      (is (= {:ok 3} (log/append! lg [{:op :assert :rel :doc :key [1] :row {:body d}}])))
+      (is (= "a large body" (String. ^bytes (blob/fetch blobs d) "UTF-8")))
+      (is (= d (blob/put! blobs (.getBytes "a large body" "UTF-8"))) "storing the same bytes again is a no-op")))
+  (testing "rows read back whole, keys inside them"
+    (is (= [{:pos 1 :changes [{:op :assert :rel :unit :key ["a"] :row {:s "a" :project "p" :closed false}}]}]
+           (log/read-from lg 0 {:limit 1})))
+    (is (= [2 3] (map :pos (log/read-from lg 1))))))
+
+(deftest the-memory-log
+  (let [blobs (blob/memory)]
+    (appends-and-refuses (log/in-memory checked {:blobs blobs}) blobs)))
+
+(deftest the-sqlite-log
+  (let [dir (tmp-dir)
+        path (str dir "/log.db")
+        blobs (blob/directory (str dir "/blobs"))
+        lg (log/open path checked {:blobs blobs})]
+    (appends-and-refuses lg blobs)
+    (log/close! lg)
+    (testing "the log survives reopening, and a read-only handle reads it and appends nothing"
+      (let [ro (log/open path checked {:read-only true :blobs blobs})]
+        (is (= [1 2 3] (map :pos (log/read-from ro 0))))
+        (is (= :read-only (:rule (:failed (log/append! ro [{:op :retract :rel :unit :key ["a"]}])))))
+        (log/close! ro)))
+    (testing "the log's database holds the log and nothing derived from it"
+      (with-open [c (DriverManager/getConnection (str "jdbc:sqlite:" path))
+                  rs (.executeQuery (.createStatement c) "SELECT name FROM sqlite_master WHERE type = 'table'")]
+        (is (= #{"murmur_tx" "murmur_change"}
+               (loop [acc #{}] (if (.next rs) (recur (conj acc (.getString rs 1))) acc))))))
+    (testing "a blob store keeps bytes as files named by their digest"
+      (is (.isDirectory (File. (str dir "/blobs")))))))
+
+(deftest netting-a-transaction-by-key
+  (let [before {:unit {["a"] {:s "a" :closed false}}}
+        net #(zset/net checked before %)
+        a {:op :assert :rel :unit :key ["a"] :row {:s "a" :closed true}}
+        a0 {:op :assert :rel :unit :key ["a"] :row {:s "a" :closed false}}
+        b {:op :assert :rel :unit :key ["b"] :row {:s "b"}}
+        rb {:op :retract :rel :unit :key ["b"]}
+        ra {:op :retract :rel :unit :key ["a"]}]
+    (is (= {:unit {["a"] {:op :changed :change [{:s "a" :closed false} {:s "a" :closed true}]}}} (net [a]))
+        "a changed value at a key is one [before after] entry")
+    (is (= {} (net [b rb])) "an assert then a retract of a key that held nothing leaves no entry")
+    (is (= {} (net [ra a0])) "a retract then an assert of the row the key held leaves no entry")
+    (is (= {:unit {["a"] {:op :removed :before {:s "a" :closed false}}}} (net [a0 ra]))
+        "an assert then a retract of a key that already held that row removes it")
+    (is (= {:unit {["b"] {:op :added :after {:s "b"}}}} (net [b])))
+    (is (= {} (net [a a0])) "a key whose changes end where it started has no entry")
+    (testing "diff and apply-delta invert each other"
+      (let [old {[1] {:x 1} [2] {:x 2}} new {[2] {:x 3} [3] {:x 4}}]
+        (is (= new (zset/apply-delta old (zset/diff old new))))))))

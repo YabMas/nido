@@ -1,0 +1,251 @@
+(ns nido.libraries.murmur.log
+  "The log: transactions of changes to base relations, at strictly increasing positions from 1.
+
+   HIDES where and how transactions are kept. A log is a map of storage capabilities — append a
+   transaction at a position, read from a position, ask whether a key of a relation was ever
+   asserted, close — with two implementations: SQLite and memory. In SQLite a transaction is one
+   row of `murmur_tx` and its changes rows of `murmur_change`, each change's key and row written as
+   EDN; the writer runs in WAL mode with synchronous=FULL, one database transaction per log
+   transaction, so a reader in this process or another JVM sees whole transactions only. The log's
+   database holds the log and nothing derived from it; the one index it keeps, on a change's
+   relation and key, is SQLite's own index over those rows.
+
+   Appending parses every change against the vocabulary's base declarations: the relation is
+   declared, the key has one value per key attribute, every attribute is declared and of its
+   declared type, a :blob attribute names a digest the log's blob store holds, and an
+   :append-only relation is never retracted nor asserted twice at a key. A change that does not
+   parse appends nothing and is answered as the failure naming it. An asserted row is written with
+   its key attributes in it, so a row read back is whole."
+  (:require [clojure.edn :as edn])
+  (:import (java.sql Connection DriverManager PreparedStatement ResultSet)
+           (java.util Properties)))
+
+(def Failure
+  "Why a workflow over the log failed: the position, the relation, the rule broken and why."
+  [:map {:closed true} [:pos :int] [:rel :keyword] [:rule :keyword] [:why :string]])
+
+(def AppendResult
+  "What appending a transaction answers: its position, or the failure naming the change that does
+   not parse."
+  [:or [:map {:closed true} [:ok :int]]
+   [:map {:closed true} [:failed Failure]]])
+
+(def Change
+  "One change to a base relation, tagged by :op."
+  [:multi {:dispatch :op}
+   [:assert [:map {:closed true} [:op [:= :assert]] [:rel :keyword] [:key :any] [:row :map]]]
+   [:retract [:map {:closed true} [:op [:= :retract]] [:rel :keyword] [:key :any]]]])
+
+;; ---------------------------------------------------------------------------------------------
+;; Parsing a change
+
+(defn- refuse [rel rule why] (throw (ex-info why {:murmur/rel rel :murmur/rule rule})))
+
+(defn- type-holds? [blobs t v]
+  (cond
+    (vector? t) (case (first t)
+                  :vector (and (vector? v) (every? #(type-holds? blobs (second t) %) v))
+                  :set    (and (set? v) (every? #(type-holds? blobs (second t) %) v))
+                  :maybe  (or (nil? v) (type-holds? blobs (second t) v)))
+    :else (case t
+            :string (string? v) :keyword (keyword? v) :int (int? v) :number (number? v)
+            :boolean (boolean? v) :inst (inst? v) :uuid (uuid? v) :map (map? v)
+            (:any :ref) true
+            :blob (and (string? v) (some? blobs) ((:has? blobs) v)))))
+
+(defn- parse-change
+  "The change `c` as the log keeps it — an assert's row holding its key attributes — or throws
+   naming the rule it breaks. `held?` says whether a key of an append-only relation is already
+   asserted, in the log or earlier in this transaction."
+  [vocab blobs held? {:keys [op rel key row] :as c}]
+  (let [{key-attrs :key attrs :attrs append-only :append-only :as decl}
+        (get-in vocab [:relations rel])]
+    (when-not (and (map? c) (#{:assert :retract} op))
+      (refuse (if (keyword? rel) rel :log) :shape "a change is a map with an :op of :assert or :retract"))
+    (when-not (and decl (:base decl))
+      (refuse (if (keyword? rel) rel :log) :unknown-relation (str "no base relation " (pr-str rel) " is declared")))
+    (when-not (and (vector? key) (= (count key) (count key-attrs)))
+      (refuse rel :key-arity (str rel "'s key is a vector of " (count key-attrs) " values " key-attrs)))
+    (doseq [[a v] (map vector key-attrs key)]
+      (when-not (type-holds? blobs (get attrs a) v)
+        (refuse rel :attr-type (str rel "'s key attribute " a " is not a " (pr-str (get attrs a)) ": " (pr-str v)))))
+    (when append-only
+      (when (= op :retract) (refuse rel :append-only (str rel " is append-only; a retract of " (pr-str key) " is refused")))
+      (when (held? rel key) (refuse rel :append-only (str rel " is append-only and already holds " (pr-str key)))))
+    (if (= op :retract)
+      {:op :retract :rel rel :key key}
+      (do
+        (when-not (map? row) (refuse rel :shape (str "an assert to " rel " carries its row as a map")))
+        (doseq [[a v] row]
+          (when-not (contains? attrs a)
+            (refuse rel :unknown-attr (str rel " declares no attribute " a)))
+          (when-not (type-holds? blobs (get attrs a) v)
+            (refuse rel (if (= :blob (get attrs a)) :blob-missing :attr-type)
+                    (str rel "'s attribute " a " is not a " (pr-str (get attrs a)) " the log can hold: " (pr-str v)))))
+        (doseq [[a v] (map vector key-attrs key)]
+          (when (and (contains? row a) (not= (get row a) v))
+            (refuse rel :key-mismatch (str rel "'s row holds " a " " (pr-str (get row a)) " under the key " (pr-str key)))))
+        {:op :assert :rel rel :key key :row (merge row (zipmap key-attrs key))}))))
+
+;; ---------------------------------------------------------------------------------------------
+;; Storage: memory
+
+(defn- memory-storage []
+  (let [txs (atom [])
+        held (atom #{})]
+    {:append (fn [pos changes]
+               (swap! txs conj {:pos pos :changes changes})
+               (swap! held into (keep #(when (= :assert (:op %)) [(:rel %) (:key %)]) changes)))
+     :read   (fn [from limit]
+               (cond->> (drop from @txs) limit (take limit) true vec))
+     :held?  (fn [rel k] (contains? @held [rel k]))
+     :last   (fn [] (count @txs))
+     :close  (fn [] nil)}))
+
+;; ---------------------------------------------------------------------------------------------
+;; Storage: SQLite
+
+(defn- rel-str [rel] (subs (str rel) 1))
+
+(defn- exec! [^Connection conn sql]
+  (with-open [st (.createStatement conn)] (.execute st sql)))
+
+(defn- read-edn [s] (when s (edn/read-string s)))
+
+(defn- sqlite-connection ^Connection [path read-only?]
+  (let [props (doto (Properties.)
+                (.setProperty "open_mode" (if read-only? "1" "6")))]
+    (DriverManager/getConnection (str "jdbc:sqlite:" path) props)))
+
+(defn- sqlite-storage [path read-only?]
+  (let [conn (sqlite-connection path read-only?)
+        lock (Object.)]
+    (if read-only?
+      (exec! conn "PRAGMA query_only = 1")
+      (do (exec! conn "PRAGMA journal_mode = WAL")
+          (exec! conn "PRAGMA synchronous = FULL")
+          (exec! conn "CREATE TABLE IF NOT EXISTS murmur_tx (pos INTEGER PRIMARY KEY)")
+          (exec! conn (str "CREATE TABLE IF NOT EXISTS murmur_change (pos INTEGER NOT NULL, idx INTEGER NOT NULL,"
+                           " rel TEXT NOT NULL, k TEXT NOT NULL, op TEXT NOT NULL, row TEXT,"
+                           " PRIMARY KEY (pos, idx))"))
+          (exec! conn "CREATE INDEX IF NOT EXISTS murmur_change_key ON murmur_change (rel, k)")))
+    {:append (fn [pos changes]
+               (locking lock
+                 (.setAutoCommit conn false)
+                 (try
+                   (with-open [tx (.prepareStatement conn "INSERT INTO murmur_tx (pos) VALUES (?)")
+                               ch (.prepareStatement conn (str "INSERT INTO murmur_change (pos, idx, rel, k, op, row)"
+                                                               " VALUES (?, ?, ?, ?, ?, ?)"))]
+                     (.setLong tx 1 pos)
+                     (.executeUpdate tx)
+                     (doseq [[i {:keys [op rel key row]}] (map-indexed vector changes)]
+                       (doto ^PreparedStatement ch
+                         (.setLong 1 pos) (.setLong 2 i) (.setString 3 (rel-str rel))
+                         (.setString 4 (pr-str key)) (.setString 5 (name op))
+                         (.setString 6 (when row (pr-str row))))
+                       (.executeUpdate ch)))
+                   (.commit conn)
+                   (catch Throwable t (.rollback conn) (throw t))
+                   (finally (.setAutoCommit conn true)))))
+     :read   (fn [from limit]
+               (locking lock
+                 (let [positions (with-open [st (.prepareStatement
+                                                 conn (str "SELECT pos FROM murmur_tx WHERE pos > ? ORDER BY pos"
+                                                           (when limit (str " LIMIT " (long limit)))))]
+                                   (.setLong st 1 from)
+                                   (with-open [rs (.executeQuery st)]
+                                     (loop [acc []] (if (.next rs) (recur (conj acc (.getLong rs 1))) acc))))]
+                   (if (empty? positions)
+                     []
+                     (let [changes (with-open [st (.prepareStatement
+                                                   conn (str "SELECT pos, rel, k, op, row FROM murmur_change"
+                                                             " WHERE pos > ? AND pos <= ? ORDER BY pos, idx"))]
+                                     (.setLong st 1 from)
+                                     (.setLong st 2 (peek positions))
+                                     (with-open [^ResultSet rs (.executeQuery st)]
+                                       (loop [acc {}]
+                                         (if (.next rs)
+                                           (let [op (keyword (.getString rs 4))
+                                                 c (cond-> {:op op :rel (keyword (.getString rs 2))
+                                                            :key (read-edn (.getString rs 3))}
+                                                     (= op :assert) (assoc :row (read-edn (.getString rs 5))))]
+                                             (recur (update acc (.getLong rs 1) (fnil conj []) c)))
+                                           acc))))]
+                       (mapv (fn [p] {:pos p :changes (get changes p [])}) positions))))))
+     :held?  (fn [rel k]
+               (locking lock
+                 (with-open [st (.prepareStatement conn (str "SELECT 1 FROM murmur_change"
+                                                             " WHERE rel = ? AND k = ? AND op = 'assert' LIMIT 1"))]
+                   (.setString st 1 (rel-str rel))
+                   (.setString st 2 (pr-str k))
+                   (with-open [rs (.executeQuery st)] (.next rs)))))
+     :last   (fn []
+               (locking lock
+                 (with-open [st (.createStatement conn)
+                             rs (.executeQuery st "SELECT COALESCE(MAX(pos), 0) FROM murmur_tx")]
+                   (.next rs)
+                   (.getLong rs 1))))
+     :close  (fn [] (.close conn))}))
+
+;; ---------------------------------------------------------------------------------------------
+;; The log
+
+(defn ^{:malli/schema [:=> [:cat :map [:? :map]] :map]}
+  in-memory
+  "A log held in memory over the checked vocabulary `vocab`; `opts` may name the `:blobs` store a
+   :blob attribute's digest must be held by."
+  ([vocab] (in-memory vocab {}))
+  ([vocab {:keys [blobs]}]
+   {:vocab vocab :blobs blobs :storage (memory-storage) :lock (Object.)}))
+
+(defn ^{:malli/schema [:=> [:cat :string :map [:? :map]] :map]}
+  open
+  "The log kept in the SQLite database at `path` over the checked vocabulary `vocab`, created when
+   absent. With `{:read-only true}` the database is opened read-only — it must exist, and nothing
+   can be appended through the handle; `:blobs` names the blob store, as for `in-memory`."
+  ([path vocab] (open path vocab {}))
+  ([path vocab {:keys [read-only blobs]}]
+   {:vocab vocab :blobs blobs :read-only (boolean read-only)
+    :storage (sqlite-storage path (boolean read-only)) :lock (Object.)}))
+
+(defn ^{:malli/schema [:=> [:cat :map] :nil]}
+  close!
+  "Release the log's storage."
+  [log]
+  ((get-in log [:storage :close]))
+  nil)
+
+(defn ^{:malli/schema [:=> [:cat :any [:sequential Change]] AppendResult]}
+  append!
+  "Append one transaction, its changes parsed against the vocabulary's base declarations, at the
+   next position; answers that position, or the failure naming the change that does not parse —
+   in which case nothing is appended."
+  [log changes]
+  (locking (:lock log)
+    (let [{:keys [storage vocab blobs]} log
+          pos (inc ((:last storage)))]
+      (if (:read-only log)
+        {:failed {:pos pos :rel :log :rule :read-only :why "the log was opened read-only"}}
+        (try
+          (let [parsed (loop [cs changes asserted #{} out []]
+                         (if-let [c (first cs)]
+                           (let [held? (fn [rel k] (or (contains? asserted [rel k]) ((:held? storage) rel k)))
+                                 p (parse-change vocab blobs held? c)]
+                             (recur (rest cs)
+                                    (cond-> asserted (= :assert (:op p)) (conj [(:rel p) (:key p)]))
+                                    (conj out p)))
+                           out))]
+            ((:append storage) pos parsed)
+            {:ok pos})
+          (catch clojure.lang.ExceptionInfo e
+            (if-let [rule (:murmur/rule (ex-data e))]
+              {:failed {:pos pos :rel (:murmur/rel (ex-data e)) :rule rule :why (ex-message e)}}
+              (throw e))))))))
+
+(defn ^{:malli/schema [:=> [:cat :any :int [:? :map]] [:sequential :map]]}
+  read-from
+  "The transactions after position `from`, in position order — each `{:pos p :changes [...]}` —
+   up to `(:limit opts)` of them."
+  ([log from] (read-from log from {}))
+  ([log from {:keys [limit]}]
+   ((get-in log [:storage :read]) from limit)))
