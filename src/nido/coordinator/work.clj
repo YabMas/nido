@@ -549,7 +549,7 @@
   [f]
   (records/with-request-read f))
 
-(declare live-session-names replyable? held-project winding-down* gates* board-stamp*)
+(declare live-session-names replyable? held-project held-value winding-down* gates* board-stamp*)
 
 (defn- band-of
   "The board band of an OPEN workstream, read off its ledger: :drained for a drain or a slice,
@@ -1852,10 +1852,11 @@
      ;; find-by-ref-id is O(workstreams), but only runs on a read-ws miss — i.e.
      ;; only for a bare-row selection, never on the hot path.
      (let [fct (get (notion-cache/project-page-facts project) ws-id)
-           ;; Holding, the coverage the rows keep answers which workstream took the page,
-           ;; without reading every workstream to find it.
+           ;; Held, the coverage the rows keep answers which workstream took the page,
+           ;; without reading every workstream to find it. Never a first build: a render
+           ;; reads this, and a project not held yet is looked up on its records.
            now (when-let [br (:br fct)]
-                 (if-let [p (held-project project)]
+                 (if-let [p (held-value project)]
                    (some-> (or (get (:covered-by p) ws-id) (get (:covered-by p) br)) (#(cws/read-ws project %)))
                    (cws/find-by-ref-id project br)))]
        (cond
@@ -2825,6 +2826,12 @@
           (do (try (fs/delete-if-exists path) (catch Throwable _ nil))
               nil))))))
 
+(defn- held-value
+  "The held value for `project` as it is — nil when this process holds nothing or has not built
+   it yet. Builds nothing and takes no lock: what a render reads."
+  [project]
+  (get-in @model [:projects (name project)]))
+
 (defn- held-project
   "The held value for `project`, seeding it from its snapshot or else building it — one full
    read — under its lock, when this process holds and has neither; nil when this process
@@ -2845,14 +2852,14 @@
   "Whether this process holds `project`'s rows yet. False until their first build has
    finished — a full read when no usable snapshot seeds it, as after every upgrade, which
    for a project of thousands of workstreams takes a minute. The sweep makes that build
-   on its own thread, so a render that must not wait asks this before it refreshes."
+   on its own thread, so a render that must not wait asks this before it reads the rows."
   [project]
-  (some? (get-in @model [:projects (name project)])))
+  (some? (held-value project)))
 
 (defn ^{:malli/schema [:=> [:cat [:? :ProjectName]] :any]}
   refresh-list!
-  "The list refresh, for `project` or every registered project: what the gate inbox, the
-   Workstreams overview without a selection and the TUI board make before they render. Reaches
+  "The list refresh, for `project` or every registered project: what the feed makes after a
+   catch-up and the TUI board makes before it renders; no dashboard render makes it. Reaches
    every workstream not at rest, the rows whose own page's Notion facts moved and any workstream
    new to the core, and recomputes the ones whose stamp moved. At rest is settled history and finished review-loop
    analyses; only the sweep reaches those. A no-op when this process holds nothing.
@@ -2875,9 +2882,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
   refresh-selected!
-  "The selection refresh: what a request selecting one workstream makes before it renders —
-   that workstream's row alone, against its own page's facts; every other row is drawn as
-   held. A no-op when this process holds nothing."
+  "The selection refresh: that workstream's row alone, against its own page's facts; every other
+   row stays as held. The feed makes one for each workstream a core commit changes, and a
+   dashboard POST that acted on a workstream makes one of it; no render does. A no-op when this
+   process holds nothing."
   [project ws-id]
   (when (holding?)
     (held-project project)
@@ -2933,11 +2941,11 @@
 
 (defn ^{:malli/schema [:=> [:cat [:? :map]] :any]}
   hold!
-  "Make this process hold its rows, and start the sweep that keeps them. Idempotent. Every
-   board reading answers from what is held from now on; a surface decides when to refresh
-   (`refresh-list!`, `refresh-selected!`). The first build runs on the sweep's thread — seeded
-   from each project's snapshot when it has a usable one (`read-snapshot`) — and a render
-   before it finishes waits for it. `{:sweep? false}` holds with no sweep running, for
+  "Make this process hold its rows, and start the sweep and the feed that keep them. Idempotent.
+   Every board reading answers from what is held from now on; a surface that acts decides when
+   to refresh (`refresh-list!`, `refresh-selected!`). The first build runs on the sweep's thread
+   — seeded from each project's snapshot when it has a usable one (`read-snapshot`) — and a
+   render that must not wait for it asks `held?` first (`all-grouped` does). `{:sweep? false}` holds with no sweep running, for
    a caller that drives `sweep!` itself — a test."
   ([] (hold! {}))
   ([{:keys [sweep?] :or {sweep? true}}]
@@ -5191,12 +5199,19 @@
   all-grouped
   "[{:project <string> :grouped <grouped-map>} …] across every registered
    project (mirrors all-gates). A project that can't be read contributes
-   nothing rather than failing the board."
+   nothing rather than failing the board.
+
+   While this process holds its rows, a project whose rows are not held yet (`held?`) is
+   `{:project <string> :loading? true}`: its first build is the sweep's to make, so a render
+   never waits on it, and the board draws it as loading rather than as a project with no
+   workstreams."
   []
   (->> (project/list-projects)
        (keep (fn [[pname _]]
-               (try {:project (name pname) :grouped (grouped pname)}
-                    (catch Throwable _ nil))))
+               (if (and (holding?) (not (held? pname)))
+                 {:project (name pname) :loading? true}
+                 (try {:project (name pname) :grouped (grouped pname)}
+                      (catch Throwable _ nil)))))
        vec))
 
 (defn- scope-keep
@@ -5220,12 +5235,14 @@
     :or {groups [] gates [] pending #{} winddown-pending #{}}}]
   (let [scoped     (->> (scope-keep scope groups)
                         (mapv (fn [{:keys [project] :as g}]
-                                (update-in g [:grouped :winding-down]
-                                           (fn [rows]
-                                             (mapv #(assoc % :pending?
-                                                           (contains? winddown-pending
-                                                                      (str project "/" (:ws-id %))))
-                                                   rows))))))
+                                (if (:loading? g)
+                                  g
+                                  (update-in g [:grouped :winding-down]
+                                             (fn [rows]
+                                               (mapv #(assoc % :pending?
+                                                             (contains? winddown-pending
+                                                                        (str project "/" (:ws-id %))))
+                                                     rows)))))))
         kept-gates (->> (scope-keep scope gates)
                         (mapv (fn [g] (assoc g :pending?
                                              (or (boolean (:working? g))
@@ -5733,7 +5750,7 @@
    build, or in a process that holds nothing. A held stall card is never among them: `stall-gates`
    reads every stall fresh, so one it no longer cards — woken, say — has stopped being one."
   [project asked]
-  (when-let [p (get-in @model [:projects (name project)])]
+  (when-let [p (held-value project)]
     (into [] (filter #(and (nil? (:core-ask %))
                            (not (get-in % [:status :stalled]))
                            (not (contains? asked (:ws-id %)))))

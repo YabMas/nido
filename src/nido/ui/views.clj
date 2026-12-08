@@ -1716,7 +1716,12 @@
        ;; here we only re-bind the click toggle, the reactive fold marker, and the
        ;; row list's data-class reveal. These re-attach to the already-declared
        ;; signals on every 5s poll, which is harmless — the state persists.
-       (for [{:keys [project stage rows]} (mapcat board-sections groups)]
+       ;; A project whose rows this process has not built yet: still loading, never a project
+       ;; with no workstreams. The sweep builds it; a later poll draws its bands.
+       (for [{:keys [project]} (filter :loading? groups)]
+         [:div.ws-section
+          [:p.meta (str "Reading " project "'s workstreams… the first read after an upgrade can take a minute.")]])
+       (for [{:keys [project stage rows]} (mapcat board-sections (remove :loading? groups))]
          (let [sig (ws-fold-signal stage)]
            [:div.ws-section
             [:h3.ws-fold-header

@@ -112,18 +112,6 @@
 (defn ^{:malli/schema [:=> [:cat] :map]}
   read-rail-daemon "Seam over health for stubbing in tests." [] (control/read-daemon-health))
 
-(defn- refresh-for!
-  "Bring the held rows up to what `view-state`'s render shows (`work/refresh-list!`,
-   `work/refresh-selected!`): a Workstreams view with a selection refreshes the selected
-   workstream alone and draws the list beside it as held; the Operations pages refresh
-   nothing, since the rail is all they draw from the rows; every other render — the gate
-   inbox, the overview without a selection, their polls — makes a list refresh."
-  [{:keys [surface selection]}]
-  (cond
-    (= :operations surface)                     nil
-    (and selection (= :workstreams surface))    (work/refresh-selected! (:project selection) (:ws-id selection))
-    :else                                       (work/refresh-list!)))
-
 (defn- gate-kind
   "The needs kind a gate is counted under: its :needs. Every gate names one of the three
    (`work/read-gates`); one that named none would be a move the person is asked for, so it is
@@ -161,12 +149,13 @@
    dev layer, which work must not depend on. Every /workstreams + / render route
    runs through this one function, so no two render sites disagree.
 
-   `{:board? false}` is a screen with no board: no refresh and no bands, only the gates, which
-   the core answers (`work/read-gates`) beside what the rows already held owe the person — what
-   Needs you and every page's rail badge render, so neither waits on held rows being built."
+   It refreshes no held row and builds none: the bands are the rows as held (`work/all-grouped`),
+   a project whose rows are not held yet drawn as loading, and the feed, the sweep and the POST
+   that acted keep them. `{:board? false}` is a screen with no board: no bands, only the gates,
+   which the core answers (`work/read-gates`) beside what the rows already held owe the person —
+   what Needs you and every page's rail badge render."
   ([view-state] (derive-screen view-state {}))
   ([view-state {:keys [board?] :or {board? true}}]
-  (when board? (refresh-for! view-state))
   (let [{:keys [gates unavailable]} (work/read-gates)
         groups (if board? (work/all-grouped) [])
         pending (dev/pending-resolve-keys)
@@ -214,26 +203,28 @@
         (update :groups
                 (fn [groups]
                   (mapv (fn [{:keys [project] :as g}]
-                          (update-in g [:grouped :winding-down]
-                                     (fn [rows]
-                                       (mapv (fn [row]
-                                               (let [facts (work/machine-facts project (:sessions row))
-                                                     ;; One row per runtime: a workstream's
-                                                     ;; sessions share one, on one app port.
-                                                     total (->> (vals facts)
-                                                                (filter :live?)
-                                                                (map (juxt :app-port identity))
-                                                                (into {})
-                                                                vals
-                                                                (mapcat (juxt :repl-rss :pg-rss))
-                                                                (remove nil?)
-                                                                (reduce + 0))
-                                                     err   (get ws-errors
-                                                                (str project "/" (:ws-id row)))]
-                                                 (cond-> row
-                                                   (pos? total) (assoc :rss-str (proc/human-bytes total))
-                                                   (and err (not (:pending? row))) (assoc :error-msg err))))
-                                             rows))))
+                          (if (:loading? g)
+                            g
+                            (update-in g [:grouped :winding-down]
+                                       (fn [rows]
+                                         (mapv (fn [row]
+                                                 (let [facts (work/machine-facts project (:sessions row))
+                                                       ;; One row per runtime: a workstream's
+                                                       ;; sessions share one, on one app port.
+                                                       total (->> (vals facts)
+                                                                  (filter :live?)
+                                                                  (map (juxt :app-port identity))
+                                                                  (into {})
+                                                                  vals
+                                                                  (mapcat (juxt :repl-rss :pg-rss))
+                                                                  (remove nil?)
+                                                                  (reduce + 0))
+                                                       err   (get ws-errors
+                                                                  (str project "/" (:ws-id row)))]
+                                                   (cond-> row
+                                                     (pos? total) (assoc :rss-str (proc/human-bytes total))
+                                                     (and err (not (:pending? row))) (assoc :error-msg err))))
+                                               rows)))))
                         groups)))))))
 
 (defn- project-names [] (vec (sort (map (comp name key) (project/list-projects)))))
@@ -261,7 +252,11 @@
   [{:keys [scope tally] :as screen}]
   (if-let [items (seq (get-in tally [:by-project scope :chat]))]
     (let [wanted (into #{} (map :ws-id) items)
-          rows   (try (work/list-workstreams (keyword scope)) (catch Throwable _ []))]
+          ;; Rows as held, never a first build: an item whose project is still loading is listed
+          ;; without its row.
+          rows   (if (and (work/holding?) (not (work/held? scope)))
+                   []
+                   (try (work/list-workstreams (keyword scope)) (catch Throwable _ [])))]
       (assoc screen :chat-rows (into {} (comp (filter #(wanted (str (:ws-id %))))
                                               (map (juxt (comp str :ws-id) identity)))
                                      rows)))
@@ -622,7 +617,6 @@
    optimistic confirm fragment, so it has to carry the bad news too."
   ([project ws-id] (ws-pane-fragment-response project ws-id nil))
   ([project ws-id {:keys [entry rounds stage history?]}]
-   (work/refresh-selected! project ws-id)
    (work/with-request-read #(ws-pane-fragment project ws-id entry rounds stage history?))))
 
 (defn- parse-json-body

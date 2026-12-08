@@ -126,3 +126,53 @@
         (workstream/append-entry! :brian ws-id {:kind :note} (pr-str {:format :note :text "again"}))
         (is (not (contains? (carded) ws-id)) "the held row has not caught up")
         (is (some? (work/gate :brian ws-id)) "the pane's card has")))))
+
+(defn- render-routes
+  "Every dashboard GET render [renders-make-no-refresh] names, for workstream `ws-id` of brian."
+  [ws-id]
+  ["/" "/workstreams" (str "/workstreams/brian/" ws-id)
+   "/_fragment/needs" "/_fragment/workstreams" (str "/_fragment/workstream/brian/" ws-id)])
+
+(defn- answered-while-locked
+  "Each of `uris` GET-rendered while another thread holds brian's held-rows lock, as
+   {uri response-or-::blocked}: a render that waits on the lock is ::blocked."
+  [uris]
+  (let [locked  (java.util.concurrent.CountDownLatch. 1)
+        release (java.util.concurrent.CountDownLatch. 1)
+        holder  (future (locking (#'work/project-lock "brian")
+                          (.countDown locked)
+                          (.await release)))]
+    (.await locked)
+    (try
+      (with-redefs [work/machine-facts                (constantly {})
+                    dev/ws-session-dev-states         (constantly {})
+                    nido.session.chat/transcript      (fn [_] {:items [] :busy? false})]
+        (into {} (for [uri uris]
+                   [uri (deref (future (server/handle-request {:request-method :get :uri uri}))
+                               10000 ::blocked)])))
+      (finally (.countDown release) @holder))))
+
+(deftest no-render-refreshes-or-waits-on-the-held-rows-lock
+  ;; [renders-make-no-refresh], shown by [poll-read-path-verified].
+  (with-held
+    (fn [_ ws-id _]
+      (work/grouped :brian)
+      (with-redefs [work/refresh-list!     (fn [& _] (throw (ex-info "a render refreshed the list" {})))
+                    work/refresh-selected! (fn [& _] (throw (ex-info "a render refreshed a row" {})))]
+        (doseq [[uri resp] (answered-while-locked (render-routes ws-id))]
+          (is (not= ::blocked resp) (str uri " answers while the lock is held"))
+          (is (= 200 (:status resp)) uri))))))
+
+(deftest no-render-builds-a-project-s-rows
+  ;; [render-never-builds], shown by [poll-read-path-verified]: rendered while the project's first
+  ;; build is held back, every render answers, builds nothing, and draws the project as loading.
+  (with-held
+    (fn [_ ws-id _]
+      (is (not (work/held? :brian)) "nothing has built brian's rows yet")
+      (let [answers (answered-while-locked (render-routes ws-id))]
+        (doseq [[uri resp] answers]
+          (is (not= ::blocked resp) (str uri " answers while the build is held back"))
+          (is (= 200 (:status resp)) uri))
+        (is (not (work/held? :brian)) "and no render built them")
+        (is (re-find #"Reading brian(&apos;|')s workstreams" (str (:body (get answers "/_fragment/workstreams"))))
+            "the board draws the project as loading, not as one with no workstreams")))))
