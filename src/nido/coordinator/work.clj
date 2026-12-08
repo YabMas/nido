@@ -2708,18 +2708,32 @@
     (index-project project (assoc p :order order :facts facts :live live
                                     :entries entries))))
 
+(defn- with-own-liveness
+  "`live`, the held live session names, with the names of the entries `es` own — their sessions
+   and the workers their wind-down names — set as `fresh` reads them; every other name kept as
+   held. `fresh` is a set, or a thunk answering one, called only when the entries own a name."
+  [live fresh es]
+  (let [names (into #{} (mapcat #(concat (:sessions %) (:workers (:wind %)))) es)]
+    (if (empty? names)
+      live
+      (let [fresh (if (set? fresh) fresh (fresh))]
+        (into (reduce disj (or live #{}) names) (filter fresh) names)))))
+
 (defn- refresh-one
-  "`p` with the row for `ws-id` alone refreshed against its own page's facts — the selection
-   refresh. A workstream not yet held is read and added; a page-id is a bare row, which only a
-   list refresh or the sweep moves."
+  "`p` with the row for `ws-id` alone refreshed against its own page's facts and its own
+   sessions' liveness — the selection refresh, so a wind-down's stopped sessions leave the
+   winding-down band. A workstream not yet held is read and added; a page-id is a bare row,
+   which only a list refresh or the sweep moves."
   [project p ws-id]
   (let [facts (notion-cache/project-page-facts project)
         e     (get (:entries p) ws-id)]
     (if (or e (cws/ledger-stamp project ws-id))
       (let [e' (refresh-entry project ws-id e (cond-> (:facts p)
-                                                (:page-id e) (assoc (:page-id e) (get facts (:page-id e)))))]
+                                                (:page-id e) (assoc (:page-id e) (get facts (:page-id e)))))
+            live (with-own-liveness (:live p) #(live-session-names project) (remove nil? [e e']))]
         (index-project project
-                       (cond-> (assoc p :entries (if e' (assoc (:entries p) ws-id e') (dissoc (:entries p) ws-id)))
+                       (cond-> (assoc p :live live
+                                        :entries (if e' (assoc (:entries p) ws-id e') (dissoc (:entries p) ws-id)))
                          (and e' (not (some #{ws-id} (:order p)))) (update :order conj ws-id))))
       p)))
 
@@ -2894,9 +2908,10 @@
 
 (defn- sweep-project!
   "The sweep's refresh of `project`, read outside the project's lock so no render waits on it,
-   then installed under it. A row some render refreshed meanwhile keeps that render's reading;
-   the sweep's stands for every row nothing else moved. A project not yet built is built under
-   the lock, as a render's first read would."
+   then installed under it. A row something else refreshed meanwhile keeps that reading, with
+   the liveness of its own sessions as that refresh read it; the sweep's stands for every row
+   nothing else moved, and its page facts and live session names for everything else. A
+   project not yet built is built under the lock, as a render's first read would."
   [project]
   (let [pname (name project)
         p0    (get-in @model [:projects pname])]
@@ -2907,14 +2922,19 @@
                        (fn [pr cur]
                          (if (identical? cur p0)
                            p1
-                           (index-project
-                            pr (update cur :entries
-                                       (fn [es]
-                                         (reduce (fn [m id]
-                                                   (if (identical? (get m id) (get (:entries p0) id))
-                                                     (if-let [e (get (:entries p1) id)] (assoc m id e) (dissoc m id))
-                                                     m))
-                                                 es (keys (:entries p0)))))))))))))
+                           (let [moved (remove (fn [[id e]] (identical? e (get (:entries p0) id)))
+                                               (:entries cur))]
+                             (index-project
+                              pr (update (assoc cur
+                                                :facts (:facts p1)
+                                                :live  (with-own-liveness (:live p1) (:live cur) (vals moved)))
+                                         :entries
+                                         (fn [es]
+                                           (reduce (fn [m id]
+                                                     (if (identical? (get m id) (get (:entries p0) id))
+                                                       (if-let [e (get (:entries p1) id)] (assoc m id e) (dissoc m id))
+                                                       m))
+                                                   es (keys (:entries p0))))))))))))))
 
 (defn- persist!
   "Write `project`'s snapshot when its rows moved since this process last wrote it — the

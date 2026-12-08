@@ -255,3 +255,46 @@
     (.countDown gate)
     (run! deref fs)
     (is (= 3 @n) "a POST, a page and an unlisted fragment each compute")))
+
+(defn- wind-entry
+  "A held entry for a finished workstream whose wind-down names `workers`."
+  [ws-id workers]
+  {:row {:ws-id ws-id :stage :done} :page-id nil :covers #{} :sessions (set workers)
+   :settled? true :at-rest? true :gate nil :stamp []
+   :wind {:ws-id ws-id :workers (vec workers)}})
+
+(deftest a-selection-refresh-installs-its-workstream-s-own-liveness
+  ;; [acting-post-refreshes]: a wind-down's refresh, made before its pending mark clears, takes the
+  ;; workstream's stopped sessions out of the winding-down band — and only that workstream's.
+  (let [held {:order ["w" "x"] :facts {} :live #{"w-s" "x-s"}
+              :entries {"w" (wind-entry "w" ["w-s"]) "x" (wind-entry "x" ["x-s"])}}]
+    (with-redefs [notion-cache/project-page-facts (constantly {})
+                  work/live-session-names         (constantly #{})
+                  nido.coordinator.work/refresh-entry (fn [_ _ e _] e)]
+      (let [p (#'work/refresh-one :brian (#'work/index-project :brian held) "w")]
+        (is (= #{"x-s"} (:live p)) "the acted workstream's session reads down; the other's is kept as held")
+        (is (= ["x"] (map :ws-id (#'work/held-winding-down p))))))))
+
+(deftest a-sweep-install-carries-its-own-facts-and-liveness-past-a-concurrent-refresh
+  ;; [refresh-paths]: a sweep run whose project moved under it installs its page facts and live
+  ;; session names all the same; a row something else refreshed meanwhile keeps that reading,
+  ;; its own sessions' liveness included.
+  (let [model  @#'work/model
+        before @model
+        p0     (#'work/index-project :brian {:order ["w" "x"] :facts {"old" {:br "BR-1"}} :live #{"w-s" "x-s"}
+                                             :entries {"w" (wind-entry "w" ["w-s"]) "x" (wind-entry "x" ["x-s"])}})
+        p1     (#'work/index-project :brian (assoc p0 :facts {} :live #{}))]
+    (try
+      (reset! model {:projects {"brian" p0}})
+      (with-redefs [nido.coordinator.work/refresh-project
+                    (fn [_ _ _]
+                      ;; A selection refresh of "x" lands while the sweep computes: "x-s" still up.
+                      (swap! model update-in [:projects "brian"]
+                             #(#'work/index-project :brian (assoc-in % [:entries "x" :row :note] "refreshed")))
+                      p1)]
+        (#'work/sweep-project! :brian))
+      (let [p (get-in @model [:projects "brian"])]
+        (is (= {} (:facts p)) "the run's page facts are installed: the bare row it no longer reads is gone")
+        (is (= #{"x-s"} (:live p)) "the run's liveness — w-s read down — but the moved row keeps its own")
+        (is (= "refreshed" (get-in p [:entries "x" :row :note])) "the moved row keeps its reading"))
+      (finally (reset! model before)))))
