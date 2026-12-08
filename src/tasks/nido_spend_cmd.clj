@@ -78,42 +78,40 @@
 
 (defn- iso [ms] (when ms (str (java.time.Instant/ofEpochMilli ms))))
 
+(def ^:private kind-order {:input 0 :output 1 :cache-read 2 :cache-write 3})
+
 (defn- tokens-lines
   "SpendTokens as one line per kind and model, `indent` before each."
   [indent toks]
   (if (empty? toks)
     [(str indent "no spend")]
-    (for [[[k m] f] (sort-by (fn [[[k m]]] [(.indexOf ^java.util.List spend/token-kinds k) m]) toks)]
+    (for [[[k m] f] (sort-by (fn [[[k m]]] [(kind-order k 9) m]) toks)]
       (str indent (format "%-12s %-28s " (name k) m) (fig f)))))
 
-(defn- wall-lines [indent {:keys [span working waiting neither admission]}]
-  [(str indent "span " (fig span dur) " · working " (fig working dur) " · waiting on a person "
-        (fig waiting dur) " · neither " (fig neither dur))
-   (str indent "admission wait — (" (:unavailable admission) ")")])
+(defn- wall-lines [indent {:keys [running held queued starved]}]
+  [(str indent "running " (fig running dur) " · held for a person " (fig held dur)
+        " · queued " (fig queued dur) " (starved " (fig starved dur) ")")])
 
 (defn- owner-str [{:keys [role] :as o}]
   (str (name role)
        (case role
          :operator     (str " of " (:clutch o))
          :unattributed (str " — " (:why o))
-         :run          (str " · " (:project o) " run " (:run o) " (" (:trigger o) ") turn " (:turn o))
+         :run          (str " · " (:project o) " unit " (:unit-of-work o) " (" (:trigger o) ")")
          (str " · " (:project o) "/" (:ws o)
-              (cond (:turn o) (str " turn " (:turn o))
-                    (:loop o) (str " loop " (:loop o) " launch " (:launch o))
-                    (:session o) (str " session " (:session o))
-                    (:parent o) (str " of " (:parent o) " (" (:agent-type o) ")"))))))
+              (cond (:loop o) (str " loop " (:loop o) " job " (:job o))
+                    (:job o) (str " job " (:job o))
+                    (:session o) (str " session " (:session o)))))))
 
 (defn- section [title] (str "\n── " title " ──"))
 
 (defn- render
   "SpendModel `m` as lines of text: every section the Spend page shows."
-  [{:keys [window since conversations workstreams runs operator unattributed days compare unreadable]}]
+  [{:keys [window conversations workstreams runs operator unattributed days compare unreadable]}]
   (vec
    (concat
-    [(str "Spend " (iso (:from window)) " → " (iso (:to window)) " · tier " (name (:tier window)))
-     (if since
-       (str "agent series kept since " (iso since))
-       "agent series: not begun — no :agents pass has run on this machine")]
+    [(str "Spend " (iso (:from window)) " → " (iso (:to window))
+          " · from the AccountingRows that ended in it")]
     (when (seq unreadable)
       (cons (section "could not be read")
             (map #(str "  " (:source %) " — " (:why %)) unreadable)))
@@ -123,33 +121,32 @@
     (tokens-lines "  " (:tokens unattributed))
     (when (seq runs)
       (cons (section "trigger runs")
-            (mapcat (fn [{:keys [project run trigger tokens]}]
-                      (cons (str "  " project " · " trigger " · run " run) (tokens-lines "    " tokens)))
+            (mapcat (fn [{:keys [project unit-of-work trigger tokens]}]
+                      (cons (str "  " project " · " trigger " · unit " unit-of-work) (tokens-lines "    " tokens)))
                     runs)))
-    (mapcat (fn [{:keys [project ws tokens by-stage by-role by-turn wall-clock waste]}]
+    (mapcat (fn [{:keys [project ws tokens by-stage by-role by-job wall-clock waste]}]
               (concat
                [(section (str project "/" ws))]
                (tokens-lines "  " tokens)
                ["  wall clock"] (wall-lines "    " wall-clock)
                (mapcat (fn [[s t]] (cons (str "  stage " (name s)) (tokens-lines "    " t))) (sort-by (comp name key) by-stage))
                (mapcat (fn [[r t]] (cons (str "  role " (name r)) (tokens-lines "    " t))) (sort-by (comp name key) by-role))
-               (mapcat (fn [[tn t]] (cons (str "  turn " tn) (tokens-lines "    " t))) (sort-by key by-turn))
+               (mapcat (fn [[j t]] (cons (str "  job " j) (tokens-lines "    " t))) (sort-by key by-job))
                (when (seq waste)
                  (cons "  repeated or wasted"
-                       (mapcat (fn [{:keys [why ref tokens wall-ms]}]
-                                 (cons (str "    " (name why) " " ref " · wall " (fig wall-ms dur))
+                       (mapcat (fn [{:keys [why job tokens running-ms]}]
+                                 (cons (str "    " (name why) " " job " · running " (fig running-ms dur))
                                        (tokens-lines "      " tokens)))
                                waste)))))
             workstreams)
     [(section "conversations")]
-    (mapcat (fn [{:keys [unit owner started-at busy-ms tokens]}]
-              (cons (str "  " unit " · " (owner-str owner) " · began " (or (iso started-at) "—")
-                         " · busy " (fig busy-ms dur))
+    (mapcat (fn [{:keys [conversation owner tokens]}]
+              (cons (str "  " conversation " · " (owner-str owner))
                     (tokens-lines "    " tokens)))
             conversations)
     [(section "daily")]
-    (mapcat (fn [{:keys [project day tokens working-ms]}]
-              (cons (str "  " day " " project " · working " (fig working-ms dur))
+    (mapcat (fn [{:keys [project day tokens running-ms]}]
+              (cons (str "  " day " " project " · running " (fig running-ms dur))
                     (tokens-lines "    " tokens)))
             days)
     (when compare

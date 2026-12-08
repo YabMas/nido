@@ -3134,18 +3134,15 @@
         :else (c/figure {:state :unavailable :why (:unavailable f)})))
 
 (defn- owner-label
-  "Whose a unit is, as a person reads it."
-  [{:keys [lane project ws-id turn trigger-run loop runtime-key service home cluster verb worktree why]}]
-  (case lane
-    :workstream-turn (str "turn " turn " · " project "/" ws-id)
-    :trigger-run     (str "trigger run " project "/" trigger-run)
-    :review-loop     (str "review loop " loop)
-    :runtime-service (str service " · " project (when runtime-key (str "--" runtime-key)))
-    :database        (str "postgres " home "/" cluster)
-    :fukan-check     (str "fukan " verb " · " worktree)
-    :nido-service    (str "nido " service)
-    :unattributed    (str "unattributed — " why)
-    (str lane)))
+  "Whose a unit is, as the core records it: a Job by its JobType, id and nearest owner; a Session;
+   the operator; or unattributed, saying why."
+  [{:keys [kind lane job owners session clutch why]}]
+  (case kind
+    :job          (str (subs (str lane) 1) " job " job
+                       (when-let [{k :kind id :id} (first owners)] (str " · " (name k) " " id)))
+    :session      (str "session " session)
+    :operator     (str "operator " clutch)
+    (str "unattributed — " why)))
 
 (defn- section-of
   "A model section's rows through `f`, or why they could not be read."
@@ -3253,7 +3250,7 @@
                #(rollup-table "workstream" % (fn [{:keys [key title stage]}]
                                                (str (or title (str/join "/" key)) " · " (some-> stage name)))))
    [:h3 "By lane"]
-   (rollup-table "lane" (:lanes rollups) (comp name :key))
+   (rollup-table "lane" (:lanes rollups) #(subs (str (:key %)) 1))
    [:h3 "By stage"]
    (section-of (:stages rollups) #(rollup-table "stage" % (comp name :key)))))
 
@@ -3308,21 +3305,21 @@
                    (list
                     [:div.meta "Up, and nobody has driven them for a while — candidates to stop to make room. Offered, never stopped from here:"]
                     [:table
-                     [:tr [:th "session"] [:th "its service scopes now"] [:th "repl RSS (the fleet's measure)"] [:th "idle"]]
+                     [:tr [:th "session"] [:th "its units now"] [:th "repl RSS (the fleet's measure)"] [:th "idle"]]
                      (for [{:keys [project session mem repl-rss idle-ms units]} rows]
                        [:tr [:td {:title (str/join ", " units)} (str project "/" session)]
                         [:td (fig mem fmt-bytes)] [:td (fig repl-rss fmt-bytes)] [:td (duration-words idle-ms)]])]))))
    (gate-section m)
    [:h3 "Spent on failed or redone work"]
-   [:div.meta "CPU of run scopes whose turn failed or was cancelled, and of agents of review loops that ended interrupted or failed: "
+   [:div.meta "CPU of Jobs that ended failed, aborted or cancelled, and of review loops' relaunch and stand-in attempts: "
     (fig (:failed-or-redone-cpu waste) fmt-secs)]
    (section-of (:failed-or-redone waste)
                (fn [rows]
                  (when (seq rows)
                    [:table
                     [:tr [:th "owner"] [:th "why"] [:th "CPU"]]
-                    (for [{:keys [unit owner why cpu-seconds]} rows]
-                      [:tr [:td {:title unit} (owner-label owner)] [:td why] [:td (fig cpu-seconds fmt-secs)]])])))))
+                    (for [{:keys [units owner why cpu-seconds]} rows]
+                      [:tr [:td {:title (str/join ", " units)} (owner-label owner)] [:td why] [:td (fig cpu-seconds fmt-secs)]])])))))
 
 (defn- saturation-section [{:keys [saturation]}]
   (list
@@ -3330,28 +3327,27 @@
    [:div.meta "CPU busy " (fig (:cpu-busy saturation) fmt-pct)
     " · load per core " (fig (:load-per-core saturation) fmt-ratio)
     (for [[k f] (sort-by key (:psi saturation))] (list " · " (name k) " " (fig f fmt-pct)))]
-   [:div.meta "turn queue wait " (fig (:turn-queue-wait saturation) fmt-secs)
-    " · admission wait " (fig (:admission-wait saturation) fmt-secs)
+   [:div.meta "Jobs that ended in the window: mean queue wait " (fig (:queue-wait saturation) fmt-secs)
+    ", of it starved " (fig (:starved-wait saturation) fmt-secs)
     " · slot occupancy " (fig (:slot-occupancy saturation) fmt-pct)]
    (when (seq (:concurrency saturation))
-     (list [:div.meta "Runs and review agents live at each pass, stepping where a pass changed them"]
-           (c/chart {:label "live run and agent scopes"
+     (list [:div.meta "Job Enclosures live at each pass, stepping where a pass changed them"]
+           (c/chart {:label "live Job Enclosures"
                      :series [{:label "live" :step? true :points (mapv vec (:concurrency saturation))}]})))
-   [:h3 "Trigger runs in the window"]
+   [:h3 "Waits per trigger"]
    (section-of (:trigger-waits saturation)
                (fn [rows]
                  (if (empty? rows)
-                   [:p.ops-empty "No trigger fired in this window."]
+                   [:p.ops-empty "No Job a trigger's fire opened ended in this window."]
                    [:table
-                    [:tr [:th "run"] [:th "trigger"] [:th "fired"] [:th "wait for its scope"] [:th "run time"]]
-                    (for [{:keys [project id trigger fired-at wait run-time]} rows]
-                      [:tr [:td.mono (str project "/" id)] [:td trigger] [:td (clock-time fired-at)]
-                       [:td (fig wait fmt-secs)] [:td (fig run-time fmt-secs)]])])))))
+                    [:tr [:th "trigger"] [:th "Jobs"] [:th "mean queue wait"] [:th "mean starved"]]
+                    (for [{:keys [trigger jobs queue-wait starved-wait]} rows]
+                      [:tr [:td trigger] [:td (str jobs)] [:td (fig queue-wait fmt-secs)] [:td (fig starved-wait fmt-secs)]])])))))
 
 (defn- unattributed-section [{:keys [unattributed malformed]}]
   (list
    [:h3 "Unattributed"]
-   [:div.meta (str (:units unattributed) " units whose name says no owner: memory now ")
+   [:div.meta (str (:units unattributed) " units no Enclosure the core records is: memory now ")
     (fig (:mem-now unattributed) fmt-bytes) " · CPU " (fig (:cpu-seconds unattributed) fmt-secs)]
    (when (seq malformed)
      (list [:h3 "Left out"]
@@ -3443,25 +3439,22 @@
      (for [[[k m] f] (sort-by (fn [[[k m]]] [(spend-kind-order k 9) m]) toks)]
        [:tr [:td (name k)] [:td.mono m] [:td (spend-figure f spend-number)]])]))
 
-(defn- spend-wall-clock [{:keys [span working waiting neither admission]}]
-  (list
-   [:div.meta (list "span " (spend-figure span spend-duration)
-                    " · agent working " (spend-figure working spend-duration)
-                    " · waiting on a person " (spend-figure waiting spend-duration)
-                    " · neither " (spend-figure neither spend-duration))]
-   [:div.meta (str "admission wait — " (:unavailable admission))]))
+(defn- spend-wall-clock [{:keys [running held queued starved]}]
+  [:div.meta (list "running " (spend-figure running spend-duration)
+                   " · held for a person " (spend-figure held spend-duration)
+                   " · queued " (spend-figure queued spend-duration)
+                   " (starved " (spend-figure starved spend-duration) ")")])
 
 (defn- spend-owner [{:keys [role] :as o}]
   (str (name role)
        (case role
          :operator     (str " of " (:clutch o))
          :unattributed (str " — " (:why o))
-         :run          (str " · " (:project o) " · " (:trigger o) " · run " (:run o))
+         :run          (str " · " (:project o) " · " (:trigger o) " · unit " (:unit-of-work o))
          (str " · " (:project o) "/" (:ws o)
-              (cond (:turn o) (str " · turn " (:turn o))
-                    (:loop o) (str " · loop " (:loop o))
-                    (:session o) (str " · session " (:session o))
-                    (:parent o) (str " · of " (:parent o) " (" (:agent-type o) ")"))))))
+              (cond (:loop o) (str " · loop " (:loop o) " · job " (:job o))
+                    (:job o) (str " · job " (:job o))
+                    (:session o) (str " · session " (:session o)))))))
 
 (defn- spend-breakdown [title by]
   (when (seq by)
@@ -3472,22 +3465,20 @@
 (defn ^{:malli/schema [:=> [:cat [:maybe :SpendModel]] :string]}
   spend-fragment
   "The Spend page's body, patched under #spend by its poll: the model's sections — the operator's
-   and the unattributed totals, each trigger run's under its project, each workstream's tokens by stage, role and turn, its wall clock
-   split and its repeated or wasted spend, every conversation, the daily totals and a comparison —
-   each partial or unavailable figure saying why. Nil while the model is still being read."
+   and the unattributed totals, each trigger run's under its project, each workstream's tokens by
+   stage, role and Job, its wall clock and its repeated or wasted spend, every conversation, the
+   daily totals and a comparison — each partial or unavailable figure saying why. Nil while the
+   model is still being read."
   [spend]
   (str
    (h/html
     [:div {:id "spend"}
      (if (nil? spend)
        [:p.ops-empty "Reading spend… the model is computed off the request, at most once a minute."]
-       (let [{:keys [window since conversations workstreams runs operator unattributed days compare unreadable]} spend]
+       (let [{:keys [window conversations workstreams runs operator unattributed days compare unreadable]} spend]
          (list
           [:div.meta (str (spend-instant (:from window)) " → " (spend-instant (:to window))
-                          " · tier " (name (:tier window)))]
-          [:div.meta (if since
-                       (str "Agent series kept since " (spend-instant since) ".")
-                       "No :agents pass has run on this machine: the agent series have not begun.")]
+                          " · from the AccountingRows of the Jobs, Session downs and operator days that ended in it")]
           (when (seq unreadable)
             (list [:h3 "Could not be read"]
                   (for [{:keys [source why]} unreadable] [:div.meta (str source " — " why)])))
@@ -3506,36 +3497,35 @@
           (spend-tokens-table (:tokens unattributed))
           (when (seq runs)
             (list [:h3 "Trigger runs"]
-                  (for [{:keys [project run trigger tokens]} runs]
-                    (list [:div.meta (str project " · " trigger " · run " run)]
+                  (for [{:keys [project unit-of-work trigger tokens]} runs]
+                    (list [:div.meta (str project " · " trigger " · unit " unit-of-work)]
                           (spend-tokens-table tokens)))))
-          (for [{:keys [project ws tokens by-stage by-role by-turn wall-clock waste]} workstreams]
+          (for [{:keys [project ws tokens by-stage by-role by-job wall-clock waste]} workstreams]
             (list [:h3 (str project "/" ws)]
                   (spend-wall-clock wall-clock)
                   (spend-tokens-table tokens)
                   (spend-breakdown "By stage" by-stage)
                   (spend-breakdown "By role" by-role)
-                  (spend-breakdown "By turn" by-turn)
+                  (spend-breakdown "By Job" by-job)
                   (when (seq waste)
                     (list [:h4 "Repeated or wasted"]
-                          (for [{:keys [why ref tokens wall-ms]} waste]
-                            (list [:div.meta (list (name why) " · " ref " · wall "
-                                                   (spend-figure wall-ms spend-duration))]
+                          (for [{:keys [why job tokens running-ms]} waste]
+                            (list [:div.meta (list (name why) " · " job " · running "
+                                                   (spend-figure running-ms spend-duration))]
                                   (spend-tokens-table tokens)))))))
           [:h3 "Daily"]
           (if (empty? days)
             [:p.meta "No workstream or trigger-run spend in this window."]
             [:table
-             [:tr [:th "day"] [:th "project"] [:th "working"] [:th "tokens"]]
-             (for [{:keys [day project tokens working-ms]} days]
-               [:tr [:td day] [:td project] [:td (spend-figure working-ms spend-duration)]
+             [:tr [:th "day"] [:th "project"] [:th "running"] [:th "tokens"]]
+             (for [{:keys [day project tokens running-ms]} days]
+               [:tr [:td day] [:td project] [:td (spend-figure running-ms spend-duration)]
                 [:td (spend-tokens-table tokens)]])])
           [:h3 (str "Conversations — " (count conversations))]
           [:table
-           [:tr [:th "conversation"] [:th "owner"] [:th "began"] [:th "busy"] [:th "tokens"]]
-           (for [{:keys [unit owner started-at busy-ms tokens]} conversations]
-             [:tr [:td.mono unit] [:td (spend-owner owner)] [:td (or (spend-instant started-at) "—")]
-              [:td (spend-figure busy-ms spend-duration)] [:td (spend-tokens-table tokens)]])])))])))
+           [:tr [:th "conversation"] [:th "owner"] [:th "tokens"]]
+           (for [{:keys [conversation owner tokens]} conversations]
+             [:tr [:td.mono conversation] [:td (spend-owner owner)] [:td (spend-tokens-table tokens)]])])))])))
 
 (def ^:private spend-windows [[1 "1 day"] [7 "7 days"] [30 "30 days"]])
 

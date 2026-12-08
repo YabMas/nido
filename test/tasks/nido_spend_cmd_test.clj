@@ -22,22 +22,25 @@
       (is (>= (:to o) (get-in o [:compare :ranges 1 :to]))))))
 
 (deftest it-prints-every-figure-as-the-model-answers-it
-  (let [why "the agent series began at 2026-12-04T00:00:00Z; spend before it is in no figure"
-        lines (render {:window {:from 0 :to day :tier :raw} :since nil
-                       :conversations [{:unit "agent/claude/c1" :owner {:role :operator :clutch "m"}
-                                        :started-at 0 :busy-ms 61000 :tokens {[:input "m1"] 1234567}}]
+  (let [why "a row's usage was read in part"
+        lines (render {:window {:from 0 :to day}
+                       :conversations [{:conversation "c1" :owner {:role :operator :clutch "m"}
+                                        :tokens {[:input "m1"] 1234567}}]
                        :workstreams [{:project "nido" :ws "ws-1" :tokens {[:output "m1"] {:value 5 :partial why}}
-                                      :by-stage {} :by-role {} :by-turn {} :by-conversation {}
-                                      :wall-clock {:span 60000 :working 0 :waiting 0 :neither 60000
-                                                   :admission {:unavailable "nido keeps no record"}}
-                                      :waste []}]
-                       :operator {:tokens {[:input "*"] {:unavailable "not begun"}}}
+                                      :by-stage {} :by-role {} :by-job {"j1" {[:input "m1"] 3}} :by-conversation {}
+                                      :wall-clock {:running 60000 :held 0 :queued 1000 :starved 0}
+                                      :waste [{:why :failed-job :job "j2" :tokens {} :running-ms 61000}]}]
+                       :runs [{:project "nido" :unit-of-work "u9" :trigger "sweep" :tokens {}}]
+                       :operator {:tokens {[:input "*"] {:unavailable "the core did not answer"}}}
                        :unattributed {:tokens {}}
-                       :days [] :unreadable [{:source "turns" :why "core down"}]})
+                       :days [] :unreadable [{:source "accounting" :why "core down"}]})
         text (str/join "\n" lines)]
     (is (str/includes? text "1,234,567"))
     (is (str/includes? text (str "5 (partial: " why ")")))
-    (is (str/includes? text "— (not begun)"))
-    (is (str/includes? text "turns — core down"))
-    (is (str/includes? text "admission wait — (nido keeps no record)"))
-    (is (str/includes? text "agent series: not begun"))))
+    (is (str/includes? text "— (the core did not answer)"))
+    (is (str/includes? text "accounting — core down"))
+    (is (str/includes? text "running 60s · held for a person 0s · queued 1s"))
+    (is (str/includes? text "failed-job j2 · running 61s"))
+    (is (str/includes? text "job j1"))
+    (is (str/includes? text "sweep · unit u9"))
+    (is (str/includes? text "c1 · operator of m"))))

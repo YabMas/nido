@@ -2,7 +2,8 @@
   "Self-spec: `nido.coordinator.view.machine` — the machine as nido's work used it.
 
    One read model, read by a person (the dashboard's Machine page) and an agent
-   (`bb nido:machine:show`): Metrology's unit-named series joined to the work that caused them."
+   (`bb nido:machine:show`): Metrology's unit-named series, each unit read as the Enclosure the core
+   records under that name, with the AccountingRows of the work that ran there."
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
@@ -19,28 +20,20 @@
    [:map {:closed true} [:unavailable :string]]])
 
 (Kind Lane
-  "The kind of work a unit did, as its name says — what its owner is, as a person sorts machine
-   use by it. A workstream's turn is one lane: a run scope's name does not say whether its turn
-   is the conductor's or a unit's."
-  [:enum :workstream-turn :review-loop :trigger-run :runtime-service :database
-   :fukan-check :nido-service :enclosure :unattributed])
+  "The kind of work a unit did, as the core's records say — a Job's JobType, a Session, the
+   operator, or no one nido records — as a person sorts machine use by it."
+  [:or [:enum :session :operator :unattributed] :keyword])
 
 (Kind Owner
-  "Whose a unit is, as its name says — one alternative per lane, each carrying exactly the keys
-   that join it to nido's records. A runtime service's :runtime-key is absent for a runtime on
-   the project's own checkout, whose instance id is the bare project name. An Enclosure's unit is
-   read by the Owner its id names, which is the unit name metrology records it under."
-  [:multi {:dispatch :lane}
-   [:workstream-turn [:map {:closed true} [:lane [:= :workstream-turn]] [:project :string] [:ws-id :string] [:turn :string] [:run :int]]]
-   [:trigger-run [:map {:closed true} [:lane [:= :trigger-run]] [:project :string] [:trigger-run :string] [:turn :string] [:run :int]]]
-   [:review-loop [:map {:closed true} [:lane [:= :review-loop]] [:loop :string]]]
-   [:runtime-service [:map {:closed true} [:lane [:= :runtime-service]] [:project :string] [:runtime-key {:optional true} :string] [:service :string]]]
-   [:database [:map {:closed true} [:lane [:= :database]] [:home :string] [:cluster :string]]]
-   [:fukan-check [:map {:closed true} [:lane [:= :fukan-check]] [:verb :string] [:worktree :string]]]
-   [:nido-service [:map {:closed true} [:lane [:= :nido-service]] [:service [:enum "core" "intake" "dashboard"]]]]
-   [:enclosure [:map {:closed true} [:lane [:= :enclosure]] [:class [:enum :job :session :operator]]
-                [:owner-kind :keyword] [:owner-id :string] [:truncated {:optional true} :boolean]]]
-   [:unattributed [:map {:closed true} [:lane [:= :unattributed]] [:why :string]]]])
+  "Whose a unit is, as the core's records say — the Enclosure the unit is, and the Job, Session or
+   clutch operator that Enclosure belongs to, each with the owner chain the core recorded; or
+   unattributed, saying why, for a unit that is no Enclosure the core records."
+  [:multi {:dispatch :kind}
+   [:job [:map {:closed true} [:kind [:= :job]] [:lane Lane] [:job :string] [:owners [:vector :map]]]]
+   [:session [:map {:closed true} [:kind [:= :session]] [:lane [:= :session]] [:session :string]
+              [:owners [:vector :map]]]]
+   [:operator [:map {:closed true} [:kind [:= :operator]] [:lane [:= :operator]] [:clutch :string]]]
+   [:unattributed [:map {:closed true} [:kind [:= :unattributed]] [:lane [:= :unattributed]] [:why :string]]]])
 
 (Kind MachineWindow
   "The span a model's trends read: the last hour from raw points, or the last day or week from
@@ -92,7 +85,8 @@
    holds the span, for what a read costs; the lifecycle events over
    the retention; the records of the work that ran — workstreams with their units' sessions and
    their paths, turns, ledger landings and stage, review loops, trigger runs with their turns —
-   or why they could not be read;
+   or why they could not be read; the AccountingRows that ended in the window and the Enclosures
+   the core records with whose each is, each or why it could not be read;
    and what it was handed: the fleet's snapshot rows and the gate's status. Facts only, already
    parsed: gather is where untrusted shape becomes trusted, and each stored point or bucket that
    is not a SeriesPoint, and each stored event that is not one, is left out and listed, with
@@ -105,7 +99,8 @@
     [:malformed [:vector [:map {:closed true} [:source :string] [:why :string]]]]
     [:events [:vector [:map {:closed true} [:at :int] [:unit :string] [:event [:enum :appeared :vanished]]]]]
     [:records [:or Unreadable WorkFacts]]
-    [:rows {:optional true} [:or Unreadable [:vector acct/RowFact]]]
+    [:rows [:or Unreadable [:vector acct/RowFact]]]
+    [:enclosures [:or Unreadable [:map-of :string acct/EnclosureFact]]]
     [:fleet [:maybe [:map {:closed true} [:readable? :boolean] [:rows [:vector FleetRow]]
                      [:malformed [:vector [:map {:closed true} [:source :string] [:why :string]]]]]]]
     [:gate [:maybe GateStatus]]]])
@@ -156,7 +151,7 @@
     [:saturation [:map [:cpu-busy Figure] [:load-per-core Figure] [:psi [:map-of :keyword Figure]]
                   [:concurrency [:vector [:tuple :int :int]]]
                   [:trigger-waits Section]
-                  [:turn-queue-wait Figure] [:admission-wait Figure] [:slot-occupancy Figure]]]
+                  [:queue-wait Figure] [:starved-wait Figure] [:slot-occupancy Figure]]]
     [:malformed [:vector [:map [:source :string] [:why :string]]]]
     [:gate [:maybe GateStatus]]
     [:jobs [:map [:by-pipeline Section] [:by-owner Section]]]
@@ -167,22 +162,26 @@
    held and spent, rolled up per workstream, lane and stage; the cost of each landed change;
    waste and saturation — one model a person and an agent both read.
 
-   HIDES how a unit name becomes an owner and a lane, how series are joined to the records,
-   which tier each window reads, the interval within which an event coincides with a spike, and
+   HIDES how a unit is matched to the Enclosure the core records under the same id and to the
+   AccountingRow naming it, how a lane is read off that record, which tier each window reads, the interval within which an event coincides with a spike, and
    what makes a figure partial or unavailable."
   {:child [Figure Lane Owner MachineWindow Unreadable SeriesPoint WorkFacts FleetRow MachineInput UnitFigures
            Rollup Labelled Section MachineModel]}
   (Operation gather
     "Read what one window's model needs: the window's series and every series' history through
      read-span, the lifecycle events, and the records of the work that ran or why they could not be
-     read, the AccountingRows that ended in the window — handed the fleet's snapshot, which View may not read, and the gate's status. Writes
+     read, the AccountingRows that ended in the window and the Enclosures the core records, read
+     through record-accounting — handed the fleet's snapshot, which View may not read, and the gate's status. Writes
      nothing."
     {:signature [:=> [:catn [:root :string] [:now :int] [:window MachineWindow]
                   [:context [:map [:fleet [:maybe [:map [:readable? :boolean] [:rows [:vector :map]]]]] [:gate [:maybe GateStatus]]]]]
-                 MachineInput]})
+                 MachineInput]
+     :delegates [acct/rows acct/enclosures]})
   (Operation model
     "The machine model of one window, a pure function of what gather read."
     {:signature [:=> [:catn [:input MachineInput]] MachineModel]})
   (Operation owner-of
-    "Whose a unit is, from its name alone."
-    {:signature [:=> [:catn [:unit :string]] Owner]}))
+    "Whose a unit is, from the Enclosure the core records under the unit's name and the Job,
+     Session or clutch operator it records that Enclosure for; unattributed, saying why, for a unit
+     no recorded Enclosure is. Never decoded from the name."
+    {:signature [:=> [:catn [:unit :string] [:enclosures [:map-of :string acct/EnclosureFact]]] Owner]}))

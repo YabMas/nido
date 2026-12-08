@@ -9,7 +9,6 @@
             [canvas.coordinator.view.machine :as vm]
             [canvas.metrology.store :as store]
             [canvas.metrology.series :as series]
-            [canvas.platform.process :as process]
             [canvas.ui.surface :as surface]
             [canvas.tasks.nido-machine-cmd :as cmd]
             [canvas.session.fleet :as fleet]))
@@ -23,8 +22,8 @@
   {:about [vm/view-machine vm/gather vm/model] :evidence "round"})
 
 (Claim owner-from-the-name
-  "owner-of derives a scope's owner from scope-owner's answer, plus, for an :agent owned by a log path, the loop run id named by the path's runs/<run-id>/ directory under a nido home — ~/.nido/runs/<run-id>/ for the legacy home, ~/.nido/homes/<clutch>/runs/<run-id>/ for a clutch's. The three units named exactly nido-core.service, nido-intake.service and nido-dashboard.service, which scope-owner answers nil for, are nido's own services by that exact name. A run scope is joined by its stream key: <project>/<ws-id> to that workstream, run:<project>/<run-id> to that trigger run, any other key to nothing, as :unattributed. A :service or :pg scope of a runtime whose instance id is <project>--<runtime key> is joined to the workstream one of whose units has a session named by the key, else to the workstream whose id is the key, else to no workstream; one whose instance id is a bare project name is that project's own checkout, joined to no workstream; either keeps its lane. Every other unit scope-owner answers nil or shortened for is :unattributed, and is counted with its figures in the model's unattributed total, never dropped."
-  {:about [vm/owner-of process/scope-owner] :evidence "round"})
+  "owner-of answers a unit's owner from the Enclosure the core records under the unit's name: the Job, with its JobType as its lane, the Session, or the clutch operator the core records that Enclosure for, with the owner chain it recorded. Nothing is decoded from a unit's name. A unit no recorded Enclosure is, or whose Enclosures could not be read, is :unattributed, saying why, and is counted with its figures in the model's unattributed total, never dropped."
+  {:about [vm/owner-of] :evidence "round"})
 
 (Claim figures-say-what-they-lack
   "Every figure in a MachineModel — what the model gives as a unit's, a group's or the host's memory, CPU, I/O, space, pressure, load, wait or cost — is a Figure: a number where its source measured it whole; a number marked partial, with why, where its source missed part — unit I/O whose points are partial, a lifetime figure whose series ends long before its unit vanished, a cost whose span the store covered only in part; or unavailable, with why and no number, where no source exists. No missing source is written as 0. The model's other numbers are not figures, and none stands for a missing source: times; the values a trend plots and a spike carries, each read or derived from points its series holds; counts of what the model holds — the units in a group, the live run and agent scopes at a fast pass the store recorded; and the gate's status as the gate answered it, naming each reading it could not take."
@@ -39,7 +38,7 @@
   {:about [vm/model vm/gather series/increase store/read-span] :evidence "round"})
 
 (Claim rollups-by-owner
-  "A workstream's figures sum its owners' — the run scopes whose stream key is <project>/<ws-id>, the service and database scopes of the runtimes owner-of joins to it, the agent scopes of the review loops whose :ws it is, and the fukan scopes reading those sessions' worktrees; a rollup's peak memory is its largest unit's peak, labelled so, never a sum of peaks. Every owner carries a Lane, and figures roll up per lane and per the workstream's current stage."
+  "A workstream's figures sum the units whose owner chain, as owner-of answers it, names that workstream; a rollup's peak memory is its largest unit's peak, labelled so, never a sum of peaks. Every owner carries a Lane, and figures roll up per lane and per the workstream's current stage."
   {:about [vm/model vm/owner-of vm/Lane] :evidence "round"})
 
 (Claim landed-change-cost
@@ -51,11 +50,11 @@
   {:about [vm/model series/spikes store/events] :evidence "round"})
 
 (Claim waste-named
-  "The idle-resident list is the fleet's candidates, each with the current memory of the service scopes of the runtime its row names by instance id, beside the repl RSS the fleet judged it by. Spend on runs that failed or were redone is the lifetime CPU-seconds of run scopes whose turn the core holds as failed or cancelled, and of agent scopes of review loops that ended interrupted or failed."
+  "The idle-resident list is the fleet's candidates, each with the current memory of the service scopes of the runtime its row names by instance id, beside the repl RSS the fleet judged it by. Spend on work that failed or was redone is the CPU-seconds the AccountingRows carry of Jobs that ended failed, aborted or cancelled, and of relaunch and stand-in attempts."
   {:about [vm/model fleet/candidates] :evidence "round"})
 
 (Claim saturation-use-and-waits
-  "Saturation reads the host by USE — CPU busy fraction from its CPU counters, load per core, PSI some and full as fractions of time — and the work by its concurrency: the live run and agent scopes at each fast pass; and for each trigger run, the wait from its fired-at to its scope's appearance and its run time to the scope's vanishing. A turn's queue wait, an admission wait and slot occupancy are unavailable, each saying why: no turn records when it was asked for, the gate keeps no history, and nido declares no host-wide run cap."
+  "Saturation reads the host by USE — CPU busy fraction from its CPU counters, load per core, PSI some and full as fractions of time — and the work by its concurrency: the live :job Enclosures at each fast pass; and, from the AccountingRows that ended in the window, Jobs' queue wait and the Starved wait within it, per trigger among them. Slot occupancy is unavailable, saying that nido declares no host-wide Job cap."
   {:about [vm/model] :evidence "round"})
 
 (Claim machine-page-served

@@ -20,20 +20,21 @@
     (doseq [h ["The host now" "Over the window" "Top consumers by owner" "By workstream" "By lane"
                "By stage" "JVMs" "Databases" "The cost of each landed change" "Idle and resident"
                "Memory admission" "Spent on failed or redone work" "Saturation"
-               "Trigger runs in the window" "Unattributed"]]
+               "Waits per trigger" "Unattributed"]]
       (is (str/includes? page h) h))
     (testing "figures as the model gives them"
       (is (str/includes? page "37.5%") "CPU busy now")
-      (is (str/includes? page "2.8 GB") "the service scope's 3e9 bytes now")
+      (is (str/includes? page "2.8 GB") "the JVM Job's Enclosure's 3e9 bytes now")
       (is (str/includes? page "owner/repo#5") "a landed change, named by its pull request")
       (is (str/includes? page "nido/feat") "the idle-resident session")
       (is (str/includes? page "spike ") "a spike, with the events beside it")
-      (is (str/includes? page "appeared review loop loop-7")))
+      (is (str/includes? page "appeared review job j-loop · workstream nido/ws-1"))
+      (is (str/includes? page "agent job j-bad · unit-of-work u-feat") "a failed Job, by its JobType and nearest owner"))
     (testing "a partial figure is marked with why; an unavailable one is a dash with why"
       (is (str/includes? page "figure-partial"))
       (is (str/includes? page "partial: read from its live members"))
       (is (str/includes? page "figure-unavailable"))
-      (is (str/includes? page "unavailable: the memory admission gate keeps no history")))
+      (is (str/includes? page "unavailable: nido declares no host-wide cap")))
     (testing "the gate's status, naming the reading it could not take"
       (is (str/includes? page "unmeasured — cannot read pressure")))
     (testing "a database cluster's connections, once, on its unit's row"

@@ -4,8 +4,8 @@
    (`nido.coordinator.view.machine`), computed once for this call.
 
    A partial figure is written with ≈ and an unavailable one as —, each with a numbered note under
-   its section saying why. Every live session's service scopes are named by their unit, so a
-   figure can be read again with `systemctl --user status <unit>`.
+   its section saying why. Every live session's Enclosures are named by their unit, so a figure can
+   be read again with `systemctl --user status <unit>`.
 
    Ends in -cmd because its path, nido:machine, would otherwise pair with
    nido.coordinator.view.machine."
@@ -54,17 +54,15 @@
              (java.time.LocalDateTime/ofInstant (java.time.Instant/ofEpochMilli ms) (java.time.ZoneId/systemDefault)))))
 
 (defn- owner-label
-  [{:keys [lane project ws-id turn trigger-run loop runtime-key service home cluster verb worktree]}]
-  (case lane
-    :workstream-turn (str "turn " turn " · " project "/" ws-id)
-    :trigger-run     (str "trigger run " project "/" trigger-run)
-    :review-loop     (str "review loop " loop)
-    :runtime-service (str service " · " project (when runtime-key (str "--" runtime-key)))
-    :database        (str "postgres " home "/" cluster)
-    :fukan-check     (str "fukan " verb " · " worktree)
-    :nido-service    (str "nido " service)
-    :unattributed    "unattributed"
-    (str lane)))
+  "Whose a unit is, as the core records it: a Job by its JobType, id and nearest owner; a Session; the
+   operator; or unattributed."
+  [{:keys [kind lane job owners session clutch]}]
+  (case kind
+    :job          (str (subs (str lane) 1) " job " job
+                       (when-let [{k :kind id :id} (first owners)] (str " · " (name k) " " id)))
+    :session      (str "session " session)
+    :operator     (str "operator " clutch)
+    "unattributed"))
 
 (defn- table
   "Rows of cells as aligned columns under `header`."
@@ -160,7 +158,7 @@
                 "")]))))
 
 (defn- print-live-sessions [{:keys [live-sessions]}]
-  (section "Live sessions and their service scopes (read each with systemctl --user status <unit>)"
+  (section "Live sessions and their Enclosures (read each with systemctl --user status <unit>)"
     (rows-of live-sessions
              (fn [rows]
                (if (empty? rows)
@@ -168,7 +166,7 @@
                  (doseq [{:keys [project session instance-id scopes]} rows]
                    (println (str "  " project "/" session " (" instance-id ")"))
                    (if (empty? scopes)
-                     (println "    no live service scope of it is in the store")
+                     (println "    no live Enclosure of its Session is in the store")
                      (doseq [{:keys [unit mem-now]} scopes]
                        (println (str "    " unit "  " (fig mem-now fmt-bytes)))))))))))
 
@@ -183,7 +181,7 @@
     (rows-of (:workstreams rollups)
              #(rollup-rows % (fn [{:keys [key title stage]}]
                                (str (str/join "/" key) (when title (str " " title)) (when stage (str " · " (name stage))))))))
-  (section "By lane" (rollup-rows (:lanes rollups) (comp name :key)))
+  (section "By lane" (rollup-rows (:lanes rollups) #(subs (str (:key %)) 1)))
   (section "By stage" (rows-of (:stages rollups) #(rollup-rows % (comp name :key)))))
 
 (defn- print-members [{:keys [jvms databases]}]
@@ -229,7 +227,7 @@
              (fn [rows]
                (if (empty? rows)
                  (println "  no session is idle past the declared period")
-                 (table ["session" "service scopes now" "repl RSS (fleet)" "idle"]
+                 (table ["session" "its units now" "repl RSS (fleet)" "idle"]
                         (for [{:keys [project session mem repl-rss idle-ms]} rows]
                           [(str project "/" session) (fig mem fmt-bytes) (fig repl-rss fmt-bytes) (duration idle-ms)]))))))
   (section "Memory admission"
@@ -246,7 +244,7 @@
             (println (str "  waiting " (name kind) " priority " priority " pid " holder
                           (when nested-in (str " nested in " nested-in))))))))
   (section "Spent on failed or redone work"
-    (println (str "  CPU of run scopes whose turn failed or was cancelled, and of agents of review loops that ended interrupted or failed: "
+    (println (str "  CPU of Jobs that ended failed, aborted or cancelled, and of review loops' relaunch and stand-in attempts: "
                   (fig (:failed-or-redone-cpu waste) fmt-secs)))
     (rows-of (:failed-or-redone waste)
              (fn [rows]
@@ -259,24 +257,24 @@
     (println (str "  CPU busy " (fig (:cpu-busy saturation) fmt-pct)
                   " · load per core " (fig (:load-per-core saturation) fmt-ratio)
                   (str/join (for [[k f] (sort-by key (:psi saturation))] (str " · " (name k) " " (fig f fmt-pct))))))
-    (println (str "  turn queue wait " (fig (:turn-queue-wait saturation) fmt-secs)
-                  " · admission wait " (fig (:admission-wait saturation) fmt-secs)
+    (println (str "  Jobs ended in the window: mean queue wait " (fig (:queue-wait saturation) fmt-secs)
+                  ", of it starved " (fig (:starved-wait saturation) fmt-secs)
                   " · slot occupancy " (fig (:slot-occupancy saturation) fmt-pct)))
     (when-let [c (seq (:concurrency saturation))]
-      (println (str "  live run and agent scopes: "
+      (println (str "  live Job Enclosures: "
                     (str/join ", " (for [[t n] (take-last 12 c)] (str n " at " (clock t)))))))
-    (println "  trigger runs in the window:")
+    (println "  waits per trigger, of the Jobs that ended in the window:")
     (rows-of (:trigger-waits saturation)
              (fn [rows]
                (if (empty? rows)
-                 (println "  none fired")
-                 (table ["run" "trigger" "fired" "wait" "run time"]
-                        (for [{:keys [project id trigger fired-at wait run-time]} rows]
-                          [(str project "/" id) trigger (clock fired-at) (fig wait fmt-secs) (fig run-time fmt-secs)])))))))
+                 (println "  no Job a trigger's fire opened ended")
+                 (table ["trigger" "Jobs" "mean queue wait" "mean starved"]
+                        (for [{:keys [trigger jobs queue-wait starved-wait]} rows]
+                          [trigger (str jobs) (fig queue-wait fmt-secs) (fig starved-wait fmt-secs)])))))))
 
 (defn- print-unattributed [{:keys [unattributed malformed]}]
   (section "Unattributed"
-    (println (str "  " (:units unattributed) " units whose name says no owner: memory now "
+    (println (str "  " (:units unattributed) " units no Enclosure the core records is: memory now "
                   (fig (:mem-now unattributed) fmt-bytes) " · CPU " (fig (:cpu-seconds unattributed) fmt-secs))))
   (when (seq malformed)
     (section "Left out"

@@ -1,16 +1,17 @@
 (ns nido.coordinator.view.machine-test
-  "view-machine against a MachineInput written here — points, events and records whose figures are
-   worked out in advance — and gather against a store directory and records written here."
+  "view-machine against a MachineInput written here — points, events, records, AccountingRows and
+   the Enclosures the core records, whose figures are worked out in advance — and gather against a
+   store directory and records written here."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.record.accounting :as accounting]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.view.machine :as sut]
    [nido.metrology.store :as store]
-   [nido.platform.process :as process]
    [nido.platform.project :as project]))
 
 (defn- close? [a b] (and (number? a) (number? b) (< (Math/abs (- (double a) (double b))) 1e-6)))
@@ -20,13 +21,57 @@
 (def ^:private step 15000)
 (defn- t [i] (- T (* (- 25 i) step)))
 
-(def service (process/scope-name {:kind :service :parts ["nido--feat" "repl"]}))
-(def run-scope (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-abc" "1"]}))
-(def failed-run (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-bad" "1"]}))
-(def agent-scope (process/scope-name {:kind :agent :parts ["/home/x/.nido/runs/loop-7/round-1.log"]}))
-(def pg-scope (process/scope-name {:kind :pg :parts ["state" "nido--feat"]}))
-(def trigger-scope (process/scope-name {:kind :run :parts ["run:nido/r-1" "r-1 first" "1"]}))
+;; Units are named as Metrology records them: by the id of the Enclosure the core records — a
+;; nonce, which says nothing of whose it is.
+(def jvm-job "nido-enc-job-00000000000000a1")
+(def run-scope "nido-enc-job-00000000000000a2")
+(def failed-run "nido-enc-job-00000000000000a3")
+(def agent-scope "nido-enc-job-00000000000000a4")
+(def pg-scope "nido-enc-session-00000000000000b1")
+(def trigger-scope "nido-enc-job-00000000000000a5")
 (def legacy "nido-run-0123456789abcdef.scope")
+(def ^:private pids-only "nido-enc-job-00000000000000e1")
+(def ^:private unread-scope "nido-enc-job-00000000000000e2")
+
+(def ^:private ws-1-chain [{:kind :unit-of-work :id "u-feat"} {:kind :workstream :id "nido/ws-1"}])
+(def ^:private session-key "session:nido/nido--feat")
+
+(defn- job-enc [job type owners] {:class :job :owners owners :of {:job job :type type}})
+(defn- session-enc [] {:class :session :owners [{:kind :session :id session-key}] :of {:session session-key}})
+
+(def enclosures
+  "What the core records of each unit but `legacy`, which no recorded Enclosure is: Jobs of ws-1 —
+   one running a JVM, a unit's agent, one that failed, a review loop's, and two the regressions
+   below give readings of their own — a trigger run's Job, and the Session's cluster."
+  {jvm-job (job-enc "j-jvm" :command ws-1-chain)
+   run-scope (job-enc "j-abc" :agent ws-1-chain)
+   failed-run (job-enc "j-bad" :agent ws-1-chain)
+   agent-scope (job-enc "j-loop" :review [{:kind :workstream :id "nido/ws-1"}])
+   pids-only (job-enc "j-pid" :agent ws-1-chain)
+   unread-scope (job-enc "j-unread" :agent ws-1-chain)
+   trigger-scope (job-enc "j-trig" :agent [{:kind :unit-of-work :id "work:nido/r-1"}])
+   pg-scope (session-enc)})
+
+(defn- row [m] (merge {:requests [] :queue-ms 0 :starved-ms 0 :held-ms 0 :running-ms 0 :attempts 1
+                       :conversations {} :tokens {} :usage {} :project "nido"}
+                      m))
+
+(def rows
+  "The AccountingRows that ended in the window: the failed Job, the loop's relaunch, the trigger
+   run's Job, and a Session's down, which no Job wait counts."
+  [{:ws "nido/ws-1" :ended-at (t 20)
+    :row (row {:job "j-bad" :type :agent :owners ws-1-chain :outcome :failed :enclosures [failed-run]
+               :queue-ms 30000 :starved-ms 10000 :usage {:cpu-usec {:value 6000000 :partial false}}})}
+   {:ws "loop:nido/loop-7" :ended-at (t 24)
+    :row (row {:job "j-loop-1" :type :review :owners [{:kind :workstream :id "nido/ws-1"}] :outcome :succeeded
+               :review {:loop "loop-7" :round 1 :role :reviewer :attempt :relaunch} :enclosures [agent-scope]
+               :usage {:cpu-usec {:value 2000000 :partial true}}})}
+   {:ws "work:nido/r-1" :ended-at (t 15)
+    :row (row {:job "j-trig" :type :agent :owners [{:kind :unit-of-work :id "work:nido/r-1"}] :outcome :succeeded
+               :trigger "triage" :enclosures [trigger-scope] :queue-ms 30000 :starved-ms 15000})}
+   {:ws session-key :ended-at (t 21)
+    :row (row {:session session-key :type :session :owners [{:kind :session :id session-key}] :outcome :succeeded
+               :attempts 0 :queue-ms 99000})}])
 
 (defn- series [unit metric pts & [label]]
   [[unit metric label] (mapv (fn [[i v & [p]]] (cond-> {:t (t i) :v v} p (assoc :partial true))) pts)])
@@ -64,15 +109,15 @@
 
 (def unit-series
   (into {}
-        [(series service :unit/mem-bytes [[11 2e9] [24 2e9] [25 3e9]])
-         (series service :unit/mem-peak-bytes [[11 4e9] [24 4e9] [25 4e9]])
-         (series service :unit/cpu-usec [[11 10e6] [24 18e6] [25 20e6]])
-         (series service :unit/io-read-bytes [[11 100] [24 200] [25 300]])
-         (series service :unit/io-write-bytes [[11 50] [24 70] [25 80]])
-         (series service :jvm/heap-used-bytes [[25 1e8]] "4242")
-         (series service :jvm/heap-capacity-bytes [[25 2e8]] "4242")
-         (series service :jvm/gc-seconds [[25 3.5]] "4242")
-         (series service :jvm/threads [[25 40]] "4242")
+        [(series jvm-job :unit/mem-bytes [[11 2e9] [24 2e9] [25 3e9]])
+         (series jvm-job :unit/mem-peak-bytes [[11 4e9] [24 4e9] [25 4e9]])
+         (series jvm-job :unit/cpu-usec [[11 10e6] [24 18e6] [25 20e6]])
+         (series jvm-job :unit/io-read-bytes [[11 100] [24 200] [25 300]])
+         (series jvm-job :unit/io-write-bytes [[11 50] [24 70] [25 80]])
+         (series jvm-job :jvm/heap-used-bytes [[25 1e8]] "4242")
+         (series jvm-job :jvm/heap-capacity-bytes [[25 2e8]] "4242")
+         (series jvm-job :jvm/gc-seconds [[25 3.5]] "4242")
+         (series jvm-job :jvm/threads [[25 40]] "4242")
          (series run-scope :unit/mem-bytes [[24 1e9] [25 1e9]])
          (series run-scope :unit/mem-peak-bytes [[24 1.5e9] [25 1.5e9]])
          (series run-scope :unit/cpu-usec [[24 5e6] [25 8e6]])
@@ -103,7 +148,7 @@
          (series legacy :unit/cpu-usec [[25 1e6]])]))
 
 (def events
-  [{:at (t 1) :unit service :event :appeared}
+  [{:at (t 1) :unit jvm-job :event :appeared}
    {:at (t 1) :unit pg-scope :event :appeared}
    {:at (t 1) :unit legacy :event :appeared}
    {:at (t 1) :unit failed-run :event :appeared}
@@ -134,36 +179,36 @@
 (def input
   (let [s (merge host-series unit-series)]
     {:now T :window :1h :tier :raw :store-from (t 1) :store-begun-by (t 1)
-     :series s :history s :malformed [] :events events :records work :fleet fleet :gate nil}))
+     :series s :history s :malformed [] :events events :records work :rows rows
+     :enclosures enclosures :fleet fleet :gate nil}))
 
 (defn- unit-row [m unit] (some #(when (= unit (:unit %)) %) (:owners m)))
 (defn- trend [m metric] (some #(when (= metric (:metric %)) %) (get-in m [:host :trends])))
 
-(deftest owners-read-from-the-name-alone
-  (is (= {:lane :runtime-service :project "nido" :runtime-key "feat" :service "repl"} (sut/owner-of service)))
-  (is (= {:lane :runtime-service :project "nido" :service "repl"}
-         (sut/owner-of (process/scope-name {:kind :service :parts ["nido" "repl"]})))
-      "a bare project name is that project's own checkout: no runtime key")
-  (is (= {:lane :workstream-turn :project "nido" :ws-id "ws-1" :turn "feat-abc" :run 1} (sut/owner-of run-scope)))
-  (is (= {:lane :trigger-run :project "nido" :trigger-run "r-1" :turn "r-1 first" :run 1} (sut/owner-of trigger-scope)))
-  (is (= {:lane :review-loop :loop "loop-7"} (sut/owner-of agent-scope)) "the loop its log's run directory names")
-  (is (= {:lane :review-loop :loop "loop-9"}
-         (sut/owner-of (process/scope-name {:kind :agent
-                                            :parts ["/home/x/.nido/homes/mothership/runs/loop-9/round-1.log"]})))
-      "a clutch's home keeps its loops under homes/<clutch>/runs/")
-  (is (= {:lane :database :home "state" :cluster "nido--feat"} (sut/owner-of pg-scope)))
-  (is (= {:lane :fukan-check :verb "elements" :worktree "/w/feat"}
-         (sut/owner-of (process/scope-name {:kind :fukan :parts ["elements" "/w/feat"]}))))
-  (is (= {:lane :nido-service :service "intake"} (sut/owner-of "nido-intake.service")))
-  (testing "what a name cannot say is unattributed, saying why"
-    (doseq [u [legacy "user@1000.service" "nido-session-0123456789abcdef0123456789abcdef.scope"
-               (process/scope-name {:kind :run :parts ["ws" "t" "1"]})
-               (process/scope-name {:kind :agent :parts ["/tmp/elsewhere.log"]})
-               (process/scope-name {:kind :agent :parts ["/home/x/.nido/homes/runs/loop-9/round-1.log"]})
-               (process/scope-name {:kind :run :parts [(apply str (repeat 300 "x")) "t" "1"]})]]
-      (let [o (sut/owner-of u)]
+(deftest owners-are-the-enclosures-the-core-records
+  (is (= {:kind :job :lane :agent :job "j-abc" :owners ws-1-chain} (sut/owner-of run-scope enclosures))
+      "a Job's, its JobType its lane, with the owner chain the core recorded")
+  (is (= {:kind :session :lane :session :session session-key :owners [{:kind :session :id session-key}]}
+         (sut/owner-of pg-scope enclosures)))
+  (is (= {:kind :operator :lane :operator :clutch "operator:clutch"}
+         (sut/owner-of "nido-enc-operator-00000000000000c1"
+                       {"nido-enc-operator-00000000000000c1"
+                        {:class :operator :owners [{:kind :operator :id "operator:clutch"}] :of {:operator "operator:clutch"}}})))
+  (testing "a unit no recorded Enclosure is, is unattributed, saying why — whatever its name says"
+    (doseq [u [legacy "nido-intake.service"
+               "nido-jobs-job:nido\\x2fws\\x2d1\\x2fj\\x2d1_9b6eddb39d9749ff.slice"]]
+      (let [o (sut/owner-of u enclosures)]
+        (is (= :unattributed (:kind o)) u)
         (is (= :unattributed (:lane o)) u)
         (is (seq (:why o)) u)))))
+
+(deftest unreadable-enclosures-leave-every-unit-unattributed-saying-why
+  (let [m (sut/model (assoc input :enclosures {:unreadable "the core's Enclosures: the core did not answer: down"}))]
+    (is (every? #(= {:kind :unattributed :lane :unattributed :why "the core's Enclosures: the core did not answer: down"}
+                    (:owner %))
+                (:owners m)))
+    (is (= (count (:owners m)) (get-in m [:unattributed :units])) "counted, never dropped")
+    (is (close? 3e9 (:mem-now (unit-row m jvm-job))) "each keeps its figures")))
 
 (deftest the-host-now-and-over-the-window
   (let [m (sut/model input)
@@ -202,7 +247,8 @@
       (is (= "mapper/vg" (:unit (trend m :disk-free))) "free space is a trend per mount"))
     (testing "a spike carries the lifecycle events of its own span"
       (is (= [{:t (t 25) :v 1.125
-               :events [{:at (t 25) :unit agent-scope :event :appeared :owner {:lane :review-loop :loop "loop-7"}}]}]
+               :events [{:at (t 25) :unit agent-scope :event :appeared
+                         :owner {:kind :job :lane :review :job "j-loop" :owners [{:kind :workstream :id "nido/ws-1"}]}}]}]
              (:spikes (trend m :load1-per-core))))
       (is (empty? (:spikes (trend m :cpu-busy)))))))
 
@@ -263,9 +309,9 @@
 
 (deftest every-unit-with-its-figures
   (let [m (sut/model input)]
-    (testing "a runtime service"
-      (let [u (unit-row m service)]
-        (is (= ["nido" "ws-1"] (:workstream u)) "joined by the session its runtime key names")
+    (testing "a Job running a JVM"
+      (let [u (unit-row m jvm-job)]
+        (is (= ["nido" "ws-1"] (:workstream u)) "joined by the workstream its owner chain names")
         (is (close? 3e9 (:mem-now u)))
         (is (close? 4e9 (:mem-peak u)))
         (is (close? 20 (:cpu-seconds u)))
@@ -282,7 +328,7 @@
         (is (close? 6 (:io-write u)))))
     (testing "a review-loop agent, its I/O partial with why"
       (let [u (unit-row m agent-scope)]
-        (is (= ["nido" "ws-1"] (:workstream u)) "joined through its loop's workstream")
+        (is (= ["nido" "ws-1"] (:workstream u)) "joined through the workstream its owner chain names")
         (is (close? 0.5e9 (:mem-now u)))
         (is (close? 0.6e9 (:mem-peak u)))
         (is (close? 2 (:cpu-seconds u)))
@@ -300,7 +346,7 @@
     (testing "a cluster's connections are on the cluster's own row"
       (let [u (unit-row m pg-scope)]
         (is (= 12 (:connections u)))
-        (is (= ["nido" "ws-1"] (:workstream u)))))
+        (is (nil? (:workstream u)) "a Session's owner chain names no workstream")))
     (testing "a figure with no source is unavailable with why"
       (is (str/includes? (:unavailable (:mem-peak (unit-row m legacy))) "never read")))))
 
@@ -308,7 +354,7 @@
   (let [m (sut/model input)
         [jvm] (:jvms m)
         [db] (:databases m)]
-    (is (= [service "4242"] [(:unit jvm) (:label jvm)]))
+    (is (= [jvm-job "4242"] [(:unit jvm) (:label jvm)]))
     (is (close? 1e8 (get-in jvm [:figures :heap-used])))
     (is (close? 2e8 (get-in jvm [:figures :heap-capacity])))
     (is (close? 3.5 (get-in jvm [:figures :gc-seconds])))
@@ -322,17 +368,17 @@
       (is (str/includes? (:unavailable (get-in row [:figures k])) "samples memory, CPU and I/O per unit") k))))
 
 (deftest a-jvm-or-database-that-stopped-is-not-shown-as-current
-  ;; The session's service restarted: its old scope — the same owner, another scope name — ran
+  ;; The session's jvm-job restarted: its old scope — the same owner, another scope name — ran
   ;; JVM 1111 and vanished; the live scope runs 4242 and ran 3333, which exited before the newest
   ;; JVM pass. An old cluster scope that vanished kept its database's size.
-  (let [old-service (process/scope-name {:kind :service :parts ["nido--feat" "repl"]})
-        old-pg (process/scope-name {:kind :pg :parts ["state" "nido--feat"]})
+  (let [old-service "nido-enc-job-00000000000000d1"
+        old-pg "nido-enc-session-00000000000000d2"
         stale (into {}
                     [(series old-service :unit/mem-bytes [[2 1e9] [8 1e9]])
                      (series old-service :jvm/heap-used-bytes [[8 5e8]] "1111")
                      (series old-service :jvm/threads [[8 30]] "1111")
-                     (series service :jvm/heap-used-bytes [[20 7e8]] "3333")
-                     (series service :jvm/threads [[20 12]] "3333")
+                     (series jvm-job :jvm/heap-used-bytes [[20 7e8]] "3333")
+                     (series jvm-job :jvm/threads [[20 12]] "3333")
                      (series old-pg :pg/db-size-bytes [[8 2e9]] "old")])
         m (sut/model (-> input
                          (update :history merge stale)
@@ -341,7 +387,7 @@
                                                {:at (t 9) :unit old-service :event :vanished}
                                                {:at (t 1) :unit old-pg :event :appeared}
                                                {:at (t 9) :unit old-pg :event :vanished}])))]
-    (is (= [[service "4242"]] (mapv (juxt :unit :label) (:jvms m)))
+    (is (= [[jvm-job "4242"]] (mapv (juxt :unit :label) (:jvms m)))
         "only the JVM running now: not the stopped scope's, nor the one that exited in a live scope")
     (is (= [[pg-scope "app"]] (mapv (juxt :unit :label) (:databases m)))
         "only the running cluster's database")
@@ -355,19 +401,19 @@
         lanes (into {} (map (juxt :key identity)) (get-in m [:rollups :lanes]))]
     (doseq [[what r] {"the workstream" ws "its stage" stage}]
       (testing what
-        (is (= 5 (:units r)) "its service, database, two runs and the loop's agent")
-        (is (close? 4.75e9 (:mem-now r)) "the live units' memory: 3 + 1 + 0.25 + 0.5 GB")
+        (is (= 4 (:units r)) "the four units whose owner chain names it: the JVM's Job, two agents' and the loop's")
+        (is (close? 4.5e9 (:mem-now r)) "the live units' memory: 3 + 1 + 0.5 GB")
         (is (close? 4e9 (:largest-unit-peak r)) "the largest unit's peak, never a sum of peaks")
-        (is (close? 39 (:cpu-seconds r)) "20 + 8 + 6 + 3 + 2")
-        (is (close? 335 (:value (:io-read r))) "300 + 20 + 5 + 1 + 9, partial for the agent's")
-        (is (close? 90 (:value (:io-write r))))))
+        (is (close? 36 (:cpu-seconds r)) "20 + 8 + 6 + 2")
+        (is (close? 334 (:value (:io-read r))) "300 + 20 + 5 + 9, partial for the loop's")
+        (is (close? 89 (:value (:io-write r))))))
     (is (= ["nido" "ws-1"] (:key ws)))
     (is (= "Feat" (:title ws)))
     (is (= :in-progress (:key stage)))
-    (is (= 1 (:units (lanes :database))))
-    (is (= 2 (:units (lanes :workstream-turn))) "a workstream's runs are one lane")
-    (is (= 1 (:units (lanes :trigger-run))))
-    (is (= #{:runtime-service :workstream-turn :trigger-run :review-loop :database :unattributed} (set (keys lanes))))))
+    (is (= 3 (:units (lanes :agent))) "a JobType is one lane, whichever work its Jobs served")
+    (is (= 1 (:units (lanes :session))))
+    (is (= 1 (:units (lanes :unattributed))))
+    (is (= #{:command :agent :review :session :unattributed} (set (keys lanes))))))
 
 (deftest the-cost-of-each-landed-change
   (let [m (sut/model input)
@@ -376,7 +422,7 @@
     (is (close? 15 (fig-v (:cpu-seconds second-landing)))
         "from the previous landing to this one: the service's 18 − 10, the failed run's 6 − 4, and the run that appeared in the span from 0 to 5")
     (is (str/includes? (:partial (:cpu-seconds second-landing)) "no reading of its counter covers")
-        "the service and failed run were live through stretches no reading covers")
+        "the jvm-job and failed run were live through stretches no reading covers")
     (is (close? 2e9 (fig-v (:largest-unit-peak second-landing))) "the most memory one unit held in the span")
     (is (str/includes? (:unavailable (:disk second-landing)) "measured whole"))
     (testing "a landing whose span began before the store did is partial, saying so"
@@ -392,40 +438,55 @@
 (deftest waste-and-saturation
   (let [m (sut/model input)
         [idle] (get-in m [:waste :idle :rows])]
-    (testing "an idle-resident session with its service scopes' memory beside the fleet's RSS"
+    (testing "an idle-resident session with its Session's live units' memory beside the fleet's RSS"
       (is (= ["nido" "feat"] [(:project idle) (:session idle)]))
-      (is (close? 3e9 (:mem idle)))
+      (is (close? 0.25e9 (:mem idle)))
       (is (close? 1.5e9 (:repl-rss idle)) "the repl's measured RSS, not what stopping it releases")
-      (is (= [service] (:units idle))))
-    (is (close? 8 (get-in m [:waste :failed-or-redone-cpu]))
-        "the failed turn's run scope (6 s) and the interrupted loop's agent (2 s); a running turn's is not")
-    (is (= #{failed-run agent-scope} (set (map :unit (get-in m [:waste :failed-or-redone :rows])))))
-    (testing "a trigger run's wait and run time"
+      (is (= [pg-scope] (:units idle))))
+    (testing "spend on failed or redone work, from the AccountingRows"
+      (let [f (get-in m [:waste :failed-or-redone-cpu])]
+        (is (close? 8 (:value f)) "the failed Job's 6 s and the loop's relaunch's 2 s; a succeeded first attempt's is not")
+        (is (str/includes? (:partial f) "could not see its CPU whole")))
+      (is (= [[[failed-run] "it ended failed"] [[agent-scope] "its review loop ran it as a relaunch"]]
+             (mapv (juxt :units :why) (get-in m [:waste :failed-or-redone :rows]))))
+      (is (= {:kind :job :lane :agent :job "j-bad" :owners ws-1-chain}
+             (get-in m [:waste :failed-or-redone :rows 0 :owner]))))
+    (testing "Jobs' queue and Starved waits, overall and per trigger"
+      (is (close? 20 (get-in m [:saturation :queue-wait])) "(30 + 0 + 30) / 3 Jobs; a Session's down waits for nothing")
+      (is (close? (/ 25 3.0) (get-in m [:saturation :starved-wait])) "(10 + 0 + 15) / 3")
       (let [[w] (get-in m [:saturation :trigger-waits :rows])]
-        (is (= "r-1" (:id w)))
-        (is (close? 30 (:wait w)) "fired two passes before its scope appeared")
-        (is (close? 75 (:run-time w)))))
+        (is (= ["triage" 1] [(:trigger w) (:jobs w)]))
+        (is (close? 30 (:queue-wait w)))
+        (is (close? 15 (:starved-wait w)))))
     (is (close? 0.375 (get-in m [:saturation :cpu-busy])))
-    (doseq [k [:turn-queue-wait :admission-wait :slot-occupancy]]
-      (is (string? (get-in m [:saturation k :unavailable])) k))
-    (is (= [[(t 1) 1] [(t 10) 2] [(t 15) 1] [(t 20) 0] [(t 22) 1] [(t 25) 2]]
+    (is (str/includes? (get-in m [:saturation :slot-occupancy :unavailable]) "no host-wide cap"))
+    (is (= [[(t 1) 2] [(t 10) 3] [(t 15) 2] [(t 20) 1] [(t 22) 2] [(t 25) 3]]
            (get-in m [:saturation :concurrency]))
-        "the live run and agent scopes as a step at each fast pass that changed them")
+        "the live :job Enclosures as a step at each fast pass that changed them; the Session's is not one")
     (testing "the unattributed total"
       (is (= 1 (get-in m [:unattributed :units])))
       (is (close? 1e8 (get-in m [:unattributed :mem-now])))
       (is (close? 1 (get-in m [:unattributed :cpu-seconds]))))
-    (testing "every live session's service scopes, named"
-      (is (= [{:unit service :mem-now 3e9}]
+    (testing "every live session's units, named"
+      (is (= [{:unit pg-scope :mem-now 0.25e9}]
              (get-in m [:live-sessions :rows 0 :scopes]))))))
+
+(deftest unreadable-rows-cost-only-what-needs-them
+  (let [why "the core's AccountingRows: the core did not answer: down"
+        m (sut/model (assoc input :rows {:unreadable why}))]
+    (doseq [path [[:waste :failed-or-redone] [:saturation :trigger-waits] [:jobs :by-pipeline]]]
+      (is (= why (:unreadable (get-in m path))) path))
+    (doseq [path [[:waste :failed-or-redone-cpu] [:saturation :queue-wait] [:saturation :starved-wait]]]
+      (is (= why (:unavailable (get-in m path))) path))
+    (is (= ["nido" "ws-1"] (:key (first (get-in m [:rollups :workstreams :rows])))) "the rollups keep theirs")))
 
 (deftest unreadable-records-cost-only-what-needs-them
   (let [m (sut/model (assoc input :records {:unreadable "nido's records could not be read: down"}))]
-    (doseq [path [[:rollups :workstreams] [:rollups :stages] [:landed] [:waste :failed-or-redone]
-                  [:saturation :trigger-waits]]]
+    (doseq [path [[:rollups :workstreams] [:rollups :stages] [:landed]]]
       (is (= "nido's records could not be read: down" (:unreadable (get-in m path))) path))
     (is (close? 0.375 (get-in m [:host :now :cpu-busy])) "the host keeps its figures")
-    (is (close? 3e9 (:mem-now (unit-row m service))) "so does every unit")
+    (is (close? 3e9 (:mem-now (unit-row m jvm-job))) "so does every unit")
+    (is (seq (get-in m [:waste :failed-or-redone :rows])) "and what is read from the AccountingRows")
     (is (seq (get-in m [:rollups :lanes])) "and the lane rollups")
     (is (= 1 (count (get-in m [:waste :idle :rows]))) "and the idle-resident list"))
   (is (= {:unreadable "gone"} (sut/model {:unreadable "gone"})) "an unreadable store: no figure"))
@@ -438,12 +499,13 @@
   (let [root (str (fs/create-temp-dir))
         now (System/currentTimeMillis)
         a (- now (* 5 60000))
-        b (+ a 15000)]
+        b (+ a 15000)
+        read-from (atom nil)]
     (try
-      (store/append! root {:kind :fast :at a :covered #{service}
-                           :points [(pt service :unit/mem-bytes a 100) (pt "host" :host/load1 a 1.5)]})
-      (store/append! root {:kind :fast :at b :covered #{service run-scope}
-                           :points [(pt service :unit/mem-bytes b 200) (pt run-scope :unit/cpu-usec b 7)]})
+      (store/append! root {:kind :fast :at a :covered #{jvm-job}
+                           :points [(pt jvm-job :unit/mem-bytes a 100) (pt "host" :host/load1 a 1.5)]})
+      (store/append! root {:kind :fast :at b :covered #{jvm-job run-scope}
+                           :points [(pt jvm-job :unit/mem-bytes b 200) (pt run-scope :unit/cpu-usec b 7)]})
       (with-redefs [project/list-projects (constantly {:nido {}})
                     workstream/project-work
                     (constantly [{:record {:id "ws-1" :project :nido :title {:text "Feat"}
@@ -460,7 +522,9 @@
                     records/loops (constantly {"loop-7" {:loop {:run-id "loop-7" :ws "nido/ws-1" :kind :design-round}
                                                          :status :interrupted}})
                     records/run-work (constantly [{:id "r-1" :run {:trigger "triage" :fired-at "2026-12-01T09:00:00Z"}
-                                                   :status :done :turns [{:id "r-1 first" :status :completed}]}])]
+                                                   :status :done :turns [{:id "r-1 first" :status :completed}]}])
+                    accounting/rows (fn [_ _] {:rows (subvec rows 0 1)})
+                    accounting/enclosures (fn [from _] (reset! read-from from) {:enclosures (select-keys enclosures [jvm-job])})]
         (let [in (sut/gather root now :1h {:fleet {:readable? true
                                                    :rows [{:instance-id "nido--feat" :project "nido" :session "feat"
                                                            :bytes 0 :runtime-bytes 10 :idle-ms 5 :candidate? true :worktree "/w"}
@@ -468,10 +532,10 @@
                                            :gate nil})]
           (is (= :raw (:tier in)))
           (is (= a (:store-from in)) "the store began at its first fast pass")
-          (is (= [{:t a :v 100} {:t b :v 200}] (get-in in [:series [service :unit/mem-bytes nil]])))
-          (is (= [{:t a :v 100} {:t b :v 200}] (get-in in [:history [service :unit/mem-bytes nil]]))
+          (is (= [{:t a :v 100} {:t b :v 200}] (get-in in [:series [jvm-job :unit/mem-bytes nil]])))
+          (is (= [{:t a :v 100} {:t b :v 200}] (get-in in [:history [jvm-job :unit/mem-bytes nil]]))
               "the last ten minutes of history are raw")
-          (is (= [{:at a :unit service :event :appeared} {:at b :unit run-scope :event :appeared}] (:events in)))
+          (is (= [{:at a :unit jvm-job :event :appeared} {:at b :unit run-scope :event :appeared}] (:events in)))
           (let [[ws] (get-in in [:records :workstreams])]
             (is (= {:project "nido" :ws-id "ws-1" :stage :in-progress :title "Feat"
                     :first-at (.toEpochMilli (java.time.Instant/parse "2026-12-01T10:00:01Z"))
@@ -489,14 +553,23 @@
           (is (= [{:instance-id "nido--feat" :project "nido" :session "feat" :runtime-bytes 10 :idle-ms 5 :candidate? true}]
                  (get-in in [:fleet :rows])))
           (is (= 1 (count (get-in in [:fleet :malformed]))) "a fleet row that does not parse is listed")
+          (is (= (subvec rows 0 1) (:rows in)) "the AccountingRows that ended in the window")
+          (is (= (select-keys enclosures [jvm-job]) (:enclosures in)))
+          (is (= a @read-from) "the Enclosures of every Job the store's history can hold a unit of")
           (let [m (sut/model in)]
             (is (= 2 (count (:malformed m))) "the model carries what gather could not parse")
-            (is (= 200 (:value (:mem-now (unit-row m service))))))))
+            (is (= 200 (:value (:mem-now (unit-row m jvm-job)))))
+            (is (= "j-jvm" (:job (:owner (unit-row m jvm-job)))))
+            (is (= :unattributed (:kind (:owner (unit-row m run-scope)))) "no Enclosure recorded for it"))))
       (testing "records that cannot be read are said to be, the store's facts kept"
         (with-redefs [project/list-projects (constantly {:nido {}})
-                      workstream/project-work (fn [_] (throw (ex-info "core unreachable" {})))]
+                      workstream/project-work (fn [_] (throw (ex-info "core unreachable" {})))
+                      accounting/rows (fn [_ _] {:unreadable "the core did not answer: down"})
+                      accounting/enclosures (fn [_ _] (throw (ex-info "socket gone" {})))]
           (let [in (sut/gather root now :1h {:fleet nil :gate nil})]
             (is (str/includes? (get-in in [:records :unreadable]) "core unreachable"))
+            (is (= {:unreadable "the core's AccountingRows: the core did not answer: down"} (:rows in)))
+            (is (= {:unreadable "the core's Enclosures: socket gone"} (:enclosures in)))
             (is (seq (:history in))))))
       (finally (fs/delete-tree root))))
   (is (str/includes? (:unreadable (sut/gather "/nonexistent/metrology" 0 :1h {:fleet nil :gate nil}))
@@ -506,14 +579,14 @@
 
 (deftest a-unit-whose-newest-memory-is-a-bucket-reads-its-last
   (let [b {:t (t 1) :width 60000 :min 1e9 :max 3e9 :sum 4e9 :count 2 :last 2.5e9}
-        m (sut/model (assoc-in input [:history [service :unit/mem-bytes nil]] [b]))
-        f (:mem-now (unit-row m service))]
+        m (sut/model (assoc-in input [:history [jvm-job :unit/mem-bytes nil]] [b]))
+        f (:mem-now (unit-row m jvm-job))]
     (is (close? 2.5e9 (:value f)))
     (is (str/includes? (:partial f) "the newest reading is from"))))
 
 (deftest a-landing-s-memory-is-only-what-its-span-held
-  (let [m (sut/model (assoc-in input [:history [service :unit/mem-bytes nil]]
-                               (second (series service :unit/mem-bytes [[11 9e9] [24 2e9] [25 3e9]]))))
+  (let [m (sut/model (assoc-in input [:history [jvm-job :unit/mem-bytes nil]]
+                               (second (series jvm-job :unit/mem-bytes [[11 9e9] [24 2e9] [25 3e9]]))))
         [second-landing] (get-in m [:landed :rows])]
     (is (close? 2e9 (fig-v (:largest-unit-peak second-landing)))
         "the reading before the span is the previous change's, never this one's peak")))
@@ -557,7 +630,7 @@
 (deftest coarse-window-concurrency-begins-at-the-store-s-first-pass
   (let [b (fn [i] {:t (- T (* i 3600000)) :width 3600000 :min 1.0 :max 1.0 :sum 240.0 :count 240 :last 1.0})
         m (sut/model (assoc input :window :24h :tier :1h :series {["host" :host/load1 nil] [(b 3) (b 2) (b 1)]}))]
-    (is (= [[(t 1) 1] [(t 10) 2] [(t 15) 1] [(t 20) 0] [(t 22) 1] [(t 25) 2]]
+    (is (= [[(t 1) 2] [(t 10) 3] [(t 15) 2] [(t 20) 1] [(t 22) 2] [(t 25) 3]]
            (get-in m [:saturation :concurrency]))
         "never at an hour bucket's start, which precedes the store's first pass")))
 
@@ -576,26 +649,18 @@
     (try
       (store/append! root {:kind :jvm :at (- a0 60000) :covered #{} :points [(pt "host" :jvm/live-count (- a0 60000) 2)]})
       (store/append! root {:kind :fast :at a0 :covered #{} :points [(pt "host" :host/load1 a0 1.0)]})
-      (store/append! root {:kind :fast :at a :covered #{service}
-                           :points [(pt service :unit/mem-bytes a 100) (pt "host" :host/load1 a 1.5)]})
+      (store/append! root {:kind :fast :at a :covered #{jvm-job}
+                           :points [(pt jvm-job :unit/mem-bytes a 100) (pt "host" :host/load1 a 1.5)]})
       (with-redefs [project/list-projects (constantly {})]
         (is (= [a0 a0] ((juxt :store-from :store-begun-by) (sut/gather root now :1h {:fleet nil :gate nil})))
             "a pass that covered no unit recorded no event, and still began the store"))
       (finally (fs/delete-tree root)))))
 
-(def ^:private resumed-scope (process/scope-name {:kind :run :parts ["run:nido/r-1" "r-1 first" "2"]}))
-(def ^:private pids-only (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-pid" "1"]}))
 
 (deftest a-jvm-pass-is-not-a-fast-pass
   (let [m (sut/model (assoc-in input [:history ["host" :jvm/live-count nil]] [{:t (+ T 60000) :v 3}]))]
-    (is (= [(t 25) 2] (peek (get-in m [:saturation :concurrency])))
+    (is (= [(t 25) 3] (peek (get-in m [:saturation :concurrency])))
         "concurrency ends at the newest fast pass, not at a later JVM reading")))
-
-(deftest a-resumed-trigger-run-is-running-while-its-second-scope-is
-  (let [evs (conj events {:at (t 18) :unit resumed-scope :event :appeared})
-        [w] (get-in (sut/model (assoc input :events evs)) [:saturation :trigger-waits :rows])]
-    (is (close? 30 (:wait w)) "its wait is to its first scope")
-    (is (str/includes? (:unavailable (:run-time w)) "still running"))))
 
 (deftest a-landing-counts-a-unit-seen-only-through-another-series
   (let [m (sut/model (assoc-in input [:history [pids-only :unit/pids nil]] [{:t (t 20) :v 3}]))
@@ -603,7 +668,6 @@
     (is (close? 15 (:value (:cpu-seconds second-landing))))
     (is (str/includes? (:partial (:cpu-seconds second-landing)) "hold no reading of it"))))
 
-(def ^:private unread-scope (process/scope-name {:kind :run :parts ["nido/ws-1" "feat-unread" "1"]}))
 
 (deftest a-scope-known-only-by-its-appearance-is-a-contributor
   (let [m (sut/model (update input :events conj {:at (t 20) :unit unread-scope :event :appeared}))
@@ -620,7 +684,7 @@
         [row] (get-in m [:landed :rows])]
     (is (str/includes? (:partial (:cpu-seconds row)) "may end before its first pass")
         "a span ending inside the bucket the first pass is known only to")
-    (is (= [(t 13) 2] (first (get-in m [:saturation :concurrency])))
+    (is (= [(t 13) 3] (first (get-in m [:saturation :concurrency])))
         "concurrency begins where a pass is known to have been read, never at a bucket's start")))
 
 (deftest the-store-s-first-pass-from-a-bucket-is-a-range
@@ -629,7 +693,7 @@
     (is (= {:store-from (t 1) :store-begun-by (+ (t 1) 60000)}
            (cov {["host" :host/load1 nil] [b]} [])))
     (is (= {:store-from (t 1) :store-begun-by (+ (t 1) 30000)}
-           (cov {["host" :host/load1 nil] [b]} [{:at (+ (t 1) 30000) :unit service :event :appeared}]))
+           (cov {["host" :host/load1 nil] [b]} [{:at (+ (t 1) 30000) :unit jvm-job :event :appeared}]))
         "an event inside the bucket gives an exact pass")
     (is (= {:store-from (t 1) :store-begun-by (t 1)} (cov {["host" :host/load1 nil] [{:t (t 1) :v 1.0}]} [])))))
 
@@ -638,7 +702,7 @@
         h0 (* h (quot (- T (* 3 h)) h))
         b {:t h0 :width h :min 1e9 :max 1e9 :sum 240e9 :count 240 :last 1e9}
         m (sut/model (-> input
-                         (assoc :history {[service :unit/mem-bytes nil] [b]}
+                         (assoc :history {[jvm-job :unit/mem-bytes nil] [b]}
                                 :store-from h0 :store-begun-by h0)
                          (assoc-in [:records :workstreams 0 :first-at] (+ h0 60000))
                          (assoc-in [:records :workstreams 0 :landings]
@@ -654,15 +718,15 @@
   (let [h 3600000
         b (fn [i] {:t (- (* h (quot T h)) (* i h)) :width h :min 1e9 :max 1e9 :sum 240e9 :count 240 :last 1e9})
         m (sut/model (assoc input :window :24h :tier :1h
-                            :series {[service :unit/mem-bytes nil] [(b 3) (b 2)]}))
-        f (:mem-mean-window (unit-row m service))]
+                            :series {[jvm-job :unit/mem-bytes nil] [(b 3) (b 2)]}))
+        f (:mem-mean-window (unit-row m jvm-job))]
     (is (close? 1e9 (:value f)) "two hour buckets of 1 GB over the two hours they cover, not the whole day")
     (is (str/includes? (:partial f) "not yet aggregated"))))
 
 (deftest a-landing-s-mean-memory-counts-a-raw-reading-only-inside-its-span
   (let [at (+ (t 20) 500)
         m (sut/model (-> input
-                         (assoc :history {[service :unit/mem-bytes nil] [{:t (t 20) :v 1e9} {:t (t 21) :v 1e9}]})
+                         (assoc :history {[jvm-job :unit/mem-bytes nil] [{:t (t 20) :v 1e9} {:t (t 21) :v 1e9}]})
                          (assoc-in [:records :workstreams 0 :landings]
                                    [{:at (- at 1000) :landed-as "a" :title "a"}
                                     {:at at :landed-as "b" :title "b"}])))
@@ -676,15 +740,15 @@
 
 (deftest gather-leaves-out-and-lists-a-point-that-is-not-one
   (let [bad (atom [])
-        parsed (#'sut/parse-points {[service :unit/mem-bytes nil]
+        parsed (#'sut/parse-points {[jvm-job :unit/mem-bytes nil]
                                     [{:t 0 :min 1.0 :max 1.0 :sum 1.0 :count nil :last 1.0}
                                      {:t 3600000 :min 1.0 :max 1.0 :sum 1.0 :count 1 :last 1.0}]}
                                    :1h bad)]
     (is (= [{:t 3600000 :min 1.0 :max 1.0 :sum 1.0 :count 1 :last 1.0 :width 3600000}]
-           (get parsed [service :unit/mem-bytes nil])))
+           (get parsed [jvm-job :unit/mem-bytes nil])))
     (is (= 1 (count @bad)))
     (is (str/includes? (:why (first @bad)) "count of readings"))
-    (is (str/includes? (:source (first @bad)) service)))
+    (is (str/includes? (:source (first @bad)) jvm-job)))
   (testing "a run's turn that does not parse is listed, not silently dropped"
     (let [bad (atom [])
           r (#'sut/run-facts "nido" {:id "r-9" :run {} :status :done :turns [{:id "x" :status :completed} {:id nil}]} bad)]
@@ -693,7 +757,7 @@
 
 (defn- landing-between [from to hist]
   (let [m (sut/model (-> input
-                         (assoc :history {[service :unit/mem-bytes nil] hist})
+                         (assoc :history {[jvm-job :unit/mem-bytes nil] hist})
                          (assoc-in [:records :workstreams 0 :landings]
                                    [{:at from :landed-as "a" :title "a"} {:at to :landed-as "b" :title "b"}])))]
     (first (get-in m [:landed :rows]))))
@@ -712,12 +776,12 @@
         f (:mean-mem row)]
     (is (close? 0.5e9 (fig-v f)) "30 s of 1 GB over the 60 s span")
     (is (str/includes? (:partial f) "no memory reading covers 30 s of the 60 s it was live")
-        "the service was live throughout; the 30 s nothing read is not zero use")))
+        "the jvm-job was live throughout; the 30 s nothing read is not zero use")))
 
 (deftest a-window-increase-over-time-its-counter-was-not-read-is-partial
-  (let [m (sut/model (assoc input :events (into [{:at (- T 7200000) :unit service :event :appeared}]
-                                                (remove #(= service (:unit %)) events))))
-        f (:cpu-seconds-window (unit-row m service))]
+  (let [m (sut/model (assoc input :events (into [{:at (- T 7200000) :unit jvm-job :event :appeared}]
+                                                (remove #(= jvm-job (:unit %)) events))))
+        f (:cpu-seconds-window (unit-row m jvm-job))]
     (is (close? 10 (fig-v f)) "20 − 10 over the readings the window holds")
     (is (str/includes? (:partial f) "no reading of its counter covers")
         "it was live the whole hour, and its counter was first read 56 min into it")))
@@ -733,16 +797,16 @@
         now (System/currentTimeMillis)
         a (- now (* 5 60000))]
     (try
-      (store/append! root {:kind :fast :at a :covered #{service}
-                           :points [(pt service :unit/mem-bytes a 100)]})
+      (store/append! root {:kind :fast :at a :covered #{jvm-job}
+                           :points [(pt jvm-job :unit/mem-bytes a 100)]})
       (doseq [f (fs/glob root "raw/*.tsv")]
-        (spit (str f) (str "not-a-time\t" service "\tunit/mem-bytes\t5\t0\t\n") :append true))
+        (spit (str f) (str "not-a-time\t" jvm-job "\tunit/mem-bytes\t5\t0\t\n") :append true))
       (doseq [f (fs/glob root "events/*.tsv")]
-        (spit (str f) (str "not-a-time\t" service "\tappeared\n") :append true))
+        (spit (str f) (str "not-a-time\t" jvm-job "\tappeared\n") :append true))
       (with-redefs [project/list-projects (constantly {})]
         (let [in (sut/gather root now :1h {:fleet nil :gate nil})]
           (is (nil? (:unreadable in)) "one bad row leaves the store readable")
-          (is (= [{:t a :v 100}] (get-in in [:series [service :unit/mem-bytes nil]])))
+          (is (= [{:t a :v 100}] (get-in in [:series [jvm-job :unit/mem-bytes nil]])))
           (is (some #(str/includes? (:why %) "time is not an integer") (:malformed in)))
           (is (some #(str/starts-with? (:source %) "store event") (:malformed in)))))
       (finally (fs/delete-tree root)))))
@@ -775,9 +839,9 @@
 
 (deftest a-raw-reading-after-a-landing-is-not-charged-to-it
   (let [pts [{:t (t 20) :v 0} {:t (t 21) :v 15e6}]
-        evs [{:at (t 1) :unit service :event :appeared}]
-        first-row (cpu-landing (t 20) (+ (t 20) 5000) service pts evs)
-        second-row (cpu-landing (+ (t 20) 5000) (+ (t 20) 10000) service pts evs)]
+        evs [{:at (t 1) :unit jvm-job :event :appeared}]
+        first-row (cpu-landing (t 20) (+ (t 20) 5000) jvm-job pts evs)
+        second-row (cpu-landing (+ (t 20) 5000) (+ (t 20) 10000) jvm-job pts evs)]
     (is (not (close? 15 (fig-v (:cpu-seconds first-row)))) "growth read at t21 is after this landing")
     (is (not (close? 15 (fig-v (:cpu-seconds second-row)))) "nor after this one: neither charges it")))
 
@@ -810,8 +874,8 @@
         "two 1 GB readings taken while it lived, 30 GB·s over the minute — not cut again to its 45 s life")))
 
 (deftest an-earlier-life-in-the-span-is-a-contributor
-  (let [row (cpu-landing (t 10) (t 14) service [{:t (t 10) :v 0} {:t (t 14) :v 4e6}]
-                         [{:at (t 1) :unit service :event :appeared}
+  (let [row (cpu-landing (t 10) (t 14) jvm-job [{:t (t 10) :v 0} {:t (t 14) :v 4e6}]
+                         [{:at (t 1) :unit jvm-job :event :appeared}
                           {:at (t 11) :unit unread-scope :event :appeared}
                           {:at (t 12) :unit unread-scope :event :vanished}
                           {:at (t 20) :unit unread-scope :event :appeared}])]
@@ -877,11 +941,11 @@
         old (- now (* 40 60000))
         held (- now (* 13 60000))]
     (try
-      (store/append! root {:kind :fast :at old :covered #{service} :points [(pt service :unit/mem-bytes old 100)]})
+      (store/append! root {:kind :fast :at old :covered #{jvm-job} :points [(pt jvm-job :unit/mem-bytes old 100)]})
       (store/downsample! root (- now (* 20 60000)))
-      (store/append! root {:kind :fast :at held :covered #{service} :points [(pt service :unit/mem-bytes held 300)]})
+      (store/append! root {:kind :fast :at held :covered #{jvm-job} :points [(pt jvm-job :unit/mem-bytes held 300)]})
       (with-redefs [project/list-projects (constantly {})]
-        (let [h (get-in (sut/gather root now :1h {:fleet nil :gate nil}) [:history [service :unit/mem-bytes nil]])]
+        (let [h (get-in (sut/gather root now :1h {:fleet nil :gate nil}) [:history [jvm-job :unit/mem-bytes nil]])]
           (is (<= (:t (first h)) old) "the reading the minute tier aggregated is read from it")
           (is (= {:t held :v 300} (peek h))
               "13 minutes old and not yet aggregated — an open pass can hold its minute back — so read raw")))
@@ -889,11 +953,11 @@
 
 (deftest memory-now-is-read-from-the-current-life-alone
   (let [m (sut/model (assoc input
-                            :history {[service :unit/mem-bytes nil] [{:t (t 20) :v 1e9}]}
-                            :events [{:at (t 1) :unit service :event :appeared}
-                                     {:at (t 21) :unit service :event :vanished}
-                                     {:at (t 23) :unit service :event :appeared}]))
-        f (:mem-now (unit-row m service))]
+                            :history {[jvm-job :unit/mem-bytes nil] [{:t (t 20) :v 1e9}]}
+                            :events [{:at (t 1) :unit jvm-job :event :appeared}
+                                     {:at (t 21) :unit jvm-job :event :vanished}
+                                     {:at (t 23) :unit jvm-job :event :appeared}]))
+        f (:mem-now (unit-row m jvm-job))]
     (is (str/includes? (str (:unavailable f)) "not read since it appeared again")
         "the 1 GB was read in its earlier life; nothing has read what it holds now")
     (is (nil? (:value f)))))
@@ -901,8 +965,8 @@
 (deftest a-landing-read-from-io-buckets-says-its-grain
   (let [B (* 60000 (quot (t 10) 60000))
         m (sut/model (-> input
-                         (assoc :history {[service :unit/cpu-usec nil] [{:t (+ B 15000) :v 0} {:t (+ B 45000) :v 3e6}]
-                                          [service :unit/io-read-bytes nil]
+                         (assoc :history {[jvm-job :unit/cpu-usec nil] [{:t (+ B 15000) :v 0} {:t (+ B 45000) :v 3e6}]
+                                          [jvm-job :unit/io-read-bytes nil]
                                           [{:t B :width 60000 :min 0 :max 100 :sum 100 :count 4 :last 100}]})
                          (assoc-in [:records :workstreams 0 :landings]
                                    [{:at (+ B 10000) :landed-as "a" :title "a"} {:at (+ B 50000) :landed-as "b" :title "b"}])))
@@ -927,9 +991,9 @@
 (deftest a-landing-after-the-newest-pass-counts-its-unread-tail
   (let [from (t 20) to (t 24)
         m (sut/model (-> input
-                         (assoc :history {[service :unit/cpu-usec nil] [{:t (t 20) :v 0} {:t (t 21) :v 1e6} {:t (t 22) :v 2e6}]
-                                          [service :unit/mem-bytes nil] [{:t (t 21) :v 1e9} {:t (t 22) :v 1e9}]}
-                                :events [{:at (t 20) :unit service :event :appeared}])
+                         (assoc :history {[jvm-job :unit/cpu-usec nil] [{:t (t 20) :v 0} {:t (t 21) :v 1e6} {:t (t 22) :v 2e6}]
+                                          [jvm-job :unit/mem-bytes nil] [{:t (t 21) :v 1e9} {:t (t 22) :v 1e9}]}
+                                :events [{:at (t 20) :unit jvm-job :event :appeared}])
                          (assoc-in [:records :workstreams 0 :landings]
                                    [{:at from :landed-as "a" :title "a"} {:at to :landed-as "b" :title "b"}])))
         row (first (get-in m [:landed :rows]))]
@@ -1032,12 +1096,12 @@
 
 ;; ── Enclosures and AccountingRows [accounting-is-the-read] ──────────────────
 
-(deftest an-enclosures-unit-is-read-by-the-owner-its-id-names
-  (is (= {:lane :enclosure :class :job :owner-kind :job :owner-id "nido/ws-1/j-1"}
-         (sut/owner-of "nido-jobs-job:nido\\x2fws\\x2d1\\x2fj\\x2d1_9b6eddb39d9749ff.slice"))
-      "a systemd Enclosure's slice name says whose it is")
-  (is (= :unattributed (:lane (sut/owner-of "nido-enc-job-9b6eddb39d9749ff")))
-      "a macOS Enclosure's id is a nonce: no owner is guessed"))
+(deftest the-slices-holding-every-enclosure-are-no-unit
+  (let [m (sut/model (-> input
+                         (assoc-in [:history ["nido-jobs.slice" :unit/mem-bytes nil]] [{:t (t 25) :v 9e9}])
+                         (update :events conj {:at (t 1) :unit "nido-jobs.slice" :event :appeared})))]
+    (is (nil? (unit-row m "nido-jobs.slice")) "its memory is its Enclosures' again")
+    (is (= 1 (get-in m [:unattributed :units])) "and it is not counted as unattributed")))
 
 (defn- row-fact [ws type outcome running peak]
   {:ws ws :ended-at T

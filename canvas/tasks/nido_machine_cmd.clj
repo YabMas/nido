@@ -16,6 +16,6 @@
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation print-model
     "Print a machine model as text: every section the Machine page shows, each partial or
-     unavailable figure with a numbered note saying why, every live session's service scopes by
-     unit name beside their memory now, and a trend's largest spikes."
+     unavailable figure with a numbered note saying why, each unit under the owner its recorded
+     Enclosure names — or unattributed, saying why — and a trend's largest spikes."
     {:signature [:=> [:catn [:model :map]] :any]}))
