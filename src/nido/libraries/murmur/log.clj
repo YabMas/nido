@@ -5,7 +5,8 @@
    transaction at a position, read from a position, ask whether a key of a relation was ever
    asserted, close — with two implementations: SQLite and memory. In SQLite a transaction is one
    row of `murmur_tx` and its changes rows of `murmur_change`, each change's key and row written as
-   EDN; the writer runs in WAL mode with synchronous=FULL, one database transaction per log
+   EDN — the key in the client's canonical serialization, so keys equal as values are one key in
+   the database whatever order their maps and sets were built in; the writer runs in WAL mode with synchronous=FULL, one database transaction per log
    transaction, so a reader in this process or another JVM sees whole transactions only. The log's
    database holds the log and nothing derived from it; the one index it keeps, on a change's
    relation and key, is SQLite's own index over those rows.
@@ -16,7 +17,8 @@
    :append-only relation is never retracted nor asserted twice at a key. A change that does not
    parse appends nothing and is answered as the failure naming it. An asserted row is written with
    its key attributes in it, so a row read back is whole."
-  (:require [clojure.edn :as edn])
+  (:require [clojure.edn :as edn]
+            [nido.libraries.murmur.client :as client])
   (:import (java.sql Connection DriverManager PreparedStatement ResultSet)
            (java.util Properties)))
 
@@ -141,7 +143,7 @@
                      (doseq [[i {:keys [op rel key row]}] (map-indexed vector changes)]
                        (doto ^PreparedStatement ch
                          (.setLong 1 pos) (.setLong 2 i) (.setString 3 (rel-str rel))
-                         (.setString 4 (pr-str key)) (.setString 5 (name op))
+                         (.setString 4 (client/canonical key)) (.setString 5 (name op))
                          (.setString 6 (when row (pr-str row))))
                        (.executeUpdate ch)))
                    (.commit conn)
@@ -177,7 +179,7 @@
                  (with-open [st (.prepareStatement conn (str "SELECT 1 FROM murmur_change"
                                                              " WHERE rel = ? AND k = ? AND op = 'assert' LIMIT 1"))]
                    (.setString st 1 (rel-str rel))
-                   (.setString st 2 (pr-str k))
+                   (.setString st 2 (client/canonical k))
                    (with-open [rs (.executeQuery st)] (.next rs)))))
      :last   (fn []
                (locking lock
@@ -228,8 +230,9 @@
         {:failed {:pos pos :rel :log :rule :read-only :why "the log was opened read-only"}}
         (try
           (let [parsed (loop [cs changes asserted #{} out []]
-                         (if-let [c (first cs)]
-                           (let [held? (fn [rel k] (or (contains? asserted [rel k]) ((:held? storage) rel k)))
+                         (if (seq cs)
+                           (let [c (first cs)
+                                 held? (fn [rel k] (or (contains? asserted [rel k]) ((:held? storage) rel k)))
                                  p (parse-change vocab blobs held? c)]
                              (recur (rest cs)
                                     (cond-> asserted (= :assert (:op p)) (conj [(:rel p) (:key p)]))

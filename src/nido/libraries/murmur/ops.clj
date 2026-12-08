@@ -33,11 +33,14 @@
      :compute (fn [_ {rows :from}] (filter pred (vals rows)))
      :rel rel}))
 
-(defn- union-plan [rel rels {k :key} _relations]
+(defn- union-plan [rel rels {k :key} relations]
   (when-not (and (vector? rels) (seq rels) (every? keyword? rels) (apply distinct? rels))
     (fail! :shape "a :union names a vector of distinct relations"))
+  (doseq [r rels]
+    (when-not (= (set k) (set (key-of relations r)))
+      (fail! :unbounded-slice (str "the union " rel " slices " r " by " k ", which is not its key"))))
   {:group k :key k
-   :reads (into {} (map (fn [r] [r {:rel r :by k :on k}])) rels)
+   :reads (into {} (map (fn [r] [r {:rel r :by k :on k :bounded 1}])) rels)
    :compute (fn [_ inputs]
               (let [rows (mapcat vals (vals inputs))]
                 (when (< 1 (count rows))
@@ -66,15 +69,20 @@
                 (for [l (vals ls) r (vals rs)] (merge r l)))
      :rel rel}))
 
-(defn- agg-step [sign aggs row]
+(defn- agg-step
+  "The fold's accumulator with `row` added (`sign` 1) or retracted (-1). The declared aggregates
+   are kept under :aggs, apart from the fold's own :n and :by, so no name a declaration picks can
+   reach them."
+  [sign aggs row]
   (fn [acc]
-    (reduce-kv (fn [acc out spec]
-                 (cond
-                   (= spec :count) (update acc out (fnil + 0) sign)
-                   (and (vector? spec) (= :sum (first spec)))
-                   (update acc out (fnil + 0) (* sign (or (get row (second spec)) 0)))
-                   :else acc))
-               acc aggs)))
+    (update acc :aggs
+            #(reduce-kv (fn [m out spec]
+                          (cond
+                            (= spec :count) (update m out (fnil + 0) sign)
+                            (and (vector? spec) (= :sum (first spec)))
+                            (update m out (fnil + 0) (* sign (or (get row (second spec)) 0)))
+                            :else m))
+                        % aggs))))
 
 (defn- group-by-plan [rel {:keys [from by agg]} relations]
   (when-not (and (vector? by) (seq by)) (fail! :shape (str "the group-by " rel "'s :by is a vector of attributes")))
@@ -82,13 +90,15 @@
                  (every? #(or (= :count %) (and (vector? %) (= :sum (first %)) (keyword? (second %))))
                          (vals agg)))
     (fail! :shape (str "the group-by " rel "'s :agg maps names to :count or [:sum attr]")))
+  (when-let [clash (seq (filter (set by) (keys agg)))]
+    (fail! :shape (str "the group-by " rel "'s :agg names " (vec clash) ", which its :by attributes already name")))
   {:group by :key by
    :reads {:from {:rel from :by by :on by}}
-   :fold {:init {:n 0}
+   :fold {:init {:n 0 :aggs {}}
           :add (fn [acc row] ((agg-step 1 agg row) (-> acc (update :n inc) (assoc :by (select-keys row by)))))
           :retract (fn [acc row] ((agg-step -1 agg row) (update acc :n dec)))
           :extract (fn [{:keys [n] :as acc}]
-                     (when (pos? n) [(merge (:by acc) (select-keys acc (keys agg)))]))}
+                     (when (pos? n) [(merge (:by acc) (:aggs acc))]))}
    :input-key (key-of relations from)
    :rel rel})
 

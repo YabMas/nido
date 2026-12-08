@@ -214,6 +214,15 @@
      absent from the materialization is computed, never read as empty, and a computation that
      fails answers the failure."
     {:signature [:=> [:catn [:engine :any] [:rel :keyword] [:where [:? :map]]] ReadResult]})
+  (Operation value
+    "The engine's value now — vocabulary, policies and the state of one whole position — so a
+     reader takes rows and the position they reflect from one value however the engine steps."
+    {:signature [:=> [:catn [:engine :any]] :map]})
+  (Operation read-value
+    "A derived relation's rows at one engine value's position, as read-rel answers them at the
+     engine's; a lazy group it computes is kept only while the engine still holds that value's
+     position, vocabulary and policies."
+    {:signature [:=> [:catn [:engine :any] [:v :map] [:rel :keyword] [:where :map]] ReadResult]})
   (Operation engine
     "An engine over a log maintaining a checked vocabulary under the materialization policies
      declared apart from it, from the empty state or from one another engine or a snapshot held."
@@ -231,7 +240,8 @@
   (Operation adopt!
     "Swap in a vocabulary, policies and a state built beside the engine, first stepping that state
      over every position the engine applied since; reads are answered from the old state until
-     the swap."
+     the swap. Given the value the state was built from, the swap is refused as :adopt-conflict
+     when another adoption replaced the vocabulary or policies since."
     {:signature [:=> [:catn [:engine :any] [:opts :map]] :map]}))
 
 (Module murmur-ops
@@ -327,7 +337,12 @@
     {:signature [:=> [:catn [:view View] [:msg :any]] ApplyResult]})
   (Operation digest
     "The SHA-256 of a set of rows in the canonical serialization."
-    {:signature [:=> [:catn [:rows :map]] :string]}))
+    {:signature [:=> [:catn [:rows :map]] :string]})
+  (Operation canonical
+    "A value's canonical serialization — map entries and set members in the order of their own
+     serializations — so values equal however they were built serialize equal; the log keys its
+     rows' identities by it too."
+    {:signature [:=> [:catn [:x :any]] :string]}))
 
 (Module murmur-replay
   "The replay harness.

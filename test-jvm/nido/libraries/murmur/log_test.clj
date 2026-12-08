@@ -46,6 +46,26 @@
            (log/read-from lg 0 {:limit 1})))
     (is (= [2 3] (map :pos (log/read-from lg 1))))))
 
+(deftest a-falsey-change-appends-nothing
+  (doseq [bad [nil false]]
+    (let [lg (log/in-memory checked)]
+      (is (= :shape (:rule (:failed (log/append! lg [{:op :assert :rel :unit :key ["a"] :row {:project "p"}}
+                                                    bad
+                                                    {:op :assert :rel :unit :key ["b"] :row {:project "p"}}])))))
+      (is (= [] (log/read-from lg 0))))))
+
+(deftest equal-map-keys-are-one-key-in-sqlite
+  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :map :x :int} :append-only true}}}))
+        lg (log/open (str (tmp-dir) "/log.db") v)
+        k1 (into (array-map) (map (fn [i] [(keyword (str "a" i)) i]) (range 5)))
+        k2 (into (array-map) (map (fn [i] [(keyword (str "a" i)) i]) (reverse (range 5))))]
+    (is (= k1 k2))
+    (is (not= (pr-str k1) (pr-str k2)))
+    (is (= {:ok 1} (log/append! lg [{:op :assert :rel :m :key [k1] :row {:x 1}}])))
+    (is (= :append-only (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [k2] :row {:x 2}}])))))
+    (is (= [k1] (:key (first (:changes (first (log/read-from lg 0)))))))
+    (log/close! lg)))
+
 (deftest the-memory-log
   (let [blobs (blob/memory)]
     (appends-and-refuses (log/in-memory checked {:blobs blobs}) blobs)))

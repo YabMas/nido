@@ -41,12 +41,13 @@
 ;; ---------------------------------------------------------------------------------------------
 ;; Canonical serialization
 
-(declare ^:private canonical)
+(declare canonical)
 
 (defn- sorted-parts [xs]
   (sort (map canonical xs)))
 
-(defn- canonical
+(defn ^{:malli/schema [:=> [:cat :any] :string]}
+  canonical
   "The one serialization a value is digested by: a map's entries and a set's members in the order
    of their own serializations, so two equal values serialize equal whatever order they were built
    in; every scalar as `pr-str` prints it."

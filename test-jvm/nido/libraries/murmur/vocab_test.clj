@@ -86,6 +86,26 @@
   (is (= {:refused :key-covers-group :rel :f}
          (refusal {:base base :derived {:f {:group [:s] :key [:id] :fn `fns/summary :reads {:u {:rel :unit :bounded 1}}}}}))))
 
+(deftest operators-are-refused-and-composed-like-any-derivation
+  (testing ":support is refused on an operator as on a group function"
+    (is (= {:refused :support-unbuilt :rel :c}
+           (refusal {:base base :derived {:c {:select {:from :unit :where `fns/closed?} :support true}}}))))
+  (testing "an operator reads another operator by the key that one infers"
+    (is (:ok (vocab/vocabulary
+              {:base base
+               :derived {:closed {:select {:from :unit :where `fns/closed?}}
+                         :closed-live {:select {:from :closed :where `fns/live?}}
+                         :closed-main {:join {:left :closed :right :main :on [[:project :project]] :bounded {:left 64}}
+                                       :key [:project :s]}
+                         :by-project {:group-by {:from :unit :by [:project] :agg {:units :count}}}
+                         :projects {:select {:from :by-project :where `fns/live?}}}}))))
+  (testing "a union whose input is not keyed by its key is an unbounded slice"
+    (is (= {:refused :unbounded-slice :rel :u}
+           (refusal {:base base :derived {:u {:union [:unit :ask] :key [:s]}}}))))
+  (testing "a group-by aggregate may not take the name of a :by attribute"
+    (is (= {:refused :shape :rel :g}
+           (refusal {:base base :derived {:g {:group-by {:from :unit :by [:project] :agg {:project :count}}}}})))))
+
 (deftest every-declared-difference-moves-the-hash
   (let [h0 (hashes fns/decl)
         moved? (fn [path f rel] (not= (get h0 rel) (get (hashes (update-in fns/decl path f)) rel)))]

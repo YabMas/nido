@@ -45,7 +45,7 @@
    hashes it was computed under; answers the position written."
   [engine]
   (let [dir (doto (File. ^String (:snapshots engine)) (.mkdirs))
-        {:keys [vocab state]} @(:db engine)
+        {:keys [vocab state]} (engine/value engine)
         pos (:pos state)]
     (write-edn! dir (format "snapshot-%020d.edn" pos)
                 {:murmur/snapshot 1 :pos pos :hashes (:hashes vocab) :state (dissoc state :idx :hot)})
@@ -90,10 +90,14 @@
    swapped in at once. Answers `{:ok {:rebuilt [rel …]}}`, or the failure, leaving the engine as
    it was."
   [engine vocab]
-  (let [{old :vocab :keys [policies state]} @(:db engine)
-        changed (vec (filter #(not= (get-in old [:hashes %]) (get-in vocab [:hashes %])) (:order vocab)))
-        r (engine/rebuilt vocab policies state (:hashes old))]
-    (if (:failed r)
-      r
-      (let [a (engine/adopt! engine {:vocab vocab :state (:ok r)})]
-        (if (:failed a) a {:ok {:rebuilt changed}})))))
+  (loop []
+    (let [{old :vocab :keys [policies state] :as v} (engine/value engine)
+          changed (vec (filter #(not= (get-in old [:hashes %]) (get-in vocab [:hashes %])) (:order vocab)))
+          r (engine/rebuilt vocab policies state (:hashes old))]
+      (if (:failed r)
+        r
+        (let [a (engine/adopt! engine {:vocab vocab :state (:ok r) :expect v})]
+          (cond
+            (= :adopt-conflict (get-in a [:failed :rule])) (recur)
+            (:failed a) a
+            :else {:ok {:rebuilt changed}}))))))

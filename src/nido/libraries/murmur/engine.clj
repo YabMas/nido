@@ -22,7 +22,8 @@
    computed per group when read, kept, and computed again once its trace is stale; a :none one is
    computed when read and never kept. A user's fold must reach the same accumulator whatever order
    its rows are added in — the engine adds rows as they arrive, a batch adds them in any order."
-  (:require [nido.libraries.murmur.log :as log]
+  (:require [nido.libraries.murmur.client :as client]
+            [nido.libraries.murmur.log :as log]
             [nido.libraries.murmur.trace :as trace]
             [nido.libraries.murmur.zset :as zset]))
 
@@ -190,7 +191,7 @@
               (assoc out k row)))
           {} rows))
 
-(defn- ms-key [order row k] [(order row) (pr-str k)])
+(defn- ms-key [order row k] [(order row) (client/canonical k)])
 
 (defn- fold-add [{:keys [add needs-rows order]} g k row]
   (let [ms (when needs-rows (assoc (:ms g) (ms-key order row k) row))]
@@ -316,10 +317,11 @@
                                (#(index-delta vocab % rel d pos))))
                          (assoc state :pos pos) base-delta)]
     (loop [rels (:order vocab) state state pending base-delta out {} repaired 0]
-      (if-let [rel (first rels)]
-        (if-not (contains? maintained rel)
+      (if (seq rels)
+        (if-not (contains? maintained (first rels))
           (recur (rest rels) state pending out repaired)
-          (let [plan (get-in vocab [:plans rel])
+          (let [rel (first rels)
+                plan (get-in vocab [:plans rel])
                 touched (touched-groups vocab state rel plan pending)
                 [state delta] (reduce-kv (fn [[state delta] gkey ops]
                                            (let [[s d] (repair vocab state pos rel plan gkey ops)]
@@ -394,19 +396,23 @@
 ;; ---------------------------------------------------------------------------------------------
 ;; The engine
 
-(declare ^:private explain-support)
+(declare ^:private explain-support rebuilt)
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   engine
   "An engine over `(:log opts)` maintaining the checked vocabulary `(:vocab opts)` under the
    materialization `(:policies opts)` — relation to `{:policy :eager|:lazy|:none :evict
    {:max-groups n}}`, :eager when absent — from `(:state opts)`, a state another engine or a
-   snapshot held (by default the empty state at position 0)."
+   snapshot held (by default the empty state at position 0). A given state is first made the
+   state of `policies`, whatever materialization it was kept under: a relation they maintain and it
+   does not is computed whole, and one they declare :none is dropped. Throws ex-info carrying the
+   `:failure` when computing one fails."
   [{:keys [log vocab policies state]}]
   (check-policies! vocab policies)
   (let [maintained (maintained-set vocab policies)
         st (if state
-             (normalize vocab state)
+             (let [r (rebuilt vocab policies state (:hashes vocab))]
+               (if-let [f (:failed r)] (throw (ex-info (:why f) {:failure f})) (:ok r)))
              (assoc empty-state :maintained maintained))
         db (atom {:vocab vocab :policies (or policies {}) :state (ensure-indexes vocab st)})
         e {:log log :lock (Object.) :db db}]
@@ -466,12 +472,15 @@
    relation's hash differs, since then the log itself has to be folded again."
   [vocab policies state hashes]
   (let [pos (:pos state 0)]
-    (if-let [b (first (filter #(not= (get hashes %) (get-in vocab [:hashes %])) (:base vocab)))]
+    (if-let [[b] (seq (filter #(not= (get hashes %) (get-in vocab [:hashes %])) (:base vocab)))]
       {:failed {:pos pos :rel b :rule :base-redefined :why (str "the base relation " b "'s declaration changed")}}
       (let [maintained (maintained-set vocab policies)
             kept (into #{} (filter #(= (get hashes %) (get-in vocab [:hashes %]))) (:order vocab))
             state (merge empty-state state)
-            state (reduce drop-rel state (remove kept (keys (:rels state))))
+            state (reduce drop-rel state (remove #(and (kept %)
+                                                       (or (contains? maintained %)
+                                                           (not= :none (policy-of policies %))))
+                                                 (keys (:rels state))))
             held (into #{} (filter kept) (:maintained state))
             fill (filter #(and (contains? maintained %) (not (contains? held %))) (:order vocab))
             state (normalize vocab (assoc state :maintained held))]
@@ -485,21 +494,28 @@
   "Replace the engine's vocabulary, policies and state with those in `opts` — the state built
    beside the engine at some earlier position — first stepping that state over every position the
    engine has applied since, then swapping all three in at once. Steps wait while it catches up;
-   reads keep being answered from the old state until the swap. Answers `{:ok pos}`, or the
-   failure catching up met, leaving the engine as it was."
-  [engine {:keys [vocab policies state]}]
+   reads keep being answered from the old state until the swap. With `:expect`, the engine value
+   (`value`) the state was built from, the swap is made only if no other adoption has replaced the
+   engine's vocabulary or policies since — steps alone it catches up over — and is otherwise
+   refused with the rule :adopt-conflict, so a caller builds again from the value now. Answers
+   `{:ok pos}`, or the failure, leaving the engine as it was."
+  [engine {:keys [vocab policies state expect]}]
   (locking (:lock engine)
     (let [cur @(:db engine)
-          v {:vocab (or vocab (:vocab cur)) :policies (or policies (:policies cur)) :state state}
-          _ (check-policies! (:vocab v) (:policies v))
-          target (get-in cur [:state :pos])
-          r (reduce (fn [v tx]
-                      (let [[v' out] (apply-one v tx)]
-                        (if v' v' (reduced {:failed out}))))
-                    v (log/read-from (:log engine) (:pos state) {:limit (max 0 (- target (:pos state)))}))]
-      (if (:failed r)
-        r
-        (do (reset! (:db engine) r) {:ok target})))))
+          target (get-in cur [:state :pos])]
+      (if (and expect (not (and (identical? (:vocab cur) (:vocab expect))
+                                (identical? (:policies cur) (:policies expect)))))
+        {:failed {:pos target :rel :engine :rule :adopt-conflict
+                  :why "another adoption replaced the engine's vocabulary or policies since the state was built"}}
+        (let [v {:vocab (or vocab (:vocab cur)) :policies (or policies (:policies cur)) :state state}
+              _ (check-policies! (:vocab v) (:policies v))
+              r (reduce (fn [v tx]
+                          (let [[v' out] (apply-one v tx)]
+                            (if v' v' (reduced {:failed out}))))
+                        v (log/read-from (:log engine) (:pos state) {:limit (max 0 (- target (:pos state)))}))]
+          (if (:failed r)
+            r
+            (do (reset! (:db engine) r) {:ok target})))))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Reading
@@ -535,6 +551,16 @@
                     [groups (assoc computed gkey nil)])))))
           [{} {}] gkeys))
 
+(defn ^{:malli/schema [:=> [:cat :any] :map]}
+  value
+  "The engine's database value now — its vocabulary, policies and the state of one whole position,
+   `(get-in v [:state :pos])` — to read from with `read-value`, so that rows and the position they
+   reflect come from one value however the engine steps meanwhile."
+  [engine]
+  @(:db engine))
+
+(declare read-value)
+
 (defn ^{:malli/schema [:=> [:cat :any :keyword [:? :map]] ReadResult]}
   read-rel
   "The rows of `rel` at the engine's position, row key to row, those whose attributes equal
@@ -542,8 +568,15 @@
    empty — and kept; a :none relation is computed and never kept; a computation that fails answers
    the failure and keeps nothing."
   ([engine rel] (read-rel engine rel {}))
-  ([engine rel where]
-   (let [{:keys [vocab policies state]} @(:db engine)
+  ([engine rel where] (read-value engine (value engine) rel where)))
+
+(defn ^{:malli/schema [:=> [:cat :any :map :keyword :map] ReadResult]}
+  read-value
+  "`read-rel` at the engine value `v` (`value`), its rows those of `v`'s position. The :lazy groups
+   it computes are kept only while the engine still holds `v`'s position, vocabulary and
+   policies, and still does not maintain `rel`."
+  [engine v rel where]
+   (let [{:keys [vocab policies state]} v
          pos (:pos state)
          plan (get-in vocab [:plans rel])]
      (cond
@@ -561,7 +594,9 @@
            (when (= :lazy (policy-of policies rel))
              (swap! (:db engine)
                     (fn [v]
-                      (if (= pos (get-in v [:state :pos]))
+                      (if (and (= pos (get-in v [:state :pos]))
+                               (identical? vocab (:vocab v)) (identical? policies (:policies v))
+                               (not (contains? (get-in v [:state :maintained]) rel)))
                         (update v :state
                                 #(evict (reduce-kv (fn [s gkey g]
                                                      (if g (assoc-in s [:rels rel gkey] g) (update-in s [:rels rel] dissoc gkey)))
@@ -570,26 +605,28 @@
                         v))))
            {:ok (where-rows (reduce (fn [acc g] (into acc (:out g))) {} (vals groups)) where)})
          (catch clojure.lang.ExceptionInfo e
-           (if-let [f (failure-of e pos rel)] {:failed f} (throw e))))))))
+           (if-let [f (failure-of e pos rel)] {:failed f} (throw e)))))))
 
 (defn- explain-support
   "What explain needs of an engine, handed to it as capabilities so the trace module never reaches
-   the engine's state itself: locate a row's group, and re-run one group with its reads recorded."
+   the engine's state itself: pin the engine's value now, locate a row's group in a pinned value,
+   and re-run one group of it with its reads recorded — both at the one pinned position."
   [engine]
-  {:locate (fn [rel k]
-             (let [{:keys [vocab state]} @(:db engine)
+  {:pin (fn [] (value engine))
+   :locate (fn [v rel k]
+             (let [{:keys [vocab state]} v
                    {:keys [group key] :as plan} (get-in vocab [:plans rel])]
                (if (or (nil? plan) (not (and (vector? k) (= (count k) (count key)))))
                  {:failed {:pos (:pos state) :rel rel :rule :unknown-relation
                            :why (str rel " is not a derived relation keyed by " (pr-str k))}}
                  (let [gm (select-keys (zipmap key k) group)
-                       r (read-rel engine rel gm)]
+                       r (read-value engine v rel gm)]
                    (cond
                      (:failed r) r
                      (not (contains? (:ok r) k)) {:absent k}
                      :else {:gkey (mapv gm group) :row (get (:ok r) k)})))))
-   :rerun (fn [rel gkey record]
-            (let [{:keys [vocab state]} @(:db engine)
+   :rerun (fn [v rel gkey record]
+            (let [{:keys [vocab state]} v
                   plan (get-in vocab [:plans rel])]
               (try
                 {:ok (:out (:group (compute-group vocab state rel plan gkey record))) :pos (:pos state)}

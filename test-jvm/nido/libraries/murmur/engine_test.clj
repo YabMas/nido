@@ -179,3 +179,30 @@
     (is (= #{["p" "a"] ["p" "b"]} (set (keys (rows w :unit-main)))))
     (tx! w (unit "c" "q" true))
     (is (= 4 (:rev (get (rows w :unit-main) ["q" "c"]))) "a join row arrives with its left side")))
+
+(deftest group-by-aggregates-are-kept-apart-from-its-bookkeeping
+  (let [v (:ok (vocab/vocabulary {:base (:base fns/decl)
+                                  :derived {:g {:group-by {:from :unit :by [:project] :agg {:n :count :by :count}}}}}))
+        w (fresh v {})]
+    (tx! w (unit "a" "p" false))
+    (is (= {["p"] {:project "p" :n 1 :by 1}} (rows w :g)))
+    (tx! w {:op :retract :rel :unit :key ["a"]})
+    (is (= {} (rows w :g)))))
+
+(deftest a-restored-state-is-made-the-state-of-the-policies-given
+  (let [w (fresh checked {})
+        _ (tx! w (unit "a" "p" false) (ask "a" 1 true 1))
+        st (:state @(:db (:engine w)))
+        restore (fn [policies] (engine/engine {:log (:log w) :vocab checked :policies policies :state st}))]
+    (testing "a relation now :none is no longer kept"
+      (let [e (restore {:summary {:policy :none}})]
+        (is (not (contains? (get-in @(:db e) [:state :maintained]) :summary)))
+        (is (nil? (get-in @(:db e) [:state :rels :summary])))
+        (is (= {["a"] {:s "a" :busy true}} (:ok (engine/read-rel e :summary))))))
+    (testing "a relation kept lazily before is maintained once restored :eager"
+      (let [lazy (fresh checked {:summary {:policy :lazy}})
+            _ (tx! lazy (unit "a" "p" false) (ask "a" 1 true 1))
+            e (engine/engine {:log (:log lazy) :vocab checked :policies {}
+                              :state (:state @(:db (:engine lazy)))})]
+        (is (contains? (get-in @(:db e) [:state :maintained]) :summary))
+        (is (= {:s "a" :busy true} (get-in @(:db e) [:state :rels :summary ["a"] :out ["a"]])))))))

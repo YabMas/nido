@@ -56,15 +56,16 @@
    derivation read, at the engine's position — re-running that one group with its reads recorded.
    Answers that no row holds at the key, or the failure re-running the group met."
   [engine rel k]
-  (let [{:keys [locate rerun]} (:explain engine)
-        found (locate rel k)]
+  (let [{:keys [pin locate rerun]} (:explain engine)
+        v (pin)
+        found (locate v rel k)]
     (cond
       (:failed found) found
       (:absent found) found
       :else
       (let [{:keys [gkey row]} found
             read (atom {})
-            run (rerun rel gkey (fn [read-name rows] (swap! read assoc read-name rows) rows))]
+            run (rerun v rel gkey (fn [read-name rows] (swap! read assoc read-name rows) rows))]
         (cond
           (:failed run) run
           (not= row (get (:ok run) k))

@@ -91,9 +91,9 @@
 (deftest identical-snapshot-builds-are-coalesced-and-bounded
   (let [w (world {} {:max-builds 1})
         builds (atom 0)
-        read engine/read-rel]
+        read engine/read-value]
     (apply tx! w (first script))
-    (with-redefs [engine/read-rel (fn [& args] (swap! builds inc) (Thread/sleep 200) (apply read args))]
+    (with-redefs [engine/read-value (fn [& args] (swap! builds inc) (Thread/sleep 200) (apply read args))]
       (let [subs (doall (for [_ (range 3)] (future (serve/subscribe! (:server w) :standing {}))))]
         (doseq [s subs] @s)
         (is (= 1 @builds))))))
@@ -105,6 +105,56 @@
       (apply tx! w (nth script 1))
       (is (= [:snapshot :delta] (map :type (drain sub))))
       (is (contains? (get-in @(:db (:engine w)) [:state :maintained]) :summary)))))
+
+(deftest concurrent-promotions-both-hold
+  (let [w (world {:summary {:policy :lazy} :by-project {:policy :lazy}} {})
+        rebuilt engine/rebuilt]
+    (apply tx! w (first script))
+    (with-redefs [engine/rebuilt (fn [& args] (Thread/sleep 200) (apply rebuilt args))]
+      (let [subs (mapv #(future (serve/subscribe! (:server w) % {})) [:summary :by-project])]
+        (run! deref subs)))
+    (is (every? (get-in @(:db (:engine w)) [:state :maintained]) [:summary :by-project]))
+    (let [[_ s2] (map #(serve/subscribe! (:server w) % {}) [:summary :by-project])]
+      (drain s2)
+      (tx! w (unit "c" false))
+      (is (= [:delta] (map :type (drain s2))) "the first promotion was not undone by the second"))))
+
+(deftest a-snapshot-holds-the-rows-of-the-position-it-names
+  (let [w (world {} {:max-builds 1})
+        builds ^java.util.concurrent.Semaphore (:builds (:server w))]
+    (apply tx! w (first script))
+    (let [at-1 (:ok (engine/read-rel (:engine w) :standing))
+          _ (.acquire builds)
+          sub (future (serve/subscribe! (:server w) :standing {}))]
+      (Thread/sleep 200)
+      (apply tx! w (nth script 1))
+      (.release builds)
+      (let [[snap & more] (drain @sub)]
+        (is (= {:type :snapshot :pos 1 :rows at-1} snap))
+        (is (= {:pos 2 :rows (:ok (engine/read-rel (:engine w) :standing))}
+               (apply-all {:pos 0 :rows {}} (cons snap more))))))))
+
+(deftest a-resume-needs-the-relation-s-own-history
+  (let [w (world {:summary {:policy :lazy}} {})]
+    (apply tx! w (first script))
+    (let [sub (serve/subscribe! (:server w) :summary {:from 0})
+          msgs (drain sub)]
+      (is (= [:snapshot] (map :type msgs)))
+      (is (= {:pos 1 :rows (:ok (engine/read-rel (:engine w) :summary))} (apply-all {:pos 0 :rows {}} msgs)))
+      (is (seq (:rows (apply-all {:pos 0 :rows {}} msgs)))))))
+
+(deftest a-publish-of-several-steps-digests-at-each-boundary
+  (let [w (world {} {:digest-every 2})
+        _ (apply tx! w (first script))
+        sub (serve/subscribe! (:server w) :standing {})]
+    (doseq [t (take 4 (rest script))] (log/append! (:log w) (vec t)))
+    (serve/publish! (:server w))
+    (let [msgs (drain sub)]
+      (is (= [:snapshot :delta :delta :digest :delta :delta :digest] (map :type msgs)))
+      (is (= [3 5] (map :pos (filter #(= :digest (:type %)) msgs))))
+      (is (map? (reduce (fn [v m] (let [r (client/apply-message v m)] (or (:ok r) (reduced r))))
+                        {:pos 0 :rows {}} msgs))
+          "every digest agrees with the view at its own position"))))
 
 (defn- fixture-now
   "The messages a JVM engine serves for the script, and the view and digest they must produce."

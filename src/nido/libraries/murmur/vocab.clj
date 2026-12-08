@@ -123,9 +123,7 @@
 
 (defn- user-plan
   "The plan of a derived relation declared with :fn or :fold."
-  [rel {:keys [group key reads fold tier support] f :fn :as decl} known]
-  (when support
-    (refuse :support-unbuilt rel (str rel " declares :support; per-tuple support traces are not built in v0.1")))
+  [rel {:keys [group key reads fold tier] f :fn :as decl} known]
   (when-not (and (attrs? group) (seq group))
     (refuse :shape rel (str rel "'s :group is a non-empty vector of attributes")))
   (when-not (and (map? reads) (seq reads))
@@ -178,7 +176,7 @@
     (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes")))
   (when-not (every? (set key) group)
     (refuse :key-covers-group rel (str rel "'s :key " key " does not hold every attribute of its group " group)))
-  (when (and (= kind :fn) (not operator))
+  (when (= kind :fn)
     (doseq [[n {input :rel bounded :bounded}] reads]
       (when-not (or bounded (fold-relation? plans input))
         (refuse :unbounded-slice rel
@@ -207,6 +205,8 @@
 (defn- derived-plan [rel d relations known]
   (when-not (map? d) (refuse :shape rel (str rel " is declared by a map")))
   (check-functions! rel d)
+  (when (contains? d :support)
+    (refuse :support-unbuilt rel (str rel " declares :support; per-tuple support traces are not built in v0.1")))
   (let [user (filter #(contains? d %) user-kinds)
         operator? (some #(contains? d %) [:select :union :join :group-by])]
     (when (or (< 1 (count user)) (and (seq user) operator?))
@@ -228,6 +228,30 @@
             (assoc op :kind (if (:fold op) :fold :fn) :operator true)))
       :else (refuse :shape rel (str rel " declares no :fn, :fold or operator")))))
 
+(defn- plans-of
+  "Every derived relation's plan, each planned after the operators it reads, so an operator is
+   handed every relation's key as resolved — a :select's and a :group-by's inferred, not only the
+   keys a declaration states."
+  [base derived known]
+  (let [plans (atom {})
+        relations (fn [] (merge (update-vals base #(assoc % :base true))
+                                (into {} (map (fn [[rel d]]
+                                                [rel (if-let [k (get-in @plans [rel :key])]
+                                                       (assoc d :key k)
+                                                       d)]))
+                                      derived)))]
+    (letfn [(plan! [rel path]
+              (when-not (contains? @plans rel)
+                (when (contains? path rel)
+                  (refuse :cycle rel (str rel " reads itself through " (str/join " → " (map name (conj path rel))))))
+                (let [d (get derived rel)]
+                  (when (map? d)
+                    (doseq [r (operator-inputs d) :when (contains? derived r)]
+                      (plan! r (conj path rel))))
+                  (swap! plans assoc rel (derived-plan rel d (relations) known)))))]
+      (doseq [rel (keys derived)] (plan! rel #{}))
+      @plans)))
+
 (defn- check! [decl]
   (when-not (map? decl) (refuse :shape :vocabulary "a declaration is a map of :base and :derived"))
   (let [base (or (:base decl) {})
@@ -237,7 +261,7 @@
       (refuse :shape (first both) (str (first both) " is declared both base and derived")))
     (doseq [[rel d] base] (check-functions! rel d) (check-base! rel d))
     (let [relations (merge (update-vals base #(assoc % :base true)) derived)
-          plans (into {} (map (fn [[rel d]] [rel (derived-plan rel d relations known)])) derived)
+          plans (plans-of base derived known)
           _ (doseq [[rel {:keys [tier]}] plans]
               (when (and tier (not (contains? known tier)))
                 (refuse :unknown-relation rel (str rel "'s tier " tier " is not declared"))))
