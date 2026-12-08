@@ -1,0 +1,278 @@
+(ns nido.libraries.murmur.vocab
+  "The vocabulary: base and derived relations, declared as data and checked once.
+
+   HIDES how a declaration is validated, how every relation's definition hash is computed, how the
+   DAG of relations is ordered into heights, and how a relation's tier is read. Every refusal a
+   definition can earn is raised here, at definition time, naming the relation.
+
+   A declaration:
+
+       {:base    {rel {:key [attr …] :attrs {attr type} :append-only bool}}
+        :derived {rel {:group [attr …] :key [attr …]
+                       :reads {name {:rel r :by [attr …] :on [attr …] :bounded n :broadcast bool}}
+                       ;; then exactly one of
+                       :fn ns/sym  :version v  :tier rel            ; a group function
+                       :fold {:init v :add ns/sym :retract ns/sym :extract ns/sym
+                              :needs-rows bool :order ns/sym}       ; a fold
+                       :select {…} | :union […] | :join {…} | :group-by {…}}}}
+
+   A read hands a group the rows of relation r whose :by attributes equal the group's :on
+   attributes (both default to the group's). A keyed read is :on the whole group key; a :broadcast
+   read is :on part of it and is withheld from a group the relation's :tier reads as cold — a
+   group is cold exactly when its tier relation holds a row in it.
+
+   A relation's definition hash is the SHA-256 of its declaration together with the hash of every
+   relation it reads, so a changed base relation moves every hash downstream of it. Functions are
+   named by qualified symbol and only the symbol is hashed: the code behind it moves no hash unless
+   the relation's :version moves with it."
+  (:require [clojure.string :as str]
+            [nido.libraries.murmur.ops :as ops])
+  (:import (java.security MessageDigest)))
+
+(def Vocabulary
+  "A checked vocabulary: the declaration's relations, each relation's height in the DAG, and every
+   relation's definition hash."
+  [:map [:relations [:map-of :keyword :map]] [:heights [:map-of :keyword :int]]
+   [:hashes [:map-of :keyword :string]]])
+
+(def VocabResult
+  "What checking a declaration answers: the Vocabulary, or the rule it breaks, the relation and why."
+  [:or [:map {:closed true} [:ok Vocabulary]]
+   [:map {:closed true} [:refused :keyword] [:rel :keyword] [:why :string]]])
+
+(def ^:private types
+  #{:string :keyword :int :number :boolean :inst :uuid :any :ref :blob :map})
+
+(defn- type-ok? [t]
+  (or (contains? types t)
+      (and (vector? t) (= 2 (count t)) (#{:vector :set :maybe} (first t)) (type-ok? (second t)))))
+
+(defn- refuse [rule rel why] (throw (ex-info why {:murmur/refused rule :murmur/rel rel})))
+
+;; ---------------------------------------------------------------------------------------------
+;; Hashing
+
+(defn- canonical [x]
+  (cond
+    (map? x)        (str "{" (str/join "," (sort (map (fn [[k v]] (str (canonical k) " " (canonical v))) x))) "}")
+    (set? x)        (str "#{" (str/join "," (sort (map canonical x))) "}")
+    (sequential? x) (str "[" (str/join "," (map canonical x)) "]")
+    :else           (pr-str x)))
+
+(defn- sha256 [^String s]
+  (apply str (map #(format "%02x" %) (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8")))))
+
+;; ---------------------------------------------------------------------------------------------
+;; Checks
+
+(defn- attrs? [x] (and (vector? x) (every? keyword? x)))
+
+(defn- check-functions!
+  "No anonymous function anywhere in a declaration: a function is named by a qualified symbol, so
+   the declaration can be hashed and written down."
+  [rel decl]
+  (doseq [x (tree-seq coll? seq decl)]
+    (when (fn? x)
+      (refuse :anonymous-fn rel (str rel " holds an anonymous function; name it by a qualified symbol")))))
+
+(defn- resolve-fn! [rel what sym]
+  (when-not (qualified-symbol? sym)
+    (refuse :unresolved-fn rel (str rel "'s " what " is " (pr-str sym) ", not a qualified symbol")))
+  (let [v (try (requiring-resolve sym) (catch Exception _ nil))]
+    (when-not (and v (ifn? @v))
+      (refuse :unresolved-fn rel (str rel "'s " what " " sym " does not resolve to a function")))
+    @v))
+
+(defn- check-base! [rel {:keys [key attrs append-only] :as decl}]
+  (when-not (map? decl) (refuse :shape rel (str "the base relation " rel " is declared by a map")))
+  (when-not (and (attrs? key) (seq key))
+    (refuse :shape rel (str "the base relation " rel "'s :key is a non-empty vector of attributes")))
+  (when-not (and (map? attrs) (every? keyword? (keys attrs)))
+    (refuse :shape rel (str "the base relation " rel "'s :attrs maps attributes to types")))
+  (doseq [[a t] attrs]
+    (when-not (type-ok? t) (refuse :unknown-type rel (str rel "'s attribute " a " has no type " (pr-str t)))))
+  (doseq [a key]
+    (when-not (contains? attrs a)
+      (refuse :key-attr-undeclared rel (str rel "'s key attribute " a " is not among its :attrs"))))
+  (when-not (or (nil? append-only) (boolean? append-only))
+    (refuse :shape rel (str rel "'s :append-only is a boolean"))))
+
+(defn- normalize-read [owner group read-name spec known]
+  (let [{:keys [rel by on bounded broadcast]} spec]
+    (when-not (and (map? spec) (keyword? rel))
+      (refuse :shape owner (str owner "'s read " read-name " names a relation by :rel")))
+    (when-not (contains? known rel)
+      (refuse :unknown-relation owner (str owner "'s read " read-name " names " rel
+                                           ", which the vocabulary does not declare")))
+    {:rel rel :by (or by group) :on (or on group) :bounded bounded :broadcast (boolean broadcast)}))
+
+(defn- check-reads! [rel group reads]
+  (doseq [[n {:keys [by on bounded broadcast]}] reads]
+    (when-not (and (attrs? by) (attrs? on) (= (count by) (count on)))
+      (refuse :shape rel (str rel "'s read " n " pairs its :by attributes with as many :on attributes")))
+    (when-not (or (nil? bounded) (pos-int? bounded))
+      (refuse :shape rel (str rel "'s read " n " declares a :bounded that is not a positive integer")))
+    (if broadcast
+      (when-not (every? (set group) on)
+        (refuse :shape rel (str rel "'s broadcast read " n " is :on attributes outside its group")))
+      (when-not (= (set on) (set group))
+        (refuse :read-not-keyed-by-group rel
+                (str rel "'s read " n " is :on " on ", not its whole group key " group))))))
+
+(def ^:private user-kinds [:fn :fold])
+
+(defn- user-plan
+  "The plan of a derived relation declared with :fn or :fold."
+  [rel {:keys [group key reads fold tier support] f :fn :as decl} known]
+  (when support
+    (refuse :support-unbuilt rel (str rel " declares :support; per-tuple support traces are not built in v0.1")))
+  (when-not (and (attrs? group) (seq group))
+    (refuse :shape rel (str rel "'s :group is a non-empty vector of attributes")))
+  (when-not (and (map? reads) (seq reads))
+    (refuse :shape rel (str rel " declares no :reads")))
+  (let [reads (into {} (map (fn [[n spec]] [n (normalize-read rel group n spec known)])) reads)]
+    (check-reads! rel group reads)
+    (if f
+      {:kind :fn :group group :key key :reads reads :tier tier
+       :compute (resolve-fn! rel ":fn" f)}
+      (do
+        (when-not (= 1 (count reads))
+          (refuse :fold-one-read rel (str "the fold " rel " reads exactly one relation")))
+        (when (:broadcast (val (first reads)))
+          (refuse :fold-one-read rel (str "the fold " rel "'s read is keyed by its group, never :broadcast")))
+        (when tier (refuse :shape rel (str "the fold " rel " declares a :tier; only a group function has one")))
+        (when-not (map? fold) (refuse :shape rel (str rel "'s :fold is a map")))
+        (let [{:keys [init add retract extract needs-rows order]} fold]
+          (when-not (and add extract) (refuse :shape rel (str "the fold " rel " declares :add and :extract")))
+          (when (and needs-rows (not order))
+            (refuse :shape rel (str "the fold " rel " declares :needs-rows without an :order to sort its rows by")))
+          {:kind :fold :group group :key key :reads reads
+           :fold {:init init
+                  :add (resolve-fn! rel ":add" add)
+                  :retract (when retract (resolve-fn! rel ":retract" retract))
+                  :extract (resolve-fn! rel ":extract" extract)
+                  :needs-rows (boolean needs-rows)
+                  :order (when order (resolve-fn! rel ":order" order))}})))))
+
+(defn- deps-of [{:keys [reads tier]}]
+  (cond-> (set (map :rel (vals reads))) tier (conj tier)))
+
+(defn- heights! [base derived-deps]
+  (let [memo (atom (zipmap base (repeat 0)))]
+    (letfn [(h [rel path]
+              (or (get @memo rel)
+                  (do (when (contains? path rel)
+                        (refuse :cycle rel (str rel " reads itself through " (str/join " → " (map name path)))))
+                      (let [v (inc (reduce max 0 (map #(h % (conj path rel)) (get derived-deps rel))))]
+                        (swap! memo assoc rel v)
+                        v))))]
+      (doseq [r (keys derived-deps)] (h r #{}))
+      @memo)))
+
+(defn- fold-relation? [plans rel] (= :fold (get-in plans [rel :kind])))
+
+(defn- append-only-base? [decl rel] (true? (get-in decl [:base rel :append-only])))
+
+(defn- check-plan! [decl plans rel {:keys [kind group key reads tier fold operator]}]
+  (when-not (and (attrs? key) (seq key))
+    (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes")))
+  (when-not (every? (set key) group)
+    (refuse :key-covers-group rel (str rel "'s :key " key " does not hold every attribute of its group " group)))
+  (when (and (= kind :fn) (not operator))
+    (doseq [[n {input :rel bounded :bounded}] reads]
+      (when-not (or bounded (fold-relation? plans input))
+        (refuse :unbounded-slice rel
+                (str rel "'s read " n " of " input " is neither declared :bounded nor derived by a fold")))))
+  (when (= kind :fold)
+    (let [{input :rel} (val (first reads))]
+      (when (and (nil? (:retract fold)) (not (append-only-base? decl input)))
+        (refuse :fold-needs-retract rel
+                (str "the fold " rel " reads " input ", which can retract, and declares no :retract")))))
+  (when (and (some :broadcast (vals reads)) (nil? tier))
+    (refuse :broadcast-needs-tier rel (str rel " reads a :broadcast input and names no :tier")))
+  (when tier
+    (let [t (get plans tier)]
+      (cond
+        (nil? t)
+        (refuse :broadcast-needs-tier rel (str rel "'s tier " tier " is not a derived relation"))
+        (not= (:group t) group)
+        (refuse :broadcast-needs-tier rel (str rel "'s tier " tier " is grouped by " (:group t) ", not " group))
+        (some :broadcast (vals (:reads t)))
+        (refuse :broadcast-needs-tier rel (str rel "'s tier " tier " itself reads a :broadcast input"))))))
+
+(defn- operator-inputs [d]
+  (concat (some-> d :select :from vector) (when (vector? (:union d)) (:union d))
+          (some-> d :join :left vector) (some-> d :join :right vector) (some-> d :group-by :from vector)))
+
+(defn- derived-plan [rel d relations known]
+  (when-not (map? d) (refuse :shape rel (str rel " is declared by a map")))
+  (check-functions! rel d)
+  (let [user (filter #(contains? d %) user-kinds)
+        operator? (some #(contains? d %) [:select :union :join :group-by])]
+    (when (or (< 1 (count user)) (and (seq user) operator?))
+      (refuse :shape rel (str rel " declares more than one derivation")))
+    (cond
+      (seq user) (user-plan rel d known)
+      operator?
+      (do (doseq [r (operator-inputs d)]
+            (when-not (contains? known r)
+              (refuse :unknown-relation rel (str rel " reads " r ", which the vocabulary does not declare"))))
+          (when (:select d) (resolve-fn! rel ":where" (get-in d [:select :where])))
+          (when (and (or (:union d) (:join d)) (not (and (attrs? (:key d)) (seq (:key d)))))
+            (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes")))
+          (let [op (try (ops/plan rel d relations)
+                        (catch clojure.lang.ExceptionInfo e
+                          (if-let [rule (:murmur/rule (ex-data e))]
+                            (refuse rule rel (ex-message e))
+                            (throw e))))]
+            (assoc op :kind (if (:fold op) :fold :fn) :operator true)))
+      :else (refuse :shape rel (str rel " declares no :fn, :fold or operator")))))
+
+(defn- check! [decl]
+  (when-not (map? decl) (refuse :shape :vocabulary "a declaration is a map of :base and :derived"))
+  (let [base (or (:base decl) {})
+        derived (or (:derived decl) {})
+        known (into (set (keys base)) (keys derived))]
+    (when-let [both (seq (filter (set (keys base)) (keys derived)))]
+      (refuse :shape (first both) (str (first both) " is declared both base and derived")))
+    (doseq [[rel d] base] (check-functions! rel d) (check-base! rel d))
+    (let [relations (merge (update-vals base #(assoc % :base true)) derived)
+          plans (into {} (map (fn [[rel d]] [rel (derived-plan rel d relations known)])) derived)
+          _ (doseq [[rel {:keys [tier]}] plans]
+              (when (and tier (not (contains? known tier)))
+                (refuse :unknown-relation rel (str rel "'s tier " tier " is not declared"))))
+          heights (heights! (keys base) (update-vals plans deps-of))]
+      (doseq [[rel p] plans] (check-plan! decl plans rel p))
+      (let [order (sort-by (juxt heights str) (keys plans))
+            hashes (reduce (fn [hs rel]
+                             (assoc hs rel
+                                    (sha256 (canonical
+                                             (if (contains? base rel)
+                                               {:base (get base rel)}
+                                               {:derived (get derived rel)
+                                                :reads (into {} (map (fn [d] [d (get hs d)]))
+                                                             (deps-of (get plans rel)))})))))
+                           {} (concat (sort-by str (keys base)) order))]
+        {:relations relations
+         :heights heights
+         :hashes hashes
+         :base (set (keys base))
+         :order (vec order)
+         :plans plans
+         :index-specs (into (set (for [[_ p] plans [_ {:keys [rel by]}] (:reads p)] [rel by]))
+                            (for [[_ {:keys [tier]}] plans :when tier] [tier (get-in plans [tier :group])]))
+         :readers (reduce (fn [m [rel p]]
+                            (reduce #(update %1 %2 (fnil conj #{}) rel) m (deps-of p)))
+                          {} plans)}))))
+
+(defn ^{:malli/schema [:=> [:cat :map] VocabResult]}
+  vocabulary
+  "A checked vocabulary from its declaration, or a refusal naming the rule the declaration breaks,
+   the relation it breaks it in and why."
+  [decl]
+  (try
+    {:ok (check! decl)}
+    (catch clojure.lang.ExceptionInfo e
+      (if-let [rule (:murmur/refused (ex-data e))]
+        {:refused rule :rel (:murmur/rel (ex-data e)) :why (ex-message e)}
+        (throw e)))))

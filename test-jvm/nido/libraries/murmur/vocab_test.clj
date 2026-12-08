@@ -1,0 +1,107 @@
+(ns nido.libraries.murmur.vocab-test
+  "Definition-time refusals (fold-retraction-declared, broadcast-reads-need-a-tier, the :support
+   seam, anonymous functions) and definition hashes (definitions-hashed-from-declarations)."
+  (:require [clojure.test :refer [deftest is testing]]
+            [nido.libraries.murmur.fns :as fns]
+            [nido.libraries.murmur.vocab :as vocab]))
+
+(defn- refusal [decl] (select-keys (vocab/vocabulary decl) [:refused :rel]))
+
+(defn- hashes [decl] (:hashes (:ok (vocab/vocabulary decl))))
+
+(def base (:base fns/decl))
+
+(deftest the-test-vocabulary-checks
+  (let [{:keys [ok]} (vocab/vocabulary fns/decl)]
+    (is ok)
+    (is (= (set (keys (:relations ok))) (set (keys (:hashes ok)))) "every relation has a hash")
+    (is (< (get-in ok [:heights :closed]) (get-in ok [:heights :standing]) (get-in ok [:heights :summary])))))
+
+(deftest a-fold-over-a-retractable-input-without-retract-is-refused
+  (testing "a fold over a base relation that can retract"
+    (is (= {:refused :fold-needs-retract :rel :asks}
+           (refusal {:base base
+                     :derived {:asks {:group [:s] :key [:s :id] :reads {:a {:rel :ask}}
+                                      :fold {:init {} :add `fns/asks-add :extract `fns/asks-extract}}}}))))
+  (testing "whether or not it declares :needs-rows"
+    (is (= {:refused :fold-needs-retract :rel :top}
+           (refusal {:base base
+                     :derived {:top {:group [:s] :key [:s] :reads {:a {:rel :ask}}
+                                     :fold {:add `fns/max-of :extract `fns/max-extract
+                                            :needs-rows true :order `fns/ask-v}}}}))))
+  (testing "a fold over a derived relation, which retracts whenever its input changes"
+    (is (= {:refused :fold-needs-retract :rel :n}
+           (refusal {:base base
+                     :derived {:c {:select {:from :entry :where `fns/live?}}
+                               :n {:group [:s] :key [:s] :reads {:c {:rel :c}}
+                                   :fold {:init {:count 0} :add `fns/count-add :extract `fns/count-extract}}}}))))
+  (testing "a fold over an append-only base relation needs none"
+    (is (:ok (vocab/vocabulary {:base base
+                                :derived {:n (get-in fns/decl [:derived :entry-count])}})))))
+
+(deftest a-group-function-over-an-unbounded-slice-is-refused
+  (is (= {:refused :unbounded-slice :rel :f}
+         (refusal {:base base
+                   :derived {:f {:group [:s] :key [:s] :fn `fns/standing :reads {:unit {:rel :ask}}}}})))
+  (testing "a slice derived by a fold needs no bound"
+    (is (:ok (vocab/vocabulary {:base base
+                                :derived {:open-asks (get-in fns/decl [:derived :open-asks])
+                                          :f {:group [:s] :key [:s] :fn `fns/standing
+                                              :reads {:asks {:rel :open-asks}}}}})))))
+
+(deftest a-broadcast-read-needs-a-tier
+  (let [standing (get-in fns/decl [:derived :standing])
+        with (fn [s & more] {:base base
+                             :derived (merge (select-keys (:derived fns/decl) [:open-asks :closed])
+                                             {:standing s} (apply hash-map more))})]
+    (is (= {:refused :broadcast-needs-tier :rel :standing} (refusal (with (dissoc standing :tier))))
+        "no tier")
+    (is (= {:refused :broadcast-needs-tier :rel :standing}
+           (refusal (with (assoc standing :tier :by-project)
+                          :by-project (get-in fns/decl [:derived :by-project]))))
+        "a tier over another group key")
+    (is (= {:refused :broadcast-needs-tier :rel :standing}
+           (refusal (with (assoc standing :tier :loud)
+                          :loud (assoc standing :key [:s] :tier :closed)))))
+    (is (= {:refused :broadcast-needs-tier :rel :standing}
+           (refusal (with (assoc standing :tier :unit))))
+        "a base relation is no tier")
+    (is (:ok (vocab/vocabulary (with standing))))))
+
+(deftest other-definition-time-refusals
+  (is (= {:refused :anonymous-fn :rel :f}
+         (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn (fn [_ _] []) :reads {:u {:rel :unit :bounded 1}}}}})))
+  (is (= {:refused :unresolved-fn :rel :f}
+         (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn 'nope/nothing :reads {:u {:rel :unit :bounded 1}}}}})))
+  (is (= {:refused :support-unbuilt :rel :f}
+         (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn `fns/summary :support true
+                                            :reads {:u {:rel :unit :bounded 1}}}}}))
+      "per-tuple support is the seam v0.1 refuses")
+  (is (= {:refused :unknown-relation :rel :f}
+         (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn `fns/summary :reads {:u {:rel :nope :bounded 1}}}}})))
+  (is (= :cycle
+         (:refused (vocab/vocabulary {:base base
+                                      :derived {:x {:group [:s] :key [:s] :fn `fns/summary :reads {:y {:rel :y :bounded 1}}}
+                                                :y {:group [:s] :key [:s] :fn `fns/summary :reads {:x {:rel :x :bounded 1}}}}}))))
+  (is (= {:refused :key-covers-group :rel :f}
+         (refusal {:base base :derived {:f {:group [:s] :key [:id] :fn `fns/summary :reads {:u {:rel :unit :bounded 1}}}}}))))
+
+(deftest every-declared-difference-moves-the-hash
+  (let [h0 (hashes fns/decl)
+        moved? (fn [path f rel] (not= (get h0 rel) (get (hashes (update-in fns/decl path f)) rel)))]
+    (is (= h0 (hashes fns/decl)) "the same declaration hashes the same")
+    (testing "a base relation's key, attribute types and append-only marker"
+      (is (moved? [:base :ask :attrs :v] (constantly :number) :ask))
+      (is (moved? [:base :entry :append-only] (constantly false) :entry))
+      (is (moved? [:base :unit :attrs :project] (constantly :keyword) :standing) "and every hash reading it"))
+    (testing "a function symbol, :version, a read's :broadcast, the tier, the group key, a bound"
+      (is (moved? [:derived :summary :fn] (constantly `fns/standing) :summary))
+      (is (moved? [:derived :standing :version] inc :standing))
+      (is (moved? [:derived :standing :version] inc :summary) "downstream too")
+      (is (moved? [:derived :standing :reads :unit] #(assoc % :broadcast true) :standing))
+      (is (moved? [:derived :standing :tier] (constantly :live) :standing))
+      (is (moved? [:derived :standing :reads :unit :bounded] inc :standing))
+      (is (moved? [:derived :by-project :group-by :agg] #(assoc % :n :count) :by-project)))
+    (testing "and nothing else"
+      (is (not (moved? [:derived :standing :version] inc :open-asks)))
+      (is (not (moved? [:derived :summary :fn] (constantly `fns/standing) :standing))))))
