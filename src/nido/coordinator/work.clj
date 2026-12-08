@@ -2676,6 +2676,37 @@
            :covered-by (into {} (for [[id e] entries c (:covers e)] [c id]))
            :finished-by-session (into {} (for [[id e] entries :when (:wind e) s (:workers (:wind e))] [s id])))))
 
+(def ^:private read-seq
+  "Orders every refresh's reads in this process: a refresh takes the next number before it reads
+   anything, and stamps each key it re-read with it (`:read`). What a sweep run installs is
+   decided by these stamps, never by comparing values: a reading re-read after the run's own,
+   whatever it found, keeps its place."
+  (java.util.concurrent.atomic.AtomicLong.))
+
+(defn- next-read! [] (.incrementAndGet ^java.util.concurrent.atomic.AtomicLong read-seq))
+
+(defn- read-at
+  "The number of the refresh that last re-read held key `k` of `p` — [:entry id], [:page id] or
+   [:session name] — counting a refresh that re-read every key of its kind (`:facts`, `:live`)
+   as having re-read `k`. 0 for a key no refresh of this process read."
+  [p k]
+  (max (get-in p [:read k] 0)
+       (case (first k) :page (get-in p [:read :facts] 0) :session (get-in p [:read :live] 0) 0)))
+
+(defn- read-whole
+  "`read`, a held value's read stamps, after a refresh numbered `at` re-read every page's facts,
+   every session's liveness and the rows of `reached`: those stamped `at`, and every
+   per-page and per-session stamp it subsumes dropped, as are the rows no longer held."
+  [read at entries reached]
+  (-> (into {} (remove (fn [[k v]] (and (vector? k)
+                                        (case (first k)
+                                          (:page :session) (<= v at)
+                                          :entry           (not (contains? entries (second k)))
+                                          false))))
+            read)
+      (assoc :facts at :live at)
+      (into (map (fn [id] [[:entry id] at])) reached)))
+
 (declare refresh-project*)
 
 (defn- refresh-project
@@ -2687,10 +2718,11 @@
    (`cws/over-project`), which every row's fold answers from — so one the core newly holds is
    reached at once — and the project's page facts as a value."
   [project p mode]
-  (cws/over-project project (fn [records] (refresh-project* project p mode (mapv :id records)))))
+  (let [at (next-read!)]
+    (cws/over-project project (fn [records] (refresh-project* project p mode (mapv :id records) at)))))
 
 (defn- refresh-project*
-  [project p mode order]
+  [project p mode order at]
   (let [facts      (notion-cache/project-page-facts project)
         live       (live-session-names project)
         old-facts  (:facts p)
@@ -2699,14 +2731,17 @@
                          (= :sweep mode)
                          (not (:at-rest? e))
                          (not= (get facts (:page-id e)) (get old-facts (:page-id e)))))
+        reached    (volatile! [])
         entries    (reduce (fn [m id]
-                             (let [e (get (:entries p) id)]
-                               (if-let [e' (if (reach? e) (refresh-entry project id e facts) e)]
-                                 (assoc m id e')
-                                 m)))
+                             (let [e     (get (:entries p) id)
+                                   e'    (if (reach? e)
+                                           (do (vswap! reached conj id) (refresh-entry project id e facts))
+                                           e)]
+                               (if e' (assoc m id e') m)))
                            {} order)]
     (index-project project (assoc p :order order :facts facts :live live
-                                    :entries entries))))
+                                    :entries entries
+                                    :read (read-whole (:read p) at entries @reached)))))
 
 (defn- with-own-liveness
   "`live`, the held live session names, with the names of the entries `es` own — their sessions
@@ -2722,20 +2757,39 @@
 (defn- refresh-one
   "`p` with the row for `ws-id` alone refreshed against its own page's facts and its own
    sessions' liveness — the selection refresh, so a wind-down's stopped sessions leave the
-   winding-down band. A workstream not yet held is read and added; a page-id is a bare row,
-   which only a list refresh or the sweep moves."
+   winding-down band — each key it re-read stamped (`read-seq`), its own page's facts installed.
+   A workstream not yet held is read and added. A `ws-id` that is a bare row's page-id — what a
+   bare row's acts are made on — refreshes that page's facts and the workstream that covers it
+   now, held or new, so an act that minted or settled it is drawn on it."
   [project p ws-id]
-  (let [facts (notion-cache/project-page-facts project)
-        e     (get (:entries p) ws-id)]
-    (if (or e (cws/ledger-stamp project ws-id))
-      (let [e' (refresh-entry project ws-id e (cond-> (:facts p)
-                                                (:page-id e) (assoc (:page-id e) (get facts (:page-id e)))))
-            live (with-own-liveness (:live p) #(live-session-names project) (remove nil? [e e']))]
+  (let [at    (next-read!)
+        facts (notion-cache/project-page-facts project)
+        e     (get (:entries p) ws-id)
+        page! (fn [p pid]
+                (-> (if-let [[_ f] (find facts pid)] (assoc-in p [:facts pid] f) (update p :facts dissoc pid))
+                    (assoc-in [:read [:page pid]] at)))]
+    (cond
+      (or e (cws/ledger-stamp project ws-id))
+      (let [e'    (refresh-entry project ws-id e (cond-> (:facts p)
+                                                   (:page-id e) (assoc (:page-id e) (get facts (:page-id e)))))
+            own   (remove nil? [e e'])
+            names (into #{} (mapcat #(concat (:sessions %) (:workers (:wind %)))) own)
+            p'    (reduce page! p (distinct (keep :page-id own)))]
         (index-project project
-                       (cond-> (assoc p :live live
-                                        :entries (if e' (assoc (:entries p) ws-id e') (dissoc (:entries p) ws-id)))
+                       (cond-> (assoc p'
+                                      :live    (with-own-liveness (:live p) #(live-session-names project) own)
+                                      :entries (if e' (assoc (:entries p) ws-id e') (dissoc (:entries p) ws-id))
+                                      :read    (into (assoc (:read p') [:entry ws-id] at)
+                                                     (map (fn [n] [[:session n] at])) names))
                          (and e' (not (some #{ws-id} (:order p)))) (update :order conj ws-id))))
-      p)))
+
+      (or (contains? facts ws-id) (contains? (:facts p) ws-id))
+      (let [covering (or (get (:covered-by p) ws-id)
+                         (some->> (get-in facts [ws-id :br]) (cws/find-by-ref-id project) :id))
+            p'       (index-project project (page! p ws-id))]
+        (if (and covering (not= covering ws-id)) (refresh-one project p' covering) p'))
+
+      :else p)))
 
 (defn- swap-project!
   "Replace `project`'s held value with `(f project old)` under the project's lock; answers the
@@ -2908,43 +2962,47 @@
 
 (defn- install-over
   "A sweep run's reading `run` of one keyed part of a project's held value, installed over `cur`,
-   the part as held now, given `read`, the part as the run read it: each of `ks` that `cur` still
-   holds as the run read it (`same?`) takes the run's value — dropped when the run has none — and
-   each that something else moved since keeps `cur`'s. The one rule every part of a sweep's
-   install follows: the rows, the page facts, and each session name's liveness."
-  [same? ks read run cur]
+   the part as held now: each of `ks` that no refresh re-read after the run's own read
+   (`newer?` false) takes the run's value — dropped when the run has none — and each that one
+   did keeps `cur`'s, whatever it found. The one rule every part of a sweep's install follows:
+   the rows, the page facts, and each session name's liveness."
+  [newer? ks run cur]
   (reduce (fn [m k]
-            (if (same? (get read k ::absent) (get cur k ::absent))
-              (if-let [[_ v] (find run k)] (assoc m k v) (dissoc m k))
-              m))
+            (if (newer? k)
+              m
+              (if-let [[_ v] (find run k)] (assoc m k v) (dissoc m k))))
           cur ks))
 
 (defn- sweep-project!
   "The sweep's refresh of `project`, read outside the project's lock so no render waits on it,
-   then installed under it. Whatever something else installed meanwhile — a row, a page's facts,
-   a session's liveness — keeps that reading; the sweep's stands for everything nothing else
-   moved (`install-over`). A project not yet built is built under the lock, as a render's first
-   read would."
+   then installed under it. Whatever a refresh re-read after the run read it — a row, a page's
+   facts, a session's liveness — keeps that refresh's reading (`read-seq`); the run's stands for
+   everything else (`install-over`). A project not yet built is built under the lock, as a
+   render's first read would."
   [project]
   (let [pname (name project)
         p0    (get-in @model [:projects pname])]
     (if (nil? p0)
       (held-project project)
-      (let [p1 (refresh-project project p0 :sweep)]
+      (let [p1 (refresh-project project p0 :sweep)
+            at (get-in p1 [:read :live])]
         (swap-project! project
                        (fn [pr cur]
                          (if (identical? cur p0)
                            p1
-                           (let [ks     (fn [& ms] (into #{} (mapcat keys) ms))
+                           (let [ks      (fn [& ms] (into #{} (mapcat keys) ms))
                                  by-name (fn [p] (zipmap (:live p) (repeat true)))
-                                 [l0 l1 lc] (map by-name [p0 p1 cur])]
+                                 newer?  (fn [kind] (fn [k] (> (read-at cur [kind k]) at)))]
                              (index-project
                               pr (assoc cur
-                                        :entries (install-over identical? (keys (:entries p0))
-                                                               (:entries p0) (:entries p1) (:entries cur))
-                                        :facts   (install-over = (ks (:facts p0) (:facts p1) (:facts cur))
-                                                               (:facts p0) (:facts p1) (:facts cur))
-                                        :live    (set (keys (install-over = (ks l0 l1 lc) l0 l1 lc)))))))))))))
+                                        :entries (install-over (newer? :entry) (keys (:entries p0))
+                                                               (:entries p1) (:entries cur))
+                                        :facts   (install-over (newer? :page) (ks (:facts p1) (:facts cur))
+                                                               (:facts p1) (:facts cur))
+                                        :live    (set (keys (install-over (newer? :session)
+                                                                          (ks (by-name p1) (by-name cur))
+                                                                          (by-name p1) (by-name cur))))
+                                        :read    (merge-with max (:read cur) (:read p1))))))))))))
 
 (defn- persist!
   "Write `project`'s snapshot when its rows moved since this process last wrote it — the
