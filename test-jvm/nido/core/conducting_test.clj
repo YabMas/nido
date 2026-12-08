@@ -225,16 +225,23 @@
               c (sessions/ready {:command :open-unit :unit u :project "p" :goal "g"} "/tmp")]
         (cmd! c))
       (cmd! {:command :start-turn :turn "ended" :unit "a" :spec {:executor :fake :instructions "echo boom >&2; exit 1"}})
-      (cmd! {:command :start-turn :turn "still" :unit "b" :spec {:executor :fake :instructions "sleep 2; echo boom >&2; exit 1"}})
+      (cmd! {:command :start-turn :turn "still" :unit "b" :spec {:executor :fake :instructions "sleep 5; echo boom >&2; exit 1"}})
       (turn/changed! dead [{:ws "ws" :state (store/state s "ws")}])
-      (Thread/sleep 500)
+      ;; Stop the launching daemon only once "ended" has exited — a fixed sleep raced the launch on a
+      ;; loaded host (admission can hold it), and a still-running "ended" is then taken back and
+      ;; watched, so the starting daemon's count is charged to it.
+      (is (await-until #(let [rdir (turn/run-dir (turn/turn-dir root "ws" "ended") 1)]
+                           ;; its wrapper took the lock (the pid is written under it), and let it go
+                           (and (.exists (io/file rdir "pid")) (#'turn/lock-free? rdir)))
+                       15000)
+          "the run meant to end before the take-back has ended")
       (turn/stop! dead)
       (is (= "3" (str/trim (slurp (io/file (turn/run-dir (turn/turn-dir root "ws" "still") 1) "pid-refusals-before"))))
           "the launch kept its count in the run's directory")
       (let [live (turn/start {:root root :executors {:fake fake} :submit #(writer/submit! w %) :refusals (constantly 5)})]
         (try
           (turn/take-back! live "ws" (store/state s "ws"))
-          (is (await-until #(= :failed (get-in (store/state s "ws") [:turns "still" :status])) 10000))
+          (is (await-until #(= :failed (get-in (store/state s "ws") [:turns "still" :status])) 15000))
           (is (= {:reason :resource-exhausted :pid-refusals 2} (select-keys (detail "still") [:reason :pid-refusals]))
               "counted from just before its launch to its end")
           (is (= :failed (get-in (store/state s "ws") [:turns "ended" :status])))

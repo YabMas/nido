@@ -24,7 +24,14 @@
                     project/list-projects (fn [] {"brian" {:directory (str tmp)}})]
         (cstate/ensure-dirs!)
         (fake-core/with-fake-core f))
-      (finally (fs/delete-tree tmp)))))
+      ;; A source's cursor write can still be renaming its .tmp into place as the home is deleted;
+      ;; a file vanishing mid-walk is that race, not a failure — walk again.
+      (finally (loop [n 5]
+                 (when (try (fs/delete-tree tmp) false
+                            (catch java.nio.file.NoSuchFileException e
+                              (if (pos? n) true (throw e))))
+                   (Thread/sleep 50)
+                   (recur (dec n))))))))
 
 (def ^:private triage
   {:name :triage :skill :triage-bug :payload "{{event/id}} {{event/title}}"

@@ -386,4 +386,5 @@
                        {:seq i :kind (if (zero? (mod i 5000)) :generation :notion-status)}))
         t       (System/nanoTime)]
     (is (= 1 (count (generation/current-span entries))))
-    (is (< (/ (- (System/nanoTime) t) 1e6) 2000) "20k rows read in well under two seconds")))
+    ;; A quadratic read of 20k rows takes tens of seconds; 5s leaves room for a loaded suite.
+    (is (< (/ (- (System/nanoTime) t) 1e6) 5000) "20k rows read in well under five seconds")))
