@@ -129,13 +129,13 @@
      the sweep's thread — has finished, so a render that must not wait on it asks first."
     {:signature [:=> [:catn [:project ProjectName]] :boolean]})
   (Operation refresh-list!
-    "The list refresh a list render makes first: every unsettled workstream, the rows whose own
-     Notion page moved and any new workstream, each recomputed only when its stamp moved. Never
-     closed history."
+    "The list refresh the feed's catch-up and the TUI board make: every unsettled workstream, the
+     rows whose own Notion page moved and any new workstream, each recomputed only when its stamp
+     moved. Never closed history. No dashboard render makes it."
     {:signature [:=> [:catn [:project [:? ProjectName]]] :any]})
   (Operation refresh-selected!
-    "The selection refresh a render selecting one workstream makes first: that workstream's row
-     alone; every other row is drawn as held."
+    "The selection refresh of one workstream's row alone, made by the feed for each workstream a
+     core commit changes and by a dashboard POST that acted on it; every other row stays as held."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
   (Operation sweep!
     "One run of the sweep: every row, closed history included, recomputed if its stamp moved;
@@ -189,7 +189,10 @@
     "Whether a reply has someone to reach on a workstream: a session waiting on a person's reply,
      or a conductor's escalation owed the person's answer, whoever's session the work runs in."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]})
-  (Operation gate "Full gate detail for one workstream, or nil when it is not gating."
+  (Operation gate
+    "Full gate detail for one workstream, computed afresh on each call: the core's ask or stall for
+     it, else the card the Needs you derivation makes of a row computed from its own records then,
+     never of the held row; nil when it is not gating."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe Gate]]
      :delegates [gates]})
   (Operation conductor-failures

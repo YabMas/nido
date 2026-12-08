@@ -552,9 +552,9 @@
     {:signature [:=> [:catn] :map] :delegates [control/read-daemon-health]})
   (Operation derive-screen
     "Gather what the screen needs and derive it — the gate inbox's casualty card from the
-     workstreams owed a revive, beside the gates and never among them. Without the board it
-     refreshes no row and reads only the gates read-gates answers: what Needs you and the rail
-     badge render."
+     workstreams owed a revive, beside the gates and never among them. It refreshes no row and
+     builds none: it draws the rows as held, and a project not held yet as loading. Without the
+     board it reads only the gates read-gates answers: what Needs you and the rail badge render."
     {:signature [:=> [:catn [:view-state :any] [:opts [:? :map]]] Screen]
      :delegates [work/screen work/owed-revivals work/read-gates]})
   (Operation wrap-slow-request-log
@@ -582,11 +582,15 @@
                  presentation/target presentation/forward
                  reload/reload!
                  control-release/standing control-release/update! control-release/last-update]})
+  (Operation coalesce-polls
+    "Wrap a handler so concurrent requests for the same polling fragment, reading the same parts
+     of the request, share one computation of its response instead of each computing it."
+    {:signature [:=> [:catn [:handler :any]] :any]})
   (Operation start!
-    "Start the dashboard server. It calls handle-request, and the slow-request wrapper around it,
-     through their vars on every request, so a reload's definitions answer the next request."
+    "Start the dashboard server. It calls handle-request, and the wrappers around it, through
+     their vars on every request, so a reload's definitions answer the next request."
     {:signature [:=> [:catn [:opts :map]] :any]
-     :delegates [handle-request wrap-slow-request-log reload/remember-loaded!]})
+     :delegates [handle-request wrap-slow-request-log coalesce-polls reload/remember-loaded!]})
   (Operation stop! "Stop it."
     {:signature [:=> [:catn] :any]}))
 

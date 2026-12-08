@@ -27,8 +27,8 @@
   {:about [all-gates] :evidence "test"})
 
 (Claim pane-gate-from-the-core
-  "gate answers a workstream's gate as read-gates derives it, from one :asking request for its project and the row this process holds for the workstream: the card the Needs you list holds for that workstream, or nil when it holds none."
-  {:about [gate] :evidence "test"})
+  "gate answers a workstream's gate afresh on each call: the core's ask or stall for it, read from its project's states as the core holds them on that call (the stamp-checked copy, which re-reads every state whose stamp moved), and otherwise the card the Needs you list's derivation makes (a landing, a failed start, a move the position owes) applied to a row computed from the workstream's own records on that call, never to the row this process holds. It installs nothing into the held rows and takes no project lock [renders-make-no-refresh]. So the pane's question card is the one Needs you will hold once its held row catches up, and may lead that held card by the lag [held-rows-staleness] states; nil when it holds none."
+  {:about [gate] :evidence "round"})
 
 (Claim unread-project-said
   "read-gates answers a GateReading, the boundary where each project's core reply becomes its outcome: a project whose :asking read fails — no core answers, or it answers an error — is a key of :unavailable with the reason and contributes no gates. derive-screen carries :unavailable into the screen, Needs you renders a not-loaded line for each such project, and 'Nothing needs you right now.' renders only when no gate and no unavailable project is left."
@@ -39,5 +39,5 @@
   {:about [rail-status-fragment read-gates ui-server] :evidence "test"})
 
 (Claim needs-you-without-the-board
-  "Needs you, its poll and every page's rail badge take their gates and :unavailable from read-gates alone [unread-project-said], and a pane's question card from gate [pane-gate-from-the-core]; rendering Needs you or its poll makes no list refresh and calls no all-grouped. A response that also draws a board list or a selected pane's rows still waits for those rows: this slice's accepted limit."
-  {:about [derive-screen ui-server] :evidence "test"})
+  "Needs you, its poll and every page's rail badge take their gates and :unavailable from read-gates alone [unread-project-said], and a pane's question card from gate [pane-gate-from-the-core]; rendering Needs you or its poll makes no list refresh and calls no all-grouped. A response that also draws a board list or a selected pane's rows draws them as held, and waits on no refresh and no first build [render-never-builds]."
+  {:about [derive-screen ui-server] :evidence "round"})
