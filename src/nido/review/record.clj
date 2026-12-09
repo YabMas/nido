@@ -9110,10 +9110,20 @@
     ctx))
 
 (defn- rulings
-  "`{id :holds|:owed}` for each id `record` read: confirmed with where it read it, or held :owed."
+  "`{id :holds|:owed|:unchecked}` for each id `record` read: confirmed with where it read it, held
+   :owed, or — by a design decision — left unchecked as `settled/owed-unchecked` reads it."
   [record]
-  (merge (zipmap (:owed record) (repeat :owed))
+  (merge (when (= :design-decision (:format record))
+           (zipmap (settled/owed-unchecked (:unchecked record)) (repeat :unchecked)))
+         (zipmap (:owed record) (repeat :owed))
          (zipmap (settled/checked-confirmations record) (repeat :holds))))
+
+(defn- pairs?
+  "Whether a ruling `now` agrees with the reading `was` before it: holds and owed both say the claim
+   is sound; owed and a design's unchecked both say only running the change can show it."
+  [was now]
+  (boolean (or (and (#{:holds :owed} was) (#{:holds :owed} now))
+               (and (#{:owed :unchecked} was) (#{:owed :unchecked} now)))))
 
 (defn- judge-name
   "Who answered a judgement, as the figures count it — the stand-in named with whom it stood in for.
@@ -9185,7 +9195,9 @@
    judge of the reading before (`judge-name`), absent where it was not kept: a split is two judges
    disagreeing, and which held and which refuted is what a reader weighs either by. An id the reading before
    read and this one declared unchecked stays :read-once: it was read once, and a run must not end
-   on it. A tool failing (:tool-failure) excuses it only where the reading before was already
+   on it. Of a design, an unchecked reading with a reason other than a tool failing is a ruling of
+   its own (`rulings`): it pairs with an independent owed one or one like it (`pairs?`), and
+   otherwise counts as unchecked does. A tool failing (:tool-failure) excuses it only where the reading before was already
    paired: a judge whose sandbox refused it has said nothing about the claim, and the other judge,
    who reads next, does not share its tools — so one standing on a single confirmation (`single`
    of `standing`, or an `owed` or carried reading marked :first-reading) is still owed its second.
@@ -9244,7 +9256,10 @@
   (if-not (:format record)
     record
     (let [ask       (ask-still-open ask record)
-          ruled     (rulings record)
+          read      (rulings record)
+          shrugs    (into #{} (comp (filter (comp #{:unchecked} val)) (map key) (remove (set accepted))) read)
+          ruled     (into {} (remove (comp #{:unchecked} val)) read)
+          now       (fn [id] (or (ruled id) (when (shrugs id) :unchecked)))
           judge     (:judged-by record)
           found     (into #{} (mapcat refuted-ids) (:findings record))
           overrides (vec (for [[id {:keys [ws-id] n :seq}] (sort-by key settled)
@@ -9253,21 +9268,26 @@
           stood     (when (:code-identity record)
                       (into (into {} (map (fn [[id s]] [id {:ruling :holds :judged-by (:judged-by s)}]))
                                   standing)
-                            (map (fn [[id o]] [id (assoc o :ruling :owed)]))
+                            (map (fn [[id o]] [id (assoc o :ruling (if (:unchecked o) :unchecked :owed))]))
                             owed))
-          before    (into {} (map (fn [[id r]] [id (:ruling r)])) (merge {} stood carried))
+          before    (into {} (keep (fn [[id r]] (when (#{:holds :owed} (:ruling r)) [id (:ruling r)])))
+                          (merge {} stood carried))
           ;; What this reading pairs with: a reading before it by another judge, from either source,
           ;; so an id :paired-with names is never also read once.
           knocked   (when (:code-identity record)
                       (keep (fn [[id k]] (when-not (:elements-moved? k) [id k])) knock-ons))
-          seconds   (into #{} (keep (fn [[id r]] (when (settled/independent? (:judged-by r) judge) id)))
+          seconds   (into #{} (keep (fn [[id r]] (when (and (settled/independent? (:judged-by r) judge)
+                                                            (pairs? (:ruling r :holds) (now id)))
+                                                   id)))
                           (concat stood carried knocked))
           once-held (when (:code-identity record)
                       (into (sorted-map) (filter (comp (set single) key)) standing))
           once-owed (when (:code-identity record)
                       (filter (comp :first-reading val) owed))
           paired    (vec (for [[id {:keys [ws-id run-id judged-by] n :seq}] (into (sorted-map) (concat once-held once-owed))
-                               :when (and (if (contains? once-held id) (= :holds (ruled id)) (ruled id))
+                               :when (and (if (contains? once-held id)
+                                            (= :holds (ruled id))
+                                            (pairs? (if (:unchecked (get owed id)) :unchecked :owed) (now id)))
                                           (settled/independent? judged-by judge))]
                            (cond-> {:id id :seq n :ws-id ws-id} run-id (assoc :run-id run-id))))
           denied    (vec (for [[id {:keys [ws-id] n :seq}] once-held
@@ -9287,12 +9307,14 @@
                           (concat stood carried))
           unchecked (into #{} (comp (remove #(and (:tool-failure %) (not (unpaired? (:id %)))))
                                     (map :id)
-                                    (remove (set accepted)))
+                                    (remove (set accepted))
+                                    (remove shrugs))
                           (:unchecked record))
           holds     (holds? record)
           firsts    (vec (sort (filter (set asked)
                                        (concat (remove seconds (keys ruled))
-                                               (filter unchecked (keys before))))))
+                                               (filter #(or (unchecked %) (and (shrugs %) (not (seconds %))))
+                                                       (keys before))))))
           once      (when holds (vec (remove (set (:about ask)) firsts)))
           overturns (vec (for [[id {:keys [ws-id restated? answered?] n :seq}] (sort-by key prior)
                                :when (ruled id)]

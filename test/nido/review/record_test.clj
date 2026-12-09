@@ -767,6 +767,33 @@
     (is (nil? (:read-once r))
         "watched: a sandbox-blocked eval forced a second reading that could only fail the same way")))
 
+(deftest a-design-reading-left-unchecked-for-a-reason-pairs-only-with-an-owed-one
+  ;; Watched (design-loop-9998c8bd): one reviewer left a claim only the deployed change can show
+  ;; unchecked, the other ruled it owed, alternately, and the run stalled with it never paired.
+  (let [read  (fn [record before]
+                (#'record/with-readings (assoc record :format :design-decision :judged-by claude)
+                                        (constantly true)
+                                        {:carried {"cutover" (assoc before :judged-by codex)}
+                                         :asked   ["cutover"]}))
+        shrug {:unchecked [{:id "cutover" :reason "only the deployed service shows it"}]}
+        owed  {:owed ["cutover"] :owed-at {"cutover" ["src/a.clj:1"]}}
+        holds {:confirmed ["cutover"] :checked-at {"cutover" ["src/a.clj:1"]}}]
+    (is (nil? (:read-once (read owed {:ruling :unchecked}))) "an owed ruling pairs with it")
+    (is (nil? (:read-once (read shrug {:ruling :owed}))) "and it with an owed ruling")
+    (is (nil? (:read-once (read shrug {:ruling :unchecked}))) "and with one like it")
+    (is (= ["cutover"] (:read-once (read holds {:ruling :unchecked})))
+        "a confirmation does not: the code holding it and the code not showing it are no agreement")
+    (is (= ["cutover"] (:read-once (read shrug {:ruling :holds}))))
+    (is (= ["cutover"] (:read-once (read {:unchecked [{:id "cutover" :reason "denied" :tool-failure true}]}
+                                         {:ruling :owed :first-reading true})))
+        "a tool failing is no reading of the claim")
+    (is (= ["cutover"] (:read-once (#'record/with-readings
+                                    (assoc shrug :format :baseline-review :judged-by claude)
+                                    (constantly true)
+                                    {:carried {"cutover" {:ruling :owed :judged-by codex}}
+                                     :asked   ["cutover"]})))
+        "of a survey, unchecked stays what it was")))
+
 (deftest figures-measure-how-far-a-confirmation-can-be-trusted
   ;; Watched: claims confirmed two to five times on identical text at an identical tree were then
   ;; refuted on a fact present all along, and nothing in the figures said so — per-subject totals

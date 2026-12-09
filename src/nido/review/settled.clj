@@ -595,6 +595,19 @@
        (let [bracketed (str "[" id "]")]
          (some #(str/includes? (str %) bracketed) (:cites finding))))))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe [:sequential :any]]] [:set :string]]}
+  owed-unchecked
+  "The ids of a design decision's `unchecked` it declared unchecked for a reason, and not because a
+   tool failed. Of a design, a claim no reading of the code can settle is about what the change
+   will do once built and run — what an :owed ruling says too, and one reviewer says it one way
+   while the other says it the other. Such a reading pairs with an independent :owed or another
+   one like it, never with a confirmation: one judge holding the claim true of the code and the
+   other saying the code cannot show it have not agreed."
+  [unchecked]
+  (into #{} (keep (fn [{:keys [id reason tool-failure]}]
+                    (when (and id (not tool-failure) (not (str/blank? (str reason)))) id)))
+        unchecked))
+
 (defn- chronological [ms] (sort-by (fn [{j :judgement}] [(str (:at j)) (or (:seq j) 0)]) ms))
 
 (defn- bearing
@@ -602,11 +615,15 @@
    it found against it, declared it unchecked or ruled it :owed, as it is when it banked a
    confirmation over a record nobody retracted, else nil. A judgement doing both found. An :owed
    ruling that says where it was read, over a record nobody retracted, is marked :owed? too: it
-   breaks a settlement and is still a reading another judge's can pair with (`owed-readings`)."
+   breaks a settlement and is still a reading another judge's can pair with (`owed-readings`). So
+   is a design decision's unchecked reading that `owed-unchecked` names, marked :unchecked? as well."
   [id content {j :judgement :as m}]
   (cond
     (some #(names? % id) (:findings j))  (assoc m :breaks? true)
-    (some #(= id (:id %)) (:unchecked j)) (assoc m :breaks? true)
+    (some #(= id (:id %)) (:unchecked j)) (cond-> (assoc m :breaks? true)
+                                            (and (= :design (:kind m)) (not (:retracted? m))
+                                                 (contains? (owed-unchecked (:unchecked j)) id))
+                                            (assoc :owed? true :unchecked? true))
     (some #{id} (:owed j))                (cond-> (assoc m :breaks? true)
                                             (and (not (:retracted? m)) (held-owed? j id))
                                             (assoc :owed? true))
@@ -758,21 +775,24 @@
 (defn ^{:malli/schema [:=> [:cat [:maybe [:vector :map]] :map :map :map] :map]}
   owed-readings
   "The subjects of `record` whose latest judgement at `reading` ruled them :owed and said where it
-   read that, over a record nobody retracted, as `{id {:ws-id :seq :run-id :within-run
-   :judged-by :first-reading}}` — `settled`'s row, keyed as `settled` keys it. Never in `settled`: a claim not
+   read that, or left them unchecked as `owed-unchecked` reads it (:unchecked true), over a record
+   nobody retracted, as `{id {:ws-id :seq :run-id :within-run :judged-by :first-reading
+   :unchecked}}` — `settled`'s row, keyed as `settled` keys it. Never in `settled`: a claim not
    yet true of the tree is put to every judge. It is only what another judge's reading pairs with,
-   whichever run made it. :first-reading is true when the reading before it at the key was not a
-   confirmation or an owed ruling by an `independent?` judge, so it is still owed a second."
+   whichever run made it. :first-reading is true when the reading before it at the key was not one
+   it pairs with — an owed ruling, an unchecked one like it or, for an owed ruling, a confirmation —
+   by an `independent?` judge, so it is still owed a second."
   [ledgers record reading effective]
   (into {}
         (keep (fn [[id bearing]]
-                (let [{:keys [judgement ws-id owed?]} (peek bearing)
+                (let [{:keys [judgement ws-id owed? unchecked?]} (peek bearing)
                       before (when (next bearing) (peek (pop bearing)))]
                   (when owed?
                     [id (cond-> (merge {:ws-id ws-id :seq (:seq judgement)}
                                        (select-keys judgement [:run-id :within-run :judged-by]))
+                          unchecked? (assoc :unchecked true)
                           (not (and before
-                                    (or (:owed? before) (not (:breaks? before)))
+                                    (or (:owed? before) (and (not (:breaks? before)) (not unchecked?)))
                                     (independent? (get-in before [:judgement :judged-by])
                                                   (:judged-by judgement))))
                           (assoc :first-reading true))]))))

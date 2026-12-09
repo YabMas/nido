@@ -2937,8 +2937,34 @@
                r2 (run record/design-judge-stage (ctx :carry (:carry r1)))]
            (is (= :next-round (:control r2)) "one confirmation and one shrug are not two readings")
            (is (= ["rounded-once"] (:read-once (second @appended))))
-           (is (not (contains? (get-in r2 [:carry :quiet :read]) "rounded-once"))
-               "the confirmation before the shrug pairs with nothing after it")))))))
+           (is (= :unchecked (get-in r2 [:carry :quiet :read "rounded-once" :ruling]))
+               "what is carried is the shrug, which a confirmation does not pair with")))))))
+
+;; Watched (design-loop-9998c8bd, cutover-observed): a claim only the deployed change can show was
+;; left unchecked by codex and ruled owed by claude, alternately, for six rounds, until :stalled.
+(deftest an-owed-reading-and-an-unchecked-one-by-another-judge-pair
+  (let [owed  (assoc (decision :proceed :checks [(check :relation-honest :held)])
+                     :owed ["rounded-once"] :owed-at {"rounded-once" ["src/a.clj:1"]})
+        shrug (assoc (decision :proceed :checks [(check :relation-honest :held)])
+                     :unchecked [{:id "rounded-once" :reason "only the deployed service shows it"}])
+        pair  (fn [answers]
+                (let [appended (atom [])
+                      answers  (atom answers)]
+                  (judging-a-model-design
+                   (first @answers) appended
+                   (fn []
+                     (with-redefs [record/design-decision! (fn [opts]
+                                                             (let [a (first @answers)]
+                                                               (swap! answers rest)
+                                                               (named-by a opts)))]
+                       (let [r1 (run record/design-judge-stage (ctx))
+                             r2 (run record/design-judge-stage (ctx :carry (:carry r1)))]
+                         {:r2 r2 :appended @appended}))))))]
+    (let [{:keys [r2 appended]} (pair [owed shrug])]
+      (is (= ["rounded-once"] (:read-once (first appended))) "an owed ruling is one reading")
+      (is (= :cleared (:status r2)) "and the other judge's unchecked one is its pair")
+      (is (nil? (:read-once (second appended))))
+      (is (nil? (:unpaired (second appended))) "with no flip between holds and owed to keep"))))
 
 ;; Watched (75 of 590 design runs; ws-20261104-fd9b8f, ws-20261117-cbf398, ws-20261119-2dea50): a
 ;; claim whose evidence the build or the landing produces came back unchecked twice and was handed to

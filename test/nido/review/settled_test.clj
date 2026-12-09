@@ -966,15 +966,41 @@
     (testing "one judge twice is still a first reading"
       (is (true? (get-in (owed (at (owing 2 1 :judged-by codex) (owing 3 1 :judged-by codex)))
                          ["c1" :first-reading]))))
-    (testing "a later finding or unchecked reading leaves nothing to pair with"
+    (testing "a later finding, or an unchecked reading a tool failing or no reason left, leaves nothing to pair with"
       (is (= {} (owed (at (owing 2 1) (decision 3 1 :findings [{:claim-id "c1"}])))))
-      (is (= {} (owed (at (owing 2 1) (decision 3 1 :unchecked [{:id "c1" :reason "r"}]))))))
+      (is (= {} (owed (at (owing 2 1) (decision 3 1 :unchecked [{:id "c1" :reason "r" :tool-failure true}])))))
+      (is (= {} (owed (at (owing 2 1) (decision 3 1 :unchecked [{:id "c1" :reason ""}]))))))
     (testing "nor does one at another tree, citing nothing, over reworded text or a retracted record"
       (is (= {} (owed (at (owing 2 1 :code-identity "tree-b")))))
       (is (= {} (owed (at (owing 2 1 :owed-at {})))))
       (is (= {} (let [d (design 5 [] (assoc c1 :property "reworded"))]
                   (settled/owed-readings [one] d tree-a d))))
       (is (= {} (owed (assoc one :retractions [{:seq 4 :retracts {:seq 1}}])))))))
+
+(deftest a-design-claim-left-unchecked-for-a-reason-pairs-with-an-owed-ruling
+  ;; Watched (design-loop-9998c8bd): a claim only the deployed change can show was left unchecked
+  ;; by one reviewer and ruled owed by the other, alternately, for six rounds, and never paired.
+  (let [d     (design 5 [] c1)
+        at    (fn [& js] (ledger :designs [(design 1 [] c1)] :decisions js))
+        owed  (fn [l] (settled/owed-readings [l] d tree-a d))
+        shrug (fn [n who] (decision n 1 :judged-by who
+                                    :unchecked [{:id "c1" :reason "only the deployed service shows it"}]))
+        first? (fn [l] (get-in (owed l) ["c1" :first-reading]))]
+    (is (= {"c1" {:ws-id "ws-1" :seq 2 :judged-by codex :unchecked true :first-reading true}}
+           (owed (at (shrug 2 codex))))
+        "it stands to be paired, marked as the unchecked reading it is")
+    (testing "after an independent owed ruling or one like it, it is the second reading"
+      (is (nil? (first? (at (owing 2 1 :judged-by claude) (shrug 3 codex)))))
+      (is (nil? (first? (at (shrug 2 claude) (shrug 3 codex))))))
+    (testing "and an owed ruling after it is the second reading"
+      (is (nil? (first? (at (shrug 2 codex) (owing 3 1 :judged-by claude))))))
+    (testing "but not after a confirmation, nor by the same judge"
+      (is (true? (first? (at (decision 2 1 :confirmed ["c1"] :checked-at {"c1" ["src/a.clj:1"]}
+                                       :judged-by claude)
+                             (shrug 3 codex)))))
+      (is (true? (first? (at (owing 2 1 :judged-by codex) (shrug 3 codex))))))
+    (testing "and it settles nothing"
+      (is (= {} (settled/settled [(at (owing 2 1 :judged-by claude) (shrug 3 codex))] d tree-a))))))
 
 (deftest an-owed-ruling-answers-an-earlier-runs-finding
   ;; Watched: four judges held the same claims owed, and each was shown the same five findings

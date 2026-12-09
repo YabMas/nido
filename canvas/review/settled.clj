@@ -147,7 +147,8 @@
      :delegates [subjects]})
   (Operation owed-readings
     "The subjects whose latest judgement at the key `settled` uses ruled them owed, with where that
-     was read, over a record nobody retracted — each marked when it is still a first reading. Never
+     was read, or left a design's claim unchecked as `owed-unchecked` reads it, over a record nobody
+     retracted — each marked when it is still a first reading. Never
      settled: always put to the judge, and only what an independent judge's reading, in this run or
      a later one, pairs with. Pure."
     {:signature [:=> [:catn [:ledgers [:maybe [:vector :map]]] [:record :map] [:reading :map]
@@ -179,6 +180,11 @@
     "The ids a judgement confirmed and said where it read — the only confirmations that count.
      Pure."
     {:signature [:=> [:catn [:judgement :map]] [:set :string]]})
+  (Operation owed-unchecked
+    "The ids a design decision left unchecked for a reason and not because a tool failed — of a
+     design, what only the built change can show, which an owed ruling says too, so such a reading
+     pairs with an independent owed one or one like it, never with a confirmation. Pure."
+    {:signature [:=> [:catn [:unchecked [:maybe [:sequential :any]]]] [:set :string]]})
   (Operation prior-findings
     "For each subject of a record of one kind, baseline or design, the newest finding against its
      id by a judgement of another run over a record of the same kind, at any content or key, that
