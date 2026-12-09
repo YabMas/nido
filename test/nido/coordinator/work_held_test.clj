@@ -256,6 +256,8 @@
           (tick)
           (workstream/close! :p a :done)
           (work/hold! {:sweep? false})
+          ;; Seeded as the sweep seeds it; a list refresh makes no first build or seed.
+          (is (some #(= a (:ws-id %)) (:in-progress (work/grouped :p))) "seeded as the snapshot held it")
           (work/refresh-list! :p)
           (is (empty? (:in-progress (work/grouped :p)))
               "the snapshot is a starting point, held as any row is: its stamp moved"))))))

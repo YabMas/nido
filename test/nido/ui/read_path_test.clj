@@ -9,9 +9,11 @@
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.work :as work]
+   [nido.notion.client :as notion]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.test.fake-core :as fake-core]
@@ -366,3 +368,77 @@
         (is (contains? (:entries p) "w") "the covering workstream is held")
         (is (= ["w"] (map :ws-id (:rows p))) "and the bare row it covers is gone"))
       (finally (reset! model before)))))
+
+(def ^:private bare-page
+  "A Notion page as the API answers it, untriaged: no workstream covers it."
+  {:id         "01234567-89ab-cdef-0123-456789abcdef"
+   :url        "https://www.notion.so/bare"
+   :properties {"ID"          {:type "unique_id" :unique_id {:prefix "BR" :number 9}}
+                "Task result" {:type "title" :title [{:plain_text "Move Licences"}]}
+                "Status"      {:type "status" :status {:name "Needs verification"}}}})
+
+(deftest a-bare-row-s-start-triage-is-drawn-on-the-workstream-it-mints
+  ;; [acting-post-refreshes] for Start triage on a bare row, with no ref lookup stubbed: the act
+  ;; mints the workstream through the core's fire, its ref is the page's ID as normalise-page reads
+  ;; it, and the page fact's :br is that same value — so the act's refresh finds the workstream that
+  ;; now covers the page and the bare row leaves before the pending mark clears.
+  (with-held
+    (fn [_ _ _]
+      (let [page-id (:id bare-page)
+            facts   (notion-cache/pages-snapshot [(notion/normalise-page bare-page)])]
+        (with-redefs [notion-cache/project-page-facts (constantly facts)
+                      triggers/load-for-project       (fn [_] [{:name :triage-new :skill :triage-bug
+                                                                :session-profile :full
+                                                                :payload "Triage {{event/title}} {{event/url}}"}])
+                      nido.notion.views/facet-properties (constantly nil)
+                      notion/keychain-token           (constantly "token")
+                      notion/retrieve-page            (fn [_ _] bare-page)
+                      server/*run-resolve*            (fn [g] (g))]
+          (work/grouped :brian)
+          (is (some #(= page-id (:ws-id %)) (work/list-workstreams :brian)) "the page is a bare row")
+          (let [refresh  work/refresh-selected!
+                pending? (atom ::unseen)]
+            (with-redefs [work/refresh-selected! (fn [p id]
+                                                   (reset! pending? (contains? (dev/pending-resolve-keys) (str p "/" id)))
+                                                   (refresh p id))]
+              (server/handle-request {:request-method :post
+                                      :uri            (str "/workstreams/brian/" page-id "/gate/start-triage")
+                                      :body           (java.io.ByteArrayInputStream. (.getBytes "{}" "UTF-8"))}))
+            (is (true? @pending?) "the refresh is made while the act is still pending")
+            (is (nil? (dev/current-app-state (str "brian/" page-id))) "and the act settled"))
+          (let [minted (workstream/find-by-ref-id :brian "BR-9")
+                rows   (work/list-workstreams :brian)]
+            (is (some? minted) "the act minted the page's workstream")
+            (is (some #(= (:id minted) (:ws-id %)) rows) "the held rows draw it")
+            (is (not-any? #(= page-id (:ws-id %)) rows) "and the bare row it covers is gone")))))))
+
+(deftest a-selection-refresh-leaves-other-uncovered-pages-as-held
+  ;; [refresh-paths]: a selection refresh made on a bare row's page reaches that page's facts and
+  ;; the workstream covering it — no other watched page's bare row, and no other session's liveness.
+  (let [model  @#'work/model
+        before @model
+        e      (assoc (wind-entry "w" ["w-s"]) :page-id "pg" :covers #{"pg"} :row {:ws-id "w" :stage :triage})
+        p0     (#'work/index-project :brian {:order [] :facts {"pg" {:br "BR-1"} "other" {:br "BR-2"}}
+                                             :live #{"w-s" "x-s"} :entries {}})]
+    (try
+      (reset! model {:projects {"brian" p0}})
+      (with-redefs [notion-cache/project-page-facts     (constantly {"pg" {:br "BR-1"} "other" {:br "BR-2" :status "moved"}})
+                    work/live-session-names             (constantly #{})
+                    nido.coordinator.work/refresh-entry (fn [_ id e* _] (or e* (when (= "w" id) e)))
+                    workstream/ledger-stamp             (fn [_ id] (when (= "w" id) "s"))
+                    workstream/find-by-ref-id           (fn [_ br] (when (= "BR-1" br) {:id "w"}))]
+        (work/refresh-selected! :brian "pg"))
+      (let [p (get-in @model [:projects "brian"])]
+        (is (= #{"w" "other"} (set (map :ws-id (:rows p)))) "only the acted page's bare row leaves")
+        (is (= {:br "BR-2"} (get-in p [:facts "other"])) "another page's facts stay as held")
+        (is (= #{"x-s"} (:live p)) "only the covering workstream's own session is re-read"))
+      (finally (reset! model before)))))
+
+(deftest no-refresh-builds-a-project-s-rows
+  ;; [render-never-builds]: the first build is the sweep's. A feed delivery or an acting POST on a
+  ;; project not yet held makes no build on its own thread; the sweep's build reads the act.
+  (with-held
+    (fn [_ ws-id _]
+      (work/refresh-selected! :brian ws-id)
+      (work/refresh-list! :brian)
+      (is (not (work/held? :brian)) "neither refresh built brian's rows"))))

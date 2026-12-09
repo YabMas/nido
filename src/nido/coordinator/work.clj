@@ -2930,7 +2930,8 @@
    catch-up and the TUI board makes before it renders; no dashboard render makes it. Reaches
    every workstream not at rest, the rows whose own page's Notion facts moved and any workstream
    new to the core, and recomputes the ones whose stamp moved. At rest is settled history and finished review-loop
-   analyses; only the sweep reaches those. A no-op when this process holds nothing.
+   analyses; only the sweep reaches those. A no-op when this process does not hold `project`'s
+   rows yet: their first build is the sweep's, and it reads every workstream as it is then.
 
    A core that cannot be reached leaves the held rows as they were: it is down for seconds on
    every landing while a release swaps, and a surface refreshing then renders what it last read
@@ -2940,9 +2941,8 @@
   ([] (doseq [[pname _] (project/list-projects)]
         (try (refresh-list! pname) (catch Throwable _ nil))))
   ([project]
-   (when (holding?)
+   (when (held? project)
      (try
-       (held-project project)
        (swap-project! project (fn [pr p] (refresh-project pr p :list)))
        (catch clojure.lang.ExceptionInfo e
          (when-not (= :unreachable (:core (ex-data e))) (throw e))))
@@ -2953,10 +2953,10 @@
   "The selection refresh: that workstream's row alone, against its own page's facts; every other
    row stays as held. The feed makes one for each workstream a core commit changes, and a
    dashboard POST that acted on a workstream makes one of it; no render does. A no-op when this
-   process holds nothing."
+   process does not hold `project`'s rows yet: their first build is the sweep's, made on its
+   thread, so no feed delivery or POST waits on it."
   [project ws-id]
-  (when (holding?)
-    (held-project project)
+  (when (held? project)
     (swap-project! project (fn [pr p] (refresh-one pr p ws-id)))
     nil))
 
@@ -3806,7 +3806,9 @@
     (let [ref (resolve-ref project ws-id (notion/keychain-token))]
       (if (:error ref)
         {:decision :unresolved :error (:error ref)}
-        (case (open-fire! {:project project :trigger t :payload ref})
+        ;; The dashboard names the project by its URL segment, a string; the fire mints the
+        ;; page's workstream, whose record holds the project as a keyword.
+        (case (open-fire! {:project (keyword (name project)) :trigger t :payload ref})
           :opened  {:decision :triaging}
           :running {:decision :already-in-flight}
           {:decision :unresolved :error :core-refused})))
