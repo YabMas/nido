@@ -1079,6 +1079,13 @@
               "the git worktree is pruned from its repository")
           (is (not (fs/exists? (fs/path parent ".nido" "homes" "mothership" "run-checkouts" "x" "r1")))))))))
 
+(defn- ended-pid
+  "The pid of a process that has run and exited."
+  []
+  (let [p (.start (ProcessBuilder. ^java.util.List ["true"]))]
+    (.waitFor p)
+    (.pid p)))
+
 (deftest export-then-import-carries-a-clutch-to-another-machine
   (with-parent
     (fn [parent]
@@ -1103,7 +1110,9 @@
         (put-file! h "core" "images" "ab" (str "binary " src-dir))
         (put-file! h "sessions" "nido" "s1" "CLAUDE.md" "pinned to the source")
         (put-file! h "core" "releases" "r" "x" "a release")
-        (put-file! h "core" "turns" "t" "pid" "123")
+        ;; A turn's pid record whose process has ended: a fixed pid such as 123 is whatever the host
+        ;; runs under it, and export rightly refuses a home a live process runs out of.
+        (put-file! h "core" "turns" "t" "pid" (str (ended-pid)))
         (put-file! h "desk" "desk.edn" "{:person :elsewhere}")
         (put-file! h "secrets" "nido-notion" "tok")
         (put-file! h "run-checkouts" "w" ".git" "gitdir: /elsewhere")
