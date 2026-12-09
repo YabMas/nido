@@ -466,11 +466,11 @@
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:record :map] [:guard :map]]
                  [:maybe :string]]})
   (Operation design-drift-refusal
-    "drift-refusal of a design amendment against the newest design, the declaration's listing and
-     each Claim's statement as the amender launched over it. For the amend dry-run. No record is a
-     canvas-only amendment: the newest design unchanged."
+    "drift-refusal of a design amendment against the newest design, each Claim's statement as the
+     amender launched over it and as the canvas text holds it now. For the amend dry-run, which
+     asks fukan nothing. No record is a canvas-only amendment: the newest design unchanged."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:record [:maybe :map]]
-                      [:listing DeclaredElements] [:declared-before [:map-of :string :string]]
+                      [:declared-before [:map-of :string :string]]
                       [:now [:map-of :string :string]]]
                  [:maybe :string]]})
   (Operation canvas-digest

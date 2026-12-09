@@ -3100,30 +3100,25 @@
                   ws/entries-of (fn [_ _ kind] (case kind :blocker [{:seq 2} {:seq 5}] []))]
       (is (= [5] (mapv :seq (#'t/unanswered-blockers :brian "ws-1")))))))
 
-(deftest the-amend-dry-run-answers-whether-the-canvas-loads
-  ;; The incident's amender ran the dry-run over a canvas that did not load and was told `ok`.
-  (let [f (str (fs/create-temp-file {:suffix ".edn"}))]
+(deftest the-amend-dry-run-asks-fukan-nothing
+  ;; review-analysis-ff557ebf/1.0: the dry-run's listing outlasted the amender's shell (killed at
+  ;; 5m, then 10m) in 5 of 19 amend rounds, and the round's canvas gate lists after it anyway.
+  (let [f (str (fs/create-temp-file {:suffix ".edn"}))
+        g (str (fs/create-temp-file {:suffix ".edn"}))]
     (spit f (pr-str {:record {:format :design}}))
+    (spit g (pr-str {:scope {} :findings [] :declared-before {}}))
     (try
       (with-redefs [record/amendment-refusal (constantly nil)
-                    nido.design.check/design-of (fn [_ _] {:spec-dirs ["canvas"]})]
-        (doseq [[reading says] {{:status :undecidable :cause :load-failure
-                                 :error "canvas namespace canvas.review.core does not load: authors 2 instances"}
-                                "canvas.review.core does not load"
-                                {:status :undecidable :cause :timeout :limit-ms 180000
-                                 :error "did not finish"}
-                                "did not finish within 180s"}]
-          (with-redefs [record/canvas-reading (fn [& _] reading)]
-            (let [out (with-out-str
-                        (is (= 1 (t/amend-check* {:project "nido" :ws-id "ws-1" :kind "design"
-                                                  :file f :worktree "/w"}))))]
-              (is (str/includes? out says)))))
-        (with-redefs [record/canvas-reading (fn [& _] {:status :listed :elements []})]
-          (is (= 0 (t/amend-check* {:project "nido" :ws-id "ws-1" :kind "design" :file f :worktree "/w"}))))
-        (testing "a baseline amender writes no canvas, and its dry-run reads none"
-          (with-redefs [record/canvas-reading (fn [& _] (throw (ex-info "read" {})))]
-            (is (= 0 (t/amend-check* {:project "nido" :ws-id "ws-1" :kind "baseline" :file f :worktree "/w"}))))))
-      (finally (fs/delete-if-exists f)))))
+                    record/design-guard-refusal (constantly nil)
+                    record/design-drift-refusal (constantly nil)
+                    record/declared-claim-statements (fn [_ _] {})
+                    nido.design.check/design-of (fn [_ _] {:spec-dirs ["canvas"]})
+                    record/canvas-reading (fn [& _] (throw (ex-info "listed" {})))
+                    nido.design.check/elements (fn [& _] (throw (ex-info "listed" {})))]
+        (doseq [kind ["design" "baseline"]]
+          (is (= 0 (t/amend-check* {:project "nido" :ws-id "ws-1" :kind kind :file f :worktree "/w" :guard g}))
+              (str "a " kind " answer is checked without a listing"))))
+      (finally (fs/delete-if-exists f) (fs/delete-if-exists g)))))
 
 (deftest the-amend-dry-run-holds-the-answer-to-the-gates-that-decide
   ;; Watched (ws-20261016-3b762c, ws-20261017-c46036, ws-20261018-16ba3c): the dry-run said ok and
@@ -3137,7 +3132,6 @@
     (spit g (pr-str {:scope {:held ["keyed"]} :findings [] :declared-before {"keyed" "as it was"}}))
     (try
       (with-redefs [record/amendment-refusal (constantly nil)
-                    record/canvas-reading (fn [& _] {:status :listed :elements []})
                     nido.design.check/design-of (fn [_ _] {:spec-dirs ["canvas"]})
                     record/declared-claim-statements (fn [_ _] {"keyed" "as it was"})]
         (with-redefs [record/design-guard-refusal (fn [_ _ _ guard]
@@ -3146,7 +3140,7 @@
           (is (str/includes? (check 1) "it changes [keyed]")
               "the round's question scope reaches the guard, which refuses as the append would"))
         (with-redefs [record/design-guard-refusal (constantly nil)
-                      record/design-drift-refusal (fn [_ _ _ _ before now]
+                      record/design-drift-refusal (fn [_ _ _ before now]
                                                     (when (= before now) "a claim here and its Claim disagree"))]
           (is (str/includes? (check 1) "disagree")
               "a claim apart from its declaration is refused before the round pays for it"))
@@ -3166,7 +3160,6 @@
     (spit g (pr-str {:scope {} :findings [] :declared-before {} :canvas-before {"canvas/a.clj" 1}}))
     (try
       (with-redefs [nido.design.check/design-of (fn [_ _] {:spec-dirs ["canvas"]})
-                    record/canvas-reading (fn [& _] {:status :listed :elements []})
                     record/declared-claim-statements (fn [_ _] {})]
         (with-redefs [record/canvas-digest (fn [_ _] {"canvas/a.clj" 1})]
           (is (str/includes? (check 2) "nothing to check") "no record and an unmoved declaration"))
@@ -3175,9 +3168,7 @@
             (is (str/includes? (check 1) "disagree")
                 "held, against the record as it stands, to its claims agreeing with the declaration"))
           (with-redefs [record/design-drift-refusal (constantly nil)]
-            (is (str/includes? (check 0) "keeps the canvas edit")))
-          (with-redefs [record/canvas-reading (fn [& _] {:status :undecidable :cause :load-failure :error "boom"})]
-            (is (str/includes? (check 1) "no longer loads")))))
+            (is (str/includes? (check 0) "keeps the canvas edit")))))
       (finally (fs/delete-if-exists f) (fs/delete-if-exists g)))))
 
 (deftest a-resurvey-that-named-nothing-says-none-was-named

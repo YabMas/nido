@@ -3685,6 +3685,19 @@
                        "Bring canvas/ to the granted statement")
         "on a claim a grant holds, the finding names the repair the grant allows")))
 
+;; review-analysis-ff557ebf/1.0: the dry-run reads each Claim off the canvas text, never a listing.
+(deftest the-dry-run-finds-drift-from-the-canvas-text-alone
+  (let [moved (restating asked-design "sent-upright" "a sent image is upright, always")]
+    (with-redefs [record/newest-design (fn [_ _] asked-design)
+                  record/answered      (fn [& _] nil)
+                  design-check/elements (fn [& _] (throw (ex-info "listed" {})))]
+      (is (str/includes? (str (record/design-drift-refusal :nido "ws-1" moved {"sent-upright" "a sent image is upright"}
+                                                           {"sent-upright" "a sent image is upright"}))
+                         "mirrored word for word in its Claim's docstring")
+          "a changed claim its Claim does not state is refused")
+      (is (nil? (record/design-drift-refusal :nido "ws-1" moved {} {"sent-upright" "a sent image is upright, always"}))
+          "a changed claim its Claim states is taken"))))
+
 ;; Watched (ws-20261013-9d71b9): a cold second reading recommended :amend over the first reading's
 ;; :ask, and the amender narrowed the asked claims — the repair decided the scope question R1 asked.
 (deftest an-amend-over-a-standing-ask-holds-the-amender-to-the-asked-claims

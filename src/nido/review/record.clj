@@ -7347,8 +7347,7 @@
   (when check-cmd
     (str "CHECK IT BEFORE YOU FINISH. Once the file is written, run\n\n  " check-cmd "\n\n"
          "It makes every check the append will make, with the citation the loop will set,\n"
-         "and writes nothing. It prints what the ledger would refuse; repair that and run\n"
-         "it again until it prints ok.\n\n")))
+         "and writes nothing. It prints what the ledger would refuse; repair what it names.\n\n")))
 
 (defn- sound-rewrite-rules
   "What makes an amender's rewrite of a refuted claim true beyond the one counterexample it was
@@ -13505,19 +13504,25 @@
                                                :intent (discover-intent [project ws-id] prev)})
                      scope))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :map] :DeclaredElements
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :map]
                              [:map-of :string :string] [:map-of :string :string]]
                         [:maybe :string]]}
   design-drift-refusal
-  "`drift-refusal` of the design amendment `record` against the newest design, the declaration
-   `listing` reads and `declared-before`, each Claim's statement as the amender launched over it
-   (`declared-statements`), with `now` that of the working copy. For the amender's dry-run. A nil
-   `record` is a canvas-only amendment: the newest design unchanged."
-  [project ws-id record listing declared-before now]
+  "`drift-refusal` of the design amendment `record` against the newest design, with
+   `declared-before`, each Claim's statement as the amender launched over it
+   (`declared-statements`), and `now` that of the working copy. For the amender's dry-run, which
+   asks fukan nothing: the Claims are read off the canvas text as `now` holds them, so a
+   declaration that would not load or list is the round's canvas gate to refuse. A nil `record`
+   is a canvas-only amendment: the newest design unchanged."
+  [project ws-id record declared-before now]
   (let [prev    (newest-design project ws-id)
         answers (try (answered project ws-id prev) (catch Exception _ nil))
         touched (into #{} (filter #(not= (get declared-before %) (get now %)))
-                      (into (set (keys declared-before)) (keys now)))]
+                      (into (set (keys declared-before)) (keys now)))
+        listing {:status   :listed
+                 :elements (mapv (fn [[id statement]]
+                                   {:id id :name id :sort :Claim :declaration id :doc statement})
+                                 now)}]
     (when prev
       (drift-refusal prev (or record prev) listing touched (grant-held (:grant-holds answers) prev)))))
 
@@ -13690,8 +13695,7 @@
 (defn ^{:malli/schema [:=> [:cat :DeclaredElements] [:maybe :string]]}
   canvas-refusal
   "Why the declaration a `canvas-reading` read cannot stand beside an amendment, said to the
-   amender who wrote it — or nil when it lists. The same text the round re-asks with and the
-   dry-run refuses with, so the amender is told one thing either way."
+   amender who wrote it — or nil when it lists. The text the round re-asks with."
   [{:keys [status cause error limit-ms retried?]}]
   (case status
     :listed nil

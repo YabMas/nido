@@ -3348,19 +3348,18 @@
   amend-check*
   "Dry-run an amender's answer file against the ledger it will be appended to: 0 and `ok` when the
    append would take its :record, 1 and the refusal when it would not, 2 when there is neither a
-   record nor a declaration edit to check. Writes nothing.
+   record nor a declaration edit to check. Writes nothing, and asks fukan nothing: whether the
+   declaration loads and lists is the round's canvas gate to say after the amender answers, and a
+   listing can outlast the amender's shell.
 
-   A :design answer in a modelled project is also refused when the declaration in `worktree` (the
-   cwd, which is where an amender runs it) does not list — a namespace that does not load, or a
-   listing that did not finish — with the refusal the round's own gate would give, so the amender
-   learns of a canvas it broke before it answers rather than after. Given the round's `guard`
-   file, a :design answer is held as well to the guards the round's append applies
-   (`record/design-guard-refusal`) and, where the declaration lists, to its claims agreeing with
-   their declarations (`record/design-drift-refusal`) — the gates that decide, not a weaker one.
+   Given the round's `guard` file, a :design answer is held as well to the guards the round's
+   append applies (`record/design-guard-refusal`) and to its claims agreeing with their Claims as
+   the canvas text under `worktree` (the cwd, which is where an amender runs it) declares them
+   (`record/design-drift-refusal`).
 
    A :design answer with no :record over a declaration that moved since the round wrote `guard`
    (its `:canvas-before`) is a canvas-only amendment, which the round keeps over the newest design
-   unchanged: it is held to the same declaration gates, with that design as the record."
+   unchanged: it is held to the same drift guard, with that design as the record."
   [{:keys [project ws-id kind file worktree guard]}]
   (let [answer   (try (edn/read-string (slurp (str file))) (catch Exception _ nil))
         guard    (when guard (try (edn/read-string (slurp (str guard))) (catch Exception _ nil)))
@@ -3368,19 +3367,18 @@
         kind     (keyword (name kind))
         worktree (str (or worktree (System/getProperty "user.dir")))
         design   (when (= :design kind) (design-check/design-of project worktree))
-        listing  (delay (record/canvas-reading project worktree nil))
+        drift    (fn [r]
+                   (record/design-drift-refusal
+                    project (str ws-id) r (or (:declared-before guard) {})
+                    (record/declared-claim-statements worktree (vec (:spec-dirs design)))))
         canvas-only? (and answer (nil? (:record answer)) design (:canvas-before guard)
                           (not= (:canvas-before guard)
                                 (record/canvas-digest worktree (vec (:spec-dirs design)))))]
     (cond
       canvas-only?
-      (if-let [refusal (or (record/canvas-refusal @listing)
-                           (when (= :listed (:status @listing))
-                             (record/design-drift-refusal
-                              project (str ws-id) nil @listing (or (:declared-before guard) {})
-                              (record/declared-claim-statements worktree (vec (:spec-dirs design))))))]
+      (if-let [refusal (drift nil)]
         (do (println (str "refused — " refusal)) 1)
-        (do (println (str "ok — no :record: the declaration lists and agrees with the record as it"
+        (do (println (str "ok — no :record: the declaration's Claims agree with the record as it"
                           " stands, so the round keeps the canvas edit as your answer"))
             0))
 
@@ -3392,12 +3390,8 @@
                                 project (str ws-id) r
                                 (assoc (select-keys guard [:scope :findings])
                                        :standing (keep #(some-> (:id %) str) (:standing-ask answer)))))
-                             (when design
-                               (record/canvas-refusal @listing))
-                             (when (and design guard (= :listed (:status @listing)))
-                               (record/design-drift-refusal
-                                project (str ws-id) r @listing (or (:declared-before guard) {})
-                                (record/declared-claim-statements worktree (vec (:spec-dirs design))))))]
+                             (when (and design guard)
+                               (drift r)))]
           (do (println (str "refused — " refusal)) 1)
           (do (println "ok — the ledger would take this record") 0)))
 

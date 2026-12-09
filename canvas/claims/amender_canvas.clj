@@ -9,8 +9,7 @@
             [canvas.core.provision :refer [core-provision]]
             [canvas.design.check :refer [design-check elements]]
             [canvas.review.passes :refer [amender-trespass]]
-            [canvas.review.record :refer [review-record]]
-            [canvas.tasks.nido-review :refer [amend-check*]]))
+            [canvas.review.record :refer [review-record]]))
 
 (Claim broken-canvas-never-appended
   "This claim speaks only of a design round that moved a path under the declaration's spec-dirs, over a declaration that listed at the round's tree before the amender ran. Such a round appends its amendment only if design-check's element listing at the working copy after the amender's writes is :listed. The duplicate-operation case is covered by nido.review.record-test/a-duplicate-operation-is-refused-and-put-back. In that test the amender adds a second (Operation …) form whose name clashes with an existing one in the same canvas namespace. The test fails on today's code, which appends the amendment and leaves the broken canvas, and passes after the change, with no amendment appended and the canvas loading."
@@ -39,10 +38,6 @@
 (Claim load-error-names-its-cause
   "When a listing fails because a canvas namespace does not load, the error design-check hands its caller names the namespace and form that does not load (for a duplicate, that the module authors two instances of one name), not only the first namespace whose load failed."
   {:about [design-check] :evidence "test"})
-
-(Claim dry-run-answers-loading
-  "The amend dry-run a design amender is given refuses (exit 1) when the working copy's declaration does not list, whether a namespace fails to load or the listing times out, with the same cause the round's gate would give, besides answering whether the ledger would take the record."
-  {:about [amend-check*] :evidence "round"})
 
 (Claim held-turns-write-only-the-declaration
   "While code-held answers :design-not-cleared, every unit turn starts with :read-only? set, plus :writable as the declaration dirs its session's :up recorded. Its file-editing tools are admitted for a path under one of those dirs and denied for every other path inside its working copy. A session that recorded none (an unmodelled project, or one provisioned before this change) is held exactly as today. code-held still reads only the activation, design, clearance and retraction entries, and no grant bears on it."
