@@ -32,19 +32,6 @@
        (sort-by #(.getName ^File %))
        reverse))
 
-(defn- floats-as-doubles
-  "`x` with every Float in it the double it is `=` to — a Float prints as the shortest decimal of
-   its own precision, which reads back as another double; the double reads back `=` to it."
-  [x]
-  (cond
-    (instance? Float x) (double x)
-    (record? x)         x
-    (map-entry? x)      (mapv floats-as-doubles x)
-    (map? x)            (into (empty x) (map (fn [[k v]] [(floats-as-doubles k) (floats-as-doubles v)])) x)
-    (seq? x)            (apply list (map floats-as-doubles x))
-    (coll? x)           (into (empty x) (map floats-as-doubles) x)
-    :else               x))
-
 (defn- printed [x]
   (binding [*print-length* nil *print-level* nil *print-meta* false *print-namespace-maps* false]
     (pr-str x)))
@@ -57,7 +44,7 @@
    does not read back `=` to it: what a snapshot holds is kept only if reading it gives it back.
    Throws ex-info carrying the rule :unrepresentable and the relations whose state does not."
   [^File dir ^String name data]
-  (let [data (floats-as-doubles data)
+  (let [data (log/floats-as-doubles data)
         s (printed data)]
     (when-not (reads-back? data s)
       (let [rels (vec (for [[rel groups] (get-in data [:state :rels])

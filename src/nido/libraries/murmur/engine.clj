@@ -182,12 +182,13 @@
 (defn- rows->out
   "The rows a derivation returned, by row key; a row outside its group, two at one key, or one the
    client's canonical serialization does not write faithfully (`client/representable?` — a
-   record, say), fails."
+   record, say), fails. Each row is kept with its Floats as doubles (`log/floats-as-doubles`)."
   [{:keys [key group]} gkey rows]
   (reduce (fn [out row]
             (when-not (and (map? row) (client/representable? row))
               (fail! :shape (str "a derivation returned " (pr-str row) ", not a row of plain values")))
-            (let [k (mapv row key)]
+            (let [row (log/floats-as-doubles row)
+                  k (mapv row key)]
               (when-not (= gkey (mapv row group))
                 (fail! :row-outside-group (str "a derivation of the group " (pr-str gkey) " returned a row of "
                                                (pr-str (mapv row group)))))
@@ -224,13 +225,13 @@
                           (when-not (and (coll? ks) (every? #(and (vector? %) (= (count key) (count %))) ks))
                             (fail! :shape (str "a fold's :touches answered " (pr-str ks) " for " (pr-str row)
                                                ", not a collection of output keys over " key)))
-                          ks)))
+                          (map log/floats-as-doubles ks))))
           rows)
     (if (seq rows) #{(mapv (zipmap group gkey) key)} #{})))
 
 (defn- extracted
   "The row :extract answered at the output key `k`, checked: nil, or a row of plain values whose
-   key is `k` and which lies in the group `gkey`."
+   key is `k` and which lies in the group `gkey`, with its Floats as doubles (`log/floats-as-doubles`)."
   [{:keys [key group]} gkey k row]
   (when (some? row)
     (when-not (and (map? row) (client/representable? row))
@@ -241,7 +242,7 @@
     (when-not (= gkey (mapv row group))
       (fail! :row-outside-group (str "a derivation of the group " (pr-str gkey) " returned a row of "
                                      (pr-str (mapv row group))))))
-  row)
+  (log/floats-as-doubles row))
 
 (defn- extract-at
   "The fold group `g`'s output at each of the keys `ks`, key to row — nil where it answers none,
@@ -623,6 +624,7 @@
    policies, and still does not maintain `rel`."
   [engine v rel where]
    (let [{:keys [vocab policies state]} v
+         where (log/floats-as-doubles where)
          pos (:pos state)
          plan (get-in vocab [:plans rel])]
      (cond
@@ -661,6 +663,7 @@
   {:pin (fn [] (value engine))
    :locate (fn [v rel k]
              (let [{:keys [vocab state]} v
+                   k (log/floats-as-doubles k)
                    {:keys [group key] :as plan} (get-in vocab [:plans rel])]
                (if (or (nil? plan) (not (and (vector? k) (= (count k) (count key)))))
                  {:failed {:pos (:pos state) :rel rel :rule :unknown-relation
@@ -670,7 +673,7 @@
                    (cond
                      (:failed r) r
                      (not (contains? (:ok r) k)) {:absent k}
-                     :else {:gkey (mapv gm group) :row (get (:ok r) k)})))))
+                     :else {:gkey (mapv gm group) :key k :row (get (:ok r) k)})))))
    :rerun (fn [v rel gkey record]
             (let [{:keys [vocab state]} v
                   plan (get-in vocab [:plans rel])]

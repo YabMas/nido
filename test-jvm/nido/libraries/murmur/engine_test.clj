@@ -206,6 +206,22 @@
     (tx! w {:op :retract :rel :unit :key ["a"]})
     (is (= {} (rows w :g)))))
 
+(deftest a-float-and-the-double-it-equals-are-one-key
+  ;; Nine groups and more, so the index and group maps hash their keys rather than compare them.
+  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :string :g :number}}}
+                                  :derived {:t {:group-by {:from :m :by [:g] :agg {:n :count}}}}}))
+        w (fresh v {})
+        batch (fn [] (let [e (engine/engine {:log (:log w) :vocab v})] (engine/batch! e) (:ok (engine/read-rel e :t))))]
+    (apply tx! w (for [i (range 10)] {:op :assert :rel :m :key [(str i)] :row {:g (+ 0.5 i)}}))
+    (tx! w {:op :assert :rel :m :key ["f"] :row {:g (float 1.5)}})
+    (is (= {:g 1.5 :n 2} (get (rows w :t) [1.5])) "the Float joins the Double's group")
+    (is (= 10 (count (rows w :t))))
+    (is (= (batch) (rows w :t)) "as recomputing the log gives")
+    (is (= {[1.5] {:g 1.5 :n 2}} (rows w :t {:g (float 1.5)})) "a slice asked for by a Float")
+    (is (contains? (:ok (trace/explain (:engine w) :t [(float 1.5)])) :from) "explained at a Float key")
+    (tx! w {:op :retract :rel :m :key ["f"]})
+    (is (= {:g 1.5 :n 1} (get (rows w :t) [1.5])) "and leaves it on retraction")))
+
 (deftest a-sum-retracts-exactly
   (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :string :g :string :x :number}}}
                                   :derived {:t {:group-by {:from :m :by [:g] :agg {:sum [:sum :x]}}}}}))

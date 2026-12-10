@@ -85,6 +85,8 @@
 
 (defn- check-base! [rel {:keys [key attrs append-only] :as decl}]
   (when-not (map? decl) (refuse :shape rel (str "the base relation " rel " is declared by a map")))
+  (when (contains? decl :support)
+    (refuse :support-unbuilt rel (str rel " declares :support; per-tuple support traces are not built in v0.1")))
   (when-not (and (attrs? key) (seq key))
     (refuse :shape rel (str "the base relation " rel "'s :key is a non-empty vector of attributes")))
   (when-not (and (map? attrs) (every? keyword? (keys attrs)))

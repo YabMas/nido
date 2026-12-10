@@ -25,7 +25,8 @@
    publishes only whole positions and the server publishes a step only after the engine has
    applied it."
   (:require [nido.libraries.murmur.client :as client]
-            [nido.libraries.murmur.engine :as engine])
+            [nido.libraries.murmur.engine :as engine]
+            [nido.libraries.murmur.log :as log])
   (:import (java.util.concurrent ArrayBlockingQueue Semaphore TimeUnit)))
 
 (def ^:private defaults {:retain 1024 :digest-every 16 :queue 256 :max-builds 4})
@@ -41,7 +42,7 @@
   ([eng opts]
    (let [o (merge defaults opts)
          s {:engine eng :opts o :lock (Object.)
-            :subs (atom {}) :history (atom []) :inflight (atom {}) :ids (atom 0)
+            :subs (atom {}) :history (atom clojure.lang.PersistentQueue/EMPTY) :inflight (atom {}) :ids (atom 0)
             :since (atom {})
             :builds (Semaphore. (int (:max-builds o)))}]
      (locking (:lock eng) (sync-since! s (engine/value eng)))
@@ -166,7 +167,8 @@
           applied (vec (or (:ok r) (:applied r)))
           {:keys [retain]} (:opts server)]
       (when (seq applied)
-        (swap! (:history server) #(vec (take-last retain (into % applied))))
+        ;; A queue, so a step costs the deltas it adds and drops, never a walk of what is retained.
+        (swap! (:history server) #(loop [q (into % applied)] (if (< retain (count q)) (recur (pop q)) q)))
         (doseq [sub (vals @(:subs server))]
           (deliver! server sub applied v)))
       r)))
@@ -219,6 +221,8 @@
   [server rel {:keys [where from] :or {where {} from :now}}]
   (keep-maintained! server rel)
   (let [eng (:engine server)
+        ;; One identity for a slice however its Floats were written, so identical requests coalesce.
+        where (log/floats-as-doubles where)
         id (swap! (:ids server) inc)
         sub {:id id :rel rel :where where
              :queue (ArrayBlockingQueue. (int (inc (get-in server [:opts :queue]))))

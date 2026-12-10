@@ -94,6 +94,9 @@
          (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn `fns/summary :support true
                                             :reads {:u {:rel :unit :bounded 1}}}}}))
       "per-tuple support is the seam v0.1 refuses")
+  (is (= {:refused :support-unbuilt :rel :unit}
+         (refusal {:base (assoc-in base [:unit :support] true)}))
+      "a base declaration carrying :support is refused as a derived one is")
   (is (= {:refused :unknown-relation :rel :f}
          (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn `fns/summary :reads {:u {:rel :nope :bounded 1}}}}})))
   (is (= :cycle

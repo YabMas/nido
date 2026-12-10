@@ -63,7 +63,7 @@
       (:failed found) found
       (:absent found) found
       :else
-      (let [{:keys [gkey row]} found
+      (let [{:keys [gkey row] k :key} found
             read (atom {})
             run (rerun v rel gkey (fn [read-name rows] (swap! read assoc read-name rows) rows))]
         (cond

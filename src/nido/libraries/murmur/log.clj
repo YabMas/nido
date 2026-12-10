@@ -42,6 +42,23 @@
 ;; ---------------------------------------------------------------------------------------------
 ;; Parsing a change
 
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  floats-as-doubles
+  "`x` with every Float in it the double it is `=` to. A Float is `=` to that double yet hashes
+   apart from it, so where both could stand as a map or set key — an index, a group, a row key —
+   they would be two keys; and every store the log and the engine keep (SQLite, a snapshot) reads
+   a Float back as the double. Every row entering the engine, from the log or from a derivation,
+   is taken through this, so a value has one identity whether or not it was ever written down."
+  [x]
+  (cond
+    (instance? Float x) (double x)
+    (record? x)         x
+    (map-entry? x)      (mapv floats-as-doubles x)
+    (map? x)            (into (empty x) (map (fn [[k v]] [(floats-as-doubles k) (floats-as-doubles v)])) x)
+    (seq? x)            (apply list (map floats-as-doubles x))
+    (coll? x)           (into (empty x) (map floats-as-doubles) x)
+    :else               x))
+
 (defn- refuse [rel rule why] (throw (ex-info why {:murmur/rel rel :murmur/rule rule})))
 
 (defn- declared-type-holds? [blobs t v]
@@ -102,7 +119,7 @@
         (doseq [[a v] (map vector key-attrs key)]
           (when (and (contains? row a) (not= (get row a) v))
             (refuse rel :key-mismatch (str rel "'s row holds " a " " (pr-str (get row a)) " under the key " (pr-str key)))))
-        {:op :assert :rel rel :key key :row (merge row (zipmap key-attrs key))}))))
+        {:op :assert :rel rel :key key :row (floats-as-doubles (merge row (zipmap key-attrs key)))}))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Storage: memory
@@ -114,7 +131,10 @@
                (swap! txs conj {:pos pos :changes changes})
                (swap! held into (keep #(when (= :assert (:op %)) [(:rel %) (:key %)]) changes)))
      :read   (fn [from limit]
-               (cond->> (drop from @txs) limit (take limit) true vec))
+               (let [v @txs n (count v)
+                     start (min (max from 0) n)
+                     end (if limit (min n (+ start (max limit 0))) n)]
+                 (subvec v start end)))
      :held?  (fn [rel k] (contains? @held [rel k]))
      :last   (fn [] (count @txs))
      :close  (fn [] nil)}))

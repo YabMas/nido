@@ -143,7 +143,11 @@
     {:signature [:=> [:catn [:path :string] [:vocab :map] [:opts [:? :map]]] :map]})
   (Operation close!
     "Release the log's storage."
-    {:signature [:=> [:catn [:log :map]] :nil]}))
+    {:signature [:=> [:catn [:log :map]] :nil]})
+  (Operation floats-as-doubles
+    "A value with every Float in it the double it is = to, so it has one identity as a map or set
+     key; the log keeps every row so, and the engine every row a derivation answers."
+    {:signature [:=> [:catn [:x :any]] :any]}))
 
 (Module murmur-blob
   "Content-addressed blobs.
