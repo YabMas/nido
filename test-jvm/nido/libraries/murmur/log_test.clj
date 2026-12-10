@@ -94,6 +94,7 @@
           (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [k] :row {:x 1}}]))))))))))
 
 (defrecord K [a])
+(defrecord Y [y])
 
 (deftest a-value-canonical-would-not-keep-is-refused
   (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :map :y :any}}}}))]
@@ -107,7 +108,14 @@
       (testing "a symbol or keyword that prints as another value, which would collapse two keys into one"
         (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a (symbol "nil")}] :row {}}])))))
         (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y (keyword "a b")}}]))))))
+      (testing "a row that is itself a record of plain values"
+        (is (= :shape (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row (->Y 2)}])))))
+        (is (empty? (log/read-from lg 0)) "and nothing was appended"))
       (is (= {:ok 1} (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y [1 #{"x"} {:z nil}]}}])))
+      (testing "a row is kept as its canonical form reads back: what either log gives back is the same value"
+        (is (= {:ok 2} (log/append! lg [{:op :assert :rel :m :key [{:a 2}] :row {:y (sorted-set 3 1)}}])))
+        (is (= #{1 3} (get-in (first (log/read-from lg 1)) [:changes 0 :row :y])))
+        (is (not (sorted? (get-in (first (log/read-from lg 1)) [:changes 0 :row :y])))))
       (log/close! lg))))
 
 (deftest a-blob-is-written-whole-whatever-a-write-takes

@@ -221,8 +221,12 @@
   [server rel {:keys [where from] :or {where {} from :now}}]
   (keep-maintained! server rel)
   (let [eng (:engine server)
-        ;; One identity for a slice however its Floats were written, so identical requests coalesce.
-        where (log/floats-as-doubles where)
+        ;; One identity for a slice however it was written, so identical requests coalesce; a slice
+        ;; with none is refused here, before a snapshot or a resume could serve it.
+        where (or (log/admitted where)
+                  (let [f {:pos (get-in (engine/value eng) [:state :pos]) :rel rel :rule :shape
+                           :why (str "the slice " (pr-str where) " is not a map of attributes to plain values")}]
+                    (throw (ex-info (:why f) {:failure f}))))
         id (swap! (:ids server) inc)
         sub {:id id :rel rel :where where
              :queue (ArrayBlockingQueue. (int (inc (get-in server [:opts :queue]))))

@@ -182,12 +182,12 @@
 (defn- rows->out
   "The rows a derivation returned, by row key; a row outside its group, two at one key, or one the
    client's canonical serialization does not write faithfully (`client/representable?` — a
-   record, say), fails. Each row is kept with its Floats as doubles (`log/floats-as-doubles`)."
+   record, say), fails. Each row is kept as `log/admitted` gives it."
   [{:keys [key group]} gkey rows]
-  (reduce (fn [out row]
-            (when-not (and (map? row) (client/representable? row))
-              (fail! :shape (str "a derivation returned " (pr-str row) ", not a row of plain values")))
-            (let [row (log/floats-as-doubles row)
+  (reduce (fn [out returned]
+            (let [row (when (map? returned) (log/admitted returned))
+                  _ (when-not (map? row)
+                      (fail! :shape (str "a derivation returned " (pr-str returned) ", not a row of plain values")))
                   k (mapv row key)]
               (when-not (= gkey (mapv row group))
                 (fail! :row-outside-group (str "a derivation of the group " (pr-str gkey) " returned a row of "
@@ -225,24 +225,28 @@
                           (when-not (and (coll? ks) (every? #(and (vector? %) (= (count key) (count %))) ks))
                             (fail! :shape (str "a fold's :touches answered " (pr-str ks) " for " (pr-str row)
                                                ", not a collection of output keys over " key)))
-                          (map log/floats-as-doubles ks))))
+                          (map (fn [k] (or (log/admitted k)
+                                           (fail! :shape (str "a fold's :touches answered " (pr-str k)
+                                                              ", not a key of plain values"))))
+                               ks))))
           rows)
     (if (seq rows) #{(mapv (zipmap group gkey) key)} #{})))
 
 (defn- extracted
   "The row :extract answered at the output key `k`, checked: nil, or a row of plain values whose
-   key is `k` and which lies in the group `gkey`, with its Floats as doubles (`log/floats-as-doubles`)."
+   key is `k` and which lies in the group `gkey`, as `log/admitted` gives it."
   [{:keys [key group]} gkey k row]
-  (when (some? row)
-    (when-not (and (map? row) (client/representable? row))
-      (fail! :shape (str "a fold's :extract returned " (pr-str row) ", not a row of plain values")))
-    (when-not (= k (mapv row key))
-      (fail! :extract-wrong-key (str "a fold's :extract at the key " (pr-str k) " returned a row at "
-                                     (pr-str (mapv row key)))))
-    (when-not (= gkey (mapv row group))
-      (fail! :row-outside-group (str "a derivation of the group " (pr-str gkey) " returned a row of "
-                                     (pr-str (mapv row group))))))
-  (log/floats-as-doubles row))
+  (let [row (when (some? row)
+              (or (when (map? row) (log/admitted row))
+                  (fail! :shape (str "a fold's :extract returned " (pr-str row) ", not a row of plain values"))))]
+    (when row
+      (when-not (= k (mapv row key))
+        (fail! :extract-wrong-key (str "a fold's :extract at the key " (pr-str k) " returned a row at "
+                                       (pr-str (mapv row key)))))
+      (when-not (= gkey (mapv row group))
+        (fail! :row-outside-group (str "a derivation of the group " (pr-str gkey) " returned a row of "
+                                       (pr-str (mapv row group))))))
+    row))
 
 (defn- extract-at
   "The fold group `g`'s output at each of the keys `ks`, key to row — nil where it answers none,
@@ -624,10 +628,14 @@
    policies, and still does not maintain `rel`."
   [engine v rel where]
    (let [{:keys [vocab policies state]} v
-         where (log/floats-as-doubles where)
+         asked where
+         where (log/admitted where)
          pos (:pos state)
          plan (get-in vocab [:plans rel])]
      (cond
+       (not (map? where))
+       {:failed {:pos pos :rel rel :rule :shape
+                 :why (str "the slice " (pr-str asked) " is not a map of attributes to plain values")}}
        (contains? (:base vocab) rel) {:ok (where-rows (get-in state [:base rel] {}) where)}
        (nil? plan) {:failed {:pos pos :rel rel :rule :unknown-relation :why (str "no relation " rel " is declared")}}
        (contains? (:maintained state) rel)
@@ -663,7 +671,7 @@
   {:pin (fn [] (value engine))
    :locate (fn [v rel k]
              (let [{:keys [vocab state]} v
-                   k (log/floats-as-doubles k)
+                   k (log/admitted k)
                    {:keys [group key] :as plan} (get-in vocab [:plans rel])]
                (if (or (nil? plan) (not (and (vector? k) (= (count k) (count key)))))
                  {:failed {:pos (:pos state) :rel rel :rule :unknown-relation

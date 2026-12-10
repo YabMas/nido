@@ -45,10 +45,9 @@
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   floats-as-doubles
   "`x` with every Float in it the double it is `=` to. A Float is `=` to that double yet hashes
-   apart from it, so where both could stand as a map or set key — an index, a group, a row key —
-   they would be two keys; and every store the log and the engine keep (SQLite, a snapshot) reads
-   a Float back as the double. Every row entering the engine, from the log or from a derivation,
-   is taken through this, so a value has one identity whether or not it was ever written down."
+   apart from it, and a snapshot reads a Float back as the double; a snapshot's state is taken
+   through this before it is written. What enters the engine is taken through `admitted`, which
+   does this and more."
   [x]
   (cond
     (instance? Float x) (double x)
@@ -58,6 +57,23 @@
     (seq? x)            (apply list (map floats-as-doubles x))
     (coll? x)           (into (empty x) (map floats-as-doubles) x)
     :else               x))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  admitted
+  "`x` as the engine may hold it — exactly the value its canonical serialization reads back as,
+   which is what SQLite or a snapshot gives back for it — or nil when that serialization does not
+   write it faithfully (`client/representable?`: a record at any depth, a NaN, …). So a Float
+   becomes the double it is `=` to, a sorted collection the plain one, metadata is dropped, and
+   whatever entered the engine has one identity whichever store it went through. Every value a
+   caller or a derivation hands the engine — a row the log keeps or a derivation answers, a key
+   :touches names, a key explain is asked for, a slice a read or a subscription asks for — is
+   taken through this, and refused where it answers nil."
+  [x]
+  (try
+    (let [s (client/canonical x)
+          y (edn/read-string s)]
+      (when (and (= x y) (= s (client/canonical y))) y))
+    (catch Exception _ nil)))
 
 (defn- refuse [rel rule why] (throw (ex-info why {:murmur/rel rel :murmur/rule rule})))
 
@@ -107,7 +123,7 @@
       (when (= op :retract) (refuse rel :append-only (str rel " is append-only; a retract of " (pr-str key) " is refused")))
       (when (held? rel key) (refuse rel :append-only (str rel " is append-only and already holds " (pr-str key)))))
     (if (= op :retract)
-      {:op :retract :rel rel :key key}
+      {:op :retract :rel rel :key (admitted key)}
       (do
         (when-not (map? row) (refuse rel :shape (str "an assert to " rel " carries its row as a map")))
         (doseq [[a v] row]
@@ -119,7 +135,12 @@
         (doseq [[a v] (map vector key-attrs key)]
           (when (and (contains? row a) (not= (get row a) v))
             (refuse rel :key-mismatch (str rel "'s row holds " a " " (pr-str (get row a)) " under the key " (pr-str key)))))
-        {:op :assert :rel rel :key key :row (floats-as-doubles (merge row (zipmap key-attrs key)))}))))
+        ;; The row whole, not only its attribute values: a record holding plain values is refused.
+        (let [r (admitted (merge row (zipmap key-attrs key)))]
+          (when-not (map? r)
+            (refuse rel :shape (str "an assert to " rel " carries " (pr-str row)
+                                    ", which the log cannot keep as the plain map of values it is")))
+          {:op :assert :rel rel :key (admitted key) :row r})))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Storage: memory

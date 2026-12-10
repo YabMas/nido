@@ -145,8 +145,12 @@
     "Release the log's storage."
     {:signature [:=> [:catn [:log :map]] :nil]})
   (Operation floats-as-doubles
-    "A value with every Float in it the double it is = to, so it has one identity as a map or set
-     key; the log keeps every row so, and the engine every row a derivation answers."
+    "A value with every Float in it the double it is = to; a snapshot's state is written so."
+    {:signature [:=> [:catn [:x :any]] :any]})
+  (Operation admitted
+    "A value as its canonical serialization reads it back, or nil when that serialization does not
+     write it faithfully. Every row the log keeps or a derivation answers, and every key or slice a
+     caller asks the engine for, is taken through it, so it has one identity in every store."
     {:signature [:=> [:catn [:x :any]] :any]}))
 
 (Module murmur-blob
