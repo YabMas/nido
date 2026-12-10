@@ -1,7 +1,7 @@
 (ns nido.coordinator.view.queues
   "The factory's queues as a person reads them: every resource of the catalogue a Job holds or
    waits on, whether it is full, who holds it and for how long, who waits on it and since when, in
-   the order they will be admitted; the machine's memory gate beside them; and how long each JobType
+   the order they will be admitted; the machine's gate — its memory and its CPU — beside them; and how long each JobType
    has waited to start over a recent window, from the AccountingRows of the Jobs that ended in it.
 
    A pure read model over Record: it writes nothing."

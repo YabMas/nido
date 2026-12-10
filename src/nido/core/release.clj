@@ -345,8 +345,35 @@
   (loop [k k n 0]
     (if-let [p (and (< n 64) (get-in desired [k :parent]))] (recur p (inc n)) n)))
 
+(def ^:private measured-cpu-ms
+  "How long a JobType's measured CPU figure is kept before its rows are read again."
+  600000)
+
+(def ^:private measured-window-ms
+  "The span of AccountingRows a JobType's CPU figure is measured over: fourteen days."
+  (* 14 86400000))
+
+(defn- measured-cpu
+  "(fn [type]) -> the centicores a Job of `type` requests as its rows of the last fourteen days
+   measured it (`nido.core.job/cpu-request`) — never below its static figure — read through
+   `rows-of` (fn [from to]) at most once every `measured-cpu-ms` for every JobType at once. A read
+   that throws keeps the figures it had, and with none, the static figure stands."
+  [rows-of]
+  (let [cache (atom nil)]
+    (fn [type]
+      (let [now (System/currentTimeMillis)
+            {:keys [at by-type]} @cache]
+        (when (or (nil? at) (> (- now at) measured-cpu-ms))
+          (reset! cache {:at now
+                         :by-type (try (group-by :type (rows-of (- now measured-window-ms) now))
+                                       (catch Throwable t
+                                         (log "reading the rows CPU is measured from failed:" (.getMessage t))
+                                         by-type))}))
+        (:amount ((requiring-resolve 'nido.core.job/cpu-request) type (vec (get (:by-type @cache) type))))))))
+
 (defn- machine-port
-  "The dispatcher's machine port over the machine's memory gate (platform-admission): `:hold!`
+  "The dispatcher's machine port over the machine's gate (platform-admission), for each Job's
+   memory and CPU as one start: `:hold!`
    takes a lease at once or answers that it cannot — once per key, a key already held answering
    held, and nested only in the lease of the Job that owns it, never in another this process holds — and `:sync!` keeps exactly the leases the Jobs
    running now hold, covering the members of each one's Enclosure so what they use is netted off
@@ -354,29 +381,37 @@
    admitted, whose lease ended with that core — has one taken for it, nested as `:hold!` nests,
    so what it uses is on the gate again; where the gate cannot admit it at once, the next sync
    asks again. A lease taken is kept a minute before it is first seen held, while the
-   admission it was taken for commits. Leases end with this process."
-  []
+   admission it was taken for commits. Leases end with this process. A start's CPU is the
+   centicores its Job requests — as declared where its opener declared them, else raised to what
+   `cpu-of` (fn [type]) measured its JobType at."
+  [cpu-of]
   (let [req     #(requiring-resolve %)
         leases  (atom {})
         grace   60000
         cover-ms 30000
         ;; Nested only in the lease of the Job that owns it, never in whatever lease this process
         ;; happens to hold: independent Jobs reserve side by side.
-        take!   (fn [k kind parent]
+        take!   (fn [k {:keys [kind parent cpu type declared?]}]
                   (let [nest (some-> parent (@leases) :lease :id)
+                        cpu  (cond
+                               (nil? cpu) nil
+                               declared?  cpu
+                               :else      (max cpu (or (try (cpu-of type) (catch Throwable _ nil)) 0)))
                         r ((req 'nido.platform.admission/try-admit!) kind
-                           (cond-> {:nest? false} nest (assoc :nested-in nest)))]
+                           (cond-> {:nest? false}
+                             nest (assoc :nested-in nest)
+                             cpu  (assoc :cpu cpu)))]
                     (when-not (or (:starved r) (:refused r))
                       (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}))
                     r))]
-    {:hold! (fn [k kind & [parent]]
+    {:hold! (fn [k {:keys [kind] :as start}]
               (if (contains? @leases k)
                 ;; Dispatched again before its admission was published: the lease it took holds.
                 true
-                (let [r (take! k kind parent)]
+                (let [r (take! k start)]
                   (cond
                     (:starved r) false
-                    (:refused r) (do (log "no measured cost for" kind "- its Jobs are not gated on memory") true)
+                    (:refused r) (do (log "no measured cost for" kind "- its Jobs are not gated on memory or CPU") true)
                     :else        true))))
      :sync! (fn [desired]
               (let [now (System/currentTimeMillis)]
@@ -386,9 +421,8 @@
                   (try ((req 'nido.platform.admission/release!) lease)
                        (catch Throwable t (log "releasing a memory lease failed:" (.getMessage t)))))
                 (doseq [k (sort-by #(parent-depth desired %) (keys desired))
-                        :let [{:keys [kind parent]} (get desired k)]
                         :when (not (contains? @leases k))]
-                  (try (take! k kind parent)
+                  (try (take! k (get desired k))
                        (catch Throwable t (log "taking a running Job's memory lease failed:" (.getMessage t)))))
                 (doseq [[k {:keys [enclosure]}] desired
                         :let [{:keys [lease covered-at]} (get @leases k)]
@@ -483,7 +517,7 @@
                    :default-executor ((req 'nido.executor.registry/default-executor))})
           buffer ((req 'nido.core.buffer/start)
                   {:submit submit :wake-cap (or wake-cap 4)
-                   :machine (machine-port)
+                   :machine (machine-port (measured-cpu #((req 'nido.core.store/accounting) s %1 %2)))
                    :spec-fn ((req 'nido.core.buffer/conductor-spec-fn)
                              ;; No :src: the conductor's tools speak this daemon's wire, so they run
                              ;; from the release it loaded, as the executor's hook and ask tool do —

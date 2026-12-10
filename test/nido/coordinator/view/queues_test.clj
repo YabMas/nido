@@ -80,3 +80,22 @@
       (is (< (str/index-of html "a-1") (str/index-of html "#1") (str/index-of html "b-1"))
           "the holder, then the first waiter")
       (is (str/includes? html "No Job ended in the window.")))))
+
+(deftest the-page-shows-the-cpu-each-job-asks-and-the-gate-s-cpu
+  (with-redefs [record/now      (constantly {:queues [{:resource "cpu" :machine-scope? true
+                                                       :holders [{:ws "p/w" :job "f-1" :type :fukan-check :by :job
+                                                                  :since 0 :amount 300}]
+                                                       :waiting [{:ws "p/w" :job "t-1" :type :test-suite :position 1
+                                                                  :state :starved :since 0 :amount 1300}]}]
+                                             :gate {:measured? true :available-bytes 0 :pressure 0.0
+                                                    :cpu {:capacity 1300 :load 5660 :reserved 300}
+                                                    :leases [{:id "L1" :kind :agent-run :first-measurement? false
+                                                              :cost-bytes 1 :holder 7 :covers #{} :nested-in nil
+                                                              :cpu 300}]
+                                                    :waiters []}})
+                accounting/rows (constantly {:rows []})]
+    (let [html (views/queues-fragment (view/read-at 60000))]
+      (is (str/includes? html "machine-scope · the machine"))
+      (is (str/includes? html "running · 3.0 cores"))
+      (is (str/includes? html "starved · 13.0 cores"))
+      (is (str/includes? html "CPU · capacity 13.0 cores · load 56.6 cores · reserved 3.0 cores")))))

@@ -161,3 +161,14 @@
     (is (= :session (:type row)))
     (is (= "nido/s" (:session row)))
     (is (= 9 (:running-ms row)))))
+
+(deftest the-cpu-request-is-raised-by-five-partial-peaks-never-lowered
+  (let [row (fn [v] {:usage {:cpu-pct {:value v :partial true}}})]
+    (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check [])) "its JobType's static figure")
+    (is (= {:resource "cpu" :amount 100} (job/cpu-request "review-judge" [])) "any other type: one core")
+    (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check (mapv row [900 900 900 900])))
+        "four readings are too few")
+    (is (= {:resource "cpu" :amount 384} (job/cpu-request :fukan-check (mapv row (range 290 390))))
+        "the 95th percentile of the peaks, partial as every macOS reading is")
+    (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check (mapv row [10 20 30 40 50])))
+        "readings below the static figure never lower it: a partial peak is a lower bound")))

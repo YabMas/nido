@@ -1,6 +1,6 @@
 (ns canvas.platform.admission
-  "Self-spec: `nido.platform.admission` — the host-wide memory admission gate every process
-   starting memory-heavy work takes a lease from.
+  "Self-spec: `nido.platform.admission` — the host-wide admission gate for the machine's memory
+   and cores, which every process starting heavy work takes a lease from.
 
    In Platform so that every band that starts work (Core's turns, Session's bring-ups, Design's
    fukan readings) may reach it without reaching the core."
@@ -28,46 +28,52 @@
    a kind with no cost yet, which reserves nothing because of that tag. What a costed lease still
    owes is derived
    from these and the live resident size of what it covers, never stored; a process covered by a
-   lease nested in it is netted off that nested lease alone.
+   lease nested in it is netted off that nested lease alone. Either may carry :cpu, the
+   centicores it requested (none: it reserves no CPU), and a nested one :excess, what of that it
+   took beyond its parent's unspent CPU when it was admitted.
 
    HIDES nothing — a value."
   [:or
    [:map [:id :string] [:kind :keyword] [:cost-bytes :int] [:first-measurement? [:= false]]
-    [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]]
+    [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]
+    [:cpu {:optional true} :int] [:excess {:optional true} :int]]
    [:map {:closed true} [:id :string] [:kind :keyword] [:first-measurement? [:= true]]
-    [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]]])
+    [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]
+    [:cpu {:optional true} :int] [:excess {:optional true} :int]]])
 
 (Kind Waiter
-  "One start waiting to be admitted: its kind, priority, arrival, the process waiting, and the
-   lease it is nested in when it was started from inside one. Its place in line is nested before
-   not nested, then priority, then arrival.
+  "One start waiting to be admitted: its kind, priority, arrival, the process waiting, the lease it
+   is nested in when it was started from inside one, and the CPU it requests where it requests
+   any. Its place in line is nested before not nested, then priority, then arrival.
 
    HIDES nothing — a value."
   [:map [:kind :keyword] [:priority :int] [:arrival :int] [:holder :int]
-   [:nested-in [:maybe :string]]])
+   [:nested-in [:maybe :string]] [:cpu {:optional true} :int]])
 
-(Kind GateStatus
-  "The gate now: measured, carrying both readings, or unmeasured, naming exactly the readings it
-   could not take — each named reading absent, each reading taken present.
+(Kind GateCpu
+  "The gate's CPU now, in centicores (100 is one core): the capacity starts are admitted into — the
+   host's cores less one — the 1-minute load average, nil where it could not be read, and what the
+   live leases reserve.
 
    HIDES nothing — a value."
-  [:or
-   [:map [:measured? [:= true]] [:pressure :double] [:available-bytes :int]
-    [:leases [:vector Lease]] [:waiters [:vector Waiter]]]
-   [:map [:measured? [:= false]] [:unmeasured [:= #{:memory}]]
-    [:pressure :double] [:available-bytes :nil]
-    [:leases [:vector Lease]] [:waiters [:vector Waiter]]]
-   [:map [:measured? [:= false]] [:unmeasured [:= #{:pressure}]]
-    [:pressure :nil] [:available-bytes :int]
-    [:leases [:vector Lease]] [:waiters [:vector Waiter]]]
-   [:map [:measured? [:= false]] [:unmeasured [:= #{:memory :pressure}]]
-    [:pressure :nil] [:available-bytes :nil]
-    [:leases [:vector Lease]] [:waiters [:vector Waiter]]]])
+  [:map [:capacity :int] [:load [:maybe :int]] [:reserved :int]])
+
+(Kind GateStatus
+  "The gate now: measured, carrying every reading, or unmeasured, naming exactly the readings it
+   could not take (:memory, :pressure, :load) — each named reading nil, each reading taken present;
+   with its CPU, its live leases and its waiters in the order they will be admitted.
+
+   HIDES nothing — a value."
+  [:map [:measured? :boolean]
+   [:unmeasured {:optional true} [:set [:enum :memory :pressure :load]]]
+   [:pressure [:maybe :double]] [:available-bytes [:maybe :int]] [:cpu GateCpu]
+   [:leases [:vector Lease]] [:waiters [:vector Waiter]]])
 
 (Module platform-admission
-  "Decides whether a start may take the machine's memory now, and nothing else: clutch-scope
+  "Decides whether a start may take the machine's memory and the CPU it requests now, and nothing
+   else: clutch-scope
    capacity, and so whether a Job is dispatched, is the core's dispatcher's, which asks try-admit!
-   for a Job's machine-scope memory Request [whole-request-admission]. Every separately admitted
+   for a Job's machine-scope memory and CPU Requests as one start [whole-request-admission]. Every separately admitted
    start — a Job's Attempt, or a start a verb asks admission for — runs as an allocation: on a
    host that places (Linux), a cgroup of its own whose first process is the start's wrapper,
    holding capacity exactly while that cgroup holds a process; where nothing places (macOS), while
@@ -76,6 +82,14 @@
    memory pressure is at or below its threshold and MemAvailable, less what each admitted live
    allocation's request still exceeds its cgroup's current memory by, covers its kind's request
    plus a declared headroom. A kind's request is its cost-table entry, else its allocation's cap.
+   A start's CPU request (centicores, clamped to the capacity — the host's cores less one) is
+   decided in the same decision: a start not nested in a live allocation is admitted while the
+   larger of what the live allocations reserve and the 1-minute load average, plus its request,
+   fits the capacity, or whatever they read while nothing reserves CPU; a nested start draws on
+   its parent's unspent CPU first and its excess is judged on the load alone — with the excesses
+   admitted in the last minute, which the load cannot show yet — and admitted whatever the load
+   while no allocation admitted with an excess is live, so neither kind of start can wait on the
+   other forever [cpu-admission]. A start requesting no CPU is never held on it.
    Waiters go strictly by class (person, unit, background), then arrival. A helper process started
    inside an allocation — a bounded call, or any process of its tree that is no Job — is never
    admitted again: it runs in that allocation. A Job opened from inside an allocation is no
@@ -93,25 +107,27 @@
    current memory are read off cgroups or processes, the admission arithmetic, the pressure
    readings and thresholds, the class order, and how a process learns it is inside an
    allocation."
-  {:child [JobCost Lease Waiter GateStatus]}
+  {:child [JobCost Lease Waiter GateCpu GateStatus]}
   (Operation darwin-reading
-    "The memory reading macOS gives, from the output of one sysctl of hw.memsize,
-     kern.memorystatus_level and kern.memorystatus_vm_pressure_level: available bytes as the
-     kernel's own free percentage of physical memory, and its pressure level put on the gate's
-     PSI scale — normal 0.0, warn or critical 100.0. Each nil where its line is missing."
+    "The reading macOS gives, from the output of one sysctl of hw.memsize,
+     kern.memorystatus_level, kern.memorystatus_vm_pressure_level and vm.loadavg: available bytes
+     as the kernel's own free percentage of physical memory, its pressure level put on the gate's
+     PSI scale — normal 0.0, warn or critical 100.0 — and the 1-minute load average. Each nil
+     where its line is missing."
     {:signature [:=> [:catn [:text :string]]
-                 [:map [:available-bytes [:maybe :int]] [:pressure [:maybe :double]]]]})
+                 [:map [:available-bytes [:maybe :int]] [:pressure [:maybe :double]]
+                  [:load [:maybe :double]]]]})
   (Operation admit!
     "Wait until a start of `kind` is admitted, then return its lease; a kind with no measured
      cost is refused at once, unless the start is the cost bench's first measurement of it."
-    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int]]]]
+    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]]]]
                  [:or Lease [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]})
   (Operation try-admit!
     "A start of `kind` admitted now or not at all: its lease when the gate admits it at once, else
      that it is starved and why, nothing of it left behind — what the core's dispatcher asks for a
-     Job's machine-scope memory Request, so it keeps the Job Starved rather than waiting
+     Job's machine-scope memory and CPU Requests, as one start, so it keeps the Job Starved rather than waiting
      [whole-request-admission]."
-    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int]]]]
+    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]]]]
                  [:or Lease [:map [:starved :string]]
                   [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]})
   (Operation with-first-measurement
@@ -171,5 +187,6 @@
      out. Nothing that admits, orders or ends work reads it."
     {:signature [:=> [:catn [:from :int] [:to :int]] [:vector :map]]})
   (Operation status
-    "The gate now: measured, or naming the readings it could not take."
+    "The gate now: measured, or naming the readings it could not take, with its CPU's capacity,
+     load and reservations."
     {:signature [:=> [:catn] GateStatus]}))

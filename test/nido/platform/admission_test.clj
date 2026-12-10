@@ -45,7 +45,7 @@
 (use-fixtures :each
   (fn [f]
     (let [d (fs/create-temp-dir {:prefix "nido-admission-test"})]
-      (reset! reading {:available-bytes (* 64 GiB) :pressure 0.0 :processes []})
+      (reset! reading {:available-bytes (* 64 GiB) :pressure 0.0 :processes [] :load 0.0 :cores 14})
       (reset! root (fs/path d "admission"))
       (try
         (with-redefs-fn {#'admission/*root*            (fn [] @root)
@@ -373,8 +373,14 @@
 
 (deftest only-a-gate-of-its-own-takes-a-declared-reading
   (let [declared (pr-str {:available-bytes (* 2 GiB) :pressure 0})]
-    (is (= {:available-bytes (* 2 GiB) :pressure 0.0 :processes nil}
-           (#'admission/declared-reading "/tmp/gate-of-its-own" declared)))
+    (is (= {:available-bytes (* 2 GiB) :pressure 0.0 :processes nil :load 0.0
+            :cores (.availableProcessors (Runtime/getRuntime))}
+           (#'admission/declared-reading "/tmp/gate-of-its-own" declared))
+        "no load declared is none, and the cores are this host's")
+    (is (= {:load 3.5 :cores 4}
+           (select-keys (#'admission/declared-reading "/tmp/gate-of-its-own"
+                                                      (pr-str {:available-bytes 1 :pressure 0 :load 3.5 :cores 4}))
+                        [:load :cores])))
     (is (nil? (#'admission/declared-reading "/tmp/nido-admission" declared))
         "the machine-wide gate always reads the host: a variable never admits what it would hold")
     (is (nil? (#'admission/declared-reading "/tmp/../tmp/nido-admission" declared))
@@ -575,14 +581,17 @@
 
 (deftest macos-memorystatus-is-read-on-the-gates-scales
   (testing "available is the kernel's free percentage of physical memory"
-    (is (= {:available-bytes (quot (* 48 GiB 87) 100) :pressure 0.0}
+    (is (= {:available-bytes (quot (* 48 GiB 87) 100) :pressure 0.0 :load nil}
            (admission/darwin-reading (str (* 48 GiB) "\n87\n1\n")))))
+  (testing "the load is the 1-minute figure of vm.loadavg"
+    (is (= 12.13 (:load (admission/darwin-reading (str (* 48 GiB) "\n87\n1\n{ 12.13 15.02 25.84 }\n"))))))
   (testing "a warn or critical level is over any threshold; normal is none"
     (is (= 100.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n20\n2\n")))))
     (is (= 100.0 (:pressure (admission/darwin-reading (str (* 48 GiB) "\n5\n4\n"))))))
   (testing "a line it cannot read is that reading untaken, never a guess"
-    (is (= {:available-bytes nil :pressure nil} (admission/darwin-reading "")))
-    (is (= {:available-bytes nil :pressure 0.0} (admission/darwin-reading (str (* 48 GiB) "\nx\n1\n"))))
+    (is (= {:available-bytes nil :pressure nil :load nil} (admission/darwin-reading "")))
+    (is (= {:available-bytes nil :pressure 0.0 :load nil} (admission/darwin-reading (str (* 48 GiB) "\nx\n1\n"))))
+    (is (nil? (:load (admission/darwin-reading (str (* 48 GiB) "\n87\n1\nbusy\n")))))
     (is (nil? (:pressure (admission/darwin-reading (str (* 48 GiB) "\n87\n3\n")))))))
 
 (deftest on-macos-the-live-gate-is-measured
@@ -638,3 +647,135 @@
         (is (:id lease) "admitted")
         (is (str/includes? (str err) "could not log the admission of light"))
         (admission/release! lease)))))
+
+;; ── CPU ──────────────────────────────────────────────────────────────────────
+;; The fixture's host has 14 cores: a capacity of 1300 centicores, one core kept back. Every
+;; start here stands in for another process's (`admit-async`), so none is nested in a lease this
+;; thread holds unless it names one.
+
+(deftest the-cpu-capacity-is-the-hosts-cores-less-one
+  (is (= {:capacity 1300 :load 0 :reserved 0} (:cpu (admission/status))))
+  (swap! reading assoc :cores 1)
+  (is (= 100 (get-in (admission/status) [:cpu :capacity])) "never less than one core"))
+
+(deftest a-start-is-held-while-its-cpu-does-not-fit-what-leases-reserve
+  (let [a @(admit-async :light {:cpu 800})
+        b (admit-async :light {:cpu 800})]
+    (is (= 800 (get-in (admission/status) [:cpu :reserved])))
+    (is (not (settles? b 300)) "800 reserved and 800 asked is past 1300")
+    (admission/release! a)
+    (is (settles? b 2000) "admitted once the reservation ends")
+    (is (= 800 (:cpu @b)))
+    (admission/release! @b)))
+
+(deftest the-live-load-holds-a-start-back-beside-the-reservations
+  (let [a @(admit-async :light {:cpu 100})]
+    (swap! reading assoc :load 12.5)
+    (let [b (admit-async :light {:cpu 200})]
+      (is (not (settles? b 300)) "a load of 1250 leaves no room for 200, though 100 is reserved")
+      (swap! reading assoc :load 2.0)
+      (is (settles? b 2000) "admitted once the load falls")
+      (admission/release! @b))
+    (admission/release! a)))
+
+(deftest with-no-cpu-reserved-one-start-is-admitted-whatever-the-load
+  (swap! reading assoc :load 50.0)
+  (let [a @(admit-async :light {:cpu 5000})]
+    (is (= 5000 (:cpu a)) "a request past the capacity is kept as asked")
+    (is (= 1300 (get-in (admission/status) [:cpu :reserved])) "and reserves the capacity, no more")
+    (let [b (admit-async :light {:cpu 100})]
+      (is (not (settles? b 300)) "once one reserves, the load and the reservation hold the next")
+      (admission/release! a)
+      (is (settles? b 2000) "a stalled line moves as soon as nothing reserves")
+      (admission/release! @b))))
+
+(deftest a-start-requesting-no-cpu-is-never-held-on-it
+  (swap! reading assoc :load 50.0)
+  (let [a @(admit-async :light {:cpu 1300})
+        b (admit-async :light {})]
+    (is (settles? b 2000))
+    (is (nil? (:cpu @b)))
+    (admission/release! @b)
+    (admission/release! a)))
+
+(deftest an-unread-load-waives-only-its-own-condition-for-a-start-requesting-cpu
+  (swap! reading assoc :load nil)
+  (let [a @(admit-async :light {:cpu 100})
+        err (java.io.StringWriter.)
+        b (binding [*err* err] @(admit-async :light {:cpu 100}))]
+    (is (str/includes? (str err) "could not read load"))
+    (is (= #{:load} (:unmeasured (admission/status))))
+    (let [c (admit-async :light {:cpu 1200})]
+      (is (not (settles? c 300)) "the reservations still hold it")
+      (future-cancel c))
+    (admission/release! b)
+    (admission/release! a)))
+
+(deftest a-nested-start-draws-on-its-parents-unspent-cpu-first
+  (let [parent @(admit-async :light {:cpu 400})]
+    (swap! reading assoc :load 50.0)
+    (let [child (admit-async :light {:cpu 300 :nested-in (:id parent)})]
+      (is (settles? child 2000) "300 of the parent's 400: no excess, admitted whatever the load")
+      (is (nil? (:excess @child)))
+      (is (= 400 (get-in (admission/status) [:cpu :reserved])) "the pair reserves the parent's 400")
+      (admission/release! @child))
+    (admission/release! parent)))
+
+(deftest a-nested-excess-is-judged-on-the-load-never-on-reservations
+  (with-redefs-fn {#'admission/excess-lag-ms 0}
+    (fn []
+      (let [p1 @(admit-async :light {:cpu 600})
+            p2 @(admit-async :light {:cpu 600})
+            c1 (admit-async :light {:cpu 1300 :nested-in (:id p1)})]
+        (is (settles? c1 2000))
+        (is (= 700 (:excess @c1)) "it takes 700 beyond its parent's 600")
+        (is (= 1900 (get-in (admission/status) [:cpu :reserved]))
+            "and its excess counts in what the leases reserve")
+        (swap! reading assoc :load 1.0)
+        (let [c2 (admit-async :light {:cpu 1300 :nested-in (:id p2)})]
+          (is (settles? c2 2000) "1900 reserved, yet a load of 100 leaves room for its 700")
+          (let [plain (admit-async :light {:cpu 100})]
+            (is (not (settles? plain 300)) "a start not nested is held by the reservations")
+            (future-cancel plain))
+          (admission/release! @c2))
+        (admission/release! @c1)
+        (admission/release! p2)
+        (admission/release! p1)))))
+
+(deftest two-parents-each-waiting-on-a-nested-start-both-see-it-admitted
+  ;; Each parent holds 600 and waits on a child asking the whole machine: by reservations the two
+  ;; children would hold each other back forever. The first is admitted while no excess runs;
+  ;; the second, asked at once, is held only by the excess just admitted, and admitted once that
+  ;; one ends — and, under a load that never falls, by the exemption alone.
+  (let [p1 @(admit-async :light {:cpu 600})
+        p2 @(admit-async :light {:cpu 600})
+        _  (swap! reading assoc :load 50.0)
+        c1 (admit-async :light {:cpu 1300 :nested-in (:id p1)})]
+    (is (settles? c1 2000) "admitted whatever the load: no excess runs")
+    (let [c2 (admit-async :light {:cpu 1300 :nested-in (:id p2)})]
+      (is (not (settles? c2 300)) "held while the first excess runs under a load of 5000")
+      (admission/release! @c1)
+      (is (settles? c2 2000) "admitted once it ends, the load as high as ever")
+      (admission/release! @c2))
+    (admission/release! p2)
+    (admission/release! p1)))
+
+(deftest a-burst-of-nested-excesses-is-held-until-the-load-can-show-them
+  (let [p1 @(admit-async :light {:cpu 100})
+        p2 @(admit-async :light {:cpu 100})
+        c1 (admit-async :light {:cpu 900 :nested-in (:id p1)})]
+    (is (settles? c1 2000))
+    (let [c2 (admit-async :light {:cpu 900 :nested-in (:id p2)})]
+      (is (not (settles? c2 300))
+          "the load still reads 0, but the 800 admitted a moment ago leave no room for 800 more")
+      (future-cancel c2))
+    (admission/release! @c1)
+    (admission/release! p2)
+    (admission/release! p1)))
+
+(deftest the-log-and-the-lease-carry-the-cpu
+  (let [t0 (System/currentTimeMillis)
+        l  @(admit-async :light {:cpu 250})]
+    (is (= [250] (mapv :cpu (:leases (admission/status)))))
+    (is (= 250 (:cpu (last (admission/admissions (- t0 1000) (+ (System/currentTimeMillis) 1000))))))
+    (admission/release! l)))

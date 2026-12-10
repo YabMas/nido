@@ -506,6 +506,9 @@
      :err-file       where stderr goes, copied from the Attempt's record once it ends
      :env            extra environment, under the adapter's
      :caps           caps of its :job Enclosure over the class's own (`nido.platform.enclosure/make`)
+     :cpu            the centicores (100 is one core) it requests of the machine, for a command
+                     that knows its own parallelism — a test suite its shards; absent, its
+                     JobType's figure
      :or-operator?   with no :owner and run in no Job, open it under its clutch's :operator Owner
                      — what a person's verb does
      :quiet?         a command's output is not echoed (it is read back from :out-file)
@@ -564,7 +567,8 @@
                                                              {:agent agent :log-path log-path})}
                                               ;; the review loop it is part of, which its row is
                                               ;; attributed by
-                                              loop-launch (assoc :review (select-keys loop-launch [:loop :round :role :attempt]))))]
+                                              loop-launch (assoc :review (select-keys loop-launch [:loop :round :role :attempt]))
+                                              (pos-int? (:cpu call)) (assoc :cpu (:cpu call))))]
               (or (not-reached opened)
                   (let [ended (volatile! false)
                         end!  (fn [outcome launched output & [m]]

@@ -2,7 +2,7 @@
   "The Job's rules, pure (the factory design, ws-20261205-0d3cbd): which transitions of the one
    JobState machine are legal and what each requires, whether a Job's Requests fit what the
    catalogue has free, which of its resources are exclusive, which Job clock has run out, a
-   JobType's memory Request from its measured rows, and the one AccountingRow a terminal Job, a
+   JobType's memory and CPU Requests from its measured rows, and the one AccountingRow a terminal Job, a
    downed Session or an operator day yields.
 
    Every Job type moves through the same machine. :pending is opened and not yet considered;
@@ -293,6 +293,33 @@
     {:resource "memory"
      :amount (if (>= (count peaks) min-measured)
                (nth peaks (dec (long (Math/ceil (* 0.95 (count peaks))))))
+               static)}))
+
+(def ^:private cpu-static
+  "The centicores (100 is one core) a Job of each JobType requests before its rows measure more:
+   about what one of its Attempts keeps busy, read off the partial peaks rows carried by 2026-12-10
+   — a fukan check's JVM about three cores, a test suite's shards four or more (a suite that knows
+   its shard count declares its own), an agent that edits and builds two. Any other JobType one."
+  {:fukan-check 300 :test-suite 400 :agent 200 :review-fixer 200})
+
+(def ^:private cpu-default 100)
+
+(defn ^{:malli/schema [:=> [:cat [:or :keyword :string] [:sequential :map]] :Request]}
+  cpu-request
+  "JobType `job-type`'s CPU Request, in centicores, given its AccountingRows of the last fourteen
+   days: its static figure (`cpu-static`), raised to the 95th-percentile (nearest rank) of the
+   `:usage :cpu-pct` its rows measured once five rows measured one — never lowered by them. Every
+   such reading is partial, the peak of a decaying average sampled now and then over a membership
+   reconstructed, so it is a lower bound on what the Job used: it may raise the request, never
+   take it below the static figure."
+  [job-type rows]
+  (let [static (get cpu-static (keyword job-type) cpu-default)
+        peaks  (->> rows
+                    (keep #(let [v (get-in % [:usage :cpu-pct :value])] (when (int? v) v)))
+                    sort vec)]
+    {:resource "cpu"
+     :amount (if (>= (count peaks) min-measured)
+               (max static (nth peaks (dec (long (Math/ceil (* 0.95 (count peaks)))))))
                static)}))
 
 (defn ^{:malli/schema [:=> [:cat :string [:vector :Owner] :map] :AccountingRow]}

@@ -1,8 +1,8 @@
 (ns nido.coordinator.record.queues
   "What waits now, and on what: the catalogue's resources as the core's dispatcher counts them —
    each with its capacity, the Jobs, units and streams holding it, and the Jobs waiting on it in the
-   order they will be admitted — and the machine's memory gate, which every clutch on the machine
-   shares and the core does not count.
+   order they will be admitted — and the machine's gate, its memory and its CPU, which every clutch
+   on the machine shares and the core does not count.
 
    HIDES that the catalogue is read through core-client from the streams the core's store holds a
    live Job or an open unit on, and the gate from Platform's lease files. A reader gets the two as

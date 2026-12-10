@@ -276,11 +276,25 @@
     (when-not refused envelope)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :boolean]} machine-scope?
-  "Whether Request `r` is of a machine-scope resource — the memory every agent Job requests —
-   held through Platform's cross-process gate, because several clutches share a machine, rather
-   than counted here."
+  "Whether Request `r` is of a machine-scope resource — the memory and the CPU every agent Job
+   requests — held through Platform's cross-process gate, because several clutches share a
+   machine, rather than counted here."
   [r]
-  (= "memory" (:resource r)))
+  (contains? #{"memory" "cpu"} (:resource r)))
+
+(defn- machine-start
+  "What Job `t` asks of the machine's gate as one start, deciding its memory and its CPU at once
+   [whole-request-admission]: {:kind :type}, with :cpu — the centicores it requests — and
+   :declared? where its opener declared them, so the machine port takes them as they are rather
+   than raising them to what its JobType measured. Nil for a Job with no machine-scope Request."
+  [t]
+  (let [rs  (filter machine-scope? (get-in t [:machine :requests]))
+        mem (some #(when (= "memory" (:resource %)) %) rs)
+        cpu (some #(when (= "cpu" (:resource %)) %) rs)]
+    (when (seq rs)
+      (cond-> {:kind (:kind mem :agent-run) :type (d/job-type t)}
+        (pos-int? (:amount cpu)) (assoc :cpu (:amount cpu))
+        (:declared? cpu)         (assoc :declared? true)))))
 
 (defn- lease-key
   "The key the machine port holds Job `t` of stream `ws`'s machine-scope Requests under: one per
@@ -291,20 +305,21 @@
 (declare parent-lease-key)
 
 (defn- machine-held
-  "{lease-key {:kind :parent :enclosure}} — the machine-scope Requests every admitted, running Job
-   of `states` holds now, with the lease key of the Job owning it (`parent-lease-key`), where one
-   does, and the Enclosure its Attempt's record names once committed, whose members the lease
-   covers. What the machine port keeps leased — taking again one it does not hold, a Job admitted
-   by a core before this one — and every other lease it holds it releases."
+  "{lease-key {:kind :type :cpu :declared? :parent :enclosure}} — the start every admitted, running
+   Job of `states` holds on the machine's gate now (`machine-start`), with the lease key of the
+   Job owning it (`parent-lease-key`), where one does, and the Enclosure its Attempt's record names
+   once committed, whose members the lease covers. What the machine port keeps leased — taking
+   again one it does not hold, a Job admitted by a core before this one — and every other lease it
+   holds it releases."
   [states]
   (into {}
         (for [[ws {:keys [state]}] states
               t (vals (:jobs state))
               :when (= :running (get-in t [:machine :state]))
-              r (get-in t [:machine :requests])
-              :when (machine-scope? r)
+              :let [start (machine-start t)]
+              :when start
               :let [parent (parent-lease-key states ws t)]]
-          [(lease-key ws t) (cond-> {:kind (:kind r :agent-run)}
+          [(lease-key ws t) (cond-> start
                               parent                  (assoc :parent parent)
                               (d/attempt-recorded? t) (assoc :enclosure (get-in t [:launch :enclosure])))])))
 
@@ -322,9 +337,9 @@
           (lease-key ws p))))))
 
 (defn- memory-waiting?
-  "Whether a Job of `states` waits with a machine-scope Request: what frees the machine's memory —
-   another clutch's lease ending, a host's pressure easing — commits nothing here, so the
-   dispatcher asks again on a timer while one waits."
+  "Whether a Job of `states` waits with a machine-scope Request: what frees the machine's memory
+   or cores — another clutch's lease ending, a host's pressure or load easing — commits nothing
+   here, so the dispatcher asks again on a timer while one waits."
   [states]
   (some (fn [{:keys [state]}]
           (some #(and (#{:pending :starved} (get-in % [:machine :state]))
@@ -333,16 +348,22 @@
         (vals states)))
 
 (def ^:private memory-retry-ms
-  "How soon the dispatcher asks the machine's gate again while a Job waits on its memory."
+  "How soon the dispatcher asks the machine's gate again while a Job waits on its memory or CPU."
   5000)
 
 (defn- dispatch
   "The admissions, starvations and expiries to issue at `now` over `states` ({ws {:state :pos}}):
    each waiting Job, oldest-opened first, admitted when every Request fits what is free once those
-   admitted before it are counted — a machine-scope one when `hold!` (fn [lease-key kind
-   parent-lease-key]) takes
-   it from the machine's gate at once — else Starved (once per wait); each Job whose :budget or
-   schedule-to-start has run out, expired."
+   admitted before it are counted — its machine-scope ones when `hold!` (fn [lease-key start]),
+   `start` its `machine-start` with :parent, the lease key of the Job owning it where one holds a
+   lease, takes them from the machine's gate at once as one start — else Starved (once per wait);
+   each Job whose :budget or schedule-to-start has run out, expired.
+
+   Once the gate has refused a Job requesting CPU in a pass, no younger Job requesting CPU that is
+   not nested in a lease is asked of it in that pass, so a large request is never overtaken by a
+   stream of smaller ones [cpu-admission]; a nested one is still asked, since its parent waits on
+   it. The refused Job can always fit at last: the gate clamps a request to its capacity and admits
+   one whatever it reads while nothing reserves CPU."
   [states now hold!]
   (let [waiting (sort-by (juxt #(get-in % [1 :machine :opened-at]) first #(get-in % [1 :id]))
                          (for [[ws {:keys [state]}] states
@@ -352,11 +373,15 @@
                                :when (not (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? state now)))]
                            [ws t]))]
     (concat
-     (loop [[[ws t] & more] waiting, held (held-of states), out []]
+     (loop [[[ws t] & more] waiting, held (held-of states), out [], cpu-refused? false]
        (if-not t
          out
          (let [state (:state (states ws))
                all   (get-in t [:machine :requests])
+               start (machine-start t)
+               parent (parent-lease-key states ws t)
+               ;; Behind an older Job the gate refused CPU to, a Job not nested asks nothing of it.
+               behind? (and cpu-refused? (:cpu start) (nil? parent))
                ;; A unit already holding its resource, or a stream an exclusive, takes no second
                ;; unit of it for its next Job.
                kept  (cond-> (stream-holds state)
@@ -367,23 +392,24 @@
                                     :when cap]
                                 [resource (- cap (get held resource 0))]))
                k     (str (:id t) "/" (:attempt t))]
-           ;; The machine's memory is asked last, once every count fits, so no lease is taken for
-           ;; a Job that would starve on a count anyway.
-           (if (and (job/fits? reqs free)
-                    (every? #(let [k (lease-key ws (update-in t [:machine :admissions] conj {}))
-                                   kind (:kind % :agent-run)]
-                               (if-let [parent (parent-lease-key states ws t)]
-                                 (hold! k kind parent)
-                                 (hold! k kind)))
-                            (filter machine-scope? all)))
-             (recur more
-                    (reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) held reqs)
-                    (conj out (checked state now {:ws ws :key (str "dispatch/admit/" ws "/" k)
-                                                  :command {:command :admit-job :job (:id t)}})))
-             (recur more held
-                    (conj out (when (= :pending (get-in t [:machine :state]))
-                                (checked state now {:ws ws :key (str "dispatch/starve/" ws "/" k)
-                                                    :command {:command :starve-job :job (:id t)}}))))))))
+           ;; The machine's memory and CPU are asked last, once every count fits, so no lease is
+           ;; taken for a Job that would starve on a count anyway.
+           (let [counted? (job/fits? reqs free)
+                 leased?  (and counted? (not behind?)
+                               (or (nil? start)
+                                   (hold! (lease-key ws (update-in t [:machine :admissions] conj {}))
+                                          (cond-> start parent (assoc :parent parent)))))]
+             (if leased?
+               (recur more
+                      (reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) held reqs)
+                      (conj out (checked state now {:ws ws :key (str "dispatch/admit/" ws "/" k)
+                                                    :command {:command :admit-job :job (:id t)}}))
+                      cpu-refused?)
+               (recur more held
+                      (conj out (when (= :pending (get-in t [:machine :state]))
+                                  (checked state now {:ws ws :key (str "dispatch/starve/" ws "/" k)
+                                                      :command {:command :starve-job :job (:id t)}})))
+                      (or cpu-refused? (boolean (and counted? (:cpu start) (not behind?))))))))))
      (for [[ws {:keys [state]}] states
            t (vals (:jobs state))
            :let [clock (some-> (:machine t) (job/expired now))]
@@ -401,8 +427,8 @@
 
 (defn- capacities
   "{resource capacity} over `states`: one for each of the catalogue's exclusives named in a Request,
-   and what the limits of each unit declare for its resource. Memory has none here — the machine's
-   gate decides it."
+   and what the limits of each unit declare for its resource. Memory and CPU have none here — the
+   machine's gate decides them."
   [states]
   (merge
    (into {} (for [{:keys [state]} (vals states)
@@ -420,8 +446,10 @@
   queues
   "The catalogue as the dispatcher counts it over `states` ({ws {:state :pos}}, as last committed)
    at `now` (epoch ms): one entry per resource a Job holds or waits on, by resource name —
-   {:resource :capacity :held :holders :waiting}, plus :machine-scope? for memory, whose capacity
-   and count are the machine's gate's and so absent here.
+   {:resource :capacity :held :holders :waiting}, plus :machine-scope? for memory and CPU, whose
+   capacity and count are the machine's gate's and so absent here; a holder or waiter of CPU
+   carries the :amount its Job requests, in centicores, before the machine port raises it to what
+   its JobType measured.
 
    :holders are what `held-of` counts: a running Job's Requests (:by :job, :since its admission),
    a unit holding its limits' resource (:by :unit, through its latest Job), a stream holding an
@@ -442,8 +470,9 @@
                      r (get-in t [:machine :requests])
                      :when (and (not= own (:resource r)) (not (stream-held? (:resource r))))]
                  [(:resource r) :holders
-                  (assoc (queue-job ws t) :by :job
-                         :since (:from (peek (get-in t [:machine :admissions]))))])
+                  (cond-> (assoc (queue-job ws t) :by :job
+                                 :since (:from (peek (get-in t [:machine :admissions]))))
+                    (= "cpu" (:resource r)) (assoc :amount (:amount r)))])
                (for [[ws {:keys [state]}] states
                      u (keys (:units state))
                      :let [res (unit-resource state u)]
@@ -469,7 +498,8 @@
                                 :state (get-in t [:machine :state])
                                 :since (get-in t [:machine :opened-at]))
                    (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? state now))
-                   (assoc :backing-off? true))])
+                   (assoc :backing-off? true)
+                   (= "cpu" (:resource r)) (assoc :amount (:amount r)))])
         by-res (reduce add {} (concat holds waits))]
     (vec (for [res (sort (keys by-res))
                :let [{:keys [holders waiting]} (by-res res)
@@ -1211,12 +1241,12 @@
      :max-failures  consecutive conductor failures that raise the stop ask (default 3)
      :wake-cap      conductor jobs hearing no person's input that may run at once (default 4)
      :withheld-retry-ms  how soon wakes are decided again after one was withheld (default 30s)
-     :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key kind
-                    parent-lease-key]) -> whether the machine's gate leased it at once, nested in
-                    the parent's lease where one is named, :sync! (fn [{lease-key
-                    {:kind :parent :enclosure}}]) keep exactly those leases, taking any it does
-                    not hold, covering each one's Enclosure members}; absent, a machine-scope
-                    Request always fits
+     :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key
+                    {:kind :type :cpu :declared? :parent}]) -> whether the machine's gate leased
+                    that start at once, nested in the :parent's lease where one is named, :sync!
+                    (fn [{lease-key {:kind :type :cpu :declared? :parent :enclosure}}]) keep
+                    exactly those leases, taking any it does not hold, covering each one's
+                    Enclosure members}; absent, a machine-scope Request always fits
    Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every
    workstream not closed the same way."
   [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine]
@@ -1240,7 +1270,7 @@
                                                           (next-watch-in @states decided)
                                                           ;; a Job's budget running out
                                                           (next-expiry-in @states decided)
-                                                          ;; memory another clutch frees
+                                                          ;; memory or cores another clutch or the host frees
                                                           (when (memory-waiting? @states) memory-retry-ms)
                                                           (when withheld? withheld-retry-ms)]
                                                          (remove nil?) seq (apply min))]

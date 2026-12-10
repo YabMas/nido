@@ -2,7 +2,8 @@
   "`bb nido:queues:show` — what the factory's Jobs wait on now, for an agent or a person without
    the dashboard: each resource of the catalogue a Job holds or waits on — its capacity, its
    holders and how long they have held it, its waiters in the order they will be admitted — the
-   machine's memory gate, and how long each JobType waited to start over the last day.
+   machine's gate, its memory and its CPU, and how long each JobType waited to start over the last
+   day.
 
    It prints what `nido.coordinator.view.queues/read-at` answers and computes no figure of its own.
 
@@ -23,6 +24,8 @@
 
 (defn- gib [b] (if b (format "%.1f GiB" (/ (double b) 1073741824)) "?"))
 
+(defn- cores [c] (if c (format "%.1f cores" (/ (double c) 100)) "?"))
+
 (defn- who
   "A holder or waiter as one line's subject: its stream, and its Job and JobType when it names one."
   [{:keys [ws job type by]}]
@@ -31,13 +34,14 @@
 
 (defn- print-resource [{:keys [resource capacity held machine-scope? full? holders waiting]}]
   (println (str resource "  "
-                (cond machine-scope? "machine-scope — the memory gate below decides it"
+                (cond machine-scope? "machine-scope — the machine's gate below decides it"
                       capacity       (str held "/" capacity (when full? " · full"))
                       :else          (str held " held, no capacity declared"))))
   (doseq [h holders]
-    (println (str "  holds    " (who h) "  for " (dur (:for-ms h)))))
+    (println (str "  holds    " (who h) (when (:amount h) (str "  " (cores (:amount h)))) "  for " (dur (:for-ms h)))))
   (doseq [w waiting]
-    (println (str "  waits #" (:position w) "  " (who w) "  " (name (:state w)) " for " (dur (:for-ms w))
+    (println (str "  waits #" (:position w) "  " (who w) (when (:amount w) (str "  " (cores (:amount w))))
+                  "  " (name (:state w)) " for " (dur (:for-ms w))
                   (when (:backing-off? w) "  (backing off)")))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -51,14 +55,19 @@
       (empty? resources) (println "  nothing holds or waits on any resource")
       :else             (doseq [r resources] (print-resource r)))
     (println)
-    (println "── Memory gate (machine-wide, every clutch)")
-    (let [{:keys [measured? unmeasured available-bytes pressure leases waiters]} gate]
+    (println "── Machine gate (machine-wide, every clutch)")
+    (let [{:keys [measured? unmeasured available-bytes pressure cpu leases waiters]} gate]
       (println (str "  " (if measured? "measured" (str "UNMEASURED — could not read " (str/join ", " (map name (sort unmeasured)))))
                     " · available " (gib available-bytes)
                     " · pressure " (if pressure (format "%.2f" pressure) "?")
                     " · " (count leases) " leases · " (count waiters) " waiting"))
-      (doseq [{:keys [kind priority holder]} waiters]
-        (println (str "  waits  " (name kind) "  priority " priority "  pid " holder))))
+      (println (str "  CPU: capacity " (cores (:capacity cpu)) " · load " (cores (:load cpu))
+                    " · reserved " (cores (:reserved cpu))))
+      (doseq [{:keys [kind holder] c :cpu x :excess} leases :when c]
+        (println (str "  holds  " (name kind) "  " (cores c) (when x (str " (" (cores x) " beyond its parent)"))
+                      "  pid " holder)))
+      (doseq [{:keys [kind priority holder] c :cpu} waiters]
+        (println (str "  waits  " (name kind) "  priority " priority (when c (str "  " (cores c))) "  pid " holder))))
     (println)
     (println "── Queue time by JobType, last day")
     (cond

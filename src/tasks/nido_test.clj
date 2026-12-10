@@ -407,17 +407,27 @@
   "How long one child of the suite — a bb shard or the JVM suite — may run as its Job."
   "2h")
 
+(def ^:private bb-shard-cpu
+  "The centicores a bb shard's Job requests of the machine: one bb process, one core."
+  100)
+
+(def ^:private jvm-suite-cpu
+  "The centicores the JVM suite's Job requests of the machine: one JVM running its tests on one
+   thread, with its compiler and collector threads beside it."
+  200)
+
 (defn- suite-job!
   "Run `argv` in `dir` with the whole environment `env` — every variable of this process's it does
-   not name removed — as a :test-suite Job, opened through the job-client under the calling Job,
-   else its clutch's operator, its stdout and stderr into `out`, on a thread of its own. Answers
+   not name removed — as a :test-suite Job requesting `cpu` centicores of the machine, opened
+   through the job-client under the calling Job, else its clutch's operator, its stdout and stderr
+   into `out`, on a thread of its own. Answers
    :run, a promise of its exit code (-1 with why written to `out` when its Job did not run to an
    exit); :enclosure, a promise delivered the Enclosure its Attempt runs in, which `stop-child!`
    ends; :settled, a promise delivered once the launch has returned — its Job ended, however it
    ended — which `stop-child!` awaits; and :thread, which `stop-child!` interrupts to cancel a
    launch still waiting to be admitted. The thread always runs its body, so an interrupt that
    lands before the launch began still ends with it settled."
-  [argv dir env out]
+  [argv dir env out cpu]
   (let [enc     (promise)
         settled (promise)
         exit    (promise)
@@ -427,7 +437,7 @@
                  (let [a (agent/launch! {:argv (mapv str argv) :cwd (str dir) :env full :job-type :test-suite
                                          :or-operator? true :quiet? true :tell-job? false
                                          :fresh-log? true :out-file out :err-file (str out ".err")
-                                         :budget suite-budget
+                                         :budget suite-budget :cpu cpu
                                          :on-start #(deliver enc (:enclosure %))})
                        err (try (slurp (str out ".err")) (catch Exception _ ""))]
                    (when (seq err) (spit out err :append true))
@@ -457,7 +467,7 @@
                               "--config" (str (fs/path root "bb.edn")) "nido:test"
                               ":namespaces" (pr-str (vec nses))]
                              root (suite-env (:machine child) (assoc (:env child) timings-out-env tf))
-                             out))))
+                             out bb-shard-cpu))))
 
 (defn- jvm-namespaces
   "What the JVM suite runs: nil for all of it (narrowed by `only` alone), the named namespaces it
@@ -481,7 +491,7 @@
                                    (cond
                                      nses (mapcat (fn [n] ["-n" (str n)]) nses)
                                      only ["-r" (str "^" (java.util.regex.Pattern/quote only) ".*")]))
-                             root (suite-env (:machine child) (:env child)) out))))
+                             root (suite-env (:machine child) (:env child)) out jvm-suite-cpu))))
 
 (defn- counts
   "The tests, assertions, failures and errors a child's output reports, summed over every

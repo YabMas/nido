@@ -732,13 +732,25 @@
    one (`nido.core.job/measured-request`)."
   {:resource "memory" :amount 0 :kind :agent-run})
 
+(declare job-type)
+
+(defn- cpu-request-of
+  "The machine-scope CPU Request a Job of `type` makes: the centicores its opener declared, marked
+   :declared? and taken as it is, else its JobType's static figure (`nido.core.job/cpu-request`),
+   which the dispatcher's machine port raises to what its rows measured. Taken with its memory in
+   one start on the machine's gate."
+  [type declared]
+  (if (pos-int? declared)
+    {:resource "cpu" :amount declared :declared? true}
+    (job/cpu-request type [])))
+
 (defn- job-opening
-  "What a job of `unit` opens with: the machine's memory, one unit of its limits' resource and
-   the one unit of each exclusive its limits name as its Requests, and its limits' :budget-ms as
-   its :budget Timeout."
-  [state unit]
+  "What job `e` of `state` opens with: the machine's memory and its JobType's CPU, one unit of its
+   unit's limits' resource and the one unit of each exclusive those limits name as its Requests,
+   and the limits' :budget-ms as its :budget Timeout."
+  [state {:keys [unit] :as e}]
   (let [{:keys [resource exclusive budget-ms]} (unit-limits state unit)]
-    {:requests (cond-> [memory-request]
+    {:requests (cond-> [memory-request (cpu-request-of (job-type e) nil)]
                  resource (conj {:resource resource :amount 1})
                  true     (into (map (fn [r] {:resource r :amount 1})) exclusive))
      :timeouts (if budget-ms {:budget budget-ms} {})}))
@@ -1779,7 +1791,7 @@
   [state e now]
   (if-not now
     [e]
-    (let [{:keys [requests] :as o} (job-opening state (:unit e))]
+    (let [{:keys [requests] :as o} (job-opening state e)]
       (cond-> [(merge e o {:at now})]
         (empty? requests) (conj {:event :job-admitted :job (:job e) :at now})))))
 
@@ -2019,7 +2031,7 @@
    process ends [service-jobs]."
   {:until :session-down})
 
-(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher]}]
+(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
     (cond
       (nil? now)                                (refuse :open-needs-a-clock)
@@ -2055,7 +2067,8 @@
                :requests [] :timeouts service-lifetime}
               {:event :job-admitted :job job :at now})
       :else
-      (let [requests (into [memory-request] (map (fn [r] {:resource r :amount 1})) (get type-exclusives type))]
+      (let [requests (into [memory-request (cpu-request-of type cpu)]
+                           (map (fn [r] {:resource r :amount 1})) (get type-exclusives type))]
         ;; Its :budget is its own — no clock of its opener's cuts it; a Job owned by another is
         ;; ended when that one ends (`owner-ended-events`).
         (accept (cond-> {:event :job-opened :job job :type type :owner owner :spec spec :at now

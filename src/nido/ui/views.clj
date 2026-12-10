@@ -3427,27 +3427,36 @@
   [{:keys [ws job type by]}]
   (list [:td.mono ws] [:td.mono (or job (str "(its " (name by) ")"))] [:td (some-> type name)]))
 
+(defn- cores
+  "Centicores as a person reads them: 2.5 cores."
+  [c]
+  (if c (format "%.1f cores" (/ (double c) 100)) "?"))
+
 (defn- queue-resource [{:keys [resource capacity held machine-scope? full? holders waiting]}]
   [:div.ops-card-body
    [:h3 resource " "
-    [:span.meta (cond machine-scope? "machine-scope · the memory gate decides it"
+    [:span.meta (cond machine-scope? "machine-scope · the machine's gate decides it"
                       capacity       (str held " / " capacity " held" (when full? " · full"))
                       :else          (str held " held · no capacity declared"))]]
    [:table
     [:tr [:th ""] [:th "stream"] [:th "job"] [:th "type"] [:th "state"] [:th "for"]]
     (for [h holders]
-      [:tr [:td "holds"] (queue-who h) [:td (if (= :job (:by h)) "running" (str "held by its " (name (:by h))))]
+      [:tr [:td "holds"] (queue-who h)
+       [:td (str (if (= :job (:by h)) "running" (str "held by its " (name (:by h))))
+                 (when (:amount h) (str " · " (cores (:amount h)))))]
        [:td (queue-dur (:for-ms h))]])
     (for [w waiting]
       [:tr [:td (str "#" (:position w))] (queue-who w)
-       [:td (str (name (:state w)) (when (:backing-off? w) " · backing off"))] [:td (queue-dur (:for-ms w))]])]])
+       [:td (str (name (:state w)) (when (:backing-off? w) " · backing off")
+                 (when (:amount w) (str " · " (cores (:amount w)))))]
+       [:td (queue-dur (:for-ms w))]])]])
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   queues-fragment
   "The Queues page's body, patched under #queues by its poll: each resource of the catalogue a Job
    holds or waits on — those with waiters first — with its holders and its waiters in the order they
-   will be admitted; the machine's memory gate; and how long each JobType waited to start over the
-   window, each as the read model gives it."
+   will be admitted; the machine's gate, its memory and its CPU; and how long each JobType waited to
+   start over the window, each as the read model gives it."
   [{:keys [resources unreadable gate queue-times times-unreadable window-ms]}]
   (str
    (h/html
@@ -3457,18 +3466,24 @@
        unreadable        [:p.ops-empty (str "The catalogue could not be read: " unreadable)]
        (empty? resources) [:p.ops-empty "Nothing holds or waits on any resource."]
        :else             (map queue-resource resources))
-     [:h3 "Memory gate"]
-     (let [{:keys [measured? unmeasured available-bytes pressure leases waiters]} gate]
+     [:h3 "Machine gate"]
+     (let [{:keys [measured? unmeasured available-bytes pressure cpu leases waiters]} gate]
        (list
         [:div.meta (str "Machine-wide, every clutch · "
                         (if measured? "measured" (str "UNMEASURED — could not read " (str/join ", " (map name (sort unmeasured)))))
                         " · available " (if available-bytes (format "%.1f GiB" (/ (double available-bytes) 1073741824)) "?")
                         " · pressure " (if pressure (format "%.2f" pressure) "?")
                         " · " (count leases) " leases · " (count waiters) " waiting")]
+        [:div.meta (str "CPU · capacity " (cores (:capacity cpu)) " · load " (cores (:load cpu))
+                        " · reserved " (cores (:reserved cpu)))]
+        (when (some :cpu leases)
+          [:table [:tr [:th "lease"] [:th "kind"] [:th "cpu"] [:th "beyond its parent"] [:th "pid"]]
+           (for [{:keys [id kind holder] c :cpu x :excess} leases :when c]
+             [:tr [:td.mono id] [:td (name kind)] [:td (cores c)] [:td (if x (cores x) "—")] [:td holder]])])
         (when (seq waiters)
-          [:table [:tr [:th "kind"] [:th "priority"] [:th "pid"]]
-           (for [{:keys [kind priority holder]} waiters]
-             [:tr [:td (name kind)] [:td priority] [:td holder]])])))
+          [:table [:tr [:th "kind"] [:th "priority"] [:th "cpu"] [:th "pid"]]
+           (for [{:keys [kind priority holder] c :cpu} waiters]
+             [:tr [:td (name kind)] [:td priority] [:td (if c (cores c) "—")] [:td holder]])])))
      [:h3 (str "Queue time by JobType · last " (quot (or window-ms 0) 3600000) "h")]
      (cond
        times-unreadable     [:p.ops-empty (str "Queue times could not be read: " times-unreadable)]

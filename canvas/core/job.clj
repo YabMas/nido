@@ -55,10 +55,13 @@
   [:or BoundedTimeouts ServiceLifetime])
 
 (Kind Request
-  "A Job's claim on one countable resource of the catalogue — memory, a test slot, PG
+  "A Job's claim on one countable resource of the catalogue — memory, CPU, a test slot, PG
    connections of a cluster, a pipeline's WIP, a trigger's in-flight count — by name and amount.
+   A memory Request names the gate's :kind it is leased as; a CPU Request is in centicores (100 is
+   one core) and :declared? where its Job's opener declared it rather than its JobType's figure.
    Tokens are never requested: they are metered only."
-  [:map {:closed true} [:resource :string] [:amount :int]])
+  [:map {:closed true} [:resource :string] [:amount :int]
+   [:kind {:optional true} :keyword] [:declared? {:optional true} :boolean]])
 
 (Kind TerminalState
   "The states a Job ends in and never leaves."
@@ -299,6 +302,12 @@
      dispatcher reads from committed state: the 95th-percentile measured peak once five rows
      measured one, else the static cost table's figure, which its JobType's default Requests carry."
     {:signature [:=> [:catn [:job-type JobType] [:rows [:vector AccountingRow]]] Request]})
+  (Operation cpu-request
+    "A JobType's CPU Request, in centicores, given its AccountingRows of the last fourteen days:
+     its static figure, raised to the 95th-percentile CPU peak its rows measured once five rows
+     measured one and never lowered by them — every such reading is partial, so a lower bound
+     [cpu-admission]."
+    {:signature [:=> [:catn [:job-type [:or :keyword :string]] [:rows [:sequential :map]]] Request]})
   (Operation session-row
     "The one AccountingRow of a Session's Enclosure, folded when a down of the Session is
      committed: what its chat's conversations were metered at."

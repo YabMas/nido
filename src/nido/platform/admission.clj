@@ -1,7 +1,7 @@
 (ns nido.platform.admission
-  "The host-wide memory admission gate: every process that starts memory-heavy work — an agent
-   run, a session bring-up, a fukan reading — takes a lease here first, and waits until the start
-   fits.
+  "The host-wide admission gate for the machine's memory and cores: every process that starts
+   heavy work — an agent run, a session bring-up, a fukan reading — takes a lease here first, and
+   waits until the start fits.
 
    A start of kind k is admitted when MemAvailable, less what every live lease still owes, covers
    k's measured cost plus `headroom-bytes`, and while memory pressure is at or below
@@ -10,6 +10,22 @@
    waives only its own condition: the
    start goes ahead with a warning on stderr, and `status` says the gate is unmeasured. Nothing
    here stops, signals or throttles a process that is already running.
+
+   A start may also request CPU, `:cpu` in centicores (100 is one core); one that requests none is
+   never held on CPU. The capacity is the host's cores less one, kept for the person and the
+   system (`cpu-capacity`), and a request larger than it is clamped to it, so every request can
+   fit. What a live lease still reserves is its CPU less what the leases nested in it draw from it
+   (`cpu-owed`). A start not nested in a live lease is admitted while the larger of what the
+   leases reserve and the 1-minute load average, plus its request, fits the capacity — the
+   reservations cover the load average's lag behind starts just admitted, the load covers CPU used
+   outside every lease — or whatever either reads while no lease reserves CPU, so the gate always
+   admits one. A start nested in a live lease draws on its parent's unspent CPU first; what it
+   asks beyond that, its excess, is judged on the load alone (and on the excesses admitted in the
+   last `excess-lag-ms`, which the load cannot show yet), never on reservations: a parent waiting
+   on its nested start holds a reservation but burns almost nothing, so reservations alone could
+   hold two parents' nested starts behind each other forever. While no lease admitted with an
+   excess is live on the machine, a nested start's excess is admitted whatever the load, so one
+   always runs. Once admitted, an excess counts in what the leases reserve like any lease.
 
    The leases are files, one per start, under `/tmp/nido-admission/`, one directory for the host — or under the gate of its own
    `NIDO_ADMISSION_ROOT` names, which every `bb nido:test` run gets: `<id>.edn` says what the
@@ -93,6 +109,18 @@
    time, and `darwin-reading` puts it on this scale: normal reads 0.0, warn or critical 100.0."
   10.0)
 
+(def ^:private cpu-headroom
+  "Centicores of the host's cores no start is admitted into: one core, for the person's own work,
+   the desktop and the processes nothing leases."
+  100)
+
+(def ^:private excess-lag-ms
+  "How long a nested start's admitted excess counts beside the load average when the next one is
+   judged: the minute the 1-minute average needs to show most of a step in load, so a burst of
+   nested starts asked at once is not all admitted against a load that has not risen yet. Past it
+   only the load counts, so no excess holds another back for longer."
+  60000)
+
 (def wrapper-end-grace-ms
   "How long the admission wrapper gives the command it runs, once asked to stop, before it kills
    what lives on of it — and only then ends, ending its lease."
@@ -152,18 +180,22 @@
       (some-> (re-find #"(?m)^some\s+avg10=([0-9.]+)" s) second parse-double))
     (catch Exception _ nil)))
 
-(defn ^{:malli/schema [:=> [:cat :string] [:map [:available-bytes [:maybe :int]] [:pressure [:maybe :double]]]]}
+(defn ^{:malli/schema [:=> [:cat :string] [:map [:available-bytes [:maybe :int]] [:pressure [:maybe :double]]
+                                             [:load [:maybe :double]]]]}
   darwin-reading
-  "The memory reading macOS gives, from what `sysctl -n hw.memsize kern.memorystatus_level
-   kern.memorystatus_vm_pressure_level` prints: `{:available-bytes :pressure}`, each nil where its
-   line is missing or not a number. Available is the kernel's own free percentage
-   (memorystatus_level, what `memory_pressure` reports) of physical memory; pressure is the
-   kernel's level (1 normal, 2 warn, 4 critical) on the gate's PSI scale — 0.0 at normal, 100.0 at
-   warn or critical, over any threshold the gate declares."
+  "The reading macOS gives, from what `sysctl -n hw.memsize kern.memorystatus_level
+   kern.memorystatus_vm_pressure_level vm.loadavg` prints: `{:available-bytes :pressure :load}`,
+   each nil where its line is missing or not a number. Available is the kernel's own free
+   percentage (memorystatus_level, what `memory_pressure` reports) of physical memory; pressure is
+   the kernel's level (1 normal, 2 warn, 4 critical) on the gate's PSI scale — 0.0 at normal,
+   100.0 at warn or critical, over any threshold the gate declares; load is the 1-minute load
+   average, the first figure of `{ 1m 5m 15m }`."
   [text]
-  (let [[total pct level] (map #(some-> % str/trim parse-long) (str/split-lines (str text)))]
+  (let [lines (str/split-lines (str text))
+        [total pct level] (map #(some-> % str/trim parse-long) (take 3 lines))]
     {:available-bytes (when (and total pct (<= 0 pct 100)) (quot (* total pct) 100))
-     :pressure        (case level 1 0.0 (2 4) 100.0 nil)}))
+     :pressure        (case level 1 0.0 (2 4) 100.0 nil)
+     :load            (some->> (nth lines 3 nil) (re-find #"^\s*\{\s*([0-9.]+)\s") second parse-double)}))
 
 (defn- read-darwin
   "`darwin-reading` of this host, or nil off macOS or where sysctl cannot be run. One short
@@ -173,7 +205,7 @@
     (try
       (let [{:keys [exit out]} (launch/sh! {:timeout-ms 30000}
                                            "/usr/sbin/sysctl" "-n" "hw.memsize" "kern.memorystatus_level"
-                                           "kern.memorystatus_vm_pressure_level")]
+                                           "kern.memorystatus_vm_pressure_level" "vm.loadavg")]
         (when (zero? exit) (darwin-reading out)))
       (catch Exception _ nil))))
 
@@ -190,7 +222,8 @@
   "NIDO_ADMISSION_ROOT")
 
 (def ^:private reading-env
-  "The variable declaring, as EDN `{:available-bytes n :pressure p}`, the reading a gate named by
+  "The variable declaring, as EDN `{:available-bytes n :pressure p}` — with `:load` and `:cores`
+   where it declares them, else no load and this host's cores — the reading a gate named by
    `NIDO_ADMISSION_ROOT` takes in place of the host's. The machine-wide gate never takes it."
   "NIDO_ADMISSION_READING")
 
@@ -229,20 +262,25 @@
   (when-not (or (str/blank? declared) (host-gate? root))
     (let [r (try (edn/read-string declared) (catch Exception _ nil))]
       (when (and (map? r) (int? (:available-bytes r)) (number? (:pressure r)))
-        {:available-bytes (:available-bytes r) :pressure (double (:pressure r)) :processes nil}))))
+        {:available-bytes (:available-bytes r) :pressure (double (:pressure r)) :processes nil
+         :load  (if (number? (:load r)) (double (:load r)) 0.0)
+         :cores (if (pos-int? (:cores r)) (:cores r) (.availableProcessors (Runtime/getRuntime)))}))))
 
 (defn- ^:dynamic *read-host*
-  "One reading: `{:available-bytes :pressure :processes}` — each nil where the host will not
-   give it. `:processes` is `[{:pid :ppid :rss-bytes}]`, read from /proc and so nil on macOS:
-   there no lease is netted off what it covers, and each owes its whole cost while it lives. A
-   gate of its own may declare its reading instead (`declared-reading`)."
+  "One reading: `{:available-bytes :pressure :processes :load :cores}` — each but `:cores` nil
+   where the host will not give it. `:processes` is `[{:pid :ppid :rss-bytes}]`, read from /proc
+   and so nil on macOS: there no lease is netted off what it covers, and each owes its whole cost
+   while it lives. `:load` is the 1-minute load average, in runnable threads. A gate of its own
+   may declare its reading instead (`declared-reading`)."
   []
   (or (declared-reading (str (*root*)) (System/getenv reading-env))
       (let [h (host/read-host {:path (System/getProperty "user.home")})
-            d (when-not (get-in h [:memory :available-bytes]) (read-darwin))]
+            d (when-not (and (get-in h [:memory :available-bytes]) (get-in h [:load :one])) (read-darwin))]
         {:available-bytes (or (get-in h [:memory :available-bytes]) (:available-bytes d))
          :pressure        (or (read-pressure) (:pressure d))
-         :processes       (:processes h)})))
+         :processes       (:processes h)
+         :load            (or (get-in h [:load :one]) (:load d))
+         :cores           (:cores h)})))
 
 ;; ---------------------------------------------------------------------------
 ;; Records
@@ -352,14 +390,18 @@
           recs)))
 
 (defn- ->lease
-  "A record as a Lease: a costed one carrying its cost, or a first measurement carrying none."
-  [{:keys [id kind cost-bytes first-measurement? holder covers nested-in]}]
+  "A record as a Lease: a costed one carrying its cost, or a first measurement carrying none; with
+   the CPU it requested and the excess it was admitted with beyond its parent's, where it has them."
+  [{:keys [id kind cost-bytes first-measurement? holder covers nested-in cpu excess]}]
   (cond-> {:id id :kind kind :first-measurement? (boolean first-measurement?)
            :holder holder :covers (set covers) :nested-in nested-in}
-    (not first-measurement?) (assoc :cost-bytes cost-bytes)))
+    (not first-measurement?) (assoc :cost-bytes cost-bytes)
+    (pos-int? cpu)           (assoc :cpu cpu)
+    (pos-int? excess)        (assoc :excess excess)))
 
-(defn- ->waiter [{:keys [kind priority arrival holder nested-in]}]
-  {:kind kind :priority priority :arrival arrival :holder holder :nested-in nested-in})
+(defn- ->waiter [{:keys [kind priority arrival holder nested-in cpu]}]
+  (cond-> {:kind kind :priority priority :arrival arrival :holder holder :nested-in nested-in}
+    (pos-int? cpu) (assoc :cpu cpu)))
 
 ;; ---------------------------------------------------------------------------
 ;; The arithmetic
@@ -418,6 +460,66 @@
                        (max 0 (- cost-bytes (get rss id 0) (get nested id 0))))]))
           leases)))
 
+(defn- cpu-capacity
+  "The centicores starts may be admitted into on a host of `cores`: all of them less
+   `cpu-headroom`, never less than one core."
+  [cores]
+  (max 100 (- (* 100 (or cores 1)) cpu-headroom)))
+
+(defn- own-cpu
+  "The CPU `rec` requests, clamped to `cap` so that every request can fit; 0 for none."
+  [cap rec]
+  (let [c (:cpu rec)] (if (pos-int? c) (min cap c) 0)))
+
+(defn- cpu-owed
+  "`{lease-id centicores}`: what each live lease still reserves of the CPU — its request less the
+   requests of the leases nested in it, which draw on it first; never below zero. Only admitted
+   starts draw on a lease: one still waiting has taken nothing of its parent's."
+  [cap records]
+  (let [leases (filter #(= :leased (:state %)) records)
+        drawn  (reduce (fn [m {:keys [nested-in] :as l}]
+                         (if nested-in (update m nested-in (fnil + 0) (own-cpu cap l)) m))
+                       {} leases)]
+    (into {} (map (fn [l] [(:id l) (max 0 (- (own-cpu cap l) (get drawn (:id l) 0)))])) leases)))
+
+(defn- cpu-decision
+  "Whether waiter `rec`'s CPU request is admitted now over the live `records`, on a host of
+   `cores` whose 1-minute load is `load` (nil: unread, taken as none) at `now`: `{:admit? true
+   :excess n}` — n the CPU it takes beyond its parent's unspent, for a nested start — or
+   `{:admit? false :why str}`. The rule is the namespace's: a start not nested on the larger of
+   reservations and load, a nested start's excess on the load alone, each with the exemption that
+   keeps one admitted."
+  [rec records load cores now]
+  (let [cap    (cpu-capacity cores)
+        want   (own-cpu cap rec)
+        owed   (cpu-owed cap records)
+        busy   (if load (long (Math/ceil (* 100 (double load)))) 0)
+        leases (filter #(= :leased (:state %)) records)
+        parent (:nested-in rec)]
+    (cond
+      (zero? want) {:admit? true :excess 0}
+
+      parent
+      (let [excess (max 0 (- want (get owed parent 0)))
+            live   (filter #(pos-int? (:excess %)) leases)
+            recent (reduce + 0 (keep #(when (> (or (:admitted-at %) 0) (- now excess-lag-ms)) (:excess %)) live))]
+        (cond
+          (zero? excess)                         {:admit? true :excess 0}
+          (empty? live)                          {:admit? true :excess excess}
+          (<= (+ (max busy recent) excess) cap) {:admit? true :excess excess}
+          :else {:admit? false
+                 :why (format "needs %d centicores beyond its parent's, load %d and %d just admitted of %d"
+                              excess busy recent cap)}))
+
+      (not-any? #(pos? (own-cpu cap %)) leases) {:admit? true :excess 0}
+
+      :else
+      (let [reserved (reduce + 0 (vals owed))]
+        (if (<= (+ (max reserved busy) want) cap)
+          {:admit? true :excess 0}
+          {:admit? false
+           :why (format "needs %d centicores, %d reserved and load %d of %d" want reserved busy cap)})))))
+
 (defn- inside?
   "Whether `rec` is nested, directly or through other nested starts, in the lease `id`."
   [by-id rec id]
@@ -435,9 +537,11 @@
   [(if nested-in 0 1) (- (or priority 0)) arrival id])
 
 (defn- decide
-  "Whether waiter `rec` may be admitted now, given the live `records` and a host `reading`:
-   `{:admit? bool :unmeasured #{…} :why str}`."
-  [rec records {:keys [available-bytes pressure processes]}]
+  "Whether waiter `rec` may be admitted now, given the live `records` and a host `reading` at
+   `now`: `{:admit? bool :unmeasured #{…} :why str :excess n}` — :excess, on an admission, the CPU
+   a nested start takes beyond its parent's (`cpu-decision`). An unread load is named unmeasured
+   only for a start that requests CPU, the one condition it waives."
+  [rec records {:keys [available-bytes pressure processes load cores]} now]
   (let [rec        (or (some #(when (= (:id rec) (:id %)) %) records) rec)
         ahead      (->> records
                         (filter #(= :waiting (:state %)))
@@ -449,9 +553,11 @@
         owed       (reduce + 0 (vals (outstanding records (or processes []))))
         need       (+ (or (:cost-bytes rec) 0) (headroom))
         free       (some-> available-bytes (- owed))
+        cpu        (cpu-decision rec records load cores now)
         unmeasured (cond-> #{}
                      (nil? available-bytes) (conj :memory)
-                     (nil? pressure)        (conj :pressure))]
+                     (nil? pressure)        (conj :pressure)
+                     (and (nil? load) (pos-int? (:cpu rec))) (conj :load))]
     (cond
       (and ahead (not= (:id ahead) (:id rec)))
       {:admit? false :why (str "behind " (name (:kind ahead)) " (pid " (:holder ahead) ")")}
@@ -471,7 +577,9 @@
       {:admit? false :why (format "needs %d MiB, %d MiB free of what leases owe"
                                   (quot need 1048576) (quot free 1048576))}
 
-      :else {:admit? true :unmeasured unmeasured})))
+      (not (:admit? cpu)) {:admit? false :why (:why cpu)}
+
+      :else {:admit? true :unmeasured unmeasured :excess (:excess cpu)})))
 
 ;; ---------------------------------------------------------------------------
 ;; The gate lock
@@ -557,6 +665,8 @@
                                      :priority   (:priority rec)
                                      :nested?    (some? (:nested-in rec))}
                               (:cost-bytes rec)         (assoc :cost-bytes (:cost-bytes rec))
+                              (pos-int? (:cpu rec))     (assoc :cpu (:cpu rec))
+                              (pos-int? (:excess rec))  (assoc :excess (:excess rec))
                               (:first-measurement? rec) (assoc :first-measurement? true)
                               (seq unmeasured)          (assoc :unmeasured (set unmeasured))))
                     "\n")
@@ -574,8 +684,8 @@
 (defn ^{:malli/schema [:=> [:cat :int :int] [:vector :map]]}
   admissions
   "Every admission the log holds whose :at is in [from, to), oldest first: {:at :id :kind :arrival
-   :holder :unit :priority :nested?}, with :cost-bytes, :first-measurement? and :unmeasured where
-   the admission had them. :unit is the scope or service the admitted process ran in, nil where
+   :holder :unit :priority :nested?}, with :cost-bytes, :cpu, :excess, :first-measurement? and
+   :unmeasured where the admission had them. :unit is the scope or service the admitted process ran in, nil where
    the host has no cgroups. A line that does not parse is left out — the log is a reading's input,
    and what it lacks the reading reports as unknown."
   [from to]
@@ -608,7 +718,7 @@
       (println (str "nido admission: could not read "
                     (str/join " or " (map name (sort unmeasured)))
                     " — admitting " (name kind) " without "
-                    (if (= 2 (count unmeasured)) "those conditions" "that condition"))))))
+                    (if (< 1 (count unmeasured)) "those conditions" "that condition"))))))
 
 (def ^:private ^:dynamic *measuring*
   "The kinds whose starts made in this thread are the cost bench's samples of them."
@@ -770,7 +880,7 @@
       (try (with-scope (-> (or (scope) {:free? true}) (assoc-in [:leases kind] lease)) f)
            (finally (release! lease))))))
 
-(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int]]]
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]]]
                        [:or :Lease [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]}
   admit!
   "Wait until a start of `kind` is admitted, then return its lease; a kind with no measured cost
@@ -780,14 +890,15 @@
 
    `:priority` (default 0) orders this start among waiters of its own class only: a start made
    inside a leased process is nested in that lease and waits ahead of every start that is not,
-   whatever priority either was given. `:on-wait`, called once with the reason a start is first
+   whatever priority either was given. `:cpu`, centicores, is the CPU it requests; none, it is
+   never held on CPU. `:on-wait`, called once with the reason a start is first
    held, lets a caller say what it is waiting for rather than appear to hang."
   [kind opts]
   ;; Inside a scope, a wait would be under the scope's locks: the scope takes its leases itself.
   (when (in-scope?) (needs-lease! kind))
   (admit* kind opts true))
 
-(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int]]]
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]]]
                        [:or :Lease [:map [:starved :string]]
                         [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]}
   try-admit!
@@ -795,13 +906,13 @@
    every waiter ahead of it, the leases' debts and the host's pressure read as `admit!` reads
    them — else `{:starved why}`, nothing of it left behind and nothing waited for. What a
    dispatcher that keeps its own waiting Jobs Starved asks, so none of its threads blocks on
-   the machine's memory. `:nest? false` nests it only in the lease `:nested-in` names, never in
+   the machine's memory or cores; a Job's memory and CPU are one start, decided at once. `:nest? false` nests it only in the lease `:nested-in` names, never in
    one this thread or process holds: a dispatcher's Jobs are independent of each other."
   [kind opts]
   (admit* kind opts false))
 
 (defn- admit*
-  [kind {:keys [priority on-wait nested-in nest? first-measurement?] :or {priority 0}} wait?]
+  [kind {:keys [priority on-wait nested-in nest? first-measurement? cpu] :or {priority 0}} wait?]
   (let [cost  (get (*read-cost-table*) kind)
         first? (and (nil? cost) (or first-measurement? (contains? *measuring* kind)))]
   (if (or cost first?)
@@ -831,17 +942,20 @@
                                             :arrival   (System/currentTimeMillis)
                                             :nested-in nest}
                                      first? (assoc :first-measurement? true)
-                                     cost   (assoc :cost-bytes (:peak-bytes cost)))]
+                                     cost   (assoc :cost-bytes (:peak-bytes cost))
+                                     (pos-int? cpu) (assoc :cpu cpu))]
                            (write-record! rec)
                            rec)))]
              (loop [told? false]
                (let [r (with-gate*
                          (fn []
-                           (let [{:keys [admit? unmeasured why]} (decide rec (read-records) (*read-host*))]
+                           (let [now (System/currentTimeMillis)
+                                 {:keys [admit? unmeasured why excess]} (decide rec (read-records) (*read-host*) now)]
                              (if admit?
-                               (let [leased (assoc rec :state :leased)]
+                               (let [leased (cond-> (assoc rec :state :leased :admitted-at now)
+                                              (pos-int? excess) (assoc :excess excess))]
                                  (write-record! leased)
-                                 (log-admission! leased (System/currentTimeMillis) unmeasured)
+                                 (log-admission! leased now unmeasured)
                                  {:lease (->lease leased) :unmeasured unmeasured})
                                {:why why}))))]
                  (cond
@@ -942,17 +1056,24 @@
 
 (defn ^{:malli/schema [:=> [:cat] :GateStatus]}
   status
-  "The gate now: measured, carrying both readings, or unmeasured, naming the readings it could not
-   take; with every live lease and every waiter, the waiters in the order they will be admitted."
+  "The gate now: measured, carrying every reading, or unmeasured, naming the readings it could not
+   take; its CPU — :capacity, :load (the 1-minute load in centicores, nil unread) and :reserved,
+   what the live leases reserve (`cpu-owed`), all in centicores; with every live lease and every
+   waiter, the waiters in the order they will be admitted."
   []
-  (let [{:keys [available-bytes pressure]} (*read-host*)
+  (let [{:keys [available-bytes pressure load cores]} (*read-host*)
         records    (read-records)
+        cap        (cpu-capacity cores)
         unmeasured (cond-> #{}
                      (nil? available-bytes) (conj :memory)
-                     (nil? pressure)        (conj :pressure))]
+                     (nil? pressure)        (conj :pressure)
+                     (nil? load)            (conj :load))]
     (cond-> {:measured?       (empty? unmeasured)
              :pressure        pressure
              :available-bytes available-bytes
+             :cpu             {:capacity cap
+                               :load     (when load (long (Math/ceil (* 100 (double load)))))
+                               :reserved (reduce + 0 (vals (cpu-owed cap records)))}
              :leases          (mapv ->lease (filter #(= :leased (:state %)) records))
              :waiters         (mapv ->waiter (sort-by precedence (filter #(= :waiting (:state %)) records)))}
       (seq unmeasured) (assoc :unmeasured unmeasured))))

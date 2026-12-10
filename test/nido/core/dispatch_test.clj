@@ -72,17 +72,21 @@
                 (is (= [1 1 1] (mapv #(count (get-in s5 [% :state :jobs])) ["work:p/a" "work:p/b" "work:p/c"]))
                     "each fire still holds the one Job it opened: none was fired again")))))))))
 
-(deftest every-job-requests-the-machine-s-memory-and-waits-for-its-lease
+(def ^:private agent-cpu {:resource "cpu" :amount 200})
+
+(deftest every-job-requests-the-machine-s-memory-and-cpu-and-waits-for-its-lease
   (let [s (fire "a" 100 nil)
         t (first (vals (:jobs s)))]
-    (is (= [d/memory-request] (get-in t [:machine :requests])) "a Job of no trigger's cap still asks for memory")
+    (is (= [d/memory-request agent-cpu] (get-in t [:machine :requests]))
+        "a Job of no trigger's cap still asks for memory, and for its JobType's CPU")
     (is (= :pending (get-in t [:machine :state])))
     (is (not (d/attempt-awaited? t)) "and nothing starts before the dispatcher admits it")
     (testing "admitted once the machine's gate leases it"
       (let [held (atom [])
-            ds (remove nil? (#'b/dispatch {"work:p/a" {:state s}} 200 (fn [k kind] (swap! held conj [k kind]) true)))]
+            ds (remove nil? (#'b/dispatch {"work:p/a" {:state s}} 200 (fn [k start] (swap! held conj [k start]) true)))]
         (is (= [{:command :admit-job :job (:id t)}] (mapv :command ds)))
-        (is (= [:agent-run] (map second @held)) "the lease taken is of the Request's kind")))
+        (is (= [{:kind :agent-run :type :agent :cpu 200}] (map second @held))
+            "one start of the memory Request's kind, carrying the CPU Request")))
     (testing "starved while it does not, with no command but the one marking it so"
       (let [ds (remove nil? (#'b/dispatch {"work:p/a" {:state s}} 200 (constantly false)))]
         (is (= [{:command :starve-job :job (:id t)}] (mapv :command ds)))))
@@ -190,20 +194,42 @@
                         :budget-ms 60000 :spec {} :now 120})
                 (step! {:command :open-job :job "x" :type :review-judge :owner own :budget-ms 60000 :spec {} :now 130}))
         held (atom {})
-        hold! (fn ([k _] (swap! held assoc k nil) true) ([k _ parent] (swap! held assoc k parent) true))]
+        hold! (fn [k start] (swap! held assoc k (:parent start)) true)]
     (#'b/dispatch {"p/ws-1" {:state s}} 200 hold!)
     (is (= {"p/ws-1/c/1" "p/ws-1/p/1" "p/ws-1/x/1" nil} @held)
         "a child nests in its owning Job's lease; an independent Job in none")))
 
 (deftest the-machine-port-takes-one-lease-per-key-never-nested-by-thread
   (let [calls (atom [])
-        port  (#'nido.core.release/machine-port)]
+        port  (#'nido.core.release/machine-port (constantly nil))]
     (with-redefs [nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj opts) {:id (str "L" (count @calls))})]
-      (is (true? ((:hold! port) "k1" :agent-run)))
-      (is (true? ((:hold! port) "k1" :agent-run)) "dispatched again before its admission was published")
-      (is (true? ((:hold! port) "k2" :agent-run "k1"))))
+      (is (true? ((:hold! port) "k1" {:kind :agent-run})))
+      (is (true? ((:hold! port) "k1" {:kind :agent-run})) "dispatched again before its admission was published")
+      (is (true? ((:hold! port) "k2" {:kind :agent-run :parent "k1"}))))
     (is (= [{:nest? false} {:nest? false :nested-in "L1"}] @calls)
         "one lease for k1, and k2 nested in k1's alone")))
+
+(deftest the-machine-port-raises-a-job-s-cpu-to-what-its-type-measured-unless-declared
+  (let [calls (atom [])
+        port  (#'nido.core.release/machine-port {:agent 350 :fukan-check 120})]
+    (with-redefs [nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj (:cpu opts)) {:id (str "L" (count @calls))})]
+      ((:hold! port) "k1" {:kind :agent-run :type :agent :cpu 200})
+      ((:hold! port) "k2" {:kind :agent-run :type :fukan-check :cpu 300})
+      ((:hold! port) "k3" {:kind :agent-run :type :test-suite :cpu 100 :declared? true})
+      ((:hold! port) "k4" {:kind :agent-run :type :agent}))
+    (is (= [350 300 100 nil] @calls)
+        "raised to the measured figure, never lowered; a declared figure as it is; no CPU Request, none")))
+
+(deftest the-measured-cpu-is-read-once-per-window-for-every-type
+  (let [reads (atom 0)
+        row   (fn [t v] {:type t :usage {:cpu-pct {:value v :partial true}}})
+        of    (#'nido.core.release/measured-cpu
+               (fn [_ _] (swap! reads inc) (into (mapv #(row :fukan-check %) [500 510 520 530 540])
+                                                 [(row :agent 900)])))]
+    (is (= 540 (of :fukan-check)) "five partial peaks raise it to their 95th percentile")
+    (is (= 200 (of :agent)) "one row is too few: the static figure")
+    (is (= 100 (of :board-title)) "a type with no rows: the default")
+    (is (= 1 @reads) "the rows are read once for every type")))
 
 (deftest the-machine-port-takes-a-lease-for-a-running-job-it-holds-none-for
   ;; A core restarted under Jobs whose Launchers survive: they are admitted, so dispatch never asks
@@ -219,9 +245,10 @@
         desired (#'b/machine-held {"p/ws-1" {:state s}})
         calls (atom [])
         starve? (atom true)
-        port  (#'nido.core.release/machine-port)]
-    (is (= {"p/ws-1/p/1" {:kind :agent-run} "p/ws-1/c/1" {:kind :agent-run :parent "p/ws-1/p/1"}} desired)
-        "each running Job's lease, with the lease of the Job owning it")
+        port  (#'nido.core.release/machine-port (constantly nil))]
+    (is (= {"p/ws-1/p/1" {:kind :agent-run :type :review :cpu 100}
+            "p/ws-1/c/1" {:kind :agent-run :type :review-judge :cpu 100 :parent "p/ws-1/p/1"}} desired)
+        "each running Job's lease, with its CPU and the lease of the Job owning it")
     (with-redefs [nido.platform.admission/try-admit!
                   (fn [_ opts] (swap! calls conj opts)
                     (if @starve? {:starved "full"} {:id (str "L" (count @calls))}))]
@@ -230,7 +257,7 @@
       (reset! calls [])
       (reset! starve? false)
       ((:sync! port) desired)
-      (is (= [{:nest? false} {:nest? false :nested-in "L1"}] @calls)
+      (is (= [{:nest? false :cpu 100} {:nest? false :nested-in "L1" :cpu 100}] @calls)
           "a starved one is asked again at the next sync; the owner's first, the child nested in it")
       ((:sync! port) desired)
       (is (= 2 (count @calls)) "a lease held is not taken twice"))))
@@ -317,8 +344,17 @@
                          (fn [& _] (swap! asked inc) true))))
       (is (zero? @asked))))
   (testing "its memory refused, it takes no exclusive: the next Job wanting it is admitted"
-    (let [hold! (fn [k & _] (not (str/starts-with? k "work:p/a/")))]
+    ;; Jobs requesting no CPU, so the refused one keeps no younger one from the gate
+    (let [hold!  (fn [k & _] (not (str/starts-with? k "work:p/a/")))
+          no-cpu (fn [st] (update st :jobs update-vals
+                                  (fn [t] (update-in t [:machine :requests]
+                                                     #(filterv (fn [r] (not= "cpu" (:resource r))) %)))))]
       (is (= [["work:p/a" :starve-job] ["work:p/b" :admit-job]]
+             (dispatched {"work:p/a" {:state (no-cpu (fire "a" 100 sweep))} "work:p/b" {:state (no-cpu (fire "b" 110 sweep))}}
+                         200 hold!)))))
+  (testing "a Job requesting CPU that the gate refused keeps the younger one from it altogether"
+    (let [hold! (fn [k & _] (not (str/starts-with? k "work:p/a/")))]
+      (is (= [["work:p/a" :starve-job] ["work:p/b" :starve-job]]
              (dispatched {"work:p/a" {:state (fire "a" 100 sweep)} "work:p/b" {:state (fire "b" 110 sweep)}}
                          200 hold!))))))
 
@@ -329,7 +365,7 @@
                            :budget-ms 60000 :spec {} :now now :stream op}))
         st    (-> (step! d/empty-state {:command :open-operator :operator {:id op} :now 1})
                   (open "land-1" :landing 100) (open "land-2" :landing 110) (open "test-1" :test-suite 120))
-        _     (is (= [d/memory-request {:resource "merge-lane" :amount 1}]
+        _     (is (= [d/memory-request {:resource "cpu" :amount 100} {:resource "merge-lane" :amount 1}]
                      (get-in st [:jobs "land-1" :machine :requests]))
                   "a landing requests the merge lane whoever opens it")
         ds    (remove nil? (#'b/dispatch {op {:state st}} 200 (constantly true)))]
@@ -356,3 +392,66 @@
       (is (= ["work:p/a"] (mapv :ws (:holders mem))) "the running Job holds its memory lease")
       (is (= ["work:p/b" "work:p/c"] (mapv :ws (:waiting mem)))))
     (is (= :agent (:type (first (:holders cap)))) "each is named by its JobType")))
+
+;; ── CPU on the machine's gate ────────────────────────────────────────────────
+
+(defn- client-job
+  "`st` with a client Job `job` of `type` opened at `now` under `owner`, requesting `cpu` where given."
+  [st job type owner now & [cpu]]
+  (step! st (cond-> {:command :open-job :job job :type type :owner owner :budget-ms 60000 :spec {} :now now}
+              cpu (assoc :cpu cpu))))
+
+(deftest an-opener-declares-the-cpu-a-job-requests
+  (let [ws (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own {:kind :workstream :id "p/ws-1"}
+        s  (-> ws (client-job "t" :test-suite own 100 150) (client-job "f" :fukan-check own 110))]
+    (is (= {:resource "cpu" :amount 150 :declared? true}
+           (some #(when (= "cpu" (:resource %)) %) (get-in s [:jobs "t" :machine :requests])))
+        "a suite's shard count, as its opener declared it")
+    (is (= {:resource "cpu" :amount 300}
+           (some #(when (= "cpu" (:resource %)) %) (get-in s [:jobs "f" :machine :requests])))
+        "else its JobType's static figure")))
+
+(deftest a-job-the-gate-refused-cpu-is-not-overtaken-by-a-younger-one
+  (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own {:kind :workstream :id "p/ws-1"}
+        s   (-> ws
+                (client-job "p" :review own 50)
+                (step! {:command :admit-job :job "p" :now 60})
+                (client-job "big" :test-suite own 100 1300)
+                (client-job "small" :review-judge own 110)
+                (client-job "child" :fukan-check {:kind :job :id "p"} 120))
+        asked (atom [])
+        gate  (atom #{})
+        hold! (fn [k start] (swap! asked conj k) (contains? @gate k))
+        cmds  #(into {} (map (juxt (comp :job :command) (comp :command :command)))
+                     (remove nil? (#'b/dispatch {"p/ws-1" {:state %}} 200 hold!)))]
+    (is (= {"big" :starve-job "small" :starve-job "child" :starve-job} (cmds s)))
+    (is (= ["p/ws-1/big/1" "p/ws-1/child/1"] @asked)
+        "refused the whole machine, the big one keeps the younger Job from the gate; a nested one
+         is still asked, since its parent waits on it")
+    (reset! asked [])
+    (reset! gate #{"p/ws-1/big/1" "p/ws-1/small/1" "p/ws-1/child/1"})
+    (is (= {"big" :admit-job "small" :admit-job "child" :admit-job} (cmds s))
+        "once the gate takes it — as it always can, a request clamped and nothing reserving —
+         the line moves on in the same pass")))
+
+(deftest a-job-requesting-no-cpu-is-not-held-behind-a-refused-one
+  (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own {:kind :workstream :id "p/ws-1"}
+        s   (-> ws (client-job "big" :test-suite own 100 1300) (client-job "old" :review own 110))
+        ;; a Job committed before Jobs requested CPU: memory alone
+        s   (assoc-in s [:jobs "old" :machine :requests] [d/memory-request])
+        asked (atom [])]
+    (#'b/dispatch {"p/ws-1" {:state s}} 200 (fn [k _] (swap! asked conj k) (not= k "p/ws-1/big/1")))
+    (is (= ["p/ws-1/big/1" "p/ws-1/old/1"] @asked))))
+
+(deftest the-queues-name-the-cpu-each-job-requests
+  (let [ws (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own {:kind :workstream :id "p/ws-1"}
+        s  (-> ws (client-job "a" :fukan-check own 100) (step! {:command :admit-job :job "a" :now 110})
+               (client-job "b" :test-suite own 120 900))
+        cpu (some #(when (= "cpu" (:resource %)) %) (b/queues {"p/ws-1" {:state s}} 200))]
+    (is (:machine-scope? cpu) "the machine's gate counts it")
+    (is (= [["a" 300]] (mapv (juxt :job :amount) (:holders cpu))))
+    (is (= [["b" 900]] (mapv (juxt :job :amount) (:waiting cpu))))))

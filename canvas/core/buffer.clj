@@ -26,8 +26,8 @@
     "The keyed commands the rules issue for a workstream at a committed state, each admitted by the domain against the state the ones before it leave."
     {:signature [:=> [:catn [:opts :map] [:ws :string] [:state :map] [:pos :int]] [:sequential :map]]})
   (Operation machine-scope?
-    "Whether a Request is of a machine-scope resource — the memory every agent Job requests — held
-     by the machine's gate rather than counted in the clutch."
+    "Whether a Request is of a machine-scope resource — the memory and the CPU every agent Job
+     requests — held by the machine's gate rather than counted in the clutch."
     {:signature [:=> [:catn [:request :map]] :boolean]})
   (Operation brief
     "What a Dispose Job is told: its role, what it has not yet heard, and the workstream now —
@@ -83,8 +83,8 @@
      entry per resource a Job holds or waits on — its capacity and what is held of it where the core
      counts it, its holders (a running Job's Requests, a unit holding its limits' resource, a stream
      holding an exclusive) and its waiters in the one order the dispatcher considers them, oldest
-     opened first. Memory is marked machine-scope: the machine's gate counts it. A read; it decides
-     nothing."
+     opened first. Memory and CPU are marked machine-scope: the machine's gate counts them, and a
+     CPU holder or waiter carries the centicores its Job requests. A read; it decides nothing."
     {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:vector :map]]})
   (Operation wakes
     "The conductor wakes to issue across every workstream: a wake for a person's input at once, the
