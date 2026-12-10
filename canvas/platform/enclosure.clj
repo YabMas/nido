@@ -129,7 +129,8 @@
    starts in a process group of its own; membership is the env-tagged processes (`ps -E` reads the
    tag for non-Apple binaries) united with the process group's and the parent chain's, because
    Apple platform binaries hide their environment; caps are enforced by sampling and killing, and
-   background priority by taskpolicy prefixed to the argv its wrap builds. An :operator enclosure
+   a :job process's lower priority by `nice -n 10` prefixed to the argv its wrap builds — never
+   macOS's background policy, which confines a process to the efficiency cores. An :operator enclosure
    is its env tag like any other class, uncapped. It sets no OOM rank and
    adopts no running process, whose environment it cannot tag. Its `ps` reads run through the
    bounded call handed to it.

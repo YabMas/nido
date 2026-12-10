@@ -7,14 +7,16 @@
    binary that is not Apple's) united with their process groups and every descendant by the parent
    chain, because an Apple platform binary hides its environment — stopping at another
    Enclosure's member and all under it (`members-of`). A cap is enforced by the
-   launcher's watchdog, which samples the Enclosure and ends it past its cap; a :job process runs
-   at background priority, `taskpolicy -b` in front of its argv, on macOS only: on a Linux host whose
-   systemd driver declined, this driver is the fallback, runs no macOS-only command and sets no
-   priority. An :operator Enclosure is its env
-   tag like any other class, uncapped. This driver sets no OOM rank and adopts no running process,
+   launcher's watchdog, which samples the Enclosure and ends it past its cap. A :job process runs
+   niced (`nice -n 10` in front of its argv), so it yields to a person's own work under contention
+   and runs at full speed when the cores are free. Never macOS's background policy
+   (`taskpolicy -b`): it confines a process to the efficiency cores, four of fourteen on an M4 Pro,
+   whatever the performance cores are doing, so a JVM under it runs several times slower. On a Linux
+   host whose systemd driver declined, this driver is the fallback, runs no macOS-only command and
+   sets no priority. An :operator Enclosure is its env tag like any other class, uncapped. This driver sets no OOM rank and adopts no running process,
    whose environment it cannot tag.
 
-   HIDES ps/pgid/ppid reading, the env tag, the background policy and how an end escalates. Every
+   HIDES ps/pgid/ppid reading, the env tag, the niceness and how an end escalates. Every
    command it makes — ps, kill — runs through the bounded call its caller hands it; it starts
    nothing itself. Its one public var is `driver`."
   (:require [clojure.string :as str]))
@@ -30,7 +32,7 @@
 
 (defn- mac?
   "Whether this is macOS. The driver is also the fallback on a Linux host whose systemd driver
-   declined (`no-manager-no-scope`), where neither taskpolicy nor ps's -E exists."
+   declined (`no-manager-no-scope`), where ps's -E does not exist."
   []
   (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac"))
 
@@ -44,7 +46,7 @@
   (if (= :job class) {:memory (* 12 1024 1024 1024)} {}))
 
 (defn- wrap [{:keys [id class]} argv]
-  {:argv (into (if (and (= :job class) (mac?)) ["/usr/sbin/taskpolicy" "-b"] []) argv)
+  {:argv (into (if (and (= :job class) (mac?)) ["/usr/bin/nice" "-n" "10"] []) argv)
    :env  {tag id}})
 
 (defn- why-not

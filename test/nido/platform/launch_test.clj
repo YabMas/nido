@@ -185,6 +185,18 @@
     (is (:timed-out r) "a descendant left holding its output keeps it past its deadline: timed out")
     (is (< (- (System/currentTimeMillis) t0) 10000) "answered at its deadline, not when the descendant ends")))
 
+(deftest a-macos-job-runs-niced-never-in-the-background-policy
+  (let [was (System/getProperty "os.name")
+        d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)]
+    (try
+      (System/setProperty "os.name" "Mac OS X")
+      (is (= ["/usr/bin/nice" "-n" "10" "true"]
+             (:argv ((:wrap d) {:id "nido-enc-job-0000000000000000" :class :job} ["true"])))
+          "a :job process yields to the person's work, its performance cores still eligible")
+      (is (= ["true"] (:argv ((:wrap d) {:id "nido-enc-operator-0000000000000000" :class :operator} ["true"])))
+          "an :operator process runs at its launcher's priority")
+      (finally (System/setProperty "os.name" was)))))
+
 (deftest the-userland-driver-runs-no-macos-command-off-macos
   (let [was (System/getProperty "os.name")
         d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
@@ -192,7 +204,7 @@
     (try
       (System/setProperty "os.name" "Linux")
       (is (= ["true"] (:argv ((:wrap d) {:id "nido-enc-job-0000000000000000" :class :job} ["true"])))
-          "a Linux host whose systemd driver declined starts its Job with no taskpolicy")
+          "a Linux host whose systemd driver declined starts its Job at its launcher's priority")
       ((:members d) (fn [argv _] (reset! seen argv) {:exit 0 :out ""}) "nido-enc-job-0000000000000000")
       (is (not-any? #{"-axwwE"} @seen) "and reads membership with procps' own flags")
       (finally (System/setProperty "os.name" was)))))
