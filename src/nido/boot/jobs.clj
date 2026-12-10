@@ -6,6 +6,7 @@
    confirms its Owner durable, and its clutch's operator Enclosure (`launcher-ports`)."
   (:require [babashka.fs :as fs]
             [nido.coordinator.agent :as agent]
+            [nido.coordinator.record.accounting :as accounting]
             [nido.core.client :as client]
             [nido.core.domain :as domain]
             [nido.metrology.sample :as sample]))
@@ -18,10 +19,17 @@
 
 (defn- chat-conversations
   "What Session `session`'s chat spent in `dirs` since it came up, by conversation, model and kind
-   — what its AccountingRow carries [session-row]; none where nothing could be read."
+   — what its AccountingRow carries [session-row]: every conversation run there but those a Job's
+   AccountingRow names, which are counted on that row [tokens-only-from-the-store]; none where
+   nothing could be read, or where which conversations are Jobs' could not be."
   [session dirs]
   (or (when (seq dirs)
-        (try (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs (up-since session))
+        (try (let [since (up-since session)
+                   jobs  (accounting/job-conversations (or since 0) (inc (System/currentTimeMillis)))]
+               (when-let [owned (:conversations jobs)]
+                 (apply dissoc
+                        (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs since)
+                        owned)))
              (catch Exception _ nil)))
       {}))
 
@@ -86,3 +94,24 @@
                            (or (some-> (:reason a) name) (:cause a) (:because a)
                                (some-> (:refused a) name) ""))}))
         (finally (try (fs/delete-tree tmp) (catch Exception _ nil)))))))
+
+(defn ^{:malli/schema [:=> [:cat :keyword] fn?]}
+  background-runner
+  "(fn [argv {:dir :caps :budget :out-file :err-file}]) starting `argv` as a Job of JobType `type`
+   — opened through the job-client under the calling Job, else its clutch's :operator Owner, in a
+   :job Enclosure with `:caps` over its class's, its :budget its budget — and returning at once:
+   {:enclosure p :answer f}, `p` a promise delivered the Enclosure its Attempt runs in once it is
+   admitted and started (nil if it never is), `f` a future of the launch's JobAnswer. Its stdout
+   goes to `:out-file` as it runs. Interrupting `f` while it waits to be admitted cancels its Job.
+   What a band that may not reach the job-client is handed to run a long-lived fukan verb, the
+   explorer, as the Job it is [fukan-runs-as-a-capped-job]."
+  [type]
+  (fn [argv {:keys [dir caps budget out-file err-file]}]
+    (let [enc (promise)]
+      {:enclosure enc
+       :answer (future
+                 (try (agent/launch! {:argv (mapv str argv) :cwd (some-> dir str) :job-type type
+                                      :caps caps :or-operator? true :quiet? true :fresh-log? true
+                                      :out-file out-file :err-file err-file :budget budget
+                                      :on-start #(deliver enc (:enclosure %))})
+                      (finally (deliver enc nil))))})))

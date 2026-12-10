@@ -52,6 +52,12 @@
           (alter-var-root (resolve 'nido.design.check/*runner*)
                           (constantly (fn [argv opts]
                                         (((requiring-resolve 'nido.boot.jobs/command-runner) :fukan-check)
+                                         argv opts))))
+          ;; And fukan's explorer, a long-lived fukan verb, as a :fukan-check Job of its own.
+          (require 'nido.design.explorer)
+          (alter-var-root (resolve 'nido.design.explorer/*runner*)
+                          (constantly (fn [argv opts]
+                                        (((requiring-resolve 'nido.boot.jobs/background-runner) :fukan-check)
                                          argv opts)))))
 
   nido:help

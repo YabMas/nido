@@ -18,6 +18,7 @@
    command a day, so a day read twice keeps one row."
   (:require
    [babashka.fs :as fs]
+   [nido.coordinator.record.accounting :as accounting]
    [nido.coordinator.record.operator-day :as operator-day]
    [nido.metrology.sample :as sample]
    [nido.metrology.store :as store]
@@ -55,8 +56,15 @@
          (vec (for [d days
                     :let [day (str d)]
                     :when (not (contains? (:days held) day))
-                    :let [convs (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) [dir]
-                                                          (day-start-ms d) (day-start-ms (.plusDays d 1)))
+                    ;; a Job run in the operator directory is counted on its own row, never
+                    ;; again as the person's chat [tokens-only-from-the-store]; a day whose Jobs'
+                    ;; conversations could not be read is left for a later pass
+                    :let [jobs (accounting/job-conversations (day-start-ms d) (inc now))]
+                    :when (:conversations jobs)
+                    :let [convs (apply dissoc
+                                       (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) [dir]
+                                                                 (day-start-ms d) (day-start-ms (.plusDays d 1)))
+                                       (:conversations jobs))
                           o (operator-day/account! name day convs)]
                     :when (seq (:events o))]
                 day))}))))

@@ -20,7 +20,6 @@
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [nido.platform.admission :as admission]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]
             [nido.platform.project :as project])
@@ -135,15 +134,14 @@
           :else            r)))
 
 (defn- run-fukan
-  "Run one fukan verb over `worktree`, once the memory admission gate admits it, or `::timeout`.
+  "Run one fukan verb over `worktree`, once its Job is admitted, or `::timeout`.
    The verb is appended to the configured `:cmd`, so a project that consumes fukan differently
    overrides one thing rather than two; it runs as a :fukan-check Job in a :job Enclosure capped
    by `fukan-caps`."
   [{:keys [cmd]} worktree verb flags timeout-ms]
-  ;; Under a lease of the fukan kind, taken inside the launched process: a reading waits there
-  ;; for memory measured to fit it, and its budget counts the wait.
-  (run-check! (admission/wrap-command :fukan (vec (fukan-argv cmd (str worktree) verb flags)))
-              worktree timeout-ms))
+  ;; The Job's admission is its memory gate: the program runs on that allocation and takes no
+  ;; lease of its own inside it [nested-work-runs-on-its-allocation].
+  (run-check! (vec (fukan-argv cmd (str worktree) verb flags)) worktree timeout-ms))
 
 (defn- unrendered-message
   "Why a render that ran out of time did, and what to do about it.
@@ -613,8 +611,9 @@
    authors two instances of one name — where fukan's names whichever namespace required it first."
   [design worktree ns-name]
   (when-let [argv (load-cmd design)]
-    ;; A fukan process like any reading: started only once a :fukan lease admits it.
-    (let [done (run-check! (admission/wrap-command :fukan (conj (vec argv) (str "(require '" ns-name ")")))
+    ;; A fukan process like any reading: a :fukan-check Job, admitted as that Job and gated no
+    ;; further inside it [nested-work-runs-on-its-allocation].
+    (let [done (run-check! (conj (vec argv) (str "(require '" ns-name ")"))
                            worktree load-trace-timeout-ms)]
       (when (and (not= ::timeout done) (not (zero? (long (:exit done)))))
         (let [lines (->> (str/split-lines (str (:err done)))

@@ -408,29 +408,40 @@
 (defn- suite-job!
   "Run `argv` in `dir` with the whole environment `env` — every variable of this process's it does
    not name removed — as a :test-suite Job, opened through the job-client under the calling Job,
-   else its clutch's operator, its stdout and stderr into `out`. Answers a future of its exit code
-   (-1 with why written to `out` when its Job did not run to an exit) and a promise delivered the
-   Enclosure its Attempt runs in, which `stop-child!` ends."
+   else its clutch's operator, its stdout and stderr into `out`, on a thread of its own. Answers
+   :run, a promise of its exit code (-1 with why written to `out` when its Job did not run to an
+   exit); :enclosure, a promise delivered the Enclosure its Attempt runs in, which `stop-child!`
+   ends; :settled, a promise delivered once the launch has returned — its Job ended, however it
+   ended — which `stop-child!` awaits; and :thread, which `stop-child!` interrupts to cancel a
+   launch still waiting to be admitted. The thread always runs its body, so an interrupt that
+   lands before the launch began still ends with it settled."
   [argv dir env out]
-  (let [enc  (promise)
-        full (merge (zipmap (keys (System/getenv)) (repeat nil)) env)]
-    {:enclosure enc
-     :run (future
-            (try
-              (let [a (agent/launch! {:argv (mapv str argv) :cwd (str dir) :env full :job-type :test-suite
-                                      :or-operator? true :quiet? true :tell-job? false
-                                      :fresh-log? true :out-file out :err-file (str out ".err")
-                                      :budget suite-budget
-                                      :on-start #(deliver enc (:enclosure %))})
-                    err (try (slurp (str out ".err")) (catch Exception _ ""))]
-                (when (seq err) (spit out err :append true))
-                (case (:answer a)
-                  :succeeded 0
-                  :ended (if (= :exited (get-in a [:outcome :ended]))
-                           (get-in a [:outcome :exit])
-                           (do (spit out (str "\nits Job ended " (name (:state a)) "\n") :append true) -1))
-                  (do (spit out (str "\nits Job did not run: " (pr-str a) "\n") :append true) -1)))
-              (finally (deliver enc nil))))}))
+  (let [enc     (promise)
+        settled (promise)
+        exit    (promise)
+        full (merge (zipmap (keys (System/getenv)) (repeat nil)) env)
+        body (fn []
+               (try
+                 (let [a (agent/launch! {:argv (mapv str argv) :cwd (str dir) :env full :job-type :test-suite
+                                         :or-operator? true :quiet? true :tell-job? false
+                                         :fresh-log? true :out-file out :err-file (str out ".err")
+                                         :budget suite-budget
+                                         :on-start #(deliver enc (:enclosure %))})
+                       err (try (slurp (str out ".err")) (catch Exception _ ""))]
+                   (when (seq err) (spit out err :append true))
+                   (deliver exit
+                            (case (:answer a)
+                              :succeeded 0
+                              :ended (if (= :exited (get-in a [:outcome :ended]))
+                                       (get-in a [:outcome :exit])
+                                       (do (spit out (str "\nits Job ended " (name (:state a)) "\n") :append true) -1))
+                              (do (spit out (str "\nits Job did not run: " (pr-str a) "\n") :append true) -1))))
+                 (catch Throwable t
+                   (try (spit out (str "\nits launch ended: " (or (ex-message t) (str t)) "\n") :append true)
+                        (catch Exception _ nil)))
+                 (finally (deliver exit -1) (deliver enc nil) (deliver settled true))))
+        t    (doto (Thread. ^Runnable body "nido-test-suite-job") (.start))]
+    {:enclosure enc :settled settled :run exit :thread t}))
 
 (defn- start-bb-shard!
   "Start one bb shard over `nses` in `child`, its stdout and stderr into one file of its machine
@@ -486,18 +497,27 @@
   10000)
 
 (defn- stop-child!
-  "End the child Job `proc` — its Enclosure, and with it every process in it — and wait for its
-   Job to end, for at most child-stop-wait-ms past the Enclosure's end."
+  "End the child Job `proc` and answer whether its launch has settled. A Job still waiting Pending
+   or Starved has started nothing: its launch is cancelled — interrupted while it waits, which
+   ends its Job :cancelled — so it can never be admitted later and start against a machine
+   directory `release!` is about to remove. A Job running is ended with its Enclosure, and with it
+   every process in it. Either way it then waits for the launch to settle, for at most
+   child-stop-wait-ms."
   [proc]
-  (when-not (realized? (:run proc))
-    (when-let [enc (deref (:enclosure proc) child-stop-wait-ms nil)]
-      (enclosure/end! launch/call! enc))
-    (deref (:run proc) child-stop-wait-ms nil)))
+  (or (realized? (:settled proc))
+      (do (when-not (realized? (:enclosure proc))
+            (.interrupt ^Thread (:thread proc)))
+          ;; a launch admitted as it was cancelled delivers its Enclosure: it is ended all the same
+          (when-let [enc (deref (:enclosure proc) child-stop-wait-ms nil)]
+            (enclosure/end! launch/call! enc))
+          (some? (deref (:settled proc) child-stop-wait-ms nil)))))
 
 (defn- release!
-  "Let go of everything `h` holds, once: end every child process and wait for each to exit, then
-   remove every machine directory — the home, the temp dir and what register! kept beside it — and
-   release its band. The first call does it; any later one, the run's own end or the shutdown hook,
+  "Let go of everything `h` holds, once: end every child — cancelling a launch still queued — and
+   wait for each to settle, then remove every machine directory — the home, the temp dir and what
+   register! kept beside it — and release its band. A child whose launch did not settle could still
+   start against them, so where one did not, no machine directory is removed and the ones kept are
+   named on stderr. The first call does it; any later one, the run's own end or the shutdown hook,
    whichever comes second, waits for the first to finish and does nothing again — so a hook run
    while the run's end is mid-release does not let the process halt before it is done. Answers
    whether this call was the one that released."
@@ -510,10 +530,13 @@
         ;; put back after
         (let [interrupted? (Thread/interrupted)
               {:keys [procs machines]} @(:held h)]
-          (doseq [proc procs]
-            (try (stop-child! proc) (catch Exception _ nil)))
-          (doseq [machine machines]
-            (try (remove-child! machine) (catch Exception _ nil)))
+          (if (every? identity (doall (for [proc procs]
+                                        (try (stop-child! proc) (catch Exception _ false)))))
+            (doseq [machine machines]
+              (try (remove-child! machine) (catch Exception _ nil)))
+            (binding [*out* *err*]
+              (println (str "bb nido:test: a child's launch did not settle; its machine directories are kept: "
+                            (str/join ", " machines)))))
           (when interrupted? (.interrupt (Thread/currentThread)))
           true)
         (finally (deliver (:released h) true))))))

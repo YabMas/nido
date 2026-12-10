@@ -445,6 +445,14 @@
    exec'd exits 127."
   ["perl" "-e" "setpgrp(0,0); exec {$ARGV[0]} @ARGV; print STDERR \"could not start $ARGV[0]: $!\\n\"; exit 127"])
 
+(def ^:private inherit-group-prefix
+  "What a bounded call that reads this process's own stdin is started under: `group-prefix`'s
+   process group of its own wherever that stdin is no terminal — a pipe or a file, as it is inside
+   a core Attempt, reads the same from any group — so its deadline ends what it starts as any
+   call's does. Only a terminal's stdin keeps it in its caller's group, since a group not in the
+   terminal's foreground is stopped as it reads; there its descendants are ended as they were seen."
+  ["perl" "-e" "setpgrp(0,0) unless -t STDIN; exec {$ARGV[0]} @ARGV; print STDERR \"could not start $ARGV[0]: $!\\n\"; exit 127"])
+
 (defn- runnable?
   "Whether `prog` names a program an exec would start: a path (relative to `dir`) to an executable
    file, else an executable of that name on `path`, the PATH the call runs under."
@@ -474,19 +482,20 @@
    before it is waited for. A stream not answered as a string reads \"\". Answers its
    exit and output, that its deadline ended it and every descendant it had, or that it could not
    be started and why. It runs in a process group of its own (`group-prefix`), which an end ends
-   whole, except where it reads this process's own stdin (:in :inherit), which a group not in the
-   terminal's foreground could not."
+   whole — one that reads this process's own stdin (:in :inherit) too, except where that stdin is
+   a terminal, which a group not in the terminal's foreground could not read
+   (`inherit-group-prefix`)."
   [argv {:keys [timeout-ms dir env clear-env? in out err out-file on-line on-start]}]
   (if-not (and (int? timeout-ms) (pos? timeout-ms))
     {:not-started true :message "a bounded call runs only under a positive :timeout-ms deadline"}
-    (let [grouped? (not= :inherit in)
-          p (try
-              (let [pb (ProcessBuilder. ^java.util.List (into (if grouped? group-prefix []) (map str) argv))]
+    (let [p (try
+              (let [pb (ProcessBuilder. ^java.util.List (into (if (= :inherit in) inherit-group-prefix group-prefix)
+                                                              (map str) argv))]
                 (when dir (.directory pb (io/file (str dir))))
                 (let [e (.environment pb)]
                   (when clear-env? (.clear e))
                   (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v))))
-                  (when (and grouped? (not (runnable? (str (first argv)) dir (.get e "PATH"))))
+                  (when-not (runnable? (str (first argv)) dir (.get e "PATH"))
                     (throw (ex-info (str "Cannot run program \"" (first argv) "\": no such executable") {}))))
                 (cond (nil? in)        (.redirectInput pb (ProcessBuilder$Redirect/from (io/file "/dev/null")))
                       (= :inherit in)  (.redirectInput pb ProcessBuilder$Redirect/INHERIT))
@@ -518,7 +527,9 @@
                 note! #(vswap! known into (iterator-seq (.iterator (.descendants (.toHandle p)))))
                 end-all! (fn []
                            (kill-tree! (.toHandle p))
-                           (when grouped? (end-group! (.pid p)))
+                           ;; a call that kept its terminal's group has no group of its own: the
+                           ;; kill finds none and ends nothing
+                           (end-group! (.pid p))
                            (doseq [^java.lang.ProcessHandle d @known] (.destroyForcibly d)))
                 ;; a reader still blocked once the deadline has passed is let go: nothing it reads
                 ;; is answered

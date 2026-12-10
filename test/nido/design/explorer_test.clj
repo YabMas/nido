@@ -9,13 +9,30 @@
    [nido.platform.launch :as launch]
    [nido.platform.project :as project]))
 
-;; The explorer is an owned process in its clutch's operator Enclosure: the Owner confirmed durable,
-;; as the dashboard's recorder port would.
+;; The explorer runs as a :fukan-check Job (`explorer/*runner*`): a stand-in job port runs it as a
+;; bounded call to stdout's file, and ends it — its "Enclosure" here the call's process — whole.
+(defn- stand-in-runner [argv {:keys [dir out-file err-file]}]
+  (let [enc (promise)]
+    {:enclosure enc
+     :answer (future
+               (try (let [r (launch/call! argv {:dir dir :timeout-ms 60000 :out-file out-file
+                                                :on-start #(deliver enc %)})]
+                      (spit err-file (str (:err r)))
+                      {:answer :ended :outcome r})
+                    (finally (deliver enc nil))))}))
+
+(def ^:private job-types (atom []))
+
 (use-fixtures :each
   (fn [t]
-    (binding [launch/*recorder* {:owner (fn [_] {:recorded :committed :position 1 :committed-at 0})}
-              launch/*operator* #(enclosure/make {:kind :operator :id "operator:clutch"} :operator {})]
-      (t))))
+    (reset! job-types [])
+    (binding [explorer/*runner* (fn [argv opts] (swap! job-types conj opts) (stand-in-runner argv opts))]
+      (with-redefs [enclosure/end! (fn [_ ^java.lang.ProcessHandle h]
+                                     (doseq [^java.lang.ProcessHandle d (iterator-seq (.iterator (.descendants h)))]
+                                       (.destroyForcibly d))
+                                     (.destroyForcibly h)
+                                     {:ended true})]
+        (t)))))
 
 (defn- canvas-dir []
   (let [d (fs/create-temp-dir)]
@@ -82,27 +99,35 @@
           (is (nil? (explorer/start! "p" d))))
         (finally (fs/delete-tree d))))))
 
-(deftest the-explorer-starts-in-a-capped-job-enclosure
-  ;; Regression: the explorer started straight from the dashboard, in its unit, with no job scope,
-  ;; cap or rank — the one fukan verb that bypassed the placement every other verb gets.
-  (let [d (canvas-dir)
-        placed (atom nil)
-        orig nido.platform.launch/start-owned!]
+(deftest the-explorer-runs-as-a-capped-fukan-job
+  ;; Regression: the explorer was started as an owned process with no Job — bypassing dispatch,
+  ;; with no AccountingRow — the one fukan verb that ran as no Job [fukan-runs-as-a-capped-job].
+  (let [d (canvas-dir)]
     (try
       (with-redefs [project/get-project
-                    (constantly {:design {:cmd ["sh" "-c" "echo \"$1\" >&2; exit 2" "--"]}})
-                    nido.platform.launch/start-owned!
-                    (fn [enc argv streams ends] (reset! placed enc) (orig enc argv streams ends))]
-        (let [a (settled (explorer/start! "p" d))]
-          (is (= :job (:class @placed)) "a :job Enclosure, as every fukan verb runs in")
-          (is (= (* 8 1024 1024 1024) (get-in @placed [:caps :memory])) "capped as every fukan verb is")
-          (is (= :operator (get-in @placed [:owner :kind])) "owned by its clutch's operator")
+                    (constantly {:design {:cmd ["sh" "-c" "echo \"$1\" >&2; exit 2" "--"]}})]
+        (let [a (settled (explorer/start! "p" d))
+              [opts] @job-types]
+          (is (= 1 (count @job-types)) "started through the job port, as a Job")
+          (is (= (* 8 1024 1024 1024) (get-in opts [:caps :memory])) "capped as every fukan verb is")
+          (is (string? (:budget opts)) "under a budget, as every Job is")
           (is (= "explore" (:error a)) "the verb runs verbatim")))
       (finally (fs/delete-tree d)))))
 
+(deftest unbound-no-explorer-starts
+  (let [d (canvas-dir)]
+    (try
+      (binding [explorer/*runner* nil]
+        (with-redefs [project/get-project
+                      (constantly {:design {:cmd ["sh" "-c" "echo hi" "--"]}})]
+          (let [a (explorer/address (explorer/start! "p" d))]
+            (is (= :failed (:status a)))
+            (is (re-find #"only as a Job" (:error a))))))
+      (finally (fs/delete-tree d)))))
+
 (deftest a-serving-explorer-gives-its-port-back-when-its-process-ends
-  ;; However the process ends — here killed from outside, as a dashboard's shutdown destroys it —
-  ;; the reservation ends with it: the next dashboard's explorer is another owner.
+  ;; However its Job ends — here its process killed from outside, as the reaper ends a Job whose
+  ;; dashboard is gone — the reservation ends with it: the next dashboard's explorer is another owner.
   (let [d (canvas-dir)]
     (try
       (with-redefs [project/get-project
@@ -113,7 +138,7 @@
           (try
             (is (= :serving (:status (settled h))))
             (is (held? ) "held while it serves")
-            (some-> (java.lang.ProcessHandle/of (:pid h)) (.orElse nil) .destroy)
+            (enclosure/end! launch/call! @(get-in h [:job :enclosure]))
             (let [deadline (+ (System/currentTimeMillis) 10000)]
               (while (and (held?) (< (System/currentTimeMillis) deadline)) (Thread/sleep 50)))
             (is (not (held?)) "released once the process ended")

@@ -9,14 +9,11 @@
    gate, so a real start on the host never waits behind this namespace. The stderr the tests
    compare carries no admission line either."
   (:require
-   [babashka.fs :as fs]
    [babashka.process :as p]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.design.explorer :as explorer]
    [nido.platform.admission :as admission]
-   [nido.platform.core :as core]
-   [nido.platform.project :as project]))
+   [nido.platform.core :as core]))
 
 (def ^:private host-gate "/tmp/nido-admission")
 
@@ -61,23 +58,3 @@
     (is (= 0 (:exit r)))
     (is (= (str in-suite-gate "\n") (:out r)))
     (is (= "said\n" (:err r)) "nothing but the command's own stderr")))
-
-(deftest the-explorer-s-failure-is-the-stand-in-s-own-words
-  (let [d (fs/create-temp-dir)]
-    (try
-      (fs/create-dirs (fs/path d "canvas"))
-      (spit (str (fs/path d "canvas" "bands.clj")) "(ns canvas.bands)")
-      (with-redefs [project/get-project
-                    (constantly {:design {:cmd ["sh" "-c" (str (where-the-lease-is 2) "; exit 2") "--"]}})]
-        (let [h (explorer/start! "p" d)
-              a (bounded (fn []
-                           (loop []
-                             (let [a (explorer/address h)]
-                               (if (= :starting (:status a)) (do (Thread/sleep 50) (recur)) a)))))]
-          (try
-            (is (not= ::stuck a) "it ends")
-            (is (= :failed (:status a)))
-            (is (= in-suite-gate (:error a)) "its lease was the suite's, and its error its own")
-            (is (no-admission-line? (:error a)))
-            (finally (explorer/stop! h)))))
-      (finally (fs/delete-tree d)))))

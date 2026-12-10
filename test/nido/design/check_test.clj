@@ -6,7 +6,6 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.design.check :as design]
-   [nido.platform.admission :as admission]
    [nido.platform.process]
    [nido.platform.project :as project]))
 
@@ -381,7 +380,9 @@
           (is (= {:memory (* 8 1024 1024 1024)} (:caps (second @asked)) design/fukan-caps)
               "its Job's :job Enclosure is capped at 8G")
           (is (not-any? #(re-find #"systemd-run" (str %)) (first @asked))
-              "the argv places nothing itself: the Enclosure's driver does")))
+              "the argv places nothing itself: the Enclosure's driver does")
+          (is (not-any? #(re-find #"nido-admission" (str %)) (first @asked))
+              "the argv takes no lease inside its Job: the Job's admission is its gate")))
       (finally (fs/delete-tree wt)))))
 
 (deftest a-fukan-verb-killed-by-a-signal-is-undecidable
@@ -391,13 +392,14 @@
         (is (= :undecidable (:status (design/check "p" wt))) "as the cap's kill reads"))
       (finally (fs/delete-tree wt)))))
 
-(deftest the-load-error-diagnostic-runs-under-a-fukan-lease
-  ;; It is a process on fukan's classpath design-check starts: admitted like any fukan reading.
-  (let [wrapped (atom nil)]
-    (with-redefs [admission/wrap-command (fn [kind argv] (reset! wrapped [kind argv])
-                                           ["sh" "-c" "echo boom >&2; exit 1"])]
+(deftest the-load-error-diagnostic-runs-as-a-fukan-job-on-its-own-admission
+  ;; It is a process on fukan's classpath design-check starts: a :fukan-check Job like any fukan
+  ;; reading, admitted as that Job and gated no further inside it [nested-work-runs-on-its-allocation].
+  (let [ran (atom nil)]
+    (binding [design/*runner* (fn [argv opts] (reset! ran [argv opts]) {:exit 1 :out "" :err "boom"})]
       (is (= "boom" (#'design/load-error {:load-cmd ["clojure" "-e"]} (str (fs/temp-dir)) "canvas.x"))))
-    (is (= [:fukan ["clojure" "-e" "(require 'canvas.x)"]] @wrapped))))
+    (is (= ["clojure" "-e" "(require 'canvas.x)"] (first @ran)) "its argv takes no lease of its own")
+    (is (= design/fukan-caps (:caps (second @ran))))))
 
 (deftest every-modelled-check-says-which-fukan-answered
   (let [wt (worktree-with {"canvas/bands.clj" "(ns canvas.bands)"})

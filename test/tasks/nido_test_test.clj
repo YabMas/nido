@@ -7,6 +7,7 @@
    [nido.platform.io :as io]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.enclosure]
    [tasks.nido-test :as nido-test]))
 
 (def ^:private real-home
@@ -181,3 +182,27 @@
   (is (= 1 (nido-test/worst-exit [0 nil])) "nor one that answered nothing")
   (is (= 2 (nido-test/worst-exit [0 -1 2 1])) "the largest positive exit where any child exited positive")
   (is (= 0 (nido-test/worst-exit [])) "no child, nothing failed"))
+
+(deftest a-queued-suite-launch-is-cancelled-before-its-machine-goes
+  ;; A child whose Job still waits to be admitted is cancelled, never left to start later against
+  ;; the machine directory release! then removes.
+  (let [enc     (promise)
+        settled (promise)
+        started (atom false)
+        run     (Thread. ^Runnable
+                 (fn []
+                   (try
+                     (Thread/sleep 300)          ; Pending: admitted only after this
+                     (reset! started true)
+                     (deliver enc ::enclosure)
+                     (Thread/sleep 60000)
+                     (catch InterruptedException _ nil)
+                     (finally (deliver enc nil) (deliver settled true)))))
+        _       (.start run)
+        ended   (atom [])]
+    (with-redefs [nido.platform.enclosure/end! (fn [_ e] (swap! ended conj e) {:ended true})]
+      (is (true? (#'nido-test/stop-child! {:enclosure enc :settled settled :thread run}))
+          "its launch settled"))
+    (Thread/sleep 500)
+    (is (false? @started) "the queued launch never started")
+    (is (empty? @ended))))

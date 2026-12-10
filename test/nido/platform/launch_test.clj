@@ -206,6 +206,17 @@
       (is (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
           "ended with the call's group, though the call exited before any snapshot saw it"))))
 
+(deftest a-bounded-call-reading-a-stdin-that-is-no-terminal-keeps-its-group
+  ;; This process's stdin is a pipe here, as it is inside every Attempt: a call that inherits it
+  ;; still runs in a group of its own, and its deadline ends what it left behind.
+  (let [marker (str *root* "/left-pid-inherit")
+        r      (launch/call! ["sh" "-c" (str "sleep 30 & echo $! > " marker)] {:timeout-ms 1500 :in :inherit})]
+    (is (:timed-out r) "the child it left holds its output past the deadline")
+    (let [pid (parse-long (str/trim (slurp marker)))]
+      (Thread/sleep 300)
+      (is (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
+          "ended with the call's group, though the call exited before any snapshot saw it"))))
+
 (deftest an-owned-process-inherits-no-job-identity
   (let [seen (atom nil)]
     (with-redefs [launch/spawn! (fn [_ env _ _] (reset! seen env) {:host-refused "not started in this test"})]

@@ -211,16 +211,32 @@
   (some #(jdbc/execute-one! c ["SELECT 1 FROM sqlite_master WHERE type='table' AND name = ?" %])
         (:projection-tables @legacy)))
 
-(defn- drop-legacy-projections!
-  "Drop the projection tables and views of the old vocabulary, answering whether there were any:
-   they are caches over the events, rebuilt under today's names by `rebuild!`. The events
-   themselves are never touched."
+(defn- rebuild-pending?
+  "Whether the store `c` holds the marker `drop-legacy-projections!` leaves until `rebuild!` has
+   committed — a store whose legacy projections were dropped by an open that ended before it
+   rebuilt."
   [c]
-  (when (legacy-projections? c)
-    (jdbc/with-transaction [tx c]
-      (doseq [v (:projection-views @legacy)] (exec! tx (str "DROP VIEW IF EXISTS " v)))
-      (doseq [t (:projection-tables @legacy)] (exec! tx (str "DROP TABLE IF EXISTS " t))))
-    true))
+  (some? (jdbc/execute-one! c ["SELECT 1 FROM sqlite_master WHERE type='table' AND name='rebuild_pending'"])))
+
+(defn- drop-legacy-projections!
+  "Drop the projection tables and views of the old vocabulary, answering whether the store owes a
+   rebuild: they are caches over the events, rebuilt under today's names by `rebuild!`. The drop
+   commits with a marker, `rebuild_pending`, in one transaction, and the marker stays until the
+   rebuild has committed (`rebuild-done!`), so an open that ends between the two is followed by
+   one that rebuilds [history-folds]. The events themselves are never touched."
+  [c]
+  (if (legacy-projections? c)
+    (do (jdbc/with-transaction [tx c]
+          (exec! tx "CREATE TABLE IF NOT EXISTS rebuild_pending(since INTEGER)")
+          (doseq [v (:projection-views @legacy)] (exec! tx (str "DROP VIEW IF EXISTS " v)))
+          (doseq [t (:projection-tables @legacy)] (exec! tx (str "DROP TABLE IF EXISTS " t))))
+        true)
+    (rebuild-pending? c)))
+
+(defn- rebuild-done!
+  "Remove the marker that a rebuild was owed, once `rebuild!` has committed."
+  [c]
+  (exec! c "DROP TABLE IF EXISTS rebuild_pending"))
 
 
 (defn- mark-client-jobs!
@@ -314,15 +330,19 @@
         new? (format-refused! c path)]
     (exec! c "PRAGMA journal_mode=WAL")
     (exec! c "PRAGMA synchronous=FULL")
+    ;; A new store is stamped before its schema is written: a store holding tables at no format
+    ;; is refused at every later open (`format-refused!`), so an open that ended between the two
+    ;; would leave one no open could read.
+    (when new? (exec! c (str "PRAGMA user_version = " format-version)))
     (let [legacy? (drop-legacy-projections! c)]
       (widen-unit-status! c)
       (mark-client-jobs! c)
       (doseq [s schema] (exec! c s))
-      (when new? (exec! c (str "PRAGMA user_version = " format-version)))
       (let [store {:conn c :path (str path) :id (store-id path) :home (home-of path)}]
         (if legacy?
-          ;; Every stream's state, rows, summary, entries and records, under today's names and keys.
-          (do (rebuild! store) (assoc store :rebuilt? true))
+          ;; Every stream's state, rows, summary, entries and records, under today's names and keys;
+          ;; the marker that it was owed goes only once it has committed.
+          (do (rebuild! store) (rebuild-done! c) (assoc store :rebuilt? true))
           (do (backfill-summaries! c (home-of path))
               (backfill-records! c (home-of path))
               (bound-legacy-streams! c (home-of path))
