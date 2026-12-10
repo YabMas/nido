@@ -114,3 +114,10 @@
 
 (defn summary-v2 [{:keys [s]} {:keys [st]}]
   (for [row (vals st)] {:s s :busy (pos? (:open row)) :v 2}))
+
+;; --- paths: a resolver the vocabulary names, a reader applies ---------------------------------
+
+(defn under-home
+  "A path resolver: a relative path is read under the context's :home, an absolute one as kept."
+  [{:keys [home]} p]
+  (if (.startsWith ^String p "/") p (str home "/" p)))

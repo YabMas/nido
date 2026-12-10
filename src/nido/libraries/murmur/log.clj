@@ -68,7 +68,7 @@
                   :set    (and (set? v) (every? #(declared-type-holds? blobs (second t) %) v))
                   :maybe  (or (nil? v) (declared-type-holds? blobs (second t) v)))
     :else (case t
-            :string (string? v) :keyword (keyword? v) :int (int? v) :number (number? v)
+            :string (string? v) :path (string? v) :keyword (keyword? v) :int (int? v) :number (number? v)
             :boolean (boolean? v) :inst (inst? v) :uuid (uuid? v) :map (map? v)
             (:any :ref) true
             :blob (and (string? v) (some? blobs) ((:has? blobs) v)))))

@@ -168,3 +168,40 @@
     (testing "and nothing else"
       (is (not (moved? [:derived :standing :version] inc :open-asks)))
       (is (not (moved? [:derived :summary :fn] (constantly `fns/standing) :standing))))))
+
+(deftest a-path-is-kept-as-written-and-resolved-by-the-reader
+  (let [decl {:path-resolver `fns/under-home
+              :base {:spec {:key [:id] :attrs {:id :int :cwd :path :logs [:vector :path]
+                                               :pid [:maybe :path] :name :string}}}
+              :derived {:cwds {:select {:from :spec :where `fns/live?} :paths [:cwd]}}}
+        v (:ok (vocab/vocabulary decl))
+        row {:id 1 :cwd "work/a" :logs ["logs/x" "/var/log/y"] :pid nil :name "work/b"}]
+    (testing "a base relation's :path attributes, wrapped or not, and a derived relation's :paths"
+      (is (= #{:cwd :logs :pid} (vocab/path-attrs v :spec)))
+      (is (= #{:cwd} (vocab/path-attrs v :cwds))))
+    (testing "every path resolved under the reader's context; any other string left alone"
+      (is (= {:id 1 :cwd "/h/work/a" :logs ["/h/logs/x" "/var/log/y"] :pid nil :name "work/b"}
+             (vocab/resolve-paths v :spec row {:home "/h"}))))
+    (testing "a vocabulary with no resolver reads every path as the log keeps it"
+      (is (= row (vocab/resolve-paths (:ok (vocab/vocabulary (dissoc decl :path-resolver))) :spec row {:home "/h"}))))
+    (testing "a resolver is a named function, and :paths a vector of attributes"
+      (is (= :unresolved-fn (:refused (vocab/vocabulary (assoc decl :path-resolver 'nope/missing)))))
+      (is (= {:refused :shape :rel :cwds}
+             (select-keys (vocab/vocabulary (assoc-in decl [:derived :cwds :paths] :cwd)) [:refused :rel]))))
+    (testing "a derived relation's row is resolved at the attributes its :paths names"
+      (is (= {:id 1 :cwd "/h/work/a" :name "work/b"}
+             (vocab/resolve-paths v :cwds {:id 1 :cwd "work/a" :name "work/b"} {:home "/h"}))))
+    (testing "a set of paths is resolved as a set"
+      (let [v2 (:ok (vocab/vocabulary (assoc-in decl [:base :spec :attrs :logs] [:set :path])))]
+        (is (= #{"/h/a" "/b"} (:logs (vocab/resolve-paths v2 :spec {:id 1 :logs #{"a" "/b"}} {:home "/h"}))))))
+    (testing "a path is never a key attribute, nor held more than one collection deep"
+      (is (= {:refused :path-key :rel :spec}
+             (select-keys (vocab/vocabulary (assoc-in decl [:base :spec :key] [:cwd])) [:refused :rel])))
+      (is (= {:refused :path-depth :rel :spec}
+             (select-keys (vocab/vocabulary (assoc-in decl [:base :spec :attrs :logs] [:vector [:vector :path]]))
+                          [:refused :rel]))))
+    (testing "neither the resolver nor :paths is part of any relation's definition"
+      (is (= (:hashes v) (:hashes (:ok (vocab/vocabulary (dissoc decl :path-resolver))))))
+      (is (= (:hashes v) (:hashes (:ok (vocab/vocabulary (update-in decl [:derived :cwds] dissoc :paths))))))
+      (is (= (:hashes v) (:hashes (:ok (vocab/vocabulary (assoc-in decl [:base :spec :attrs :cwd] :string)))))
+          "a :path hashes as the :string it accepts"))))

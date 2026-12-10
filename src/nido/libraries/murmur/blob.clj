@@ -39,13 +39,32 @@
     (.force ch true)))
 
 (defn- make-dirs-durably!
-  "Create `d` when absent and force the entry of `d` and of every ancestor of it, up to the root —
-   on every call, whoever created them: a directory another store's constructor made, and has not
-   forced yet, is as liable to vanish as one made here."
-  [^File d]
-  (.mkdirs d)
-  (doseq [^File p (take-while some? (iterate #(.getParentFile ^File %) (.getParentFile (.getAbsoluteFile d))))]
-    (force-dir! p)))
+  "Create `d` when absent and force the entry of `d` and of every ancestor of it, up to `root` —
+   the filesystem's root when none is named — on every call, whoever created them: a directory
+   another store's constructor made, and has not forced yet, is as liable to vanish as one made
+   here. An ancestor above `root` is one the store's owner keeps durable, and is not forced. Both
+   are compared as the real paths they name, links resolved; a `root` that is not `d` or one of its
+   ancestors is refused, before anything is made, since forcing nothing would read as forcing
+   enough. The ancestors forced are the real directories, links resolved."
+  [^File d ^File root]
+  (let [lo (make-array java.nio.file.LinkOption 0)
+        ;; where a directory is or will be, read through the nearest of its ancestors that exists —
+        ;; so a root is checked before anything is made
+        real-of (fn [^File f]
+                  (let [abs (.normalize (.toPath (.getAbsoluteFile f)))
+                        e (first (filter #(java.nio.file.Files/exists % lo) (iterate #(.getParent ^java.nio.file.Path %) abs)))]
+                    (.resolve (.toRealPath ^java.nio.file.Path e lo) (.relativize ^java.nio.file.Path e abs))))
+        real (real-of d)
+        stop (when root
+               (let [r (real-of root)]
+                 (when-not (.startsWith ^java.nio.file.Path real ^java.nio.file.Path r)
+                   (throw (ex-info (str "the blob store's root " root " is not " d " or an ancestor of it")
+                                   {:path (str d) :root (str root)})))
+                 r))]
+    (.mkdirs d)
+    (doseq [^java.nio.file.Path p (take-while #(and (some? %) (or (nil? stop) (.startsWith ^java.nio.file.Path % stop)))
+                                              (iterate #(.getParent ^java.nio.file.Path %) (.getParent real)))]
+      (force-dir! (.toFile p)))))
 
 (defn- write-fully!
   "Write every byte of `buf` to `ch`: a channel's write may take only part of a buffer."
@@ -66,11 +85,13 @@
     (Files/move (.toPath tmp) (.toPath target)
                 (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE]))))
 
-(defn ^{:malli/schema [:=> [:cat :string] :map]}
+(defn ^{:malli/schema [:=> [:cat :string [:? :map]] :map]}
   directory
-  "A blob store kept in the directory `path`, created when absent."
-  [path]
-  (let [dir (doto (File. ^String path) (make-dirs-durably!))
+  "A blob store kept in the directory `path`, created when absent. `opts` may name the `:root` its
+   directory's ancestors are forced up to: the directory a store's owner keeps durable itself, at
+   or above `path`. With none, every ancestor up to the filesystem's root is forced."
+  [path & [{:keys [root]}]]
+  (let [dir (doto (File. ^String path) (make-dirs-durably! (some-> root str File.)))
         ;; The one way a blob is answered as held — by put! or by has?, which the log asks before
         ;; appending a transaction naming it: its entry in its shard and the shard's in the store
         ;; forced first, whichever put! moved it there or made the shard. The store's own entry and

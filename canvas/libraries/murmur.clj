@@ -166,8 +166,9 @@
     "A blob store held in memory."
     {:signature [:=> [:catn] :map]})
   (Operation directory
-    "A blob store kept in a directory, created when absent."
-    {:signature [:=> [:catn [:path :string]] :map]}))
+    "A blob store kept in a directory, created when absent; its ancestors are forced to disk up
+     to the `:root` its options name, or to the filesystem's root."
+    {:signature [:=> [:catn [:path :string] [:opts [:? :map]]] :map]}))
 
 (Module murmur-vocab
   "The vocabulary, declared as data and checked once.
@@ -181,7 +182,15 @@
   (Operation vocabulary
     "A checked vocabulary from its declaration, or a refusal naming the relation and the rule it
      breaks."
-    {:signature [:=> [:catn [:decl :map]] VocabResult]}))
+    {:signature [:=> [:catn [:decl :map]] VocabResult]})
+  (Operation path-attrs
+    "The attributes of a relation's rows that hold paths: a base relation's typed :path, a derived
+     relation's as its :paths declares."
+    {:signature [:=> [:catn [:vocab :map] [:rel :keyword]] [:set :keyword]]})
+  (Operation resolve-paths
+    "A row with every path it holds resolved under a reader's context by the vocabulary's
+     :path-resolver; a log keeps a path as written and a derivation is handed it as kept."
+    {:signature [:=> [:catn [:vocab :map] [:rel :keyword] [:row [:maybe :map]] [:ctx :any]] [:maybe :map]]}))
 
 (Module murmur-zset
   "Keyed deltas.

@@ -155,6 +155,40 @@
     (testing "a blob store keeps bytes as files named by their digest"
       (is (.isDirectory (File. (str dir "/blobs")))))))
 
+(deftest a-path-attribute-holds-a-string
+  (let [v (:ok (vocab/vocabulary {:base {:spec {:key [:id] :attrs {:id :int :cwd :path}}}}))
+        lg (log/in-memory v)]
+    (is (= {:ok 1} (log/append! lg [{:op :assert :rel :spec :key [1] :row {:cwd "work/a"}}])))
+    (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :spec :key [2] :row {:cwd :work}}])))))))
+
+(deftest a-blob-store-forces-its-ancestors-up-to-its-root
+  (let [dir (tmp-dir)
+        forced (atom [])
+        path (str dir "/home/core/blobs")]
+    (with-redefs [blob/force-dir! (fn [^File d] (swap! forced conj (.getPath (.getAbsoluteFile d))))]
+      (blob/directory path {:root (str dir "/home")})
+      (testing "the store's parent up to the root are forced, and nothing above the root"
+        (is (= 2 (count @forced)))
+        (is (.endsWith ^String (first @forced) "/home/core"))
+        (is (.endsWith ^String (second @forced) "/home")))
+      (reset! forced [])
+      (testing "root and path are compared as the directories they name, through a link"
+        (Files/createSymbolicLink (.toPath (File. (str dir "/link"))) (.toPath (File. (str dir "/home")))
+                                  (make-array FileAttribute 0))
+        (blob/directory path {:root (str dir "/link")})
+        (is (= 2 (count @forced)))
+        (is (every? #(.endsWith ^String % "/home") (take-last 1 @forced))))
+      (testing "a root that is not an ancestor of the store is refused, and nothing is made"
+        (is (thrown? clojure.lang.ExceptionInfo (blob/directory path {:root (str dir "/other")})))
+        (.mkdirs (File. (str dir "/sibling")))
+        (is (thrown? clojure.lang.ExceptionInfo (blob/directory (str dir "/fresh/blobs") {:root (str dir "/sibling")})))
+        (is (not (.exists (File. (str dir "/fresh"))))))
+      (reset! forced [])
+      (blob/directory (str dir "/other/blobs"))
+      (testing "with no root, every ancestor up to the filesystem's root"
+        (is (= "/" (last @forced)))
+        (is (.endsWith ^String (first @forced) "/other"))))))
+
 (deftest netting-a-transaction-by-key
   (let [before {:unit {["a"] {:s "a" :closed false}}}
         net #(zset/net checked before %)

@@ -7,9 +7,11 @@
 
    A declaration:
 
-       {:base    {rel {:key [attr …] :attrs {attr type} :append-only bool}}
+       {:path-resolver ns/sym                                       ; optional, see `resolve-paths`
+        :base    {rel {:key [attr …] :attrs {attr type} :append-only bool}}
         :derived {rel {:group [attr …] :key [attr …]
                        :reads {name {:rel r :by [attr …] :on [attr …] :bounded n :broadcast bool}}
+                       :paths [attr …]                                ; optional: attrs holding paths
                        ;; then exactly one of
                        :fn ns/sym  :version v  :tier rel            ; a group function
                        :fold {:init v :add ns/sym :retract ns/sym
@@ -49,7 +51,7 @@
    [:map {:closed true} [:refused :keyword] [:rel :keyword] [:why :string]]])
 
 (def ^:private types
-  #{:string :keyword :int :number :boolean :inst :uuid :any :ref :blob :map})
+  #{:string :keyword :int :number :boolean :inst :uuid :any :ref :blob :map :path})
 
 (defn- type-ok? [t]
   (or (contains? types t)
@@ -99,10 +101,17 @@
   (when-not (and (map? attrs) (every? keyword? (keys attrs)))
     (refuse :shape rel (str "the base relation " rel "'s :attrs maps attributes to types")))
   (doseq [[a t] attrs]
-    (when-not (type-ok? t) (refuse :unknown-type rel (str rel "'s attribute " a " has no type " (pr-str t)))))
+    (when-not (type-ok? t) (refuse :unknown-type rel (str rel "'s attribute " a " has no type " (pr-str t))))
+    ;; A reader resolves a path held directly or one collection down, and no deeper.
+    (when (and (vector? t) (vector? (second t)) (some #{:path} (tree-seq vector? seq t)))
+      (refuse :path-depth rel (str rel "'s attribute " a " holds paths more than one collection deep"))))
   (doseq [a key]
     (when-not (contains? attrs a)
-      (refuse :key-attr-undeclared rel (str rel "'s key attribute " a " is not among its :attrs"))))
+      (refuse :key-attr-undeclared rel (str rel "'s key attribute " a " is not among its :attrs")))
+    ;; A reader resolves the paths a row holds, so a key holding one would read back as a key the
+    ;; log does not hold.
+    (when (let [t (get attrs a)] (or (= :path t) (and (vector? t) (some #{:path} (tree-seq vector? seq t)))))
+      (refuse :path-key rel (str rel "'s key attribute " a " holds a path; a key is an identity, never resolved"))))
   (when-not (or (nil? append-only) (boolean? append-only))
     (refuse :shape rel (str rel "'s :append-only is a boolean"))))
 
@@ -234,6 +243,8 @@
   (check-functions! rel d)
   (when (contains? d :support)
     (refuse :support-unbuilt rel (str rel " declares :support; per-tuple support traces are not built in v0.1")))
+  (when (and (contains? d :paths) (not (attrs? (:paths d))))
+    (refuse :shape rel (str rel "'s :paths is a vector of attributes, each named once")))
   (let [user (filter #(contains? d %) user-kinds)
         operator? (some #(contains? d %) [:select :union :join :group-by])]
     (when (or (< 1 (count user)) (and (seq user) operator?))
@@ -279,6 +290,11 @@
       (doseq [rel (keys derived)] (plan! rel #{}))
       @plans)))
 
+(defn- walk-path->string [t]
+  (cond (= :path t) :string
+        (vector? t) (mapv walk-path->string t)
+        :else t))
+
 (defn- check! [decl]
   (when-not (map? decl) (refuse :shape :vocabulary "a declaration is a map of :base and :derived"))
   (let [base (or (:base decl) {})
@@ -306,12 +322,16 @@
                              (assoc hs rel
                                     (sha256 (client/canonical
                                              (if (contains? base rel)
-                                               {:base (get base rel)}
-                                               {:derived (get derived rel)
+                                               ;; :path accepts what :string does; reading it
+                                               ;; resolved is a reader's act, so it hashes as one
+                                               {:base (update (get base rel) :attrs
+                                                              (fn [as] (when as (update-vals as #(walk-path->string %)))))}
+                                               {:derived (dissoc (get derived rel) :paths)
                                                 :reads (into {} (map (fn [d] [d (get hs d)]))
                                                              (deps-of (get plans rel)))})))))
                            {} (concat (sort-by str (keys base)) order))]
         {:relations relations
+         :path-resolver (when-let [r (:path-resolver decl)] (resolve-fn! :vocabulary ":path-resolver" r))
          :heights heights
          :hashes hashes
          :base (set (keys base))
@@ -322,6 +342,40 @@
          :readers (reduce (fn [m [rel p]]
                             (reduce #(update %1 %2 (fnil conj #{}) rel) m (deps-of p)))
                           {} plans)}))))
+
+(defn- path-type?
+  "Whether `t` types an attribute holding paths: :path, or a :vector, :set or :maybe of :path."
+  [t]
+  (or (= :path t) (and (vector? t) (= :path (second t)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :keyword] [:set :keyword]]}
+  path-attrs
+  "The attributes of `rel`'s rows that hold paths: a base relation's attributes typed :path (or a
+   :vector, :set or :maybe of :path), a derived relation's as its :paths declares."
+  [vocab rel]
+  (let [{:keys [base attrs paths]} (get-in vocab [:relations rel])]
+    (if base
+      (into #{} (keep (fn [[a t]] (when (path-type? t) a))) attrs)
+      (set paths))))
+
+(defn ^{:malli/schema [:=> [:cat :map :keyword [:maybe :map] :any] [:maybe :map]]}
+  resolve-paths
+  "`row` of `rel` with every path it holds resolved under `ctx` by the vocabulary's
+   :path-resolver — `(resolver ctx path)` for each path string, inside a vector, set or maybe
+   alike. A vocabulary that declares no resolver leaves every path as the log keeps it.
+
+   The log keeps a path as written, and a derivation is handed it as kept: resolving is a
+   reader's act, under the context it reads in, never part of what a relation derives."
+  [vocab rel row ctx]
+  (let [f (:path-resolver vocab)
+        as (when (and f row) (path-attrs vocab rel))
+        one (fn [v] (if (string? v) (f ctx v) v))
+        each (fn [v] (cond (set? v) (into #{} (map one) v)
+                           (vector? v) (mapv one v)
+                           :else (one v)))]
+    (if (seq as)
+      (reduce (fn [r a] (if (contains? r a) (update r a each) r)) row as)
+      row)))
 
 (defn ^{:malli/schema [:=> [:cat :map] VocabResult]}
   vocabulary
