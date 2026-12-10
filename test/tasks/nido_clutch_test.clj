@@ -768,6 +768,14 @@
                        "registers no zz"))
     (with-parent
       (fn [h]
+        (put-file! h "core" "murmur.db" "")
+        (with-redefs [nc/services-running (constantly [])
+                      sstate/read-registry (constantly {})]
+          (let [[code out] (run [:clutch {:name "m" :home h :machine "/m"}] ":name" "x" ":projects" "[a]")]
+            (is (= 1 code))
+            (is (str/includes? out "runs on its Murmur log") "a clutch whose core runs on its log is not split")))))
+    (with-parent
+      (fn [h]
         (put-file! h "core" "turns" "run%3Aa%2Fr-1" "t" "run-1" "pid" (str (.pid (java.lang.ProcessHandle/current))))
         (with-redefs [nc/services-running (constantly [])
                       sstate/read-registry (constantly {})]

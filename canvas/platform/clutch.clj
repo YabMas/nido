@@ -134,8 +134,10 @@
     "The inverse of home-refs under the home that reads the value: each {:home-relative …} becomes
      the path under `home`, and a string written before the encoding that is wholly a path under a
      home this clutch's records can have been carried from is rebased by rehomer — within a string
-     that is wholly serialized EDN data as well."
-    {:signature [:=> [:catn [:home :string] [:x :any]] :any]
+     that is wholly serialized EDN data as well; a reader resolving many values passes the
+     rehomer it made once."
+    {:signature [:function [:=> [:catn [:home :string] [:x :any]] :any]
+                 [:=> [:catn [:home :string] [:x :any] [:rehome fn?]] :any]]
      :delegates [rehomer]})
   (Operation mothership
     "Where the current machine's mothership lives: [:here <clutch>] when this machine registers

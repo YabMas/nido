@@ -3,7 +3,7 @@
    the paths of the home that reads it."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is]]
-            [nido.core.store]
+            [nido.platform.clutch :as clutch]
             [nido.core.turn :as turn]))
 
 (deftest a-moved-turn-launches-with-the-paths-of-the-home-reading-it
@@ -13,7 +13,7 @@
               :instructions "/recover-session Failures: {{path/0}}\n\nIts status file is {{path/status}}"
               :paths {"0" (str a "/failures/f1.edn") "status" (str a "/runs/r/status.edn")}}
         ;; as the store writes it under `a` and reads it under `b`
-        moved (#'nido.core.store/dec* b (#'nido.core.store/enc a spec))
+        moved (clutch/resolve-home-refs b (clutch/home-refs a spec))
         text  (:instructions (#'turn/with-paths moved))]
     (is (str/includes? text (str b "/failures/f1.edn")))
     (is (str/includes? text (str b "/runs/r/status.edn")))

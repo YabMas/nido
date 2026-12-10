@@ -2657,7 +2657,8 @@
   (when-let [since (session-up-since state)]
     (when now (max 0 (- now since)))))
 
-(defn- accounting-events
+(defn ^{:malli/schema [:=> [:cat :map :map [:sequential :map] :map] [:sequential :map]]}
+  accounting-events
   "One :job-accounted event for every Job of `after` whose machine `events` moved to a terminal
    state — each Job's one AccountingRow, folded as it terminates [one-terminal-row] — and one
    :session-accounted for a Session's committed down [session-row]. A Job's row folds the meter

@@ -50,14 +50,19 @@
       (is (= [{:event :unit-opened :unit "u" :project "p" :goal "g"}] (:events first-answer)))
       (testing "a resent key is answered from the store, not decided again"
         (is (= first-answer (answer (writer/submit! w (open-unit "ws" "k1" "u")))))
-        (is (= 1 (count (store/events s "ws")))))
+        (is (= 1 (count (:units (store/state s "ws"))))))
       (testing "a refusal is an outcome committed under its key"
         (let [r (answer (writer/submit! w (open-unit "ws" "k2" "u")))]
           (is (:refused r))
           (is (= r (store/command-outcome s "k2")))))
       (testing "a malformed envelope is answered at once and never queued"
         (is (= {:error :key-missing} (answer (writer/submit! w {:ws "ws" :command {:command :open-unit}})))))
-      (is (empty? (store/verify s))))))
+      (testing "what is committed is what the log folds to when it is read again"
+        (let [r (store/open-reader db)]
+          (try (is (= (store/state s "ws") (store/state r "ws")))
+               (is (= first-answer (assoc (store/command-outcome r "k1") :position (:position first-answer))))
+               (is (:refused (store/command-outcome r "k2")))
+               (finally (store/close r))))))))
 
 (deftest nothing-leaves-before-its-commit-is-durable
   ;; The gate is observed from a second connection: when a caller is answered, and when a change
@@ -72,12 +77,13 @@
     (let [dir (temp-dir) db (str dir "/core.db") _ (reset! db-holder db)
           s (store/open db) w (writer/start s {:publish publish})]
       (try
-        (let [answers (doall (for [i (range 20)] (writer/submit! w (open-unit (str "ws" (mod i 3)) (str "k" i) (str "u" i)))))
-              r (store/open-reader db)]
+        (let [answers (doall (for [i (range 20)] (writer/submit! w (open-unit (str "ws" (mod i 3)) (str "k" i) (str "u" i)))))]
           (doseq [[i p] (map-indexed vector answers)]
             (answer p)
-            (is (some? (store/command-outcome r (str "k" i))) "a caller is answered only once its outcome is durable"))
-          (store/close r)
+            ;; a reader opened now reads the log as it stands on disk
+            (let [r (store/open-reader db)]
+              (try (is (some? (store/command-outcome r (str "k" i))) "a caller is answered only once its outcome is durable")
+                   (finally (store/close r)))))
           ;; A batch is published after its callers are answered, so the last publish may still
           ;; be on its way when the last answer is.
           (is (within #(seq @seen)) "each commit is published")
@@ -106,13 +112,10 @@
 
 (deftest one-bad-command-does-not-sink-its-batch
   (let [dir (temp-dir) s (store/open (str dir "/core.db"))
-        ;; A decision that yields a state the store's constraints refuse: two running jobs on one unit.
+        ;; A decision that yields an event the log has no fact for, so its commit throws.
         bad-decide (fn [st c]
                      (if (= "bad" (:unit c))
-                       [(-> st (assoc-in [:units "bad"] {:id "bad" :status :open :held? false :unknowns #{}})
-                            (assoc-in [:jobs "t1"] {:id "t1" :unit "bad" :status :running})
-                            (assoc-in [:jobs "t2"] {:id "t2" :unit "bad" :status :running}))
-                        [{:event :unit-opened :unit "bad" :project "p" :goal "g"}] nil]
+                       [st [{:event :no-such-event :unit "bad"}] nil]
                        (d/step st c)))
         gate (promise)
         w (writer/start s {:decide (fn [st c] (when (= "first" (:unit c)) @gate) (bad-decide st c))})]
@@ -126,7 +129,7 @@
           (is (:events a)) (is (:events b))
           (is (:error bad) "the command whose commit is refused is answered an error")
           (is (nil? (store/command-outcome s "bad")) "and nothing is recorded under its key, so it may be resent")
-          (is (empty? (store/verify s)))))
+          (is (= d/empty-state (store/state s "ws-bad")) "nor anything of it committed")))
       (finally (writer/stop! w) (store/close s)))))
 
 (deftest an-idle-writer-executes-nothing
@@ -143,27 +146,33 @@
 (deftest a-subscriber-catches-up-then-follows-and-resumes-after-a-cut-off
   (let [f (feed/create)]
     (with-writer [w s db {:publish #(feed/publish! f %)}]
-      (answer (writer/submit! w (open-unit "w1" "k1" "u1")))
-      (answer (writer/submit! w (open-unit "w2" "k2" "u2")))
-      (let [r (store/open-reader db)
-            sub (feed/subscribe! f r 1 {:buffer 2})]
+      (let [p1 (:position (answer (writer/submit! w (open-unit "w1" "k1" "u1"))))
+            p2 (:position (answer (writer/submit! w (open-unit "w2" "k2" "u2"))))
+            r (store/open-reader db)
+            sub (feed/subscribe! f s p1 {:buffer 2})]
+        (is (< p1 p2) "each commit is given a later position")
         (testing "catch-up: what changed after the position it resumes from, then where it ends"
-          (is (= [["w2" 2]] [((juxt :ws :pos) (feed/take! sub 100))]))
-          (is (= {:caught-up true :pos 2} (feed/take! sub 50)))
+          (is (= [["w2" p2]] [((juxt :ws :pos) (feed/take! sub 100))]))
+          (is (= {:caught-up true :pos p2} (feed/take! sub 50)))
           (is (nil? (feed/take! sub 50)) "the end of the catch-up is said once"))
         (testing "live, in commit order"
-          (answer (writer/submit! w (open-unit "w1" "k3" "u3")))
-          (is (= ["w1" 3] ((juxt :ws :pos) (feed/take! sub 1000)))))
+          (let [p3 (:position (answer (writer/submit! w (open-unit "w1" "k3" "u3"))))]
+            (is (= ["w1" p3] ((juxt :ws :pos) (feed/take! sub 1000))))))
         (testing "a subscriber that falls behind is cut off, then resumes losing nothing"
-          (doseq [i (range 5)] (answer (writer/submit! w (open-unit "w3" (str "c" i) (str "c" i)))))
-          (let [taken (loop [acc []] (let [m (feed/take! sub 100)] (if (or (nil? m) (:cut-off m)) (conj acc m) (recur (conj acc m)))))
+          (let [ps (mapv (fn [i] (:position (answer (writer/submit! w (open-unit "w3" (str "c" i) (str "c" i)))))) (range 5))
+                taken (loop [acc []] (let [m (feed/take! sub 100)] (if (or (nil? m) (:cut-off m)) (conj acc m) (recur (conj acc m)))))
                 cut (last taken)]
             (is (:cut-off cut))
-            (let [sub2 (feed/subscribe! f r (:resume-from cut) {})
+            (let [sub2 (feed/subscribe! f s (:resume-from cut) {})
                   m (feed/take! sub2 100)]
-              (is (= ["w3" 8] ((juxt :ws :pos) m)) "the catch-up carries the latest state of what it missed")
+              (is (= ["w3" (last ps)] ((juxt :ws :pos) m)) "the catch-up carries the latest state of what it missed")
               (is (= 5 (count (get-in m [:state :units])))))))
-        (store/close r)))))
+        (store/close r)
+        (testing "a store opened again gives every stream a position after all it gave before"
+          (let [r (store/open-reader db)]
+            (try (is (every? #(> (:pos %) (store/position s)) (store/changed-since r 0)))
+                 (is (= #{"w1" "w2" "w3"} (set (map :ws (store/changed-since r (store/position s))))))
+                 (finally (store/close r)))))))))
 
 (deftest a-catch-up-ends-before-anything-live
   (let [f (feed/create)]
@@ -202,7 +211,7 @@
   (let [f (feed/create)
         sock (str "/tmp/nido-core-" (System/nanoTime) ".sock")]
     (with-writer [w s db {:publish #(feed/publish! f %)}]
-      (let [srv (api/serve! {:socket sock :submit #(writer/submit! w %) :open-session #(feed/session f db)})]
+      (let [srv (api/serve! {:socket sock :submit #(writer/submit! w %) :open-session #(feed/session f s)})]
         (try
           (let [c (api/connect sock) sub (api/connect sock)]
             (api/subscribe sub 0)
@@ -265,4 +274,7 @@
       (testing "the sources stream names no project and takes no workstream's commands"
         (is (= :not-a-workstream
                (get-in (answer (writer/submit! w (open-unit d/sources-stream "k4" "u"))) [:refused :reason]))))
-      (is (empty? (store/verify s))))))
+      (testing "the running sources are control's: read again from it, never written to the log"
+        (let [r (store/open-reader db)]
+          (try (is (= #{"github:abc"} (:running-sources (store/state r d/sources-stream))))
+               (finally (store/close r))))))))

@@ -1,7 +1,8 @@
 (ns nido.core.writer
-  "The single writer. One platform thread takes commands from one queue, decides each against
-   committed state, commits a bounded batch as one store transaction, and only then answers the
-   batch's callers and hands what changed to `:publish`. Nothing else writes the store.
+  "The single writer. One platform thread takes commands from one queue in bounded batches,
+   decides each against committed state and commits it — one store transaction per command, so
+   the next is decided on what the store folds the commit to — answers each caller once its commit
+   is durable, and hands what the batch changed to `:publish`. Nothing else writes the store.
 
    Order. A command marked `:input?` (a person's input on a surface) is taken ahead of every
    background command still queued; within a class, commands are taken in arrival order. A
@@ -12,10 +13,8 @@
    with the outcome committed under it and is not decided again; a key repeated within one batch
    is decided once. A refusal is an outcome too, committed under its key with no events.
 
-   Failure. If a batch's commit throws, nothing in it was written and each of its commands is
-   retried as a batch of its own, so one bad command cannot sink the others. A command whose own
-   commit throws is answered {:error ...} and nothing is recorded under its key, so its sender
-   may resend it.
+   Failure. A command whose decision or commit throws is answered {:error ...}, nothing is
+   recorded under its key, so its sender may resend it, and the batch goes on.
 
    Time. Every command is decided with :now set to the writer's own clock at the moment it is
    decided, whatever its sender put there: a command that judges a lease (a review claim's take or
@@ -59,72 +58,48 @@
     (= :set-watch (:command command))
     (assoc :running-sources (vec (sort (:running-sources sources-state))) :watcher ws)))
 
-(defn- decide-batch
-  "Decide `pendings` in order against committed state, carrying each workstream's state forward
-   through the batch. Answers {:entries [store batch entries] :answers [[pending outcome] ...]}."
-  [store decide clock pendings]
-  (dissoc
-   (reduce
-    (fn [{:keys [states seen] :as acc} {:keys [envelope] :as p}]
-      (let [{:keys [key ws command]} envelope]
-        (if-let [o (or (get seen key)
-                       ;; A key committed before is answered as it was, where its events landed too.
-                       (when-let [o (store/command-outcome store key)]
-                         (if-let [pos (store/command-position store key)] (assoc o :position pos) o)))]
-          (update acc :answers conj [p o])
-          (let [st (or (get states ws) (store/state store ws))
-                srcs (when (= :set-watch (:command command))
-                       (or (get states d/sources-stream) (store/state store d/sources-stream)))
-                [st' evs refused] (decide st (stamped command (clock) srcs ws))
-                o (if refused {:refused refused} {:events (vec evs)})]
-            (-> acc
-                (assoc-in [:states ws] st')
-                (assoc-in [:seen key] o)
-                (update :entries conj {:key key :ws ws :events (vec evs) :outcome o :state st'})
-                (update :answers conj [p o]))))))
-    {:states {} :seen {} :entries [] :answers []}
-    pendings)
-   :states :seen))
-
-(defn- changes
-  "What a committed batch changed, one message per workstream at its last commit in the batch,
-   in commit order: {:ws :pos :state}."
-  [entries positions]
-  (->> (map (fn [e pos] (when pos {:ws (:ws e) :pos pos :state (:state e)})) entries positions)
-       (remove nil?)
-       (reduce (fn [m c] (assoc m (:ws c) c)) {})
-       vals
-       (sort-by :pos)
-       vec))
-
 (defn- report! [what ^Throwable t]
   (binding [*out* *err*]
-    (println "nido.core.writer:" what "-" (.getMessage t))))
+    (println "nido.core.writer:" what "-" (.getMessage t) (or (some-> (ex-data t) pr-str) ""))))
+
+(defn- outcome!
+  "Decide `pending` against committed state and commit it, answering the outcome committed — with
+   the position its commit was given — or the one a command with its key was committed with
+   before, in this batch (`seen`) or ever. Answers the change to publish, or nil."
+  [{:keys [store decide clock]} seen {:keys [envelope answer]}]
+  (let [{:keys [key ws command]} envelope]
+    (if-let [o (or (get @seen key)
+                   ;; A key committed before is answered as it was, where its events landed too.
+                   (when-let [o (store/command-outcome store key)]
+                     (if-let [pos (store/command-position store key)] (assoc o :position pos) o)))]
+      (do (deliver answer o) nil)
+      (let [st (store/state store ws)
+            srcs (when (= :set-watch (:command command)) (store/state store d/sources-stream))
+            [st' evs refused] (decide st (stamped command (clock) srcs ws))
+            o (if refused {:refused refused} {:events (vec evs)})
+            [pos] (store/commit! store [{:key key :ws ws :events (vec evs) :outcome o :state st'}])
+            o (cond-> o pos (assoc :position pos))]
+        (swap! seen assoc key o)
+        (deliver answer o)
+        (when pos {:ws ws :pos pos :state (store/state store ws)})))))
 
 (defn- run-batch!
-  "Decide, commit, then answer and publish: nothing leaves before the commit is durable."
-  [{:keys [store decide clock publish]} pendings]
-  (let [{:keys [entries answers]} (decide-batch store decide clock pendings)
-        positions (if (seq entries) (store/commit! store entries) [])
-        ;; Each committed command's answer says where its events landed: the last position of
-        ;; its stream's commit in the batch, what a recorder port answers as its :position.
-        at-key (into {} (keep (fn [[e pos]] (when pos [(:key e) pos]))) (map vector entries positions))]
-    (doseq [[p o] answers]
-      (deliver (:answer p) (if-let [pos (get at-key (get-in p [:envelope :key]))] (assoc o :position pos) o)))
-    (when-let [cs (seq (changes entries positions))]
-      (try (publish (vec cs))
+  "Decide and commit each of `pendings` in turn, answering each once its commit is durable, then
+   hand what changed to `:publish`, one message per stream at its last commit, in commit order. A
+   command whose decision or commit throws is answered {:error ...} and nothing is recorded under
+   its key, so its sender may resend it; the others go on."
+  [{:keys [publish] :as w} pendings]
+  (let [seen (atom {})
+        changed (into [] (keep (fn [p]
+                                 (try (outcome! w seen p)
+                                      (catch Throwable t
+                                        (report! (str "command " (pr-str (get-in p [:envelope :key])) " not committed") t)
+                                        (deliver (:answer p) {:error {:message (.getMessage t) :data (ex-data t)}})
+                                        nil))))
+                      pendings)]
+    (when-let [cs (seq (vals (reduce (fn [m c] (assoc (dissoc m (:ws c)) (:ws c) c)) (array-map) changed)))]
+      (try (publish (vec (sort-by :pos cs)))
            (catch Throwable t (report! "publish failed" t))))))
-
-(defn- run-batch-or-each!
-  [w pendings]
-  (try
-    (run-batch! w pendings)
-    (catch Throwable t
-      (if (next pendings)
-        (doseq [p pendings] (run-batch-or-each! w [p]))
-        (do (report! (str "command " (pr-str (get-in (first pendings) [:envelope :key])) " not committed") t)
-            (deliver (:answer (first pendings))
-                     {:error {:message (.getMessage t) :data (ex-data t)}}))))))
 
 ;; ── the thread ───────────────────────────────────────────────────────────────
 
@@ -146,7 +121,7 @@
 (defn- run-loop [{:keys [queue max-batch stopped] :as w}]
   (loop []
     (if-let [batch (take-batch queue max-batch)]
-      (do (run-batch-or-each! w batch) (recur))
+      (do (run-batch! w batch) (recur))
       (do (reset! stopped true)
           (loop []
             (when-let [p (.poll ^PriorityBlockingQueue queue)]

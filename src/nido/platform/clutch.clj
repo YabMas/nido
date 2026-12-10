@@ -358,14 +358,15 @@
 
 (declare resolve-home-refs*)
 
-(defn ^{:malli/schema [:=> [:cat :string :any] :any]}
+(defn ^{:malli/schema [:function [:=> [:cat :string :any] :any] [:=> [:cat :string :any fn?] :any]]}
   resolve-home-refs
   "The inverse of `home-refs` under `home`, the home reading `x`: each {:home-relative …} is the
    path under `home`, and a string written before the encoding that is wholly a path under a home
    this clutch's records can have been carried from is rebased by `rehomer` — within a string that
-   is wholly serialized EDN data too, which stays text."
-  [home x]
-  (resolve-home-refs* home x (delay (rehomer))))
+   is wholly serialized EDN data too, which stays text. A reader resolving many values passes
+   `rehome`, the rehomer it made once (`rehomer` reads the machine's list each time it is made)."
+  ([home x] (resolve-home-refs* home x (delay (rehomer))))
+  ([home x rehome] (resolve-home-refs* home x (delay rehome))))
 
 (defn- resolve-home-refs*
   [home x rehome]

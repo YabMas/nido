@@ -150,6 +150,12 @@
       :chat-conversation [(ev :chat-conversation-recorded {:conversation (:conversation r) :at (:at r)})]
       :operator-day      [(ev :operator-day-accounted {:day (:day r) :at (:at r) :row (:row r)})])))
 
+(defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} row-events
+  "The events row `r` (a row of `:fact`, its family in :f) records, its blobs read through
+   `*fetch*`: what a command whose facts it is answered with."
+  [r]
+  (events-of (:f r) r *fetch*))
+
 ;; ── applying them ────────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :int :int :int [:maybe :string] :string] :string]} item-id
@@ -205,7 +211,26 @@
                                   [s (conj evs e)])))
                             [(:state acc domain/empty-state) (:events acc)]
                             (events-of (:f r) r *fetch*))]
-    (assoc acc :state state :events evs :last-i (:i r) :k @k)))
+    (cond-> (assoc acc :state state :events evs :last-i (:i r) :k @k)
+      ;; what a Session's down was measured at, which its AccountingRow is folded from
+      (= :session-down (:f r)) (assoc :measured (:measured r)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :string [:maybe :int]] :map]} finish
+  "Accumulator `acc` of stream `ws` with its last transaction completed as `state` completes it,
+   and what that transaction amounts to: {:acc :events :accounted} — every event its facts fold
+   to, the cancellations they imply included, in order, and the AccountingRows `step`'s rule
+   folds from them (`domain/accounting-events`) as of `now`, when the transaction committed. An
+   accumulator whose last transaction is complete already amounts to nothing more."
+  [acc ws now]
+  (let [{:keys [state before events tx last-i]} acc]
+    (if (and tx (seq events))
+      (let [cascade (domain/owner-ended-events before events)
+            after (folded state tx last-i (volatile! (:k acc 0)) cascade)
+            evs (into events cascade)]
+        {:acc (assoc acc :state after :events [] :before nil :measured nil)
+         :events evs
+         :accounted (vec (domain/accounting-events before after evs {:stream ws :now now :measured (:measured acc)}))})
+      {:acc acc :events [] :accounted []})))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]} state
   "The stream's state an accumulator holds, its last transaction completed."

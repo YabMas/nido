@@ -29,5 +29,7 @@
     "Stop delivering to a subscription."
     {:signature [:=> [:catn [:sub :map]] :nil]})
   (Operation session
-    "A read session for one api connection: committed state through a read-only handle of its own, and subscriptions that catch up through it."
-    {:signature [:=> [:catn [:feed :map] [:db-path :string]] :map]}))
+    "A read session for one api connection: committed state read through a store handle — the
+     writer's own, or one opened for it alone, which closing the session closes — and
+     subscriptions that catch up through it."
+    {:signature [:=> [:catn [:feed [:maybe :map]] [:reader :map] [:opts [:? :map]]] :map]}))

@@ -53,7 +53,7 @@
         w (writer/start s {:publish (fn [cs] (feed/publish! f cs)
                                       (turn/changed! (:runner @parts) cs)
                                       (buffer/changed! (:buffer @parts) cs))})
-        srv (api/serve! {:socket sock :submit #(writer/submit! w %) :open-session #(feed/session f db)})
+        srv (api/serve! {:socket sock :submit #(writer/submit! w %) :open-session #(feed/session f s)})
         r (turn/start (merge {:root (str dir "/turns") :executors {:fake fake} :submit #(writer/submit! w %)}
                              runner-opts))
         b (buffer/start {:submit #(writer/submit! w %)

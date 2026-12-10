@@ -1,4 +1,4 @@
-(ns nido.core.store-move-test
+(ns nido.core.legacy-store-move-test
   (:require [clojure.edn]
             [next.jdbc]
             [next.jdbc.result-set]
@@ -7,7 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.core.domain :as d]
             [nido.core.domain-test :as dt]
-            [nido.core.store :as store])
+            [nido.core.legacy-store :as store])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 

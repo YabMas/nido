@@ -53,7 +53,9 @@
                  lifecycle/uninstall! provisioning/remove! review-tree/remove-reading! project/add!]})
   (Operation split
     "`bb nido:clutch:split :name <clutch> :projects [<p> …]`: move a project group out of the
-     current clutch into a new one. Refused while current answers [:legacy …], naming
+     current clutch into a new one. Refused, before anything is removed or moved, for a clutch
+     whose core runs on its Murmur log, whose streams are not moved between logs yet. Refused
+     while current answers [:legacy …], naming
      nido:clutch:adopt, so the first clutch a machine registers is adopt's mothership. Refused,
      before it moves anything, when check-registration! would refuse the new clutch's name or
      band, and when a project it leaves behind would start a Slack source the moved projects
@@ -103,7 +105,8 @@
     "`bb nido:clutch:export :to <dir>`: acting for a clutch whose services, sessions and recorded
      processes are stopped, write into a new directory a copy of its home less what is
      machine-local, its credentials read with read-secret, and a manifest of where it was and each
-     project's checkout — what another machine's import needs. Changes nothing of the clutch."
+     project's checkout — what another machine's import needs. Changes nothing of the clutch.
+     Refused for a clutch whose core runs on its Murmur log, which import would refuse."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [clutch/current secrets/read-secret]})
   (Operation import-cmd
@@ -112,8 +115,9 @@
      project's checkout relocated with relocator in its files and core-store rows, the clutch
      registered with register! after check-registration!, its credentials stored with store-secret!
      in a child given its child-env, an imported mothership given the source machine as a remote
-     with add-remote!, and its services installed. Refused on a machine whose directory holds a
-     home not yet adopted."
+     with add-remote!, and its services installed. Refused for an export whose core runs on its
+     Murmur log, whose rows are not relocated yet, and on a machine whose directory holds a home
+     not yet adopted."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [clutch/home-of clutch/check-registration! clutch/register! clutch/relocator
                  clutch/child-env clutch/add-remote! clutch/mothership secrets/store-secret!]})

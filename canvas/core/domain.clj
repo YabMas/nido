@@ -77,6 +77,9 @@
     "Decide a command and fold what it yields: the new state and its events, or the old state and
      the refusal."
     {:signature [:=> [:catn [:state :map] [:command :map]] :any]})
+  (Operation accounting-events
+    "The AccountingRows a command's events fold to: one per Job they end, an amendment for an Attempt metered after its Job's row, one per Session down — the rule the log's fold applies at each transaction's end."
+    {:signature [:=> [:catn [:before :map] [:after :map] [:events [:sequential :map]] [:command :map]] [:sequential :map]]})
   (Operation owner-ended-events
     "The cancellations a command's events imply, given the state before them: every client Job
      whose Owner they end, and in turn every one those own — what step adds to what decide

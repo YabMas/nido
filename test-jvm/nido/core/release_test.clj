@@ -90,7 +90,7 @@
                        _ (io/make-parents (io/file (:db ps)))
                        s (store/open (:db ps))]
                    (reset! servers {:s s :api (api/serve! {:socket (:socket ps) :submit (fn [_] (promise))
-                                                           :open-session #(feed/session f (:db ps))})})))
+                                                           :open-session #(feed/session f s)})})))
         stop! #(when-let [{:keys [s api]} @servers] (api/close! api) (store/close s) (reset! servers nil))
         ;; the supervisor runs whatever `current` points at; a release named bad never serves
         start! #(let [cur (release/current-release ps)]

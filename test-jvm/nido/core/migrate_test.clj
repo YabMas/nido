@@ -8,7 +8,7 @@
             [nido.core.domain-test :as dt]
             [nido.core.fold :as fold]
             [nido.core.migrate :as migrate]
-            [nido.core.store :as store]
+            [nido.core.legacy-store :as store]
             [nido.core.vocab :as vocab]
             [nido.libraries.murmur.blob :as blob]
             [nido.libraries.murmur.engine :as engine]

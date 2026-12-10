@@ -120,19 +120,12 @@
        (catch Exception _ false)))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} gate
-  "Why store `s` and this release may not serve, as data; empty when they may. The store opened at
-   its schema (it is open), a sample of workstreams folds to the state stored for them, and each
-   executor and the session verb answer. `checks` names the executors' and verb's argv."
-  [s {:keys [sample probes] :or {sample 50}}]
-  (let [store-state (requiring-resolve 'nido.core.store/state)
-        store-events (requiring-resolve 'nido.core.store/events)
-        wss (take-last sample ((requiring-resolve 'nido.core.store/workstreams) s))
-        fold (requiring-resolve 'nido.core.domain/fold)]
-    (vec (concat
-          (for [ws wss :when (not= (fold (store-events s ws)) (store-state s ws))]
-            {:problem :fold-differs :ws ws})
-          (for [[what argv] probes :when (not (answers? argv))]
-            {:problem :does-not-answer :what what})))))
+  "Why this release may not serve, as data; empty when it may: each executor and the session verb
+   answer. The store `s` opened (its log replayed, every stream folded from it) before it is asked.
+   `checks` names the executors' and verb's argv."
+  [_s {:keys [probes]}]
+  (vec (for [[what argv] probes :when (not (answers? argv))]
+         {:problem :does-not-answer :what what})))
 
 ;; ── a start ──────────────────────────────────────────────────────────────────
 
@@ -477,7 +470,11 @@
   [{:keys [home rev nido-dir bb-bin executors probes wake-cap] :as opts}]
   (let [ps (paths (or home (nido-home)))
         req #(requiring-resolve %)
-        s ((req 'nido.core.store/open) (:db ps))
+        s (try ((req 'nido.core.store/open) (:db ps))
+               (catch clojure.lang.ExceptionInfo e
+                 ;; A store the log does not hold whole — not migrated — is never served.
+                 (log "the store refused:" (ex-message e))
+                 (System/exit 3)))
         ;; Its clutch's operator, durable before any bounded call the core makes in its Enclosure
         ;; — the gate's probes the first [owned-before-it-exists].
         _ (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
@@ -580,7 +577,7 @@
         ((req 'nido.core.buffer/changed!) buffer open-wss)
         ((req 'nido.core.provision/changed!) prov open-wss)
         ((req 'nido.core.api/serve!) {:socket (:socket ps) :submit submit
-                                     :open-session #((req 'nido.core.feed/session) f (:db ps))})
+                                     :open-session #((req 'nido.core.feed/session) f s)})
         (spit (:release-file ps) (pr-str {:rev rev :pid (.pid (java.lang.ProcessHandle/current))
                                           :started-at (str (java.time.Instant/now))}))
         ;; Only a daemon that served records its stop: a start the gate or the store refused held no
@@ -901,8 +898,8 @@
 
 (defn ^:export -main
   "`run <nido-dir>`: run the daemon, as the release it runs from (its working directory's real
-   name — the supervisor runs it in `current`). `rebuild`: rebuild the stored state under this
-   release's fold. `decode-store`: convert the store back to the format before this release's.
+   name — the supervisor runs it in `current`). `rebuild`: nothing — every state is folded from the
+   log when the store opens. `decode-store`: refused — the log has no earlier format.
    `gate <nido-dir>`: print what the gate would refuse. `setup`: the command a person types to set
    up a clutch — open its store, creating it where there is none, and record its :operator Owner in
    it, before anything of the clutch is started or called; nothing else [operator-enclosure]."
@@ -918,15 +915,9 @@
     "run"     (run! {:rev (str (.getFileName (.toRealPath (.toPath (io/file (System/getProperty "user.dir")))
                                                           (make-array java.nio.file.LinkOption 0))))
                      :nido-dir a})
-    "decode-store" (println "converted" ((requiring-resolve 'nido.core.store/decode-store!) (:db (paths)))
-                            "values back to the store format before" @(requiring-resolve 'nido.core.store/format-version))
-    "rebuild" (let [s ((requiring-resolve 'nido.core.store/open) (:db (paths)))]
-                ;; A store opened from the old vocabulary was rebuilt as it opened.
-                (println "rebuilt" (if (:rebuilt? s)
-                                     (count ((requiring-resolve 'nido.core.store/workstreams) s))
-                                     ((requiring-resolve 'nido.core.store/rebuild!) s))
-                         "workstreams")
-                ((requiring-resolve 'nido.core.store/close) s))
+    "decode-store" (do (println "the core's log has no earlier format to convert back to") (System/exit 2))
+    ;; Every state is folded from the log when the store opens: nothing is kept to rebuild.
+    "rebuild" (println "rebuilt 0 workstreams: the log's states are folded when the store opens")
     "setup"   (let [ps (paths)
                     s  ((requiring-resolve 'nido.core.store/open) (:db ps))]
                 (try (operator-recorded! s (:home ps))

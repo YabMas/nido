@@ -231,14 +231,15 @@
    and answers nil — a home whose core never ran has no records to read."
   [home f]
   (let [db (str home "/core/core.db")]
-    (if-not (fs/exists? db)
+    (if-not (or (fs/exists? db) (fs/exists? (str home "/core/murmur.db")))
       nil
       (let [sock (client/socket)
-            form (pr-str `(do (require 'nido.core.api 'nido.core.feed)
+            form (pr-str `(do (require 'nido.core.api 'nido.core.feed 'nido.core.store)
                               ((resolve 'nido.core.api/serve!)
                                {:socket ~sock
                                 :submit (fn [~'_] (doto (promise) (deliver {:refused :read-only})))
-                                :open-session #((resolve 'nido.core.feed/session) nil ~db)})
+                                :open-session #((resolve 'nido.core.feed/session)
+                                                nil ((resolve 'nido.core.store/open-reader) ~db) {:owned? true})})
                               @(promise)))
             ;; an owned process in the clutch's operator Enclosure, ended with this one — its
             ;; Owner confirmed by the store itself, since no core of `home` runs to answer
@@ -1026,8 +1027,8 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   split
   "`bb nido:clutch:split :name <clutch> :projects [<p> …]`: move a project group out of the current
-   clutch into a new one with a band of its own. Refused before adoption (naming
-   nido:clutch:adopt), for a group holding the nido project or a project the clutch does not
+   clutch into a new one with a band of its own. Refused for a clutch whose core runs on its
+   Murmur log, and before adoption (naming nido:clutch:adopt), for a group holding the nido project or a project the clutch does not
    register, while the source clutch's services run, while any of the group's sessions, turns
    or clusters run, and while an open review-loop analysis and the evidence it reads
    (`split-analyses`), or an open recovery and a failure it owes, would end on different sides, and
@@ -1066,6 +1067,9 @@
           (refuse! (str (str/join "; " whys)
                         " — remove the project and add it again under a name add! takes, then split again")))
         (when (fs/exists? to-home) (refuse! (str to-home " already exists")))
+        ;; before anything is removed or moved: a log's streams are not carried between logs yet
+        (when (fs/exists? (fs/path home "core" "murmur.db"))
+          (refuse! (str (:name src) "'s core runs on its Murmur log, whose streams are not moved between clutches yet")))
         (when-let [running (seq (services-running))]
           (refuse! (str (:name src) "'s services run: " (str/join ", " (map name running))
                         " — stop them first (bb nido:core:stop, and the intake and dashboard)")))
@@ -1254,8 +1258,8 @@
    where it was (host, user home, machine directory, home) and each project's checkout and
    worktrees directory here. Changes nothing of the clutch itself: it keeps running here until
    another machine's import is verified and `bb nido:clutch:moved-away` records it gone. Refused
-   while the clutch's services, sessions or any process recorded under its home run. Exits 1 on a
-   refusal."
+   for a clutch whose core runs on its Murmur log, and while the clutch's services, sessions or
+   any process recorded under its home run. Exits 1 on a refusal."
   [& args]
   (let [[_ opts] (task-args/split-args args)]
     (try
@@ -1269,6 +1273,9 @@
         (when-not to (refuse! "name where the export goes: :to <dir>"))
         (when (fs/exists? to) (refuse! (str to " exists — name a directory that does not")))
         (when (under-dir? home (fs/parent to)) (refuse! (str to " lies inside the home it would copy")))
+        ;; import would refuse it: the log's paths are not relocated between machines yet
+        (when (fs/exists? (fs/path home "core" "murmur.db"))
+          (refuse! (str (:name c) "'s core runs on its Murmur log, whose paths are not relocated between machines yet")))
         (when-let [running (seq (services-running))]
           (refuse! (str (:name c) "'s services run: " (str/join ", " (map name running))
                         " — bb nido:halt, then stop them (bb nido:core:stop, and the intake and dashboard)")))
@@ -1368,7 +1375,7 @@
         n     (atom 0)
         skip? (fn [f] (let [rel (str (fs/relativize home f))]
                         (or (some #(str/starts-with? rel (str % "/")) (disj kept-binary "core"))
-                            (re-find #"^core/core\.db" rel))))]
+                            (re-find #"^core/(core\.db|murmur\.db|control\.db|blobs/)" rel))))]
     (fs/walk-file-tree
      home {:visit-file
            (fn [f _]
@@ -1443,7 +1450,8 @@
    machine has none — its credentials stored in this machine's backend, and its services installed
    from the nido checkout its projects name. With :remote-host, the host this machine reaches the
    source by, an imported mothership lists the source machine as one whose clutches phone it home.
-   Refused on a machine whose directory still holds a home not yet adopted, where the home or the
+   Refused for an export whose core runs on its Murmur log (its rows are not relocated yet), on a
+   machine whose directory still holds a home not yet adopted, where the home or the
    name exists, for a band register! would refuse and for a checkout that does not exist here.
    Once the home is moved here, and before its first bounded call, it records that home's operator
    where its store records none (`set-up!`), its calls confirmed against that store, so they run in
@@ -1467,6 +1475,10 @@
           (when (and (not adopted?) (fs/exists? m) (seq (remove #(= "homes" (str (fs/file-name %))) (fs/list-dir m))))
             (refuse! (str m " holds a home not yet adopted — adopt it (bb nido:clutch:adopt), or move it aside, first")))
           (when (fs/exists? home) (refuse! (str home " exists")))
+          ;; the log's rows are never rewritten, so the paths it names outside the home could not
+          ;; be relocated here
+          (when (fs/exists? (fs/path from "home" "core" "murmur.db"))
+            (refuse! (str "the export's core runs on its Murmur log, whose paths are not relocated between machines yet")))
           (when-let [missing (seq (for [[pn d] dirs :when (not (fs/directory? d))] (str pn " (" d ")")))]
             (refuse! (str "no checkout here for " (str/join ", " missing) " — clone it, or name it with :projects {<p> <dir>}")))
           (when (and (:mothership? man) adopted? (clutch/mothership))

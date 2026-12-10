@@ -1,8 +1,8 @@
-(ns nido.core.store-migration-test
+(ns nido.core.legacy-store-migration-test
   (:require [babashka.fs :as fs]
             [clojure.test :refer [deftest is]]
             [next.jdbc :as jdbc]
-            [nido.core.store :as store]))
+            [nido.core.legacy-store :as store]))
 
 (defn- legacy-store!
   "A store at a fresh path that holds a projection table of the old vocabulary."

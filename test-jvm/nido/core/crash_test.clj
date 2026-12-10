@@ -1,6 +1,6 @@
 (ns nido.core.crash-test
   "kill -9 drill: a daemon killed mid-commit loses nothing it acknowledged, keeps a store equal to
-   the fold of its ledger, and on restart answers a resent key with its original outcome."
+   the fold of its log, and on restart answers a resent key with its original outcome."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is]]
@@ -39,8 +39,11 @@
         (try
           (is (= 300 (count acked)) (str "round " round ": the child acknowledged before it was killed"))
           (is (every? #(store/command-outcome s %) acked) "every acknowledged command is committed")
-          (is (empty? (store/verify s)) "the stored state is the fold of the ledger")
-          (let [events-before (reduce + (map #(count (store/events s %)) (store/workstreams s)))
+          (let [r (store/open-reader db)]
+            (try (is (= (map #(store/state s %) (store/workstreams s)) (map #(store/state r %) (store/workstreams r)))
+                     "every state is the fold of the log, whoever reads it")
+                 (finally (store/close r))))
+          (let [before (store/position s)
                 w (writer/start s {})]
             (try
               (doseq [k (take 50 acked)]
@@ -48,7 +51,6 @@
                   (is (= (store/command-outcome s k) (dissoc a :position))
                       "a resent key is answered with its original outcome")
                   (is (= (store/command-position s k) (:position a)) "and where its events landed")))
-              (is (= events-before (reduce + (map #(count (store/events s %)) (store/workstreams s))))
-                  "and decided nothing again")
+              (is (empty? (store/changed-since s before)) "and decided nothing again")
               (finally (writer/stop! w))))
           (finally (store/close s)))))))

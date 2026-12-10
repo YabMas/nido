@@ -222,9 +222,9 @@
   {:provided-by [core-domain core-job]})
 
 (Stratum core-persistence
-  "Committed state: a batch of events and the rows they fold to, made durable together, refused
-   where the store's own constraints are broken, rebuilt from its events on request.
-   A workstream's work-record entries are kept by seq from the events that append them, so their
+  "Committed state: each command's events made durable as one transaction of facts in the log,
+   refused where the store's own constraints are broken, and every state the fold of its stream's
+   facts. A workstream's work-record entries are kept by seq in blobs their facts name, so their
    content is read by seq and never carried in state."
   {:provided-by [core-store]
    :rests-on    [core-rules]})

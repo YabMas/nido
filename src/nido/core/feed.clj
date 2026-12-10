@@ -87,28 +87,27 @@
   (swap! (:subs (:feed sub)) #(into #{} (remove (fn [s] (identical? (:queue s) (:queue sub)))) %))
   nil)
 
-(defn ^{:malli/schema [:=> [:cat :map :string] :map]} session
-  "A read session for one api connection: committed state through a read-only handle of its own
-   on the store at `db-path`, and subscriptions to `feed` that catch up through it. See
-   `nido.core.api` for its shape."
-  [feed db-path]
-  (let [reader (store/open-reader db-path)]
-    {:state       #(store/state reader %)
-     :states      #(store/states reader %)
-     :summaries   #(store/summaries reader %)
-     :stamps      #(store/stamps reader %)
-     :stamp       #(store/stamp reader %)
-     :asking      #(store/asking reader %)
-     :project-states #(store/project-states reader %1 %2)
-     :entries     #(store/entry-contents reader %1 %2)
-     :records     #(store/records reader %1 %2)
-     :prefix-records #(store/prefix-records reader %1 %2)
-     :workstreams #(store/workstreams reader)
-     :accounting  #(store/accounting reader %1 %2 %3)
-     :enclosures  #(store/enclosures reader %1 %2)
-     :queues      #(buffer/queues (store/live-states reader) (System/currentTimeMillis))
-     :subscribe   (fn [from]
-                    (let [sub (subscribe! feed reader from {})]
-                      {:next  #(take! sub %)
-                       :close #(unsubscribe! sub)}))
-     :close       #(store/close reader)}))
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] :map [:? :map]] :map]} session
+  "A read session for one api connection: committed state read from `reader`, a store handle, and
+   subscriptions to `feed` that catch up through it. See `nido.core.api` for its shape. Closing the
+   session closes the handle only when `:owned? true` — a handle opened for it alone."
+  [feed reader & [{:keys [owned?]}]]
+  {:state       #(store/state reader %)
+   :states      #(store/states reader %)
+   :summaries   #(store/summaries reader %)
+   :stamps      #(store/stamps reader %)
+   :stamp       #(store/stamp reader %)
+   :asking      #(store/asking reader %)
+   :project-states #(store/project-states reader %1 %2)
+   :entries     #(store/entry-contents reader %1 %2)
+   :records     #(store/records reader %1 %2)
+   :prefix-records #(store/prefix-records reader %1 %2)
+   :workstreams #(store/workstreams reader)
+   :accounting  #(store/accounting reader %1 %2 %3)
+   :enclosures  #(store/enclosures reader %1 %2)
+   :queues      #(buffer/queues (store/live-states reader) (System/currentTimeMillis))
+   :subscribe   (fn [from]
+                  (let [sub (subscribe! feed reader from {})]
+                    {:next  #(take! sub %)
+                     :close #(unsubscribe! sub)}))
+   :close       #(when owned? (store/close reader))})
