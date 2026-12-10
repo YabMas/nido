@@ -10932,16 +10932,24 @@
   "Of `ks`, `outstanding` keys of `decision`, those an amendment appended after it rewrote, given
    `changed`, the ids that amendment rewrote (`amendment-changed`): a claim or check one of whose
    findings is about an id it holds — the finding's own subject or one it cites, read as
-   `settled/named-ids` reads them, so a cross-ruled `across-shape` is about `shape`. A check whose
-   findings name no claim, and \"the record\", have no id to read: theirs is whether the amendment
-   rewrote any subject at all. The rest are still broken — the amendment left their words, and
-   what their findings cite, as the judge read them."
+   `settled/named-ids` reads them, so a cross-ruled `across-shape` is about `shape`. A finding
+   that broke relation-honest is also about the design's :baseline citation, which `changed`
+   holds as \"baseline\" (`subject-delta`) and no finding names: extending :breaks is how that
+   check is repaired — unless another of the key's findings is left to the person, whose question
+   no citation answers. A check whose findings name no claim, and \"the record\", have no id to
+   read: theirs is whether the amendment rewrote any subject at all. The rest are still broken —
+   the amendment left their words, and what their findings cite, as the judge read them."
   [decision ks changed]
-  (let [changed (set changed)]
+  (let [changed  (set changed)
+        citation (fn [f] (and (changed "baseline")
+                              (= "relation-honest" (some-> (:check f) name))))]
     (into #{} (filter (fn [k]
-                        (let [about (key-findings decision k)]
+                        (let [about (key-findings decision k)
+                              held  (some :for-person about)]
                           (if (seq about)
-                            (boolean (some #(seq (settled/named-ids changed %)) about))
+                            (boolean (some #(or (and (not held) (citation %))
+                                                (seq (settled/named-ids changed %)))
+                                           about))
                             (boolean (seq changed))))))
           ks)))
 

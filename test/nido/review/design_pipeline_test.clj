@@ -2242,6 +2242,29 @@
     (is (= {:at-end true} (select-keys (get-in f [:claims "left"]) [:at-end :amended-unjudged]))
         "a finding about nothing the amendment rewrote is still broken")))
 
+;; design-loop-a8df2c74: the amendment repaired relation-honest by extending :baseline :breaks, as
+;; ruled, and relation-honest and the claim its finding named still read broken at the end.
+(deftest a-relation-honest-finding-is-amended-by-a-rewritten-baseline-citation
+  (let [d {:format :design-decision :seq 4 :recommend :amend
+           :checks [(check :relation-honest :broken) (check :goal-served :broken)]
+           :findings [{:check :relation-honest :claim-id "refusals" :claim "omits the writer from :breaks"}
+                      {:check :goal-served :claim-id "teardown" :claim "no blocker"}]}
+        f (record/run-figures [d] nil nil {8 #{"baseline"}})]
+    (is (= {:at-end false :amended-unjudged true}
+           (select-keys (get-in f [:checks :relation-honest]) [:at-end :amended-unjudged])))
+    (is (= {:at-end false :amended-unjudged true}
+           (select-keys (get-in f [:claims "refusals"]) [:at-end :amended-unjudged])))
+    (is (= {:at-end true} (select-keys (get-in f [:claims "teardown"]) [:at-end :amended-unjudged]))
+        "a finding under another check is not about the citation")
+    (is (= {:at-end true} (select-keys (get-in f [:checks :goal-served]) [:at-end :amended-unjudged]))))
+  (let [f (record/run-figures [{:format :design-decision :seq 5 :recommend :ask :asks "which?"
+                                :checks [(check :relation-honest :broken) (check :goal-served :broken)]
+                                :findings [{:check :goal-served :claim-id "held" :for-person true}
+                                           {:check :relation-honest :claim-id "held" :claim "drop x"}]}]
+                              nil nil {8 #{"baseline"}})]
+    (is (= {:at-end true} (select-keys (get-in f [:claims "held"]) [:at-end :amended-unjudged]))
+        "a claim held for the person is not repaired by a rewritten citation")))
+
 (deftest a-premise-a-later-baseline-review-confirmed-is-resurveyed-not-broken
   ;; design-loop-439379cb: the run re-surveyed the premise its last decision refuted, two baseline
   ;; reviews confirmed it, and the figures still said :at-end.
