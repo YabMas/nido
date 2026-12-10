@@ -195,11 +195,36 @@
                 dg (re-seq #"[0-9a-f]{64}" (try (slurp (str f)) (catch Exception _ "")))]
             dg))))
 
+(defn- store-recorder
+  "The recorder port a verb binds while the core of `home` is stopped, so no core client answers:
+   its clutch's operator Owner confirmed durable by a read of the store under `home` — the
+   :operator-opened its operator stream begins with, read by a bounded `sqlite3 -readonly` call —
+   and no other Owner; it commits no Attempt and records nothing [owned-before-it-exists]."
+  [home]
+  (let [db (str home "/core/core.db")]
+    {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
+     :owner   (fn [{:keys [kind id]}]
+                (if-not (and (= :operator kind) (= id (client/operator-key)))
+                  {:recorded :refused :reason :not-an-owned-process}
+                  (let [r  (launch/call! ["sqlite3" "-readonly" db
+                                          (str "SELECT data FROM events WHERE ws = '" id "' ORDER BY pos LIMIT 1")]
+                                         {:timeout-ms 30000})
+                        e  (when (= 0 (:exit r)) (some-> (:out r) str/trim not-empty edn/read-string))
+                        at (get-in e [:operator :at])]
+                    (cond
+                      (not= 0 (:exit r)) {:recorded :unreachable
+                                          :cause (str "the store under " home " could not be read: "
+                                                      (or (:message r) (some-> (:err r) str/trim) "its deadline passed"))}
+                      (and (= :operator-opened (:event e)) (= id (get-in e [:operator :id])) (int? at))
+                      {:recorded :committed :position 0 :committed-at at}
+                      :else {:recorded :refused :reason :owner-not-held}))))}))
+
 (defn- with-store-served
   "Call `f` while a JVM serves reads of the core store under `home` on that home's core socket
    (`client/socket`), read-only, so this process's client reads the clutch's durable records as
    its core would answer them; the server is stopped on every exit. Only while no core of that
-   home runs — split refuses otherwise. With no store under `home`, `f` is called with none served,
+   home runs — split refuses otherwise — so the reader's start is confirmed against that store
+   (`store-recorder`), never a core client. With no store under `home`, `f` is called with none served,
    and answers nil — a home whose core never ran has no records to read."
   [home f]
   (let [db (str home "/core/core.db")]
@@ -212,11 +237,13 @@
                                 :submit (fn [~'_] (doto (promise) (deliver {:refused :read-only})))
                                 :open-session #((resolve 'nido.core.feed/session) nil ~db)})
                               @(promise)))
-            ;; an owned process in the clutch's operator Enclosure, ended with this one
-            sp   (launch/start-owned! (launch/operator-enclosure)
-                                      (launch/argv-in (str (core/nido-source-dir)) nil
-                                                      ["clojure" "-M" "-e" form])
-                                      {:in :kept :out :kept :err :pipe} :caller)
+            ;; an owned process in the clutch's operator Enclosure, ended with this one — its
+            ;; Owner confirmed by the store itself, since no core of `home` runs to answer
+            sp   (binding [launch/*recorder* (store-recorder home)]
+                   (launch/start-owned! (launch/operator-enclosure)
+                                        (launch/argv-in (str (core/nido-source-dir)) nil
+                                                        ["clojure" "-M" "-e" form])
+                                        {:in :kept :out :kept :err :pipe} :caller))
             _    (when-not (:started sp)
                    (throw (ex-info (str "the store reader for " home " could not be started: " (:because sp))
                                    {:refused :store-read-failed})))

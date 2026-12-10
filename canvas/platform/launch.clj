@@ -39,13 +39,14 @@
    outcome — the last its stderr carried, its whole stderr, the forks the
    host refused it while it ran — what its own Enclosure refused it, as the wrapper kept it, with the
    rise in refusals at the launcher's cgroup and its ancestors from a count kept just before its
-   launch to its end, where the launcher saw its end; nil where nothing was counted — and every path
+   launch to its end, where the launcher saw its end; nil where nothing was counted — the usage its
+   Enclosure was sampled at while it lived and at its end, each figure its largest reading; and every path
    of the record that could not be read, with why. Its conversation and whether it asked are the
    executor's, carried on the committed Attempt."
   [:map {:closed true}
    [:started-ms [:maybe :int]] [:last-write-ms [:maybe :int]] [:stdout [:maybe :string]]
    [:stderr-tail [:maybe :string]]
-   [:stderr [:maybe :string]] [:forks-refused [:maybe :int]]
+   [:stderr [:maybe :string]] [:forks-refused [:maybe :int]] [:usage :map]
    [:unreadable [:vector [:map [:file :string] [:why :string]]]]])
 
 (Kind Outcome
@@ -146,7 +147,7 @@
     {:signature [:=> [:catn [:job :map] [:enclosure :map]] Started]
      :delegates [enclosure/wrap]})
   (Operation await-outcome!
-    "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its committed start, the :started-at its Started carries; its one Outcome."
+    "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its committed start, the :started-at its Started carries, and sampling its Enclosure's usage as it lives and at its end for kept-record; its one Outcome."
     {:signature [:=> [:catn [:started Started]] Outcome]})
   (Operation kept-record
     "What the launcher kept of an Attempt, read from its run directory, which no other module reads."
@@ -166,6 +167,9 @@
   (Operation operator-enclosure
     "Its clutch's operator Enclosure, as the process's composition root gives it — of class :operator, owned by the :operator Owner its clutch's core store records — for an owned process a person's verb or the dashboard starts past itself; refused, by a throw, where no root gave one."
     {:signature [:=> [:catn] enclosure/Enclosure]})
+  (Operation launcher
+    "This process as a Launcher — its host, pid and when it started — as an Attempt's record binds it, for a Job's opener to record itself before any Attempt of the Job is recorded."
+    {:signature [:=> [:catn] [:map [:host :string] [:pid :int] [:process-started :int]]]})
   (Operation exit-of
     "How a service Attempt or an owned process ended, from the exit record its wrapper kept."
     {:signature [:=> [:catn [:kept :string]] Exit]})

@@ -205,3 +205,10 @@
         j (key (first (:jobs s)))]
     (is (not (#'b/memory-waiting? {"work:p/a" {:state (step! s {:command :admit-job :job j :now 100})}}))
         "admitted, it waits on nothing")))
+
+(deftest the-same-job-id-in-two-streams-is-admitted-under-two-keys
+  (let [states {"work:p/x" {:state (fire "a" 100 nil)}
+                "work:p/y" {:state (fire "a" 200 nil)}}
+        ds (remove nil? (#'b/dispatch states 300 (constantly true)))]
+    (is (= 2 (count ds)) "each stream's Job is admitted")
+    (is (= 2 (count (set (map :key ds)))) "under a key of its own: the writer answers a repeated key as it was")))

@@ -731,11 +731,11 @@
                                                                :timeouts (or timeouts {})})))
         (update :inbox #(apply dissoc % hears)))))
 
-(defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts review]}]
+(defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts review launcher]}]
   ;; A client Job: no unit and no inbox — its opener starts its Attempt and awaits it.
   (assoc-in state [:jobs job] {:id job :unit nil :owner owner :type type :status :running :spec spec
                                :attempt 1 :started (count (:jobs state))
-                               :review review
+                               :review review :opener launcher
                                :machine {:id job :type type :owner owner :state :pending :opened-at at
                                          :admissions [] :attempts []
                                          :requests (vec requests) :timeouts (or timeouts {})}}))
@@ -1911,7 +1911,7 @@
    process ends [service-jobs]."
   {:until :session-down})
 
-(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream]}]
+(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
     (cond
       (nil? now)                                (refuse :open-needs-a-clock)
@@ -1954,7 +1954,10 @@
                          :requests requests :timeouts {:budget budget-ms}}
                   ;; a review loop's Job names the loop, round, role and attempt it is, as its
                   ;; opener knows them — what its AccountingRow is attributed by
-                  (map? review) (assoc :review (select-keys review [:loop :round :role :attempt]))))))))
+                  (map? review) (assoc :review (select-keys review [:loop :round :role :attempt]))
+                  ;; the process that opened it and awaits it, which the reaper reads until an
+                  ;; Attempt's record binds a Launcher of its own
+                  (map? launcher) (assoc :launcher (select-keys launcher [:host :pid :process-started]))))))))
 
 (defn- unit-call-for-buffer
   "The refusal that keeps the conductor from disposing of `job-id`'s call itself, or nil."

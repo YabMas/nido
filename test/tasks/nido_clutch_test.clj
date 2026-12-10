@@ -1169,3 +1169,24 @@
                       nc/exit! (fn [c] (throw (ex-info "exited" {:code c})))]
           (is (re-find #"holds a home not yet adopted"
                        (with-out-str (try (nc/import-cmd ":from" out) (catch Exception _ nil))))))))))
+
+(deftest the-store-reader-s-start-is-confirmed-by-the-store-not-a-stopped-core
+  (with-parent
+    (fn [home]
+      (fs/create-dirs (fs/path home "core"))
+      (nido.platform.launch/sh! {:timeout-ms 10000 :check? true} "sqlite3" (str (fs/path home "core" "core.db"))
+                                (str "CREATE TABLE events(pos INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT, cmd_key TEXT, data TEXT);"
+                                     "INSERT INTO events(ws, cmd_key, data) VALUES ('operator:clutch', 'k',"
+                                     " '{:event :operator-opened, :operator {:id \"operator:clutch\", :at 42}}');"))
+      (let [seen (atom nil)]
+        (with-redefs [nido.platform.launch/operator-enclosure
+                      (fn [] {:id "e" :owner {:kind :operator :id "operator:clutch"} :class :operator})
+                      nido.platform.launch/start-owned!
+                      (fn [enc & _]
+                        (reset! seen (#'nido.platform.launch/recorder-answer :owner (:owner enc)))
+                        {:started false :because "not started in this test"})]
+          ;; no core client answers: the home's core is stopped
+          (binding [nido.platform.launch/*recorder* nil]
+            (is (thrown? clojure.lang.ExceptionInfo (#'nc/with-store-served home (constantly :read))))))
+        (is (= {:recorded :committed :position 0 :committed-at 42} @seen)
+            "its Owner is confirmed by the store's own record of the operator")))))

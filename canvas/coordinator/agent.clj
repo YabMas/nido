@@ -88,7 +88,7 @@
      its caller's cuts it. A Job owned by another Job is bounded by its owner instead: it ends when
      the Job owning it ends [one-terminal-row] [owner-ends-enclosure-ends]."
     {:signature [:=> [:catn [:opts :map]] JobAnswer]
-     :delegates [parse-budget-ms launch/start-attempt! launch/await-outcome!]})
+     :delegates [parse-budget-ms launch/launcher launch/start-attempt! launch/await-outcome!]})
   (Operation open-handed!
     "Open a Job whose Attempt is started where it is handed — a Session's service Job, owned by
      that Session, whose Owner it records first — and answer it once the core admits it, or with

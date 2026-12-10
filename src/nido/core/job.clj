@@ -164,8 +164,12 @@
   [job]
   (get-in job [:waited :held] 0))
 
-(defn- first-start [job]
-  (or (some-> (first (:attempts job)) :started-at) (some-> (first (:admissions job)) :from)))
+(defn- first-start
+  "When `job`'s first wait ended: its first Admission — so its queue, held and running time
+   partition the span from its opening to its end — else, for a Job folded from before Jobs were
+   admitted, its first Attempt's start."
+  [job]
+  (or (some-> (first (:admissions job)) :from) (some-> (first (:attempts job)) :started-at)))
 
 (defn- add-tokens [a b] (merge-with #(merge-with + %1 %2) a b))
 

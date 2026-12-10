@@ -20,7 +20,9 @@
    [nido.session.commands :as commands]
    [nido.platform.config :as config]
    [nido.session.engine :as engine]
-   [nido.session.lifecycle :as lifecycle]))
+   [nido.session.lifecycle :as lifecycle]
+   [nido.session.service-job :as service-job]
+   [nido.platform.project :as project]))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :Path :string :Path] :map]}
   session-context
@@ -144,13 +146,22 @@
             (fs/delete-tree root)
             (try (git-at git-dir "worktree" "prune") (catch Exception _ nil))))))))
 
+(defn- suite-runner
+  "The runner of `ref` as the :test-suite Job it is when it is project `project-name`'s declared
+   test suite ({:project-command ref} under :test-command) [jobs-by-type]; else nil."
+  [project-name ref]
+  (when (= ref (:project-command (project/test-command project-name)))
+    (or (service-job/command-runner :test-suite)
+        (throw (ex-info (str "No job port is bound in this process: " (name ref)
+                             " is " project-name "'s test suite, run only as a :test-suite Job")
+                        {:reason :no-job-port :ref ref})))))
+
 (defn ^{:malli/schema [:function [:=> [:cat :ProjectName :string :any] :any]
-                       [:=> [:cat :ProjectName :string :any [:map-of :string :string]] :any]
-                       [:=> [:cat :ProjectName :string :any [:map-of :string :string] [:maybe fn?]] :any]]}
+                       [:=> [:cat :ProjectName :string :any [:map-of :string :string]] :any]]}
   run-command-in-session!
   "Resolve the session worktree and run the named :project-commands entry there
-   with live (inherited) IO — as the Job `runner` runs it where one is given (a test
-   suite's, `nido.session.commands/run-command!`'s :runner) — with `extra-env` added to its environment when given —
+   with live (inherited) IO — as a :test-suite Job when it is the project's declared
+   test suite (`suite-runner`) — with `extra-env` added to its environment when given —
    the shell it starts is given an environment built from this process's own, so a
    caller that must hand the command a variable (a test-slot hold) passes it here.
    Returns the command's result map (:exit ...).
@@ -162,9 +173,8 @@
   ([project-name session-name ref]
    (run-command-in-session! project-name session-name ref {}))
   ([project-name session-name ref extra-env]
-   (run-command-in-session! project-name session-name ref extra-env nil))
-  ([project-name session-name ref extra-env runner]
-  (let [project-dir (resolve-project-dir project-name)
+  (let [runner      (suite-runner project-name ref)
+        project-dir (resolve-project-dir project-name)
         worktree    (lifecycle/worktree-path project-name project-dir session-name)]
     (when-not (fs/exists? worktree)
       (throw (ex-info (str "Worktree not found for " project-name "/" session-name)

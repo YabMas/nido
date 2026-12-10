@@ -314,9 +314,10 @@
 (defn- measured
   "What was measured of a client Job's ended Attempt, for its AccountingRow: the tokens its
    provider's report names (`report` :tokens, by model and kind), the conversation it ran in
-   (`report` :session-id) and what Enclosure `enc`'s driver could sample of it."
-  [report enc]
-  (let [usage (try (:usage (enclosure/sample launch/call! (:id enc))) (catch Exception _ nil))]
+   (`report` :session-id) and what its Enclosure's driver sampled of it while it lived and at its
+   end, as the launcher kept it (`kept` :usage)."
+  [report kept]
+  (let [usage (:usage kept)]
     (cond-> {:tokens (or (:tokens report) {})}
       (:session-id report) (assoc :conversation (str (:session-id report)))
       (seq usage)          (assoc :usage usage))))
@@ -545,6 +546,9 @@
                   opened   (client/command! stream (str "open/" stream "/" job)
                                             (cond-> {:command :open-job :job job :type type :owner owner
                                                      :budget-ms budget
+                                                     ;; the opener awaits it: gone before its
+                                                     ;; Attempt is recorded, the reaper ends it
+                                                     :launcher (launch/launcher)
                                                      :spec (if command?
                                                              {:argv (vec (:argv call))}
                                                              {:agent agent :log-path log-path})}
@@ -651,7 +655,7 @@
                                               (if (= :cancelled (:state answer)) :cancelled :failed))
                                           outcome (select-keys report [:status :agent :session-id :exit-code
                                                                        :num-turns :usage])
-                                          (measured reading enc))
+                                          (measured reading kept))
                                     answer)))))))
                       (finally
                         ;; Every way out but one that recorded an end ends the Job, so nothing is

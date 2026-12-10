@@ -332,6 +332,15 @@
                         {:answer :unreachable :cause "the core did not answer"})]
     (is (= :down-not-committed (:reason thrown)))
     (is (not-any? #{:stopped} events) "nothing is stopped"))
+  (testing "nor one whose start left the pid file of a service it saved no state for"
+    (let [pf (str (fs/create-temp-file))]
+      (try
+        (with-redefs [state/pid-file (fn [_ _] pf)]
+          (let [{:keys [events thrown]} (stop-with-down {:pid 999999}
+                                                        {:answer :unreachable :cause "the core did not answer"})]
+            (is (= :down-not-committed (:reason thrown)))
+            (is (not-any? #{:stopped} events))))
+        (finally (fs/delete-if-exists pf)))))
   (testing "a runtime running no service Job stops whatever the core answers"
     (let [{:keys [thrown]} (stop-with-down {:pid 999999} {:answer :core-refused :reason :not-a-session})]
       (is (nil? thrown)))))

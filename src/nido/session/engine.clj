@@ -527,6 +527,22 @@
                        :when d]
                    (str d)))))
 
+(defn- no-session?
+  "Whether down answer `down` shows the runtime's Session holds no Job: no job port is bound, which
+   every service Job's start needs; no project names it; or the core holds no such Session."
+  [down]
+  (or (#{:no-port :no-session} (:answer down))
+      (and (= :core-refused (:answer down)) (= :not-a-session (:reason down)))))
+
+(defn- runs-service-job?
+  "Whether runtime `session` (instance `instance-id`) may run a service Job of its Session: a saved
+   service state names one, or a service of `defs` left the pid file its start writes before any
+   state is saved — the durable record of a start that may have opened its Job and been killed
+   before saving it [service-jobs]."
+  [session instance-id defs]
+  (or (boolean (some :job (vals (:service-states session))))
+      (boolean (some #(fs/exists? (state/pid-file instance-id (:name %))) defs))))
+
 (defn- stop-services!
   "Stop every service runtime `session` (instance `instance-id`) runs, in reverse start order. A
    service it declares but saved no state for is stopped from its own record, since a later start
@@ -541,22 +557,15 @@
 
    Before anything is stopped, a down of the runtime's Session is committed
    [service-launch-unawaited]: the reaper then ends each of its service Jobs, with its Enclosure,
-   and records it succeeded rather than failed. A runtime that runs a service Job stops nothing
-   when the down is not committed — this throws, naming why; one that runs none commits it where
+   and records it succeeded rather than failed. A runtime that may run a service Job
+   (`runs-service-job?`) stops nothing when the down is not committed, unless the answer shows its
+   Session holds none (`no-session?`) — this throws, naming why; one that runs none commits it where
    the core takes it and stops either way. Saved and unsaved services alike are stopped in reverse of the order
    the project declares them in — the order they start in — so a service that holds what a later
    one runs on (a claim the JVM's connections draw on) is stopped after it; one no longer
    declared keeps its place after the saved service before it. A stop that throws is reported
    and the other stops are still made."
   [session instance-id]
-  (when instance-id
-    (let [down (service-job/commit-down! (:project-name session) instance-id (chat-dirs session))]
-      (when (and (not= :committed (:answer down))
-                 (some :job (vals (:service-states session))))
-        (throw (ex-info (str "Runtime " instance-id "'s down was not committed, so none of its"
-                             " services is stopped: "
-                             (or (some-> (:reason down) name) (:cause down) (name (:answer down))))
-                        {:reason :down-not-committed :instance-id instance-id :down down})))))
   (let [saved    (or (:service-defs session) [])
         declared (try (:services (read-session-edn (:project-name session)))
                       (catch Exception e
@@ -574,6 +583,15 @@
                       first
                       (sort-by first)
                       (map second))]
+    (when instance-id
+      (let [down (service-job/commit-down! (:project-name session) instance-id (chat-dirs session))]
+        (when (and (not= :committed (:answer down))
+                   (not (no-session? down))
+                   (runs-service-job? session instance-id ordered))
+          (throw (ex-info (str "Runtime " instance-id "'s down was not committed, so none of its"
+                               " services is stopped: "
+                               (or (some-> (:reason down) name) (:cause down) (name (:answer down))))
+                          {:reason :down-not-committed :instance-id instance-id :down down})))))
     (doseq [svc-def (reverse ordered)]
       (let [svc-name    (:name svc-def)
             saved-state (get (:service-states session) svc-name)

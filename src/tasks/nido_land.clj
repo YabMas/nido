@@ -1120,9 +1120,27 @@
         (when (zero? code) (println (str "land ok · " (short-id landed) " is on origin's main")))
         (restart code)))))
 
+(defn- as-landing-job
+  "This landing, `args`, run as the :landing Job it is when this process runs as none: bb nido:land
+   again, under this process's bb config and in its directory, as a Job opened through the
+   job-client under its clutch's operator, its output echoed as it runs [jobs-by-type] — so every
+   Job the landing opens (its test suite, its check) is opened under it. Its exit code, -1 saying
+   why when its Job did not run to an exit; nil when this process is that Job's already."
+  [args]
+  (when-not (System/getenv "NIDO_LANDING_JOB")
+    (let [cfg (System/getProperty "babashka.config")
+          r   ((jobs/command-runner :landing)
+               (-> ["bb"] (into (when cfg ["--config" cfg])) (conj "nido:land") (into (map str) args))
+               {:dir (System/getProperty "user.dir") :env {"NIDO_LANDING_JOB" "1"} :echo? true
+                :timeout-ms (* 6 60 60 1000)})]
+      (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
+      (cond (:exit r)      (:exit r)
+            (:timed-out r) (do (println "land ran out of its budget") -1)
+            :else          (do (println (:message r)) -1)))))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   land-cmd
-  "bb entry point for `land`."
+  "bb entry point for `land`: run as the :landing Job it is (`as-landing-job`)."
   [& args]
-  (let [code (apply land args)]
+  (let [code (or (as-landing-job args) (apply land args))]
     (when-not (zero? code) (System/exit code))))

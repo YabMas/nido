@@ -9,6 +9,7 @@
    [nido.session.run :as run]
    [nido.session.engine :as engine]
    [nido.session.lifecycle :as lifecycle]
+   [nido.session.service-job :as service-job]
    [nido.test.repos :as repos]))
 
 (deftest session-context-shape
@@ -189,3 +190,22 @@
       (is (not (fs/exists? (fs/path wt "results" "stale.txt"))) "replaced, not merged")
       (is (not (fs/exists? (fs/path wt "never-written"))))
       (is (= "" (str/trim (:out (sh wt "jj" "diff" "-s")))) "ignored, so the next run is not gated"))))
+
+(deftest the-declared-test-suite-runs-as-its-job
+  (let [tmp  (fs/create-temp-dir)
+        pdir (str (fs/path tmp "proj"))
+        wt   (str (fs/path tmp "wt" "feat"))
+        seen (atom [])]
+    (fs/create-dirs pdir)
+    (fs/create-dirs wt)
+    (try
+      (with-redefs [config/read-projects   (constantly {"p" {:directory pdir :test-command {:project-command :suite}}})
+                    lifecycle/worktree-path (constantly wt)
+                    engine/load-session-edn (constantly {:project-commands {:suite {:cmd "true"} :other {:cmd "true"}}})]
+        (binding [service-job/*port* {:runner (fn [t] (fn [argv _] (swap! seen conj [t (last argv)])
+                                                       {:exit 0 :out "" :err ""}))}]
+          (is (zero? (:exit (run/run-command-in-session! "p" "feat" :suite))))
+          (is (= [[:test-suite "true"]] @seen) "the project's declared suite runs as a :test-suite Job")
+          (is (zero? (:exit (run/run-command-in-session! "p" "feat" :other))))
+          (is (= 1 (count @seen)) "any other command as it always did")))
+      (finally (fs/delete-tree tmp)))))

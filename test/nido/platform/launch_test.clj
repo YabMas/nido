@@ -196,3 +196,48 @@
       ((:members d) (fn [argv _] (reset! seen argv) {:exit 0 :out ""}) "nido-enc-job-0000000000000000")
       (is (not-any? #{"-axwwE"} @seen) "and reads membership with procps' own flags")
       (finally (System/setProperty "os.name" was)))))
+
+(deftest a-bounded-call-ends-what-it-left-in-its-group-whatever-it-was-seen-to-start
+  (let [marker (str *root* "/left-pid")
+        r      (launch/call! ["sh" "-c" (str "sleep 30 & echo $! > " marker)] {:timeout-ms 1500})]
+    (is (:timed-out r) "the child it left holds its output past the deadline")
+    (let [pid (parse-long (str/trim (slurp marker)))]
+      (Thread/sleep 300)
+      (is (not (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))
+          "ended with the call's group, though the call exited before any snapshot saw it"))))
+
+(deftest an-owned-process-inherits-no-job-identity
+  (let [seen (atom nil)]
+    (with-redefs [launch/spawn! (fn [_ env _ _] (reset! seen env) {:host-refused "not started in this test"})]
+      (binding [launch/*recorder* committed]
+        (launch/start-owned! (enclosure/make {:kind :operator :id "c"} :operator {}) ["true"]
+                             {:in :kept :out :kept :err :kept} :caller)))
+    (is (= {"NIDO_CORE_JOB" nil "NIDO_CORE_WS" nil "NIDO_CORE_WORK" nil}
+           (select-keys @seen ["NIDO_CORE_JOB" "NIDO_CORE_WS" "NIDO_CORE_WORK"])))))
+
+(deftest a-tethered-process-s-group-is-gone-before-its-wrapper-exits
+  (let [marker (str *root* "/grandchild")
+        argv   (#'launch/wrapper-argv "" {:lock 0 :piddir 0 :tether 1 :refusals 0 :in :kept :out :kept :err :kept}
+                                      nil
+                                      ["sh" "-c" (str "trap '' TERM; (trap '' TERM; exec sleep 60) & echo $! > " marker "; wait")])
+        parent (.start (doto (ProcessBuilder. ^java.util.List (into ["sh" "-c" "\"$@\" & echo $!; wait" "sh"] argv))
+                         (.redirectError java.lang.ProcessBuilder$Redirect/DISCARD)))
+        wrapper (parse-long (str/trim (.readLine (io/reader (.getInputStream parent)))))
+        alive? #(boolean (some-> (java.lang.ProcessHandle/of %) (.orElse nil) .isAlive))]
+    (try
+      (let [until (+ (System/currentTimeMillis) 5000)]
+        (while (and (not (fs/exists? marker)) (< (System/currentTimeMillis) until)) (Thread/sleep 50)))
+      (let [grandchild (parse-long (str/trim (slurp marker)))]
+        (.destroyForcibly parent)
+        (let [until (+ (System/currentTimeMillis) 15000)]
+          (while (and (alive? wrapper) (< (System/currentTimeMillis) until)) (Thread/sleep 100)))
+        (is (not (alive? wrapper)) "its wrapper ends once its caller is gone")
+        (is (not (alive? grandchild)) "and only once a descendant that ignored SIGTERM was killed"))
+      (finally (.destroyForcibly parent)))))
+
+(deftest an-attempt-s-usage-is-kept-from-while-it-lived
+  (binding [launch/*recorder* committed]
+    (let [s (launch/start-attempt! {:id "j9" :attempt 1 :argv ["sh" "-c" "sleep 6"]} (job-enclosure "j9"))]
+      (is (= {:ended :exited :exit 0} (launch/await-outcome! s)))
+      (is (seq (:usage (launch/kept-record "j9" 1)))
+          "what its Enclosure was sampled at while it lived outlasts its end"))))

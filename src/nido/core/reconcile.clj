@@ -83,6 +83,20 @@
       :command {:command :record-outcome :job (:id t) :attempt attempt :outcome :failed
                 :detail {:reason :launcher-gone}}}]))
 
+(defn- opener-gone
+  "The command cancelling every client Job of `states` whose opener `alive?` answers is gone while
+   no Attempt of it is recorded — Pending, Starved, or admitted with nothing yet started — keyed
+   as its opener would have ended it, so whichever lands first is the one. Nothing of such a Job
+   runs: its process starts only once its Attempt's record is committed."
+  [states alive?]
+  (for [[ws st] states
+        t (vals (:jobs st))
+        :when (and (:opener t) (= :running (:status t)) (not (d/attempt-recorded? t))
+                   (false? (alive? (:opener t))))]
+    {:key (str "outcome/" ws "/" (:id t) "/" (:attempt t)) :ws ws
+     :command {:command :record-outcome :job (:id t) :attempt (:attempt t) :outcome :cancelled
+               :detail {:reason :opener-gone}}}))
+
 (defonce ^:private retained
   ;; enclosure-id -> the last usage a pass sampled of it: what a service's Enclosure measured
   ;; while it lived, kept for the outcome of one whose process is gone by the time it is read.
@@ -195,7 +209,8 @@
      :now       (fn []) -> epoch ms (default the wall clock)
      :start-grace-ms how long after its record a service Attempt with no member and no exit
                 written is taken as still starting rather than gone (default 60s)
-   It ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed —
+   It cancels every client Job whose opener no longer runs while no Attempt of it is recorded,
+   and ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed —
    committed only once the reading has answered and that Attempt's Enclosure, if live, is
    confirmed ended — and
    every live Enclosure an Attempt's record names whose Job has ended, through the driver. A
@@ -230,6 +245,10 @@
                                              (end! enc))
                                         #(true? (:ended %)) retry-ms stop?))]
         (await! (submit (metered-command envelope (constantly nil) enc))))
+      ;; A client Job whose opener is gone before any Attempt of it was recorded started nothing,
+      ;; so it is cancelled at once, never left Pending in the dispatcher's queue.
+      (doseq [envelope (opener-gone (states) alive?)]
+        (await! (submit envelope)))
       ;; Read again, after the reading: what this pass failed has ended, and a Job that started
       ;; while the Enclosures were read is named by its record.
       (let [owners (enclosure-owners (states))]

@@ -18,6 +18,7 @@
    [nido.platform.jj :as jj]
    [nido.ui.chat-change :as chat-change]
    [tasks.nido-design :as nido-design]
+   [nido.boot.jobs]
    [tasks.nido-land :as land]))
 
 (def ^:private a-design {:format :design :seq 4 :summary "s"})
@@ -557,3 +558,13 @@
       (is (= [{"NIDO_HOME" "/tmp/m-mothership" "NIDO_MACHINE" "/tmp/m"}
               {"NIDO_HOME" "/tmp/m-mothership" "NIDO_MACHINE" "/tmp/m"}]
              @seen)))))
+
+(deftest a-landing-runs-as-the-landing-job-it-is
+  (let [seen (atom nil)]
+    (with-redefs [nido.boot.jobs/command-runner
+                  (fn [t] (fn [argv opts] (reset! seen [t argv (:env opts)]) {:exit 0 :out "" :err ""}))
+                  land/land (fn [& _] (throw (ex-info "the landing ran in no Job" {})))]
+      (land/land-cmd ":rev" "abc"))
+    (is (= :landing (first @seen)) "opened as a :landing Job at the program's entry")
+    (is (= ["nido:land" ":rev" "abc"] (vec (take-last 3 (second @seen)))) "running the landing it was asked for")
+    (is (= {"NIDO_LANDING_JOB" "1"} (nth @seen 2)) "which, inside that Job, lands rather than opening another")))

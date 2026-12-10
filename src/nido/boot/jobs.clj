@@ -25,6 +25,8 @@
              (catch Exception _ nil)))
       {}))
 
+(declare command-runner)
+
 (defn ^{:malli/schema [:=> [:cat] :map]}
   port
   "The job port, over this process's core client."
@@ -39,7 +41,8 @@
    :down        (fn [{:keys [session dirs]}]
                   (agent/commit-session-down!
                    {:session session
-                    :measured {:conversations (chat-conversations session dirs)}}))})
+                    :measured {:conversations (chat-conversations session dirs)}}))
+   :runner      (fn [type] (command-runner type))})
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   launcher-ports

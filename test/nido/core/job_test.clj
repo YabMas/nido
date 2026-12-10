@@ -75,7 +75,8 @@
                 {:event :cancelled :at 900})
         row (job/accounting-row j {})]
     (is (= 600 (:held-ms row)) "asked, then cancelled: the whole wait for the person is held time")
-    (is (= 110 (:queue-ms row))))
+    (is (= 100 (:queue-ms row)) "queued from its opening to its first admission")
+    (is (= 800 (+ (:queue-ms row) (:held-ms row) (:running-ms row))) "the figures partition its span"))
   (let [j (step (opened)
                 {:event :admitted :at 200} {:event :attempt-started :at 210 :attempt (attempt 1 210)}
                 {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 0} :report {:status :asked}}
@@ -85,7 +86,8 @@
                  :report {:status :completed :output {}}})
         row (job/accounting-row j {})]
     (is (= 100 (:held-ms row)) "Held from its Hold to its resumption, no further")
-    (is (= (+ 110 100) (:queue-ms row)) "Pending and Starved again after the Hold is queue wait")))
+    (is (= (+ 100 100) (:queue-ms row)) "Pending and Starved again after the Hold is queue wait")
+    (is (= 500 (+ (:queue-ms row) (:held-ms row) (:running-ms row))) "the figures partition its span")))
 
 (deftest usage-sums-consumption-and-keeps-the-largest-level
   (let [j (step (opened) {:event :admitted :at 200} {:event :cancelled :at 300})
@@ -113,12 +115,14 @@
                                              :usage {:mem-peak {:value 5 :partial true}}}]
                                    :review {:loop "l" :round 1 :role :review-judge :attempt :first}})]
     (is (= {:job "j" :type :judge :owners [{:kind :job :id "parent"}] :stage :design :outcome :succeeded
-            :requests [] :queue-ms 160 :starved-ms 5 :held-ms 100 :running-ms 150 :attempts 2
+            :requests [] :queue-ms 150 :starved-ms 5 :held-ms 100 :running-ms 150 :attempts 2
             :conversations {"c" {"opus" {:input 13 :output 2}}} :enclosures ["e"]
             :usage {:mem-peak {:value 7 :partial true}}
             :review {:loop "l" :round 1 :role :review-judge :attempt :first}}
            row)
         "both Attempts continued one conversation; usage is the larger, partial where either was")
+    (is (= 400 (+ (:queue-ms row) (:held-ms row) (:running-ms row)))
+        "queue, held and running time partition the span from its opening to its end")
     (is (= {"opus" {:input 13 :output 2}} (job/row-tokens row)))
     (is (= {"j/1" {"m" {:input 1}}} (job/conversations "j" [{:attempt 1 :tokens {"m" {:input 1}}}]))
         "an Attempt that recorded no conversation is counted under its own name"))

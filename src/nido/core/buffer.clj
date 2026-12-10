@@ -120,7 +120,7 @@
      ;; A trigger's unit starts on its instructions once its session is up; admission refuses
      ;; it while anything else holds the unit, and the next commit offers it again.
      (for [{:keys [unit job spec]} (d/first-jobs-owed state)]
-       {:key (str "buffer/first/" unit)
+       {:key (str "buffer/first/" ws "/" unit)
         :command {:command :start-job :job job :unit unit :spec spec}})
      (for [{:keys [unit want]} (d/sessions-owed state)]
        {:key (str "buffer/provision/" unit "/" (name want) "/" pos)
@@ -328,17 +328,17 @@
                             (filter machine-scope? all)))
              (recur more
                     (reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) held reqs)
-                    (conj out (checked state now {:ws ws :key (str "dispatch/admit/" k)
+                    (conj out (checked state now {:ws ws :key (str "dispatch/admit/" ws "/" k)
                                                   :command {:command :admit-job :job (:id t)}})))
              (recur more held
                     (conj out (when (= :pending (get-in t [:machine :state]))
-                                (checked state now {:ws ws :key (str "dispatch/starve/" k)
+                                (checked state now {:ws ws :key (str "dispatch/starve/" ws "/" k)
                                                     :command {:command :starve-job :job (:id t)}}))))))))
      (for [[ws {:keys [state]}] states
            t (vals (:jobs state))
            :let [clock (some-> (:machine t) (job/expired now))]
            :when clock]
-       (checked state now {:ws ws :key (str "dispatch/expire/" (:id t) "/" (name clock))
+       (checked state now {:ws ws :key (str "dispatch/expire/" ws "/" (:id t) "/" (name clock))
                            :command {:command :expire-job :job (:id t) :clock clock}})))))
 
 (defn- next-expiry-in

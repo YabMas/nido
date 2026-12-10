@@ -23,6 +23,8 @@
      :fail        (fn [session job why]) -> records a handed Job whose Attempt never started failed
      :down        (fn [{:session :dirs}]) -> the job-client's DownCommitted, its chat metered
                   over the directories `:dirs`
+     :runner      (fn [type]) -> a runner of a command as a Job of JobType `type`
+                  (`command-runner`)
    nil until a composition root binds it."
   nil)
 
@@ -88,3 +90,12 @@
        (nil? project) {:answer :no-session}
        :else
        ((:down p) {:session ((:session-key p) project instance-id) :dirs (vec chat-dirs)})))))
+
+(defn ^{:malli/schema [:=> [:cat :keyword] [:maybe fn?]]}
+  command-runner
+  "The port's runner of a command as a Job of JobType `type` — (fn [argv {:dir :env :timeout-ms
+   :echo?}]) answered as a CallResult [jobs-by-type] — or nil where no port is bound."
+  [type]
+  (let [p *port*
+        p (if (delay? p) @p p)]
+    (some-> (:runner p) (as-> r (r type)))))

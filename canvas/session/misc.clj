@@ -58,7 +58,8 @@
   (Operation run-command-in-session!
     "Resolve a session's worktree and run a named command there, with an environment to add when
      given: the shell it starts is given an environment built from this process's own, which a
-     caller holding something its command must see cannot change from inside itself."
+     caller holding something its command must see cannot change from inside itself. The project's
+     declared test suite runs as the :test-suite Job it is, through the job port."
     {:signature [:function
                  [:=> [:catn [:project-name ProjectName] [:session-name :string] [:ref :any]] :any]
                  [:=> [:catn [:project-name ProjectName] [:session-name :string] [:ref :any]

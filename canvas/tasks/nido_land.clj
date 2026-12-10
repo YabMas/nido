@@ -87,5 +87,5 @@
     {:signature [:=> [:catn [:args [:* :any]]] :int]
      :delegates [gate! record restart-daemon! release/with-upgrade-lock]})
   (Operation land-cmd
-    "bb entry point for land: exits non-zero when nothing was landed, the landing was not recorded, or the restart failed."
+    "bb entry point for land: run in no Job, it runs the landing again as the :landing Job it is, through the job-client under its clutch's operator, so every Job the landing opens is opened under it; exits non-zero when nothing was landed, the landing was not recorded, or the restart failed."
     {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [land]}))

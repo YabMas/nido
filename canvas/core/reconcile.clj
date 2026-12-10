@@ -46,7 +46,8 @@
      and started when the record says; nil where it cannot tell — another host's."
     {:signature [:=> [:catn [:launcher :map]] [:maybe :boolean]]})
   (Operation reap!
-    "One reaper pass over committed state: terminate the Jobs whose Launcher is gone, end the
+    "One reaper pass over committed state: cancel the client Jobs whose opener is gone before any
+     Attempt of theirs is recorded, terminate the Jobs whose Launcher is gone, end the
      session service Jobs a down of whose Session is committed since they were opened (:succeeded,
      once end! confirms their Enclosure ended) or, while none is, whose Enclosure a members reading
      answers empty (:failed), end the Enclosures whose Owner is terminal or gone and a downed

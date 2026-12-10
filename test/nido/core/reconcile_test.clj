@@ -57,3 +57,29 @@
                       :retry-ms 1
                       :stop?    #(> (swap! n inc) 3)})
     (is (empty? @submitted) "the Job stays awaited: its processes may still run")))
+
+(deftest a-client-job-whose-opener-is-gone-before-its-attempt-is-recorded-is-cancelled
+  (let [opened   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                     (step! {:command :open-job :job "j" :type :review-judge :owner {:kind :workstream :id "p/ws"}
+                             :budget-ms 60000 :spec {} :now 100 :stream "p/ws" :launcher launcher}))
+        admitted (step! opened {:command :admit-job :job "j" :now 110})]
+    (doseq [[what st] [["Pending" opened] ["admitted, nothing started" admitted]]]
+      (testing what
+        (let [submitted (atom [])]
+          (reconcile/reap! {:states   (constantly {"p/ws" st})
+                            :submit   (fn [e] (swap! submitted conj e) nil)
+                            :alive?   (constantly false)
+                            :live     (constantly {:live #{}})
+                            :retry-ms 1})
+          (is (= [["outcome/p/ws/j/1" :record-outcome :cancelled :opener-gone]]
+                 (mapv (fn [{:keys [key command]}] [key (:command command) (:outcome command)
+                                                    (get-in command [:detail :reason])])
+                       @submitted)))
+          (let [[s' _ refused] (d/step st (assoc (:command (first @submitted)) :now 200))]
+            (is (nil? refused) "the core takes it")
+            (is (= :cancelled (get-in s' [:jobs "j" :status])))))))
+    (testing "an opener still running leaves it waiting"
+      (let [submitted (atom [])]
+        (reconcile/reap! {:states (constantly {"p/ws" opened}) :submit #(swap! submitted conj %)
+                          :alive? (constantly true) :live (constantly {:live #{}}) :retry-ms 1})
+        (is (empty? @submitted))))))
