@@ -5,7 +5,7 @@
 ;; --- entry counts: a fold over an append-only input, with no :retract --------------------------
 
 (defn count-add [acc row] (-> acc (assoc :s (:s row)) (update :count inc)))
-(defn count-extract [acc] [(select-keys acc [:s :count])])
+(defn count-extract [acc _k] (select-keys acc [:s :count]))
 
 ;; --- open asks: a fold over a retractable input, undone by its :retract ------------------------
 
@@ -17,13 +17,18 @@
 (defn asks-retract [acc row]
   (swap! fold-calls conj [:retract (:id row)])
   (update acc :open dissoc (:id row)))
-(defn asks-extract [{:keys [s open]}] (map (fn [[id v]] {:s s :id id :v v}) open))
+(def extract-calls (atom []))
+
+(defn asks-touches [row] [[(:s row) (:id row)]])
+(defn asks-extract [{:keys [s open]} [_ id :as k]]
+  (swap! extract-calls conj k)
+  (when (contains? open id) {:s s :id id :v (get open id)}))
 
 ;; --- the largest ask: a :needs-rows fold, whose retraction reads the rows still held -----------
 
 (defn ask-v [row] (:v row))
 (defn max-of [_ _ ms] (when-let [[_ row] (first (rseq ms))] {:s (:s row) :max (:v row)}))
-(defn max-extract [acc] (when acc [acc]))
+(defn max-extract [acc _k] acc)
 
 ;; --- tiers and a broadcast ----------------------------------------------------------------------
 
@@ -65,7 +70,8 @@
    {:entry-count {:group [:s] :key [:s] :reads {:e {:rel :entry}}
                   :fold {:init {:count 0} :add `count-add :extract `count-extract}}
     :open-asks   {:group [:s] :key [:s :id] :reads {:a {:rel :ask}}
-                  :fold {:init {:open {}} :add `asks-add :retract `asks-retract :extract `asks-extract}}
+                  :fold {:init {:open {}} :add `asks-add :retract `asks-retract
+                         :touches `asks-touches :extract `asks-extract}}
     :max-ask     {:group [:s] :key [:s] :reads {:a {:rel :ask}}
                   :fold {:init nil :add `max-of :retract `max-of :extract `max-extract
                          :needs-rows true :order `ask-v}}

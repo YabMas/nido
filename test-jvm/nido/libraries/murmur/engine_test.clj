@@ -10,7 +10,7 @@
 
 (def checked (:ok (vocab/vocabulary fns/decl)))
 
-(use-fixtures :each (fn [t] (reset! fns/standing-calls []) (reset! fns/fold-calls []) (t)))
+(use-fixtures :each (fn [t] (reset! fns/standing-calls []) (reset! fns/fold-calls []) (reset! fns/extract-calls []) (t)))
 
 (defn- fresh
   ([] (fresh checked {}))
@@ -69,6 +69,23 @@
       (is (= 9 (:max (get (rows w :max-ask) ["a"]))))
       (tx! w {:op :retract :rel :ask :key ["a" 1]})
       (is (= {} (rows w :max-ask)) "a group whose input is gone holds nothing"))))
+
+(deftest fold-output-by-touched-keys
+  (let [w (fresh)]
+    (apply tx! w (unit "a" "p" false) (for [i (range 1 41)] (ask "a" i true i)))
+    (is (= 40 (count (rows w :open-asks))))
+    (reset! fns/extract-calls [])
+    (testing "a step extracts and diffs only the output keys its rows touch, whatever else the group holds"
+      (let [r (tx! w (ask "a" 7 true 70))]
+        (is (= [["a" 7]] @fns/extract-calls))
+        (is (= {["a" 7] {:op :changed :change [{:s "a" :id 7 :v 7} {:s "a" :id 7 :v 70}]}}
+               (get (deltas r) :open-asks)))))
+    (testing "a row leaving touches its key alone"
+      (reset! fns/extract-calls [])
+      (let [r (tx! w {:op :retract :rel :ask :key ["a" 9]})]
+        (is (= [["a" 9]] @fns/extract-calls))
+        (is (= #{["a" 9]} (set (keys (get (deltas r) :open-asks)))))
+        (is (= 39 (count (rows w :open-asks))))))))
 
 (deftest broadcasts-skip-cold-groups
   (let [w (fresh)]

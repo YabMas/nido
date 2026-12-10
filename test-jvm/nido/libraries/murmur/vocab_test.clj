@@ -1,5 +1,6 @@
 (ns nido.libraries.murmur.vocab-test
-  "Definition-time refusals (fold-retraction-declared, broadcast-reads-need-a-tier, the :support
+  "Definition-time refusals (fold-retraction-declared, fold-output-by-touched-keys,
+   broadcast-reads-need-a-tier, the :support
    seam, anonymous functions) and definition hashes (definitions-hashed-from-declarations)."
   (:require [clojure.test :refer [deftest is testing]]
             [nido.libraries.murmur.fns :as fns]
@@ -38,6 +39,17 @@
   (testing "a fold over an append-only base relation needs none"
     (is (:ok (vocab/vocabulary {:base base
                                 :derived {:n (get-in fns/decl [:derived :entry-count])}})))))
+
+(deftest a-fold-keyed-wider-than-its-group-without-touches-is-refused
+  (let [asks (get-in fns/decl [:derived :open-asks])]
+    (testing "a fold whose key is wider than its group names the output keys a row touches"
+      (is (= {:refused :fold-needs-touches :rel :asks}
+             (refusal {:base base :derived {:asks (update asks :fold dissoc :touches)}}))))
+    (testing "with :touches it is accepted"
+      (is (:ok (vocab/vocabulary {:base base :derived {:asks asks}}))))
+    (testing "a fold keyed by its group alone needs none"
+      (is (nil? (get-in fns/decl [:derived :max-ask :fold :touches])))
+      (is (:ok (vocab/vocabulary {:base base :derived {:max-ask (get-in fns/decl [:derived :max-ask])}}))))))
 
 (deftest a-group-function-over-an-unbounded-slice-is-refused
   (is (= {:refused :unbounded-slice :rel :f}

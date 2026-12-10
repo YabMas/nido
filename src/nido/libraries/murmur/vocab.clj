@@ -12,7 +12,8 @@
                        :reads {name {:rel r :by [attr …] :on [attr …] :bounded n :broadcast bool}}
                        ;; then exactly one of
                        :fn ns/sym  :version v  :tier rel            ; a group function
-                       :fold {:init v :add ns/sym :retract ns/sym :extract ns/sym
+                       :fold {:init v :add ns/sym :retract ns/sym
+                              :touches ns/sym :extract ns/sym
                               :needs-rows bool :order ns/sym}       ; a fold
                        :select {…} | :union […] | :join {…} | :group-by {…}}}}
 
@@ -20,6 +21,11 @@
    attributes (both default to the group's). A keyed read is :on the whole group key; a :broadcast
    read is :on part of it and is withheld from a group the relation's :tier reads as cold — a
    group is cold exactly when its tier relation holds a row in it.
+
+   A fold's output is answered by key: (:extract acc k) is the group's row at the output key k, or
+   nil, and (:touches row) the output keys a row's arrival or departure can change. A fold keyed
+   by its group alone answers at most the one row at the group key and needs no :touches; one
+   keyed wider must declare it.
 
    A relation's definition hash is the SHA-256 of its declaration together with the hash of every
    relation it reads, so a changed base relation moves every hash downstream of it. Functions are
@@ -134,7 +140,7 @@
           (refuse :fold-one-read rel (str "the fold " rel "'s read is keyed by its group, never :broadcast")))
         (when tier (refuse :shape rel (str "the fold " rel " declares a :tier; only a group function has one")))
         (when-not (map? fold) (refuse :shape rel (str rel "'s :fold is a map")))
-        (let [{:keys [init add retract extract needs-rows order]} fold]
+        (let [{:keys [init add retract touches extract needs-rows order]} fold]
           (when-not (and add extract) (refuse :shape rel (str "the fold " rel " declares :add and :extract")))
           (when (and needs-rows (not order))
             (refuse :shape rel (str "the fold " rel " declares :needs-rows without an :order to sort its rows by")))
@@ -142,6 +148,7 @@
            :fold {:init init
                   :add (resolve-fn! rel ":add" add)
                   :retract (when retract (resolve-fn! rel ":retract" retract))
+                  :touches (when touches (resolve-fn! rel ":touches" touches))
                   :extract (resolve-fn! rel ":extract" extract)
                   :needs-rows (boolean needs-rows)
                   :order (when order (resolve-fn! rel ":order" order))}})))))
@@ -179,7 +186,11 @@
     (let [{input :rel} (val (first reads))]
       (when (and (nil? (:retract fold)) (not (append-only-base? decl input)))
         (refuse :fold-needs-retract rel
-                (str "the fold " rel " reads " input ", which can retract, and declares no :retract")))))
+                (str "the fold " rel " reads " input ", which can retract, and declares no :retract")))
+      (when (and (nil? (:touches fold)) (not= (set key) (set group)))
+        (refuse :fold-needs-touches rel
+                (str "the fold " rel " is keyed by " key ", wider than its group " group
+                     ", and declares no :touches naming the output keys a row can change")))))
   (when (and (some :broadcast (vals reads)) (nil? tier))
     (refuse :broadcast-needs-tier rel (str rel " reads a :broadcast input and names no :tier")))
   (when tier

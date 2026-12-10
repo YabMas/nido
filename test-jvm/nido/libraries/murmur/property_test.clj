@@ -29,13 +29,17 @@
 (defn- matching [rows by vals]
   (into {} (filter (fn [[_ r]] (= vals (mapv r by)))) rows))
 
-(defn- naive-fold [{:keys [init add extract needs-rows order]} rows]
+(defn- naive-fold
+  "The group `gm`'s rows: every input row added, then the output extracted at each key a row
+   touches — the group key, for a fold keyed by its group alone."
+  [{:keys [init add extract touches needs-rows order]} group key gm rows]
   (let [[acc] (reduce (fn [[acc ms] [k row]]
                         (if needs-rows
                           (let [ms (assoc ms [(order row) (pr-str k)] row)] [(add acc row ms) ms])
                           [(add acc row) ms]))
-                      [init (sorted-map)] rows)]
-    (extract acc)))
+                      [init (sorted-map)] rows)
+        ks (if touches (set (mapcat touches (vals rows))) (when (seq rows) #{(mapv gm key)}))]
+    (keep #(extract acc %) ks)))
 
 (defn- recompute
   "Every relation, base and derived, computed from scratch over the base rows `base`."
@@ -54,7 +58,7 @@
                                                  :when (not (and broadcast (cold? g)))]
                                              [n (matching (get env in) by (mapv gm on))]))]
                        (if (= kind :fold)
-                         (naive-fold fold (val (first inputs)))
+                         (naive-fold fold group key gm (val (first inputs)))
                          (compute gm inputs))))]
        (assoc env rel (into {} (for [g gkeys row (rows-of g)] [(mapv row key) row])))))
    base order))

@@ -16,6 +16,7 @@
    - :group-by groups by its :by attributes and folds :count and [:sum attr] aggregates, each
      kept in an exact accumulator and so retracted as exactly as it is added — a float sum too,
      whose rounding subtraction would not undo — and a retraction costs what an assertion does.
+     It is keyed by its group, so its one output row is extracted at the group key alone.
 
    Every operator's slices are bounded by construction or by declaration: a select's and a union's
    slices are key lookups; a join side is either sliced by its own key or declares a bound; a
@@ -141,8 +142,8 @@
    :fold {:init {:n 0 :aggs {}}
           :add (fn [acc row] ((agg-step 1 agg row) (-> acc (update :n inc) (assoc :by (select-keys row by)))))
           :retract (fn [acc row] ((agg-step -1 agg row) (update acc :n dec)))
-          :extract (fn [{:keys [n] :as acc}]
-                     (when (pos? n) [(merge (:by acc) (agg-values agg (:aggs acc)))]))}
+          :extract (fn [{:keys [n] :as acc} _k]
+                     (when (pos? n) (merge (:by acc) (agg-values agg (:aggs acc)))))}
    :input-key (key-of relations from)
    :rel rel})
 

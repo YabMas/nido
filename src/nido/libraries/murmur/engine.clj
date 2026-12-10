@@ -6,7 +6,8 @@
    touched; repairs them in height order, each at most once; cuts off at a group whose output equals
    what it was; and emits each derived relation's delta. A group function is re-run over its
    group's slices; a fold is driven by the entries that reached its group — :add for a row that
-   arrived, :retract for one that left — with its rows kept sorted when it declares :needs-rows.
+   arrived, :retract for one that left — with its rows kept sorted when it declares :needs-rows —
+   and its output extracted and diffed only at the output keys those rows touch.
 
    The engine's state is one value, swapped in whole once a position has been applied, so every
    reader sees the derived state of a whole log prefix, and a position that fails — answered as
@@ -212,6 +213,42 @@
 (defn- fresh-fold [{:keys [init needs-rows]}]
   {:acc init :n 0 :ms (when needs-rows (sorted-map))})
 
+(defn- touched-keys
+  "The output keys of the fold group `gkey` that the input rows `rows` arriving or leaving can
+   change: every key its :touches names for one of them, or — for a fold keyed by its group alone —
+   the group key, when any row reached it."
+  [{:keys [group key fold]} gkey rows]
+  (if-let [touches (:touches fold)]
+    (into #{} (mapcat (fn [row]
+                        (let [ks (touches row)]
+                          (when-not (and (coll? ks) (every? #(and (vector? %) (= (count key) (count %))) ks))
+                            (fail! :shape (str "a fold's :touches answered " (pr-str ks) " for " (pr-str row)
+                                               ", not a collection of output keys over " key)))
+                          ks)))
+          rows)
+    (if (seq rows) #{(mapv (zipmap group gkey) key)} #{})))
+
+(defn- extracted
+  "The row :extract answered at the output key `k`, checked: nil, or a row of plain values whose
+   key is `k` and which lies in the group `gkey`."
+  [{:keys [key group]} gkey k row]
+  (when (some? row)
+    (when-not (and (map? row) (client/representable? row))
+      (fail! :shape (str "a fold's :extract returned " (pr-str row) ", not a row of plain values")))
+    (when-not (= k (mapv row key))
+      (fail! :extract-wrong-key (str "a fold's :extract at the key " (pr-str k) " returned a row at "
+                                     (pr-str (mapv row key)))))
+    (when-not (= gkey (mapv row group))
+      (fail! :row-outside-group (str "a derivation of the group " (pr-str gkey) " returned a row of "
+                                     (pr-str (mapv row group))))))
+  row)
+
+(defn- extract-at
+  "The fold group `g`'s output at each of the keys `ks`, key to row — nil where it answers none,
+   and at every key when the group holds no row. :extract is called at these keys and no other."
+  [{:keys [fold] :as plan} gkey g ks]
+  (into {} (map (fn [k] [k (when (pos? (:n g)) (extracted plan gkey k ((:extract fold) (:acc g) k)))])) ks))
+
 (defn- compute-group
   "The group `gkey` of `rel` computed whole from the slices it reads now: `{:group g :exists? b}`,
    where `g` holds its :out (and, for a fold, its accumulator) but no trace yet. `record` is called
@@ -231,7 +268,7 @@
          :fold (let [[n {:keys [rows]}] (first rs)
                      _ (record n rows)
                      g (reduce-kv (fn [g k row] (fold-add fold g k row)) (fresh-fold fold) rows)]
-                 (assoc g :out (if (pos? (:n g)) (rows->out plan gkey ((:extract fold) (:acc g))) {})))))}))
+                 (assoc g :out (into {} (filter val) (extract-at plan gkey g (touched-keys plan gkey (vals rows))))))))}))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Hot groups
@@ -286,21 +323,27 @@
    group's output is what it was."
   [vocab state pos rel {:keys [kind fold] :as plan} gkey ops]
   (let [prior (get-in state [:rels rel gkey])
+        old-out (:out prior {})
         computed (when (= kind :fn) (compute-group vocab state rel plan gkey (fn [_ r] r)))
         rs (if computed (:reads computed) (group-reads vocab state rel plan gkey))
-        [g ex] (case kind
-                 :fn [(:group computed) (:exists? computed)]
-                 :fold (let [g (guarded rel
-                                 (reduce (fn [g [op k row]]
-                                           (if (= op :add) (fold-add fold g k row) (fold-retract rel fold g k row)))
-                                         (or prior (fresh-fold fold))
-                                         (sort-by #(if (= :retract (first %)) 0 1) ops)))
-                             out (if (pos? (:n g))
-                                   (guarded rel (rows->out plan gkey ((:extract fold) (:acc g))))
-                                   {})]
-                         [(assoc g :out out) (pos? (:n g))]))
-        old-out (:out prior {})
-        delta (zset/diff old-out (:out g))
+        [g ex delta]
+        (case kind
+          :fn (let [g (:group computed)] [g (:exists? computed) (zset/diff old-out (:out g))])
+          ;; A fold's output moves only at the keys the rows that reached it touch: those alone are
+          ;; extracted and diffed, whatever else the group holds.
+          :fold (guarded rel
+                  (let [g (reduce (fn [g [op k row]]
+                                    (if (= op :add) (fold-add fold g k row) (fold-retract rel fold g k row)))
+                                  (or prior (fresh-fold fold))
+                                  (sort-by #(if (= :retract (first %)) 0 1) ops))
+                        at (extract-at plan gkey g (touched-keys plan gkey (map peek ops)))
+                        out (reduce-kv (fn [out k row] (if row (assoc out k row) (dissoc out k))) old-out at)]
+                    (when (and (zero? (:n g)) (seq out))
+                      (fail! :fold-untouched-output
+                             (str "the fold " rel "'s group " (pr-str gkey) " holds no row but still answers "
+                                  (pr-str (keys out)) ", keys no row that left it touched")))
+                    [(assoc g :out out) (pos? (:n g))
+                     (zset/diff (select-keys old-out (keys at)) (into {} (filter val) at))])))
         tr (trace/record (trace-reads vocab state plan rs gkey) (get-in vocab [:hashes rel]) pos
                          (:trace prior) (boolean (seq delta)))
         state (if ex
