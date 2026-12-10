@@ -68,6 +68,28 @@
       (let [m (try (edn/read-string (slurp f)) (catch Exception _ nil))]
         (when (and (string? (:id m)) (int? (:at m))) (select-keys m [:id :at]))))))
 
+(defn ^{:malli/schema [:=> [:cat :string :string [:map-of :string :string]] :nil]} set-up!
+  "The first act of a verb that sets up the clutch under nido home `home` — `bb nido:core:install`,
+   `bb nido:clutch:adopt`, `bb nido:clutch:import`: where its store records no operator yet, open
+   that store and record its :operator Owner in it, by this namespace's `setup` run from nido
+   checkout `dir`, acting for the clutch `env` names (`nido.platform.clutch/child-env`) — the
+   store opens only in a JVM — before the verb starts any of the clutch's
+   services or helpers or makes any other bounded call [operator-enclosure]. That one call is the
+   setup itself, made while no Owner can be confirmed (`launch/*bootstrapping*`); every call after
+   it asks the recorder port, which the record it wrote answers. Throws, saying why, when the
+   setup fails or records no operator. Does nothing where the store records one."
+  [home dir env]
+  (when-not (operator-of home)
+    (let [r (binding [launch/*bootstrapping* true]
+              (launch/call! ["clojure" "-M" "-m" "nido.core.release" "setup"]
+                            {:timeout-ms (* 10 60 1000) :dir dir
+                             :env (assoc env "NIDO_HOME" home)}))]
+      (when-not (and (zero? (or (:exit r) -1)) (operator-of home))
+        (throw (ex-info (str "setting up the clutch under " home " failed: "
+                             (str/trim (str (or (:message r) "") (:err r) (:out r))))
+                        {:refused :setup-failed :home home})))))
+  nil)
+
 (defn- link-target [link]
   (let [p (.toPath (io/file link))]
     (when (java.nio.file.Files/isSymbolicLink p)
@@ -447,13 +469,13 @@
           all-wss ((req 'nido.core.store/changed-since) s 0)
           ;; Each at its own last commit's position, so a rule's key comes out as it did then.
           ;; A closed one too while its sessions are still to be destroyed.
-          open-wss (filter #(let [st (:state %)]
-                              (or (not (:closed? st))
-                                  (seq ((req 'nido.core.domain/sessions-owed) st))
-                                  (seq ((req 'nido.core.domain/attempts-pending) st))))
-                           all-wss)]
+          open-ws? #(let [st (:state %)]
+                      (or (not (:closed? st))
+                          (seq ((req 'nido.core.domain/sessions-owed) st))
+                          (seq ((req 'nido.core.domain/attempts-pending) st))))]
       (reset! parts {:runner runner :buffer buffer :provision prov})
-      (swap! reaped into (map (juxt :ws :state)) all-wss)
+      ;; What a publish already handed it is newer than this read, and is kept.
+      (swap! reaped #(merge (into {} (map (juxt :ws :state)) all-wss) %))
       ;; Whatever a stop left in the core's own cgroup that no live session claims goes: every
       ;; Attempt runs in an Enclosure of its own, outside it, and none has started yet.
       (try (sweep! ps [])
@@ -472,24 +494,28 @@
               {:name "nido-reaper" :resync-ms 60000
                :converge (fn [_] ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit
                                                                     :remove! remove! :stop! stop!}))}))
-      (account-for-boot! (io/file (:core ps) "host-boot.edn") submit all-wss)
-      ;; The executor is handed every open stream as a commit would: an admitted Attempt not yet
-      ;; started starts, and one a core before the factory design left running is ended.
-      ((req 'nido.core.turn/changed!) runner (with-awaited-attempts all-wss))
-      (resume-claims! (io/file (:stopped-file ps)) submit all-wss)
-      ((req 'nido.core.buffer/changed!) buffer open-wss)
-      ((req 'nido.core.provision/changed!) prov open-wss)
-      ((req 'nido.core.api/serve!) {:socket (:socket ps) :submit submit
-                                   :open-session #((req 'nido.core.feed/session) f (:db ps))})
-      (spit (:release-file ps) (pr-str {:rev rev :pid (.pid (java.lang.ProcessHandle/current))
-                                        :started-at (str (java.time.Instant/now))}))
-      ;; Only a daemon that served records its stop: a start the gate or the store refused held no
-      ;; claim, and its exit would date the stop after the one the claims were live at.
-      (.addShutdownHook (Runtime/getRuntime)
-                        (Thread. ^Runnable #(spit (:stopped-file ps)
-                                                  (pr-str {:at (System/currentTimeMillis)}))))
-      (log "serving" (:socket ps) "release" rev "with" (count open-wss) "open workstreams")
-      @(promise))))
+      ;; Read again: the reaper's pass committed, and published, newer states than the read
+      ;; above; every consumer below is seeded with what the store holds now.
+      (let [all-wss  ((req 'nido.core.store/changed-since) s 0)
+            open-wss (filter open-ws? all-wss)]
+        (account-for-boot! (io/file (:core ps) "host-boot.edn") submit all-wss)
+        ;; The executor is handed every open stream as a commit would: an admitted Attempt not yet
+        ;; started starts, and one a core before the factory design left running is ended.
+        ((req 'nido.core.turn/changed!) runner (with-awaited-attempts all-wss))
+        (resume-claims! (io/file (:stopped-file ps)) submit all-wss)
+        ((req 'nido.core.buffer/changed!) buffer open-wss)
+        ((req 'nido.core.provision/changed!) prov open-wss)
+        ((req 'nido.core.api/serve!) {:socket (:socket ps) :submit submit
+                                     :open-session #((req 'nido.core.feed/session) f (:db ps))})
+        (spit (:release-file ps) (pr-str {:rev rev :pid (.pid (java.lang.ProcessHandle/current))
+                                          :started-at (str (java.time.Instant/now))}))
+        ;; Only a daemon that served records its stop: a start the gate or the store refused held no
+        ;; claim, and its exit would date the stop after the one the claims were live at.
+        (.addShutdownHook (Runtime/getRuntime)
+                          (Thread. ^Runnable #(spit (:stopped-file ps)
+                                                    (pr-str {:at (System/currentTimeMillis)}))))
+        (log "serving" (:socket ps) "release" rev "with" (count open-wss) "open workstreams")
+        @(promise)))))
 
 ;; ── releases and the upgrade ─────────────────────────────────────────────────
 

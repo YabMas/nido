@@ -103,14 +103,17 @@
                       {:refused :child-failed})))
     (:out r)))
 
-(defn- unset-up?
-  "Whether the store under the home this process acts for records no operator yet — a clutch no
-   core has started on, whose setup verb's bounded calls then run in its operator Enclosure before
-   any core could confirm that Owner (`launch/*bootstrapping*`). False where this process acts for
-   no clutch it can resolve."
+(declare refuse!)
+
+(defn- set-up!
+  "A setup verb's first act: where the store under the home this process acts for records no
+   operator yet, open it and record its operator (`release/set-up!`), before any of the verb's
+   bounded calls, which then run in that operator's Enclosure with it durable. Nothing where this
+   process acts for no clutch it can resolve. Refuses, saying why, when the setup fails."
   []
-  (try (nil? (release/operator-of (release/nido-home)))
-       (catch clojure.lang.ExceptionInfo _ false)))
+  (when-let [home (try (release/nido-home) (catch clojure.lang.ExceptionInfo _ nil))]
+    (try (release/set-up! home (str (core/nido-source-dir)) (clutch/child-env))
+         (catch clojure.lang.ExceptionInfo e (refuse! (ex-message e))))))
 
 (defn- install-dir
   "The nido checkout nido:core:install runs in, from `registry`, a registry the caller read for
@@ -719,12 +722,13 @@
    paths waits (`legacy-first-turns`). A legacy credential that could not be moved fails the
    adoption once everything else is done; `:secrets true` on an adopted machine moves the legacy
    credentials to the mothership's again, and does nothing else. While the store of the home it
-   acts for records no operator, its bounded calls run in its operator Enclosure unconfirmed
-   (`unset-up?`). Exits 1 on a refusal."
+   acts for records no operator, it first records that operator (`set-up!`), so its bounded calls
+   run in its operator Enclosure with that Owner durable. Exits 1 on a refusal."
   [& args]
   (let [[_ opts] (task-args/split-args args)]
-    (binding [launch/*bootstrapping* (unset-up?)]
+    (do
       (try
+        (set-up!)
         (let [m      (machine)
               band   (or (:band opts) default-mothership-band)
               home   (clutch/home-of m "mothership")
@@ -1435,12 +1439,14 @@
    source by, an imported mothership lists the source machine as one whose clutches phone it home.
    Refused on a machine whose directory still holds a home not yet adopted, where the home or the
    name exists, for a band register! would refuse and for a checkout that does not exist here.
-   While the store of the home it acts for records no operator, its bounded calls run in its
-   operator Enclosure unconfirmed (`unset-up?`). Exits 1 on a refusal."
+   While the store of the home it acts for records no operator, it first records that operator
+   (`set-up!`), so its bounded calls run in its operator Enclosure with that Owner durable. Exits 1
+   on a refusal."
   [& args]
   (let [[_ opts] (task-args/split-args args)]
-    (binding [launch/*bootstrapping* (unset-up?)]
+    (do
       (try
+        (set-up!)
         (let [from (some-> (:from opts) str fs/absolutize str)
               _    (when-not (and from (fs/exists? (fs/path from "manifest.edn")) (fs/directory? (fs/path from "home")))
                      (refuse! (str "name an export: :from <dir> holding manifest.edn and home/ (bb nido:clutch:export)")))

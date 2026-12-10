@@ -42,6 +42,12 @@
   (reset! call-port call)
   nil)
 
+(def aggregate-slices
+  "The slices a driver places Enclosures under, each one holding every Enclosure of its class — a
+   unit of its own to measure, but no Enclosure: systemd's per class. The darwin and container
+   drivers place none."
+  systemd/class-slices)
+
 (defn- systemd-host? [] (boolean ((:available? systemd/driver))))
 
 (defn- decide-host

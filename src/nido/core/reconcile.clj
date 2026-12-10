@@ -312,6 +312,9 @@
      :states    (fn []) -> {stream-key state}, as last committed
      :submit    (fn [envelope]) a command to the writer
      :alive?    (fn [launcher]) -> true, false, or nil where it cannot tell (`launcher-alive?`)
+     :members   (fn [enclosure-id]) -> the Enclosure port's `members` reading of one Enclosure
+                (default, through platform-launch's `call!`): what decides whether a listed-live
+                service's Enclosure still holds its process
      :live      (fn []) -> the Enclosure port's `live` reading (default, through platform-launch's
                 bounded call)
      :end!      (fn [enclosure-id]) -> the port's Ended (default likewise)
@@ -349,7 +352,8 @@
    A session service's Job is ended from committed state [service-launch-unawaited]: once a down
    of its Session is committed since it was opened, its Enclosure is ended, whatever it still
    holds, and only once that end is confirmed is the Job committed :succeeded; while no such down
-   is committed, a reading in which its Enclosure has no live member commits it :failed, its
+   is committed, a reading of its Enclosure's members that answers none — read until it answers,
+   whether or not the driver lists the Enclosure live — commits it :failed, its
    Attempt carrying the exit `exit-of` reads, or none where the process went without one. One whose
    Attempt was never recorded started nothing, and is cancelled once such a down is committed.
    A Session's chat Enclosure opened before a down of its Session is ended the same way, and
@@ -365,7 +369,7 @@
    as a provisioning attempt before it is made and its outcome after, so a removal done is owed
    nothing again, one a kill cut short is made again under the same attempt, and one that failed
    is made again on the next pass."
-  [{:keys [states submit alive? live end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop!]
+  [{:keys [states submit alive? live members end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop!]
     :or {alive? launcher-alive? kept launch/kept-record retry-ms 2000 stop? (constantly false)
          now #(System/currentTimeMillis) start-grace-ms 60000}}]
   (let [live    (or live #(enclosure/live launch/call!))
@@ -373,6 +377,7 @@
         end!    (let [end! (or end! #(enclosure/end! launch/call! %))]
                   (fn [id] (let [r (end! id)] (when (true? (:ended r)) (swap! ended conj id)) r)))
         sample  (or sample #(enclosure/sample launch/call! %))
+        members (or members #(enclosure/members launch/call! %))
         exit-of (or exit-of (fn [k job n] (launch/exit-of (str "attempt:" n ":" (launch-id k job)))))
         await!  (fn [p] (when (instance? clojure.lang.IDeref p) (deref p 60000 nil)))
         sts     (states)]
@@ -407,15 +412,23 @@
       (doseq [[k t down?] (service-jobs (states))
               :let [enc   (get-in t [:launch :enclosure])
                     n     (get-in t [:launch :attempt])
-                    live? (contains? (:live reading) enc)]]
+                    ;; Listed live is not alive: a driver may list a unit that holds no process
+                    ;; (an active, empty slice). Its members decide, read until they answer
+                    ;; [reap-converges]; nil only when this pass is stopped first.
+                    listed? (contains? (:live reading) enc)
+                    held  (if (and listed? (not down?))
+                            (until-answered #(members enc) #(not (:unavailable %)) retry-ms stop?)
+                            {:members []})
+                    live? (boolean (seq (:members held)))]
+              :when held]
         ;; What a live service's Enclosure uses is kept each pass, so its outcome carries it even
         ;; once its process is gone [every-attempt-is-metered].
         (when (and live? (not down?))
           (some->> (try (:usage (sample enc)) (catch Throwable _ nil)) not-empty (retain! enc)))
         (cond
           down?
-          (do (when live? (some->> (try (:usage (sample enc)) (catch Throwable _ nil)) not-empty (retain! enc)))
-              (when (or (not live?) (until-answered #(end! enc) #(true? (:ended %)) retry-ms stop?))
+          (do (when listed? (some->> (try (:usage (sample enc)) (catch Throwable _ nil)) not-empty (retain! enc)))
+              (when (or (not listed?) (until-answered #(end! enc) #(true? (:ended %)) retry-ms stop?))
                 (await! (submit (metered-command (service-outcome k t :completed {:reason :session-down} nil)
                                                  (constantly nil) enc)))))
 

@@ -12,18 +12,25 @@
 
 (defn- chat-conversations
   "What Session `session`'s chat spent in `dirs` since its latest down, by conversation, model and
-   kind — what its AccountingRow carries [session-row]: the conversations its chat recorded on it
-   since then (`domain/session-chat-conversations`) and no other, so a headless Job run in the
-   same directories is counted on its own row alone [tokens-only-from-the-store]; none where
-   nothing could be read."
+   kind — what its AccountingRow carries [session-row]: the Claude conversations its chat recorded
+   on it since then (`domain/session-chat-conversations`) and no other, and the interactive Codex
+   conversations run in `dirs` since then (`sample/dir-codex-conversations`) — a terminal Codex
+   names its conversation only once it runs, so none is recorded — never a `codex exec` one; so a
+   headless Job run in the same directories is counted on its own row alone
+   [tokens-only-from-the-store]. None where nothing could be read."
   [session dirs]
   (or (when (seq dirs)
         (try (let [st  (:state (client/state session))
                    ids (some-> st domain/session-chat-conversations)]
-               (when (seq ids)
-                 (select-keys (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs
-                                                        (:down-at st))
-                              ids)))
+               (merge
+                (when (seq ids)
+                  (select-keys (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs
+                                                         (:down-at st))
+                               ids))
+                ;; A terminal Codex chat names its conversation only once it runs, so none is
+                ;; recorded: its interactive rollouts in the Session's directories are its chat's.
+                (sample/dir-codex-conversations (str (fs/path (fs/home) ".codex" "sessions")) dirs
+                                                (:down-at st))))
              (catch Exception _ nil)))
       {}))
 

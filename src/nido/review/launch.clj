@@ -95,6 +95,10 @@
           (assoc base :status :unavailable
                  :unavailable {:signal :stalled
                                :message (str (name who) " was stopped: it wrote nothing for " (or idle "its idle limit"))})
+          ;; Aborted with no Attempt's clock to say so — its budget or schedule spent before
+          ;; one ran: a timed-out launch all the same [review-runs-inside-a-wall-clock]
+          (= :aborted (:state answer))
+          (assoc base :status :timed-out :timed-out? true)
           (and (= :on-request ended) (activity/lapsed?))
           (assoc base :status :lapsed :lapsed? true)
           (and (= :on-request ended) (not= :cancelled (:state answer)))

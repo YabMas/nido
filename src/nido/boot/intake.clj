@@ -368,13 +368,13 @@
 (defn- reaction-settled?
   "Whether reaction `r`, idle as `reading` read it, is settled: its skill's settled? over the
    owner's ledger with the rule's own entries left out, or — no predicate registered — its last
-   turn did not end :failed."
+   turn did not end :failed or :aborted."
   [r reading]
   (if-let [pred (retry/settled-fn (:skill r))]
     (let [of (fn [kind] (when (:owner r) (ws/entries-of (:project r) (:owner r) kind)))]
       (boolean (pred (keyword (:project r)) (:payload r)
                      (retry/caused-seqs r (of :blocker) (of :blocker-answered)))))
-    (not= :failed (:outcome reading))))
+    (not (#{:failed :aborted} (:outcome reading)))))
 
 (defn- keep-blocker!
   "Append blocker `body` on `owner` for record `r` and keep its seq — or, where a blocker of the

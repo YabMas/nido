@@ -1159,7 +1159,10 @@
                                            [])
                                        (.take q))]
                                (when-not (= ::stop x)
-                                 (doseq [{:keys [ws state pos]} x]
+                                 (doseq [{:keys [ws state pos]} x
+                                         ;; Never replaced by an older snapshot: a start's seed
+                                         ;; read before a publish it is handed after.
+                                         :when (not (some-> (@states ws) :pos (> pos)))]
                                    (swap! states assoc ws {:state state :pos pos})
                                    (doseq [envelope (try (decisions (assoc opts :wakes? false) ws state pos)
                                                          (catch Throwable e (log! ws e) nil))]

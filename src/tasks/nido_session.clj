@@ -49,6 +49,7 @@
    [nido.session.fleet :as fleet]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.revive :as revive]
+   [nido.session.service-job :as service-job]
    [nido.session.state :as state]))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -409,6 +410,12 @@
                   (println (str "  ↑ " (get-in facts [:casualty :project]) "/" s))
                   (let [project (get-in facts [:casualty :project])]
                     (lifecycle/up! s (on-its-workstream project s {:project project}))))
+                ;; The reopened conversation is the Session's chat again: recorded on it, so its
+                ;; next down's row meters what it spends from here [session-row].
+                (when-let [id (and (= :revive row) (get-in facts [:conversation :id]))]
+                  (when-not (running id)
+                    (service-job/record-chat-conversation!
+                     [(get-in facts [:casualty :project]) (get-in facts [:casualty :instance-id])] id)))
                 (reopen! s (:conversation facts) running)
                 (casualties/settle! [(:casualty facts)])
                 (catch Exception e

@@ -1006,3 +1006,46 @@
         (is (= 5 (v pts (str "agent/codex/" id) :agent/input-tokens "unknown")) "its tokens once, by the running total")
         (is (= 0 (v pts (str "agent/codex/" id) :agent/busy-ms)) "and its time once: no gap, so no busy time"))
       (finally (fs/delete-tree tmp)))))
+
+(deftest a-terminal-codex-chat-is-read-by-its-directory-and-a-codex-exec-is-not
+  ;; [session-row]: a person's terminal Codex names its conversation only once it runs, so its
+  ;; Session's down reads its interactive rollouts in the Session's directories; a `codex exec`
+  ;; rollout there is a headless Job's, counted on its own row alone.
+  (let [tmp (str (fs/create-temp-dir))
+        rollout (fn [id source cwd]
+                  (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" id
+                       "\", \"cwd\": \"" cwd "\", \"source\": \"" source "\"}}\n"
+                       "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n"
+                       "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": "
+                       "{\"total_token_usage\": {\"total_tokens\": 1100}, \"last_token_usage\": "
+                       "{\"input_tokens\": 1000, \"cached_input_tokens\": 200, \"output_tokens\": 100}}}}\n"))
+        put! (fn [id source cwd]
+               (spit (str (fs/path tmp "2026/12/01" (str "rollout-2026-12-01T10-00-00-" id ".jsonl")))
+                     (rollout id source cwd)))
+        chat "0199aaaa-bbbb-cccc-dddd-eeeeffff0101"
+        job  "0199aaaa-bbbb-cccc-dddd-eeeeffff0102"
+        away "0199aaaa-bbbb-cccc-dddd-eeeeffff0103"]
+    (try
+      (fs/create-dirs (fs/path tmp "2026/12/01"))
+      (put! chat "cli" "/wt")
+      (put! job "exec" "/wt")
+      (put! away "cli" "/elsewhere")
+      (is (= {chat {"gpt-5" {:input 800 :output 100 :cache-read 200}}}
+             (sut/dir-codex-conversations tmp ["/wt"] nil)))
+      (is (= {} (sut/dir-codex-conversations tmp ["/wt"] (inst-ms #inst "2026-12-01T11:00:00.000Z")))
+          "nothing spent before the window counts")
+      (finally (fs/delete-tree tmp)))))
+
+(deftest the-census-walks-every-class-slice-the-driver-places-enclosures-in
+  ;; An operator's Enclosures sit in nido-operator.slice, as the systemd driver places them: the
+  ;; census walks it with the others, so they are measured like any other unit.
+  (let [root (str (fs/create-temp-dir))
+        ns   (str root "/user.slice/user-1000.slice/user@1000.service/nido.slice")]
+    (try
+      (doseq [d ["nido-jobs.slice/nido-jobs-a_0123456789abcdef.slice"
+                 "nido-operator.slice/nido-operator-b_0123456789abcdef.slice"]]
+        (fs/create-dirs (str ns "/" d)))
+      (is (= #{"nido-jobs.slice" "nido-jobs-a_0123456789abcdef.slice"
+               "nido-operator.slice" "nido-operator-b_0123456789abcdef.slice"}
+             (set (keys (sut/unit-census root)))))
+      (finally (fs/delete-tree root)))))

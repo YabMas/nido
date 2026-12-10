@@ -4160,7 +4160,9 @@
      :idle?   (boolean (and (not asking?) (not busy?)
                             (or (nil? u) (not= :open (:status u)) failed?
                                 (and t (not (busy-turn (:status t)))))))
-     :outcome (cond (and t (not (busy-turn (:status t)))) (:status t)
+     ;; Its committed JobState where Aborted: its public status reads :cancelled.
+     :outcome (cond (and t (not (busy-turn (:status t))))
+                    (if (= :aborted (get-in t [:machine :state])) :aborted (:status t))
                     failed? :failed)}))
 
 (defn ^{:malli/schema [:function [:=> [:cat :map :map] :map] [:=> [:cat :map :map fn?] :map]]}

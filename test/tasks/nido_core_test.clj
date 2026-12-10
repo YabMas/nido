@@ -415,19 +415,20 @@
         (is (= [:intake :dashboard] @ran) "the dashboard is put back after the intake host threw")
         (is (str/includes? (str why) "plist not writable") (pr-str why))))))
 
-(deftest install-on-a-clutch-whose-store-records-no-operator-calls-in-its-operator-enclosure
-  ;; [owned-before-it-exists]: the core install starts is what records its clutch's operator, so
-  ;; on a fresh clutch install's own bounded calls cannot wait for that Owner's confirmation — they
-  ;; run inside the operator Enclosure all the same. Once the store records the operator, an Owner
-  ;; no one confirms is refused as before.
+(deftest install-on-a-clutch-whose-store-records-no-operator-sets-it-up-first
+  ;; [operator-enclosure]: install opens its clutch's store and records the operator before any
+  ;; other bounded call (`release/set-up!`); every call after it is asked about that Owner, which
+  ;; the record answers — no call runs unconfirmed.
   (let [root (str (babashka.fs/create-temp-dir {:prefix "install-"}))
         enc  (nido.platform.enclosure/make {:kind :operator :id "operator:clutch"} :operator {})
-        install! (fn []
+        op   (str root "/core/operator.edn")
+        install! (fn [set-up!]
                    (let [calls (atom [])]
                      (with-redefs [release/paths              (constantly {:home root :core (str root "/core")
                                                                            :current (str root "/core/current")
                                                                            :socket (str root "/core/core.sock")
-                                                                           :operator-file (str root "/core/operator.edn")})
+                                                                           :operator-file op})
+                                   release/set-up!            (fn [& args] (swap! calls conj :set-up) (apply set-up! args))
                                    nido-core/release-name     (constantly "r1")
                                    nido-core/checkout-base    (constantly nil)
                                    release/install-release!   (fn [& _] (str (babashka.fs/create-dirs (str root "/rel"))))
@@ -438,16 +439,21 @@
                                    nido-core/start-others!    (constantly nil)
                                    nido.platform.launch/inherited-enclosure (constantly nil)]
                        (binding [nido.platform.launch/*enclosure* (delay enc)
-                                 nido.platform.launch/*recorder* {:owner (fn [_] {:recorded :unreachable :cause "no core"})}]
+                                 nido.platform.launch/*recorder* {:owner (fn [_] (if (babashka.fs/exists? op)
+                                                                                   {:recorded :committed :position 0}
+                                                                                   {:recorded :unreachable :cause "no core"}))}]
                          (with-out-str (nido-core/install))))
-                     (first @calls)))]
+                     @calls))]
     (try
-      (testing "a store that records no operator"
-        (is (= (str (:id enc) "\n") (:out (install!))) "the call runs, inside the operator Enclosure"))
-      (testing "a store that records its operator"
-        (babashka.fs/create-dirs (str root "/core"))
-        (spit (str root "/core/operator.edn") (pr-str {:id "operator:clutch" :at 1}))
-        (let [r (install!)]
-          (is (:not-started r) "an Owner no recorder confirms is refused")
+      (testing "a store that records no operator is set up before the install's first call"
+        (let [[first-call call] (install! (fn [& _] (babashka.fs/create-dirs (str root "/core"))
+                                            (spit op (pr-str {:id "operator:clutch" :at 1}))))]
+          (is (= :set-up first-call))
+          (is (= (str (:id enc) "\n") (:out call)) "then the call runs, inside the operator Enclosure, its Owner durable")))
+      (testing "an Owner the recorder does not confirm is refused — no call runs unconfirmed"
+        (babashka.fs/delete-if-exists op)
+        (let [[_ r] (install! (fn [& _] nil))]
+          (is (:not-started r))
           (is (str/includes? (str (:message r)) "not confirmed durable"))))
       (finally (babashka.fs/delete-tree root)))))
+

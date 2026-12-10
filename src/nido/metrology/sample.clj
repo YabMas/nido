@@ -219,13 +219,15 @@
 ;; ── units ────────────────────────────────────────────────────────────────────
 
 (def ^:private class-slices
-  "nido.slice's slices whose cgroups hold every unit under them."
-  #{"nido-jobs.slice" "nido-sessions.slice"})
+  "nido.slice's slices whose cgroups hold every unit under them: every slice an Enclosure driver
+   places Enclosures under, so none of its classes goes unmeasured."
+  enclosure/aggregate-slices)
 
 (defn ^{:malli/schema [:=> [:cat :string] [:map-of :string :string]]}
   unit-census
-  "Every nido unit's cgroup under `cgroup-root`, as {unit-name dir}: nido.slice's nido-jobs.slice
-   and nido-sessions.slice themselves and each cgroup directly under them, and each nido-*.service
+  "Every nido unit's cgroup under `cgroup-root`, as {unit-name dir}: nido.slice's class slices
+   (`class-slices` — nido-jobs.slice, nido-sessions.slice and nido-operator.slice) themselves and
+   each cgroup directly under them, and each nido-*.service
    a user manager runs. A slice is a unit of its own because what it counts outlives the scopes
    under it: a scope the kernel killed whole is gone before a pass can read it, and its kill is
    then in its slice's memory.events alone. Throws where a directory cannot be listed, so a walk
@@ -637,7 +639,9 @@
       (= "session_meta" ty)
       (-> acc
           (update :id #(or % (get p "id") (get p "session_id")))
-          (update :cwd #(or % (let [c (get p "cwd")] (when (and (string? c) (not (str/blank? c))) c)))))
+          (update :cwd #(or % (let [c (get p "cwd")] (when (and (string? c) (not (str/blank? c))) c))))
+          ;; how it was started: "exec" for a headless `codex exec`, else a person's terminal's
+          (update :source #(or % (let [c (get p "source")] (when (string? c) c)))))
 
       (= "turn_context" ty)
       (cond-> acc (string? (get p "model")) (-> (assoc :model (get p "model"))
@@ -693,7 +697,7 @@
 
 (def ^:private folds
   {:claude {:fold fold-claude :empty {:msgs {} :times {} :cwd nil}}
-   :codex  {:fold fold-codex :empty {:id nil :cwd nil :model nil :records {} :fallback {} :last-total nil :times {}
+   :codex  {:fold fold-codex :empty {:id nil :cwd nil :source nil :model nil :records {} :fallback {} :last-total nil :times {}
                                     :started nil :cursor 0 :pending nil}}})
 
 (defn- fold-lines
@@ -1016,6 +1020,44 @@
   [root]
   (group-by (fn [p] (or (second (re-find rollout-id-re p)) (str/replace (fs/file-name p) #"\.jsonl$" "")))
             (glob root "**/rollout-*.jsonl")))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string] [:maybe :int] [:? [:maybe :int]]]
+                       [:map-of :string [:map-of :string [:map-of :keyword :int]]]]}
+  dir-codex-conversations
+  "The tokens each interactive Codex conversation run in any of `dirs` spent from `since-ms` on
+   (every one, where it is nil) and before `until-ms` (where one is given), by the conversation's
+   id, then model and kind, read from the rollouts under `codex-root` (~/.codex/sessions) — a
+   person's terminal Codex, whose conversation is named only once it runs, so its chat records no
+   id for it [session-row]. A rollout its session_meta says `codex exec` started is a headless
+   Job's, counted on that Job's row alone, and is never one of these. Each response once, by its
+   record where one stands at its place in the running total and by its token_count otherwise, as
+   `codex-points` counts it; a rollout not written since `since-ms` spends nothing in the window
+   and is not read; a file that does not read costs only itself."
+  [codex-root dirs since-ms & [until-ms]]
+  (let [dirs  (set (map str dirs))
+        files (when (and (seq dirs) (fs/directory? codex-root))
+                (for [f (try (glob codex-root "**/rollout-*.jsonl") (catch Exception _ nil))
+                      :when (or (nil? since-ms)
+                                (>= (.lastModified (java.io.File. (str f))) (long since-ms)))
+                      :let [d (try (file-data :codex (str f)) (catch Exception _ nil))]
+                      :when (and d (contains? dirs (:cwd d)) (some? (:source d)) (not= "exec" (:source d)))]
+                  d))
+        in?   (fn [{:keys [at]}] (not (or (and since-ms (< (or at Long/MAX_VALUE) since-ms))
+                                          (and until-ms (>= (or at 0) until-ms)))))]
+    (reduce-kv
+     (fn [acc id ds]
+       (let [first-model (some :first-model ds)
+             records  (apply merge-with merge-usage {} (map :records ds))
+             covered  (set (keep :pos (vals records)))
+             fallback (vals (apply dissoc (apply merge-with (fn [a b] (if (< (or (:at b) Long/MAX_VALUE) (or (:at a) Long/MAX_VALUE)) b a))
+                                                 {} (map :fallback ds))
+                                   covered))
+             toks (reduce (fn [t u]
+                            (update t (or (:model u) first-model "unknown")
+                                    #(merge-with + (or % {}) (into {} (keep (fn [k] (when-let [v (get u k)] [k v]))) token-kinds))))
+                          {} (filter in? (concat (vals records) fallback)))]
+         (cond-> acc (seq toks) (assoc id toks))))
+     {} (group-by :id (filter :id files)))))
 
 (defn- codex-points
   "One Codex conversation's points at `t`, from the union of its rollouts' usage: each response

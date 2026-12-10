@@ -96,7 +96,8 @@
                   agent/launch!                (fn [call] (reset! opts call) ((fake-run 0 "" "") call))]
       (with-landing :push-main
         #(is (= :ok (:status (sut/land! :p "ws" {:dir "/wt"})))))
-      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x"} (:env @opts)))
+      (is (= {"NIDO_HOME" "/tmp/x-m" "NIDO_MACHINE" "/tmp/x" "NIDO_LANDING_JOB" "1"} (:env @opts))
+          "told it runs as its landing Job already, so it opens no second one")
       (is (= :landing (:job-type @opts)) "it runs as a :landing Job")
       (is (true? (:or-operator? @opts)) "owned by the calling Job, else its clutch's operator"))))
 

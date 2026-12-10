@@ -33,7 +33,7 @@
   {:about [launch/platform-launch] :evidence "law"})
 
 (Claim owned-before-it-exists
-  "No process nido starts for a Job or an Enclosure starts until the launcher's recorder port has answered that its Owner is durable in the core store; a launch the core refused, or could not be reached for, is refused, never run unrecorded. Exempt by name: the command a person types to set up a clutch, which nido does not start and which may run before that clutch's store exists; every bounded call `bb nido:core:install`, `bb nido:clutch:adopt` or `bb nido:clutch:import` makes while the core store under the home that verb acts for records no operator — none can until the core those verbs start records it — which runs with no answer for its Owner but still inside that clutch's operator Enclosure, wrapped by its driver, so what it starts inherits that Enclosure, while on a clutch whose store records its operator those verbs are asked as any other; and, on a machine that holds no clutch only, every process the desk starts [desk-owned-by-its-lifetime]."
+  "No process nido starts for a Job or an Enclosure starts until the launcher's recorder port has answered that its Owner is durable in the core store; a launch the core refused, or could not be reached for, is refused, never run unrecorded. Exempt by name: the command a person types to set up a clutch, which nido does not start and which may run before that clutch's store exists; and, on a machine that holds no clutch only, every process the desk starts [desk-owned-by-its-lifetime]."
   {:about [launch/platform-launch job/core-job job/Owner] :evidence "round"})
 
 (Claim one-terminal-row
@@ -154,7 +154,7 @@
   {:about [domain/core-domain job/core-job] :evidence "round"})
 
 (Claim bounded-call-in-caller-enclosure
-  "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — a setup verb's too, before its clutch's store records the Owner it would be asked about [owned-before-it-exists] — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime], and for the host's one probe of how it encloses, which every Enclosure waits on — refuses, as :unenclosed, to run anywhere else in none, and is ended with every descendant it has at its deadline."
+  "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime], and for the host's one probe of how it encloses, which every Enclosure waits on — refuses, as :unenclosed, to run anywhere else in none, and is ended with every descendant it has at its deadline."
   {:about [launch/platform-launch] :evidence "round"})
 
 (Claim spawn-classified

@@ -114,7 +114,8 @@
         ;; The agent is the Session's chat: it runs in the Enclosure the Session records for its
         ;; chat, which the Session's down ends, and a Claude conversation is started under an id
         ;; recorded on the Session first, which its row is metered from [session-enclosure]
-        ;; [session-row]. Codex names its conversation only once it runs, so none is recorded.
+        ;; [session-row]. Codex names its conversation only once it runs, so none is recorded: the
+        ;; Session's down meters its interactive rollouts in the Session's directories instead.
         of   [project (:instance-id (lifecycle/session-coords session {:project (name project)}))]
         enc  (apply service-job/chat-enclosure of)
         conv (when (= :claude (normalize-agent (:agent opts))) (str (random-uuid)))

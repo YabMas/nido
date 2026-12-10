@@ -430,7 +430,7 @@
                     (finally (swap! feeding dec))))]
     (with-redefs [nido.platform.launch/kept-record (fn [_ _] {:stdout out})
                   agent/job-of                     (fn [_ _] {:status :running})]
-      (let [stop (#'agent/watch! "s" "j" (Thread/currentThread) feed! (atom nil) (atom false))]
+      (let [stop (#'agent/watch! "s" "j" (Thread/currentThread) feed! (atom nil) (atom false) (atom false))]
         (Thread/sleep 300)
         (stop)
         (reset! stopped true)

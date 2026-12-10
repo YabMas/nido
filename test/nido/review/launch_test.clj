@@ -396,3 +396,14 @@
 (deftest a-reviewer-no-loop-launches-keeps-no-record
   (is (empty? (kept-launches {:codex [{:unavailable quota}]} {:reviewer :codex}))
       "the probe hands no loop launch, and neither its launch nor its stand-in keeps one"))
+
+(deftest an-aborted-judge-reads-timed-out
+  ;; [review-runs-inside-a-wall-clock] [one-job-machine]: a launch the dispatcher Aborted — its
+  ;; budget spent as the core counts it, seen before the Attempt's own clock — reads :timed-out,
+  ;; never as an ordinary failure, whether or not an Attempt's clock said so.
+  (is (= :timed-out (:status (launch/answer-report {:answer :ended :job "j" :state :aborted} {:agent :claude}))))
+  (is (= :timed-out (:status (launch/answer-report {:answer :ended :job "j" :state :aborted
+                                                    :outcome {:ended :clock :clock :start-to-close}}
+                                                   {:agent :claude}))))
+  (is (= :failed (:status (launch/answer-report {:answer :ended :job "j" :state :cancelled} {:agent :claude})))
+      "a cancelled one is no timeout"))

@@ -392,15 +392,18 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :keyword]]} unit-of-work-status
   "Where UnitOfWork `state` stands: :starting until its job starts, :running while it runs, then :done,
-   :failed or :cancelled as its job ended — :failed too when its session never came up. Nil on a
-   workstream."
+   :failed or :cancelled as its job ended — :failed too when its session never came up, or its job
+   was Aborted. Nil on a workstream."
   [state]
   (when-let [{:keys [id]} (:unit-of-work state)]
     (let [u (get-in state [:units id])
           t (first (remove client-job? (vals (:jobs state))))]
       (cond
         (= :open (:status u)) (if t :running :starting)
-        t                     (case (:status t) :completed :done :cancelled :cancelled :failed)
+        ;; an Aborted Job's status reads :cancelled; its budget ran out, and it failed
+        t                     (if (= :aborted (get-in t [:machine :state]))
+                                :failed
+                                (case (:status t) :completed :done :cancelled :cancelled :failed))
         :else                 :failed))))
 
 (defn- binding-ask

@@ -217,12 +217,15 @@
   "Install this checkout as a release, point `current` at it, and install and start the core's
    supervised service; once it serves, the intake host's and the dashboard's, run from that
    release, as an upgrade starts them (`start-others!`). On a clutch whose store records no
-   operator yet, its bounded calls run in its operator Enclosure before any core could confirm
-   that Owner — the core it starts is what records it (`launch/*bootstrapping*`). Exits 1 when the
-   core does not serve or either of the others is not installed or does not serve."
+   operator yet, it first opens that store and records its operator (`release/set-up!`), so every
+   bounded call it makes after runs in its operator Enclosure with that Owner durable. Exits 1 when
+   the setup fails, the core does not serve or either of the others is not installed or does not
+   serve."
   [& _]
   (let [ps (release/paths)]
-    (binding [launch/*bootstrapping* (nil? (release/operator-of (:home ps)))]
+    (try (release/set-up! (:home ps) (nido-dir) (clutch/child-env))
+         (catch clojure.lang.ExceptionInfo e (println "core NOT installed —" (ex-message e)) (System/exit 1)))
+    (do
       (let [dir (nido-dir) rev (release-name dir)
             rdir (release/install-release! ps dir rev (checkout-base dir))]
         (fs/create-dirs (:core ps))

@@ -125,9 +125,13 @@
    makes every attempt but a destroy, which the reaper makes through `remover` once nothing of
    the session's Owner runs [owner-ends-state-ends]."
   [{:keys [submit timeout-ms run-verb] :or {timeout-ms default-timeout-ms run-verb run-verb!} :as opts}]
-  (let [in-flight (atom #{})]
+  (let [in-flight (atom #{})
+        seen      (atom {})]          ; ws -> the newest position acted on
     {:changed (fn [changes]
-                (doseq [{:keys [ws state]} changes
+                (doseq [{:keys [ws state pos]} changes
+                        ;; Never acting on a snapshot older than one it already acted on.
+                        :when (not (and pos (some-> (get @seen ws) (> pos))))
+                        :let [_ (when pos (swap! seen update ws (fnil max pos) pos))]
                         a (d/attempts-pending state)
                         :let [k [ws (:unit a) (:attempt a)]]
                         :when (and (not= :destroyed (:want a)) (not (contains? @in-flight k)))]

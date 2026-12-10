@@ -25,6 +25,11 @@
 (def ^:private class-slice
   {:job "nido-jobs" :session "nido-sessions" :operator "nido-operator"})
 
+(def class-slices
+  "The slices this driver nests every Enclosure under, one per class, each holding every Enclosure
+   of its class."
+  (into #{} (map #(str % ".slice")) (vals class-slice)))
+
 (def ^:private ranks
   "The oom_score_adj a process placed in each class sets for itself, inherited by what it starts.
    An :operator process keeps the rank it was started with: its services' units set theirs."

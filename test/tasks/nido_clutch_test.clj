@@ -6,13 +6,14 @@
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.daemon.supervisor :as sup]
    [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.source.start-failures :as sf]
    [nido.boot.intake :as intake]
    [nido.core.images]
+   [nido.core.release :as release]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
    [nido.platform.launch]
@@ -23,6 +24,14 @@
    [nido.session.services.postgresql :as pg]
    [nido.session.state :as sstate]
    [tasks.nido-clutch :as nc]))
+
+(def ^:private set-ups
+  "Every home a setup verb set up (`release/set-up!`) in the running test — never a JVM."
+  (atom []))
+
+(use-fixtures :each
+  (fn [t] (reset! set-ups [])
+    (with-redefs [release/set-up! (fn [home _ _] (swap! set-ups conj home) nil)] (t))))
 
 (defn- with-parent [f]
   (let [d (fs/create-temp-dir {:prefix "clutch-machine-"})]
@@ -386,28 +395,33 @@
           (is (str/includes? (second (first @children)) "nido.platform.project/add!")
               "the nido project is registered by a child acting for the new home"))))))
 
-(deftest a-setup-verb-calls-unconfirmed-only-while-its-store-records-no-operator
-  ;; [owned-before-it-exists]: adopt's and import's bounded calls — the children they start among
-  ;; them, which inherit the Enclosure those calls run in — run before any core records the
-  ;; operator they would be confirmed by.
+(deftest a-setup-verb-records-its-operator-before-any-call
+  ;; [operator-enclosure]: adopt opens its clutch's store and records the operator first
+  ;; (`release/set-up!`), so its children and its install run with that Owner durable — never
+  ;; through a bypass of the recorder port.
   (with-parent
     (fn [parent]
       (let [m (str parent "/.nido") seen (atom [])]
         (with-redefs [nc/machine      (constantly m)
                       clutch/current  (constantly [:legacy m])
-                      nc/run-child!   (fn [_ _ _] (swap! seen conj nido.platform.launch/*bootstrapping*) "")
-                      nc/install-services! (fn [_ _] (swap! seen conj nido.platform.launch/*bootstrapping*))
+                      release/set-up! (fn [home _ _] (swap! seen conj [:set-up home]))
+                      nc/run-child!   (fn [_ _ _] (swap! seen conj [:child nido.platform.launch/*bootstrapping*]) "")
+                      nc/install-services! (fn [_ _] (swap! seen conj [:install nido.platform.launch/*bootstrapping*]))
                       nc/exit!        (fn [c] (throw (ex-info "exited" {:code c})))]
           (with-out-str (nc/adopt))
-          (is (= [true true] @seen) "a fresh machine's adopt runs its child and its install unconfirmed")
-          (is (false? nido.platform.launch/*bootstrapping*) "and no longer once it is done"))
-        (testing "a home whose store records its operator is asked as any other"
-          (put-file! m "core" "operator.edn" (pr-str {:id "operator:clutch" :at 1}))
-          (with-redefs [clutch/current (constantly [:legacy m])]
-            (is (false? (#'nc/unset-up?))))
-          (fs/delete (fs/path m "core" "operator.edn"))
-          (with-redefs [clutch/current (constantly [:legacy m])]
-            (is (true? (#'nc/unset-up?)))))))))
+          (is (= [:set-up m] (first @seen)) "the store is set up before anything else")
+          (is (= [[:child false] [:install false]] (rest @seen))
+              "and its child and its install ask the recorder port as any other"))
+        (testing "a setup that fails refuses the verb before any call"
+          (let [seen (atom [])]
+            (with-redefs [nc/machine      (constantly m)
+                          clutch/current  (constantly [:legacy m])
+                          release/set-up! (fn [_ _ _] (throw (ex-info "setting up failed" {})))
+                          nc/run-child!   (fn [_ _ _] (swap! seen conj :child) "")
+                          nc/install-services! (fn [_ _] (swap! seen conj :install))
+                          nc/exit!        (fn [c] (throw (ex-info "exited" {:code c})))]
+              (is (re-find #"setting up failed|exited" (try (with-out-str (nc/adopt)) (catch Exception e (ex-message e)))))
+              (is (empty? @seen)))))))))
 
 (deftest adopt-refuses-a-band-register-would-refuse-before-it-changes-anything
   (with-parent

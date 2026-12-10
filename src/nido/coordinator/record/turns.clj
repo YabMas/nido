@@ -69,7 +69,7 @@
      :stream       stream
      :turn         (:id t)
      :unit         (:unit t)
-     :status       (get statuses (:status t) :failed)
+     :status       (if (= :aborted (get-in t [:machine :state])) :aborted (get statuses (:status t) :failed))
      :conversation (or (get-in t [:launch :executor-state :conversation])
                        (legacy-read (legacy-file root k (:id t) "claude-session-id")))
      :runs         (mapv #(dissoc % :unreadable) runs)

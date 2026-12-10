@@ -27,6 +27,7 @@
    [nido.coordinator.record.workstream :as workstream]
    [nido.metrology.series :as series]
    [nido.metrology.store :as store]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.project :as project]))
 
 (def ^:private minute 60000)
@@ -68,7 +69,7 @@
 (def ^:private aggregate-units
   "The units Metrology measures that hold every Enclosure of a class rather than being one: their
    figures are their members' again, so they are no unit of work, attributed or not."
-  #{"nido-jobs.slice" "nido-sessions.slice"})
+  enclosure/aggregate-slices)
 
 ;; ── figures ──────────────────────────────────────────────────────────────────
 

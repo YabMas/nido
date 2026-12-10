@@ -85,7 +85,11 @@
           out (str (fs/path tmp "out"))
           err (str (fs/path tmp "err"))]
       (try
-        (let [a    (agent/launch! {:argv ["bb" "nido:land"] :cwd (str dir) :env (clutch/child-env)
+        (let [a    (agent/launch! {:argv ["bb" "nido:land"] :cwd (str dir)
+                                   ;; This launch IS the landing's Job: tell the verb so, or it
+                                   ;; opens a second :landing Job that Starves on the merge lane
+                                   ;; this one holds [kept-verb-outlives-starter].
+                                   :env (assoc (clutch/child-env) "NIDO_LANDING_JOB" "1")
                                    :job-type :landing :or-operator? true :fresh-log? true
                                    :out-file out :err-file err :budget landing-budget})
               text (fn [f] (try (slurp f) (catch Exception _ "")))

@@ -358,9 +358,9 @@
         (placed-in (delay enc)
                    #(is (= 0 (:exit (launch/call! ["true"] {:timeout-ms 5000})))))))))
 
-(deftest a-setup-verb-s-call-runs-enclosed-before-its-owner-is-durable
-  ;; [owned-before-it-exists]: a verb setting up a clutch whose store records no operator yet calls
-  ;; before any core could answer for that Owner — inside its Enclosure all the same.
+(deftest the-setup-call-runs-enclosed-before-its-owner-is-durable
+  ;; [operator-enclosure]: the one call that opens a clutch's store and records its operator runs
+  ;; before any Owner could be answered for — inside its Enclosure all the same; nothing else does.
   (let [enc (enclosure/make {:kind :operator :id "operator:unset-up"} :operator {})
         rec {:owner (fn [_] {:recorded :unreachable :cause "no core"})}]
     (binding [launch/*recorder* rec]
@@ -370,7 +370,7 @@
                      (is (= (str (:id enc) "\n")
                             (:out (launch/call! ["sh" "-c" "echo $NIDO_ENCLOSURE"] {:timeout-ms 5000})))
                          "it runs, carrying its Enclosure's id"))
-                   (testing "and leaves its Owner unconfirmed once the verb is done"
+                   (testing "and every other call is asked about its Owner"
                      (let [r (launch/call! ["true"] {:timeout-ms 5000})]
                        (is (:not-started r))
                        (is (str/includes? (str (:message r)) "not confirmed durable")))))))))

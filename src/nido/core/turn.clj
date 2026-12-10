@@ -396,6 +396,7 @@
   (let [runner {:root root :executors executors :default-executor default-executor :submit submit
                 :default-deadline-ms default-deadline-ms :settle-ms settle-ms
                 :live (atom {})
+                :seen (atom {})           ; ws -> the newest position converged on
                 :queue (LinkedBlockingQueue.)
                 :timer (doto (ScheduledThreadPoolExecutor.
                               1 (reify java.util.concurrent.ThreadFactory
@@ -405,7 +406,11 @@
                                      (loop []
                                        (let [x (.take ^LinkedBlockingQueue (:queue runner))]
                                          (when-not (= ::stop x)
-                                           (doseq [{:keys [ws state]} x]
+                                           (doseq [{:keys [ws state pos]} x
+                                                   ;; Never converged on a snapshot older than
+                                                   ;; one it already converged on.
+                                                   :when (not (and pos (some-> (get @(:seen runner) ws) (> pos))))]
+                                             (when pos (swap! (:seen runner) update ws (fnil max pos) pos))
                                              (try (converge! runner ws state)
                                                   (catch Throwable e (report! (str "converging " ws) e))))
                                            (recur)))))

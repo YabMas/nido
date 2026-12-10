@@ -296,7 +296,9 @@
         (if (and silent-since (> (- now silent-since) unreachable-for-ms))
           {:unreachable "the core stopped answering while the Job waited to be admitted"}
           (do (Thread/sleep (long *poll-ms*)) (recur (or silent-since now))))
-        (terminal-statuses (:status t)) {:ended (:status t)}
+        ;; its committed JobState where it has one: an Aborted Job's public status reads
+        ;; :cancelled, and Aborted is a state of its own [one-job-machine]
+        (terminal-statuses (:status t)) {:ended (if (= :aborted (get-in t [:machine :state])) :aborted (:status t))}
         (seq (get-in t [:machine :attempts])) :admitted
         :else (do (Thread/sleep (long *poll-ms*)) (recur nil))))))
 
@@ -364,9 +366,11 @@
   "Watch the running Attempt of client Job `job` of stream `k`, awaited on `awaiting`: every
    `*poll-ms*` hand `feed!` what its output gained, and interrupt `awaiting` — which ends the
    Attempt with its tree — when its output turns degenerate (setting `degenerate`) or the core
-   reads the Job cancelled, its owner having ended (setting `cancelled`). Answers a fn that stops
-   the watch and hands `feed!` the rest of the output; once it returns `feed!` is not called again."
-  [k job ^Thread awaiting feed! degenerate cancelled]
+   reads the Job cancelled, its owner having ended (setting `cancelled`) — or Aborted, its budget
+   spent as the dispatcher counts it (setting `aborted`), which its public status also reads
+   :cancelled. Answers a fn that stops the watch and hands `feed!` the rest of the output; once it
+   returns `feed!` is not called again."
+  [k job ^Thread awaiting feed! degenerate cancelled aborted]
   (let [stop?  (volatile! false)
         seen   (volatile! 0)
         done?  (volatile! false)
@@ -395,7 +399,10 @@
                                         (when (and (map? t) (= :cancelled (:status t)))
                                           ;; never once stopped: the awaiting thread is past it
                                           (locking lock
-                                            (when (and (not @done?) (compare-and-set! cancelled false true))
+                                            (when (and (not @done?)
+                                                       (compare-and-set! (if (= :aborted (get-in t [:machine :state]))
+                                                                           aborted cancelled)
+                                                                         false true))
                                               (.interrupt awaiting))))))
                                     (catch Throwable _ nil))
                                (try (Thread/sleep (long *poll-ms*)) (catch InterruptedException _ nil))
@@ -442,9 +449,11 @@
                                    :ended-at     ended
                                    :outcome      (case (:answer answer)
                                                    :succeeded (get-in answer [:output :status] :answered)
-                                                   :ended (if (= {:ended :clock :clock :start-to-close} (:outcome answer))
-                                                            :timed-out
-                                                            :failed)
+                                                   :ended (cond (= {:ended :clock :clock :start-to-close} (:outcome answer)) :timed-out
+                                                                (= {:ended :clock :clock :heartbeat} (:outcome answer))     :failed
+                                                                ;; Aborted before any Attempt ran
+                                                                (= :aborted (:state answer))                                :timed-out
+                                                                :else                                                       :failed)
                                                    :failed)}]))
       (binding [*out* *err*]
         (println "nido: the launch record of loop" loop "did not reach its stream in time")))
@@ -566,7 +575,7 @@
                           (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
                           (:ended adm)       (do (vreset! ended true)
                                                  {:answer :ended :job job
-                                                  :state (if (= :failed (:ended adm)) :failed :cancelled)})
+                                                  :state (case (:ended adm) :failed :failed :aborted :aborted :cancelled)})
                           :else
                           (let [{:keys [argv stdin line refused log-from] adapter-env :env}
                                 (prepare! call caller log-path agent)]
@@ -601,6 +610,7 @@
                                   (let [_          (when-let [f (:on-start call)] (f st))
                                         degenerate (atom nil)
                                         cancelled  (atom false)
+                                        aborted    (atom false)
                                         lapsed     (atom false)
                                         me         (Thread/currentThread)
                                         ;; the caller's, whichever thread the output is fed on
@@ -612,11 +622,17 @@
                                                        (binding [*out* caller-out] (print x) (flush))))
                                         {:keys [feed! flush!]} (follower sink (or line identity)
                                                                          (:degenerate caller))
-                                        stop-watch (watch! stream job me feed! degenerate cancelled)
+                                        stop-watch (watch! stream job me feed! degenerate cancelled aborted)
                                         unlapse    (activity/on-lapse! #(do (reset! lapsed true) (.interrupt me)))
                                         outcome    (try (launch/await-outcome! st)
                                                         (finally (Thread/interrupted) (unlapse) (stop-watch)
                                                                  (Thread/interrupted)))
+                                        ;; Ended because the dispatcher spent its budget: the
+                                        ;; Attempt's own start-to-close in all but who saw it first
+                                        ;; [review-runs-inside-a-wall-clock].
+                                        outcome    (if (and @aborted (not= :clock (:ended outcome)))
+                                                     {:ended :clock :clock :start-to-close}
+                                                     outcome)
                                         _          (flush!)
                                         kept       (launch/kept-record lkey 1)
                                         ;; stderr to its own file where the call names one, else
