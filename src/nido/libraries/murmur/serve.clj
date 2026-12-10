@@ -42,34 +42,31 @@
    (let [o (merge defaults opts)
          s {:engine eng :opts o :lock (Object.)
             :subs (atom {}) :history (atom []) :inflight (atom {}) :ids (atom 0)
-            :since (atom {}) :ident (atom {})
+            :since (atom {})
             :builds (Semaphore. (int (:max-builds o)))}]
      (locking (:lock eng) (sync-since! s (engine/value eng)))
      s)))
 
 (defn- sync-since!
-  "Bring up to date, from the engine value `v`, the position each relation's retained deltas start
-   at: the history holds a relation's deltas only from the position at which it was last made
-   maintained, or its definition last changed — positions before it hold none of them, or another
-   definition's. A subscriber whose relation's deltas no longer carry its view forward — the
-   relation redefined, or no longer maintained — is cut off with the position to resume from,
-   which then answers it a fresh snapshot. Run under the engine's lock, before stepping, so no
-   step falls between."
+  "Bring up to date, from the engine value `v`, each maintained relation's span: `{:from p :hash h}`,
+   the definition hash `h` its retained deltas were emitted under and the position `p` they start
+   at — the position at which it was last made maintained or redefined; positions before it hold
+   none of its deltas, or another definition's. The span is the one key every judgement of a view
+   reads: a resume or a snapshot is carried forward only within it, and a live subscriber whose
+   relation's span changed — redefined, at whatever position, or no longer maintained — is cut
+   off with the position to resume from, which then answers it a fresh snapshot. Run under the
+   engine's lock, before stepping, so no step falls between."
   [server v]
   (let [{:keys [vocab state]} v
-        maintained (:maintained state)
         pos (:pos state)
-        ident @(:ident server)
-        since @(:since server)
-        since' (into {} (map (fn [rel]
-                               [rel (if (and (contains? since rel) (= (get ident rel) (get-in vocab [:hashes rel])))
-                                      (get since rel)
-                                      pos)]))
-                     maintained)]
-    (reset! (:ident server) (into {} (map (fn [rel] [rel (get-in vocab [:hashes rel])])) maintained))
-    (reset! (:since server) since')
+        span @(:since server)
+        span' (into {} (map (fn [rel]
+                              (let [h (get-in vocab [:hashes rel])]
+                                [rel (if (= h (:hash (get span rel))) (get span rel) {:from pos :hash h})])))
+                    (:maintained state))]
+    (reset! (:since server) span')
     (doseq [{:keys [id rel ^ArrayBlockingQueue queue last-pos]} (vals @(:subs server))
-            :when (not (and (contains? since' rel) (= (get since rel) (get since' rel))))]
+            :when (not (and (contains? span' rel) (= (get span rel) (get span' rel))))]
       (.offer queue {:type :cut-off :resume-from @last-pos})
       (swap! (:subs server) dissoc id))))
 
@@ -229,17 +226,17 @@
         ;; Called under the server's lock and the engine's, with `v` the engine's value then: the
         ;; history then ends at v's position, and no step or adoption moves it meanwhile. A view at
         ;; `p` is carried forward by the retained deltas only when they are `rel`'s, under the
-        ;; definition the view was computed by, for every step after `p`. `since` is the position
-        ;; from which they are: a view at a later position was computed under that definition; a
-        ;; view at `since` itself only when its definition hash `h` is known and is the current one
-        ;; — a client's position alone does not say, so it is resumed only from after `since`.
+        ;; definition the view was computed by, for every step after `p` — within `rel`'s span
+        ;; (`sync-since!`). A view after the span's start was computed under the span's
+        ;; definition; a view at its start only when its definition hash `h` is known and is the
+        ;; span's — a client's position alone does not say, so it is resumed only from after it.
         retained-after? (fn [v p h]
                           (let [hist @(:history server)
                                 now (get-in v [:state :pos])
-                                since (get @(:since server) rel)]
-                            (and since (<= p now)
+                                {since :from span-hash :hash :as span} (get @(:since server) rel)]
+                            (and span (<= p now)
                                  (if h
-                                   (and (= h (get-in v [:vocab :hashes rel])) (<= since p))
+                                   (and (= h span-hash) (<= since p))
                                    (< since p))
                                  (or (= p now) (and (seq hist) (<= (:pos (first hist)) (inc p)))))))
         catch-up! (fn [v p] (deliver! server sub (filterv #(< p (:pos %)) @(:history server)) v))

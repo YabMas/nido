@@ -182,6 +182,17 @@
           (let [msgs (drain (serve/subscribe! (:server w) :summary {:from (:pos view)}))]
             (is (= [:snapshot] (map :type msgs)))
             (is (= {:pos 2 :rows (:ok (engine/read-rel (:engine w) :summary))} (apply-all view msgs)))))))
+    (testing "a live subscriber is cut off by a redefinition at the very position its relation was made maintained"
+      (let [w (world {:summary {:policy :lazy}} {})]
+        (apply tx! w (first script))
+        (let [sub (serve/subscribe! (:server w) :summary {})
+              view (apply-all {:pos 0 :rows {}} (drain sub))]
+          (store/rebuild! (:engine w) v2)
+          (apply tx! w (nth script 1))
+          (is (= [{:type :cut-off :resume-from 1}] (drain sub)))
+          (let [msgs (drain (serve/subscribe! (:server w) :summary {:from (:pos view)}))]
+            (is (= [:snapshot] (map :type msgs)))
+            (is (every? #(= 2 (:v %)) (vals (:rows (first msgs)))))))))
     (testing "a snapshot built under the old definition is not carried forward from the position it changed at"
       (let [w (world {} {:max-builds 1})
             builds ^java.util.concurrent.Semaphore (:builds (:server w))]

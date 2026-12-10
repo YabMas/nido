@@ -14,7 +14,8 @@
      values. The per-key indexes a join needs are the slices themselves: the engine keeps every
      relation's rows indexed by the attributes some reader slices it by;
    - :group-by groups by its :by attributes and folds :count and [:sum attr] aggregates, each
-     retracted as exactly as it is added, so a retraction costs what an assertion does.
+     kept in an exact accumulator and so retracted as exactly as it is added — a float sum too,
+     whose rounding subtraction would not undo — and a retraction costs what an assertion does.
 
    Every operator's slices are bounded by construction or by declaration: a select's and a union's
    slices are key lookups; a join side is either sliced by its own key or declares a bound; a
@@ -69,10 +70,46 @@
                 (for [l (vals ls) r (vals rs)] (merge r l)))
      :rel rel}))
 
+(defn- sum-step
+  "A [:sum attr] accumulator with the number `x` added (`sign` 1) or retracted (-1). Every
+   accumulator field is exact, so a retraction undoes its addition whatever was added between —
+   float addition rounds, and subtracting a float does not undo adding it. A finite number is kept
+   as the exact rational it is, with a count of the floats and of the decimals among them, which
+   say the sum's type, and integers are summed without overflow, so no intermediate total fails
+   where the total over the rows that remain would not; a NaN or an infinity is counted apart,
+   since no finite sum holds it."
+  [acc sign x]
+  (let [bump (fn [acc k] (update acc k (fnil + 0) sign))]
+    (cond
+      (not (number? x))
+      (throw (ex-info (str "a [:sum] reads " (pr-str x) ", not a number") {:murmur/rule :shape}))
+      (float? x)
+      (let [d (double x)]
+        (cond
+          (Double/isNaN d)                (bump acc :nan)
+          (= d Double/POSITIVE_INFINITY)  (bump acc :pos-inf)
+          (= d Double/NEGATIVE_INFINITY)  (bump acc :neg-inf)
+          :else (-> (bump acc :floats)
+                    (update :exact (fnil +' 0) (*' sign (rationalize (java.math.BigDecimal. d)))))))
+      (decimal? x) (-> (bump acc :decimals) (update :exact (fnil +' 0) (*' sign (rationalize x))))
+      :else        (update acc :exact (fnil +' 0) (*' sign x)))))
+
+(defn- sum-value
+  "What a [:sum attr] accumulator answers: a float when any float was summed, a decimal when any
+   decimal was, otherwise the exact integer or ratio — the type Clojure's own `+` gives them."
+  [{:keys [exact floats decimals nan pos-inf neg-inf] :or {exact 0 floats 0 decimals 0 nan 0 pos-inf 0 neg-inf 0}}]
+  (cond
+    (or (pos? nan) (and (pos? pos-inf) (pos? neg-inf))) ##NaN
+    (pos? pos-inf) ##Inf
+    (pos? neg-inf) ##-Inf
+    (pos? floats)  (double exact)
+    (pos? decimals) (bigdec exact)
+    :else exact))
+
 (defn- agg-step
   "The fold's accumulator with `row` added (`sign` 1) or retracted (-1). The declared aggregates
    are kept under :aggs, apart from the fold's own :n and :by, so no name a declaration picks can
-   reach them."
+   reach them; each is an exact accumulator, so a retraction undoes its addition."
   [sign aggs row]
   (fn [acc]
     (update acc :aggs
@@ -80,9 +117,16 @@
                           (cond
                             (= spec :count) (update m out (fnil + 0) sign)
                             (and (vector? spec) (= :sum (first spec)))
-                            (update m out (fnil + 0) (* sign (or (get row (second spec)) 0)))
+                            (update m out sum-step sign (or (get row (second spec)) 0))
                             :else m))
                         % aggs))))
+
+(defn- agg-values
+  "The aggregates' values from their accumulators."
+  [aggs accs]
+  (into {} (map (fn [[out spec]]
+                  [out (if (= spec :count) (get accs out 0) (sum-value (get accs out)))]))
+        aggs))
 
 (defn- group-by-plan [rel {:keys [from by agg]} relations]
   (when-not (and (vector? by) (seq by)) (fail! :shape (str "the group-by " rel "'s :by is a vector of attributes")))
@@ -98,7 +142,7 @@
           :add (fn [acc row] ((agg-step 1 agg row) (-> acc (update :n inc) (assoc :by (select-keys row by)))))
           :retract (fn [acc row] ((agg-step -1 agg row) (update acc :n dec)))
           :extract (fn [{:keys [n] :as acc}]
-                     (when (pos? n) [(merge (:by acc) (:aggs acc))]))}
+                     (when (pos? n) [(merge (:by acc) (agg-values agg (:aggs acc)))]))}
    :input-key (key-of relations from)
    :rel rel})
 

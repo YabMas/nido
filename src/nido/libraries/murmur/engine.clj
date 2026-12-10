@@ -179,10 +179,13 @@
   (boolean (some (fn [[n {:keys [rows]}]] (and (not (:broadcast (get reads n))) (seq rows))) rs)))
 
 (defn- rows->out
-  "The rows a derivation returned, by row key; a row outside its group, or two at one key, fails."
+  "The rows a derivation returned, by row key; a row outside its group, two at one key, or one the
+   client's canonical serialization does not write faithfully (`client/representable?` — a
+   record, say), fails."
   [{:keys [key group]} gkey rows]
   (reduce (fn [out row]
-            (when-not (map? row) (fail! :shape (str "a derivation returned " (pr-str row) ", not a row")))
+            (when-not (and (map? row) (client/representable? row))
+              (fail! :shape (str "a derivation returned " (pr-str row) ", not a row of plain values")))
             (let [k (mapv row key)]
               (when-not (= gkey (mapv row group))
                 (fail! :row-outside-group (str "a derivation of the group " (pr-str gkey) " returned a row of "

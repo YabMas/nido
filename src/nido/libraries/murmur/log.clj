@@ -44,17 +44,25 @@
 
 (defn- refuse [rel rule why] (throw (ex-info why {:murmur/rel rel :murmur/rule rule})))
 
-(defn- type-holds? [blobs t v]
+(defn- declared-type-holds? [blobs t v]
   (cond
     (vector? t) (case (first t)
-                  :vector (and (vector? v) (every? #(type-holds? blobs (second t) %) v))
-                  :set    (and (set? v) (every? #(type-holds? blobs (second t) %) v))
-                  :maybe  (or (nil? v) (type-holds? blobs (second t) v)))
+                  :vector (and (vector? v) (every? #(declared-type-holds? blobs (second t) %) v))
+                  :set    (and (set? v) (every? #(declared-type-holds? blobs (second t) %) v))
+                  :maybe  (or (nil? v) (declared-type-holds? blobs (second t) v)))
     :else (case t
             :string (string? v) :keyword (keyword? v) :int (int? v) :number (number? v)
             :boolean (boolean? v) :inst (inst? v) :uuid (uuid? v) :map (map? v)
             (:any :ref) true
             :blob (and (string? v) (some? blobs) ((:has? blobs) v)))))
+
+(defn- type-holds?
+  "Whether the attribute value `v` is of the declared type `t` and is a value the log can keep:
+   one the client's canonical serialization writes faithfully (`client/representable?`), since
+   that serialization is the log's identity for keys and its storage for rows — every key and row
+   value a change carries is checked here."
+  [blobs t v]
+  (and (client/representable? v) (declared-type-holds? blobs t v)))
 
 (defn- parse-change
   "The change `c` as the log keeps it — an assert's row holding its key attributes — or throws

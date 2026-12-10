@@ -93,6 +93,20 @@
         (doseq [k [##NaN (float 1.5) {:f [(float 1.5)]}]]
           (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [k] :row {:x 1}}]))))))))))
 
+(defrecord K [a])
+
+(deftest a-value-canonical-would-not-keep-is-refused
+  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :map :y :any}}}}))]
+    (is (not= (->K 1) {:a 1}))
+    (doseq [lg [(log/open (str (tmp-dir) "/log.db") v) (log/in-memory v)]]
+      (testing "a record key, which is not = to the plain map canonical writes it as"
+        (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [(->K 1)] :row {}}]))))))
+      (testing "a record nested in a row under :any, and a value canonical has no form for"
+        (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y [{:r (->K 1)}]}}])))))
+        (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y (java.time.Instant/now)}}]))))))
+      (is (= {:ok 1} (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y [1 #{"x"} {:z nil}]}}])))
+      (log/close! lg))))
+
 (deftest the-memory-log
   (let [blobs (blob/memory)]
     (appends-and-refuses (log/in-memory checked {:blobs blobs}) blobs)))

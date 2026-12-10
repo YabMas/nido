@@ -189,6 +189,32 @@
     (tx! w {:op :retract :rel :unit :key ["a"]})
     (is (= {} (rows w :g)))))
 
+(deftest a-sum-retracts-exactly
+  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :string :g :string :x :number}}}
+                                  :derived {:t {:group-by {:from :m :by [:g] :agg {:sum [:sum :x]}}}}}))
+        w (fresh v {})
+        batch (fn [] (let [e (engine/engine {:log (:log w) :vocab v})] (engine/batch! e) (:ok (engine/read-rel e :t))))]
+    (tx! w {:op :assert :rel :m :key ["a"] :row {:g "p" :x 1.0e16}} {:op :assert :rel :m :key ["b"] :row {:g "p" :x 1.0}})
+    (tx! w {:op :retract :rel :m :key ["a"]})
+    (is (= {["p"] {:g "p" :sum 1.0}} (rows w :t)) "the float rounding of the first addition is undone")
+    (is (= (batch) (rows w :t)))
+    (testing "integers past a long, and decimals, keep their sums exact too"
+      (tx! w {:op :assert :rel :m :key ["c"] :row {:g "q" :x Long/MAX_VALUE}} {:op :assert :rel :m :key ["d"] :row {:g "q" :x 1}})
+      (tx! w {:op :retract :rel :m :key ["c"]})
+      (is (= {:g "q" :sum 1} (get (rows w :t) ["q"])))
+      (tx! w {:op :assert :rel :m :key ["e"] :row {:g "r" :x 0.1M}} {:op :assert :rel :m :key ["f"] :row {:g "r" :x 1/4}})
+      (tx! w {:op :retract :rel :m :key ["f"]})
+      (is (= {:g "r" :sum 0.1M} (get (rows w :t) ["r"])))
+      (is (= (batch) (rows w :t))))))
+
+(deftest a-derivation-answering-a-record-fails
+  (let [v (:ok (vocab/vocabulary {:base (:base fns/decl)
+                                  :derived {:r {:group [:s] :key [:s] :fn `fns/as-record
+                                                :reads {:u {:rel :unit :bounded 1}}}}}))
+        w (fresh v {})]
+    (log/append! (:log w) [(unit "a" "p" false)])
+    (is (= :shape (get-in (engine/step! (:engine w)) [:failed :rule])))))
+
 (deftest a-restored-state-is-made-the-state-of-the-policies-given
   (let [w (fresh checked {})
         _ (tx! w (unit "a" "p" false) (ask "a" 1 true 1))

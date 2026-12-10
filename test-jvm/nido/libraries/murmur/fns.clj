@@ -46,6 +46,13 @@
 
 (defn boom [_ _] (throw (ex-info "boom" {})))
 
+(defrecord Rec [s])
+
+(defn as-record
+  "A derivation answering its row as a record, which no serialization of Murmur's keeps."
+  [{:keys [s]} _]
+  [(->Rec s)])
+
 (def decl
   "A vocabulary holding every kind of derivation: folds with and without :retract, a :needs-rows
    fold, keyed operators, a group function with a tier and a broadcast read, and a group function

@@ -76,6 +76,23 @@
     (number? x)     (canonical-number x)
     :else           (pr-str x)))
 
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  representable?
+  "Whether `canonical` writes `x` faithfully: as EDN that reads back `=` to it, and the same as
+   every value `=` to it. Plain maps, sets and sequential collections of such values, nil,
+   booleans, strings, keywords, symbols, characters, UUIDs, a java.util.Date, and integers,
+   ratios, decimals and floats — nothing else: not a record, which `canonical` would write as the
+   plain map it is not `=` to, nor any other type it has no form of its own for."
+  [x]
+  (cond
+    (or (nil? x) (boolean? x) (string? x) (keyword? x) (symbol? x) (char? x) (uuid? x)) true
+    (number? x)     (or (integer? x) (ratio? x) (decimal? x) (float? x))
+    #?@(:clj [(= java.util.Date (type x)) true])
+    (record? x)     false
+    (map? x)        (every? (fn [[k v]] (and (representable? k) (representable? v))) x)
+    (or (set? x) (sequential? x)) (every? representable? x)
+    :else false))
+
 (defn- hex [bs]
   (apply str (map #(let [s (Integer/toHexString (bit-and (int %) 0xff))]
                      (if (= 1 (count s)) (str "0" s) s))
