@@ -252,6 +252,8 @@
                     engine/resolve-project-name (constantly "p")
                     engine/resolve-instance-id  (constantly "p--s")
                     engine/read-session-edn     (constantly {:services fake-services})]
+        (binding [service-job/*port* {:session-key (fn [p i] (str "session:" p "/" i))
+                                      :down (constantly {:answer :committed})}]
         (let [proc     (bp/process ["sleep" "30"])
               pid      (.pid ^Process (:proc proc))
               pid-file (state/pid-file "p--s" :repl)]
@@ -261,7 +263,7 @@
             (with-out-str (engine/stop-session! (str tmp)))
             (is (not (proc/process-alive? pid)))
             (is (not (fs/exists? pid-file)))
-            (finally (proc/stop-process! pid)))))
+            (finally (proc/stop-process! pid))))))
       (finally (fs/delete-tree tmp)))))
 
 (deftest stop-session-reaches-the-record-of-a-service-session-edn-never-saved

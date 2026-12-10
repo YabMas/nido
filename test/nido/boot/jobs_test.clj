@@ -53,3 +53,17 @@
         (spit (str (babashka.fs/path home "core" "operator.edn")) (pr-str {:id "operator:clutch" :at 7}))
         (is (= {:recorded :committed :position 0 :committed-at 7} (ask))))
       (finally (babashka.fs/delete-tree home)))))
+
+(deftest a-sessions-first-down-reads-codex-from-its-chat-s-first-opening
+  ;; Before its first down, a Session's chat window opens when its chat Enclosure first did; with
+  ;; no chat Enclosure there was no chat, and no rollout is read — never every rollout the
+  ;; machine wrote.
+  (let [asked (atom [])]
+    (with-redefs [sample/dir-conversations (fn [& _] {})
+                  sample/dir-codex-conversations (fn [_ _ since & _] (swap! asked conj since) {})]
+      (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}
+                                                      :chat-enclosures [{:at 700} {:at 400}]}})]
+        (#'jobs/chat-conversations "session:nido/i" ["/w"]))
+      (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}}})]
+        (#'jobs/chat-conversations "session:nido/i" ["/w"]))
+      (is (= [400] @asked)))))

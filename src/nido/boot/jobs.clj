@@ -28,9 +28,13 @@
                                                          (:down-at st))
                                ids))
                 ;; A terminal Codex chat names its conversation only once it runs, so none is
-                ;; recorded: its interactive rollouts in the Session's directories are its chat's.
-                (sample/dir-codex-conversations (str (fs/path (fs/home) ".codex" "sessions")) dirs
-                                                (:down-at st))))
+                ;; recorded: its interactive rollouts in the Session's directories are its chat's,
+                ;; from when its chat Enclosure first opened. With no such time there was no chat,
+                ;; and a window from nothing would read every rollout the machine ever wrote.
+                (when-let [since (or (:down-at st)
+                                     (some->> (:chat-enclosures st) (keep :at) seq (apply min)))]
+                  (sample/dir-codex-conversations (str (fs/path (fs/home) ".codex" "sessions")) dirs
+                                                  since))))
              (catch Exception _ nil)))
       {}))
 
