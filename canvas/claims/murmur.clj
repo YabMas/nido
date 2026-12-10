@@ -25,8 +25,12 @@
   {:about [lib/murmur-engine lib/murmur-ops lib/murmur-store] :evidence "round"})
 
 (Claim step-cost-bounded-by-change
-  "A step does work only for the groups whose input slices its net delta, or an upstream group's emitted delta, touched; a fold costs O(change) per touched group, or O(log n) per retracted row with :needs-rows; and a group function runs only over slices declared bounded or derived by a fold."
+  "A step does work only for the groups whose input slices its net delta, or an upstream group's emitted delta, touched; a fold costs O(change) per touched group — the :add and :retract of the rows that changed, or O(log n) per retracted row with :needs-rows, and the extraction and diff of only the output keys those rows touch; and a group function runs only over slices declared bounded or derived by a fold."
   {:about [lib/murmur-engine lib/murmur-ops] :evidence "round"})
+
+(Claim fold-output-by-touched-keys
+  "A fold's :extract answers the group's row at one output key from its accumulator, or none, and its :touches names the output keys a row's arrival or departure can change; a step extracts and diffs only the keys its rows touch, and recomputing a group extracts each key a row of its input touches. A fold whose relation's key is its group key answers at most one row, at the group key, and needs no :touches; a fold whose key is wider and declares no :touches is refused at definition time with an error naming the relation, and a test asserts it."
+  {:about [lib/murmur-vocab lib/murmur-engine lib/murmur-ops] :evidence "round"})
 
 (Claim fold-retraction-declared
   "Declaring a fold whose input can retract — any input but a base relation declared append-only — without :retract is refused at definition time with an error naming the relation, whether or not it declares :needs-rows; so is a group function over a slice neither declared bounded nor derived by a fold. Tests assert each refusal, that a retraction on a fold's input is undone by its :retract, and that a :needs-rows fold stays correct under retraction."

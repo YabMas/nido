@@ -290,9 +290,9 @@
     "Write the engine's materialized state at its position, keyed by definition hashes."
     {:signature [:=> [:catn [:engine :any]] :any]})
   (Operation cold-start
-    "An engine from the newest snapshot whose base relations' hashes are the vocabulary's — its
-     unchanged derived relations kept, the others computed whole — with the log after it folded
-     as one batch; with no such snapshot, the whole log folded as one batch."
+    "An engine from the newest snapshot whose definition hashes, base and derived, all match the
+     vocabulary's, with the log after it folded as one batch; with no such snapshot, the whole
+     log folded as one batch."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation rebuild!
     "Move a running engine onto a changed vocabulary blue/green: the relations whose hash moved
@@ -342,7 +342,11 @@
     "A value's canonical serialization — map entries and set members in the order of their own
      serializations — so values equal however they were built serialize equal; the log keys its
      rows' identities by it too."
-    {:signature [:=> [:catn [:x :any]] :string]}))
+    {:signature [:=> [:catn [:x :any]] :string]})
+  (Operation representable?
+    "Whether canonical writes a value faithfully: as EDN that reads back = to it, and the same as
+     every value = to it. The log and the engine refuse a value it does not."
+    {:signature [:=> [:catn [:x :any]] :boolean]}))
 
 (Module murmur-replay
   "The replay harness.

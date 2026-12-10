@@ -59,7 +59,8 @@ It lives in nido's **Library** band (`nido.libraries.murmur`). That band depends
   {:group [:stream]
    :key   [:stream :ask]
    :reads {:asks {:rel :ask}}                    ; :by and :on default to the group's attributes
-   :fold  {:init {} :add asks/add :retract asks/retract :extract asks/extract}}   ; incremental step
+   :fold  {:init {} :add asks/add :retract asks/retract
+           :touches asks/touches :extract asks/extract}}   ; incremental step, output by key
 
   :project-gates
   {:union [:row-gate :pipeline-gate] :key [:project :gate]}}}   ; keyed union; one row in, one row out
@@ -70,7 +71,7 @@ A read `{:rel r :by [a …] :on [g …]}` hands each group the rows of `r` whose
 **Two kinds of derived relation.** This split follows from what the inquiries found:
 
 1. **Group function** (`:fn`). An opaque pure function over the declared input slices of one group. Recomputed whole when any of its input slices moves. Every slice it reads is either declared `:bounded` or the output of a fold (so recomputing reads parsed values, never bodies); any other read is a **definition-time error**.
-2. **Fold** (`:fold`). `{:init :add :retract? :extract}` over the one relation it reads, whose group **grows with history**. Each change costs O(change): a row that arrives is `:add`ed, one that leaves is `:retract`ed, a changed row is both. `:extract` turns the accumulator into the group's rows. A fold over a base relation declared `:append-only` needs no `:retract`. One over any other input — a retractable base relation, or any derived relation — **must** declare it. A missing `:retract` there is a **definition-time error**, never a silent whole-group re-reduce (incident 1's shape), whether or not the fold declares `:needs-rows`. Folds that cannot be inverted (min, max, latest over a retractable input) declare `:needs-rows true` and an `:order` function; the engine keeps the group's rows in a map sorted by `[(order row) row-key]` and hands it to `:add` and `:retract` as a third argument, so a retraction costs O(log n). `:add` must reach the same accumulator whatever order rows arrive in: steps add them as they arrive, a batch in any order.
+2. **Fold** (`:fold`). `{:init :add :retract? :touches? :extract}` over the one relation it reads, whose group **grows with history**. Each change costs O(change): a row that arrives is `:add`ed, one that leaves is `:retract`ed, a changed row is both. `:extract` answers the group's row at one output key from the accumulator, or none, and `:touches` names the output keys a row can change: adding or retracting a row may change the output only at the keys it touches, so a step extracts and diffs only those keys and never the group's whole output. A fold whose relation's `:key` is its `:group` answers at most one row, at the group key, and needs no `:touches`; one whose `:key` is wider **must** declare it, and a missing `:touches` there is a **definition-time error**. Recomputing a fold group adds every row of its input and extracts each key a row touches. A fold over a base relation declared `:append-only` needs no `:retract`. One over any other input — a retractable base relation, or any derived relation — **must** declare it. A missing `:retract` there is a **definition-time error**, never a silent whole-group re-reduce (incident 1's shape), whether or not the fold declares `:needs-rows`. Folds that cannot be inverted (min, max, latest over a retractable input) declare `:needs-rows true` and an `:order` function; the engine keeps the group's rows in a map sorted by `[(order row) row-key]` and hands it to `:add` and `:retract` as a third argument, so a retraction costs O(log n). `:add` must reach the same accumulator whatever order rows arrive in: steps add them as they arrive, a batch in any order.
 
 **Keyed relational operators** connect groups as data. That is where cross-group structure lives and what a reader of the vocabulary can see. Opaque functions stay inside one group. v0.1 has four, each maintained in the same group shape as a group function or a fold:
 
@@ -234,4 +235,5 @@ v0.1 leaves the harness for this: `nido.libraries.murmur.replay/replay` opens a 
 - **Explain returns every slice the derivation was handed** (§3.3); per-tuple support is refused at definition time.
 - **Operators do not share structure** (§3.2); v0.1 has `:count` and `:sum` aggregates only.
 - **A slice over its bound fails the step** (§11).
+- **A fold's output is extracted by key** (§3.2). A fold that turned its whole accumulator into rows made every step re-extract and diff the group's whole output, O(group output) rather than O(change); `:extract` answers one output key and `:touches` names the keys a row can change, so a step pays only for the keys its rows touch.
 
