@@ -166,7 +166,10 @@
                                        {:command :record-merge :unit "u"}])]
           (is (= [{:unit "u" :want :stopped}] (d/sessions-owed s4)))
           (is (= [{:unit "u" :want :destroyed}]
-                 (d/sessions-owed (state-after-from s4 [{:command :close-workstream}])))))))))
+                 (d/sessions-owed (state-after-from s4 [{:command :close-workstream}]))))
+          (is (not-any? #(= :record-provision-attempt (get-in % [:command :command]))
+                        (b/decisions opts "ws" (state-after-from s4 [{:command :close-workstream}]) 9))
+              "a destroy is the reaper's to record, once nothing of the workstream runs"))))))
 
 (deftest a-stopped-conductor-asks-the-person-and-their-answer-wakes-it
   (let [s (state-after (concat [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}

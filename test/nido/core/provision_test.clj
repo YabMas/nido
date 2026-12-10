@@ -50,3 +50,31 @@
     (is (= ["/w/canvas"] (:writable (cmd {:cwd "/w" :writable ["/w/canvas"]})))
         "as opaque paths, the way the verb gave them")
     (is (not (contains? (cmd {:cwd "/w"}) :writable)) "a project with no declaration names none")))
+
+(deftest the-removal-port-destroys-the-units-session-through-the-verb
+  (let [argvs  (atom [])
+        remove (provision/remover {:nido-dir "/n"
+                                   :run-verb (fn [argv _] (swap! argvs conj argv)
+                                               {:exit 0 :out (pr-str {:destroyed true})})})
+        env    (remove {:ws "nido/ws-1" :unit "u" :attempt "u destroyed 1" :want :destroyed
+                        :project "nido" :cwd "/wt/u"})]
+    (is (= [["bb" "--config" "/n/bb.edn" "nido:session:provision" ":project" "nido" ":want" "destroyed"
+             "u" ":path" "/wt/u"]]
+           @argvs))
+    (is (= {:key "provision/nido/ws-1/u/u destroyed 1" :ws "nido/ws-1"
+            :command {:command :record-provision-outcome :unit "u" :attempt "u destroyed 1" :outcome :done}}
+           env))
+    (testing "a refusal is recorded refused, so it is never made again"
+      (is (= :refused (get-in ((provision/remover {:nido-dir "/n" :run-verb (fn [_ _] {:exit 1 :out refusal-out})})
+                               {:ws "nido/ws-1" :unit "u" :attempt "a"})
+                              [:command :outcome]))))))
+
+(deftest the-provisioner-leaves-a-destroy-to-the-reaper
+  (let [ran (atom [])
+        p   (provision/start {:submit (fn [_] (doto (promise) (deliver nil))) :nido-dir "/n"
+                              :run-verb (fn [argv _] (swap! ran conj argv) {:exit 0 :out "{}"})})
+        st  {:units {"u" {:id "u" :project "p" :session {:status :ready :cwd "/wt/u"
+                                                         :attempt {:id "d" :want :destroyed}}}}}]
+    (provision/changed! p [{:ws "p/ws" :state st}])
+    (Thread/sleep 200)
+    (is (empty? @ran))))

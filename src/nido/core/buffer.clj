@@ -16,7 +16,7 @@
      - a conductor job the host refused resources to (`d/exhausted?`) is no failure: it stays
        open, admitted to its next Attempt only after a doubling backoff, and raises nothing
      - a unit whose session is not what it should be gets a provisioning attempt recorded, which
-       core-provision then makes
+       core-provision then makes — but a destroy, which the reaper records and makes
      - a watch whose condition the core decides — over its workstream's state, another
        workstream's or the time — is fired once it holds, and any watch once it lapses; between
        commits the rules wait no longer than the next moment one can come to fire
@@ -122,7 +122,9 @@
      (for [{:keys [unit job spec]} (d/first-jobs-owed state)]
        {:key (str "buffer/first/" ws "/" unit)
         :command {:command :start-job :job job :unit unit :spec spec}})
-     (for [{:keys [unit want]} (d/sessions-owed state)]
+     (for [{:keys [unit want]} (d/sessions-owed state)
+           ;; A destroy is the reaper's: it removes a session only once nothing of its Owner runs.
+           :when (not= :destroyed want)]
        {:key (str "buffer/provision/" unit "/" (name want) "/" pos)
         :command {:command :record-provision-attempt :unit unit :want want
                   :attempt (str unit " " (name want) " " pos)}})

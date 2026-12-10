@@ -176,3 +176,94 @@
                          2))))
     (is (= :not-a-session
            (:reason (nth (d/step d/empty-state {:command :open-chat-enclosure :enclosure (chat-enc "e") :now 1}) 2))))))
+
+;; ── an ended Owner's state ───────────────────────────────────────────────────
+
+(defn- closed-with-a-job
+  "A closed workstream whose unit's session came up at /wt/u, and whose Job j's Attempt, recorded
+   in Enclosure e1, has ended."
+  []
+  (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+      (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
+      (step! {:command :record-provision-attempt :unit "u" :attempt "up-u" :want :up})
+      (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :outcome :done :cwd "/wt/u"})
+      (step! {:command :open-job :job "j" :type :review-judge :owner {:kind :workstream :id "p/ws"}
+              :budget-ms 60000 :spec {} :now 100 :stream "p/ws"})
+      (step! {:command :admit-job :job "j" :now 110})
+      (step! {:command :record-attempt :job "j" :attempt 1 :enclosure "e1" :bound {:launcher launcher} :now 120})
+      (step! {:command :record-outcome :job "j" :attempt 1 :outcome :completed :now 130})
+      (step! {:command :record-merge :unit "u"})
+      (step! {:command :close-workstream})))
+
+(defn- reap-removing!
+  "One pass over `st` (an atom of the workstream's state) that steps every command it submits into
+   it, the Enclosure port answering `live` and `end!`; the attempts the removal port was handed."
+  [st live end! & {:keys [stop?]}]
+  (let [removed (atom [])]
+    (reconcile/reap! {:states   #(hash-map "p/ws" @st)
+                      :submit   (fn [{:keys [command]}] (swap! st step! (assoc command :now 200)) nil)
+                      :alive?   (constantly true)
+                      :live     live
+                      :end!     end!
+                      :remove!  (fn [a] (swap! removed conj a)
+                                  {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
+                                   :command {:command :record-provision-outcome :unit (:unit a)
+                                             :attempt (:attempt a) :outcome :done}})
+                      :retry-ms 1
+                      :stop?    (or stop? (constantly false))
+                      :now      (constantly 5000)})
+    @removed))
+
+(deftest an-ended-owners-sessions-are-removed-only-once-its-enclosures-are-ended
+  ;; [owner-ends-state-ends] [reap-converges]
+  (testing "an Enclosure of it the pass could not confirm ended keeps its state"
+    (let [st (atom (closed-with-a-job)) n (atom 0)]
+      (is (empty? (reap-removing! st (constantly {:live #{"e1"}})
+                                  (fn [_] {:ended false :why "members still live"})
+                                  :stop? #(> (swap! n inc) 3))))
+      (is (= :ready (get-in @st [:units "u" :session :status])) "nothing recorded of a removal")
+      (is (nil? (get-in @st [:units "u" :session :attempt])))))
+  (testing "a reading that never answers removes nothing"
+    (let [st (atom (closed-with-a-job)) n (atom 0)]
+      (is (empty? (reap-removing! st (constantly {:unavailable true}) (fn [_] {:ended true})
+                                  :stop? #(> (swap! n inc) 3))))
+      (is (= :ready (get-in @st [:units "u" :session :status])))))
+  (testing "once its Enclosure is confirmed ended, its session is removed, and recorded so"
+    (let [st    (atom (closed-with-a-job))
+          log   (atom [])
+          ends  (atom [{:ended false} {:ended true}])
+          end!  (fn [id] (swap! log conj [:end id]) (let [r (first @ends)] (swap! ends #(or (next %) %)) r))
+          [a :as removed] (reap-removing! st (constantly {:live #{"e1"}}) end!)]
+      (is (= [[:end "e1"] [:end "e1"]] @log) "ended until confirmed, before anything is removed")
+      (is (= 1 (count removed)))
+      (is (= ["p/ws" "u" :destroyed "/wt/u" "p"] ((juxt :ws :unit :want :cwd :project) a))
+          "the port is handed the unit's session, where it came up")
+      (is (= :destroyed (get-in @st [:units "u" :session :status])))
+      (testing "and a second pass is a no-op"
+        (is (empty? (reap-removing! st (constantly {:live #{}}) (fn [_] {:ended true}))))
+        (is (= :destroyed (get-in @st [:units "u" :session :status]))))))
+  (testing "a removal a kill cut short is made again under its recorded attempt"
+    (let [st (atom (step! (closed-with-a-job)
+                          {:command :record-provision-attempt :unit "u" :attempt "u destroyed 1" :want :destroyed}))
+          removed (reap-removing! st (constantly {:live #{}}) (fn [_] {:ended true}))]
+      (is (= ["u destroyed 1"] (map :attempt removed)))
+      (is (= :destroyed (get-in @st [:units "u" :session :status])))))
+  (testing "a Job its close ended has its Enclosure ended before its session is removed"
+    (let [running (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                      (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
+                      (step! {:command :record-provision-attempt :unit "u" :attempt "up-u" :want :up})
+                      (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :outcome :done :cwd "/wt/u"})
+                      (step! {:command :record-merge :unit "u"})
+                      (step! {:command :open-job :job "j" :type :review-judge :owner {:kind :workstream :id "p/ws"}
+                              :budget-ms 60000 :spec {} :now 100 :stream "p/ws"})
+                      (step! {:command :admit-job :job "j" :now 110})
+                      (step! {:command :record-attempt :job "j" :attempt 1 :enclosure "e1"
+                              :bound {:launcher launcher} :now 120}))
+          st      (atom (step! running {:command :close-workstream}))
+          log     (atom [])
+          removed (reap-removing! st (constantly {:live #{"e1"}})
+                                  (fn [id] (swap! log conj [:end id]) {:ended true}))]
+      (swap! log into (map (fn [a] [:remove (:unit a)])) removed)
+      (is (= :cancelled (get-in @st [:jobs "j" :status])) "the close ended the Job it owned")
+      (is (= [[:end "e1"] [:remove "u"]] @log))
+      (is (= :destroyed (get-in @st [:units "u" :session :status]))))))

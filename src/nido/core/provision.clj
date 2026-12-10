@@ -1,5 +1,6 @@
 (ns nido.core.provision
-  "Bringing a unit's session up, stopping it and destroying it, as the core records it.
+  "Bringing a unit's session up, stopping it and destroying it, as the core records it. A destroy
+   is made by the reaper, through `remover`, once nothing of the session's Owner runs.
 
    The rules record a provisioning attempt; this carries out each one it is handed and reports the
    outcome as a keyed command. The session itself is the session verb's: a bounded call of
@@ -82,6 +83,19 @@
                                                         (when-not (:error res)
                                                           (str ": " (last (str/split-lines (str out)))))))))}))
 
+(defn ^{:malli/schema [:=> [:cat :map] fn?]} remover
+  "The reaper's removal port over the session verb: (fn [attempt]) that destroys the unit's session
+   attempt `{:ws :unit :attempt :want :project :cwd}` names — its worktree, session home and
+   database clone, through session-lifecycle's destroy — and answers the keyed command recording
+   its outcome. The verb is idempotent: a session already gone is destroyed again as done. Takes
+   `start`'s options."
+  [{:keys [timeout-ms run-verb] :or {timeout-ms default-timeout-ms run-verb run-verb!} :as opts}]
+  (fn [a]
+    (let [a (assoc a :want :destroyed)
+          r (try (run-verb (verb-argv opts a) timeout-ms)
+                 (catch Throwable t {:exit nil :out (str (.getMessage t))}))]
+      (outcome-command a r))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} start
   "Start the provisioner. Options:
      :submit      (fn [envelope]) a command to the writer
@@ -90,14 +104,16 @@
      :timeout-ms  one call's bound (default 20 minutes)
      :run-verb    (fn [argv timeout-ms]) -> {:exit :out}; a test's stand-in for the verb
    Feed it committed changes [{:ws :state} ...] with `changed!`; a start hands it every
-   workstream not closed the same way, which is how an attempt a kill left is made again."
+   workstream not closed the same way, which is how an attempt a kill left is made again. It
+   makes every attempt but a destroy, which the reaper makes through `remover` once nothing of
+   the session's Owner runs [owner-ends-state-ends]."
   [{:keys [submit timeout-ms run-verb] :or {timeout-ms default-timeout-ms run-verb run-verb!} :as opts}]
   (let [in-flight (atom #{})]
     {:changed (fn [changes]
                 (doseq [{:keys [ws state]} changes
                         a (d/attempts-pending state)
                         :let [k [ws (:unit a) (:attempt a)]]
-                        :when (not (contains? @in-flight k))]
+                        :when (and (not= :destroyed (:want a)) (not (contains? @in-flight k)))]
                   (swap! in-flight conj k)
                   (Thread/startVirtualThread
                    (fn []

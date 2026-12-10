@@ -9,14 +9,19 @@
   "Brings a unit's session up before its first turn, and stops it, as the outcome of a recorded
    provisioning attempt reported back as a keyed command.
 
-   HIDES how a unit's session is brought up and stopped: a bounded call of a session verb that
+   HIDES how a unit's session is brought up, stopped and destroyed: a bounded call of a session verb that
    brings the working copy and its services up or down through session-lifecycle alone, carrying
    the session into no conductor, seat or agent, and how its result is read back. An :up that came
    up carries the verb's :cwd and, when the verb gave them, its :writable dirs, as opaque absolute
    paths."
+  (Operation remover
+    "The reaper's removal port over the session verb: a function destroying the unit's session an
+     attempt names — its worktree, session home and database clone — and answering the keyed
+     command recording the outcome. Idempotent, as the verb is."
+    {:signature [:=> [:catn [:opts :map]] fn?]})
   (Operation start
     "Start the provisioner. A start hands it every workstream not closed, which is how an attempt a
-     kill left is made again."
+     kill left is made again. It makes every attempt but a destroy, which is the reaper's."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation changed!
     "Hand the provisioner a commit's changes. Never blocks."

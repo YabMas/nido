@@ -45,7 +45,7 @@
   {:about [reconcile/core-reconcile enclosure/platform-enclosure] :evidence "round"})
 
 (Claim owner-ends-state-ends
-  "The session state directories, worktrees and database clones an Owner holds are removed by the first reconciler pass that finds that Owner terminal or no longer existing, after its Enclosures are ended."
+  "The sessions a workstream's or a UnitOfWork's units hold — each one's worktree, session home and database clone — are removed by the first reconciler pass that finds that Owner ended (a workstream closed or discarded, a UnitOfWork over) with every Job of it ended and every Enclosure its Attempts ran in confirmed not live, through a removal port the core's composition root supplies over the session verb's destroy; each removal is recorded as a provisioning attempt before it is made and its outcome after, so a removal done is never made again, one a kill cut short is made again, and no other component destroys such a session. A Session Owner is never terminal — its downs stop it — so its session is removed only by a person's destroy; an Owner whose stream no longer exists, and test homes, which no Owner records, are outside this claim."
   {:about [reconcile/core-reconcile job/Owner] :evidence "round"})
 
 (Claim one-job-machine

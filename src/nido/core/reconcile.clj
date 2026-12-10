@@ -8,7 +8,9 @@
    The reaper (`reap!`) ends by owner: a Job whose Launcher is gone, the Enclosure of a Job that
    has ended, a Session's service Jobs — each ended with its Enclosure once a down of its
    Session is committed, and failed once its process is gone while the Session is up — and a
-   Session's chat Enclosure once a down of its Session is committed. It reaches
+   Session's chat Enclosure once a down of its Session is committed — and then removes what an
+   ended workstream or UnitOfWork held on disk, its units' sessions, through a removal port the
+   composition root supplies. It reaches
    processes only through the Enclosure port and platform-launch, whose bounded call is every
    command it makes.
 
@@ -221,6 +223,28 @@
         :when (<= at down)]
     (:id enclosure)))
 
+(defn- removable-units
+  "{stream-key [unit ...]} for every stream of `states` whose Owner has ended — a workstream
+   closed or discarded, a UnitOfWork over — and owes a unit's session its removal (`d/sessions-owed`
+   or `d/attempts-pending` wanting :destroyed), once every Job of it has ended and no Enclosure an
+   Attempt of it was recorded in is in `still-live`: the ids the pass's reading found live, less
+   those it confirmed ended [owner-ends-state-ends]."
+  [states still-live]
+  (into {}
+        (for [[k st] states
+              :let [units (distinct (concat (keep #(when (= :destroyed (:want %)) (:unit %))
+                                                  (d/sessions-owed st))
+                                            (keep #(when (= :destroyed (:want %)) (:unit %))
+                                                  (d/attempts-pending st))))]
+              :when (and (seq units)
+                         (every? owner-ended? (vals (:jobs st)))
+                         (not-any? still-live
+                                   (for [t (vals (:jobs st))
+                                         id (concat (keep :enclosure (get-in t [:machine :attempts]))
+                                                    (some-> (get-in t [:launch :enclosure]) vector))]
+                                     id)))]
+          [k (vec (sort units))])))
+
 (defn- until-answered
   "Call `f` until `answered?` holds of what it answers, waiting `retry-ms` between calls, while
    `stop?` does not hold; its answer, or nil when stopped first."
@@ -249,6 +273,11 @@
      :now       (fn []) -> epoch ms (default the wall clock)
      :start-grace-ms how long after its record a service Attempt with no member and no exit
                 written is taken as still starting rather than gone (default 60s)
+     :remove!   (fn [attempt]) -> the keyed command recording that removal attempt's outcome: the
+                removal port, which removes a unit's session — its worktree, state directory and
+                database clone — as attempt `{:ws :unit :attempt :want :project :cwd}` names it,
+                and is idempotent; core-provision's `remover` is the one the composition root
+                supplies. Absent, a pass removes nothing
    It cancels every client Job whose opener no longer runs while no Attempt of it is recorded,
    and ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed —
    :resource-exhausted where what its run directory kept shows the host refused it, and carrying
@@ -267,12 +296,21 @@
    Attempt carrying the exit `exit-of` reads, or none where the process went without one. One whose
    Attempt was never recorded started nothing, and is cancelled once such a down is committed.
    A Session's chat Enclosure opened before a down of its Session is ended the same way, and
-   nothing is committed of it."
-  [{:keys [states submit alive? live end! sample retry-ms stop? exit-of kept now start-grace-ms]
+   nothing is committed of it.
+
+   Last, a workstream closed or discarded, or a UnitOfWork over, has each of its units' sessions
+   removed through `:remove!` once every Job of it has ended and every Enclosure its Attempts were
+   recorded in is confirmed not live by this pass [owner-ends-state-ends]: the removal is recorded
+   as a provisioning attempt before it is made and its outcome after, so a removal done is owed
+   nothing again, one a kill cut short is made again under the same attempt, and one that failed
+   is made again on the next pass."
+  [{:keys [states submit alive? live end! sample retry-ms stop? exit-of kept now start-grace-ms remove!]
     :or {alive? launcher-alive? kept launch/kept-record retry-ms 2000 stop? (constantly false)
          now #(System/currentTimeMillis) start-grace-ms 60000}}]
   (let [live    (or live #(enclosure/live launch/call!))
-        end!    (or end! #(enclosure/end! launch/call! %))
+        ended   (atom #{})
+        end!    (let [end! (or end! #(enclosure/end! launch/call! %))]
+                  (fn [id] (let [r (end! id)] (when (true? (:ended r)) (swap! ended conj id)) r)))
         sample  (or sample #(enclosure/sample launch/call! %))
         exit-of (or exit-of (fn [k job n] (launch/exit-of (str "attempt:" n ":" (launch-id k job)))))
         await!  (fn [p] (when (instance? clojure.lang.IDeref p) (deref p 60000 nil)))
@@ -337,7 +375,22 @@
       ;; meter is its Session's row, folded at the down.
       (doseq [id (downed-chat-enclosures (states))
               :when (contains? (:live reading) id)]
-        (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?)))
+        (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?))
+      ;; An ended Owner's sessions, once nothing of it runs: what this pass did not confirm ended
+      ;; still holds them [owner-ends-state-ends] [reap-converges].
+      (when remove!
+        (let [still-live (reduce disj (set (:live reading)) @ended)]
+          (doseq [[k units] (removable-units (states) still-live)
+                  unit units
+                  :when (not (get-in (states) [k :units unit :session :attempt]))
+                  :let [attempt (str unit " destroyed " (now))]]
+            (await! (submit {:key (str "reap/remove/" k "/" attempt) :ws k
+                             :command {:command :record-provision-attempt :unit unit
+                                       :want :destroyed :attempt attempt}})))
+          (doseq [[k units] (removable-units (states) still-live)
+                  a (d/attempts-pending (get (states) k))
+                  :when (and (= :destroyed (:want a)) (some #{(:unit a)} units))]
+            (await! (submit (remove! (assoc a :ws k))))))))
     nil))
 
 ;; ── reconcilers ──────────────────────────────────────────────────────────────

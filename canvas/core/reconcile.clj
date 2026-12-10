@@ -19,8 +19,11 @@
    no longer runs on its host, ends each session service Job as service-launch-unawaited states —
    reading its process from the members of its own Enclosure and how it ended from the exit its
    wrapper kept — ends Enclosures whose Owner is terminal or gone and the chat Enclosure of a
-   Session whose down is committed, and removes the on-disk state such an Owner held once its
-   Enclosures are ended. A pass completes only as reap-converges states: a live or members reading
+   Session whose down is committed, and, through a removal port the composition root supplies,
+   removes the sessions an ended workstream or UnitOfWork held — their worktrees, session homes
+   and database clones — once every Job of it has ended and every Enclosure its Attempts ran in
+   is confirmed not live, recording each removal as a provisioning attempt and its outcome so one
+   done is owed nothing again. A pass completes only as reap-converges states: a live or members reading
    the Enclosure port answers Unavailable, or an end! it does not confirm, is made again within the
    pass, never read as an empty or an ended Enclosure, and the next pass starts only once it
    completes. It reaches processes only through the Enclosure port and platform-launch:
@@ -54,8 +57,9 @@
      once end! confirms their Enclosure ended) or, while none is, whose Enclosure a members reading
      answers empty (:failed), cancel one whose Attempt was never recorded once such a down is
      committed, end the Enclosures whose Owner is terminal or gone and a downed
-     Session's chat Enclosure, and remove the on-disk state such an Owner held once its Enclosures
-     are ended; each end submitted as a command. It returns only once the pass has completed as
+     Session's chat Enclosure, and, through the removal port it is handed, remove the sessions of
+     an ended workstream or UnitOfWork once every Job of it has ended and its Enclosures are
+     confirmed not live; each end and each removal submitted as a command. It returns only once the pass has completed as
      reap-converges states."
     {:signature [:=> [:catn [:opts :map]] :nil]
      :delegates [enclosure/live enclosure/members enclosure/end! enclosure/sample launch/exit-of

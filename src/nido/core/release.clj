@@ -385,6 +385,8 @@
                                              ((req 'nido.core.buffer/drain-brief-reader) {:bb-bin bb-bin :nido-dir nido-dir}))
                               :ws-dir (fn [ws] (let [d (io/file (:workstreams ps) ws)] (.mkdirs d) (str d)))})})
           prov ((req 'nido.core.provision/start) {:submit submit :nido-dir nido-dir :bb-bin bb-bin})
+          ;; The reaper's removal port: an ended Owner's sessions are destroyed by the session verb.
+          remove! ((req 'nido.core.provision/remover) {:nido-dir nido-dir :bb-bin bb-bin})
           all-wss ((req 'nido.core.store/changed-since) s 0)
           ;; Each at its own last commit's position, so a rule's key comes out as it did then.
           ;; A closed one too while its sessions are still to be destroyed.
@@ -406,12 +408,13 @@
       ;; stopping cuts it short; every pass after it is the reaper thread's.
       (let [stopping (atom false)]
         (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable #(reset! stopping true)))
-        ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit
+        ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit :remove! remove!
                                            :stop? #(deref stopping)}))
       (swap! parts assoc :reaper
              ((req 'nido.core.reconcile/start)
               {:name "nido-reaper" :resync-ms 60000
-               :converge (fn [_] ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit}))}))
+               :converge (fn [_] ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit
+                                                                    :remove! remove!}))}))
       (account-for-boot! (io/file (:core ps) "host-boot.edn") submit all-wss)
       ;; The executor is handed every open stream as a commit would: an admitted Attempt not yet
       ;; started starts, and one a core before the factory design left running is ended.
