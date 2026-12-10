@@ -254,13 +254,13 @@
    been recorded against it; a decline, or an approval already discharged, owes
    nothing.
 
-   An attempt is already open. This is the one-at-a-time rule, and it lives HERE
-   rather than in the trigger's `:max-in-flight`, which cannot express it:
-   it is the capacity of the trigger's in-flight resource, which a Job holds only while it is
-   admitted and running, so a Job that fails, is aborted or is Held releases it and the next fire
-   starts another
-   improvement on top of a branch the last one abandoned. An open workstream is
-   released by a close and by nothing else.
+   An attempt is already open. The one-at-a-time rule itself is the core's: a
+   fire whose trigger names the catalogue's improvement-sweep exclusive is
+   admitted only while no other holds it, and holds it until its workstream
+   closes, or its run is over. This keeps a second fire from being emitted
+   meanwhile, because a fire's session is brought up before its Job can ask for
+   the slot: one emitted now would hold a session idle for as long as the open
+   attempt runs.
 
    This proposal has been attempted before. A closed attempt that recorded no
    landing is a session that gave up, and re-firing it would spend a budget

@@ -9,9 +9,12 @@
    whose own text says no change is needed gets a worktree and a budget like any
    other. The claim is the unit here; the address stays the unit of record.
 
-   BOTH FIRES TAKE THE SAME ONE SLOT: an open improvement attempt
-   (`proposal/attempts`) — a run either fire started, released when its turn ends, which the core
-   records whatever the agent did; or a workstream one minted before runs, released by a close.
+   BOTH FIRES TAKE THE SAME ONE SLOT, the catalogue's improvement-sweep exclusive, which both legs'
+   triggers name: the core admits a fire's Job only while no other holds it, and the fire holds it
+   until its run is over, which the core records whatever the agent did. The poll emits nothing
+   while an improvement attempt is open (`proposal/attempts`) — a run either fire started, or a
+   workstream one minted before runs, open until a close — because a fire's session is brought up
+   before its Job asks for the slot, so a fire emitted meanwhile would hold a session idle.
 
    The plan-for-today test is NOT a second hold and releases nothing. It stops a
    second plan being written on a day that already has one, and orders planning

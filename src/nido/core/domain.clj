@@ -705,9 +705,10 @@
      :report {:status :failed}}))
 
 (defn- unit-limits
-  "What bounds the jobs of `unit`: {:resource :capacity :budget-ms}, each optional — a trigger's
-   :max-in-flight as the capacity of its in-flight resource, a drain's cap as its own, a trigger's
-   :limits :budget as each job's :budget."
+  "What bounds the jobs of `unit`: {:resource :capacity :exclusive :budget-ms}, each optional — a
+   trigger's :max-in-flight as the capacity of its in-flight resource, a drain's cap as its own,
+   the catalogue's exclusives every job of it requests (`job/exclusive`), a trigger's :limits
+   :budget as each job's :budget."
   [state unit]
   (when unit (get-in state [:units unit :limits])))
 
@@ -719,11 +720,14 @@
   {:resource "memory" :amount 0 :kind :agent-run})
 
 (defn- job-opening
-  "What a job of `unit` opens with: the machine's memory and one unit of its limits' resource as
-   its Requests, and its limits' :budget-ms as its :budget Timeout."
+  "What a job of `unit` opens with: the machine's memory, one unit of its limits' resource and
+   the one unit of each exclusive its limits name as its Requests, and its limits' :budget-ms as
+   its :budget Timeout."
   [state unit]
-  (let [{:keys [resource budget-ms]} (unit-limits state unit)]
-    {:requests (cond-> [memory-request] resource (conj {:resource resource :amount 1}))
+  (let [{:keys [resource exclusive budget-ms]} (unit-limits state unit)]
+    {:requests (cond-> [memory-request]
+                 resource (conj {:resource resource :amount 1})
+                 true     (into (map (fn [r] {:resource r :amount 1})) exclusive))
      :timeouts (if budget-ms {:budget budget-ms} {})}))
 
 (defmethod evolve :job-started [state {:keys [job unit spec hears at requests timeouts]}]
@@ -1125,14 +1129,17 @@
 
 (defn- limits-problem
   "Why `limits` cannot bound a unit's jobs, or nil: a :resource names a string resource and comes
-   with a positive :capacity, and a :budget-ms is a positive count of milliseconds."
-  [{:keys [resource capacity budget-ms] :as limits}]
+   with a positive :capacity, an :exclusive names only the catalogue's exclusives, and a
+   :budget-ms is a positive count of milliseconds."
+  [{:keys [resource capacity budget-ms exclusive] :as limits}]
   (cond
     (nil? limits)                                     nil
     (not (map? limits))                               :limits-not-a-map
     (and (some? resource) (not (and (string? resource) (pos-int? capacity)))) :limits-resource-needs-a-capacity
     (and (some? capacity) (nil? resource))            :limits-capacity-needs-a-resource
-    (and (some? budget-ms) (not (pos-int? budget-ms))) :limits-budget-not-positive))
+    (and (some? budget-ms) (not (pos-int? budget-ms))) :limits-budget-not-positive
+    (and (some? exclusive) (not (and (vector? exclusive) (every? job/exclusive exclusive))))
+    :limits-exclusive-not-in-the-catalogue))
 
 (defmethod decide :open-unit [state {:keys [unit project goal session-cwd trigger first-job limits]}]
   (cond
@@ -1979,6 +1986,11 @@
    clutch's operator (`:open-operator`), which owns the Jobs a person's verb run in no Job opens."
   #{:job :workstream :unit-of-work :session :operator})
 
+(def ^:private type-exclusives
+  "The catalogue's exclusives a client Job of a JobType requests whoever opens it: a landing the
+   merge lane, one landing at a time [exclusive-not-capacity]."
+  {:landing ["merge-lane"]})
+
 (def ^:private service-lifetime
   "A session service Job's Timeouts: no clock — it runs until its Session goes down or its
    process ends [service-jobs]."
@@ -2020,7 +2032,7 @@
                :requests [] :timeouts service-lifetime}
               {:event :job-admitted :job job :at now})
       :else
-      (let [requests [memory-request]]
+      (let [requests (into [memory-request] (map (fn [r] {:resource r :amount 1})) (get type-exclusives type))]
         ;; Its :budget is its own — no clock of its opener's cuts it; a Job owned by another is
         ;; ended when that one ends (`owner-ended-events`).
         (accept (cond-> {:event :job-opened :job job :type type :owner owner :spec spec :at now

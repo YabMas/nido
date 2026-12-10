@@ -57,7 +57,7 @@
   {:about [job/core-job] :evidence "round"})
 
 (Claim whole-request-admission
-  "A Job leaves Starved only when every one of its Requests fits at once; capacity gates are resources of one catalogue — machine-scope ones (memory, the test slot) held through Platform's cross-process mechanisms because several clutches share a machine, clutch-scope ones (pipeline WIP, a trigger's in-flight count, conductor wakes, PG connections, the review claim) counted by the core."
+  "A Job leaves Starved only when every one of its Requests fits at once; capacity gates are resources of one catalogue — machine-scope ones (memory, the test slot) held through Platform's cross-process mechanisms because several clutches share a machine, clutch-scope ones (pipeline WIP, a trigger's in-flight count, the catalogue's exclusives, conductor wakes, PG connections, the review claim) counted by the core; a Job is admitted on all of its Requests or on none, the machine's memory asked only once every count fits."
   {:about [job/core-job buffer/core-buffer admission/platform-admission] :evidence "round"})
 
 (Claim measured-admission-costs
@@ -170,7 +170,7 @@
   {:about [job/core-job job/AccountingRow service/session-service] :evidence "round"})
 
 (Claim exclusive-not-capacity
-  "The improvement sweep's one slot, one recovery per cause and the merge lane's one landing at a time are clutch-scope resources of the catalogue; the sweep's slot is held by the workstream its Job serves and released only when that workstream closes, while the other two are held by the Job; one active Job per UnitOfWork and one running Dispose Job per workstream are not capacity gates but the core store's uniqueness constraints on one aggregate's own Jobs, so a second is refused, never Starved."
+  "The improvement sweep's one slot, one recovery per cause and the merge lane's one landing at a time are clutch-scope resources of the catalogue, each of capacity one: the sweep's slot, which both sweep legs' triggers name, is held by the workstream its Job serves and released only when that workstream closes — for a fire that is a UnitOfWork with no workstream, only when that UnitOfWork is over; a recovery's, which the recovery trigger names per cause, and the merge lane, which every :landing Job requests, are held by the Job; a Job waiting on one is Starved, never refused. The sweep's poll still emits no fire while an improvement attempt is open, because a fire's session is brought up before its Job can request the slot; one active Job per UnitOfWork and one running Dispose Job per workstream are not capacity gates but the core store's uniqueness constraints on one aggregate's own Jobs, so a second is refused, never Starved."
   {:about [job/core-job buffer/core-buffer store/core-store] :evidence "round"})
 
 (Claim legacy-names-upcast

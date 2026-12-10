@@ -180,8 +180,10 @@
    (:unit-of-work — released when that UnitOfWork ends, whether or not it has a workstream, and
    while its active Job is Held, taken again before that Job runs once more) or
    the workstream the Job serves (:workstream — released when that workstream closes, and by
-   nothing else). A later Job of a UnitOfWork or workstream that already holds a unit is
-   admitted on that unit."
+   nothing else; for a UnitOfWork with no workstream, when that UnitOfWork is over). A later Job
+   of a UnitOfWork or workstream that already holds a unit is admitted on that unit. The
+   catalogue's exclusives are clutch-scope resources of capacity one: the improvement sweep's
+   slot, held by the workstream; a recovery per cause and the merge lane, held by the Job."
   [:map {:closed true} [:name :string] [:scope [:enum :machine :clutch]] [:capacity :int]
    [:held-by [:enum :job :unit-of-work :workstream]]])
 
@@ -256,6 +258,11 @@
   (Operation transition
     "A Job moved by an event to its next state, or a refusal naming why the move is illegal."
     {:signature [:=> [:catn [:job Job] [:event :map]] [:or Job [:map [:refused :keyword]]]]})
+  (Operation exclusive
+    "The Resource a resource name is when it is one of the catalogue's exclusives —
+     improvement-sweep, merge-lane, or recovery/<cause> — clutch-scope, of capacity one, with who
+     holds it once granted; nil for any other name."
+    {:signature [:=> [:catn [:resource :any]] [:maybe Resource]]})
   (Operation fits?
     "Whether every Request of a Job fits what the catalogue has free now."
     {:signature [:=> [:catn [:requests [:vector Request]] [:free [:map-of :string :int]]] :boolean]})

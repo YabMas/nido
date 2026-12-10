@@ -181,12 +181,47 @@
 ;; capacity is what the limits of the unit a Job works for declare — a trigger's :max-in-flight
 ;; for its fires' units, a drain's cap for its slices' — and what is held of it is the Jobs
 ;; holding it, a Job holding its Requests while it is admitted and running, never while Held.
+;; The catalogue's exclusives (`job/exclusive`) have a capacity of one each and are counted here
+;; too: one the Job holds is held as any other Request; one the workstream holds is held from the
+;; admission of the first Job of the stream requesting it until that stream closes — a UnitOfWork
+;; with no workstream until it is over — Held or not, and a later Job of that stream is admitted on
+;; it [exclusive-not-capacity]. A Job is admitted on all of its Requests at once or on none
+;; [whole-request-admission].
 ;; Waiting Jobs are considered oldest-opened first, so a trigger's waiting fires are admitted in
 ;; the order they arrived as units of its resource free, none fired again. A Job that requests
 ;; nothing is admitted in the commit that opens it (`nido.core.domain`), so it never waits here.
 
-(defn- capacity [state t]
-  (get-in state [:units (:unit t) :limits :capacity]))
+(defn- capacity
+  "The capacity of `resource` that Job `t` of `state` is admitted against: one, for an exclusive
+   of the catalogue, else what the limits of the unit it works for declare, or nil."
+  [state t resource]
+  (if (job/exclusive resource)
+    1
+    (get-in state [:units (:unit t) :limits :capacity])))
+
+(defn- stream-held?
+  "Whether `resource` is an exclusive the stream itself holds once granted."
+  [resource]
+  (= :workstream (:held-by (job/exclusive resource))))
+
+(defn- stream-over?
+  "Whether the stream `state` folds has ended: a workstream closed or discarded, a UnitOfWork with
+   no unit open."
+  [state]
+  (boolean (or (:closed? state) (:discarded? state)
+               (and (:unit-of-work state) (not-any? #(= :open (:status %)) (vals (:units state)))))))
+
+(defn- stream-holds
+  "The exclusives held by the stream `state` folds (`stream-held?`): each one a Job of it requests
+   once such a Job was admitted, until the stream is over."
+  [state]
+  (if (stream-over? state)
+    #{}
+    (set (for [t (vals (:jobs state))
+               :when (seq (get-in t [:machine :admissions]))
+               r (get-in t [:machine :requests])
+               :when (stream-held? (:resource r))]
+           (:resource r)))))
 
 (defn- unit-resource
   "The clutch-scope resource unit `u` of `state` declares in its limits — a trigger's in-flight
@@ -215,20 +250,23 @@
 
 (defn- held-of
   "{resource amount} held across `states` ({ws {:state}}): one unit of its resource for every
-   unit that holds one (`unit-holds?`), and every other Request of an admitted, running Job."
+   unit that holds one (`unit-holds?`), one of each exclusive a stream holds (`stream-holds`),
+   and every other Request of an admitted, running Job."
   [states]
   (let [by-job (for [{:keys [state]} (vals states) t (vals (:jobs state))
                      :when (= :running (get-in t [:machine :state]))
                      :let [own (unit-resource state (:unit t))]
                      r (get-in t [:machine :requests])
-                     :when (not= own (:resource r))]
+                     :when (and (not= own (:resource r)) (not (stream-held? (:resource r))))]
                  r)
         by-unit (for [{:keys [state]} (vals states) u (keys (:units state))
                       :let [res (unit-resource state u)]
                       :when (and res (unit-holds? state u))]
-                  {:resource res :amount 1})]
+                  {:resource res :amount 1})
+        by-stream (for [{:keys [state]} (vals states) res (stream-holds state)]
+                    {:resource res :amount 1})]
     (reduce (fn [a {:keys [resource amount]}] (update a resource (fnil + 0) amount))
-            {} (concat by-job by-unit))))
+            {} (concat by-job by-unit by-stream))))
 
 (defn- checked
   "`envelope` when the domain admits its command against `state` at `now`, else nil — a rule never
@@ -319,11 +357,13 @@
          out
          (let [state (:state (states ws))
                all   (get-in t [:machine :requests])
-               ;; A unit already holding its resource takes no second unit of it for its next Job.
-               kept  (when (unit-holds? state (:unit t)) (unit-resource state (:unit t)))
-               reqs  (vec (remove #(or (machine-scope? %) (= kept (:resource %))) all))
+               ;; A unit already holding its resource, or a stream an exclusive, takes no second
+               ;; unit of it for its next Job.
+               kept  (cond-> (stream-holds state)
+                       (unit-holds? state (:unit t)) (conj (unit-resource state (:unit t))))
+               reqs  (vec (remove #(or (machine-scope? %) (contains? kept (:resource %))) all))
                free  (into {} (for [{:keys [resource]} reqs
-                                    :let [cap (capacity state t)]
+                                    :let [cap (capacity state t resource)]
                                     :when cap]
                                 [resource (- cap (get held resource 0))]))
                k     (str (:id t) "/" (:attempt t))]

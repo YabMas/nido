@@ -1,8 +1,9 @@
 (ns nido.core.job
   "The Job's rules, pure (the factory design, ws-20261205-0d3cbd): which transitions of the one
    JobState machine are legal and what each requires, whether a Job's Requests fit what the
-   catalogue has free, which Job clock has run out, a JobType's memory Request from its measured
-   rows, and the one AccountingRow a terminal Job, a downed Session or an operator day yields.
+   catalogue has free, which of its resources are exclusive, which Job clock has run out, a
+   JobType's memory Request from its measured rows, and the one AccountingRow a terminal Job, a
+   downed Session or an operator day yields.
 
    Every Job type moves through the same machine. :pending is opened and not yet considered;
    :starved waits on capacity; :running holds its execution resources; :held waits on the person
@@ -28,7 +29,8 @@
    aborts it; an on-request Outcome cancels it; every other end fails it.
 
    HIDES the transition table, the fit computation, the measured Request and how an AccountingRow
-   is folded from Attempts and an Enclosure's measurements.")
+   is folded from Attempts and an Enclosure's measurements."
+  (:require [clojure.string :as str]))
 
 (def ^:private terminal #{:succeeded :failed :aborted :cancelled})
 
@@ -254,6 +256,25 @@
       (:stage job)        (assoc :stage (:stage job))
       (:trigger measured) (assoc :trigger (:trigger measured))
       (:review measured)  (assoc :review (:review measured)))))
+
+(def ^:private exclusives
+  "The catalogue's exclusive resources, by family: clutch-scope, capacity one, and who holds the
+   one unit once granted [exclusive-not-capacity]. A family names one resource, or one per scope
+   as `<family>/<scope>` — a recovery per cause."
+  {"improvement-sweep" :workstream
+   "recovery"          :job
+   "merge-lane"        :job})
+
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :Resource]]}
+  exclusive
+  "The Resource `resource` names when it is one of the catalogue's exclusives — {:name :scope
+   :clutch :capacity 1 :held-by}, held by the Job (released when it is Held or terminal) or by the
+   workstream its Job serves (released only when that closes, or, for a UnitOfWork with no
+   workstream, when that is over) — else nil, a resource whose capacity is declared elsewhere."
+  [resource]
+  (when (string? resource)
+    (when-let [held-by (get exclusives (first (str/split resource #"/" 2)))]
+      {:name resource :scope :clutch :capacity 1 :held-by held-by})))
 
 (def ^:private min-measured 5)
 

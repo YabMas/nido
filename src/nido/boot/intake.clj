@@ -109,7 +109,7 @@
   "Session-failure recovery, part of every clutch: today's :session-recovery trigger, declared here.
    Filed under every registered project and filtered to the project its event names, so one
    source, started once for the clutch, fires each cause's run under its earliest failure's
-   project."
+   project. A run holds its cause's recovery exclusive, so one recovery per cause runs at once."
   {:name                :session-recovery
    :source              {:type :session-failure :poll "2m" :ceiling "24h"}
    :skill               :recover-session
@@ -119,7 +119,8 @@
    :payload             "Cause {{event/cause}}: {{event/count}} session start(s) failed, first {{event/project}}/{{event/session}} — {{event/message}}\n\nFailures: {{event/failures}}\n\nRead them with `bb nido:recovery:failures :cause {{event/cause}}`."
    :payload-key         :id
    :limits              {:budget "4h" :max-failures 3}
-   :max-in-flight       2})
+   :max-in-flight       2
+   :exclusive           ["recovery/{{event/cause}}"]})
 
 (def ^:private review-analysis-trigger
   "Review-loop analysis: in a clutch whose registry lacks the nido project, filed under each project
@@ -164,12 +165,14 @@
     :session-name-prefix "defect-"
     :payload             "Defect report {{event/id}} from clutch {{event/origin}}.\n\n{{event/body}}"
     :payload-key         :id
-    :limits              {:budget "4h" :max-failures 3}}])
+    :limits              {:budget "4h" :max-failures 3}
+    :exclusive           ["improvement-sweep"]}])
 
 (def ^:private improvement-triggers
   "The improvement sweep's two legs, the nido project's in the mothership — or the legacy home —
    where it declares none of their names: one source, each leg taking its own fires by `:leg`, so
-   the source configs are identical and the sweep polls once."
+   the source configs are identical and the sweep polls once. Both take the sweep's one slot, the
+   catalogue's improvement-sweep exclusive, held until the fire's run is over."
   [{:name                :improvement-plan
     :source              {:type :improvement-sweep :poll "1h"}
     :filter              {:leg "plan"}
@@ -179,7 +182,8 @@
     :session-name-prefix "plan-"
     :payload             "Plan the improvements for {{event/date}}.\n{{event/owed}} proposals are owed an answer.\n\nGroup them by what ONE change would close, give every claim a disposition, and append the plan with `bb nido:improvement:plan`. Every owed proposal must appear in exactly one claim — the append derives the owed set itself and will refuse a grouping that does not cover it."
     :payload-key         :id
-    :limits              {:budget "1h" :max-failures 3}}
+    :limits              {:budget "1h" :max-failures 3}
+    :exclusive           ["improvement-sweep"]}
    {:name                :improvement-claim
     :source              {:type :improvement-sweep :poll "1h"}
     :filter              {:leg "claim"}

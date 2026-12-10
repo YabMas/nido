@@ -3878,16 +3878,19 @@
       (seq paths)      (assoc :paths paths))))
 
 (defn- trigger-limits
-  "What bounds the jobs of a unit `trigger`'s fire opens in `project`, as the core admits them, or
-   nil: its :max-in-flight as the capacity of the trigger's in-flight resource, and its :limits
-   :budget as each job's :budget."
-  [project trigger]
+  "What bounds the jobs of a unit `trigger`'s fire on `payload` opens in `project`, as the core
+   admits them, or nil: its :max-in-flight as the capacity of the trigger's in-flight resource, its
+   :exclusive — each rendered on the payload, as its :payload is — as the catalogue's exclusives
+   every job requests, and its :limits :budget as each job's :budget."
+  [project trigger payload]
   (let [cap    (:max-in-flight trigger)
+        excl   (mapv #(triggers/render-payload % (or payload {})) (:exclusive trigger))
         budget (some-> (get-in trigger [:limits :budget]) sources/duration-ms)]
     (not-empty (cond-> {}
-                 cap    (assoc :resource (str "trigger:" (name project) "/" (name (:name trigger)))
-                               :capacity cap)
-                 budget (assoc :budget-ms budget)))))
+                 cap        (assoc :resource (str "trigger:" (name project) "/" (name (:name trigger)))
+                                   :capacity cap)
+                 (seq excl) (assoc :exclusive excl)
+                 budget     (assoc :budget-ms budget)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string :string] :map]}
   fire-unit
@@ -3898,7 +3901,7 @@
   (cond-> {:command    :open-unit :unit unit :project (name project) :goal goal
            :trigger    (name (:name trigger))
            :first-job {:spec (turn-spec trigger payload)}}
-    (trigger-limits project trigger) (assoc :limits (trigger-limits project trigger))))
+    (trigger-limits project trigger payload) (assoc :limits (trigger-limits project trigger payload))))
 
 ;; ── arrivals: a fire, a pen, a pickup ─────────────────────────────────────────
 
@@ -4018,7 +4021,7 @@
                                  :unit-of-work (cond-> {:id id :project (name project) :trigger tname :goal goal
                                                    :payload payload :fired-at (str (java.time.Instant/now))}
                                             (:session-profile trigger) (assoc :profile (:session-profile trigger))
-                                            (trigger-limits project trigger) (assoc :limits (trigger-limits project trigger)))
+                                            (trigger-limits project trigger payload) (assoc :limits (trigger-limits project trigger payload)))
                                  :spec    (run-spec trigger payload id)}}))
            ;; A repeated key is answered with the events it admitted: their run is this fire's.
            admitted (some #(get-in % [:unit-of-work :id]) (:events o))]

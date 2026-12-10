@@ -2,7 +2,8 @@
   "The dispatcher (nido.core.buffer) over the Job machine the domain keeps: Jobs open Pending, are
    admitted while their Requests fit the catalogue, Starved while they do not, and Aborted once a
    trigger's :budget of admitted time runs out."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
             [nido.core.buffer :as b]
             [nido.core.domain :as d]
             [nido.core.release]
@@ -149,7 +150,13 @@
            (:limits (fire-unit {:project :brian :trigger trigger :payload {:id "x"}} "u" "g"))))
     (is (= {:budget-ms 3600000}
            (:limits (fire-unit {:project :brian :trigger (dissoc trigger :max-in-flight) :payload {:id "x"}} "u" "g")))
-        "a trigger with no :max-in-flight holds no resource, and its :budget still bounds every job")))
+        "a trigger with no :max-in-flight holds no resource, and its :budget still bounds every job")
+    (is (= {:exclusive ["recovery/jvm-oom"] :budget-ms 3600000}
+           (:limits (fire-unit {:project :brian :payload {:id "x" :cause "jvm-oom"}
+                                :trigger (-> trigger (dissoc :max-in-flight)
+                                             (assoc :exclusive ["recovery/{{event/cause}}"]))}
+                               "u" "g")))
+        "its exclusives are rendered on the fire's event, one per cause")))
 
 (defn- ws-fire
   "Workstream `ws`'s unit `u` of trigger t, opened at `now` under `limits`, its session up and its
@@ -242,3 +249,90 @@
         ds (remove nil? (#'b/dispatch states 300 (constantly true)))]
     (is (= 2 (count ds)) "each stream's Job is admitted")
     (is (= 2 (count (set (map :key ds)))) "under a key of its own: the writer answers a repeated key as it was")))
+
+;; ── the catalogue's exclusives ───────────────────────────────────────────────
+
+(def ^:private sweep {:exclusive ["improvement-sweep"]})
+
+(defn- dispatched [states now hold!]
+  (mapv (juxt :ws (comp :command :command)) (remove nil? (#'b/dispatch states now hold!))))
+
+(deftest an-exclusive-admits-one-and-keeps-the-next-waiting-until-its-holder-is-over
+  ;; [exclusive-not-capacity]: two fires naming the sweep's slot are admitted one at a time.
+  (let [states {"work:p/a" {:state (fire "a" 100 sweep)}
+                "work:p/b" {:state (fire "b" 200 sweep)}}]
+    (is (= {:resource "improvement-sweep" :amount 1}
+           (last (get-in (first (vals (get-in states ["work:p/a" :state :jobs]))) [:machine :requests])))
+        "a fire's Job requests the exclusive its limits name")
+    (let [ds (remove nil? (#'b/dispatch states 300 (constantly true)))
+          s1 (apply-all states 300 ds)]
+      (is (= [["work:p/a" :admit-job] ["work:p/b" :starve-job]] (mapv (juxt :ws (comp :command :command)) ds))
+          "the older is admitted; the other is Starved, never refused")
+      (is (empty? (dispatched s1 400 (constantly true))) "while the slot is held, nothing moves")
+      (let [job (key (first (get-in s1 ["work:p/a" :state :jobs])))
+            s2  (update-in s1 ["work:p/a" :state] step! {:command :record-outcome :job job :attempt 1
+                                                         :outcome :completed :now 500})]
+        (is (not= :open (get-in s2 ["work:p/a" :state :units "a" :status])) "its Job's end is its run's")
+        (is (= [["work:p/b" :admit-job]] (dispatched s2 600 (constantly true)))
+            "its run over, the slot is the next's")))))
+
+(deftest a-workstream-holds-its-exclusive-until-it-closes
+  ;; The sweep's slot is the workstream's, not its Job's: a Job of it ending, or Held, frees nothing.
+  (let [ws  (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                (step! {:command :open-unit :unit "u" :project "p" :goal "g" :limits sweep})
+                (step! {:command :record-provision-attempt :unit "u" :attempt "up" :want :up})
+                (step! {:command :record-provision-outcome :unit "u" :attempt "up" :outcome :done :cwd "/w"}))
+        ws  (step! ws {:command :start-job :job "t" :unit "u" :spec spec :now 100})
+        ws  (step! ws {:command :admit-job :job "t" :now 110})
+        ended (step! ws {:command :record-outcome :job "t" :attempt 1 :outcome :completed :now 200})
+        other (fire "b" 300 sweep)]
+    (is (= [["work:p/b" :starve-job]] (dispatched {"p/ws" {:state ended} "work:p/b" {:state other}} 400 (constantly true)))
+        "its Job ended, the workstream still holds the slot")
+    (let [closed (step! (step! ended {:command :record-merge :unit "u"}) {:command :close-workstream})]
+      (is (= [["work:p/b" :admit-job]] (dispatched {"p/ws" {:state closed} "work:p/b" {:state other}} 400 (constantly true)))
+          "closed, it frees it"))))
+
+(deftest an-exclusive-scoped-per-cause-is-one-per-cause
+  (let [cause #(hash-map :exclusive [(str "recovery/" %)])
+        states {"work:p/a" {:state (fire "a" 100 (cause "jvm"))}
+                "work:p/b" {:state (fire "b" 200 (cause "jvm"))}
+                "work:p/c" {:state (fire "c" 300 (cause "disk"))}}]
+    (is (= [["work:p/a" :admit-job] ["work:p/b" :starve-job] ["work:p/c" :admit-job]]
+           (dispatched states 400 (constantly true))))
+    (is (= :limits-exclusive-not-in-the-catalogue
+           (:reason (nth (d/step d/empty-state {:command :start-unit-of-work :now 1 :spec spec
+                                                :unit-of-work {:id "x" :project "p" :goal "g" :trigger "t"
+                                                               :limits {:exclusive ["anything"]}}})
+                         2)))
+        "a limit names only the catalogue's exclusives")))
+
+(deftest a-job-is-admitted-on-all-of-its-requests-or-none
+  ;; [whole-request-admission]: memory and an exclusive are taken together or not at all.
+  (testing "the exclusive held elsewhere, the machine's memory is never asked"
+    (let [a (fire "a" 100 sweep)
+          a (step! a {:command :admit-job :job (key (first (:jobs a))) :now 100})
+          asked (atom 0)]
+      (is (= [["work:p/b" :starve-job]]
+             (dispatched {"work:p/a" {:state a} "work:p/b" {:state (fire "b" 110 sweep)}} 200
+                         (fn [& _] (swap! asked inc) true))))
+      (is (zero? @asked))))
+  (testing "its memory refused, it takes no exclusive: the next Job wanting it is admitted"
+    (let [hold! (fn [k & _] (not (str/starts-with? k "work:p/a/")))]
+      (is (= [["work:p/a" :starve-job] ["work:p/b" :admit-job]]
+             (dispatched {"work:p/a" {:state (fire "a" 100 sweep)} "work:p/b" {:state (fire "b" 110 sweep)}}
+                         200 hold!))))))
+
+(deftest a-landing-holds-the-merge-lane
+  (let [op    "operator:clutch"
+        open  (fn [st job type now]
+                (step! st {:command :open-job :job job :type type :owner {:kind :operator :id op}
+                           :budget-ms 60000 :spec {} :now now :stream op}))
+        st    (-> (step! d/empty-state {:command :open-operator :operator {:id op} :now 1})
+                  (open "land-1" :landing 100) (open "land-2" :landing 110) (open "test-1" :test-suite 120))
+        _     (is (= [d/memory-request {:resource "merge-lane" :amount 1}]
+                     (get-in st [:jobs "land-1" :machine :requests]))
+                  "a landing requests the merge lane whoever opens it")
+        ds    (remove nil? (#'b/dispatch {op {:state st}} 200 (constantly true)))]
+    (is (= {"land-1" :admit-job "land-2" :starve-job "test-1" :admit-job}
+           (into {} (map (juxt (comp :job :command) (comp :command :command))) ds))
+        "one landing at a time; a Job of another type waits on no lane")))

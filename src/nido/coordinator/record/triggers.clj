@@ -76,6 +76,11 @@
    ;; that keeps no record on a ledger — a run has none.
    [:run?           {:optional true} boolean?]
    [:max-in-flight  {:optional true} pos-int?]
+   ;; The catalogue's exclusives every job of a fire requests (nido.core.job/exclusive), each a
+   ;; template rendered on the fire's event as :payload is — `recovery/{{event/cause}}`, one per
+   ;; cause. Unlike :max-in-flight, an exclusive is held as the catalogue says: by the job, or by
+   ;; the workstream the job serves until it closes.
+   [:exclusive      {:optional true} [:vector string?]]
    [:session-name-prefix {:optional true} string?]
    [:on-promote          {:optional true} [:map-of keyword? any?]]])
 
