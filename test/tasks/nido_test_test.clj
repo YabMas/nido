@@ -206,3 +206,39 @@
     (Thread/sleep 500)
     (is (false? @started) "the queued launch never started")
     (is (empty? @ended))))
+
+(deftest a-machine-directory-a-killed-run-left-is-reclaimed-by-the-next
+  ;; A run SIGKILLed mid-release (an Enclosure ended past its grace) leaves its machine directories
+  ;; and the port bands held for them; the next run removes them, and nothing a live run holds.
+  (let [root  (str (fs/create-temp-dir))
+        me    (#'nido-test/this-run)
+        dead  (update me :started-ms dec)   ; this pid, another start: a process that is gone
+        mk    (fn [n mark] (let [d (str (fs/path root n))]
+                             (fs/create-dirs (fs/path d "homes" "t"))
+                             (when mark (spit (str (fs/path d "run.edn")) (pr-str mark)))
+                             d))
+        gone  (mk "nt-00000a" dead)
+        live  (mk "nt-00000b" me)
+        bare  (mk "nt-00000c" nil)
+        other (mk "keep-me" dead)]
+    (try
+      (testing "a run reads as live only by its pid and the start it was marked with"
+        (is (#'nido-test/run-live? me))
+        (is (not (#'nido-test/run-live? dead)))
+        (is (#'nido-test/run-live? nil) "no mark is never a sign its run is gone")
+        (is (#'nido-test/run-live? {:pid 1}) "nor is a mark it cannot read whole"))
+      (with-redefs [tasks.nido-test/machine-root (constantly root)]
+        (is (= 1 (#'nido-test/sweep-orphans!)))
+        (is (not (fs/exists? gone)) "the dead run's directory is removed")
+        (is (fs/exists? live) "a live run's is kept")
+        (is (fs/exists? bare) "an unmarked one is kept: its run may be marking it")
+        (is (fs/exists? other) "and nothing that is not a machine directory is touched"))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-machine-directory-is-marked-with-its-run
+  (let [root (str (fs/create-temp-dir))]
+    (try
+      (with-redefs [tasks.nido-test/machine-root (constantly root)]
+        (let [d (#'nido-test/short-machine-dir!)]
+          (is (= (#'nido-test/this-run) (read-string (slurp (str (fs/path d "run.edn"))))))))
+      (finally (fs/delete-tree root)))))

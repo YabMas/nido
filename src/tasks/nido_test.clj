@@ -295,19 +295,51 @@
    that runs the runner names a directory of its own, so what the run leaves there is the run's."
   "NIDO_TEST_MACHINE_ROOT")
 
+(defn- machine-root []
+  (or (not-empty (System/getenv machine-root-env)) "/tmp"))
+
+(def ^:private run-mark
+  "The file in each machine directory naming the run that made it: {:pid :started-ms} of the
+   parent process. It is what lets a later run tell a directory a dead run left behind from one a
+   live run still holds."
+  "run.edn")
+
+(defn- this-run []
+  (let [ph (java.lang.ProcessHandle/current)]
+    {:pid (.pid ph)
+     :started-ms (some-> (.info ph) .startInstant (.orElse nil) .toEpochMilli)}))
+
+(defn- run-live?
+  "Whether the run a machine directory's mark names is still running: a process with its pid that
+   started when it did, so a pid reused by another process reads as gone. A missing or unreadable
+   mark reads as live — a directory is reclaimed only on a positive sign its run is gone, never on
+   the absence of one (a run writes its mark just after creating the directory)."
+  [mark]
+  (if-not (and (int? (:pid mark)) (int? (:started-ms mark)))
+    true
+    (let [ph (java.lang.ProcessHandle/of (long (:pid mark)))]
+      (boolean (and (.isPresent ph)
+                    (let [h ^java.lang.ProcessHandle (.get ph)]
+                      (and (.isAlive h)
+                           (= (:started-ms mark)
+                              (some-> (.info h) .startInstant (.orElse nil) .toEpochMilli)))))))))
+
 (defn- short-machine-dir!
   "A new machine directory for one child, <root>/nt-<6 hex>, the root /tmp unless
    NIDO_TEST_MACHINE_ROOT names another: the home lies inside it, at homes/t, and a Unix socket a
    test binds in a temp directory nested below that home must stay under the path cap, so the name
    is kept as short as a collision-free one can be — create-temp-dir's would spend nineteen digits
-   on it. Taken by creating it, so two children never share one."
+   on it. Taken by creating it, so two children never share one. It is marked with this run
+   (`run-mark`), so a run killed before it could release it is reclaimed by the next
+   (`sweep-orphans!`)."
   []
-  (let [root (or (not-empty (System/getenv machine-root-env)) "/tmp")]
+  (let [root (machine-root)]
     (loop [n 0]
       (let [d (str (fs/path root (format "nt-%06x" (rand-int 0x1000000))))]
         (if (try (fs/create-dir d) true
                  (catch java.nio.file.FileAlreadyExistsException _ (when (> n 100) (throw (ex-info "no free test machine directory" {}))) false))
-          d
+          (do (spit (str (fs/path d run-mark)) (pr-str (this-run)))
+              d)
           (recur (inc n)))))))
 
 ;; ── What a run holds ────────────────────────────────────────────────────────
@@ -402,6 +434,21 @@
   (try (fs/delete-tree (clutch/home-of machine "t")) (catch Exception _ nil))
   (try (fs/delete-tree machine) (catch Exception _ nil))
   (process/release-ports! machine))
+
+(defn- sweep-orphans!
+  "Remove every machine directory under the machine root whose run is gone (`run-live?`), with its
+   home and what register! kept beside it, and release its band — what a run SIGKILLed mid-release
+   (an Enclosure ended past its grace, a budget run out, a reboot) left holding ports no run will
+   ever give back. Answers how many it removed."
+  []
+  (let [orphans (for [d (try (fs/list-dir (machine-root)) (catch Exception _ []))
+                      :when (and (fs/directory? d) (re-matches #"nt-[0-9a-f]{6}" (str (fs/file-name d))))
+                      :let [mark (try (some-> (fs/path d run-mark) str slurp read-string)
+                                      (catch Exception _ nil))]
+                      :when (and mark (not (run-live? mark)))]
+                  (str d))]
+    (doseq [d orphans] (try (remove-child! d) (catch Exception _ nil)))
+    (count orphans)))
 
 (def ^:private suite-budget
   "How long one child of the suite — a bb shard or the JVM suite — may run as its Job."
@@ -634,6 +681,11 @@
    failed part-way is released the same way, over what it had made."
   [opts n]
   (let [h (holdings)]
+    (let [n (sweep-orphans!)]
+      (when (pos? n)
+        (binding [*out* *err*]
+          (println (str "bb nido:test: reclaimed " n " machine director" (if (= 1 n) "y" "ies")
+                        " a killed run left behind")))))
     (.addShutdownHook (Runtime/getRuntime)
                       (Thread. ^Runnable
                                (fn []
