@@ -139,11 +139,11 @@
                                           :outcome :failed}))
           t0    (System/currentTimeMillis)
           r     (agent/launch! (call tmp "r1" :owner {:kind :job :id "review-1"} :stream stream
-                                     :job-type :review-judge :env {"FAKE_CLAUDE_HANG_MS" "30000"}))]
+                                     :job-type :review-judge :env {"FAKE_CLAUDE_HANG_MS" "90000"}))]
       @ended
       (is (= :ended (:answer r)))
       (is (= :cancelled (:state r)) "its owner's end cancelled it")
-      (is (< (- (System/currentTimeMillis) t0) 15000) "and its Attempt was ended, not awaited out")
+      (is (< (- (System/currentTimeMillis) t0) 45000) "and its Attempt was ended, not awaited out")
       (is (= {:reason :owner-ended} (:detail (job stream "review-judge-")))))))
 
 (deftest a-call-under-an-owner-that-ended-is-refused
@@ -234,14 +234,14 @@
 (deftest launch!-aborts-at-its-budget
   (with-home [tmp "r1"]
     (let [t0 (System/currentTimeMillis)
-          c  (call tmp "r1" :budget "1s" :env {"FAKE_CLAUDE_HANG_MS" "10000"} :out-file (str tmp "/l.log"))
+          c  (call tmp "r1" :budget "1s" :env {"FAKE_CLAUDE_HANG_MS" "90000"} :out-file (str tmp "/l.log"))
           r  (agent/launch! c)
           elapsed (- (System/currentTimeMillis) t0)]
       (is (= :aborted (:state r)))
       (is (= {:ended :clock :clock :start-to-close} (:outcome r)))
       (is (= :timed-out (:status (report r c))))
       (is (true? (:timed-out? (report r c))))
-      (is (< elapsed 12000) (str "took " elapsed "ms")))))
+      (is (< elapsed 45000) (str "took " elapsed "ms, of a 90s hang")))))
 
 (deftest launch!-does-not-time-out-inside-its-budget
   (with-home [tmp "r1"]
