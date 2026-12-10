@@ -1011,6 +1011,26 @@
           [(cond-> acc (seq toks) (assoc conv toks)) (into seen ids)]))
       [{} #{}] by-conv))))
 
+(defn- tally
+  "Usages `us` summed by model — `first-model` for one that names none — and kind."
+  [us first-model]
+  (reduce (fn [t u]
+            (update t (or (:model u) first-model "unknown")
+                    #(merge-with + (or % {}) (into {} (keep (fn [k] (when-let [v (get u k)] [k v]))) token-kinds))))
+          {} us))
+
+(defn- codex-tally
+  "What the rollouts one Codex conversation wrote (`ds`, `file-data` of each) spent on responses
+   `in?` keeps, by model and kind: each response once, by its record where one stands at its place
+   in the running total and by its token_count otherwise."
+  [ds in?]
+  (let [records  (apply merge-with merge-usage {} (map :records ds))
+        covered  (set (keep :pos (vals records)))
+        fallback (vals (apply dissoc (apply merge-with (fn [a b] (if (< (or (:at b) Long/MAX_VALUE) (or (:at a) Long/MAX_VALUE)) b a))
+                                            {} (map :fallback ds))
+                              covered))]
+    (tally (filter in? (concat (vals records) fallback)) (some :first-model ds))))
+
 (def ^:private rollout-id-re
   #"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\.jsonl$")
 
@@ -1046,18 +1066,43 @@
                                           (and until-ms (>= (or at 0) until-ms)))))]
     (reduce-kv
      (fn [acc id ds]
-       (let [first-model (some :first-model ds)
-             records  (apply merge-with merge-usage {} (map :records ds))
-             covered  (set (keep :pos (vals records)))
-             fallback (vals (apply dissoc (apply merge-with (fn [a b] (if (< (or (:at b) Long/MAX_VALUE) (or (:at a) Long/MAX_VALUE)) b a))
-                                                 {} (map :fallback ds))
-                                   covered))
-             toks (reduce (fn [t u]
-                            (update t (or (:model u) first-model "unknown")
-                                    #(merge-with + (or % {}) (into {} (keep (fn [k] (when-let [v (get u k)] [k v]))) token-kinds))))
-                          {} (filter in? (concat (vals records) fallback)))]
+       (let [toks (codex-tally ds in?)]
          (cond-> acc (seq toks) (assoc id toks))))
      {} (group-by :id (filter :id files)))))
+
+(defn ^{:malli/schema [:=> [:cat :string :string :string [:maybe :int]]
+                       [:map-of :string [:map-of :keyword :int]]]}
+  conversation-tokens
+  "What conversation `id` spent from `since-ms` on (every message, where it is nil), by model and
+   kind, read from its transcript: a Claude Code conversation's under `claude-root`
+   (~/.claude/projects), its subagents' with it, else a Codex conversation's rollouts under
+   `codex-root` (~/.codex/sessions), `codex exec`'s among them — each message once, by its id, at
+   its earliest time, as the :agents pass counts it. A conversation resumed by a later call is one
+   transcript, so `since-ms` is what tells that call's messages from those before it. {} where the
+   host holds no transcript of it, where none reads, and for an id that is not a conversation's —
+   a UUID, as both providers name theirs."
+  [claude-root codex-root id since-ms]
+  (if-not (re-matches #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}" (str id))
+    {}
+    (let [after? (fn [at] (or (nil? since-ms) (>= (or at Long/MAX_VALUE) since-ms)))
+          ;; one file per project directory at most, so each is looked for, not the tree walked
+          claude (keep #(try (file-data :claude (str %)) (catch Exception _ nil))
+                       (when (fs/directory? claude-root)
+                         (for [d (fs/list-dir claude-root)
+                               :when (fs/directory? d)
+                               f (cons (fs/path d (str id ".jsonl"))
+                                       (let [sub (fs/path d id "subagents")]
+                                         (when (fs/directory? sub) (fs/glob sub "agent-*.jsonl"))))
+                               :when (fs/regular-file? f)]
+                           f)))]
+      (if (seq claude)
+        (let [times (apply merge-with min {} (map :times claude))
+              msgs  (apply merge-with merge-usage {} (map :msgs claude))]
+          (tally (for [[mid u] msgs :when (after? (get times mid))] u) nil))
+        (codex-tally (keep #(try (file-data :codex (str %)) (catch Exception _ nil))
+                           (when (fs/directory? codex-root)
+                             (try (glob codex-root (str "**/rollout-*" id ".jsonl")) (catch Exception _ nil))))
+                     #(after? (:at %)))))))
 
 (defn- codex-points
   "One Codex conversation's points at `t`, from the union of its rollouts' usage: each response

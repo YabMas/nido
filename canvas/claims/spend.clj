@@ -38,7 +38,7 @@
   {:about [collector/daemon-collector] :evidence "round"})
 
 (Claim tokens-only-from-the-store
-  "Every token figure in a SpendModel is summed from the AccountingRows gather read, whose tokens were metered from the store's agent series. view-spend reads no agent series and never the usage a launch hands back to its caller, so a call's tokens are counted once."
+  "Every token figure in a SpendModel is summed from the AccountingRows gather read, whose tokens were metered from the agent conversations' transcripts, by the count the store's agent series is sampled with [every-attempt-is-metered] [session-row] [operator-day-row]. view-spend reads no agent series and never the usage a launch hands back to its caller, so a call's tokens are counted once."
   {:about [vs/gather vs/model passes/run-reviewer!] :evidence "round"})
 
 (Claim turns-name-their-conversation

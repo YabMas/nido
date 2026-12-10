@@ -1049,3 +1049,40 @@
                "nido-operator.slice" "nido-operator-b_0123456789abcdef.slice"}
              (set (keys (sut/unit-census root)))))
       (finally (fs/delete-tree root)))))
+
+(deftest a-conversation-s-tokens-are-read-by-its-id-from-a-start-on
+  ;; [every-attempt-is-metered]: an Attempt's end is metered from its conversation's transcript,
+  ;; counting only what it spent from its own start, so a resumed conversation's earlier
+  ;; messages stay its earlier Attempt's.
+  (let [tmp    (str (fs/create-temp-dir))
+        claude (str tmp "/claude")
+        codex  (str tmp "/codex")
+        id     "0199aaaa-bbbb-cccc-dddd-eeeeffff0201"
+        cx     "0199aaaa-bbbb-cccc-dddd-eeeeffff0202"
+        msg    (fn [mid ts out]
+                 (str "{\"type\": \"assistant\", \"timestamp\": \"" ts "\", \"message\": {\"id\": \"" mid
+                      "\", \"model\": \"m\", \"usage\": {\"input_tokens\": 1, \"output_tokens\": " out "}}}\n"))]
+    (try
+      (fs/create-dirs (str claude "/-proj/" id "/subagents"))
+      (spit (str claude "/-proj/" id ".jsonl")
+            (str (msg "a" "2026-12-01T10:00:00.000Z" 10) (msg "b" "2026-12-01T11:00:00.000Z" 20)))
+      (spit (str claude "/-proj/" id "/subagents/agent-x.jsonl") (msg "c" "2026-12-01T11:00:05.000Z" 5))
+      (fs/create-dirs (str codex "/2026/12/01"))
+      (spit (str codex "/2026/12/01/rollout-2026-12-01T10-00-00-" cx ".jsonl")
+            (str "{\"timestamp\": \"2026-12-01T10:00:00.000Z\", \"type\": \"session_meta\", \"payload\": {\"id\": \"" cx
+                 "\", \"cwd\": \"/wt\", \"source\": \"exec\"}}\n"
+                 "{\"timestamp\": \"2026-12-01T10:00:01.000Z\", \"type\": \"turn_context\", \"payload\": {\"model\": \"gpt-5\"}}\n"
+                 "{\"timestamp\": \"2026-12-01T10:00:10.000Z\", \"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": "
+                 "{\"total_token_usage\": {\"total_tokens\": 1100}, \"last_token_usage\": "
+                 "{\"input_tokens\": 1000, \"cached_input_tokens\": 200, \"output_tokens\": 100}}}}\n"))
+      (is (= {"m" {:input 3 :output 35}} (sut/conversation-tokens claude codex id nil))
+          "the whole conversation, its subagent's messages with it")
+      (is (= {"m" {:input 2 :output 25}}
+             (sut/conversation-tokens claude codex id (inst-ms #inst "2026-12-01T10:30:00.000Z")))
+          "only what it spent from the start on")
+      (is (= {"gpt-5" {:input 800 :output 100 :cache-read 200}} (sut/conversation-tokens claude codex cx nil))
+          "a `codex exec` conversation's rollout is read whole by its id")
+      (is (= {} (sut/conversation-tokens claude codex "0199aaaa-bbbb-cccc-dddd-eeeeffff0299" nil))
+          "none where the host holds no transcript of it")
+      (is (= {} (sut/conversation-tokens claude codex "job/1" nil)) "nor for a name that is no conversation's")
+      (finally (fs/delete-tree tmp)))))

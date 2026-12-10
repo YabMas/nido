@@ -78,9 +78,16 @@
    outside the prefix — by the core's composition root and by `nido.coordinator.agent`, the seam
    for an agent call that is not a Turn — and it names every provider so nothing else has to.
    They are not a band apart, because their hooks reach the core's ask rules and the core's
-   composition root reaches them: apart, the two would be a cycle."
+   composition root reaches them: apart, the two would be a cycle.
+
+   It reaches `Metrology` for one reading: an ended Attempt's tokens, read off its conversation's
+   transcript by the count the agent series is sampled with, at the composition root that hands
+   every reported end to the writer. The transcript is the provider's own durable record — it
+   outlives a Launcher that died, and holds a headless Codex call's usage whole where its stream
+   prints an estimate — so every AccountingRow's tokens come from one source the host keeps.
+   Metrology still knows no Job: the core hands it a conversation and a start, nothing else."
   {:prefix ["nido.core." "nido.executor."]
-   :may-depend [Platform]})
+   :may-depend [Platform Metrology]})
 
 ;; ── the work plane, floor first ──────────────────────────────────────────────
 ;;

@@ -33,6 +33,7 @@
   (:refer-clojure :exclude [run!])
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.set :as set]
             [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]
@@ -400,6 +401,33 @@
                                                      :lease ((req 'nido.platform.admission/cover!) lease (set pids))
                                                      :covered-at now))))))))}))
 
+(defn- transcript-metered
+  "`submit` with every command that reports the end of an Attempt (one carrying :measured and naming
+   its :job) metered from its conversation's transcript [every-attempt-is-metered]: the tokens
+   `tokens-of` (fn [conversation since-ms]) reads of the conversation the command names, else the
+   one the Attempt's record names in `state-of` (fn [ws]), since that record's committed start.
+   Where neither names one, or its transcript reads nothing — the host holds none of it — the
+   tokens the executor read stand. A read that throws is a read of nothing."
+  [submit state-of tokens-of]
+  (fn [{:keys [ws command] :as envelope}]
+    (submit
+     (let [{:keys [job attempt measured]} command
+           t      (when (and job (map? measured)) (get-in (state-of ws) [:jobs job]))
+           ;; the Attempt reported, which a late report names below its Job's latest
+           rec    (or (when (int? attempt) (get-in t [:machine :attempts (dec attempt)]))
+                      (some-> (:launch t) (set/rename-keys {:at :started-at})))
+           conv   (when (and job (map? measured))
+                    (or (:conversation measured) (get-in rec [:executor-state :conversation])))
+           since  (:started-at rec)
+           read   (when (and (string? conv) (seq conv)
+                             ;; with no start to count from, only a first Attempt's whole
+                             ;; conversation is its own
+                             (or since (= 1 (or attempt 1))))
+                    (try (tokens-of conv since) (catch Throwable _ nil)))]
+       (if (seq read)
+         (assoc-in envelope [:command :measured :tokens] read)
+         envelope)))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
      :home       the nido home (default `nido-home`)
@@ -437,7 +465,14 @@
                     ((req 'nido.core.buffer/changed!) (:buffer @parts) cs)
                     ((req 'nido.core.provision/changed!) (:provision @parts) cs))
           w ((req 'nido.core.writer/start) s {:publish publish})
-          submit #((req 'nido.core.writer/submit!) w %)
+          home-dir (System/getProperty "user.home")
+          submit (transcript-metered
+                  #((req 'nido.core.writer/submit!) w %)
+                  #(get @reaped %)
+                  (fn [conv since]
+                    ((req 'nido.metrology.sample/conversation-tokens)
+                     (str (io/file home-dir ".claude" "projects")) (str (io/file home-dir ".codex" "sessions"))
+                     conv since)))
           ;; The nido checkout's skills reach every turn: a unit's turn runs in its bare worktree.
           ;; The images a relay names are read from the core's image store at launch.
           executors (or executors ((req 'nido.executor.registry/executors)

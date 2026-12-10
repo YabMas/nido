@@ -88,6 +88,14 @@
     {:signature [:=> [:catn [:codex-root :string] [:dirs [:sequential :string]] [:since-ms [:maybe :int]]
                          [:until-ms [:? [:maybe :int]]]]
                  [:map-of :string [:map-of :string [:map-of :keyword :int]]]]})
+  (Operation conversation-tokens
+    "What one conversation spent from a time on, by model and kind, read from its transcript — a
+     Claude Code conversation's with its subagents', else a Codex conversation's rollouts, `codex
+     exec`'s among them — each message once, as the agent series counts it. What an Attempt's end
+     is metered at; empty where the host holds no transcript of it, and for an id that is not a
+     conversation's. It knows conversations, never the Job that ran one."
+    {:signature [:=> [:catn [:claude-root :string] [:codex-root :string] [:id :string] [:since-ms [:maybe :int]]]
+                 [:map-of :string [:map-of :keyword :int]]]})
   (Operation dir-points
     "Named directories' sizes, each under the path it was asked about, from [path du-output] pairs:
      only the size is read from each call's output."

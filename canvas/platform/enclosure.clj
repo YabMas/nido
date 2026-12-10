@@ -112,9 +112,10 @@
   "The Linux driver: a transient systemd user scope per enclosure, kernel-enforced caps, exact
    membership and cgroup-read usage. A :job enclosure sits in nido-jobs.slice, capped, its process
    at oom_score_adj 900; a :session enclosure sits in nido-sessions.slice, uncapped, at 200; an
-   :operator enclosure is the clutch's core, intake and dashboard units as the unit renderer
-   writes them, the core's at OOMScoreAdjust=100, with a scope of its own for each process started
-   in it, uncapped, in neither slice and given no rank by the driver. Slice, cap and rank follow
+   :operator enclosure sits in nido-operator.slice, a scope of its own for each process started in
+   it, uncapped and given no rank by the driver. The clutch's core, intake and dashboard units, as
+   the unit renderer writes them — the core's at OOMScoreAdjust=100 — are not in it: they are the
+   factory's own processes, and it holds what they start and call [operator-enclosure]. Slice, cap and rank follow
    the enclosure's class alone, never its Owner. It adopts a live process by moving it into a new
    scope.
 

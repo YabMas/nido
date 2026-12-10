@@ -168,7 +168,9 @@
 
 (defn- measured
   "What was measured of an ended Attempt beside its outcome, for its Job's AccountingRow: the
-   tokens its executor reads off what it wrote (`kept`), and what its Enclosure's driver sampled
+   tokens its executor reads off what it wrote (`kept`) — which the core's composition root
+   replaces with its conversation's transcript's count wherever the host holds one
+   [every-attempt-is-metered] — and what its Enclosure's driver sampled
    of it while it lived and at its end, as the launcher kept it — each figure marked partial where
    the driver cannot see it whole, and none where nothing could be read."
   [executor kept]
