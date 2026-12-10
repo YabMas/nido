@@ -6,8 +6,9 @@
    the last value seen.
 
    The reaper (`reap!`) ends by owner: a Job whose Launcher is gone, the Enclosure of a Job that
-   has ended, and a Session's service Jobs — each ended with its Enclosure once a down of its
-   Session is committed, and failed once its process is gone while the Session is up. It reaches
+   has ended, a Session's service Jobs — each ended with its Enclosure once a down of its
+   Session is committed, and failed once its process is gone while the Session is up — and a
+   Session's chat Enclosure once a down of its Session is committed. It reaches
    processes only through the Enclosure port and platform-launch, whose bounded call is every
    command it makes.
 
@@ -209,6 +210,17 @@
      :command (cond-> {:command :record-outcome :job (:id t) :attempt n :outcome outcome :detail detail}
                 exit (assoc :exit exit))}))
 
+(defn- downed-chat-enclosures
+  "The id of every chat Enclosure a Session of `states` opened before a down of it was committed."
+  [states]
+  (for [[_ st] states
+        :when (:session-stream st)
+        :let [down (:down-at st)]
+        :when down
+        {:keys [enclosure at]} (:chat-enclosures st)
+        :when (<= at down)]
+    (:id enclosure)))
+
 (defn- until-answered
   "Call `f` until `answered?` holds of what it answers, waiting `retry-ms` between calls, while
    `stop?` does not hold; its answer, or nil when stopped first."
@@ -253,7 +265,9 @@
    holds, and only once that end is confirmed is the Job committed :succeeded; while no such down
    is committed, a reading in which its Enclosure has no live member commits it :failed, its
    Attempt carrying the exit `exit-of` reads, or none where the process went without one. One whose
-   Attempt was never recorded started nothing, and is cancelled once such a down is committed."
+   Attempt was never recorded started nothing, and is cancelled once such a down is committed.
+   A Session's chat Enclosure opened before a down of its Session is ended the same way, and
+   nothing is committed of it."
   [{:keys [states submit alive? live end! sample retry-ms stop? exit-of kept now start-grace-ms]
     :or {alive? launcher-alive? kept launch/kept-record retry-ms 2000 stop? (constantly false)
          now #(System/currentTimeMillis) start-grace-ms 60000}}]
@@ -317,7 +331,13 @@
                                                 (if (int? code) {:code code} {:unrecorded true}))
                                sample enc)))))))
       (doseq [envelope (unstarted-service-jobs (states))]
-        (await! (submit envelope))))
+        (await! (submit envelope)))
+      ;; A Session's chat Enclosures, from the same reading: each one opened before a down of its
+      ;; Session is ended [session-enclosure]. Nothing is committed of a chat, which is no Job: its
+      ;; meter is its Session's row, folded at the down.
+      (doseq [id (downed-chat-enclosures (states))
+              :when (contains? (:live reading) id)]
+        (until-answered #(end! id) #(true? (:ended %)) retry-ms stop?)))
     nil))
 
 ;; ── reconcilers ──────────────────────────────────────────────────────────────

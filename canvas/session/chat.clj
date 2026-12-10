@@ -20,7 +20,11 @@
    the chat giving one at each agent start — runs there, and when that source gives none the
    start fails as an error on the conversation with no session brought up; only a chat with no
    :dir runs in its session's worktree, brought up before each agent start — by the function the
-   chat's caller names for it, or on the project's defaults. nido never stores the agent's own
+   chat's caller names for it, or on the project's defaults. A chat with no :dir is its
+   Session's: its agent runs in the Enclosure its Session records for its chat, which the
+   Session's down ends, and each conversation it starts or resumes is recorded on the Session; a
+   chat with :dir runs in its clutch's operator Enclosure, its conversation recorded on the
+   operator [session-enclosure] [session-row]. nido never stores the agent's own
    transcript: a conversation whose process is gone is loaded again by id, and its history
    replays through the same fold. A chat given a :history-file keeps the history it shows there. Its ACP session id is kept in the file the chat's :id-file names when it has
    one, so a caller can keep a conversation's id beside what else it keeps for it, and otherwise

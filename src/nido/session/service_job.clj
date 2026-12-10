@@ -3,15 +3,18 @@
    ws-20261205-0d3cbd): each service a Session declares that starts a program of its own runs as
    its own Job, owned by the Session — the runtime it is part of — its Attempt started through
    platform-launch's `start-service!` in a :session Enclosure of its own, awaited by nobody
-   [service-jobs] [service-launch-unawaited].
+   [service-jobs] [service-launch-unawaited]. And the Session's chat, which is no Job: the
+   Enclosure it runs in, recorded on the Session, and the conversations it runs, recorded on the
+   Session or, for a chat run for no Session, on its clutch's operator [session-enclosure]
+   [session-row].
 
    The Session band reaches neither the core nor the job-client, so both arrive through `*port*`,
    which the composition root of every process that brings Sessions up or down binds (bb.edn's
    :init, for every task and the services they start). Unbound, nothing starts and no down is
    committed: a program never starts unowned by omission.
 
-   HIDES the Session's key, how its service Job is opened and recorded, and the Enclosure it runs
-   in."
+   HIDES the Session's key, how its service Job and its chat's Enclosure are opened and recorded,
+   and the Enclosure a service Job runs in."
   (:require [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch]))
 
@@ -25,6 +28,11 @@
                   over the directories `:dirs`
      :runner      (fn [type]) -> a runner of a command as a Job of JobType `type`
                   (`command-runner`)
+     :chat-enclosure    (fn [{:session :project :instance-id}]) -> the job-client's answer naming
+                        the Enclosure the Session's chat runs in until its next down
+     :chat-conversation (fn [{:session :conversation}]) -> the job-client's answer recording a
+                        chat's conversation on that Session, or on its clutch's operator where
+                        :session is nil
    nil until a composition root binds it."
   nil)
 
@@ -99,3 +107,34 @@
   (let [p *port*
         p (if (delay? p) @p p)]
     (some-> (:runner p) (as-> r (r type)))))
+
+(defn ^{:malli/schema [:=> [:cat :any :string] :Enclosure]}
+  chat-enclosure
+  "The Enclosure the chat of runtime `instance-id` of `project`'s Session runs in until the
+   Session's next down, which ends it: recorded on the Session, made now when none was since its
+   latest down [session-enclosure]. Throws, naming why, where no port is bound or the core refused
+   it or could not be reached: a Session's chat runs nowhere else."
+  [project instance-id]
+  (let [{:keys [session-key chat-enclosure]} (port)
+        a (chat-enclosure {:session (session-key project instance-id) :project project
+                           :instance-id instance-id})]
+    (or (:enclosure a)
+        (throw (ex-info (str "The Session's chat Enclosure was not recorded: "
+                             (or (some-> (:reason a) name) (:cause a) (pr-str a)))
+                        {:reason :chat-enclosure-not-recorded :answer a})))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe [:tuple :any :string]] :string] :nil]}
+  record-chat-conversation!
+  "Record that a chat runs conversation `conversation` — the id its agent keeps its transcript
+   under — on the Session of `[project instance-id]`, else, where that is nil, on its clutch's
+   operator: what the Session's row, or the operator's day, is metered from [session-row].
+   Throws, naming why, where no port is bound or the core refused it or could not be reached."
+  [[project instance-id :as of] conversation]
+  (let [{:keys [session-key chat-conversation]} (port)
+        a (chat-conversation {:session (when of (session-key project instance-id))
+                              :conversation conversation})]
+    (when-not (= :recorded (:answer a))
+      (throw (ex-info (str "The chat's conversation was not recorded: "
+                           (or (some-> (:reason a) name) (:cause a) (pr-str a)))
+                      {:reason :chat-conversation-not-recorded :answer a})))
+    nil))

@@ -192,6 +192,7 @@
     {:signature [:=> [:catn [:dir [:maybe :string]] [:env [:maybe :map]] [:argv [:sequential :string]]]
                  [:vector :string]]})
   (Operation exec!
-    "Replace the calling process with a command run in a directory: no process starts, so it stays in the caller's Enclosure — a person's terminal hand-off to an agent."
-    {:signature [:=> [:catn [:argv [:sequential :string]] [:dir [:maybe :string]]] :any]
-     :delegates [argv-in]}))
+    "Replace the calling process with a command run in a directory — a person's terminal hand-off to an agent. No process starts, so it stays in the caller's Enclosure; given an Enclosure instead, the command is started inside it, wrapped by its driver, once the recorder port answers that its Owner is durable, and nothing is started otherwise."
+    {:signature [:function [:=> [:catn [:argv [:sequential :string]] [:dir [:maybe :string]]] :any]
+                 [:=> [:catn [:argv [:sequential :string]] [:dir [:maybe :string]] [:enclosure :map]] :any]]
+     :delegates [argv-in enclosure/wrap]}))

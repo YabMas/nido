@@ -7,6 +7,7 @@
    [cheshire.core :as json]
    [nido.session.launcher :as launcher]
    [nido.session.lifecycle :as lifecycle]
+   [nido.session.service-job :as service-job]
    [nido.session.state :as state]
    [nido.platform.admission :as admission]
    [nido.platform.launch :as launch]
@@ -60,16 +61,18 @@
    falls back to `default` — so the flag is the one part of the launch baseline
    on the command line. The rest, nido's hooks and the commit gate, is the
    worktree's `.claude/settings.local.json`, which `work` writes before
-   starting claude.
+   starting claude. `:conversation` is the id the conversation is started
+   under, so it is known before claude runs.
 
    Returns the session home beside the command, for `work` to write it from."
   [{:keys [project session worktree instance-id]}
-   {:keys [claude-bin name prompt-file model] :or {claude-bin "claude"}}]
+   {:keys [claude-bin name prompt-file model conversation] :or {claude-bin "claude"}}]
   (let [briefing (launcher/session-briefing project session instance-id)
         mcp      (launcher/session-mcp-path project session)
         cmd      (cond-> [claude-bin]
                    prompt-file      (conj (slurp (str prompt-file)))
                    :always          (conj "--dangerously-skip-permissions")
+                   conversation     (into ["--session-id" (str conversation)])
                    :always          (into ["--append-system-prompt" briefing])
                    name             (into ["--name" (str name)])
                    model            (into ["--model" (str model)])
@@ -107,10 +110,20 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   work [& args]
   (let [[_ opts] (task-args/split-args args #{:name :prompt-file :model})
-        {:keys [cmd dir home]} (work-cmd* opts)]
+        {:keys [project session]} (session-from-cwd!)
+        ;; The agent is the Session's chat: it runs in the Enclosure the Session records for its
+        ;; chat, which the Session's down ends, and a Claude conversation is started under an id
+        ;; recorded on the Session first, which its row is metered from [session-enclosure]
+        ;; [session-row]. Codex names its conversation only once it runs, so none is recorded.
+        of   [project (:instance-id (lifecycle/session-coords session {:project (name project)}))]
+        enc  (apply service-job/chat-enclosure of)
+        conv (when (= :claude (normalize-agent (:agent opts))) (str (random-uuid)))
+        {:keys [cmd dir home]} (work-cmd* (cond-> opts conv (assoc :conversation conv)))]
     ;; A session up before the baseline existed has no worktree settings yet; writing them here
     ;; keeps the gate from depending on when the session was last brought up.
     (when home (launcher/ensure-worktree-baseline! dir home))
-    ;; Hand off to the interactive agent in the worktree (inherit the terminal).
-    ;; The agent waits for memory in the terminal it runs in, under an agent-run lease.
-    (launch/exec! (admission/wrap-command :agent-run (mapv str cmd)) (some-> dir str))))
+    (when conv (service-job/record-chat-conversation! of conv))
+    ;; Hand off to the interactive agent in the worktree (inherit the terminal), started inside the
+    ;; Session's chat Enclosure, since this process cannot be moved into it. The agent waits for
+    ;; memory in the terminal it runs in, under an agent-run lease.
+    (launch/exec! (admission/wrap-command :agent-run (mapv str cmd)) (some-> dir str) enc)))

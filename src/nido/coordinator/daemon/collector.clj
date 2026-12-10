@@ -14,11 +14,11 @@
 
    Beside the passes, :operator-days accounts the operator chat: every hour, each of the seven UTC
    days before today whose operator row the core does not hold yet is read off the transcripts of
-   this clutch's operator directory and committed as that day's row [operator-row] — one keyed
+   this clutch's operator directory — the conversations its chats recorded, and no other — and
+   committed as that day's row [operator-row] — one keyed
    command a day, so a day read twice keeps one row."
   (:require
    [babashka.fs :as fs]
-   [nido.coordinator.record.accounting :as accounting]
    [nido.coordinator.record.operator-day :as operator-day]
    [nido.metrology.sample :as sample]
    [nido.metrology.store :as store]
@@ -40,8 +40,8 @@
 (defn ^{:malli/schema [:=> [:cat :int] :any]}
   account-operator-days!
   "Account, as of `now`, each of the `operator-lookback-days` finished UTC days whose operator row
-   the core does not hold: what each conversation run in this clutch's operator directory spent
-   that day. Answers the days committed, or {:failed why} when the core could not say which it
+   the core does not hold: what each conversation the operator's chats recorded spent that day in
+   this clutch's operator directory. Answers the days committed, or {:failed why} when the core could not say which it
    holds."
   [now]
   (let [held (operator-day/accounted)]
@@ -56,15 +56,13 @@
          (vec (for [d days
                     :let [day (str d)]
                     :when (not (contains? (:days held) day))
-                    ;; a Job run in the operator directory is counted on its own row, never
-                    ;; again as the person's chat [tokens-only-from-the-store]; a day whose Jobs'
-                    ;; conversations could not be read is left for a later pass
-                    :let [jobs (accounting/job-conversations (day-start-ms d) (inc now))]
-                    :when (:conversations jobs)
-                    :let [convs (apply dissoc
-                                       (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) [dir]
-                                                                 (day-start-ms d) (day-start-ms (.plusDays d 1)))
-                                       (:conversations jobs))
+                    ;; only the conversations the operator's chats recorded: a Job run in the
+                    ;; operator directory, finished or not, is counted on its own row alone
+                    ;; [tokens-only-from-the-store]
+                    :let [convs (select-keys
+                                 (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) [dir]
+                                                           (day-start-ms d) (day-start-ms (.plusDays d 1)))
+                                 (:conversations held))
                           o (operator-day/account! name day convs)]
                     :when (seq (:events o))]
                 day))}))))

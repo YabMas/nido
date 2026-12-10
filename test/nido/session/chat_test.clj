@@ -5,17 +5,34 @@
             [nido.acp.client :as acp]
             [nido.platform.core :as core]
             [nido.session.chat :as chat]
-            [nido.session.lifecycle :as lifecycle]))
+            [nido.session.lifecycle :as lifecycle]
+            [nido.session.service-job :as service-job]))
 
 (def ^:dynamic *home* nil)
+
+(def ^:private chat-enc
+  "The Enclosure the fake job port answers a Session's chat runs in."
+  {:id "nido-enc-session-00000000000000c1" :owner {:kind :session :id "session:nido/x"}
+   :class :session :driver :darwin :caps {} :capabilities {}})
+
+(defonce ^:private recorded
+  ;; What the fake job port was asked to record: [:enclosure opts] and [:conversation opts].
+  (atom []))
+
+(def ^:private fake-port
+  {:session-key       (fn [p i] (str "session:" p "/" i))
+   :chat-enclosure    (fn [opts] (swap! recorded conj [:enclosure opts]) {:answer :opened :enclosure chat-enc})
+   :chat-conversation (fn [opts] (swap! recorded conj [:conversation opts]) {:answer :recorded})})
 
 (use-fixtures :each
   (fn [t]
     (let [home (str (fs/create-temp-dir))]
       (reset! @#'chat/chats {})
+      (reset! recorded [])
       (with-redefs [core/nido-home (constantly home)
                     lifecycle/runtime-of (constantly {:instance-id "x"})
-                    lifecycle/session-coords (constantly {:wt-path "/wt"})]
+                    lifecycle/session-coords (constantly {:wt-path "/wt" :instance-id "x"})
+                    service-job/*port* fake-port]
         (binding [*home* home] (t)))
       (reset! @#'chat/chats {})
       (fs/delete-tree home))))
@@ -28,8 +45,10 @@
         handler (atom nil)]
     {:calls calls
      :handler handler
-     :redefs {#'acp/connect!      (fn [{:keys [on-message dir]}]
-                                    (swap! calls conj [:connect dir]) (reset! handler on-message) {:fake true})
+     :redefs {#'acp/connect!      (fn [{:keys [on-message dir enclosure]}]
+                                    (swap! calls conj [:connect dir])
+                                    (swap! calls conj [:enclosure enclosure])
+                                    (reset! handler on-message) {:fake true})
               #'acp/new-session!  (fn [_ opts] (swap! calls conj [:new (:meta opts)]) "acp-1")
               #'acp/load-session! (fn [_ id _]
                                     (swap! calls conj [:load id])
@@ -633,6 +652,40 @@
           (is (not-any? #(= :connect (first %)) @calls))
           (is (some #(= :error (:kind %)) (:items (chat/transcript c)))))
         (is (zero? @upped) "no session is looked up or brought up")))))
+
+(deftest a-sessions-chat-runs-in-its-recorded-enclosure-and-records-its-conversation
+  ;; A Session's chat runs in the Enclosure its Session records for it, which the Session's down
+  ;; ends, and its conversation is recorded on the Session [session-enclosure] [session-row].
+  (let [{:keys [calls redefs]} (fake-acp "ok")]
+    (with-redefs-fn redefs
+      (fn []
+        (chat/send! c "hi" [] [])
+        (await-idle c)
+        (is (some #(= [:enclosure chat-enc] %) @calls) "its agent is started in the Session's chat Enclosure")
+        (is (= [[:enclosure {:session "session:nido/x" :project "nido" :instance-id "x"}]
+                [:conversation {:session "session:nido/x" :conversation "acp-1"}]]
+               @recorded)
+            "the Enclosure is the Session's runtime's, and the conversation is recorded on that Session")))))
+
+(deftest a-chat-given-its-own-directory-runs-for-the-operator
+  (let [{:keys [calls redefs]} (fake-acp "ok")]
+    (with-redefs-fn redefs
+      (fn []
+        (chat/send! (assoc c :dir "/the/dir") "hi" [] [])
+        (await-idle c)
+        (is (some #(= [:enclosure nil] %) @calls) "its agent runs in its clutch's operator Enclosure")
+        (is (= [[:conversation {:session nil :conversation "acp-1"}]] @recorded)
+            "its conversation is recorded on the operator, and no Session's Enclosure is opened")))))
+
+(deftest a-conversation-that-cannot-be-recorded-is-not-run
+  (let [{:keys [calls redefs]} (fake-acp "ok")]
+    (with-redefs-fn (assoc redefs #'service-job/*port*
+                           (assoc fake-port :chat-conversation (fn [_] {:answer :unreachable :cause "down"})))
+      (fn []
+        (chat/send! c "hi" [] [])
+        (await-idle c)
+        (is (some #(= [:close] %) @calls) "the agent it started is stopped")
+        (is (some #(= :error (:kind %)) (:items (chat/transcript c))) "and the start fails as an error")))))
 
 (deftest a-chat-keeping-its-history-shows-it-in-a-later-process-and-after-a-move
   ;; The dashboard's history is the chat's own: kept in its :history-file, read from there by a

@@ -440,13 +440,25 @@
       dir         (->> (into ["sh" "-c" "cd \"$0\" && exec \"$@\"" (str dir)]))
       (seq env)   (->> (into (-> ["env"] (into (apply concat unset)) (into sets)))))))
 
-(defn ^{:malli/schema [:=> [:cat [:sequential :string] [:maybe :string]] :any]}
+(defn ^{:malli/schema [:function [:=> [:cat [:sequential :string] [:maybe :string]] :any]
+                       [:=> [:cat [:sequential :string] [:maybe :string] :map] :any]]}
   exec!
-  "Replace this process with `argv`, run in `dir` (this one's when nil): no new process starts, so
-   it stays in whatever Enclosure this one runs in — a person's terminal hand-off to an agent.
-   Never returns."
-  [argv dir]
-  (process/exec (mapv str (argv-in dir nil argv))))
+  "Replace this process with `argv`, run in `dir` (this one's when nil) — a person's terminal
+   hand-off to an agent. No new process starts, so without `enclosure` it stays in whatever
+   Enclosure this one runs in. With one, `argv` is started inside it, wrapped by its driver since
+   a running process cannot be moved into one, once the recorder port answers that its Owner is
+   durable, and inherits no Job identity of this process's (`no-job-identity`); a recorder that
+   does not answer so throws, and nothing is started. Never returns otherwise."
+  ([argv dir] (process/exec (mapv str (argv-in dir nil argv))))
+  ([argv dir enclosure]
+   (let [rec (recorder-answer :owner (:owner enclosure))]
+     (when-not (= :committed (:recorded rec))
+       (throw (ex-info (str "The Enclosure's Owner is not held by the core, so nothing is started in it: "
+                            (or (some-> (:reason rec) name) (:cause rec)))
+                       {:reason :unowned :recorded rec})))
+     (let [wrapped (enclosure/wrap enclosure (mapv str argv))]
+       (process/exec (mapv str (argv-in dir (merge no-job-identity {enclosure-var (:id enclosure)} (:env wrapped))
+                                        (:argv wrapped))))))))
 
 ;; ── a bounded call ───────────────────────────────────────────────────────────
 

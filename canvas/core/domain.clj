@@ -127,9 +127,16 @@
     {:signature [:=> [:catn [:ws :string] [:state :map]] [:sequential :map]]})
   (Operation session-up-since
     "When the Session whose stream state it is last came up — its first service Job opened after
-     its previous down — or nil: the one reading its row's up time and its chat's metering window
-     are both taken from."
+     its previous down — or nil: the one reading its row's up time is taken from."
     {:signature [:=> [:catn [:state :map]] [:maybe :int]]})
+  (Operation session-chat-enclosure
+    "The Enclosure the Session whose stream state it is runs its chat in now — the one opened after
+     its latest down — or nil [session-enclosure]."
+    {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
+  (Operation session-chat-conversations
+    "The conversations the Session whose stream state it is recorded its chat running since its
+     latest down: those its next down's AccountingRow carries [session-row]."
+    {:signature [:=> [:catn [:state :map]] [:set :string]]})
   (Operation violations
     "Every invariant a state breaks, as data; empty when the state is legal."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})

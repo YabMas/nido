@@ -59,7 +59,8 @@
    version are spoken. A caller starts sessions and prompts them; every notification and every
    request the agent makes of the client arrives at the one handler it supplied."
   (Operation connect!
-    "Start an agent command in a directory, acting for this process's clutch, and initialize it.
+    "Start an agent command in a directory, acting for this process's clutch, inside the Enclosure
+     it is given — else its clutch's operator Enclosure — and initialize it.
      Given a pid file, its pid is kept there while it runs, so a reader of the home sees it running.
      `on-message` receives every notification and agent request."
     {:signature [:=> [:catn [:opts :map]] :map]})

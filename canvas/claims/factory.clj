@@ -98,7 +98,7 @@
   {:about [enclosure/enclosure-container job/JobType] :evidence "round"})
 
 (Claim session-enclosure
-  "A person's chat in a Session runs in an Enclosure owned by the Session, opened as the Session is brought up and ended when the Session goes down; the chat is metered there and is never a Job."
+  "A person's chat in a Session — one the dashboard speaks to over ACP, or the agent `nido work` hands a terminal to, started inside it since the verb cannot be moved — runs in an Enclosure owned by the Session and recorded on it, opened as the chat first starts after the Session is brought up and ended by the reconciler once a down of the Session is committed; the chat is metered from the conversations it records on the Session and is never a Job."
   {:about [enclosure/platform-enclosure job/Owner] :evidence "round"})
 
 (Claim service-jobs
@@ -134,7 +134,7 @@
   {:about [job/core-job] :evidence "round"})
 
 (Claim operator-day-row
-  "The operator chat, which is neither a Job nor a Session, is accounted one AccountingRow per finished UTC day: the collector's :operator-days pass, hourly, reads each conversation run in its clutch's operator directory that day off its transcripts and commits that day's row as one keyed command, which the core refuses for a day not yet over or one already accounted; it looks back seven days."
+  "The operator chat, which is neither a Job nor a Session, is accounted one AccountingRow per finished UTC day: the collector's :operator-days pass, hourly, reads each conversation the chats run in its clutch's operator Enclosure recorded on its operator, as it ran in its clutch's operator directory that day, off its transcripts and commits that day's row as one keyed command, which the core refuses for a day not yet over or one already accounted; it looks back seven days."
   {:about [job/core-job] :evidence "round"})
 
 (Claim status-agrees-with-machine

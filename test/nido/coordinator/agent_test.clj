@@ -16,6 +16,7 @@
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.core.client :as client]
+   [nido.core.domain :as domain]
    [nido.executor.registry :as registry]
    [nido.review.launch :as launch]))
 
@@ -627,3 +628,36 @@
   (with-home [tmp "r-svc2"]
     (is (= {:answer :core-refused :reason :not-a-session}
            (agent/commit-session-down! {:session (client/session-key "nido" "nobody")})))))
+
+;; ── a chat's Enclosure and conversations ─────────────────────────────────────
+
+(deftest a-sessions-chat-enclosure-is-recorded-once-per-bring-up
+  (with-home [tmp "r-chat"]
+    (let [k     (client/session-key "nido" "inst-c")
+          opts  {:session k :project "nido" :instance-id "inst-c"}
+          opened (agent/open-chat-enclosure! opts)
+          enc    (:enclosure opened)]
+      (is (= :opened (:answer opened)))
+      (is (= [{:kind :session :id k} :session] [(:owner enc) (:class enc)])
+          "a :session Enclosure owned by the Session, which is recorded before it")
+      (is (= enc (:enclosure (agent/open-chat-enclosure! opts)))
+          "every chat start until the next down runs in that one")
+      (is (= {:answer :committed :session k} (agent/commit-session-down! {:session k})))
+      (let [next-up (:enclosure (agent/open-chat-enclosure! opts))]
+        (is (some? next-up))
+        (is (not= (:id enc) (:id next-up)) "after a down the next chat start opens one of its own"))
+      (is (= 2 (count (get-in (client/state k) [:state :chat-enclosures])))
+          "each recorded on the Session, so the reaper ends the one the down was committed after"))))
+
+(deftest a-chats-conversation-is-recorded-on-its-session-or-its-operator
+  (with-home [tmp "r-chat-conv"]
+    (let [k (client/session-key "nido" "inst-d")]
+      (agent/open-chat-enclosure! {:session k :project "nido" :instance-id "inst-d"})
+      (is (= {:answer :recorded} (agent/record-chat-conversation! {:session k :conversation "conv-s"})))
+      (is (= #{"conv-s"} (domain/session-chat-conversations (:state (client/state k)))))
+      (agent/commit-session-down! {:session k})
+      (is (= #{} (domain/session-chat-conversations (:state (client/state k))))
+          "a down's row has carried it: the next is metered from what is recorded after it")
+      (is (= {:answer :recorded} (agent/record-chat-conversation! {:conversation "conv-op"})))
+      (is (contains? (get-in (client/state (client/operator-key)) [:state :chat-conversations]) "conv-op")
+          "a chat run for no Session records its conversation on its clutch's operator"))))

@@ -12,8 +12,9 @@
    HIDES that the operator is a stream of the core's — opened here if it never was — and that a
    day's row is one keyed command, so a day committed twice keeps one row."
   (Operation accounted
-    "The UTC days whose operator row the core holds, or why they could not be read."
-    {:signature [:=> [:catn] [:or [:map {:closed true} [:days [:set :string]]]
+    "The UTC days whose operator row the core holds and the conversations the chats run in its
+     operator Enclosure recorded, or why they could not be read."
+    {:signature [:=> [:catn] [:or [:map {:closed true} [:days [:set :string]] [:conversations [:set :string]]]
                               [:map {:closed true} [:unreadable :string]]]]
      :delegates [client/state]})
   (Operation account!

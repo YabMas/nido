@@ -711,3 +711,41 @@
   (let [o (client/command! session (str "down/" session "/" (random-uuid))
                            (cond-> {:command :commit-session-down} measured (assoc :measured measured)))]
     (or (not-reached o) {:answer :committed :session session})))
+
+;; ── a chat's Enclosure and conversations ─────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map] [:or [:map {:closed true} [:answer [:= :opened]] [:enclosure :map]]
+                                       [:map {:closed true} [:answer [:= :core-refused]] [:reason :keyword]]
+                                       [:map {:closed true} [:answer [:= :unreachable]] [:cause :string]]]]}
+  open-chat-enclosure!
+  "The Enclosure Session `(:session opts)`'s chat runs in until its next down [session-enclosure]:
+   the one recorded on the Session since its latest down, else a :session Enclosure owned by the
+   Session, made and recorded on it now — the Session recorded first, as `open-handed!` records it
+   (`opts` :project and :instance-id). The reaper ends it once a down of the Session is committed.
+   Answers, a value and never thrown, :opened with the Enclosure, the core's refusal, or that it
+   was not reached."
+  [{:keys [session] :as opts}]
+  (or (not-reached (open-session! opts))
+      (let [enc (enclosure/make {:kind :session :id session} :session {})
+            o   (client/command! session (str "chat-enclosure/" session "/" (:id enc))
+                                 {:command :open-chat-enclosure :enclosure enc})]
+        (if (= :chat-enclosure-open (get-in o [:refused :reason]))
+          ;; one recorded since the latest down stands: the chat runs in that one
+          {:answer :opened :enclosure (get-in o [:refused :enclosure])}
+          (or (not-reached o) {:answer :opened :enclosure enc})))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:or [:map {:closed true} [:answer [:= :recorded]]]
+                                       [:map {:closed true} [:answer [:= :core-refused]] [:reason :keyword]]
+                                       [:map {:closed true} [:answer [:= :unreachable]] [:cause :string]]]]}
+  record-chat-conversation!
+  "Record that a chat runs conversation `(:conversation opts)` — the conversation id its agent
+   keeps its transcript under — on the Session `(:session opts)` names, else on its clutch's
+   operator, recorded first if it is not yet: the conversations a Session's row, or an operator
+   day's, is metered from [session-row] [operator-day-row]. Answers, a value and never thrown,
+   :recorded, the core's refusal, or that it was not reached."
+  [{:keys [session conversation]}]
+  (let [k (or session (client/operator-key))]
+    (or (when-not session (not-reached (client/open-operator!)))
+        (not-reached (client/command! k (str "chat-conversation/" k "/" conversation "/" (random-uuid))
+                                      {:command :record-chat-conversation :conversation (str conversation)}))
+        {:answer :recorded})))

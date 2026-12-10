@@ -136,3 +136,43 @@
         (is (nil? refused) "the core takes it")
         (is (= :cancelled (get-in s' [:jobs "pg" :status])) "its one terminal state")
         (is (empty? (reap s')) "and nothing more is owed")))))
+
+(defn- chat-enc [id]
+  {:id id :owner {:kind :session :id session-k} :class :session :driver :darwin :caps {} :capabilities {}})
+
+(deftest a-sessions-chat-enclosure-is-ended-once-a-down-of-its-session-is-committed
+  ;; A Session's chat runs in the Enclosure recorded on the Session, ended by the reaper from
+  ;; committed state once a down of the Session is committed [session-enclosure] [reap-converges].
+  (let [up   (-> d/empty-state
+                 (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                 (step! {:command :open-chat-enclosure :enclosure (chat-enc "chat-a") :now 1000}))
+        reap (fn [st ends]
+               (let [ended (atom []) n (atom 0)]
+                 (reconcile/reap! {:states (constantly {session-k st}) :submit (fn [_] nil)
+                                   :alive? (constantly false) :live (constantly {:live #{"chat-a" "chat-b"}})
+                                   :end! (fn [id] (swap! ended conj id) (nth ends (min (dec (count ends)) (dec (swap! n inc)))))
+                                   :retry-ms 1})
+                 @ended))]
+    (testing "while the Session is up its chat runs, and it is the one the Session runs its chat in"
+      (is (empty? (reap up [{:ended true}])))
+      (is (= "chat-a" (:id (d/session-chat-enclosure up))))
+      (is (= :chat-enclosure-open (:reason (nth (d/step up {:command :open-chat-enclosure
+                                                             :enclosure (chat-enc "chat-x") :now 1100}) 2)))
+          "a second one is refused while it stands"))
+    (let [down  (step! up {:command :commit-session-down :now 2000})
+          again (step! down {:command :open-chat-enclosure :enclosure (chat-enc "chat-b") :now 3000})]
+      (is (nil? (d/session-chat-enclosure down)) "a down leaves the Session no chat Enclosure")
+      (is (= ["chat-a" "chat-a"] (reap down [{:ended false :why "members still live"} {:ended true}]))
+          "ended, and ended again until the end is confirmed")
+      (is (= ["chat-a"] (reap again [{:ended true}]))
+          "only the one opened before the down: the next bring-up's chat runs on")
+      (is (= "chat-b" (:id (d/session-chat-enclosure again)))))))
+
+(deftest a-chats-enclosure-is-the-sessions-own
+  (let [st (step! d/empty-state {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})]
+    (is (= :chat-enclosure-not-the-sessions
+           (:reason (nth (d/step st {:command :open-chat-enclosure
+                                     :enclosure (assoc (chat-enc "e") :owner {:kind :operator :id "op"}) :now 1})
+                         2))))
+    (is (= :not-a-session
+           (:reason (nth (d/step d/empty-state {:command :open-chat-enclosure :enclosure (chat-enc "e") :now 1}) 2))))))

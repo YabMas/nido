@@ -28,12 +28,13 @@
   120000)
 
 (defn- open-process
-  "The agent's process, as `{:in OutputStream :out InputStream :destroy fn}`. A seam, so tests can
+  "The agent's process, as `{:in OutputStream :out InputStream :destroy fn}`, started in
+   `:enclosure`, else in its clutch's operator Enclosure. A seam, so tests can
    speak the protocol over pipes. With `:pid-file`, its pid is written there for as long as it
    runs — the record by which a reader of the home (adopt, split) sees an agent still running,
    one its parent's death left behind included — and the file removed once it exits."
-  [{:keys [command dir env pid-file]}]
-  (let [sp  (launch/start-owned! (launch/operator-enclosure)
+  [{:keys [command dir env pid-file enclosure]}]
+  (let [sp  (launch/start-owned! (or enclosure (launch/operator-enclosure))
                                  ;; this process's environment is inherited; only the clutch and `env` are added
                                  (launch/argv-in dir (merge (clutch/child-env) env) (mapv str command))
                                  {:in :pipe :out :pipe :err :inherit} :enclosure)
@@ -115,8 +116,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   connect!
-  "Start the agent `:command` (a vector) in `:dir` with `:env` added, its pid kept in `:pid-file`
-   while it runs when one is given, and initialize it. Returns the connection. `:on-message`
+  "Start the agent `:command` (a vector) in `:dir` with `:env` added, inside `:enclosure` — an
+   Enclosure whose Owner the core holds — else its clutch's operator Enclosure, its pid kept in
+   `:pid-file` while it runs when one is given, and initialize it. Returns the connection. `:on-message`
    receives every notification and agent request. While `:held?` (a fn of no arguments) answers
    true — the command is waiting to start the agent, as an admission wrapper does — initialize's
    timeout does not run. A connect that throws destroys the process it started."

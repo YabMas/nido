@@ -21,7 +21,8 @@
      :delegates [store/holding-open sample/sample! store/downsample!]})
   (Operation account-operator-days!
     "Account each of the last seven finished UTC days whose operator row the core does not hold:
-     what each conversation run in this clutch's operator directory spent that day. Answers the
+     what each conversation the operator's chats recorded spent that day in this clutch's operator
+     directory. Answers the
      days committed, or why the core could not say which it holds."
     {:signature [:=> [:catn [:now :int]] :any]
      :delegates [operator-day/accounted operator-day/account! sample/dir-conversations]})

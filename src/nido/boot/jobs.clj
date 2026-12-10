@@ -1,35 +1,29 @@
 (ns nido.boot.jobs
   "The job port a composition root binds for the Session band (`nido.session.service-job`): a
-   Session's service Jobs opened, recorded and failed, and its downs committed, through the
-   job-client and the core client. bb.edn's :init installs it, lazily, in every task's process —
-   with the launcher's own ports for an owned process that is no Job's Attempt: the recorder that
+   Session's service Jobs opened, recorded and failed, its chat's Enclosure and a chat's
+   conversations recorded, and its downs committed, through the job-client and the core client.
+   bb.edn's :init installs it, lazily, in every task's process — with the launcher's own ports for an owned process that is no Job's Attempt: the recorder that
    confirms its Owner durable, and its clutch's operator Enclosure (`launcher-ports`)."
   (:require [babashka.fs :as fs]
             [nido.coordinator.agent :as agent]
-            [nido.coordinator.record.accounting :as accounting]
             [nido.core.client :as client]
             [nido.core.domain :as domain]
             [nido.metrology.sample :as sample]))
 
-(defn- up-since
-  "When Session `session` last came up, as its stream records it (`domain/session-up-since`) — the
-   window its chat is metered over at the next down. Nil where the core cannot say."
-  [session]
-  (some-> (:state (client/state session)) domain/session-up-since))
-
 (defn- chat-conversations
-  "What Session `session`'s chat spent in `dirs` since it came up, by conversation, model and kind
-   — what its AccountingRow carries [session-row]: every conversation run there but those a Job's
-   AccountingRow names, which are counted on that row [tokens-only-from-the-store]; none where
-   nothing could be read, or where which conversations are Jobs' could not be."
+  "What Session `session`'s chat spent in `dirs` since its latest down, by conversation, model and
+   kind — what its AccountingRow carries [session-row]: the conversations its chat recorded on it
+   since then (`domain/session-chat-conversations`) and no other, so a headless Job run in the
+   same directories is counted on its own row alone [tokens-only-from-the-store]; none where
+   nothing could be read."
   [session dirs]
   (or (when (seq dirs)
-        (try (let [since (up-since session)
-                   jobs  (accounting/job-conversations (or since 0) (inc (System/currentTimeMillis)))]
-               (when-let [owned (:conversations jobs)]
-                 (apply dissoc
-                        (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs since)
-                        owned)))
+        (try (let [st  (:state (client/state session))
+                   ids (some-> st domain/session-chat-conversations)]
+               (when (seq ids)
+                 (select-keys (sample/dir-conversations (str (fs/path (fs/home) ".claude" "projects")) dirs
+                                                        (:down-at st))
+                              ids)))
              (catch Exception _ nil)))
       {}))
 
@@ -50,6 +44,8 @@
                   (agent/commit-session-down!
                    {:session session
                     :measured {:conversations (chat-conversations session dirs)}}))
+   :chat-enclosure    agent/open-chat-enclosure!
+   :chat-conversation agent/record-chat-conversation!
    :runner      (fn [type] (command-runner type))})
 
 (defn ^{:malli/schema [:=> [:cat] :map]}

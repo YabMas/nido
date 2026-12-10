@@ -319,3 +319,24 @@
   (let [enc (let [p launch/*enclosure*] (if (delay? p) @p p))]
     (is (= :operator (:class enc)))
     (is (= {:kind :operator :id "operator:clutch"} (:owner enc)))))
+
+(deftest a-handoff-into-an-enclosure-starts-its-program-inside-it
+  ;; A running process cannot be moved into an Enclosure: the program it hands its terminal to is
+  ;; started inside it, wrapped by its driver, once its Owner is durable [session-enclosure].
+  (let [enc  (enclosure/make {:kind :session :id "session:nido/i"} :session {})
+        exec (atom nil)]
+    (with-redefs [babashka.process/exec (fn [argv] (reset! exec argv) :replaced)]
+      (binding [launch/*recorder* committed]
+        (launch/exec! ["claude" "--x"] "/wt" enc)
+        (let [argv @exec]
+          (is (some #{(str "NIDO_ENCLOSURE=" (:id enc))} argv) "it carries its Enclosure's id")
+          (is (some #{"NIDO_CORE_JOB"} argv) "and no Job identity of its starter's")
+          (is (= ["claude" "--x"] (take-last 2 argv)) "the program runs last")
+          (is (some #{(first (:argv (enclosure/wrap enc ["claude" "--x"])))} argv)
+              "under its driver's wrap")
+          (is (some #{"/wt"} argv) "run in its directory")))
+      (testing "an Owner the core does not hold starts nothing"
+        (reset! exec nil)
+        (binding [launch/*recorder* {:owner (fn [_] {:recorded :refused :reason :owner-not-held})}]
+          (is (thrown? clojure.lang.ExceptionInfo (launch/exec! ["claude"] "/wt" enc)))
+          (is (nil? @exec)))))))

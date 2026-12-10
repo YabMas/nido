@@ -25,6 +25,11 @@
    conversation again gives the agent its history and leaves the kept transcript as it was, and a
    conversation that cannot be resumed starts fresh beneath the kept history.
 
+   A Session's chat runs in the Enclosure its Session records for it, which the Session's down
+   ends, and each conversation it starts or resumes is recorded on the Session, which meters its
+   tokens from those alone; a chat given its own `:dir` runs in its clutch's operator Enclosure, its
+   conversation recorded on the operator [session-enclosure] [session-row].
+
    The agent runs with permissions skipped, as every nido session does, and is denied the commands
    that push, move main or record a landing: nothing a chat sends lands. A request for permission
    the agent still raises becomes a transcript item, answered with `answer-permission!`.
@@ -44,7 +49,8 @@
             [nido.acp.transcript :as transcript]
             [nido.platform.admission :as admission]
             [nido.platform.core :as core]
-            [nido.session.lifecycle :as lifecycle]))
+            [nido.session.lifecycle :as lifecycle]
+            [nido.session.service-job :as service-job]))
 
 (def ^:private adapter-command
   "The ACP adapter, pinned. `npx` finds it in the npm cache after the first start; the daemon's
@@ -225,6 +231,13 @@
   (cond-> {:claudeCode {:options {:disallowedTools (into denied-tools (:denied chat))}}}
     (:instructions chat) (assoc :systemPrompt {:append (:instructions chat)})))
 
+(defn- session-of
+  "[project instance-id] of the Session whose chat `chat` is — the runtime its session is up on,
+   or would come up on — or nil for a chat given its own `:dir`, which is no Session's."
+  [{:keys [project session dir]}]
+  (when-not dir
+    [project (:instance-id (lifecycle/session-coords session {:project (name project)}))]))
+
 (defn- worktree!
   "Where the chat's agent runs: the chat's `:dir` when it has one — a directory, or a function of
    the chat giving one; giving none fails the start, bringing no session up — else its session's
@@ -299,11 +312,17 @@
            (when-let [cwd (when (or (not load-only?) (read-acp-id chat)) (worktree! chat))]
             (when (or (not load-only?) (resumable-id chat (read-kept chat) cwd))
              (let [owner  (Object.)
+                   ;; A Session's chat runs in the Session's chat Enclosure, and its conversation is
+                   ;; recorded on the Session; any other runs in its clutch's operator Enclosure, its
+                   ;; conversation recorded on the operator [session-enclosure].
+                   of     (session-of chat)
+                   enc    (when of (apply service-job/chat-enclosure of))
                    _      (swap! chats update k assoc :owner owner)
                    ;; The adapter waits for memory inside its wrapper, which marks the wait with
                    ;; this file; initialize's timeout does not run while it is there.
                    wait   (str (fs/path (fs/temp-dir) (str "nido-chat-wait-" (random-uuid))))
                    conn   (try (acp/connect! {:command (admission/wrap-command :agent-run adapter-command) :dir cwd
+                                              :enclosure enc
                                               :env {"NIDO_ADMISSION_WAIT_FILE" wait}
                                               ;; beside its conversation id, so it moves with the chat
                                               :pid-file (str (id-file chat) ".pid")
@@ -347,6 +366,8 @@
                                                      "conversation, and the agent remembers nothing said before.")})
                                 (keep-history! chat))
                               id))]
+               (try (service-job/record-chat-conversation! of acp-id)
+                    (catch Throwable e (acp/close! conn) (throw e)))
                (acp/set-mode! conn acp-id "bypassPermissions")
                ;; A process that exited while it started is no longer the chat's: it is not held.
                (let [[_ after] (swap-vals! chats (fn [m] (if (identical? owner (get-in m [k :owner]))

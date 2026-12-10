@@ -8,6 +8,7 @@
    [nido.boot.intake :as intake]
    [nido.coordinator.daemon.collector :as sut]
    [nido.coordinator.daemon.halt :as halt]
+   [nido.coordinator.record.operator-day :as operator-day]
    [nido.coordinator.record.state :as cstate]
    [nido.metrology.sample :as sample]
    [nido.metrology.store :as store]
@@ -187,3 +188,16 @@
                 (Thread/sleep 200)
                 (is (not (contains? @kinds :agents)))
                 (finally (stop!))))))))))
+
+(deftest an-operator-day-carries-only-its-chats-recorded-conversations
+  ;; A Job run in the operator directory — one still running past midnight among them — is counted
+  ;; on its own row alone; the day's row carries the conversations the operator's chats recorded
+  ;; [operator-day-row] [tokens-only-from-the-store].
+  (let [rows (atom {})
+        now  (.toEpochMilli (java.time.Instant/parse "2026-12-10T12:00:00Z"))]
+    (with-redefs [operator-day/accounted (constantly {:days #{} :conversations #{"op-chat"}})
+                  operator-day/account!  (fn [_ day convs] (swap! rows assoc day convs) {:events [{}]})
+                  sample/dir-conversations (fn [& _] {"op-chat"  {"m" {:input 3}}
+                                                      "job-conv" {"m" {:input 40}}})]
+      (is (= 7 (count (:accounted (sut/account-operator-days! now)))))
+      (is (= #{{"op-chat" {"m" {:input 3}}}} (set (vals @rows)))))))

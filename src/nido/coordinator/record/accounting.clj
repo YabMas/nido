@@ -126,22 +126,3 @@
           {:jobs 0 :sessions 0 :outcomes {} :attempts 0 :queue-ms 0 :starved-ms 0 :held-ms 0
            :running-ms 0 :tokens {} :mem-peak nil :partial false}
           facts))
-
-(defn ^{:malli/schema [:=> [:cat :int :int]
-                       [:or [:map {:closed true} [:conversations [:set :string]]]
-                        [:map {:closed true} [:unreadable :string]]]]}
-  job-conversations
-  "The conversations the AccountingRows of Jobs that ended in [from, to) name — each one counted
-   on its own Job's row — or why they could not be read. A reader metering a Session's chat or an
-   operator day from the transcripts of a directory leaves these out, so a headless Job run in
-   that directory is not counted again as a person's [tokens-only-from-the-store]."
-  [from to]
-  (let [r (rows from to)]
-    (if (:unreadable r)
-      r
-      {:conversations (into #{}
-                            (comp (map :row)
-                                  (remove #(#{:session :operator} (:type %)))
-                                  (mapcat (comp keys :conversations))
-                                  (map str))
-                            (:rows r))})))

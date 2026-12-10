@@ -4,7 +4,9 @@
    [clojure.test :refer [deftest is]]
    [babashka.fs :as fs]
    [nido.session.lifecycle :as lifecycle]
+   [nido.platform.launch :as launch]
    [nido.session.launcher :as launcher]
+   [nido.session.service-job :as service-job]
    [tasks.nido-work :as work]))
 
 (deftest builds-claude-invocation-with-injected-flags
@@ -127,3 +129,35 @@
     (is (= ["--model" "claude-opus-5-5"]
            (->> (:cmd (work/work-cmd* {:claude-bin "claude" :model "claude-opus-5-5"}))
                 (drop-while #(not= % "--model")) (take 2))))))
+
+(deftest the-terminal-handoff-starts-the-agent-in-the-sessions-chat-enclosure
+  ;; `nido work` cannot be moved into an Enclosure, so the agent it hands its terminal to is started
+  ;; inside the Session's chat Enclosure, under a conversation id recorded on the Session first
+  ;; [session-enclosure] [session-row].
+  (let [enc      {:id "nido-enc-session-00000000000000d1" :owner {:kind :session :id "session:brian/brian--x"}
+                  :class :session :driver :darwin :caps {} :capabilities {}}
+        recorded (atom [])
+        handed   (atom nil)]
+    (with-redefs [lifecycle/session-from-cwd (fn [] {:project "brian" :session "fix/x" :worktree "/wt"
+                                                     :instance-id "brian--x"})
+                  lifecycle/session-coords   (fn [_ _] {:wt-path "/wt" :instance-id "brian--x"})
+                  launcher/session-briefing  (fn [_ _ _] "B")
+                  launcher/session-mcp-path  (fn [_ _] "/does/not/exist.json")
+                  launcher/nido-add-dirs     (fn [] [])
+                  launcher/ensure-worktree-baseline! (fn [& _] nil)
+                  service-job/*port* {:session-key (fn [p i] (str "session:" p "/" i))
+                                      :chat-enclosure (fn [o] (swap! recorded conj [:enclosure o])
+                                                        {:answer :opened :enclosure enc})
+                                      :chat-conversation (fn [o] (swap! recorded conj [:conversation o])
+                                                           {:answer :recorded})}
+                  launch/exec! (fn [argv dir e] (reset! handed {:argv argv :dir dir :enclosure e}))]
+      (work/work)
+      (let [{:keys [argv dir enclosure]} @handed
+            conv (second (drop-while #(not= % "--session-id") argv))]
+        (is (= enc enclosure) "handed off inside the Session's chat Enclosure")
+        (is (= "/wt" dir))
+        (is (string? conv) "claude is started under a conversation id")
+        (is (= [[:enclosure {:session "session:brian/brian--x" :project "brian" :instance-id "brian--x"}]
+                [:conversation {:session "session:brian/brian--x" :conversation conv}]]
+               @recorded)
+            "both recorded on the Session before the agent runs")))))

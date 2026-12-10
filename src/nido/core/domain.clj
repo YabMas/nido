@@ -568,6 +568,16 @@
   ;; its next bring-up opens Jobs under it again.
   (assoc state :down-at at))
 
+(defmethod evolve :chat-enclosure-opened [state {:keys [enclosure at]}]
+  ;; Every chat Enclosure the Session opened, kept so the reaper ends each one opened before a
+  ;; down it finds committed [reap-converges].
+  (update state :chat-enclosures (fnil conj []) {:enclosure enclosure :at at}))
+
+(defmethod evolve :chat-conversation-recorded [state {:keys [conversation at]}]
+  ;; conversation id -> when it was last recorded: a chat records its conversation at each start
+  ;; of its agent, so a conversation resumed after a down is recorded after it again.
+  (assoc-in state [:chat-conversations conversation] at))
+
 (defmethod evolve :loop-ended [state {:keys [status at rounds]}]
   (assoc state :loop-end (cond-> {:status status} at (assoc :at at) rounds (assoc :rounds rounds))))
 
@@ -1178,6 +1188,46 @@
     (not (:session-stream state)) (refuse :not-a-session)
     (nil? now)                    (refuse :down-needs-a-clock)
     :else (accept {:event :session-down :at now})))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]}
+  session-chat-enclosure
+  "The Enclosure the Session whose stream state is `state` runs its chat in now: the one opened
+   after its latest down, or nil when none was [session-enclosure]."
+  [state]
+  (let [down (or (:down-at state) 0)]
+    (some (fn [{:keys [enclosure at]}] (when (> at down) enclosure))
+          (rseq (or (:chat-enclosures state) [])))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:set :string]]}
+  session-chat-conversations
+  "The conversations the Session whose stream state is `state` recorded its chat running since its
+   latest down: those its next down's AccountingRow carries [session-row]."
+  [state]
+  (let [down (or (:down-at state) 0)]
+    (into #{} (keep (fn [[id at]] (when (> at down) id))) (:chat-conversations state))))
+
+(defmethod decide :open-chat-enclosure [state {:keys [enclosure now]}]
+  ;; A Session's chat runs in one Enclosure of its own per bring-up, owned by the Session; a second
+  ;; opened before its next down is refused, naming the one that stands.
+  (let [sid (get-in state [:session-stream :id])]
+    (cond
+      (not sid)   (refuse :not-a-session)
+      (nil? now)  (refuse :chat-enclosure-needs-a-clock)
+      (not (and (map? enclosure) (string? (:id enclosure)) (= :session (:class enclosure))
+                (= {:kind :session :id sid} (:owner enclosure))))
+      (refuse :chat-enclosure-not-the-sessions)
+      (session-chat-enclosure state)
+      (refuse :chat-enclosure-open :enclosure (session-chat-enclosure state))
+      :else (accept {:event :chat-enclosure-opened :enclosure enclosure :at now}))))
+
+(defmethod decide :record-chat-conversation [state {:keys [conversation now]}]
+  ;; A chat's conversation, recorded on the Session or the operator it runs for, which is how its
+  ;; tokens are told from a Job's run in the same directory [tokens-only-from-the-store].
+  (cond
+    (not (or (:session-stream state) (:operator-stream state))) (refuse :not-a-chat-owner)
+    (nil? now)                                    (refuse :chat-conversation-needs-a-clock)
+    (not (and (string? conversation) (seq conversation))) (refuse :chat-conversation-needs-an-id)
+    :else (accept {:event :chat-conversation-recorded :conversation conversation :at now})))
 
 (defmethod decide :append-record [state {:keys [record after]}]
   (let [n (record-count state)]
@@ -2537,8 +2587,8 @@
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :int]]}
   session-up-since
   "When the Session whose stream state is `state` last came up: the first of its service Jobs
-   opened after its previous down; nil when none was. The one reading both its row's up time and
-   the window its chat is metered over are taken from."
+   opened after its previous down; nil when none was. The one reading its row's up time is taken
+   from."
   [state]
   (let [prev (or (:down-at state) 0)
         opened (keep #(let [at (get-in % [:machine :opened-at])] (when (and at (> at prev)) at))
@@ -2619,14 +2669,17 @@
 
 (def session-commands
   "The commands a Session's stream admits: its service Jobs opened, their Attempts recorded and
-   ended, and its downs — and its opening again, which it refuses as already recorded."
-  #{:open-session :open-job :record-attempt :record-outcome :commit-session-down})
+   ended, its chat's Enclosure and conversations recorded, and its downs — and its opening again,
+   which it refuses as already recorded."
+  #{:open-session :open-job :record-attempt :record-outcome :commit-session-down
+    :open-chat-enclosure :record-chat-conversation})
 
 (def operator-commands
   "The commands a clutch's operator stream admits: its opening, the Jobs a person's verb opens
-   under it — each admitted, starved or expired by the dispatcher, its Attempt recorded and ended."
+   under it — each admitted, starved or expired by the dispatcher, its Attempt recorded and ended —
+   the conversations of the chats run in its Enclosure, and its days' rows."
   #{:open-operator :open-job :admit-job :starve-job :expire-job :record-attempt :record-stuck
-    :record-waiting :record-outcome :account-operator-day})
+    :record-waiting :record-outcome :account-operator-day :record-chat-conversation})
 
 (defn- not-on-a-unit-of-work
   "Why `command` is refused on UnitOfWork state `state`, or nil when it admits it."

@@ -48,9 +48,10 @@
    for a caller running in no Job, by the Owner it names (the workstream it acts for, or its
    clutch's :operator Owner). Or open a Job whose Attempt is started where it is handed — a
    Session's service Job — and answer once the core admits it. Or commit a Session's down for the
-   program bringing it down, before that program stops any of its service processes. What callers
+   program bringing it down, before that program stops any of its service processes. Or record
+   the Enclosure a Session's chat runs in, and the conversation a chat runs. What callers
    depend on is the public vars of nido.coordinator.agent that its requirers in src/ use: these
-   three, the recorder ports and operator Enclosure a process outside the core binds
+   five, the recorder ports and operator Enclosure a process outside the core binds
    platform-launch to, a finished call's log, the registry's answers and the budget vocabulary.
 
    HIDES how a caller outside the core opens a Job and has the core admit it, which executor runs
@@ -114,6 +115,25 @@
      composition-root program bringing it down, which stops none of the Session's service
      processes before this answers :committed [service-launch-unawaited]; answered as a value."
     {:signature [:=> [:catn [:opts :map]] DownCommitted]})
+  (Operation open-chat-enclosure!
+    "The Enclosure a Session's chat runs in until its next down [session-enclosure]: the one
+     recorded on the Session since its latest down, else a :session Enclosure owned by the Session,
+     made and recorded on it now, the Session recorded first; the reaper ends it once a down of the
+     Session is committed. Answered as a value: the Enclosure, the core's refusal, or that it was
+     not reached."
+    {:signature [:=> [:catn [:opts :map]]
+                 [:or [:map {:closed true} [:answer [:= :opened]] [:enclosure :map]]
+                  [:map {:closed true} [:answer [:= :core-refused]] [:reason :keyword]]
+                  [:map {:closed true} [:answer [:= :unreachable]] [:cause :string]]]]})
+  (Operation record-chat-conversation!
+    "Record a chat's conversation on the Session it runs for, else on its clutch's operator: the
+     conversations a Session's row, or an operator day's, is metered from [session-row]
+     [operator-day-row]. Answered as a value: recorded, the core's refusal, or that it was not
+     reached."
+    {:signature [:=> [:catn [:opts :map]]
+                 [:or [:map {:closed true} [:answer [:= :recorded]]]
+                  [:map {:closed true} [:answer [:= :core-refused]] [:reason :keyword]]
+                  [:map {:closed true} [:answer [:= :unreachable]] [:cause :string]]]]})
   (Operation read-log
     "A call's log read again, by the adapter of the agent that wrote it, as its report — nil for
      the agent a call that names none runs on."
