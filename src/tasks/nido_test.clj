@@ -218,8 +218,10 @@
    unit and the time it is ended at, and what its memory admission sets: the lease the turn runs under, and the file that says
    it waits. Code reads the workstream it serves from it, so a suite run inside a turn would find a
    real one where a test expects none — and a test's own wrapped launch would mark the real run
-   waiting for memory."
-  ["NIDO_CORE_WS" "NIDO_CORE_JOB" "NIDO_CORE_UNIT" "NIDO_CORE_DEADLINE" "NIDO_ADMISSION_LEASE" "NIDO_ADMISSION_WAIT_FILE"])
+   waiting for memory. And the mark a landing's Job sets: the suite a landing runs is inside it, and
+   a test of `nido:land` would read itself already landing."
+  ["NIDO_CORE_WS" "NIDO_CORE_JOB" "NIDO_CORE_UNIT" "NIDO_CORE_DEADLINE" "NIDO_ADMISSION_LEASE" "NIDO_ADMISSION_WAIT_FILE"
+   "NIDO_LANDING_JOB"])
 
 (defn- suite-env
   "The whole environment a child of the suite in `machine` runs in: this process's, without the
