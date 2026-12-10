@@ -49,7 +49,7 @@
   {:about [lib/murmur-engine lib/murmur-vocab] :evidence "round"})
 
 (Claim definitions-hashed-from-declarations
-  "Every relation's definition hash is the SHA-256 of its whole canonical declaration in the vocabulary, never of code: everything the vocabulary declares of it, with each function named by qualified symbol and each relation it reads standing as that relation's hash, so a base relation's hash enters every hash that reads it; an anonymous function in a declaration is refused. Its materialization policy, declared apart, is no part of it. A changed hash rebuilds that relation and what reads it, and nothing else; a change to the code behind a named function moves no hash unless its declared :version moves with it."
+  "Every relation's definition hash is the SHA-256 of its whole canonical declaration in the vocabulary, never of code: everything the vocabulary declares of it, with each function named by qualified symbol and each relation it reads standing as that relation's hash, so a base relation's hash enters every hash that reads it; an anonymous function in a declaration is refused. Its materialization policy, declared apart, is no part of it. A derived relation whose hash changed is rebuilt, with what reads it and nothing else; a base relation whose hash changed is taken up only by a cold start, which folds the log again under it; a change to the code behind a named function moves no hash unless its declared :version moves with it."
   {:about [lib/murmur-vocab lib/murmur-store] :evidence "round"})
 
 (Claim traces-are-group-level
@@ -61,15 +61,15 @@
   {:about [lib/murmur-vocab lib/murmur-engine] :evidence "round"})
 
 (Claim materialization-declared-apart
-  "Each derived relation's policy is declared apart from the vocabulary and never changes a definition hash: :eager groups are maintained at every step, :lazy groups are filled on first read and evictable, and :none is computed on read and never kept; a lazy group absent from the materialization is unknown and computed when read, never read as empty."
+  "Each derived relation's policy is declared apart from the vocabulary and never changes a definition hash: :eager groups, and every group of a relation another relation reads whatever its policy, are maintained at every step; on a relation nothing reads, :lazy groups are filled on first read and evictable by group count, and :none is computed on read and never kept; a lazy group absent from the materialization is unknown and computed when read, never read as empty."
   {:about [lib/murmur-store] :evidence "round"})
 
 (Claim snapshots-and-blue-green
-  "Snapshots are plain data keyed by the vocabulary's definition hashes, base relations' included, and position, written and read by the library with no eval. A cold start loads the newest snapshot whose hashes match and folds only the log after it; a relation whose hash changed is rebuilt beside the old one, which keeps serving, folding the log as one batch and catching up before the two are swapped atomically."
+  "Snapshots are plain data keyed by the vocabulary's definition hashes, base relations' included, and position, written and read by the library with no eval, and written only when they read back holding every value as the engine holds it — a state that would come back merely = to it is refused before anything is written, naming its relations. A cold start loads the newest snapshot whose hashes all match and folds only the log after it as one batch, and steps as the engine that wrote it would; a derived relation whose hash changed in a running engine is rebuilt beside the old one, which keeps serving, computed whole from the state the engine held and caught up before the two are swapped atomically; a base relation whose hash changed is refused there and needs a cold start."
   {:about [lib/murmur-store] :evidence "round"})
 
 (Claim subscription-contract
-  "A subscription answers a snapshot at a position, then the deltas of each step that changed its slice stamped with that step's position, and progress markers between; it resumes from any position within retained history and otherwise sends a fresh snapshot; every N steps it sends the digest of the subscribed set, and a client whose view disagrees resyncs. Snapshot builds are bounded and identical subscriptions coalesced; a subscriber whose bounded queue fills is cut off with the position to resume from."
+  "A subscription answers a snapshot at a position, then the deltas of each step that changed its slice stamped with that step's position, and progress markers between; it resumes from any position within retained history and otherwise sends a fresh snapshot; every N steps it sends the digest of the subscribed set, and a client whose view disagrees resyncs. Snapshot builds are bounded, and identical snapshot builds — same relation, slice, position and definition hash — are coalesced into one; live subscriptions are served each apart; a subscriber whose bounded queue fills is cut off with the position to resume from."
   {:about [lib/murmur-serve lib/murmur-client] :evidence "round"})
 
 (Claim client-is-portable
