@@ -91,7 +91,7 @@ v0.1 does not share structure between operators (relic's prefix identity); each 
 - A trace is kept per derived group: `{:reads {[relation by-attrs values] position} :def <definition hash> :changed-at p :verified-at p}`, each position the one at which that slice last moved.
 - It records exactly what invalidation needs. A group is stale when any slice it read has a newer position, or its definition hash changed.
 - **Early cutoff.** If a recomputation's output is equal to the previous output, `changed-at` doesn't move, and nothing downstream runs (Salsa's backdating; Clara's converted-value check).
-- **Why.** `(explain engine rel key)` re-runs that group's derivation with read-recording on and returns the rows of each input slice it was handed — a slice handed to a derivation counts as read. This is cheap because groups are bounded. Per-tuple support is reserved as an opt-in (`:support true`); v0.1 does not build it and refuses a declaration that asks for it.
+- **Why.** `(explain engine rel key)` re-runs that group's derivation with read-recording on and returns the rows of each input slice it was handed — a slice handed to a derivation counts as read — and, for a relation with a tier, the tier's rows in the group under `:murmur/tier`: building found that the trace records the tier as read (a move of it makes the group stale) while explain left it out, so a reader could not see what withheld a broadcast. No read may take that name. This is cheap because groups are bounded. Per-tuple support is reserved as an opt-in (`:support true`); v0.1 does not build it and refuses a declaration that asks for it.
 
 ### 3.4 Maintenance step
 

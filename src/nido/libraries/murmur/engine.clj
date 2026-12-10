@@ -257,10 +257,13 @@
 (defn- compute-group
   "The group `gkey` of `rel` computed whole from the slices it reads now: `{:group g :exists? b}`,
    where `g` holds its :out (and, for a fold, its accumulator) but no trace yet. `record` is called
-   with each read's name and rows as the derivation is handed them."
-  [vocab state rel {:keys [kind compute fold group] :as plan} gkey record]
+   with each read's name and rows as the derivation is handed them, and — for a relation with a
+   tier, whose slice the group's trace records as read too (`trace-reads`) — with :murmur/tier and
+   the tier's rows in the group, which decided whether a :broadcast read was withheld."
+  [vocab state rel {:keys [kind compute fold group tier] :as plan} gkey record]
   (let [rs (group-reads vocab state rel plan gkey)
-        ex (exists? plan rs)]
+        ex (exists? plan rs)
+        _ (when tier (record :murmur/tier (slice state tier (get-in vocab [:plans tier :group]) gkey)))]
     {:reads rs
      :exists? ex
      :group

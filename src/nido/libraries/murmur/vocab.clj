@@ -190,6 +190,9 @@
     (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes, each named once")))
   (when-not (attrs? group)
     (refuse :shape rel (str rel "'s :group " group " is not a vector of attributes, each named once")))
+  ;; Explain answers each read's rows by its name, and a tier's under :murmur/tier.
+  (when (contains? reads :murmur/tier)
+    (refuse :shape rel (str rel " names a read :murmur/tier, the name explain gives a relation's tier")))
   (doseq [[n {:keys [by on]}] reads
           [what v] [[":by" by] [":on" on]]]
     (when-not (attrs? v)

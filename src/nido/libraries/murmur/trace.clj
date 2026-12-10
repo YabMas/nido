@@ -53,7 +53,8 @@
 (defn ^{:malli/schema [:=> [:cat :any :keyword :any] ExplainResult]}
   explain
   "Why the derived row at row key `k` of `rel` holds: the rows of each input slice its group's
-   derivation read, at the engine's position — re-running that one group with its reads recorded.
+   derivation read, and of its tier under :murmur/tier — every slice its trace records — at the
+   engine's position, re-running that one group with its reads recorded.
    Answers that no row holds at the key, or the failure re-running the group met."
   [engine rel k]
   (let [{:keys [pin locate rerun]} (:explain engine)

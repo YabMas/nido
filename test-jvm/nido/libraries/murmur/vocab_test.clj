@@ -105,6 +105,10 @@
            (refusal {:base base :derived {:c {:group-by {:from :unit :by [:project :project] :agg {:n :count}}}}})))))
 
 (deftest other-definition-time-refusals
+  (is (= {:refused :shape :rel :f}
+         (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn `fns/summary
+                                            :reads {:murmur/tier {:rel :unit :bounded 1}}}}}))
+      "a read may not take the name explain gives a tier")
   (is (= {:refused :anonymous-fn :rel :f}
          (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn (fn [_ _] []) :reads {:u {:rel :unit :bounded 1}}}}})))
   (is (= {:refused :unresolved-fn :rel :f}

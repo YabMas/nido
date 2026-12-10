@@ -168,11 +168,22 @@
 (deftest explain-and-staleness
   (let [w (fresh)]
     (tx! w (unit "a" "p" false) (ask "a" 1 true 2) (main "p" 3))
-    (testing "explain answers the rows of each slice the group's derivation read"
+    (testing "explain answers the rows of each slice the group's derivation read, its tier's included"
       (is (= {:ok {:unit {["a"] {:s "a" :project "p" :closed false}}
                    :asks {["a" 1] {:s "a" :id 1 :v 2}}
-                   :main {["p"] {:project "p" :rev 3}}}}
-             (trace/explain (:engine w) :standing ["a"]))))
+                   :main {["p"] {:project "p" :rev 3}}
+                   :murmur/tier {}}}
+             (trace/explain (:engine w) :standing ["a"]))
+          "a hot group: its tier holds no row, and it was handed the broadcast")
+      (tx! w (unit "b" "p" true))
+      (is (= {:ok {:unit {["b"] {:s "b" :project "p" :closed true}}
+                   :asks {}
+                   :murmur/tier {["b"] {:s "b" :project "p" :closed true}}}}
+             (trace/explain (:engine w) :standing ["b"]))
+          "a cold group: the tier row that withheld the broadcast")
+      (is (= (set (keys (:reads (:trace (group w :standing ["b"])))))
+             #{[:unit [:s] ["b"]] [:open-asks [:s] ["b"]] [:closed [:s] ["b"]]})
+          "every slice the trace records, and no other, is one explain answers"))
     (testing "that no row holds at a key"
       (is (= {:absent ["z"]} (trace/explain (:engine w) :standing ["z"]))))
     (testing "a group is stale exactly when a slice it read moved past its trace"
