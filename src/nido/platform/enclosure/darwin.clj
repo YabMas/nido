@@ -5,7 +5,8 @@
    Each member carries NIDO_ENCLOSURE=<id> in its environment, and the launcher starts it in a
    process group of its own. Membership is the env-tagged processes (`ps -E` shows the tag for a
    binary that is not Apple's) united with their process groups and every descendant by the parent
-   chain, because an Apple platform binary hides its environment. A cap is enforced by the
+   chain, because an Apple platform binary hides its environment — stopping at another
+   Enclosure's member and all under it (`members-of`). A cap is enforced by the
    launcher's watchdog, which samples the Enclosure and ends it past its cap; a :job process runs
    at background priority, `taskpolicy -b` in front of its argv, on macOS only: on a Linux host whose
    systemd driver declined, this driver is the fallback, runs no macOS-only command and sets no
@@ -73,17 +74,24 @@
 
 (defn- members-of
   "The pids of `procs` in Enclosure `id`: those tagged with it, every process sharing a tagged
-   one's process group, and every descendant of either."
+   one's process group, and every descendant of either — stopping at every process in another
+   Enclosure, with all under it: one tagged with another's id, or one that shows no tag in the
+   process group of one that is (an Apple binary of it), never one of this Enclosure's own groups.
+   A Job opened from inside this one, or a Session's service started under it, is its own
+   Enclosure's member alone [nested-work-runs-on-its-allocation]; an untagged helper is this one's."
   [procs id]
   (let [tagged  (filter #(= id (:tag %)) procs)
         groups  (set (map :pgid tagged))
+        others  (into #{} (comp (filter #(and (:tag %) (not= id (:tag %)))) (map :pgid) (remove groups))
+                      procs)
+        other?  #(if (:tag %) (not= id (:tag %)) (contains? others (:pgid %)))
         seed    (into (set (map :pid tagged))
-                      (comp (filter #(groups (:pgid %))) (map :pid))
+                      (comp (filter #(and (groups (:pgid %)) (not (other? %)))) (map :pid))
                       procs)
         kids    (group-by :ppid procs)]
     (loop [found seed, frontier (vec seed)]
       (if-let [p (peek frontier)]
-        (let [new (remove found (map :pid (get kids p)))]
+        (let [new (->> (get kids p) (remove other?) (map :pid) (remove found))]
           (recur (into found new) (into (pop frontier) new)))
         (vec (sort found))))))
 

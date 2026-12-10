@@ -24,11 +24,13 @@
    [nido.platform.admission :as admission]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.host :as host]
    [nido.platform.launch :as launch]
    [nido.platform.process :as proc]
    [nido.session.engine :as engine]
    [nido.session.lifecycle :as lifecycle]
+   [nido.session.service-job :as service-job]
    [nido.session.state :as state]))
 
 ;; ---------------------------------------------------------------------------
@@ -508,30 +510,32 @@
   "How long one sample may run before it is ended and reads as broken."
   (* 60 60 1000))
 
-(defn- run-sampled!
-  "Run `argv` in `dir` to its end, sampling its tree. Answers `{:peak-bytes :exit :ms}`; an exit
-   outside `ok-exits` (default #{0}) is a broken sample and throws. With `wrapped?`, `argv` is an
-   admission wrapper's: only what it runs under its own lease is sampled, never the wrapper itself."
-  [argv dir & {:keys [ok-exits wrapped?] :or {ok-exits #{0}}}]
-  (let [t0    (System/currentTimeMillis)
-        h     (promise)
-        r     (future (launch/call! (mapv str argv) {:dir (str dir) :timeout-ms sample-timeout-ms
-                                                     :on-start #(deliver h %)}))
-        ^java.lang.ProcessHandle ph (deref h 60000 nil)
-        _     (when-not ph
-                (throw (ex-info (str (first argv) " could not be started: " (:message @r)) {:argv argv})))
-        pid   (.pid ph)
-        roots (if wrapped?
-                #(into [] (map (fn [^java.lang.ProcessHandle c] (.pid c)))
-                       (iterator-seq (.iterator (.children ph))))
-                (constantly [pid]))
-        ;; The wrapper holds the job's lease: that one is the sample's own.
-        own?  (if wrapped? #(= pid (:holder %)) (constantly false))
-        peak  (sampling roots own? #(realized? r))
-        {:keys [exit err timed-out]} @r
-        exit  (if timed-out :timed-out exit)]
+(defn- run-job-sampled!
+  "Run `argv` in `dir` to its end as the Job `run` — a job port's runner, (fn [argv {:dir
+   :timeout-ms :caps :on-start}]) — opens it, in a :job Enclosure of its own with `caps` over its
+   class's [jobs-by-type], sampling that Enclosure's memory as it runs: its peak, where the driver
+   keeps one, else the most its members held at a sample. Answers `{:peak-bytes :exit :ms}`; an
+   exit outside `ok-exits` is a broken sample and throws, as does no runner bound."
+  [run argv dir & {:keys [ok-exits caps] :or {ok-exits #{0}}}]
+  (let [run   (or run
+                  (throw (ex-info "nido bench: no job port is bound, so the sample cannot run as its Job" {:argv argv})))
+        t0    (System/currentTimeMillis)
+        enc   (promise)
+        r     (future (run (mapv str argv) (cond-> {:dir (str dir) :timeout-ms sample-timeout-ms
+                                                    :on-start #(deliver enc (:enclosure %))}
+                                             caps (assoc :caps caps))))
+        reading (fn [id] (let [u (:usage (try (enclosure/sample launch/call! id) (catch Throwable _ nil)))]
+                           (max (or (get-in u [:mem-peak :value]) 0) (or (get-in u [:mem-bytes :value]) 0))))
+        peak  (loop [peak 0]
+                (let [id   (deref enc 100 nil)
+                      peak (if id (max peak (reading id)) peak)]
+                  (if (realized? r)
+                    peak
+                    (do (Thread/sleep (long sample-ms)) (recur peak)))))
+        {:keys [exit err timed-out not-started message]} @r
+        exit  (cond timed-out :timed-out not-started :not-started :else exit)]
     (when-not (ok-exits exit)
-      (throw (ex-info (str (str/join " " (take 4 argv)) "… exited " exit ": " (str/trim (str err)))
+      (throw (ex-info (str (str/join " " (take 4 argv)) "… exited " exit ": " (str/trim (str (or message err))))
                       {:argv argv :exit exit})))
     {:peak-bytes peak :exit exit :ms (- (System/currentTimeMillis) t0)}))
 
@@ -550,20 +554,21 @@
    {:bench (str "fukan check over nido's canvas (" nido-dir ")")
     :run   (fn []
              (let [{:keys [cmd src spec-dirs]} (design/design-of "nido" nido-dir)]
-               ;; A fukan reading like any nido starts, so it waits for memory under its lease; check
-               ;; exits 1 when the code does not stand the declaration up — a reading all the same.
-               (run-sampled! (admission/wrap-command
-                              :fukan (vec (concat cmd ["check" "--src" src "--spec-dirs" (str/join "," spec-dirs)])))
-                             nido-dir :ok-exits #{0 1} :wrapped? true)))}
+               ;; A fukan reading like any nido starts — a :fukan-check Job in its capped
+               ;; Enclosure; check exits 1 when the code does not stand the declaration up — a
+               ;; reading all the same.
+               (run-job-sampled! design/*runner*
+                                 (vec (concat cmd ["check" "--src" src "--spec-dirs" (str/join "," spec-dirs)]))
+                                 nido-dir :ok-exits #{0 1} :caps design/fukan-caps)))}
 
    :agent-run
    {:bench (str "claude -p over nido's checkout, reading two files with its tools")
     :run   (fn []
-             ;; An agent session like any nido starts, so it waits for memory under its lease.
-             (run-sampled! (admission/wrap-command
-                            :agent-run ["claude" "-p" agent-prompt "--output-format" "json"
-                                        "--setting-sources" "user,project" "--dangerously-skip-permissions"])
-                           nido-dir :wrapped? true))}
+             ;; An agent run like any nido starts: a Job of its own in its :job Enclosure.
+             (run-job-sampled! (service-job/command-runner :agent-run)
+                               ["claude" "-p" agent-prompt "--output-format" "json"
+                                "--setting-sources" "user,project" "--dangerously-skip-permissions"]
+                               nido-dir))}
 
    :session-start
    {:bench (str "nido:session:up of " session-project "/" session-name

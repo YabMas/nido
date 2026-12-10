@@ -63,7 +63,8 @@
   "The Enclosure this process runs in when it was started inside none, bound by its composition
    root — bb.edn's :init for a verb, the dashboard and the intake host, the core's -main for the
    core — to its clutch's operator Enclosure, or to a delay of it made on first use: every bounded
-   call the process makes runs inside it [bounded-call-in-caller-enclosure]. A process started
+   call the process makes runs inside it [bounded-call-in-caller-enclosure], once the recorder
+   port has answered its Owner durable, and is refused until it has [owned-before-it-exists]. A process started
    inside an Enclosure — by this launcher, or by a bounded call made in one — runs in that one
    whatever this holds (`inherited-enclosure`). nil until bound, which a bounded call reads as no
    Enclosure: it refuses, unless the process is the desk on a machine that holds no clutch
@@ -537,12 +538,42 @@
   []
   (not-empty (System/getenv enclosure-var)))
 
+(defonce ^:private owners-confirmed
+  ;; #{[recorder owner]}: the Owners of a bound Enclosure the recorder port answered durable — an
+  ;; Owner once durable stays so, so each is asked once per recorder and process.
+  (atom #{}))
+
+(def ^:private ^:dynamic *confirming*
+  ;; Whether this thread is inside the recorder port's answer for a bound Enclosure's Owner: a
+  ;; bounded call the answer itself makes — the store read that establishes it — is not asked
+  ;; about again.
+  false)
+
+(defn- owner-durable
+  "nil when the recorder port answers `enc`'s Owner durable, else why not
+   [owned-before-it-exists]: an Enclosure bound by a composition root authorizes a bounded call
+   only once its Owner is, never by being bound."
+  [enc]
+  (let [r   *recorder*
+        r   (try (if (delay? r) @r r) (catch Throwable _ nil))
+        k   [(System/identityHashCode r) (:owner enc)]]
+    (when-not (or *confirming* (contains? @owners-confirmed k))
+      (let [rec (binding [*confirming* true] (recorder-answer :owner (:owner enc)))]
+        (if (= :committed (:recorded rec))
+          (do (swap! owners-confirmed conj k) nil)
+          (str "this process's Enclosure's Owner is not confirmed durable in the core store: "
+               (case (:recorded rec)
+                 :refused (str "the core refused it, " (some-> (:reason rec) name))
+                 :unreachable (str "the core could not be reached, " (:cause rec))
+                 (pr-str rec))))))))
+
 (defn- placement
   "Where a bounded call this process makes runs: inside the Enclosure the process was started in
    ({:env} carrying its id, nothing to wrap — what the process starts is in it already); inside
    the one its composition root bound (`*enclosure*`), {:enclosure}, each call wrapped into it by
-   its driver; for the desk on a machine that holds no clutch, in none ({:env {}}); else
-   {:refused why}. The root's Enclosure is made here, on the first call that needs it."
+   its driver, once the recorder port has answered its Owner durable (`owner-durable`); for the
+   desk on a machine that holds no clutch, in none ({:env {}}); else {:refused why}. The root's
+   Enclosure is made here, on the first call that needs it."
   []
   (cond
     (inherited-enclosure)  {:env {enclosure-var (inherited-enclosure)}}
@@ -553,7 +584,9 @@
                     (catch Throwable t {::failed (or (ex-message t) (str t))}))]
       (cond
         (::failed enc) {:refused (str "this process's Enclosure could not be made: " (::failed enc))}
-        (map? enc)     {:enclosure enc}
+        (map? enc)     (if-let [why (owner-durable enc)]
+                         {:refused why}
+                         {:enclosure enc})
         :else          {:refused (str "no Enclosure is bound in this process, and it was started in none: "
                                       "a bounded call runs only inside its caller's Enclosure")}))))
 
@@ -791,17 +824,32 @@
    [timing-seams-default-unchanged]."
   10000)
 
+(defn- own-descendants
+  "The descendants of `ph` that are members of the Attempt's own Enclosure `enc-id`, as its driver
+   reads them: a descendant in another Enclosure — a Job opened from inside this one, a Session's
+   service started beneath it — is that one's, and its end is not this Attempt's
+   [nested-work-runs-on-its-allocation]. Every descendant where the Attempt names no Enclosure or
+   its members could not be read."
+  [^java.lang.ProcessHandle ph enc-id]
+  (let [ds (vec (iterator-seq (.iterator (.descendants ph))))
+        m  (when enc-id (try (enclosure/members call! enc-id) (catch Throwable _ nil)))]
+    (if-let [own (some-> (:members m) set)]
+      (filterv #(own (.pid ^java.lang.ProcessHandle %)) ds)
+      ds)))
+
 (defn- end-attempt!
   "End the Attempt in `dir` and its tree: ask its wrapper — which forwards it to the Attempt's
-   process — and every descendant to stop, give them `*kill-grace-ms*` to, then kill what is left,
-   and wait up to ten seconds for its wrapper to go."
+   process — and every descendant of its own Enclosure (`own-descendants`) to stop, give them
+   `*kill-grace-ms*` to, then kill what is left, and wait up to ten seconds for its wrapper to go."
   [k ^File dir]
   (let [^java.lang.ProcessHandle ph
         (or (some-> ^Process (get @live-attempts k) .toHandle)
             (some-> (read-trimmed (file-in dir "pid")) parse-long java.lang.ProcessHandle/of (.orElse nil)))
+        enc-id (try (some-> (edn/read-string (slurp (file-in dir "spec.edn"))) :enclosure :id)
+                    (catch Exception _ nil))
         gone? #(not (.isAlive ph))]
     (when ph
-      (let [ds (vec (iterator-seq (.iterator (.descendants ph))))
+      (let [ds (own-descendants ph enc-id)
             until (+ (System/currentTimeMillis) (long *kill-grace-ms*))]
         (.destroy ph)
         (doseq [^java.lang.ProcessHandle c ds] (.destroy c))
@@ -809,8 +857,9 @@
                             (< (System/currentTimeMillis) until))
                    (Thread/sleep 100) (recur)))
         ;; what outlived its grace — a descendant the wrapper's end orphaned among them — goes now
-        (kill-tree! ph)
-        (doseq [^java.lang.ProcessHandle c ds] (.destroyForcibly c)))
+        (.destroyForcibly ph)
+        (doseq [^java.lang.ProcessHandle c (distinct (concat ds (own-descendants ph enc-id)))]
+          (.destroyForcibly c)))
       (loop [n 0] (when (and (< n 40) (not (gone?))) (Thread/sleep 250) (recur (inc n)))))))
 
 (defn- over-cap?

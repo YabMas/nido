@@ -608,7 +608,7 @@
 (defmethod evolve :provision-attempted [state {:keys [unit attempt want]}]
   (assoc-in state [:units unit :session :attempt] {:id attempt :want want}))
 
-(defmethod evolve :provision-recorded [state {:keys [unit outcome cwd writable detail unit-ready?]}]
+(defmethod evolve :provision-recorded [state {:keys [unit outcome cwd writable session detail unit-ready?]}]
   (let [want (get-in state [:units unit :session :attempt :want])
         status (case outcome :failed :failed :refused :refused (reached want))]
     (cond-> (update-in state [:units unit :session]
@@ -622,6 +622,11 @@
                           (and (= :done outcome) (= :up want)) (as-> s (if (seq writable)
                                                                          (assoc s :writable (vec writable))
                                                                          (dissoc s :writable)))
+                          ;; The Session the :up brought it up on, whose Enclosures its removal
+                          ;; waits on [owner-ends-state-ends]; replaced by every :up likewise.
+                          (and (= :done outcome) (= :up want)) (as-> s (if session
+                                                                         (assoc s :runtime session)
+                                                                         (dissoc s :runtime)))
                           detail (assoc :detail detail)))
       ;; A UnitOfWork has no conductor to hear a failure; one whose session never came up is over.
       (and (:unit-of-work state) (= :failed outcome) (= :up want)) (assoc-in [:units unit :status] :finished)
@@ -1662,7 +1667,7 @@
     (refuse :session-not-owed :unit unit :want want)
     :else (accept {:event :provision-attempted :unit unit :attempt attempt :want want})))
 
-(defmethod decide :record-provision-outcome [state {:keys [unit attempt outcome cwd writable detail]}]
+(defmethod decide :record-provision-outcome [state {:keys [unit attempt outcome cwd writable session detail]}]
   (let [a (get-in state [:units unit :session :attempt])]
     (cond
       (not= attempt (:id a))                    (refuse :no-such-attempt :unit unit :attempt attempt)
@@ -1684,8 +1689,12 @@
       (and (some? writable) (not (and (sequential? writable)
                                       (every? #(and (string? %) (str/starts-with? % "/")) writable))))
       (refuse :writable-needs-absolute-paths :writable writable)
+      ;; The Session an :up came up on, likewise only from an :up that came up.
+      (and (some? session) (not (and (= :done outcome) (= :up (:want a)) (string? session))))
+      (refuse :session-only-from-an-up :unit unit :want (:want a) :outcome outcome)
       :else (accept (cond-> {:event :provision-recorded :unit unit :attempt attempt :outcome outcome}
                       cwd    (assoc :cwd cwd)
+                      session (assoc :session session)
                       (seq writable) (assoc :writable (vec writable))
                       detail (assoc :detail detail)
                       ;; A unit that comes up with no first job and none run yet has nothing to

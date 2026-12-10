@@ -193,7 +193,8 @@
     :session-name-prefix "improve-"
     :payload             "Claim {{event/claim}} of the plan at {{event/plan-ws}} entry {{event/plan-seq}}.\n\nWhat one change would close: {{event/statement}}\n\nCovers ({{event/covers}}): {{event/addresses}}\n\nRead each proposal on its analysis workstream before you change anything. You do NOT push: reserve with `bb nido:improvement:reserve`, then `bb nido:improvement:discharge`. A refused reservation means a decline reached your claim first — stop, and say so."
     :payload-key         :id
-    :limits              {:budget "4h" :max-failures 3}}])
+    :limits              {:budget "4h" :max-failures 3}
+    :exclusive           ["improvement-sweep"]}])
 
 (defn- mothership-home?
   "Whether this home runs the improvement sweep: the mothership's, or the legacy home's."

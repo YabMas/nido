@@ -18,7 +18,8 @@
 
    Its last line of output is an EDN map: {:cwd <worktree>} for up — with `:writable`, the
    absolute dirs of the project's design declaration in that worktree, when it declares one: what a
-   turn held read-only until its design clears may still edit — {:stopped true},
+   turn held read-only until its design clears may still edit — and `:session`, the core's name for
+   the Session it came up on, whose Enclosures its removal waits on — {:stopped true},
    {:destroyed true}, {:ok true} for :check — or {:error <message>} with exit 1, carrying
    `:refused :not-owned` and the `:path` kept when session-lifecycle refused to remove a directory
    that is not the session's own."
@@ -72,8 +73,15 @@
           "up"        (do (lifecycle/up! session (on-its-workstream lopts session (:runtime-key opts)))
                           (let [cwd      (str (:wt-path (lifecycle/session-coords session lopts)))
                                 writable (try (writable-dirs (:project lopts) cwd)
+                                              (catch Throwable _ nil))
+                                runtime  (try (some->> (:instance-id (lifecycle/runtime-of session lopts))
+                                                       ((requiring-resolve 'nido.core.client/session-key)
+                                                        (:project lopts)))
                                               (catch Throwable _ nil))]
-                            (result! (cond-> {:cwd cwd} writable (assoc :writable writable)) 0)))
+                            (result! (cond-> {:cwd cwd}
+                                       writable (assoc :writable writable)
+                                       runtime  (assoc :session runtime))
+                                     0)))
           "stopped"   (do (lifecycle/down! session lopts) (result! {:stopped true} 0))
           "destroyed" (do (lifecycle/destroy! session lopts) (result! {:destroyed true} 0))
           (result! {:error (str "unknown :want " (:want opts))} 1)))

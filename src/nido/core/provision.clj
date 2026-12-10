@@ -78,6 +78,8 @@
                 (and ok? (= :up want)) (assoc :cwd (:cwd res))
                 ;; The dirs the verb says a held Job may still edit, carried as it gave them.
                 (and ok? (= :up want) (seq (:writable res))) (assoc :writable (vec (:writable res)))
+                ;; The Session it came up on, as the verb names it.
+                (and ok? (= :up want) (string? (:session res))) (assoc :session (:session res))
                 (not ok?) (assoc :detail (str/trim (str (or (:error res)
                                                             (if exit (str "exit " exit) "timed out"))
                                                         (when-not (:error res)
@@ -95,6 +97,18 @@
           r (try (run-verb (verb-argv opts a) timeout-ms)
                  (catch Throwable t {:exit nil :out (str (.getMessage t))}))]
       (outcome-command a r))))
+
+(defn ^{:malli/schema [:=> [:cat :map] fn?]} stopper
+  "The reaper's stopping port over the session verb: (fn [attempt]) that brings the unit's session
+   attempt `{:ws :unit :project :cwd}` names down — its Session's down committed, its services
+   stopped, through session-lifecycle's down — before the reaper removes it, so every Enclosure
+   its Session holds is ended first [owner-ends-state-ends]. Answers whether the verb did. Takes
+   `start`'s options."
+  [{:keys [timeout-ms run-verb] :or {timeout-ms default-timeout-ms run-verb run-verb!} :as opts}]
+  (fn [a]
+    (let [r (try (run-verb (verb-argv opts (assoc a :want :stopped)) timeout-ms)
+                 (catch Throwable t {:exit nil :out (str (.getMessage t))}))]
+      (and (= 0 (:exit r)) (not (:error (parse-result (:out r))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} start
   "Start the provisioner. Options:

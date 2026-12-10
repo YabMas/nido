@@ -267,3 +267,41 @@
       (is (= :cancelled (get-in @st [:jobs "j" :status])) "the close ended the Job it owned")
       (is (= [[:end "e1"] [:remove "u"]] @log))
       (is (= :destroyed (get-in @st [:units "u" :session :status]))))))
+
+(deftest an-ended-owners-session-is-removed-only-once-its-session-is-down-and-its-chat-ended
+  ;; The Session the unit's session came up on holds a chat Enclosure: it is brought down first,
+  ;; its chat ended by the pass that finds that down, and only then is the session removed
+  ;; [owner-ends-state-ends] [reap-converges].
+  (let [ws  (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
+                (step! {:command :record-provision-attempt :unit "u" :attempt "up-u" :want :up})
+                (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :outcome :done
+                        :cwd "/wt/u" :session session-k})
+                (step! {:command :record-merge :unit "u"})
+                (step! {:command :close-workstream}))
+        sess (-> d/empty-state
+                 (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                 (step! {:command :open-chat-enclosure :enclosure (chat-enc "chat-a") :now 1000}))
+        sts  (atom {"p/ws" ws session-k sess})
+        live (atom #{"chat-a"})
+        log  (atom [])
+        pass! #(reconcile/reap! {:states   (fn [] @sts)
+                                 :submit   (fn [{:keys [ws command]}] (swap! sts update ws step! (assoc command :now 200)) nil)
+                                 :alive?   (constantly true)
+                                 :live     (fn [] {:live @live})
+                                 :end!     (fn [id] (swap! log conj [:end id]) (swap! live disj id) {:ended true})
+                                 :stop!    (fn [a] (swap! log conj [:stop (:unit a)])
+                                             (swap! sts update session-k step! {:command :commit-session-down :now 2000})
+                                             true)
+                                 :remove!  (fn [a] (swap! log conj [:remove (:unit a)])
+                                             {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
+                                              :command {:command :record-provision-outcome :unit (:unit a)
+                                                        :attempt (:attempt a) :outcome :done}})
+                                 :retry-ms 1
+                                 :now      (constantly 5000)})]
+    (is (= session-k (get-in ws [:units "u" :session :runtime])) "the up records the Session it came up on")
+    (pass!)
+    (is (= [[:stop "u"]] @log) "a Session still up is brought down, and nothing is removed while its chat runs")
+    (pass!)
+    (is (= [[:stop "u"] [:end "chat-a"] [:remove "u"]] @log)
+        "the next pass ends its chat, and only then removes the session")))

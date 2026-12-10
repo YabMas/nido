@@ -3881,10 +3881,14 @@
   "What bounds the jobs of a unit `trigger`'s fire on `payload` opens in `project`, as the core
    admits them, or nil: its :max-in-flight as the capacity of the trigger's in-flight resource, its
    :exclusive — each rendered on the payload, as its :payload is — as the catalogue's exclusives
-   every job requests, and its :limits :budget as each job's :budget."
+   every job requests, and its :limits :budget as each job's :budget. A fire of the improvement
+   sweep's source — its plan's or a claim's, built in or declared — requests the sweep's one slot
+   whatever the trigger declares, so every Job serving the sweep takes it [exclusive-not-capacity]."
   [project trigger payload]
   (let [cap    (:max-in-flight trigger)
-        excl   (mapv #(triggers/render-payload % (or payload {})) (:exclusive trigger))
+        excl   (vec (distinct (concat (map #(triggers/render-payload % (or payload {})) (:exclusive trigger))
+                                      (when (= :improvement-sweep (get-in trigger [:source :type]))
+                                        ["improvement-sweep"]))))
         budget (some-> (get-in trigger [:limits :budget]) sources/duration-ms)]
     (not-empty (cond-> {}
                  cap        (assoc :resource (str "trigger:" (name project) "/" (name (:name trigger)))

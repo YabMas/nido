@@ -17,8 +17,9 @@
    the last stop left in the core's cgroup (`sweep!`), run the reaper once — every Job the last core
    launched is ended with its Enclosure, its Launcher gone —
    resume every review claim that held at the last stop (`resume-claims!`), hand the rules and the
-   provisioner every workstream not closed, and only then bind the socket. Nothing is committed before the gate passes, and nothing needs a
-   shutdown step.
+   provisioner every workstream not closed, and only then bind the socket. Nothing is committed before the gate passes
+   but its clutch's operator, recorded once so the gate's probes run in its Enclosure, and nothing
+   needs a shutdown step.
 
    An UPGRADE (`upgrade!`) is one restart of all three of a clutch's services onto a new release
    that keeps the previous one: the new release goes live only once its daemon binds the socket
@@ -94,6 +95,34 @@
             {:problem :does-not-answer :what what})))))
 
 ;; ── a start ──────────────────────────────────────────────────────────────────
+
+(defn- operator-recorded!
+  "Record its clutch's :operator Owner in store `s` once — committed directly, before the writer
+   starts, since the gate's probes already run in its Enclosure — and answer the recorder port
+   this core binds platform-launch to: an Owner is durable when `s` holds its stream, its clutch's
+   operator or a Session; any other owns no process that is no Job's Attempt
+   [owned-before-it-exists]. A Job's Attempt binds its own recorder."
+  [s]
+  (let [req   #(requiring-resolve %)
+        k     ((req 'nido.core.client/operator-key))
+        state #((req 'nido.core.store/state) s %)]
+    (when-not (:operator-stream (state k))
+      (let [[st' evs refused] ((req 'nido.core.domain/step) (state k)
+                               {:command :open-operator :operator {:id k}
+                                :now (System/currentTimeMillis) :stream k})]
+        (when-not refused
+          ((req 'nido.core.store/commit!) s [{:key (str "open/" k "/" (random-uuid)) :ws k
+                                              :events (vec evs) :outcome {:events (vec evs)} :state st'}]))))
+    {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
+     :owner   (fn [{:keys [kind id]}]
+                (let [st (try (state (str id)) (catch Exception _ ::unread))
+                      at (cond (= ::unread st) ::unread
+                               (= :operator kind) (when (= id (get-in st [:operator-stream :id]))
+                                                    (get-in st [:operator-stream :at] 0))
+                               (= :session kind)  (when (= id (get-in st [:session-stream :id])) 0))]
+                  (cond (= ::unread at) {:recorded :unreachable :cause "the core store could not be read"}
+                        (nil? at)       {:recorded :refused :reason :owner-not-held}
+                        :else           {:recorded :committed :position 0 :committed-at at})))}))
 
 (defn- log [& xs] (binding [*out* *err*] (apply println "nido.core.release:" xs) (flush)))
 
@@ -337,6 +366,9 @@
   (let [ps (paths (or home (nido-home)))
         req #(requiring-resolve %)
         s ((req 'nido.core.store/open) (:db ps))
+        ;; Its clutch's operator, durable before any bounded call the core makes in its Enclosure
+        ;; — the gate's probes the first [owned-before-it-exists].
+        _ (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s)))
         probes (or probes (assoc ((req 'nido.executor.registry/probes))
                                  :session-verb [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn")
                                                 "nido:session:provision" ":check" "true"]))
@@ -387,6 +419,8 @@
           prov ((req 'nido.core.provision/start) {:submit submit :nido-dir nido-dir :bb-bin bb-bin})
           ;; The reaper's removal port: an ended Owner's sessions are destroyed by the session verb.
           remove! ((req 'nido.core.provision/remover) {:nido-dir nido-dir :bb-bin bb-bin})
+          ;; …each brought down first, so what its Session holds is ended before it is removed.
+          stop!   ((req 'nido.core.provision/stopper) {:nido-dir nido-dir :bb-bin bb-bin})
           all-wss ((req 'nido.core.store/changed-since) s 0)
           ;; Each at its own last commit's position, so a rule's key comes out as it did then.
           ;; A closed one too while its sessions are still to be destroyed.
@@ -408,13 +442,13 @@
       ;; stopping cuts it short; every pass after it is the reaper thread's.
       (let [stopping (atom false)]
         (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable #(reset! stopping true)))
-        ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit :remove! remove!
+        ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit :remove! remove! :stop! stop!
                                            :stop? #(deref stopping)}))
       (swap! parts assoc :reaper
              ((req 'nido.core.reconcile/start)
               {:name "nido-reaper" :resync-ms 60000
                :converge (fn [_] ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit
-                                                                    :remove! remove!}))}))
+                                                                    :remove! remove! :stop! stop!}))}))
       (account-for-boot! (io/file (:core ps) "host-boot.edn") submit all-wss)
       ;; The executor is handed every open stream as a commit would: an admitted Attempt not yet
       ;; started starts, and one a core before the factory design left running is ended.

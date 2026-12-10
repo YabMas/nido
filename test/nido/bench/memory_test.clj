@@ -35,17 +35,29 @@
         (is (empty? @touched)))
       (finally (fs/delete-tree tmp)))))
 
-(deftest the-agent-run-bench-is-an-agent-session-under-its-lease
-  ;; Its claude -p is a real agent session, so it waits for memory like any other; and only what
-  ;; the wrapper runs is sampled, so the wrapper's own memory is not in the measured cost.
-  (let [seen (atom nil)]
-    (with-redefs-fn {#'bench/run-sampled! (fn [argv dir & opts] (reset! seen {:argv argv :opts (apply hash-map opts)})
-                                            {:peak-bytes 1 :exit 0 :ms 1})}
-      #((get-in (#'bench/cost-benches "/tmp" {}) [:agent-run :run])))
-    (let [{:keys [argv opts]} @seen]
-      (is (= ["run" ":kind" ":agent-run"] (take 3 (drop-while #(not= "run" %) argv))))
-      (is (= "claude" (second (drop-while #(not= "--" %) argv))))
-      (is (true? (:wrapped? opts))))))
+(deftest each-bench-runs-its-sample-as-a-job-of-its-kind
+  ;; A fukan reading and an agent run are each a Job of their own, in a :job Enclosure, as nido
+  ;; starts them [jobs-by-type] — a fukan check capped as every one is [fukan-runs-as-a-capped-job]
+  ;; — and the bench samples that Enclosure, never a bounded call's tree.
+  (let [seen (atom [])
+        runner (fn [type] (fn [argv opts]
+                            (swap! seen conj {:type type :argv argv :opts opts})
+                            ((:on-start opts) {:enclosure "nido-enc-job-0123456789abcdef"})
+                            {:exit 0 :out "" :err ""}))]
+    (with-redefs [nido.design.check/*runner*              (runner :fukan-check)
+                  nido.design.check/design-of             (constantly {:cmd ["clojure" "-M:fukan" "-m" "fukan.cli"]
+                                                                       :src "src" :spec-dirs ["canvas"]})
+                  nido.session.service-job/command-runner runner
+                  nido.platform.enclosure/sample          (constantly {:usage {:mem-peak {:value 42}}})]
+      (let [benches (#'bench/cost-benches "/tmp" {})]
+        (is (= 42 (:peak-bytes ((get-in benches [:fukan :run])))))
+        (is (= 42 (:peak-bytes ((get-in benches [:agent-run :run])))))))
+    (let [[fukan agent] @seen]
+      (is (= :fukan-check (:type fukan)))
+      (is (= nido.design.check/fukan-caps (get-in fukan [:opts :caps])))
+      (is (= "check" (nth (:argv fukan) 4)))
+      (is (= :agent-run (:type agent)))
+      (is (= "claude" (first (:argv agent))) "the agent itself, never an admission wrapper's argv"))))
 
 (deftest a-sample-counts-only-what-runs-under-its-own-lease
   ;; A session start's briefing runs a fukan reading through an admission wrapper, under a lease

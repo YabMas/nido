@@ -340,3 +340,38 @@
         (binding [launch/*recorder* {:owner (fn [_] {:recorded :refused :reason :owner-not-held})}]
           (is (thrown? clojure.lang.ExceptionInfo (launch/exec! ["claude"] "/wt" enc)))
           (is (nil? @exec)))))))
+
+(deftest a-bound-enclosure-authorizes-no-call-until-its-owner-is-durable
+  ;; [owned-before-it-exists]: binding an Enclosure is not owning one — the recorder port answers
+  ;; for its Owner before the first bounded call runs in it.
+  (let [enc (enclosure/make {:kind :operator :id "operator:unrecorded"} :operator {})]
+    (doseq [[why rec] [[:refused {:owner (fn [_] {:recorded :refused :reason :owner-not-held})}]
+                       [:unreachable {:owner (fn [_] {:recorded :unreachable :cause "no core"})}]
+                       [:unbound nil]]]
+      (binding [launch/*recorder* rec]
+        (placed-in (delay enc)
+                   #(let [r (launch/call! ["true"] {:timeout-ms 5000})]
+                      (is (:not-started r) (str why))
+                      (is (str/includes? (str (:message r)) "not confirmed durable") (str why))))))
+    (testing "and runs it once the recorder answers it committed"
+      (binding [launch/*recorder* {:owner (fn [_] {:recorded :committed :position 0 :committed-at 1})}]
+        (placed-in (delay enc)
+                   #(is (= 0 (:exit (launch/call! ["true"] {:timeout-ms 5000})))))))))
+
+(deftest a-darwin-enclosure-s-members-stop-at-another-enclosure
+  ;; [host-protections-kept] [nested-work-runs-on-its-allocation]: a Job opened from inside this
+  ;; Enclosure, and a Session's service started beneath it, are their own Enclosures' members alone,
+  ;; with everything under them; an untagged helper is this one's.
+  (let [members-of @(requiring-resolve 'nido.platform.enclosure.darwin/members-of)
+        a "nido-enc-job-aaaaaaaaaaaaaaaa" b "nido-enc-job-bbbbbbbbbbbbbbbb" s "nido-enc-session-cccccccccccccccc"
+        procs [{:pid 10 :ppid 1  :pgid 10 :tag a}     ; the Attempt
+               {:pid 11 :ppid 10 :pgid 10 :tag nil}   ; an untagged helper (an Apple binary)
+               {:pid 12 :ppid 11 :pgid 10 :tag a}
+               {:pid 20 :ppid 10 :pgid 20 :tag b}     ; a child Job
+               {:pid 21 :ppid 20 :pgid 20 :tag nil}   ; its Apple-binary member
+               {:pid 22 :ppid 21 :pgid 22 :tag b}
+               {:pid 30 :ppid 12 :pgid 30 :tag s}     ; a Session's service
+               {:pid 31 :ppid 30 :pgid 31 :tag nil}]] ; under it
+    (is (= [10 11 12] (members-of procs a)))
+    (is (= [20 21 22] (members-of procs b)))
+    (is (= [30 31] (members-of procs s)))))

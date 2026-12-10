@@ -223,12 +223,39 @@
         :when (<= at down)]
     (:id enclosure)))
 
-(defn- removable-units
+(defn- job-enclosures
+  "The id of every Enclosure an Attempt of a Job of stream state `st` was recorded in."
+  [st]
+  (for [t (vals (:jobs st))
+        id (concat (keep :enclosure (get-in t [:machine :attempts]))
+                   (some-> (get-in t [:launch :enclosure]) vector))]
+    id))
+
+(defn- session-hold
+  "What Session `sk` of `states` — the one a unit's session came up on — still holds of that
+   session: :clear when it is no Session this store holds, or a down of it is committed since its
+   last Job or chat Enclosure was opened, each of its Jobs has ended and no Enclosure of them or
+   of its chat is in `still-live`; :owes-down when no such down is committed; else :running, its
+   Enclosures not yet confirmed ended [owner-ends-state-ends] [reap-converges]."
+  [states sk still-live]
+  (let [st (get states sk)]
+    (if-not (:session-stream st)
+      :clear
+      (let [down   (:down-at st)
+            latest (reduce max 0 (concat (keep #(get-in % [:machine :opened-at]) (vals (:jobs st)))
+                                         (keep :at (:chat-enclosures st))))]
+        (cond (not (and down (>= down latest))) :owes-down
+              (and (every? owner-ended? (vals (:jobs st)))
+                   (not-any? still-live (concat (job-enclosures st)
+                                                (keep #(get-in % [:enclosure :id]) (:chat-enclosures st)))))
+              :clear
+              :else :running)))))
+
+(defn- ended-owner-units
   "{stream-key [unit ...]} for every stream of `states` whose Owner has ended — a workstream
    closed or discarded, a UnitOfWork over — and owes a unit's session its removal (`d/sessions-owed`
    or `d/attempts-pending` wanting :destroyed), once every Job of it has ended and no Enclosure an
-   Attempt of it was recorded in is in `still-live`: the ids the pass's reading found live, less
-   those it confirmed ended [owner-ends-state-ends]."
+   Attempt of it was recorded in is in `still-live`."
   [states still-live]
   (into {}
         (for [[k st] states
@@ -238,12 +265,31 @@
                                                   (d/attempts-pending st))))]
               :when (and (seq units)
                          (every? owner-ended? (vals (:jobs st)))
-                         (not-any? still-live
-                                   (for [t (vals (:jobs st))
-                                         id (concat (keep :enclosure (get-in t [:machine :attempts]))
-                                                    (some-> (get-in t [:launch :enclosure]) vector))]
-                                     id)))]
+                         (not-any? still-live (job-enclosures st)))]
           [k (vec (sort units))])))
+
+(defn- removable-units
+  "{stream-key [unit ...]} of `ended-owner-units` whose session's Session — the one it came up on,
+   as its :up recorded it — holds nothing still: :clear by `session-hold`. `still-live` is the ids
+   the pass's reading found live, less those it confirmed ended [owner-ends-state-ends]."
+  [states still-live]
+  (into {}
+        (for [[k units] (ended-owner-units states still-live)
+              :let [units (filterv #(= :clear (session-hold states
+                                                            (get-in states [k :units % :session :runtime])
+                                                            still-live))
+                                   units)]
+              :when (seq units)]
+          [k units])))
+
+(defn- sessions-owing-a-down
+  "[stream-key unit] for every unit of `ended-owner-units` whose Session owes a down before it is
+   removed (`session-hold` :owes-down)."
+  [states still-live]
+  (for [[k units] (ended-owner-units states still-live)
+        unit units
+        :when (= :owes-down (session-hold states (get-in states [k :units unit :session :runtime]) still-live))]
+    [k unit]))
 
 (defn- until-answered
   "Call `f` until `answered?` holds of what it answers, waiting `retry-ms` between calls, while
@@ -278,6 +324,9 @@
                 database clone — as attempt `{:ws :unit :attempt :want :project :cwd}` names it,
                 and is idempotent; core-provision's `remover` is the one the composition root
                 supplies. Absent, a pass removes nothing
+     :stop!     (fn [{:ws :unit :project :cwd}]) -> whether the unit's session was brought down: its
+                Session's down committed and its services stopped, before its removal; core-provision's
+                `stopper` is the one the composition root supplies
    It cancels every client Job whose opener no longer runs while no Attempt of it is recorded,
    and ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed —
    :resource-exhausted where what its run directory kept shows the host refused it, and carrying
@@ -300,11 +349,14 @@
 
    Last, a workstream closed or discarded, or a UnitOfWork over, has each of its units' sessions
    removed through `:remove!` once every Job of it has ended and every Enclosure its Attempts were
-   recorded in is confirmed not live by this pass [owner-ends-state-ends]: the removal is recorded
+   recorded in is confirmed not live by this pass, and the Session the session came up on is down
+   with every Enclosure it holds — its service Jobs' and its chat's — confirmed ended
+   [owner-ends-state-ends]: a Session not down is brought down through `:stop!`, and its
+   Enclosures, ended by the passes that then find its down, are waited on before the removal; the removal is recorded
    as a provisioning attempt before it is made and its outcome after, so a removal done is owed
    nothing again, one a kill cut short is made again under the same attempt, and one that failed
    is made again on the next pass."
-  [{:keys [states submit alive? live end! sample retry-ms stop? exit-of kept now start-grace-ms remove!]
+  [{:keys [states submit alive? live end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop!]
     :or {alive? launcher-alive? kept launch/kept-record retry-ms 2000 stop? (constantly false)
          now #(System/currentTimeMillis) start-grace-ms 60000}}]
   (let [live    (or live #(enclosure/live launch/call!))
@@ -380,6 +432,14 @@
       ;; still holds them [owner-ends-state-ends] [reap-converges].
       (when remove!
         (let [still-live (reduce disj (set (:live reading)) @ended)]
+          ;; A session whose Session is still up is brought down first: its down committed, the
+          ;; passes after it end what that Session holds, and only then is it removed.
+          (when stop!
+            (doseq [[k unit] (sessions-owing-a-down (states) still-live)
+                    :let [st (get (states) k)]]
+              (try (stop! {:ws k :unit unit :project (get-in st [:units unit :project])
+                           :cwd (get-in st [:units unit :session :cwd])})
+                   (catch Throwable _ nil))))
           (doseq [[k units] (removable-units (states) still-live)
                   unit units
                   :when (not (get-in (states) [k :units unit :session :attempt]))

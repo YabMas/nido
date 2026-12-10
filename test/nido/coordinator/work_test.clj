@@ -3862,3 +3862,14 @@
       (is (= (str home "/failures/f1.edn") (get paths "0")))
       (is (str/starts-with? (get paths "status") (str home "/")))
       (is (str/starts-with? (get paths "artifacts") (str home "/"))))))
+
+(deftest every-fire-of-the-sweep-s-source-requests-its-slot
+  ;; [exclusive-not-capacity]: a claim's Jobs take the sweep's one slot as the plan's do, whatever
+  ;; the trigger on the source declares.
+  (let [limits #'nido.coordinator.work/trigger-limits]
+    (is (= ["improvement-sweep"]
+           (:exclusive (limits :nido {:name :improvement-claim :source {:type :improvement-sweep}} {}))))
+    (is (= ["improvement-sweep"]
+           (:exclusive (limits :nido {:name :x :source {:type :improvement-sweep} :exclusive ["improvement-sweep"]} {})))
+        "named once")
+    (is (nil? (:exclusive (limits :nido {:name :y :source {:type :notion-view}} {}))))))
