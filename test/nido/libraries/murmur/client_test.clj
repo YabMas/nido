@@ -29,4 +29,11 @@
         "a delta the view already reflects changes nothing")
     (testing "the digest is independent of the order a map was built in"
       (is (= (client/digest {[1] {:a 1 :b 2} [2] {:c #{3 1 2}}})
-             (client/digest (into {} (reverse [[[2] {:c #{2 3 1}}] [[1] {:b 2 :a 1}]]))))))))
+             (client/digest (into {} (reverse [[[2] {:c #{2 3 1}}] [[1] {:b 2 :a 1}]]))))))
+    (testing "numbers equal as values serialize alike, and unequal ones apart"
+      (doseq [[a b] [[1 1N] [1 (biginteger 1)] [1.0M 1.00M] [0.0 -0.0] [{[1] {:n 2}} {[1N] {:n 2N}}]]]
+        (is (= a b))
+        (is (= (client/canonical a) (client/canonical b)) (str (pr-str a) " and " (pr-str b))))
+      (doseq [[a b] [[1 1.0] [1 1M] [1.0 1M] [(float 1.1) 1.1] [1 "1"]]]
+        (is (not= a b))
+        (is (not= (client/canonical a) (client/canonical b)) (str (pr-str a) " and " (pr-str b)))))))

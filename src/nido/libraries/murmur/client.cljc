@@ -46,11 +46,26 @@
 (defn- sorted-parts [xs]
   (sort (map canonical xs)))
 
+(defn- canonical-number
+  "A number in the one form every number `=` to it takes: Clojure's `=` compares numbers within
+   their category by value — every integer type alike (1, 1N, a BigInteger), every float and
+   double by its double value (0.0 and -0.0 alike), every BigDecimal by its value whatever its
+   scale (1.0M and 1.00M alike) — and never across categories, so each category keeps a form of
+   its own."
+  [x]
+  (cond
+    (integer? x) (str x)
+    (decimal? x) (str (.toPlainString (.stripTrailingZeros ^java.math.BigDecimal x)) "M")
+    (float? x)   (let [d (double x)] (pr-str (if (zero? d) 0.0 d)))
+    :else        (pr-str x)))
+
 (defn ^{:malli/schema [:=> [:cat :any] :string]}
   canonical
-  "The one serialization a value is digested by: a map's entries and a set's members in the order
-   of their own serializations, so two equal values serialize equal whatever order they were built
-   in; every scalar as `pr-str` prints it."
+  "The one serialization a value is digested by, and its identity wherever it is kept as a
+   string: two values `=` to each other serialize equal whatever order their maps and sets were
+   built in and whatever types their numbers are — a map's entries and a set's members in the
+   order of their own serializations, every number as `canonical-number` writes it, every other
+   scalar as `pr-str` prints it."
   [x]
   (cond
     (map? x)        (str "{" (apply str (interpose ","
@@ -58,6 +73,7 @@
                          "}")
     (set? x)        (str "#{" (apply str (interpose "," (sorted-parts x))) "}")
     (sequential? x) (str "[" (apply str (interpose "," (map canonical x))) "]")
+    (number? x)     (canonical-number x)
     :else           (pr-str x)))
 
 (defn- hex [bs]

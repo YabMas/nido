@@ -5,8 +5,9 @@
    transaction at a position, read from a position, ask whether a key of a relation was ever
    asserted, close — with two implementations: SQLite and memory. In SQLite a transaction is one
    row of `murmur_tx` and its changes rows of `murmur_change`, each change's key and row written as
-   EDN — the key in the client's canonical serialization, so keys equal as values are one key in
-   the database whatever order their maps and sets were built in; the writer runs in WAL mode with synchronous=FULL, one database transaction per log
+   EDN in the client's canonical serialization, so keys equal as values are one key in the
+   database whatever order their maps and sets were built in and whatever types their numbers are,
+   and every value reads back equal to the one written; the writer runs in WAL mode with synchronous=FULL, one database transaction per log
    transaction, so a reader in this process or another JVM sees whole transactions only. The log's
    database holds the log and nothing derived from it; the one index it keeps, on a change's
    relation and key, is SQLite's own index over those rows.
@@ -70,7 +71,13 @@
       (refuse rel :key-arity (str rel "'s key is a vector of " (count key-attrs) " values " key-attrs)))
     (doseq [[a v] (map vector key-attrs key)]
       (when-not (type-holds? blobs (get attrs a) v)
-        (refuse rel :attr-type (str rel "'s key attribute " a " is not a " (pr-str (get attrs a)) ": " (pr-str v)))))
+        (refuse rel :attr-type (str rel "'s key attribute " a " is not a " (pr-str (get attrs a)) ": " (pr-str v))))
+      ;; A key is an identity only where `=` and `hash` agree on it. A NaN equals nothing, itself
+      ;; included, and a Float is `=` to the Double of its value yet hashes apart from it, so a key
+      ;; holding either would be one key in SQLite and another in memory and the engine's maps.
+      (when (some #(or (instance? Float %) (and (double? %) (Double/isNaN %))) (tree-seq coll? seq v))
+        (refuse rel :attr-type (str rel "'s key attribute " a " holds a Float or a NaN, which has no one identity: "
+                                    (pr-str v)))))
     (when append-only
       (when (= op :retract) (refuse rel :append-only (str rel " is append-only; a retract of " (pr-str key) " is refused")))
       (when (held? rel key) (refuse rel :append-only (str rel " is append-only and already holds " (pr-str key)))))
@@ -144,7 +151,7 @@
                        (doto ^PreparedStatement ch
                          (.setLong 1 pos) (.setLong 2 i) (.setString 3 (rel-str rel))
                          (.setString 4 (client/canonical key)) (.setString 5 (name op))
-                         (.setString 6 (when row (pr-str row))))
+                         (.setString 6 (when row (client/canonical row))))
                        (.executeUpdate ch)))
                    (.commit conn)
                    (catch Throwable t (.rollback conn) (throw t))

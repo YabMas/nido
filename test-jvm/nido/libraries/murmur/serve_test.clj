@@ -9,6 +9,7 @@
             [nido.libraries.murmur.fns :as fns]
             [nido.libraries.murmur.log :as log]
             [nido.libraries.murmur.serve :as serve]
+            [nido.libraries.murmur.store :as store]
             [nido.libraries.murmur.vocab :as vocab]))
 
 (def checked (:ok (vocab/vocabulary fns/decl)))
@@ -155,6 +156,65 @@
       (is (map? (reduce (fn [v m] (let [r (client/apply-message v m)] (or (:ok r) (reduced r))))
                         {:pos 0 :rows {}} msgs))
           "every digest agrees with the view at its own position"))))
+
+(deftest a-resume-or-a-snapshot-at-a-redefinition-is-a-fresh-snapshot
+  (let [v2 (:ok (vocab/vocabulary (assoc-in fns/decl [:derived :summary :fn] `fns/summary-v2)))]
+    (testing "a client's view at the position the relation was redefined at is answered with a snapshot"
+      (let [w (world {} {})]
+        (apply tx! w (first script))
+        (apply tx! w (nth script 1))
+        (is (= :ok (ffirst (store/rebuild! (:engine w) v2))))
+        (let [msgs (drain (serve/subscribe! (:server w) :summary {:from 2}))]
+          (is (= [:snapshot] (map :type msgs)))
+          (is (= {:pos 2 :rows (:ok (engine/read-rel (:engine w) :summary))} (apply-all {:pos 0 :rows {}} msgs)))
+          (is (every? #(= 2 (:v %)) (vals (:rows (first msgs))))))))
+    (testing "a live subscriber of the redefined relation is cut off, and its resume is a fresh snapshot"
+      (let [w (world {} {})]
+        (apply tx! w (first script))
+        (let [sub (serve/subscribe! (:server w) :summary {})
+              other (serve/subscribe! (:server w) :standing {})
+              view (apply-all {:pos 0 :rows {}} (drain sub))]
+          (drain other)
+          (store/rebuild! (:engine w) v2)
+          (apply tx! w (nth script 1))
+          (is (= [{:type :cut-off :resume-from 1}] (drain sub)))
+          (is (= [:delta] (map :type (drain other))) "a relation whose definition held is served on")
+          (let [msgs (drain (serve/subscribe! (:server w) :summary {:from (:pos view)}))]
+            (is (= [:snapshot] (map :type msgs)))
+            (is (= {:pos 2 :rows (:ok (engine/read-rel (:engine w) :summary))} (apply-all view msgs)))))))
+    (testing "a snapshot built under the old definition is not carried forward from the position it changed at"
+      (let [w (world {} {:max-builds 1})
+            builds ^java.util.concurrent.Semaphore (:builds (:server w))]
+        (apply tx! w (first script))
+        (.acquire builds)
+        (let [before (future (serve/subscribe! (:server w) :summary {}))]
+          (Thread/sleep 200)
+          (store/rebuild! (:engine w) v2)
+          (let [after (future (serve/subscribe! (:server w) :summary {}))]
+            (Thread/sleep 200)
+            (.release builds)
+            (doseq [sub [@before @after]]
+              (let [msgs (drain sub)]
+                (is (= {:pos 1 :rows (:ok (engine/read-rel (:engine w) :summary))} (apply-all {:pos 0 :rows {}} msgs)))
+                (is (every? #(= 2 (:v %)) (vals (:rows (first msgs)))))))))))))
+
+(deftest a-resume-catching-up-digests-every-n-steps
+  (let [w (world {} {:digest-every 2})]
+    (apply tx! w (first script))
+    (let [at-1 {:pos 1 :rows (:ok (engine/read-rel (:engine w) :standing))}
+          _ (doseq [t (take 4 (rest script))] (apply tx! w t))
+          msgs (drain (serve/subscribe! (:server w) :standing {:from 1}))]
+      (is (= [2 3 3 4 5 5] (map :pos msgs)))
+      (is (= [3 5] (map :pos (filter #(= :digest (:type %)) msgs))))
+      (is (= {:pos 5 :rows (:ok (engine/read-rel (:engine w) :standing))} (apply-all at-1 msgs))
+          "every digest agrees with the view at its own position")
+      (testing "and its count carries on into the steps published after it"
+        (let [sub (serve/subscribe! (:server w) :standing {:from 3})]
+          (drain sub)
+          (apply tx! w (nth script 5))
+          (is (not-any? #(= :digest (:type %)) (drain sub)))
+          (apply tx! w (nth script 6))
+          (is (= [7] (map :pos (filter #(= :digest (:type %)) (drain sub))))))))))
 
 (defn- fixture-now
   "The messages a JVM engine serves for the script, and the view and digest they must produce."

@@ -12,11 +12,12 @@
    - every `:digest-every` steps, right after that step's message, the :digest of its slice at
      that step's position, computed by the client's own canonical serialization, so a client whose
      view disagrees resyncs;
-   - and, should its queue fill, a :cut-off naming the position to resume from, after which it is
-     dropped. A full queue never blocks a step.
+   - and, should its queue fill or its relation be redefined or stop being maintained, a :cut-off
+     naming the position to resume from, after which it is dropped. A full queue never blocks a
+     step.
 
-   Snapshot builds run at most `:max-builds` at a time, and identical ones — same relation, slice
-   and position — are built once and shared. Subscribing to a relation the engine does not keep at
+   Snapshot builds run at most `:max-builds` at a time, and identical ones — same relation, slice,
+   position and definition hash — are built once and shared. Subscribing to a relation the engine does not keep at
    every step first has it kept (its policy made :eager).
 
    The transport is the caller's: the server steps the engine with `publish!`, and each subscriber
@@ -50,20 +51,27 @@
   "Bring up to date, from the engine value `v`, the position each relation's retained deltas start
    at: the history holds a relation's deltas only from the position at which it was last made
    maintained, or its definition last changed — positions before it hold none of them, or another
-   definition's. Run under the engine's lock, before stepping, so no step falls between."
+   definition's. A subscriber whose relation's deltas no longer carry its view forward — the
+   relation redefined, or no longer maintained — is cut off with the position to resume from,
+   which then answers it a fresh snapshot. Run under the engine's lock, before stepping, so no
+   step falls between."
   [server v]
   (let [{:keys [vocab state]} v
         maintained (:maintained state)
         pos (:pos state)
-        ident @(:ident server)]
+        ident @(:ident server)
+        since @(:since server)
+        since' (into {} (map (fn [rel]
+                               [rel (if (and (contains? since rel) (= (get ident rel) (get-in vocab [:hashes rel])))
+                                      (get since rel)
+                                      pos)]))
+                     maintained)]
     (reset! (:ident server) (into {} (map (fn [rel] [rel (get-in vocab [:hashes rel])])) maintained))
-    (swap! (:since server)
-           (fn [since]
-             (into {} (map (fn [rel]
-                             [rel (if (and (contains? since rel) (= (get ident rel) (get-in vocab [:hashes rel])))
-                                    (get since rel)
-                                    pos)]))
-                   maintained)))))
+    (reset! (:since server) since')
+    (doseq [{:keys [id rel ^ArrayBlockingQueue queue last-pos]} (vals @(:subs server))
+            :when (not (and (contains? since' rel) (= (get since rel) (get since' rel))))]
+      (.offer queue {:type :cut-off :resume-from @last-pos})
+      (swap! (:subs server) dissoc id))))
 
 (defn- matches? [where row] (every? (fn [[a v]] (= v (get row a))) where))
 
@@ -138,6 +146,16 @@
                          (offer! server sub {:type :digest :pos (:pos step) :digest (client/digest (get views i))})))
             (recur (inc i))))))))
 
+(defn- deliver!
+  "Send `sub` the steps `applied`, ending at the engine value `v`'s position, with its digests —
+   the one way a step reaches a subscriber, whether published, caught up on a resume or replayed
+   after a snapshot, so every step it is sent counts toward its next digest."
+  [server {:keys [rel where steps] :as sub} applied v]
+  (let [digest-every (get-in server [:opts :digest-every])]
+    (publish-to! server sub applied
+                 (when (<= digest-every (+ @steps (count applied))) (rows-at server v rel where))
+                 digest-every)))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   publish!
   "Step the server's engine and publish every position it applied to every subscriber; answers
@@ -149,26 +167,26 @@
                   (sync-since! server (engine/value eng))
                   (let [r (engine/step! eng)] [r (engine/value eng)]))
           applied (vec (or (:ok r) (:applied r)))
-          {:keys [retain digest-every]} (:opts server)]
+          {:keys [retain]} (:opts server)]
       (when (seq applied)
         (swap! (:history server) #(vec (take-last retain (into % applied))))
-        (doseq [{:keys [rel where] :as sub} (vals @(:subs server))]
-          (publish-to! server sub applied
-                       (when (<= digest-every (+ @(:steps sub) (count applied))) (rows-at server v rel where))
-                       digest-every)))
+        (doseq [sub (vals @(:subs server))]
+          (deliver! server sub applied v)))
       r)))
 
 (defn- snapshot-at
-  "The rows of `rel` in the slice `where` at the engine's position now, both taken from one engine
-   value, built once for every identical request in flight and never more than `:max-builds` at a
-   time."
+  "The rows of `rel` in the slice `where` at the engine's position now, with that position and the
+   definition hash of `rel` they were computed under, all taken from one engine value; built once
+   for every identical request in flight — the same relation, slice, position and definition, the
+   whole of what the rows are a function of — and never more than `:max-builds` at a time."
   [server rel where]
   (let [v (engine/value (:engine server))
         pos (get-in v [:state :pos])
-        k [rel where pos]
+        hash (get-in v [:vocab :hashes rel])
+        k [rel where pos hash]
         build (delay (let [^Semaphore s (:builds server)]
                        (.acquire s)
-                       (try {:pos pos :rows (rows-at server v rel where)}
+                       (try {:pos pos :hash hash :rows (rows-at server v rel where)}
                             (finally (.release s)))))
         d (get (swap! (:inflight server) #(if (contains? % k) % (assoc % k build))) k)]
     (try @d (finally (swap! (:inflight server) #(if (identical? (get % k) d) (dissoc % k) %))))))
@@ -198,7 +216,9 @@
    position the subscriber's view reflects, or :now (the default). Answers the subscription,
    whose messages `take!` hands out. A resume is served from the retained deltas only when they
    reach back to that position for `rel` as the engine now defines and maintains it; otherwise
-   the subscriber gets a fresh snapshot."
+   the subscriber gets a fresh snapshot. A subscriber's position does not say which definition its
+   view was computed under, so a resume from the very position at which `rel` was last made
+   maintained or redefined is answered with a snapshot too."
   [server rel {:keys [where from] :or {where {} from :now}}]
   (keep-maintained! server rel)
   (let [eng (:engine server)
@@ -207,34 +227,45 @@
              :queue (ArrayBlockingQueue. (int (inc (get-in server [:opts :queue]))))
              :last-pos (atom 0) :steps (atom 0)}
         ;; Called under the server's lock and the engine's, with `v` the engine's value then: the
-        ;; history then ends at v's position, and no step or adoption moves it meanwhile.
-        retained-after? (fn [v p]
-                          (let [h @(:history server)
+        ;; history then ends at v's position, and no step or adoption moves it meanwhile. A view at
+        ;; `p` is carried forward by the retained deltas only when they are `rel`'s, under the
+        ;; definition the view was computed by, for every step after `p`. `since` is the position
+        ;; from which they are: a view at a later position was computed under that definition; a
+        ;; view at `since` itself only when its definition hash `h` is known and is the current one
+        ;; — a client's position alone does not say, so it is resumed only from after `since`.
+        retained-after? (fn [v p h]
+                          (let [hist @(:history server)
                                 now (get-in v [:state :pos])
                                 since (get @(:since server) rel)]
-                            (and since (<= since p) (<= p now)
-                                 (or (= p now) (and (seq h) (<= (:pos (first h)) (inc p)))))))
-        catch-up! (fn [p] (doseq [step @(:history server) :when (< p (:pos step))] (send-step! server sub step)))
+                            (and since (<= p now)
+                                 (if h
+                                   (and (= h (get-in v [:vocab :hashes rel])) (<= since p))
+                                   (< since p))
+                                 (or (= p now) (and (seq hist) (<= (:pos (first hist)) (inc p)))))))
+        catch-up! (fn [v p] (deliver! server sub (filterv #(< p (:pos %)) @(:history server)) v))
         under-locks (fn [f] (locking (:lock server)
                               (locking (:lock eng)
                                 (let [v (engine/value eng)]
                                   (sync-since! server v)
-                                  (f v)))))]
+                                  (try (f v)
+                                       (catch Throwable t
+                                         (swap! (:subs server) dissoc id)
+                                         (throw t)))))))]
     (or (when (int? from)
           (under-locks
            (fn [v]
-             (when (retained-after? v from)
+             (when (retained-after? v from nil)
                (reset! (:last-pos sub) from)
                (swap! (:subs server) assoc id sub)
-               (catch-up! from)
+               (catch-up! v from)
                sub))))
-        (let [{:keys [pos rows]} (snapshot-at server rel where)]
+        (let [{:keys [pos hash rows]} (snapshot-at server rel where)]
           (under-locks
            (fn [v]
-             (if (retained-after? v pos)
+             (if (retained-after? v pos hash)
                (do (swap! (:subs server) assoc id sub)
-                   (offer! server sub {:type :snapshot :pos pos :rows rows})
-                   (catch-up! pos))
+                   (when (offer! server sub {:type :snapshot :pos pos :rows rows})
+                     (catch-up! v pos)))
                (let [rows (rows-at server v rel where)]
                  (swap! (:subs server) assoc id sub)
                  (offer! server sub {:type :snapshot :pos (get-in v [:state :pos]) :rows rows})))

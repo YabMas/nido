@@ -26,6 +26,7 @@
    named by qualified symbol and only the symbol is hashed: the code behind it moves no hash unless
    the relation's :version moves with it."
   (:require [clojure.string :as str]
+            [nido.libraries.murmur.client :as client]
             [nido.libraries.murmur.ops :as ops])
   (:import (java.security MessageDigest)))
 
@@ -51,13 +52,6 @@
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Hashing
-
-(defn- canonical [x]
-  (cond
-    (map? x)        (str "{" (str/join "," (sort (map (fn [[k v]] (str (canonical k) " " (canonical v))) x))) "}")
-    (set? x)        (str "#{" (str/join "," (sort (map canonical x))) "}")
-    (sequential? x) (str "[" (str/join "," (map canonical x)) "]")
-    :else           (pr-str x)))
 
 (defn- sha256 [^String s]
   (apply str (map #(format "%02x" %) (.digest (MessageDigest/getInstance "SHA-256") (.getBytes s "UTF-8")))))
@@ -270,7 +264,7 @@
       (let [order (sort-by (juxt heights str) (keys plans))
             hashes (reduce (fn [hs rel]
                              (assoc hs rel
-                                    (sha256 (canonical
+                                    (sha256 (client/canonical
                                              (if (contains? base rel)
                                                {:base (get base rel)}
                                                {:derived (get derived rel)

@@ -63,6 +63,18 @@
         (is (= (batch-of lg v3) (all-rows e v3)))))
     (log/close! lg)))
 
+(deftest a-snapshot-reads-back-equal-to-what-was-written
+  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :string :x :number}}}}))
+        lg (log/in-memory v)
+        snaps (str (tmp-dir) "/snapshots")]
+    (log/append! lg [{:op :assert :rel :m :key ["a"] :row {:x (float 1.1)}}
+                     {:op :assert :rel :m :key ["b"] :row {:x 1.25M}}])
+    (let [{e :ok} (store/cold-start {:log lg :vocab v :snapshots snaps})]
+      (is (= 1 (store/snapshot! e))))
+    (let [{e :ok from :from} (store/cold-start {:log lg :vocab v :snapshots snaps})]
+      (is (= 1 from))
+      (is (= {["a"] {:k "a" :x (float 1.1)} ["b"] {:k "b" :x 1.25M}} (:ok (engine/read-rel e :m)))))))
+
 (deftest blue-green-rebuild
   (let [lg (log/in-memory checked)
         e (engine/engine {:log lg :vocab checked})]

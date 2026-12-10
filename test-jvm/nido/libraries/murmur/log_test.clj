@@ -66,6 +66,33 @@
     (is (= [k1] (:key (first (:changes (first (log/read-from lg 0)))))))
     (log/close! lg)))
 
+(deftest equal-numeric-keys-are-one-key-in-sqlite
+  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :any :x :int :y :any} :append-only true}}}))]
+    (doseq [[a b] [[1 1N] [1 (biginteger 1)] [1.0M 1.00M] [0.0 -0.0] [{:n 2} {:n 2N}]]]
+      (testing (str (pr-str a) " and " (pr-str b) ", equal as values, are one key in SQLite as in memory")
+        (is (= a b))
+        (doseq [lg [(log/open (str (tmp-dir) "/log.db") v) (log/in-memory v)]]
+          (is (= {:ok 1} (log/append! lg [{:op :assert :rel :m :key [a] :row {:x 1}}])))
+          (is (= :append-only (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [b] :row {:x 2}}])))))
+          (log/close! lg))))
+    (testing "numbers unequal as values stay two keys"
+      (let [lg (log/open (str (tmp-dir) "/log.db") v)]
+        (is (= {:ok 1} (log/append! lg [{:op :assert :rel :m :key [1] :row {:x 1}}])))
+        (is (= {:ok 2} (log/append! lg [{:op :assert :rel :m :key [1.0] :row {:x 1}}])))
+        (is (= {:ok 3} (log/append! lg [{:op :assert :rel :m :key [1M] :row {:x 1}}])))
+        (is (= {:ok 4} (log/append! lg [{:op :assert :rel :m :key [1/2] :row {:x 1}}])))
+        (log/close! lg)))
+    (testing "a key and row read back equal to those written"
+      (let [lg (log/open (str (tmp-dir) "/log.db") v)
+            k {:d 1.25M :n 1N}]
+        (is (= {:ok 1} (log/append! lg [{:op :assert :rel :m :key [k] :row {:x (int 3) :y {:f (float 1.1)}}}])))
+        (is (= [{:op :assert :rel :m :key [k] :row {:k k :x 3 :y {:f (float 1.1)}}}] (:changes (first (log/read-from lg 0)))))
+        (log/close! lg)))
+    (testing "a key holding a NaN or a Float, which have no one identity, is refused"
+      (let [lg (log/in-memory v)]
+        (doseq [k [##NaN (float 1.5) {:f [(float 1.5)]}]]
+          (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [k] :row {:x 1}}]))))))))))
+
 (deftest the-memory-log
   (let [blobs (blob/memory)]
     (appends-and-refuses (log/in-memory checked {:blobs blobs}) blobs)))

@@ -32,10 +32,22 @@
        (sort-by #(.getName ^File %))
        reverse))
 
+(defn- floats-as-doubles
+  "`x` with every Float in it the double it is `=` to — a Float prints as the shortest decimal of
+   its own precision, which reads back as another double; the double reads back `=` to it."
+  [x]
+  (cond
+    (instance? Float x) (double x)
+    (map-entry? x)      (mapv floats-as-doubles x)
+    (map? x)            (into (empty x) (map (fn [[k v]] [(floats-as-doubles k) (floats-as-doubles v)])) x)
+    (seq? x)            (apply list (map floats-as-doubles x))
+    (coll? x)           (into (empty x) (map floats-as-doubles) x)
+    :else               x))
+
 (defn- write-edn! [^File dir ^String name data]
   (let [tmp (File/createTempFile "snapshot" ".tmp" dir)]
     (binding [*print-length* nil *print-level* nil *print-meta* false *print-namespace-maps* false]
-      (spit tmp (pr-str data)))
+      (spit tmp (pr-str (floats-as-doubles data))))
     (Files/move (.toPath tmp) (.toPath (File. dir name))
                 (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE]))))
 
