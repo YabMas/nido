@@ -22,7 +22,14 @@
    relation, and any relation another relation reads, is maintained at every step; a :lazy one is
    computed per group when read, kept, and computed again once its trace is stale; a :none one is
    computed when read and never kept. A user's fold must reach the same accumulator whatever order
-   its rows are added in — the engine adds rows as they arrive, a batch adds them in any order."
+   its rows are added in — the engine adds rows as they arrive, a batch adds them in any order —
+   and a group function must answer alike whatever order a slice's rows come in: the order of a
+   map's entries is not part of its value, and a slice stepped to, batched or rebuilt from a
+   restored state lists them in orders of its own.
+
+   What of the state is kept beyond memory is `persisted`; the rest — indexes, hot groups, each
+   fold group's sorted rows — is derived from the rows and rebuilt whenever the engine is handed a
+   state, so a state restored is held exactly as the state persisted from."
   (:require [nido.libraries.murmur.client :as client]
             [nido.libraries.murmur.log :as log]
             [nido.libraries.murmur.trace :as trace]
@@ -199,20 +206,22 @@
 (defn- ms-key [order row k] [(order row) (client/canonical k)])
 
 (defn- fold-add [{:keys [add needs-rows order]} g k row]
-  (let [ms (when needs-rows (assoc (:ms g) (ms-key order row k) row))]
-    (-> g (update :n inc)
-        (assoc :ms ms)
-        (assoc :acc (if needs-rows (add (:acc g) row ms) (add (:acc g) row))))))
+  (if needs-rows
+    (let [ms (assoc (:ms g) (ms-key order row k) row)]
+      (-> g (update :n inc) (assoc :ms ms) (assoc :acc (add (:acc g) row ms))))
+    (-> g (update :n inc) (assoc :acc (add (:acc g) row)))))
 
 (defn- fold-retract [rel {:keys [retract needs-rows order]} g k row]
   (when-not retract (fail! :fold-needs-retract (str "the fold " rel " has no :retract for a row that left it")))
-  (let [ms (when needs-rows (dissoc (:ms g) (ms-key order row k)))]
-    (-> g (update :n dec)
-        (assoc :ms ms)
-        (assoc :acc (if needs-rows (retract (:acc g) row ms) (retract (:acc g) row))))))
+  (if needs-rows
+    (let [ms (dissoc (:ms g) (ms-key order row k))]
+      (-> g (update :n dec) (assoc :ms ms) (assoc :acc (retract (:acc g) row ms))))
+    (-> g (update :n dec) (assoc :acc (retract (:acc g) row)))))
 
-(defn- fresh-fold [{:keys [init needs-rows]}]
-  {:acc init :n 0 :ms (when needs-rows (sorted-map))})
+(defn- fresh-fold
+  "A fold group holding no row; only a :needs-rows fold keeps its rows, sorted, under :ms."
+  [{:keys [init needs-rows]}]
+  (cond-> {:acc init :n 0} needs-rows (assoc :ms (sorted-map))))
 
 (defn- touched-keys
   "The output keys of the fold group `gkey` that the input rows `rows` arriving or leaving can
@@ -291,8 +300,10 @@
                  (let [vals (mapv (zipmap group gkey) on)]
                    (if hot?
                      (update-in state [:hot [rel n] vals] (fnil conj #{}) gkey)
-                     (let [s (update-in state [:hot [rel n] vals] disj gkey)]
-                       (if (empty? (get-in s [:hot [rel n] vals])) (update-in s [:hot [rel n]] dissoc vals) s))))))
+                     ;; Pruned to nothing where nothing is hot, as `normalize` lists it afresh.
+                     (let [s (update-in state [:hot [rel n] vals] disj gkey)
+                           s (if (empty? (get-in s [:hot [rel n] vals])) (update-in s [:hot [rel n]] dissoc vals) s)]
+                       (if (empty? (get-in s [:hot [rel n]])) (update s :hot dissoc [rel n]) s))))))
              state reads))
 
 ;; ---------------------------------------------------------------------------------------------
@@ -426,26 +437,47 @@
                       state (group-keys state plan))]
     (ensure-indexes vocab state)))
 
+(defn- rows-held
+  "The sorted rows a maintained :needs-rows fold group `gkey` of `rel` holds: its keyed read's
+   slice, keyed as `fold-add` keys them — what stepping it has added and not retracted."
+  [vocab state rel gkey]
+  (let [{:keys [fold] :as plan} (get-in vocab [:plans rel])
+        [_ {:keys [rows]}] (first (group-reads vocab state rel plan gkey))]
+    (into (sorted-map) (map (fn [[k row]] [(ms-key (:order fold) row k) row])) rows)))
+
 (defn- normalize
-  "A state made whole for `vocab`: what it holds of relations the vocabulary does not declare
-   dropped, every needed index built where it is missing — a snapshot carries none — every fold
-   that keeps its rows sorted sorted again, and the hot groups listed afresh. The positions at
-   which slices moved are kept, so a kept lazy group's staleness still reads true."
+  "A state made whole for `vocab` from what `persisted` keeps of one: what it holds of relations
+   the vocabulary does not declare dropped, and everything derived from the rows rebuilt — every
+   index the vocabulary reads, the sorted rows of each maintained :needs-rows fold group, and the
+   hot groups. So a state restored is the state persisted from, held exactly as it was held. The
+   positions at which slices moved are kept, so a kept lazy group's staleness still reads true."
   [vocab state]
-  (let [state (merge empty-state (dissoc state :hot))
+  (let [state (merge empty-state (dissoc state :hot :idx))
         state (update state :rels #(select-keys % (keys (:plans vocab))))
-        state (reduce-kv (fn [s rel groups]
-                           (if (get-in vocab [:plans rel :fold :needs-rows])
-                             (assoc-in s [:rels rel]
-                                       (update-vals groups #(update % :ms (fn [ms] (into (sorted-map) ms)))))
-                             s))
-                         state (:rels state))
-        state (ensure-indexes vocab state)]
+        state (update state :rels (fn [rels] (update-vals rels (fn [groups] (update-vals groups #(dissoc % :ms))))))
+        state (ensure-indexes vocab state)
+        state (reduce (fn [s rel]
+                        (if (get-in vocab [:plans rel :fold :needs-rows])
+                          (reduce (fn [s gkey] (assoc-in s [:rels rel gkey :ms] (rows-held vocab s rel gkey)))
+                                  s (keys (get-in s [:rels rel])))
+                          s))
+                      state (filter (:maintained state) (keys (:rels state))))]
     (reduce-kv (fn [s rel groups]
                  (let [plan (get-in vocab [:plans rel])]
                    (reduce (fn [s gkey] (update-hot s rel plan gkey (not (cold? vocab s plan gkey))))
                            s (keys groups))))
                state (select-keys (:rels state) (:maintained state)))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  persisted
+  "What of the engine state `state` is kept beyond memory: everything but what is derived from its
+   rows — its indexes, its hot groups and each fold group's sorted rows — which the engine rebuilds
+   whenever it is handed a state (`engine`, `rebuilt`). Whoever persists it must give it back with
+   every value held as it is held here, and refuse to keep what it cannot give back so: a state
+   restored then steps as the state persisted from would have."
+  [state]
+  (-> (dissoc state :idx :hot)
+      (update :rels (fn [rels] (update-vals rels (fn [groups] (update-vals groups #(dissoc % :ms))))))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The engine
@@ -597,7 +629,8 @@
               (if (and held (not (trace/stale? (:trace held) (:moved state) (get-in vocab [:hashes rel]))))
                 [(assoc groups gkey held) computed]
                 (let [{:keys [group exists? reads]} (compute-group vocab state rel plan gkey (fn [_ r] r))
-                      g (assoc group :trace (trace/record (trace-reads vocab state plan reads gkey)
+                      ;; An unmaintained group is never stepped, so it keeps no sorted rows.
+                      g (assoc (dissoc group :ms) :trace (trace/record (trace-reads vocab state plan reads gkey)
                                                           (get-in vocab [:hashes rel]) (:pos state)
                                                           (:trace held) (not= (:out held) (:out group))))]
                   (if exists?

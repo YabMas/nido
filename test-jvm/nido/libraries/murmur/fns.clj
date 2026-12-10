@@ -56,6 +56,28 @@
 (defn rec-add [_ row] (->Rec (:s row)))
 (defn rec-extract [acc _k] {:s (:s acc)})
 
+;; --- accumulators `=` cannot tell from what a snapshot reads back, but behaviour can -----------
+
+(defn sorted-add
+  "Keeps the group's values in a sorted map, and reads its largest through rseq — which only a
+   sorted map answers."
+  [acc row]
+  (assoc (or acc (sorted-map)) (:n row) (:s row)))
+(defn sorted-extract [acc [s]] {:s s :largest (key (first (rseq acc)))})
+
+(defn listed-add
+  "Keeps the group's values in a seq built by cons, newest first — read back, it is a list, which
+   answers peek where the seq throws."
+  [acc row]
+  (cons (:n row) (or acc ())))
+(defn listed-extract [acc [s]] {:s s :newest (first acc)})
+
+(defn float-add [acc row] (float (+ (or acc 0) (:n row))))
+(defn float-extract [acc [s]] {:s s :total (double acc)})
+
+(defn meta-add [acc row] (with-meta (conj (or acc []) (:n row)) {:seen true}))
+(defn meta-extract [acc [s]] {:s s :seen (boolean (:seen (meta acc)))})
+
 (defn as-record
   "A derivation answering its row as a record, which no serialization of Murmur's keeps."
   [{:keys [s]} _]

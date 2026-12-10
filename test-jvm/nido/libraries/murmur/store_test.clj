@@ -90,6 +90,44 @@
           (is (= [:r] (:murmur/rels (ex-data ex))))
           (is (empty? (filter #(.endsWith ^String % ".edn") (vec (.list (File. snaps)))))))))))
 
+(defn- fold-vocab [add extract]
+  (:ok (vocab/vocabulary {:base {:e {:key [:s :n] :attrs {:s :string :n :int} :append-only true}}
+                          :derived {:r {:group [:s] :key [:s] :reads {:e {:rel :e}}
+                                        :fold {:init nil :add add :extract extract}}}})))
+
+(deftest a-snapshot-is-refused-where-reading-it-back-changes-a-type
+  ;; `=` sees none of these: each accumulator reads back equal to the one written, and behaves
+  ;; otherwise. A snapshot of any of them would restore an engine that is not the one running.
+  (doseq [[what add extract] [["a sorted map, read back as a plain one" `fns/sorted-add `fns/sorted-extract]
+                              ["a seq built by cons, read back as a list" `fns/listed-add `fns/listed-extract]
+                              ["a Float, read back as a double" `fns/float-add `fns/float-extract]
+                              ["metadata, which is not written" `fns/meta-add `fns/meta-extract]]]
+    (testing what
+      (let [v (fold-vocab add extract)
+            lg (log/in-memory v)
+            snaps (str (tmp-dir) "/snapshots")]
+        (log/append! lg [{:op :assert :rel :e :key ["a" 1] :row {}}])
+        (let [{e :ok} (store/cold-start {:log lg :vocab v :snapshots snaps})
+              ex (try (store/snapshot! e) nil (catch clojure.lang.ExceptionInfo x x))]
+          (is (= :unrepresentable (:murmur/rule (ex-data ex))))
+          (is (= [:r] (:murmur/rels (ex-data ex))))
+          (is (empty? (filter #(.endsWith ^String % ".edn") (vec (.list (File. snaps)))))))))))
+
+(deftest a-cold-start-steps-as-the-engine-that-wrote-its-snapshot
+  (testing "a sorted-map accumulator: refused, so the cold start replays, and steps as the running engine does"
+    (let [v (fold-vocab `fns/sorted-add `fns/sorted-extract)
+          lg (log/in-memory v)
+          snaps (str (tmp-dir) "/snapshots")]
+      (log/append! lg [{:op :assert :rel :e :key ["a" 1] :row {}}])
+      (let [{e :ok} (store/cold-start {:log lg :vocab v :snapshots snaps})]
+        (is (thrown? clojure.lang.ExceptionInfo (store/snapshot! e))))
+      (log/append! lg [{:op :assert :rel :e :key ["a" 2] :row {}}])
+      (let [{e :ok from :from} (store/cold-start {:log lg :vocab v :snapshots snaps})]
+        (is (= 0 from))
+        (log/append! lg [{:op :assert :rel :e :key ["a" 3] :row {}}])
+        (is (:ok (engine/step! e)))
+        (is (= {["a"] {:s "a" :largest 3}} (:ok (engine/read-rel e :r))))))))
+
 (deftest blue-green-rebuild
   (let [lg (log/in-memory checked)
         e (engine/engine {:log lg :vocab checked})]

@@ -5,7 +5,10 @@
    Snapshots are plain EDN — the engine's state at a position, keyed by the vocabulary's definition
    hashes, base relations' included — written by this namespace with no eval and read back with
    clojure.edn, one file per snapshot in a directory of their own, never in the log's database.
-   Indexes are not written: they are rebuilt from the rows on load.
+   What is written is what the engine keeps of its state (`engine/persisted`) — indexes, hot groups
+   and a fold's sorted rows are rebuilt on load — and only when it reads back holding every value as
+   the engine holds it: a snapshot that would restore an engine `=` to the running one but holding
+   a value otherwise is refused, so a cold start from it steps as the engine that wrote it.
 
    A cold start loads the newest snapshot whose definition hashes, base and derived, are all the
    vocabulary's, and folds only the log after the snapshot's position, as one batch. With no such
@@ -36,22 +39,54 @@
   (binding [*print-length* nil *print-level* nil *print-meta* false *print-namespace-maps* false]
     (pr-str x)))
 
+(defn- kind
+  "What reading a value's EDN back keeps of its type: a plain map, set, vector or list, or —
+   for a sorted collection, a record and every other value — its class."
+  [x]
+  (cond
+    (or (record? x) (sorted? x)) (class x)
+    (map? x)    ::map
+    (set? x)    ::set
+    (vector? x) ::vector
+    (list? x)   ::list
+    :else       (class x)))
+
+(defn- same-representation?
+  "Whether `y` holds every value `x` holds as `x` holds it: `=`, and of the same kind, with the
+   same metadata and — a decimal — the same scale, at every depth. `=` alone answers true where
+   behaviour differs: a sorted map and the plain one it reads back as, a list and a vector, a
+   Float and the double it equals, a value and its metadata dropped."
+  [x y]
+  (and (= (kind x) (kind y))
+       (= (meta x) (meta y))
+       (cond
+         (map? x)        (and (= (count x) (count y))
+                              (every? (fn [[k v]] (when-let [e (find y k)]
+                                                    (and (same-representation? k (key e))
+                                                         (same-representation? v (val e)))))
+                                      x))
+         (set? x)        (and (= (count x) (count y))
+                              (every? #(and (contains? y %) (same-representation? % (get y %))) x))
+         (sequential? x) (and (= (count x) (count y)) (every? true? (map same-representation? x y)))
+         (decimal? x)    (.equals ^java.math.BigDecimal x y)
+         :else           (= x y))))
+
 (defn- reads-back? [x s]
-  (= x (try (edn/read-string s) (catch Exception _ ::unreadable))))
+  (same-representation? x (try (edn/read-string s) (catch Exception _ ::unreadable))))
 
 (defn- write-edn!
   "Write `data` to `name` in `dir` as EDN, refusing — before anything is written — data whose EDN
-   does not read back `=` to it: what a snapshot holds is kept only if reading it gives it back.
+   does not read back holding every value as `data` holds it (`same-representation?`): a snapshot
+   is kept only if restoring it gives the engine back the state it held, not merely one `=` to it.
    Throws ex-info carrying the rule :unrepresentable and the relations whose state does not."
   [^File dir ^String name data]
-  (let [data (log/floats-as-doubles data)
-        s (printed data)]
+  (let [s (printed data)]
     (when-not (reads-back? data s)
       (let [rels (vec (for [[rel groups] (get-in data [:state :rels])
                             :when (not (reads-back? groups (printed groups)))]
                         rel))]
-        (throw (ex-info (str "the snapshot does not read back equal to the state it holds"
-                             (when (seq rels) (str ": " (pr-str rels) "'s state is not plain EDN")))
+        (throw (ex-info (str "the snapshot does not read back as the state it holds"
+                             (when (seq rels) (str ": " (pr-str rels) "'s state would come back otherwise")))
                         {:murmur/rule :unrepresentable :murmur/rels rels}))))
     (let [tmp (File/createTempFile "snapshot" ".tmp" dir)]
       (spit tmp s)
@@ -60,16 +95,17 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   snapshot!
-  "Write the engine's state at its position to its snapshot directory, keyed by the definition
-   hashes it was computed under; answers the position written. A state whose EDN would not read
-   back `=` to it — a fold accumulator holding a record, say — is refused before anything is
-   written, by an ex-info carrying the rule :unrepresentable."
+  "Write what the engine keeps of its state at its position (`engine/persisted`) to its snapshot
+   directory, keyed by the definition hashes it was computed under; answers the position written.
+   A state that would not read back holding every value as the engine holds it — a fold
+   accumulator holding a record, a sorted map, a list or a Float, say — is refused before anything
+   is written, by an ex-info carrying the rule :unrepresentable."
   [engine]
   (let [dir (doto (File. ^String (:snapshots engine)) (.mkdirs))
         {:keys [vocab state]} (engine/value engine)
         pos (:pos state)]
     (write-edn! dir (format "snapshot-%020d.edn" pos)
-                {:murmur/snapshot 1 :pos pos :hashes (:hashes vocab) :state (dissoc state :idx :hot)})
+                {:murmur/snapshot 1 :pos pos :hashes (:hashes vocab) :state (engine/persisted state)})
     pos))
 
 (defn- log-reaches? [lg pos]

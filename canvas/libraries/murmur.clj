@@ -144,9 +144,6 @@
   (Operation close!
     "Release the log's storage."
     {:signature [:=> [:catn [:log :map]] :nil]})
-  (Operation floats-as-doubles
-    "A value with every Float in it the double it is = to; a snapshot's state is written so."
-    {:signature [:=> [:catn [:x :any]] :any]})
   (Operation admitted
     "A value as its canonical serialization reads it back, or nil when that serialization does not
      write it faithfully. Every row the log keeps or a derivation answers, and every key or slice a
@@ -245,6 +242,11 @@
      every relation whose hash is unchanged kept, every other one computed whole from its inputs
      as one batch beside them; refused when a base relation's hash differs."
     {:signature [:=> [:catn [:vocab :map] [:policies :map] [:state :map] [:hashes :map]] :map]})
+  (Operation persisted
+    "What of an engine state is kept beyond memory: everything but what is derived from its rows —
+     indexes, hot groups, each fold group's sorted rows — which the engine rebuilds whenever it is
+     handed a state, so a state restored is held exactly as the state persisted from."
+    {:signature [:=> [:catn [:state :map]] :map]})
   (Operation adopt!
     "Swap in a vocabulary, policies and a state built beside the engine, first stepping that state
      over every position the engine applied since; reads are answered from the old state until

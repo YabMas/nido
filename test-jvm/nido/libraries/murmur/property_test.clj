@@ -14,7 +14,10 @@
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.fns :as fns]
             [nido.libraries.murmur.log :as log]
-            [nido.libraries.murmur.vocab :as vocab]))
+            [nido.libraries.murmur.store :as store]
+            [nido.libraries.murmur.vocab :as vocab])
+  (:import (java.nio.file Files)
+           (java.nio.file.attribute FileAttribute)))
 
 (def checked (:ok (vocab/vocabulary fns/decl)))
 
@@ -130,3 +133,35 @@
                [{:op :retract :rel :ask :key ["a" 1]}]
                [{:op :assert :rel :unit :key ["a"] :row {:project "p" :closed false}}]]]
       (is (holds-at-every-position? txs)))))
+
+;; ---------------------------------------------------------------------------------------------
+;; A restored engine holds what the running one held
+
+(def ^:private same-representation? @#'store/same-representation?)
+
+(defn- restores-as-held?
+  "At every position: the running engine's state — its lazy groups read and kept first — is
+   snapshotted, an engine cold-started from that snapshot, and the restored state must hold every
+   part of it as the running one holds it, by `same-representation?`, not only `=`: accumulators,
+   each fold's sorted rows, traces, indexes, hot groups, the positions slices moved at, its own."
+  [policies txs]
+  (let [lg (log/in-memory checked)
+        snaps (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/snapshots")
+        e (assoc (engine/engine {:log lg :vocab checked :policies policies}) :snapshots snaps)]
+    (every? (fn [changes]
+              (when (:ok (log/append! lg changes)) (engine/step! e))
+              (doseq [rel (keys policies)] (engine/read-rel e rel))
+              (store/snapshot! e)
+              (let [{r :ok from :from} (store/cold-start {:log lg :vocab checked :policies policies :snapshots snaps})
+                    held (:state (engine/value e))
+                    back (:state (engine/value r))]
+                (or (and (= from (:pos held)) (same-representation? held back))
+                    (do (println "restored otherwise at" (:pos held) "\n held" held "\n back" back) false))))
+            txs)))
+
+(deftest a-restored-engine-holds-what-the-running-one-held
+  (doseq [policies [{:summary {:policy :lazy}}
+                    {:summary {:policy :lazy} :max-ask {:policy :lazy}}]]
+    (testing (str "under " (pr-str policies))
+      (let [r (tc/quick-check 60 (prop/for-all [txs log-gen] (restores-as-held? policies txs)) :seed 20261210)]
+        (is (:pass? r) (pr-str (select-keys r [:shrunk :seed :fail])))))))

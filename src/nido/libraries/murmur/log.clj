@@ -43,22 +43,6 @@
 ;; Parsing a change
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
-  floats-as-doubles
-  "`x` with every Float in it the double it is `=` to. A Float is `=` to that double yet hashes
-   apart from it, and a snapshot reads a Float back as the double; a snapshot's state is taken
-   through this before it is written. What enters the engine is taken through `admitted`, which
-   does this and more."
-  [x]
-  (cond
-    (instance? Float x) (double x)
-    (record? x)         x
-    (map-entry? x)      (mapv floats-as-doubles x)
-    (map? x)            (into (empty x) (map (fn [[k v]] [(floats-as-doubles k) (floats-as-doubles v)])) x)
-    (seq? x)            (apply list (map floats-as-doubles x))
-    (coll? x)           (into (empty x) (map floats-as-doubles) x)
-    :else               x))
-
-(defn ^{:malli/schema [:=> [:cat :any] :any]}
   admitted
   "`x` as the engine may hold it — exactly the value its canonical serialization reads back as,
    which is what SQLite or a snapshot gives back for it — or nil when that serialization does not
