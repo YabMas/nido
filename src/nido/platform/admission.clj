@@ -795,17 +795,20 @@
    every waiter ahead of it, the leases' debts and the host's pressure read as `admit!` reads
    them — else `{:starved why}`, nothing of it left behind and nothing waited for. What a
    dispatcher that keeps its own waiting Jobs Starved asks, so none of its threads blocks on
-   the machine's memory."
+   the machine's memory. `:nest? false` nests it only in the lease `:nested-in` names, never in
+   one this thread or process holds: a dispatcher's Jobs are independent of each other."
   [kind opts]
   (admit* kind opts false))
 
 (defn- admit*
-  [kind {:keys [priority on-wait nested-in first-measurement?] :or {priority 0}} wait?]
+  [kind {:keys [priority on-wait nested-in nest? first-measurement?] :or {priority 0}} wait?]
   (let [cost  (get (*read-cost-table*) kind)
         first? (and (nil? cost) (or first-measurement? (contains? *measuring* kind)))]
   (if (or cost first?)
     (let [;; Read before the start's lock exists, so a reading that throws leaves nothing held.
-          nest (nested-claim (or nested-in (enclosing)))
+          ;; `:nest? false`: nested only in the lease `:nested-in` names, never in one this
+          ;; thread or process happens to hold — a dispatcher admitting independent Jobs.
+          nest (nested-claim (or nested-in (when-not (false? nest?) (enclosing))))
           id   (new-id)]
       ;; Everything a start holds is taken inside `acquiring`, from its first file on: a start
       ;; that gives up — interrupted, or failing anywhere — leaves none of it behind.

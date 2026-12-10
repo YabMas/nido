@@ -763,8 +763,10 @@
       :else
       (holding (who worktree (str "project-command " (:project-command tc) " of " project "/" session))
                (fn [hold]
+                 ;; a test suite, run as the :test-suite Job it is like an argv's [jobs-by-type]
                  (:exit (session-run/run-command-in-session! project session (:project-command tc)
-                                                             (test-slot/hold-env hold))))))))
+                                                             (test-slot/hold-env hold)
+                                                             (jobs/command-runner :test-suite))))))))
 
 (defn- dispatch
   "The run `args` ask for, in the module's order; its exit code."

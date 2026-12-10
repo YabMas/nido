@@ -68,6 +68,36 @@
   (is (nil? (job/expired (opened :timeouts {:budget 100 :schedule-to-start 50}) 149)))
   (is (nil? (job/expired (opened :timeouts {:until :session-down}) 10000000)) "a service Job has no clock"))
 
+(deftest a-held-jobs-last-wait-closes-at-its-end
+  (let [j (step (opened)
+                {:event :admitted :at 200} {:event :attempt-started :at 210 :attempt (attempt 1 210)}
+                {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 0} :report {:status :asked}}
+                {:event :cancelled :at 900})
+        row (job/accounting-row j {})]
+    (is (= 600 (:held-ms row)) "asked, then cancelled: the whole wait for the person is held time")
+    (is (= 110 (:queue-ms row))))
+  (let [j (step (opened)
+                {:event :admitted :at 200} {:event :attempt-started :at 210 :attempt (attempt 1 210)}
+                {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 0} :report {:status :asked}}
+                {:event :resumed :at 400} {:event :starved :at 420} {:event :admitted :at 500}
+                {:event :attempt-started :at 510 :attempt (attempt 2 510)}
+                {:event :attempt-ended :at 600 :n 2 :outcome {:ended :exited :exit 0}
+                 :report {:status :completed :output {}}})
+        row (job/accounting-row j {})]
+    (is (= 100 (:held-ms row)) "Held from its Hold to its resumption, no further")
+    (is (= (+ 110 100) (:queue-ms row)) "Pending and Starved again after the Hold is queue wait")))
+
+(deftest usage-sums-consumption-and-keeps-the-largest-level
+  (let [j (step (opened) {:event :admitted :at 200} {:event :cancelled :at 300})
+        row (job/accounting-row j {:meters [{:attempt 1 :usage {:cpu-usec {:value 10 :partial false}
+                                                                :mem-peak {:value 7 :partial false}}}
+                                            {:attempt 2 :usage {:cpu-usec {:value 20 :partial false}
+                                                                :mem-peak {:value 5 :partial false}}}]})]
+    (is (= {:cpu-usec {:value 30 :partial false} :mem-peak {:value 7 :partial false}} (:usage row)))
+    (is (= {:cpu-usec {:value 40 :partial false} :mem-peak {:value 7 :partial false}}
+           (:usage (job/metered-row row {:usage {:cpu-usec {:value 10 :partial false}}})))
+        "a late meter adds what it consumed")))
+
 (deftest a-terminal-job-yields-one-row
   (let [j (step (opened :stage :design)
                 {:event :admitted :at 200} {:event :attempt-started :at 210 :attempt (attempt 1 210)}
@@ -83,7 +113,7 @@
                                              :usage {:mem-peak {:value 5 :partial true}}}]
                                    :review {:loop "l" :round 1 :role :review-judge :attempt :first}})]
     (is (= {:job "j" :type :judge :owners [{:kind :job :id "parent"}] :stage :design :outcome :succeeded
-            :requests [] :queue-ms 110 :starved-ms 5 :held-ms 150 :running-ms 150 :attempts 2
+            :requests [] :queue-ms 160 :starved-ms 5 :held-ms 100 :running-ms 150 :attempts 2
             :conversations {"c" {"opus" {:input 13 :output 2}}} :enclosures ["e"]
             :usage {:mem-peak {:value 7 :partial true}}
             :review {:loop "l" :round 1 :role :review-judge :attempt :first}}

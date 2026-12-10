@@ -76,7 +76,10 @@
                   :err       :inherit|:string (default :inherit)
                   :extra-env a map of variables, added to the command's environment, over its
                              own :env: what the caller hands the command, which it cannot hand
-                             through its own environment because the shell's is built here}
+                             through its own environment because the shell's is built here
+                  :runner    (fn [argv {:dir :env :timeout-ms :echo?}]) running the shell as
+                             the Job of its JobType it is — a test suite's [jobs-by-type] —
+                             answering a CallResult; absent, a bounded call runs it}
 
    The command def looks like:
      {:cmd \"bb db:dump staging\"   ; shell command, may contain {{refs}}
@@ -97,7 +100,7 @@
   ([commands-map ref context]
    (run-command! commands-map ref context {}))
   ([commands-map ref context opts]
-   (let [{:keys [continue? out err extra-env]
+   (let [{:keys [continue? out err extra-env runner]
           :or {continue? false out :inherit err :inherit}} opts
          cmd-def (resolve-command commands-map ref)
          resolved (ctx/substitute context cmd-def)
@@ -121,7 +124,19 @@
                         (= :inherit out) (assoc :out :inherit)
                         (= :inherit err) (assoc :err :inherit)
                         cwd (assoc :dir cwd))
-           invoke #(launch/sh! shell-opts "bash" "-lc" cmd)
+           invoke (if runner
+                    ;; As a Job: its environment is the shell's alone, every variable of this
+                    ;; process's it does not name removed, as :clear-env? would.
+                    #(let [penv (:env shell-opts)
+                           r (runner ["bash" "-lc" cmd]
+                                     {:dir cwd :echo? (= :inherit out) :timeout-ms (:timeout-ms shell-opts)
+                                      :env (merge (zipmap (keys (System/getenv)) (repeat nil)) penv)})]
+                       (cond (:timed-out r)   {:exit 124 :out "" :err (str cmd " did not end within "
+                                                                           (:timeout-ms shell-opts) " ms")
+                                               :timed-out true}
+                             (:not-started r) {:exit 127 :out "" :err (str (:message r))}
+                             :else            r))
+                    #(launch/sh! shell-opts "bash" "-lc" cmd))
            result (if lock
                     (lock/with-lock*
                       lock

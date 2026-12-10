@@ -49,7 +49,7 @@
   {:about [admission/platform-admission turn/core-turn] :evidence "round"})
 
 (Claim nested-work-runs-on-its-allocation
-  "A process started inside an allocation (on Linux, one whose cgroup is inside an allocation's; elsewhere, one that inherits its wrapper's marker) is never admitted again and is never placed: it runs in its allocation's cgroup, on that allocation's request and under its memory cap, whatever it is — a judge, a fukan reading, a test JVM, a browser an agent starts. Session services are the one exception: they are placed in the sessions slice because they outlive the verb that starts them. Prior art: the Kubernetes pod, make's jobserver implicit token, Slurm job steps running inside their allocation. Deviation: steps do not queue inside their allocation; its cap bounds them."
+  "A helper process started inside an allocation (on Linux, one whose cgroup is inside an allocation's; elsewhere, one that inherits its wrapper's marker) — a bounded call, or any process of the allocation's tree that is no Job, such as a test JVM or a browser an agent starts — is never admitted again and is never placed: it runs in its allocation, on that allocation's request and under its memory cap. A Job opened from inside an allocation — a judge or a fukan check among them — is no helper: its Attempt is admitted as an allocation of its own, nested in the one it was opened from, and runs in an Enclosure of its own. Prior art: Slurm job steps running inside their allocation, and the Kubernetes pod. Deviation: helpers do not queue inside their allocation; its cap bounds them."
   {:about [admission/platform-admission process/platform-process agent/coordinator-agent check/design-check] :evidence "round"})
 
 (Claim admission-at-process-entry

@@ -848,7 +848,7 @@
 (defmethod evolve :call-returned [state {:keys [job instructions]}]
   (resolve-call state job {:returned instructions}))
 
-(defmethod evolve :operator-ask-raised [state {:keys [ask binds concerns content]}]
+(defmethod evolve :operator-ask-raised [state {:keys [ask binds concerns content at]}]
   ;; An ask is a halt for what it concerns: in the same commit, every running job of a unit it
   ;; holds still is cancelled, and the conductor hears so. Asked and resolved jobs already halt.
   (let [state (assoc-in state [:operator-asks ask] {:id ask :binds (set binds) :concerns concerns
@@ -857,7 +857,7 @@
         running (filter #(and (contains? held (:unit %)) (= :running (:status %))) (vals (:jobs state)))]
     (reduce (fn [s t] (-> s
                           (update-in [:jobs (:id t)] #(-> (assoc % :status :cancelled :ended-by :concerned-ask)
-                                                                         (move {:event :cancelled})))
+                                                                         (move (cond-> {:event :cancelled} at (assoc :at at)))))
                           (under-merge (:id t) :cancelled)
                           (hear-later (job-ended-item t :cancelled false))))
             state running)))
@@ -923,7 +923,7 @@
 (defmethod evolve :arrival-recorded [state {:keys [arrival summary]}]
   (hear-later state {:kind :arrival :arrival arrival :summary summary}))
 
-(defmethod evolve :unit-held [state {:keys [unit]}]
+(defmethod evolve :unit-held [state {:keys [unit at]}]
   ;; The hold's one commit: the unit is held, its active job is cancelled by takeover, a pending
   ;; call is closed as taken over, and every open operator ask binding one of its calls is
   ;; withdrawn, which resolves that ask's sibling calls with a refusal.
@@ -932,7 +932,7 @@
         state      (reduce #(close-ask %1 (:id %2) :withdrawn {:refused :taken-over}) state withdrawn)]
     (reduce (fn [s t] (-> s
                           (update-in [:jobs t] #(-> % (assoc :status :cancelled :ended-by :takeover)
-                                                     (dissoc :call) (move {:event :cancelled})))
+                                                     (dissoc :call) (move (cond-> {:event :cancelled} at (assoc :at at)))))
                           (under-merge t :cancelled)
                           (hear-later (job-ended-item (get-in s [:jobs t]) :cancelled false))))
             (assoc-in state [:units unit :held?] true)
@@ -1797,8 +1797,9 @@
                     detail           (assoc :detail detail)
                     actions-unknown? (assoc :actions-unknown? true)
                     ;; the launcher's Outcome and the typed output, which only a client Job's
-                    ;; opener records: the core's own executor reports the outcome's word alone
-                    (and (client-job? t) launched) (assoc :launched launched)
+                    ;; opener records: the core's own executor reports the outcome's word alone —
+                    ;; but for a clock that ran out, whose Outcome Aborts the Job [one-job-machine]
+                    (and launched (or (client-job? t) (= :clock (:ended launched)))) (assoc :launched launched)
                     (and (client-job? t) launched (= :completed outcome)) (assoc :output output)
                     ;; how a service Job's process was seen to end, which no launcher awaited:
                     ;; {:code n}, or {:unrecorded true} for one gone with no exit written
@@ -1910,7 +1911,7 @@
    process ends [service-jobs]."
   {:until :session-down})
 
-(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now]}]
+(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
     (cond
       (nil? now)                                (refuse :open-needs-a-clock)
@@ -1923,8 +1924,15 @@
       (and (= :session (:kind owner)) (some? budget-ms)) (refuse :service-job-has-no-budget)
       (and (= :job (:kind owner)) (nil? parent)) (refuse :no-such-owner :owner owner)
       (and parent (not (active-statuses (:status parent)))) (refuse :owner-ended :owner owner)
-      (and (= :workstream (:kind owner)) (:unit-of-work state)) (refuse :owner-not-held :owner owner)
-      (and (= :unit-of-work (:kind owner)) (not (:unit-of-work state))) (refuse :owner-not-held :owner owner)
+      ;; A stream Owner is durable only once its stream is: a workstream its identity committed,
+      ;; a UnitOfWork its start — and it is the stream the Job is opened on, never another.
+      (and (= :workstream (:kind owner))
+           (or (:unit-of-work state) (not (:identity state))
+               (and (string? stream) (not= (:id owner) stream))))
+      (refuse :owner-not-held :owner owner)
+      (and (= :unit-of-work (:kind owner))
+           (or (not (:unit-of-work state)) (and (string? stream) (not= (:id owner) stream))))
+      (refuse :owner-not-held :owner owner)
       (and (= :session (:kind owner)) (not= (:id owner) (get-in state [:session-stream :id])))
       (refuse :owner-not-held :owner owner)
       (and (:session-stream state) (not= :session (:kind owner))) (refuse :owner-not-held :owner owner)
@@ -1965,7 +1973,7 @@
   (or (unit-call-for-buffer state job)
       (accept {:event :call-returned :job job :instructions instructions})))
 
-(defmethod decide :raise-operator-ask [state {:keys [ask binds concerns content]}]
+(defmethod decide :raise-operator-ask [state {:keys [ask binds concerns content now]}]
   (let [jobs (map #(get-in state [:jobs %]) binds)]
     (cond
       (contains? (:operator-asks state) ask)        (refuse :ask-exists :ask ask)
@@ -1978,8 +1986,9 @@
       (refuse :concerns-no-open-unit :unit concerns)
       (seq (decision-problems content))
       (refuse :ask-not-decision-ready :problems (decision-problems content))
-      :else (accept {:event :operator-ask-raised :ask ask :binds (vec binds)
-                     :concerns concerns :content content}))))
+      :else (accept (cond-> {:event :operator-ask-raised :ask ask :binds (vec binds)
+                             :concerns concerns :content content}
+                      now (assoc :at now))))))
 
 (defmethod decide :answer-operator-ask [state {:keys [ask answer by]}]
   (if (= :open (get-in state [:operator-asks ask :status]))
@@ -2106,12 +2115,13 @@
     (nil? arrival)          (refuse :arrival-needs-an-id)
     :else (accept {:event :arrival-recorded :arrival arrival :summary summary})))
 
-(defmethod decide :hold-unit [state {:keys [unit]}]
+(defmethod decide :hold-unit [state {:keys [unit now]}]
   (let [u (get-in state [:units unit])]
     (cond
       (nil? u)      (refuse :no-such-unit :unit unit)
       (:held? u)    (refuse :unit-held :unit unit)
-      :else (accept {:event :unit-held :unit unit}))))
+      ;; stamped with the commit's time: the takeover it makes closes its Job's admission there
+      :else (accept (cond-> {:event :unit-held :unit unit} now (assoc :at now))))))
 
 (defmethod decide :release-unit [state {:keys [unit]}]
   (if (get-in state [:units unit :held?])
@@ -2392,14 +2402,23 @@
               (update :events conj {:event :review-claim-released})))))
 
 (defn- owner-ended-events
-  "The events ending every client Job of `state` whose Owner `events` end — a Job they end, or the
+  "The events ending every client Job of `state` whose Owner `events` end — a Job active in
+   `state` that is no longer active in the state they fold to, however they ended it, or the
    workstream they close — and, in turn, every client Job those own: each cancelled, its reason
    :owner-ended [owner-ends-enclosure-ends]. Its Attempt's exit is recorded with it, so the reaper
    ends its Enclosure, and its opener, which watches it, stops awaiting it."
   [state events]
   (let [at      (some :at events)
         closed? (some #(= :workstream-closed (:event %)) events)
-        ended   (set (for [{:keys [event job]} events :when (#{:job-ended :job-expired} event)] job))]
+        ;; Read off the state `events` fold to, not off their kinds: a Job any event ends — a hold
+        ;; or an ask that cancels running Jobs on the way — is an ended Owner as much as one an
+        ;; explicit :job-ended ends.
+        after   (reduce evolve state events)
+        ended   (into (set (for [{:keys [event job]} events :when (#{:job-ended :job-expired} event)] job))
+                      (for [t (vals (:jobs state))
+                            :when (and (active-statuses (:status t))
+                                       (not (active-statuses (get-in after [:jobs (:id t) :status]))))]
+                        (:id t)))]
     (loop [owners ended, seen ended, acc [], first? true]
       (let [kids (sort (for [t (vals (:jobs state))
                              :let [{:keys [kind id]} (:owner t)]
@@ -2455,6 +2474,25 @@
 
 (declare stream-owner owner-chain job-type)
 
+(def ^:private legacy-terminal
+  "The machine state a Job with no machine — one started before Jobs were admitted, upcast from a
+   legacy turn [history-folds] — is taken to have ended in, by its :status."
+  {:completed :succeeded :failed :failed :cancelled :cancelled})
+
+(defn- job-ended?
+  "Whether Job `t` has ended: its machine terminal, or, for a Job with none, its :status."
+  [t]
+  (if (:machine t) (terminal-machine? t) (contains? legacy-terminal (:status t))))
+
+(defn- legacy-machine
+  "Job `t`, a Job with no machine given the terminal one its :status reads as, ended at `now`, so
+   it is accounted exactly one row like any other [one-terminal-row]; a Job with one unchanged."
+  [t now]
+  (if (:machine t)
+    t
+    (assoc t :machine {:id (:id t) :state (legacy-terminal (:status t)) :opened-at (or now 0)
+                       :admissions [] :attempts [] :requests [] :timeouts {}})))
+
 (defn ^{:malli/schema [:=> [:cat :string :map] [:sequential :map]]}
   live-enclosures
   "Every Enclosure an Attempt of a not-yet-ended Job of stream `ws` recorded, read from its
@@ -2501,8 +2539,8 @@
   (let [now   (or (:now command) (some :at events))
         owner (stream-owner after (:stream command))
         jobs  (for [[id t] (:jobs after)
-                    :when (and (terminal-machine? t) (not (terminal-machine? (get-in before [:jobs id]))))]
-                [id t])]
+                    :when (and (job-ended? t) (not (job-ended? (get-in before [:jobs id]))))]
+                [id (legacy-machine t now)])]
     (concat
      (for [[id t] (sort-by first jobs)
            :let [t (starved-ended t now)
@@ -2520,7 +2558,7 @@
      (for [{:keys [job attempt] :as e} events
            :when (= :attempt-metered (:event e))
            :let [t (get-in after [:jobs job])]
-           :when (and (terminal-machine? t) (terminal-machine? (get-in before [:jobs job])))]
+           :when (and (job-ended? t) (job-ended? (get-in before [:jobs job])))]
        {:event :job-metered :job job :at (or now 0)
         :conversations (job/conversations job [(get-in t [:meters attempt])])
         :usage (or (:usage e) {})})

@@ -7,7 +7,9 @@
    binary that is not Apple's) united with their process groups and every descendant by the parent
    chain, because an Apple platform binary hides its environment. A cap is enforced by the
    launcher's watchdog, which samples the Enclosure and ends it past its cap; a :job process runs
-   at background priority, `taskpolicy -b` in front of its argv. An :operator Enclosure is its env
+   at background priority, `taskpolicy -b` in front of its argv, on macOS only: on a Linux host whose
+   systemd driver declined, this driver is the fallback, runs no macOS-only command and sets no
+   priority. An :operator Enclosure is its env
    tag like any other class, uncapped. This driver sets no OOM rank and adopts no running process,
    whose environment it cannot tag.
 
@@ -25,6 +27,12 @@
 
 (def ^:private call-ms 15000)
 
+(defn- mac?
+  "Whether this is macOS. The driver is also the fallback on a Linux host whose systemd driver
+   declined (`no-manager-no-scope`), where neither taskpolicy nor ps's -E exists."
+  []
+  (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac"))
+
 (defn- nonce []
   (subs (str/replace (str (java.util.UUID/randomUUID)) "-" "") 0 16))
 
@@ -35,7 +43,7 @@
   (if (= :job class) {:memory (* 12 1024 1024 1024)} {}))
 
 (defn- wrap [{:keys [id class]} argv]
-  {:argv (into (if (= :job class) ["/usr/sbin/taskpolicy" "-b"] []) argv)
+  {:argv (into (if (and (= :job class) (mac?)) ["/usr/sbin/taskpolicy" "-b"] []) argv)
    :env  {tag id}})
 
 (defn- why-not
@@ -50,7 +58,11 @@
   "Every process `ps` lists, as {:pid :ppid :pgid :tag} — :tag the Enclosure id its environment
    carries, nil when it shows none — or {:why …} when ps did not answer."
   [call]
-  (let [res (call ["ps" "-axwwE" "-o" "pid=,ppid=,pgid=,command="] {:timeout-ms call-ms})]
+  (let [res (call (if (mac?)
+                    ["ps" "-axwwE" "-o" "pid=,ppid=,pgid=,command="]
+                    ;; procps: BSD `e` prints the environment after the command.
+                    ["ps" "axwwe" "-o" "pid=,ppid=,pgid=,command="])
+                  {:timeout-ms call-ms})]
     (if-let [why (why-not "ps" res)]
       {:why why}
       {:procs (vec (keep (fn [line]

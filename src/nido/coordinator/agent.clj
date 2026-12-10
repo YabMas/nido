@@ -498,8 +498,9 @@
      :or-operator?   with no :owner and run in no Job, open it under its clutch's :operator Owner
                      — what a person's verb does
      :quiet?         a command's output is not echoed (it is read back from :out-file)
-     :tell-job?      false: a command is not told its Job (NIDO_CORE_JOB and its stream), as a
-                     test suite running over a core of its own must not be
+     :tell-job?      false: the launch is not told its Job (NIDO_CORE_JOB and its stream), as a
+                     test suite running over a core of its own must not be; every other launch,
+                     an agent's or a command's, is, so what it opens is owned by it
      :on-start       (fn [started]) called with the Attempt's Started once it runs — its
                      :enclosure, which a caller that must end it at once ends
      :argv           a command to run instead of an agent: no adapter, its output echoed to this
@@ -575,10 +576,12 @@
                                               (launch/start-attempt!
                                                (cond-> {:id lkey :attempt 1 :argv (vec argv)
                                                         :dir (str (or (:cwd call) "."))
-                                                        ;; A command is the Job: what runs inside
-                                                        ;; it opens its own Jobs under it.
+                                                        ;; A launch is the Job, a command's and an
+                                                        ;; agent's alike: what runs inside it opens
+                                                        ;; its own Jobs under it, never under the
+                                                        ;; Job that launched it [an-agent-in-a-scope-of-its-own].
                                                         :env (cond-> (call-env (:env call) adapter-env)
-                                                               (and command? (not= false (:tell-job? call)))
+                                                               (not= false (:tell-job? call))
                                                                (assoc "NIDO_CORE_JOB" job
                                                                       (if (client/unit-of-work-key? stream)
                                                                         "NIDO_CORE_WORK" "NIDO_CORE_WS")

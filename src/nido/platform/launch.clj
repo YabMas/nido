@@ -455,22 +455,43 @@
           (when (string? in)
             (future (try (with-open [w (io/writer (.getOutputStream p) :encoding "UTF-8")] (.write w ^String in))
                          (catch Exception _ nil))))
-          (loop []
-            (cond
-              (.waitFor p 50 TimeUnit/MILLISECONDS)
-              {:exit (.exitValue p) :out @o :err @e}
+          ;; Every descendant seen while it ran: one the direct process leaves behind when it exits
+          ;; — still holding its output — is no longer its descendant, and is ended at the deadline
+          ;; all the same [bounded-call-in-caller-enclosure].
+          (let [known (volatile! #{})
+                note! #(vswap! known into (iterator-seq (.iterator (.descendants (.toHandle p)))))
+                end-all! (fn []
+                           (kill-tree! (.toHandle p))
+                           (doseq [^java.lang.ProcessHandle d @known] (.destroyForcibly d)))
+                ;; a reader still blocked once the deadline has passed is let go: nothing it reads
+                ;; is answered
+                close! #(doseq [s [(.getInputStream p) (.getErrorStream p)]]
+                          (try (.close ^java.io.Closeable s) (catch Exception _ nil)))
+                left #(max 0 (- deadline (System/currentTimeMillis)))]
+            (loop [n 0]
+              (when (zero? (mod n 5)) (try (note!) (catch Exception _ nil)))
+              (cond
+                (.waitFor p 50 TimeUnit/MILLISECONDS)
+                ;; Its output drained under the same deadline: a descendant holding a stream open
+                ;; past it is ended with the rest, and the call answered timed out.
+                (let [out (deref o (left) ::pending)
+                      er  (deref e (left) ::pending)]
+                  (if (or (= ::pending out) (= ::pending er))
+                    (do (end-all!) (close!) {:timed-out true})
+                    {:exit (.exitValue p) :out out :err er}))
 
-              (realized? stop)
-              (do (kill-tree! (.toHandle p))
-                  (.waitFor p 5 TimeUnit/SECONDS)
-                  {:exit (if (.isAlive p) -1 (.exitValue p)) :out @o :err (deref e 5000 "")})
+                (realized? stop)
+                (do (end-all!)
+                    (.waitFor p 5 TimeUnit/SECONDS)
+                    {:exit (if (.isAlive p) -1 (.exitValue p)) :out (deref o 5000 "") :err (deref e 5000 "")})
 
-              (> (System/currentTimeMillis) deadline)
-              (do (kill-tree! (.toHandle p))
-                  (.waitFor p 5 TimeUnit/SECONDS)
-                  {:timed-out true})
+                (> (System/currentTimeMillis) deadline)
+                (do (end-all!)
+                    (.waitFor p 5 TimeUnit/SECONDS)
+                    (close!)
+                    {:timed-out true})
 
-              :else (recur))))))))
+                :else (recur (inc n))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:* :any]] [:map [:exit :int] [:out :string] [:err :string]]]}
   sh!
@@ -584,14 +605,33 @@
     (not (.isAlive p))
     (and (.exists (file-in dir "pid")) (lock-free? dir))))
 
+(def ^:dynamic *kill-grace-ms*
+  "How long an Attempt asked to stop — its clock run out, or its awaiting thread interrupted — is
+   given to stop on its own before its tree is killed: 10000ms unless a caller binds it
+   [timing-seams-default-unchanged]."
+  10000)
+
 (defn- end-attempt!
-  "End the Attempt in `dir` and its tree, and wait up to ten seconds for its wrapper to go."
+  "End the Attempt in `dir` and its tree: ask its wrapper — which forwards it to the Attempt's
+   process — and every descendant to stop, give them `*kill-grace-ms*` to, then kill what is left,
+   and wait up to ten seconds for its wrapper to go."
   [k ^File dir]
-  (if-let [^Process p (get @live-attempts k)]
-    (do (kill-tree! (.toHandle p)) (.waitFor p 10 TimeUnit/SECONDS))
-    (when-let [ph (some-> (read-trimmed (file-in dir "pid")) parse-long java.lang.ProcessHandle/of (.orElse nil))]
-      (kill-tree! ph)
-      (loop [n 0] (when (and (< n 40) (.isAlive ^java.lang.ProcessHandle ph)) (Thread/sleep 250) (recur (inc n)))))))
+  (let [^java.lang.ProcessHandle ph
+        (or (some-> ^Process (get @live-attempts k) .toHandle)
+            (some-> (read-trimmed (file-in dir "pid")) parse-long java.lang.ProcessHandle/of (.orElse nil)))
+        gone? #(not (.isAlive ph))]
+    (when ph
+      (let [ds (vec (iterator-seq (.iterator (.descendants ph))))
+            until (+ (System/currentTimeMillis) (long *kill-grace-ms*))]
+        (.destroy ph)
+        (doseq [^java.lang.ProcessHandle c ds] (.destroy c))
+        (loop [] (when (and (or (not (gone?)) (some #(.isAlive ^java.lang.ProcessHandle %) ds))
+                            (< (System/currentTimeMillis) until))
+                   (Thread/sleep 100) (recur)))
+        ;; what outlived its grace — a descendant the wrapper's end orphaned among them — goes now
+        (kill-tree! ph)
+        (doseq [^java.lang.ProcessHandle c ds] (.destroyForcibly c)))
+      (loop [n 0] (when (and (< n 40) (not (gone?))) (Thread/sleep 250) (recur (inc n)))))))
 
 (defn- over-cap?
   "Whether a watchdog-enforced Enclosure's members use more memory than its cap, by one sample."

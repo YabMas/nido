@@ -145,10 +145,12 @@
             (try (git-at git-dir "worktree" "prune") (catch Exception _ nil))))))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :ProjectName :string :any] :any]
-                       [:=> [:cat :ProjectName :string :any [:map-of :string :string]] :any]]}
+                       [:=> [:cat :ProjectName :string :any [:map-of :string :string]] :any]
+                       [:=> [:cat :ProjectName :string :any [:map-of :string :string] [:maybe fn?]] :any]]}
   run-command-in-session!
   "Resolve the session worktree and run the named :project-commands entry there
-   with live (inherited) IO, with `extra-env` added to its environment when given —
+   with live (inherited) IO — as the Job `runner` runs it where one is given (a test
+   suite's, `nido.session.commands/run-command!`'s :runner) — with `extra-env` added to its environment when given —
    the shell it starts is given an environment built from this process's own, so a
    caller that must hand the command a variable (a test-slot hold) passes it here.
    Returns the command's result map (:exit ...).
@@ -160,6 +162,8 @@
   ([project-name session-name ref]
    (run-command-in-session! project-name session-name ref {}))
   ([project-name session-name ref extra-env]
+   (run-command-in-session! project-name session-name ref extra-env nil))
+  ([project-name session-name ref extra-env runner]
   (let [project-dir (resolve-project-dir project-name)
         worktree    (lifecycle/worktree-path project-name project-dir session-name)]
     (when-not (fs/exists? worktree)
@@ -172,8 +176,9 @@
           context     (session-context project-name project-dir session-name worktree)
           run!        (fn [ctx]
                         (commands/run-command! commands ref ctx
-                                               {:continue? true :out :inherit :err :inherit
-                                                :extra-env extra-env}))]
+                                               (cond-> {:continue? true :out :inherit :err :inherit
+                                                        :extra-env extra-env}
+                                                 runner (assoc :runner runner))))]
       (case (:checkout cmd-def)
         nil        (run! context)
         :committed (with-committed-checkout* project-name session-name worktree

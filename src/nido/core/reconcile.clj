@@ -68,18 +68,53 @@
   #{:completed :failed :cancelled})
 
 (defn- launcher-gone
-  "The commands ending every Job of `states` whose current Attempt is recorded as bound to a
-   Launcher `alive?` answers is gone, whose end the core still awaits: its Attempt failed, keyed as
-   its executor would have reported it, so whichever lands first is the one."
+  "[enclosure-id command] for every Job of `states` whose current Attempt is recorded as bound to
+   a Launcher `alive?` answers is gone, whose end the core still awaits: the Enclosure its Attempt
+   was recorded in, and the command failing that Attempt, keyed as its executor would have reported
+   it, so whichever lands first is the one."
   [states alive?]
   (for [[ws st] states
         t (vals (:jobs st))
-        :let [{:keys [bound attempt]} (:launch t)]
+        :let [{:keys [bound attempt enclosure]} (:launch t)]
         :when (and (d/attempt-awaited? t) (d/attempt-recorded? t) (:launcher bound)
                    (false? (alive? (:launcher bound))))]
-    {:key (str "outcome/" ws "/" (:id t) "/" attempt) :ws ws
-     :command {:command :record-outcome :job (:id t) :attempt attempt :outcome :failed
-               :detail {:reason :launcher-gone}}}))
+    [enclosure
+     {:key (str "outcome/" ws "/" (:id t) "/" attempt) :ws ws
+      :command {:command :record-outcome :job (:id t) :attempt attempt :outcome :failed
+                :detail {:reason :launcher-gone}}}]))
+
+(defonce ^:private retained
+  ;; enclosure-id -> the last usage a pass sampled of it: what a service's Enclosure measured
+  ;; while it lived, kept for the outcome of one whose process is gone by the time it is read.
+  (atom {}))
+
+(def ^:private level-usage
+  "Usage figures that are levels, of which the largest sampled stands: every other is cumulative
+   and its latest sample is the whole."
+  #{:mem-peak :mem-bytes :cpu-pct})
+
+(defn- retain!
+  "Keep `usage`, sampled now of Enclosure `id`, merged with what was kept of it; answers the merge."
+  [id usage]
+  (get (swap! retained update id
+              (fn [was]
+                (reduce-kv (fn [m k v]
+                             (let [u (get-in m [k :value]) w (:value v)]
+                               (assoc m k (if (and (level-usage k) (int? u) (int? w) (> u w))
+                                            (get m k) v))))
+                           (or was {}) usage)))
+       id))
+
+(defn- metered-command
+  "`envelope`'s outcome carrying Enclosure `id`'s meter: sampled now through `sample` where it
+   answers, merged with what earlier passes kept of it [every-attempt-is-metered]."
+  [envelope sample id]
+  (if-not id
+    envelope
+    (let [now   (try (:usage (sample id)) (catch Throwable _ nil))
+          usage (if (seq now) (retain! id now) (get @retained id))]
+      (swap! retained dissoc id)
+      (assoc-in envelope [:command :measured] (cond-> {:tokens {}} (seq usage) (assoc :usage usage))))))
 
 (defn- enclosure-owners
   "{enclosure-id job} for every Enclosure an Attempt's record in `states` names — the Job, its
@@ -126,7 +161,8 @@
 
 (defn- service-outcome
   "The command recording service Job `t` of stream `k` ended as `outcome`, keyed as its starter
-   would have, with the exit its process was seen to end with where one is known."
+   would have, with the exit its process was seen to end with where one is known. Its meter is
+   attached by `metered-command`."
   [k t outcome detail exit]
   (let [n (get-in t [:launch :attempt])]
     {:key (str "outcome/" k "/" (:id t) "/" n) :ws k
@@ -151,6 +187,7 @@
      :live      (fn []) -> the Enclosure port's `live` reading (default, through platform-launch's
                 bounded call)
      :end!      (fn [enclosure-id]) -> the port's Ended (default likewise)
+     :sample    (fn [enclosure-id]) -> the port's usage reading (default likewise)
      :retry-ms  how long to wait before making again a reading or an end not answered (default 2s)
      :stop?     (fn []) -> whether the reaper is stopping, which alone cuts a pass short
      :exit-of   (fn [stream job attempt]) -> how a service Attempt's process ended, platform-launch's
@@ -158,7 +195,9 @@
      :now       (fn []) -> epoch ms (default the wall clock)
      :start-grace-ms how long after its record a service Attempt with no member and no exit
                 written is taken as still starting rather than gone (default 60s)
-   It ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed, and
+   It ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed —
+   committed only once the reading has answered and that Attempt's Enclosure, if live, is
+   confirmed ended — and
    every live Enclosure an Attempt's record names whose Job has ended, through the driver. A
    reading answered Unavailable, or an end not confirmed, is made again within the pass, never read
    as an empty Enclosure or an ended one, and the pass returns only once each has answered. An
@@ -170,19 +209,27 @@
    holds, and only once that end is confirmed is the Job committed :succeeded; while no such down
    is committed, a reading in which its Enclosure has no live member commits it :failed, its
    Attempt carrying the exit `exit-of` reads, or none where the process went without one."
-  [{:keys [states submit alive? live end! retry-ms stop? exit-of now start-grace-ms]
+  [{:keys [states submit alive? live end! sample retry-ms stop? exit-of now start-grace-ms]
     :or {alive? launcher-alive? retry-ms 2000 stop? (constantly false)
          now #(System/currentTimeMillis) start-grace-ms 60000}}]
   (let [live    (or live #(enclosure/live launch/call!))
         end!    (or end! #(enclosure/end! launch/call! %))
+        sample  (or sample #(enclosure/sample launch/call! %))
         exit-of (or exit-of (fn [k job n] (launch/exit-of (str "attempt:" n ":" (service-launch-id k job)))))
         await!  (fn [p] (when (instance? clojure.lang.IDeref p) (deref p 60000 nil)))
         sts     (states)]
-    ;; Each answered before the Enclosures are read: a Job ended here is ended before anything
-    ;; that runs after the pass reads it.
-    (doseq [p (mapv submit (launcher-gone sts alive?))]
-      (when (instance? clojure.lang.IDeref p) (deref p 60000 nil)))
     (when-let [reading (until-answered live #(not (:unavailable %)) retry-ms stop?)]
+      ;; A Job whose Launcher is gone is failed only once the reading has answered and its
+      ;; Enclosure, if live, is confirmed ended [reap-converges]: never committed terminal while
+      ;; its processes may still run. Each answered before the Enclosures are ended by owner.
+      (doseq [[enc envelope] (launcher-gone sts alive?)
+              :when (or (not (contains? (:live reading) enc))
+                        (until-answered #(do (when-not (contains? @retained enc)
+                                               (some->> (try (:usage (sample enc)) (catch Throwable _ nil))
+                                                        not-empty (retain! enc)))
+                                             (end! enc))
+                                        #(true? (:ended %)) retry-ms stop?))]
+        (await! (submit (metered-command envelope (constantly nil) enc))))
       ;; Read again, after the reading: what this pass failed has ended, and a Job that started
       ;; while the Enclosures were read is named by its record.
       (let [owners (enclosure-owners (states))]
@@ -195,10 +242,16 @@
               :let [enc   (get-in t [:launch :enclosure])
                     n     (get-in t [:launch :attempt])
                     live? (contains? (:live reading) enc)]]
+        ;; What a live service's Enclosure uses is kept each pass, so its outcome carries it even
+        ;; once its process is gone [every-attempt-is-metered].
+        (when (and live? (not down?))
+          (some->> (try (:usage (sample enc)) (catch Throwable _ nil)) not-empty (retain! enc)))
         (cond
           down?
-          (when (or (not live?) (until-answered #(end! enc) #(true? (:ended %)) retry-ms stop?))
-            (await! (submit (service-outcome k t :completed {:reason :session-down} nil))))
+          (do (when live? (some->> (try (:usage (sample enc)) (catch Throwable _ nil)) not-empty (retain! enc)))
+              (when (or (not live?) (until-answered #(end! enc) #(true? (:ended %)) retry-ms stop?))
+                (await! (submit (metered-command (service-outcome k t :completed {:reason :session-down} nil)
+                                                 (constantly nil) enc)))))
 
           (not live?)
           (let [exit (try (exit-of k (:id t) n) (catch Throwable _ {:unrecorded true}))
@@ -206,8 +259,10 @@
             (when (or (int? code)
                       (and (not (:running exit))
                            (> (- (now) (or (get-in t [:launch :at]) 0)) start-grace-ms)))
-              (await! (submit (service-outcome k t :failed {:reason :service-exited}
-                                               (if (int? code) {:code code} {:unrecorded true})))))))))
+              (await! (submit (metered-command
+                               (service-outcome k t :failed {:reason :service-exited}
+                                                (if (int? code) {:code code} {:unrecorded true}))
+                               sample enc))))))))
     nil))
 
 ;; ── reconcilers ──────────────────────────────────────────────────────────────

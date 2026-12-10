@@ -40,7 +40,7 @@
    added. Answers at once, never awaiting it: {:job :session :enclosure :launch-id} — the launch
    id names its run directory, where `exit-of` reads how it ended. Throws, nothing started, when
    the core refuses the Job or the launcher starts nothing; a Job opened whose Attempt did not
-   start is recorded failed."
+   start is recorded failed. It is told no Job of its starter's: it is the Session's, not theirs."
   [{:keys [project instance-id service argv dir env]}]
   (let [{:keys [session-key open recorder fail]} (port)
         session (session-key project instance-id)
@@ -56,7 +56,8 @@
           enc (enclosure/make {:kind :session :id session} :session {})
           st  (binding [launch/*recorder* (recorder session job)]
                 (launch/start-service! {:id lid :attempt 1 :argv (vec argv) :dir (some-> dir str)
-                                        :env (or env {}) :session session}
+                                        :env (merge {"NIDO_CORE_JOB" nil "NIDO_CORE_WS" nil "NIDO_CORE_WORK" nil} env)
+                                        :session session}
                                        enc))]
       (if (:started st)
         {:job job :session session :enclosure (:id enc) :launch-id lid}

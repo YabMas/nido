@@ -39,6 +39,10 @@
      (try
        (with-redefs [core/nido-root (constantly (str ~tmp))]
          (fs/create-dirs (cstate/run-dir ~run-id))
+         ;; the workstream the calls are owned by, committed: no Job is opened under one that is not
+         (client/command! stream (str "create/" stream)
+                          {:command :create-workstream
+                           :identity {:project :nido :created-at "2026-12-10T00:00:00Z"}})
          ~@body)
        (finally (fs/delete-tree ~tmp)))))
 

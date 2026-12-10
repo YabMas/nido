@@ -82,7 +82,7 @@
            nido-review/nido-review agent/coordinator-agent] :evidence "round"})
 
 (Claim host-protections-kept
-  "The host protections the landed claims in canvas/claims/core_oom.clj and canvas/claims/run_scopes.clj state hold over the Enclosure and its drivers rather than over a core run and platform-process placement, kernel-enforced only where the systemd driver encloses [darwin-is-honest]; of them, a run's owner read back from its scope's name and a detached service outliving its run's cancel are retired."
+  "The host protections the landed claims in canvas/claims/core_oom.clj and canvas/claims/run_scopes.clj state hold over the Enclosure and its drivers rather than over a core run and platform-process placement, kernel-enforced only where the systemd driver encloses [darwin-is-honest]; of them, a run's owner read back from its scope's name and a detached service outliving its run's cancel are retired. A Job's Attempt is an allocation of its own in an Enclosure of its own, even when the Job is opened from inside another Job's allocation, and a helper process it starts runs in that Enclosure [nested-work-runs-on-its-allocation]."
   {:about [enclosure/platform-enclosure enclosure/enclosure-systemd enclosure/enclosure-darwin] :evidence "round"})
 
 (Claim accounting-is-the-read

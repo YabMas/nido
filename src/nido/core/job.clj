@@ -50,10 +50,24 @@
                                    a))
                          as))))
 
+(defn- close-wait
+  "`job` with the wait it is in, if any — Held on the person, or Pending and Starved again after a
+   Hold — closed at `at` into :waited, milliseconds by kind."
+  [job at]
+  (if-let [{:keys [kind since]} (:wait job)]
+    (-> job (update-in [:waited kind] (fnil + 0) (max 0 (- at since))) (dissoc :wait))
+    job))
+
+(defn- open-wait
+  "`job` waiting from `at` as `kind` (:held or :queued), any wait it was in closed there."
+  [job kind at]
+  (-> job (close-wait at) (assoc :wait {:kind kind :since at})))
+
 (defn- to-terminal [job state at]
   (-> job
       (assoc :state state)
       (update :admissions close-admission at)
+      (close-wait at)
       (cond-> (not= :succeeded state) (dissoc :output))))
 
 (defn- outcome-state
@@ -79,10 +93,11 @@
       :else
       (case event
         :starved (if (#{:pending :starved :held} state)
-                   (assoc job :state :starved)
+                   (cond-> (assoc job :state :starved)
+                     (= :held state) (open-wait :queued at))
                    {:refused :not-waiting})
         :admitted (if (#{:pending :starved :held} state)
-                    (-> job (assoc :state :running) (update :admissions conj {:from at}))
+                    (-> job (assoc :state :running) (close-wait at) (update :admissions conj {:from at}))
                     {:refused :not-waiting})
         :attempt-started (let [a (:attempt e)]
                            (cond
@@ -101,12 +116,13 @@
                                  job  (end-attempt job n at to exit)]
                              (case to
                                :succeeded (-> job (to-terminal :succeeded at) (assoc :output (:output report)))
-                               :held (-> job (assoc :state :held) (update :admissions close-admission at))
+                               :held (-> job (assoc :state :held) (update :admissions close-admission at)
+                                         (open-wait :held at))
                                (to-terminal job to at)))))
         :held (if (#{:running :pending :starved} state)
-                (-> job (assoc :state :held) (update :admissions close-admission at))
+                (-> job (assoc :state :held) (update :admissions close-admission at) (open-wait :held at))
                 {:refused :not-holdable})
-        :resumed (if (= :held state) (assoc job :state :pending) {:refused :not-held})
+        :resumed (if (= :held state) (-> job (assoc :state :pending) (open-wait :queued at)) {:refused :not-held})
         :expired (if (#{:schedule-to-start :budget} (:clock e))
                    (to-terminal job :aborted at)
                    {:refused :unknown-clock})
@@ -143,23 +159,33 @@
       (and budget (seq (:admissions job)) (>= (admitted-ms job now) budget)) :budget)))
 
 (defn- held-ms
-  "The gaps between `job`'s admissions: time it waited Held, or Pending and Starved again after a
-   Hold, once it had first been admitted."
+  "The time `job` waited Held on the person, from each Hold's commit to the commit that resumed or
+   ended it — its last wait closed at its terminal commit."
   [job]
-  (reduce + 0 (map (fn [[a b]] (max 0 (- (:from b) (:to a)))) (partition 2 1 (:admissions job)))))
+  (get-in job [:waited :held] 0))
 
 (defn- first-start [job]
   (or (some-> (first (:attempts job)) :started-at) (some-> (first (:admissions job)) :from)))
 
 (defn- add-tokens [a b] (merge-with #(merge-with + %1 %2) a b))
 
+(def ^:private cumulative-usage
+  "The usage figures that count consumption — CPU time and I/O bytes — which separate Enclosures
+   add to; every other figure (a peak, a resident size, a rate) is a level, of which the largest
+   stands."
+  #{:cpu-usec :io-rbytes :io-wbytes})
+
 (defn- merge-usage
-  "Two Enclosure usage readings as one: each figure the larger value, partial where either was."
+  "Two Enclosure usage readings — of separate Attempts — as one: a cumulative figure summed, every
+   other the larger value, partial where either was."
   [a b]
-  (merge-with (fn [x y]
-                {:value   (let [u (:value x) v (:value y)] (if (and (int? u) (int? v)) (max u v) (or u v)))
-                 :partial (boolean (or (:partial x) (:partial y)))})
-              a b))
+  (into (merge a b)
+        (for [[k x] a :let [y (get b k)] :when y]
+          [k {:value   (let [u (:value x) v (:value y)]
+                         (if (and (int? u) (int? v))
+                           (if (cumulative-usage k) (+ u v) (max u v))
+                           (or u v)))
+              :partial (boolean (or (:partial x) (:partial y)))}])))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :string]}
   conversation-key
@@ -193,7 +219,8 @@
    kind and each usage figure {:value :partial} as the driver sampled it — and, where they apply,
    :trigger (the trigger whose fire opened the UnitOfWork the Job served) and :review (the loop,
    round, role and attempt of a Job a review loop opened). Tokens are kept per conversation alone
-   (`row-tokens` sums them); usage is the largest any Attempt's Enclosure measured; :enclosures
+   (`row-tokens` sums them); usage sums what each Attempt's Enclosure consumed (CPU time, I/O)
+   and keeps the largest level any measured (peak memory); :enclosures
    names the Enclosure each Attempt was recorded in, the unit Metrology measured it under."
   [job measured]
   (when-not (terminal (:state job))
@@ -205,7 +232,9 @@
              :owners        (vec (or (:owners measured) [(:owner job)]))
              :outcome       (:state job)
              :requests      (vec (:requests job))
-             :queue-ms      (max 0 (- (or start (:ended-at measured) (:opened-at job)) (:opened-at job)))
+             :queue-ms      (+ (max 0 (- (or start (:ended-at measured) (:opened-at job)) (:opened-at job)))
+                               ;; Pending and Starved again after a Hold, before its next admission
+                               (get-in job [:waited :queued] 0))
              :starved-ms    (or (:starved-ms measured) 0)
              :held-ms       (held-ms job)
              :running-ms    (admitted-ms job (or (:ended-at measured) 0))
@@ -273,7 +302,7 @@
   metered-row
   "AccountingRow `row` amended by a meter that arrived after it was folded (`amendment`, a
    :job-metered event's :conversations and :usage): its tokens added under each conversation, its
-   usage the larger of the two."
+   usage merged as an Attempt's is (`merge-usage`: consumption summed, levels the larger)."
   [row {:keys [conversations usage]}]
   (-> row
       (update :conversations #(merge-with add-tokens (or % {}) (or conversations {})))

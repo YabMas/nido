@@ -65,18 +65,24 @@
     [:leases [:vector Lease]] [:waiters [:vector Waiter]]]])
 
 (Module platform-admission
-  "The one place that decides whether a start nido makes may run now. Every admitted start runs
-   as an allocation — on a host that places (Linux), a cgroup of its own whose first process is
-   the start's wrapper — and holds capacity exactly while that cgroup holds a process; where
-   nothing places (macOS), while its wrapper lives. Admission writes no end of a start and reads none.
+  "Decides whether a start may take the machine's memory now, and nothing else: clutch-scope
+   capacity, and so whether a Job is dispatched, is the core's dispatcher's, which asks try-admit!
+   for a Job's machine-scope memory Request [whole-request-admission]. Every separately admitted
+   start — a Job's Attempt, or a start a verb asks admission for — runs as an allocation: on a
+   host that places (Linux), a cgroup of its own whose first process is the start's wrapper,
+   holding capacity exactly while that cgroup holds a process; where nothing places (macOS), while
+   its wrapper lives. Admission writes no end of a start and reads none.
    Each waiting start decides for itself under one host-wide file lock: it is admitted while
    memory pressure is at or below its threshold and MemAvailable, less what each admitted live
    allocation's request still exceeds its cgroup's current memory by, covers its kind's request
    plus a declared headroom. A kind's request is its cost-table entry, else its allocation's cap.
-   Waiters go strictly by class (person, unit, background), then arrival. A process started
-   inside an allocation is never admitted again: it runs in that allocation's cgroup. Admission
-   happens only where a process begins outside any allocation, before its first lock. It never
-   stops, signals or throttles a running process.
+   Waiters go strictly by class (person, unit, background), then arrival. A helper process started
+   inside an allocation — a bounded call, or any process of its tree that is no Job — is never
+   admitted again: it runs in that allocation. A Job opened from inside an allocation is no
+   helper: its Attempt is an allocation of its own in an Enclosure of its own, nested in the one
+   it was opened from [nested-work-runs-on-its-allocation]. Admission happens only where a process
+   begins outside any allocation, before its first lock. It never stops, signals or throttles a
+   running process.
 
    HIDES how a waiting start and an allocation describe themselves across processes (a
    description per start, meaningful only while its cgroup or wrapper lives, parsed at one

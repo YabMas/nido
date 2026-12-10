@@ -179,7 +179,10 @@
                        {:command :record-outcome :job "t2" :outcome :asked :call {:id "c2" :question "Go?"}}
                        {:command :raise-operator-ask :ask "a1" :binds ["t1" "t2"] :content ready}))
         [s2 events] (d/step s {:command :hold-unit :unit "brian"})]
-    (is (= [{:event :unit-held :unit "brian"}] events) "the event records the input alone")
+    (is (= [{:event :unit-held :unit "brian"}] (remove #(= :job-accounted (:event %)) events))
+        "the event records the input alone")
+    (is (= ["t1"] (keep #(when (= :job-accounted (:event %)) (:job %)) events))
+        "a Job with no machine — a legacy turn's — the hold ends is accounted its one row")
     (is (= :cancelled (get-in s2 [:jobs "t1" :status])))
     (is (= :takeover (get-in s2 [:jobs "t1" :ended-by])))
     (is (= :withdrawn (get-in s2 [:operator-asks "a1" :status])))
@@ -1248,15 +1251,19 @@
 
 (def ^:private ws-owner {:kind :workstream :id "nido/ws-1"})
 
+(def ^:private ws-born
+  "A workstream whose identity is committed: the only stream a :workstream Owner is held on."
+  (assoc d/empty-state :identity {:project :nido :created-at "2026-12-10T00:00:00Z"}))
+
 (defn- opened-admitted
   "The state after `ids` are opened under `ws-owner` and admitted."
   [& ids]
-  (steps d/empty-state (mapcat (fn [id] [(open-job id ws-owner)
+  (steps ws-born (mapcat (fn [id] [(open-job id ws-owner)
                                          {:command :admit-job :job id :now 1001}])
                                ids)))
 
 (deftest a-client-job-is-opened-under-an-owner-it-names
-  (let [[s es] (d/step d/empty-state (open-job "j1" ws-owner))
+  (let [[s es] (d/step ws-born (open-job "j1" ws-owner))
         t      (get-in s [:jobs "j1"])]
     (is (= [:job-opened] (mapv :event es)))
     (is (= {:owner ws-owner :type :review-judge :status :running :unit nil}
@@ -1265,11 +1272,16 @@
     (is (= {:budget 60000} (get-in t [:machine :timeouts])) "its budget is its own")
     (is (empty? (#'d/active-jobs s nil)) "a client Job is no conductor's work"))
   (testing "refused"
-    (is (= :open-needs-a-clock (refusal d/empty-state (dissoc (open-job "j" ws-owner) :now))))
-    (is (= :job-needs-a-budget (refusal d/empty-state (open-job "j" ws-owner :budget-ms nil))))
-    (is (= :job-needs-a-type (refusal d/empty-state (open-job "j" ws-owner :type nil))))
+    (is (= :open-needs-a-clock (refusal ws-born (dissoc (open-job "j" ws-owner) :now))))
+    (is (= :job-needs-a-budget (refusal ws-born (open-job "j" ws-owner :budget-ms nil))))
+    (is (= :job-needs-a-type (refusal ws-born (open-job "j" ws-owner :type nil))))
     (is (= :owner-not-held (refusal d/empty-state (open-job "j" {:kind :person :id "x"}))))
     (is (= :no-such-owner (refusal d/empty-state (open-job "j" {:kind :job :id "nope"}))))
+    (is (= :owner-not-held (refusal d/empty-state (open-job "j" ws-owner)))
+        "a workstream is no Owner until its identity is committed")
+    (is (= :owner-not-held (refusal ws-born (open-job "j" ws-owner :stream "nido/ws-other")))
+        "nor is one the Job is not opened on")
+    (is (= :owner-not-held (refusal ws-born (open-job "j" {:kind :unit-of-work :id "nido/ws-1"}))))
     (is (= :job-exists (refusal (opened-admitted "j") (open-job "j" ws-owner))))
     (is (= :owner-ended
            (refusal (steps (opened-admitted "p") [{:command :record-outcome :job "p" :attempt 1
@@ -1294,6 +1306,20 @@
     (is (= :cancelled (get-in s2 [:jobs "c" :status])))
     (is (= :cancelled (get-in s2 [:jobs "g" :status])) "a pending child too")
     (is (= :running (get-in s2 [:jobs "other" :status])) "a sibling another owns runs on")))
+
+(deftest a-job-a-hold-cancels-ends-what-it-owns
+  (let [s (steps ws-born (conj (vec two-units)
+                               {:command :start-job :job "t1" :unit "brian" :spec spec :now 1000}
+                               {:command :admit-job :job "t1" :now 1001}
+                               (open-job "c" {:kind :job :id "t1"} :now 1002)))
+        [s2 es] (d/step s {:command :hold-unit :unit "brian" :now 5000})]
+    (is (= :cancelled (get-in s2 [:jobs "t1" :status])))
+    (is (= [["c" :owner-ended]]
+           (for [e es :when (= :job-ended (:event e))] [(:job e) (get-in e [:detail :reason])]))
+        "a Job a hold ends is an ended Owner as much as one a :job-ended ends")
+    (is (= :cancelled (get-in s2 [:jobs "c" :status])))
+    (is (= 5000 (get-in s2 [:jobs "t1" :machine :admissions 0 :to]))
+        "the takeover closes the Job's admission at the hold's commit, not at its start")))
 
 (deftest a-workstream-s-close-ends-the-jobs-it-owns
   (let [s (opened-admitted "j")
@@ -1459,7 +1485,7 @@
 
 (deftest a-review-loops-job-names-its-loop-on-the-row
   (let [review {:loop "run-1" :round 2 :role :review-judge :attempt :relaunch}
-        s (steps d/empty-state [(open-job "j" ws-owner :review (assoc review :stage :design))
+        s (steps ws-born [(open-job "j" ws-owner :review (assoc review :stage :design))
                                 {:command :admit-job :job "j" :now 1001}])
         [_ es] (d/step s {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 2000})]
     (is (= review (:review (:row (first (accounted es)))))
@@ -1483,7 +1509,7 @@
     (is (= :operator-day-needs-a-day (refusal operator-opened (assoc cmd :day "yesterday" :now day-end))))))
 
 (deftest a-starved-wait-is-on-the-row
-  (let [s (steps d/empty-state [(open-job "j" ws-owner)
+  (let [s (steps ws-born [(open-job "j" ws-owner)
                                 {:command :starve-job :job "j" :now 1100}
                                 {:command :admit-job :job "j" :now 2100}])
         [_ es] (d/step s {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 3000})]
@@ -1499,3 +1525,14 @@
             :conversations {"conv-1" {"m" {:output 3}}} :running-ms 3000}
            (select-keys row [:session :type :owners :conversations :running-ms]))
         "up from its first service Job's opening to the down")))
+
+(deftest a-core-job-whose-clock-ran-out-is-aborted-not-cancelled
+  (let [s (steps ws-born (conj (vec two-units)
+                               {:command :start-job :job "t1" :unit "brian" :spec spec :now 1000}
+                               {:command :admit-job :job "t1" :now 1001}))
+        [s2] (d/step s {:command :record-outcome :job "t1" :attempt 1 :outcome :cancelled
+                        :detail {:reason :deadline} :launched {:ended :clock :clock :start-to-close}
+                        :now 2000})]
+    (is (= :aborted (get-in s2 [:jobs "t1" :machine :state]))
+        "the launcher's clock Outcome reaches the machine of a Job the core executes too")
+    (is (empty? (d/violations s2)))))

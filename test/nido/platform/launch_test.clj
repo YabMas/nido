@@ -178,3 +178,21 @@
         (is (some #(some #{"true"} %) @calls) "then a scope carrying every :job property runs `true`")
         (is (:why ((:probe! systemd/driver) (call (fn [argv] (if (some #{"true"} argv) {:timed-out true} {:exit 0 :out "" :err ""})))))
             "a probe scope that does not answer within 10s declines the driver")))))
+
+(deftest a-bounded-call-s-deadline-covers-draining-its-output
+  (let [t0 (System/currentTimeMillis)
+        r  (launch/call! ["sh" "-c" "sleep 30 & echo started"] {:timeout-ms 1500})]
+    (is (:timed-out r) "a descendant left holding its output keeps it past its deadline: timed out")
+    (is (< (- (System/currentTimeMillis) t0) 10000) "answered at its deadline, not when the descendant ends")))
+
+(deftest the-userland-driver-runs-no-macos-command-off-macos
+  (let [was (System/getProperty "os.name")
+        d   @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
+        seen (atom nil)]
+    (try
+      (System/setProperty "os.name" "Linux")
+      (is (= ["true"] (:argv ((:wrap d) {:id "nido-enc-job-0000000000000000" :class :job} ["true"])))
+          "a Linux host whose systemd driver declined starts its Job with no taskpolicy")
+      ((:members d) (fn [argv _] (reset! seen argv) {:exit 0 :out ""}) "nido-enc-job-0000000000000000")
+      (is (not-any? #{"-axwwE"} @seen) "and reads membership with procps' own flags")
+      (finally (System/setProperty "os.name" was)))))

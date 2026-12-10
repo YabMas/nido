@@ -186,15 +186,47 @@
 (defn- capacity [state t]
   (get-in state [:units (:unit t) :limits :capacity]))
 
+(defn- unit-resource
+  "The clutch-scope resource unit `u` of `state` declares in its limits — a trigger's in-flight
+   resource, a drain's cap — or nil."
+  [state u]
+  (when u (get-in state [:units u :limits :resource])))
+
+(defn- unit-holds?
+  "Whether open unit `u` of `state` holds a unit of its limits' resource now
+   [max-in-flight-at-dispatch]: from its first Job's admission until it ends, except while its
+   latest Job is Held — or resumed from Held and not yet admitted again, when it takes the unit
+   again as that Job is admitted. A Job with no :machine reads as admitted."
+  [state u]
+  (let [unit (get-in state [:units u])
+        js   (filter #(= u (:unit %)) (vals (:jobs state)))
+        latest (last (sort-by :started js))
+        admitted? #(or (nil? (:machine %)) (seq (get-in % [:machine :admissions])))]
+    (boolean
+     (and (= :open (:status unit))
+          latest
+          (some admitted? js)
+          (case (get-in latest [:machine :state])
+            :held               false
+            (:pending :starved) (not (admitted? latest))
+            true)))))
+
 (defn- held-of
-  "{resource amount} held across `states` ({ws {:state}}): every admitted, running Job's Requests."
+  "{resource amount} held across `states` ({ws {:state}}): one unit of its resource for every
+   unit that holds one (`unit-holds?`), and every other Request of an admitted, running Job."
   [states]
-  (reduce (fn [acc t] (reduce (fn [a {:keys [resource amount]}] (update a resource (fnil + 0) amount))
-                              acc (get-in t [:machine :requests])))
-          {}
-          (for [{:keys [state]} (vals states) t (vals (:jobs state))
-                :when (= :running (get-in t [:machine :state]))]
-            t)))
+  (let [by-job (for [{:keys [state]} (vals states) t (vals (:jobs state))
+                     :when (= :running (get-in t [:machine :state]))
+                     :let [own (unit-resource state (:unit t))]
+                     r (get-in t [:machine :requests])
+                     :when (not= own (:resource r))]
+                 r)
+        by-unit (for [{:keys [state]} (vals states) u (keys (:units state))
+                      :let [res (unit-resource state u)]
+                      :when (and res (unit-holds? state u))]
+                  {:resource res :amount 1})]
+    (reduce (fn [a {:keys [resource amount]}] (update a resource (fnil + 0) amount))
+            {} (concat by-job by-unit))))
 
 (defn- checked
   "`envelope` when the domain admits its command against `state` at `now`, else nil — a rule never
@@ -230,10 +262,39 @@
           [(lease-key ws t) (cond-> {:kind (:kind r :agent-run)}
                               (d/attempt-recorded? t) (assoc :enclosure (get-in t [:launch :enclosure])))])))
 
+(defn- parent-lease-key
+  "The lease key of the machine-scope Request the Job owning `t` holds now — the allocation `t` was
+   opened from inside, which `t`'s own lease nests in [nested-work-runs-on-its-allocation] — or nil
+   for a Job no admitted, running Job owns. Nesting follows the owning Job, never the thread or
+   process that takes the lease."
+  [states ws t]
+  (let [owner (or (get-in t [:machine :owner]) (:owner t))]
+    (when (= :job (:kind owner))
+      (when-let [p (get-in states [ws :state :jobs (:id owner)])]
+        (when (and (= :running (get-in p [:machine :state]))
+                   (some machine-scope? (get-in p [:machine :requests])))
+          (lease-key ws p))))))
+
+(defn- memory-waiting?
+  "Whether a Job of `states` waits with a machine-scope Request: what frees the machine's memory —
+   another clutch's lease ending, a host's pressure easing — commits nothing here, so the
+   dispatcher asks again on a timer while one waits."
+  [states]
+  (some (fn [{:keys [state]}]
+          (some #(and (#{:pending :starved} (get-in % [:machine :state]))
+                      (some machine-scope? (get-in % [:machine :requests])))
+                (vals (:jobs state))))
+        (vals states)))
+
+(def ^:private memory-retry-ms
+  "How soon the dispatcher asks the machine's gate again while a Job waits on its memory."
+  5000)
+
 (defn- dispatch
   "The admissions, starvations and expiries to issue at `now` over `states` ({ws {:state :pos}}):
    each waiting Job, oldest-opened first, admitted when every Request fits what is free once those
-   admitted before it are counted — a machine-scope one when `hold!` (fn [lease-key kind]) takes
+   admitted before it are counted — a machine-scope one when `hold!` (fn [lease-key kind
+   parent-lease-key]) takes
    it from the machine's gate at once — else Starved (once per wait); each Job whose :budget or
    schedule-to-start has run out, expired."
   [states now hold!]
@@ -248,7 +309,9 @@
          out
          (let [state (:state (states ws))
                all   (get-in t [:machine :requests])
-               reqs  (vec (remove machine-scope? all))
+               ;; A unit already holding its resource takes no second unit of it for its next Job.
+               kept  (when (unit-holds? state (:unit t)) (unit-resource state (:unit t)))
+               reqs  (vec (remove #(or (machine-scope? %) (= kept (:resource %))) all))
                free  (into {} (for [{:keys [resource]} reqs
                                     :let [cap (capacity state t)]
                                     :when cap]
@@ -257,7 +320,11 @@
            ;; The machine's memory is asked last, once every count fits, so no lease is taken for
            ;; a Job that would starve on a count anyway.
            (if (and (job/fits? reqs free)
-                    (every? #(hold! (lease-key ws (update-in t [:machine :admissions] conj {})) (:kind % :agent-run))
+                    (every? #(let [k (lease-key ws (update-in t [:machine :admissions] conj {}))
+                                   kind (:kind % :agent-run)]
+                               (if-let [parent (parent-lease-key states ws t)]
+                                 (hold! k kind parent)
+                                 (hold! k kind)))
                             (filter machine-scope? all)))
              (recur more
                     (reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) held reqs)
@@ -1004,8 +1071,9 @@
      :max-failures  consecutive conductor failures that raise the stop ask (default 3)
      :wake-cap      conductor jobs hearing no person's input that may run at once (default 4)
      :withheld-retry-ms  how soon wakes are decided again after one was withheld (default 30s)
-     :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key kind]) ->
-                    whether the machine's gate leased it at once, :sync! (fn [{lease-key
+     :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key kind
+                    parent-lease-key]) -> whether the machine's gate leased it at once, nested in
+                    the parent's lease where one is named, :sync! (fn [{lease-key
                     {:kind :enclosure}}]) keep exactly those leases, covering each one's Enclosure
                     members}; absent, a machine-scope Request always fits
    Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every
@@ -1031,6 +1099,8 @@
                                                           (next-watch-in @states decided)
                                                           ;; a Job's budget running out
                                                           (next-expiry-in @states decided)
+                                                          ;; memory another clutch frees
+                                                          (when (memory-waiting? @states) memory-retry-ms)
                                                           (when withheld? withheld-retry-ms)]
                                                          (remove nil?) seq (apply min))]
                                        (or (.poll q (long (- ms (- (System/currentTimeMillis) decided)))

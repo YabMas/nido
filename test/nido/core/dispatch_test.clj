@@ -5,6 +5,8 @@
   (:require [clojure.test :refer [deftest is testing]]
             [nido.core.buffer :as b]
             [nido.core.domain :as d]
+            [nido.core.release]
+            [nido.platform.admission]
             [nido.test.sessions :as sessions]))
 
 (def spec {:executor :fake :instructions "i"})
@@ -148,3 +150,58 @@
     (is (= {:budget-ms 3600000}
            (:limits (fire-unit {:project :brian :trigger (dissoc trigger :max-in-flight) :payload {:id "x"}} "u" "g")))
         "a trigger with no :max-in-flight holds no resource, and its :budget still bounds every job")))
+
+(defn- ws-fire
+  "Workstream `ws`'s unit `u` of trigger t, opened at `now` under `limits`, its session up and its
+   first job started — a fire that opened a workstream rather than a UnitOfWork."
+  [u now limits]
+  (let [s (reduce step! (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                  [{:command :open-unit :unit u :project "p" :goal "g" :trigger "t" :limits limits
+                    :first-job {:spec spec} :now now}
+                   {:command :record-provision-attempt :unit u :attempt (str "a-" u) :want :up}
+                   {:command :record-provision-outcome :unit u :attempt (str "a-" u) :outcome :done :cwd "/w"}])]
+    (step! s (merge {:command :start-job :now now} (first (d/first-jobs-owed s))))))
+
+(deftest a-unit-holds-its-trigger-s-unit-until-it-ends-not-only-while-a-job-runs
+  (let [a   (ws-fire "a" 100 in-flight-1)
+        ja  (key (first (:jobs a)))
+        a   (-> a (step! {:command :admit-job :job ja :now 100})
+                (step! {:command :record-outcome :job ja :attempt 1 :outcome :completed :now 200}))
+        states {"p/ws-a" {:state a} "work:p/b" {:state (fire "b" 150 in-flight-1)}}]
+    (is (= :open (get-in a [:units "a" :status])) "its first Job ended, its unit is still open")
+    (is (= [["work:p/b" :starve-job]]
+           (mapv (juxt :ws (comp :command :command)) (remove nil? (#'b/dispatch states 300 (constantly true)))))
+        "the open unit still holds the trigger's one unit: the next fire waits")))
+
+(deftest a-job-s-lease-nests-only-in-the-lease-of-the-job-that-owns-it
+  (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own {:kind :workstream :id "p/ws-1"}
+        s   (-> ws
+                (step! {:command :open-job :job "p" :type :review :owner own :budget-ms 60000 :spec {} :now 100})
+                (step! {:command :admit-job :job "p" :now 110})
+                (step! {:command :open-job :job "c" :type :review-judge :owner {:kind :job :id "p"}
+                        :budget-ms 60000 :spec {} :now 120})
+                (step! {:command :open-job :job "x" :type :review-judge :owner own :budget-ms 60000 :spec {} :now 130}))
+        held (atom {})
+        hold! (fn ([k _] (swap! held assoc k nil) true) ([k _ parent] (swap! held assoc k parent) true))]
+    (#'b/dispatch {"p/ws-1" {:state s}} 200 hold!)
+    (is (= {"p/ws-1/c/1" "p/ws-1/p/1" "p/ws-1/x/1" nil} @held)
+        "a child nests in its owning Job's lease; an independent Job in none")))
+
+(deftest the-machine-port-takes-one-lease-per-key-never-nested-by-thread
+  (let [calls (atom [])
+        port  (#'nido.core.release/machine-port)]
+    (with-redefs [nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj opts) {:id (str "L" (count @calls))})]
+      (is (true? ((:hold! port) "k1" :agent-run)))
+      (is (true? ((:hold! port) "k1" :agent-run)) "dispatched again before its admission was published")
+      (is (true? ((:hold! port) "k2" :agent-run "k1"))))
+    (is (= [{:nest? false} {:nest? false :nested-in "L1"}] @calls)
+        "one lease for k1, and k2 nested in k1's alone")))
+
+(deftest a-job-waiting-on-memory-is-asked-for-again-on-a-timer
+  (is (#'b/memory-waiting? {"work:p/a" {:state (fire "a" 100 nil)}}))
+  (is (not (#'b/memory-waiting? {})))
+  (let [s (fire "a" 100 nil)
+        j (key (first (:jobs s)))]
+    (is (not (#'b/memory-waiting? {"work:p/a" {:state (step! s {:command :admit-job :job j :now 100})}}))
+        "admitted, it waits on nothing")))

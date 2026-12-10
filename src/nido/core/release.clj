@@ -260,7 +260,8 @@
 
 (defn- machine-port
   "The dispatcher's machine port over the machine's memory gate (platform-admission): `:hold!`
-   takes a lease at once or answers that it cannot, and `:sync!` keeps exactly the leases the Jobs
+   takes a lease at once or answers that it cannot — once per key, a key already held answering
+   held, and nested only in the lease of the Job that owns it, never in another this process holds — and `:sync!` keeps exactly the leases the Jobs
    running now hold, covering the members of each one's Enclosure so what they use is netted off
    what the lease owes. A lease taken is kept a minute before it is first seen held, while the
    admission it was taken for commits. Leases end with this process."
@@ -269,12 +270,19 @@
         leases  (atom {})
         grace   60000
         cover-ms 30000]
-    {:hold! (fn [k kind]
-              (let [r ((req 'nido.platform.admission/try-admit!) kind {})]
-                (cond
-                  (:starved r) false
-                  (:refused r) (do (log "no measured cost for" kind "- its Jobs are not gated on memory") true)
-                  :else        (do (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}) true))))
+    {:hold! (fn [k kind & [parent]]
+              (if (contains? @leases k)
+                ;; Dispatched again before its admission was published: the lease it took holds.
+                true
+                ;; Nested only in the lease of the Job that owns it, never in whatever lease this
+                ;; process happens to hold: independent Jobs reserve side by side.
+                (let [nest (some-> parent (@leases) :lease :id)
+                      r ((req 'nido.platform.admission/try-admit!) kind
+                         (cond-> {:nest? false} nest (assoc :nested-in nest)))]
+                  (cond
+                    (:starved r) false
+                    (:refused r) (do (log "no measured cost for" kind "- its Jobs are not gated on memory") true)
+                    :else        (do (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}) true)))))
      :sync! (fn [desired]
               (let [now (System/currentTimeMillis)]
                 (doseq [[k {:keys [lease at seen?]}] @leases
