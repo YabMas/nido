@@ -440,11 +440,17 @@
                                            (dissoc :call)))
     state))
 
+(def ^:dynamic *item-name*
+  "How an item put in the inbox is named: unbound, by the count of items the stream has had
+   (\"#<n> <kind>\"); bound — as the fold over the log's facts binds it — by a function of the item
+   naming it by the fact it was heard from."
+  nil)
+
 (defn- hear-later
   "`item` put in the conductor's inbox, under an id no other item of the workstream has had."
   [state item]
   (let [n (inc (:inbox-seq state 0))
-        id (str "#" n " " (name (:kind item)))]
+        id (if *item-name* (*item-name* item) (str "#" n " " (name (:kind item))))]
     (-> state
         (assoc :inbox-seq n)
         (assoc-in [:inbox id] (assoc item :id id)))))
@@ -2525,7 +2531,7 @@
               (and (:events o) (:review-claim state))
               (update :events conj {:event :review-claim-released})))))
 
-(defn- owner-ended-events
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:sequential :map]]} owner-ended-events
   "The events ending every client Job of `state` whose Owner `events` end — a Job active in
    `state` that is no longer active in the state they fold to, however they ended it, or the
    workstream they close — and, in turn, every client Job those own: each cancelled, its reason

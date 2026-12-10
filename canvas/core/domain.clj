@@ -77,6 +77,11 @@
     "Decide a command and fold what it yields: the new state and its events, or the old state and
      the refusal."
     {:signature [:=> [:catn [:state :map] [:command :map]] :any]})
+  (Operation owner-ended-events
+    "The cancellations a command's events imply, given the state before them: every client Job
+     whose Owner they end, and in turn every one those own — what step adds to what decide
+     answered, and what a fold over facts that leave them out derives again."
+    {:signature [:=> [:catn [:state :map] [:events [:sequential :map]]] [:sequential :map]]})
   (Operation attempt-unknown-key
     "The unknown an Attempt leaves on its UnitOfWork when what it did cannot be known."
     {:signature [:=> [:catn [:job :string] [:attempt :int]] :string]})

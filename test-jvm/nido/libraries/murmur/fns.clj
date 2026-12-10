@@ -121,3 +121,17 @@
   "A path resolver: a relative path is read under the context's :home, an absolute one as kept."
   [{:keys [home]} p]
   (if (.startsWith ^String p "/") p (str home "/" p)))
+
+;; --- an ordered fold: handed its rows in order, keeping none ----------------------------------
+
+(defn entry-n [row] (:n row))
+(defn seen-add [acc row] (conj (or acc []) (:n row)))
+(defn seen-extract [acc [s]] {:s s :seen acc})
+
+(def ordered-decl
+  "`decl` with an ordered fold over its entries."
+  (assoc-in decl [:derived :entries-seen]
+            {:group [:s] :key [:s] :reads {:e {:rel :entry}}
+             :fold {:init [] :add `seen-add :extract `seen-extract :order `entry-n}}))
+
+(defn entry-kind [row] (:kind row))

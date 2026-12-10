@@ -205,3 +205,14 @@
       (is (= (:hashes v) (:hashes (:ok (vocab/vocabulary (update-in decl [:derived :cwds] dissoc :paths))))))
       (is (= (:hashes v) (:hashes (:ok (vocab/vocabulary (assoc-in decl [:base :spec :attrs :cwd] :string)))))
           "a :path hashes as the :string it accepts"))))
+
+(deftest a-union-of-append-only-relations-is-append-only
+  (let [decl {:base {:a {:key [:s :n] :attrs {:s :string :n :int} :append-only true}
+                     :b {:key [:s :n] :attrs {:s :string :n :int} :append-only true}
+                     :c {:key [:s :n] :attrs {:s :string :n :int}}}
+              :derived {:ab {:union [:a :b] :key [:s :n]}
+                        :ac {:union [:a :c] :key [:s :n]}}}
+        fold {:group [:s] :key [:s] :fold {:init 0 :add `clojure.core/+ :extract `clojure.core/vector}}]
+    (is (:ok (vocab/vocabulary (assoc-in decl [:derived :f] (assoc fold :reads {:x {:rel :ab}})))))
+    (is (= :fold-needs-retract
+           (:refused (vocab/vocabulary (assoc-in decl [:derived :f] (assoc fold :reads {:x {:rel :ac}}))))))))

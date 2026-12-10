@@ -28,7 +28,12 @@
    A fold's output is answered by key: (:extract acc k) is the group's row at the output key k, or
    nil, and (:touches row) the output keys a row's arrival or departure can change. A fold keyed
    by its group alone answers at most the one row at the group key and needs no :touches; one
-   keyed wider must declare it.
+   keyed wider must declare it. A fold with :needs-rows is handed, with each row, the group's rows
+   sorted by :order; one with an :order and no :needs-rows keeps no rows and is handed them in
+   that order, unique within a group — a row ordered at or before one it was handed already is
+   refused — and its input must be append-only, since it cannot take back a row it no longer
+   holds. A fold needs a :retract unless what it reads is append-only: an :append-only base
+   relation, or a union of them.
 
    A relation's definition hash is the SHA-256 of its declaration together with the hash of every
    relation it reads, so a changed base relation moves every hash downstream of it. Functions are
@@ -188,7 +193,13 @@
 
 (defn- fold-relation? [plans rel] (= :fold (get-in plans [rel :kind])))
 
-(defn- append-only-base? [decl rel] (true? (get-in decl [:base rel :append-only])))
+(defn- append-only?
+  "Whether no row of `rel` ever leaves it: an :append-only base relation, or a union of such —
+   which only passes on what its inputs add."
+  [decl rel]
+  (or (true? (get-in decl [:base rel :append-only]))
+      (let [u (get-in decl [:derived rel :union])]
+        (and (vector? u) (seq u) (every? #(append-only? decl %) u)))))
 
 (defn- check-plan! [decl plans rel {:keys [kind group key reads tier fold operator]}]
   ;; Every plan's attribute vectors, a user's and an operator's alike (a group-by's :by, a join's
@@ -215,7 +226,11 @@
                 (str rel "'s read " n " of " input " is neither declared :bounded nor derived by a fold")))))
   (when (= kind :fold)
     (let [{input :rel} (val (first reads))]
-      (when (and (nil? (:retract fold)) (not (append-only-base? decl input)))
+      (when (and (:order fold) (not (:needs-rows fold)) (not (append-only? decl input)))
+        (refuse :ordered-fold-needs-append-only rel
+                (str "the fold " rel " keeps no rows and is handed them in :order, so it cannot take back a row "
+                     "from the middle of them; " input " can retract — declare :needs-rows")))
+      (when (and (nil? (:retract fold)) (not (append-only? decl input)))
         (refuse :fold-needs-retract rel
                 (str "the fold " rel " reads " input ", which can retract, and declares no :retract")))
       (when (and (nil? (:touches fold)) (not= (set key) (set group)))

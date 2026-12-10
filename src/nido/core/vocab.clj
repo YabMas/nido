@@ -9,6 +9,9 @@
    stream's state is; what is unique within a family — a ledger entry's seq, a job's id — stays
    `decide`'s to refuse twice, as it is today. All are append-only: a fact is never retracted.
 
+   Every row also names its family (:f), and `:fact` is their union: what the stream fold
+   `:ws-state` reads, in [tx i] order, to hold each stream's state (`nido.core.fold`).
+
    `:tx-meta` is the exception, keyed by the command's key: one row per transaction naming the
    command it committed, its stream, when it committed, and, for a transaction the migration
    wrote, the last position in `core.db` it was translated from.
@@ -19,10 +22,12 @@
    resolves one for a reader. A path inside a map or a blob keeps the {:home-relative …} form the
    old store wrote (`nido.platform.clutch/home-refs`)."
   (:require [clojure.edn :as edn]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [nido.core.fold :as fold]))
 
 (def ^:private stream-key
-  {:ws :string :tx :int :i :int})
+  ;; :f names the row's family, so the union of the families says what each row is
+  {:ws :string :tx :int :i :int :f :keyword})
 
 (def families
   "Each base relation's own attributes, beside its key [ws tx i]."
@@ -83,6 +88,13 @@
                 :tx-meta {:key [:cmd] :attrs {:cmd :string :tx :int :ws :string :at [:maybe :int]
                                               :src-pos [:maybe :int]}
                           :append-only true})
+   :derived
+   {;; every fact of every stream, as one relation keyed as each family is
+    :fact     {:union (vec (sort (keys families))) :key [:ws :tx :i]}
+    ;; a stream's state: its facts folded in order (`nido.core.fold`); decide reads the
+    ;; accumulator, a subscriber the head
+    :ws-state {:group [:ws] :key [:ws] :reads {:facts {:rel :fact}}
+               :fold {:init nil :add `fold/add :extract `fold/head :order `fold/order}}}
    :path-resolver `path-under})
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :string]} path-under

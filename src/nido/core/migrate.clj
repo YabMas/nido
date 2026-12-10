@@ -11,8 +11,9 @@
    - what control will keep is not written: provision attempts, review-claim renewals, waiting
      marks, the intake host's running sources — each claim still taken is written, with the lease
      its last renewal set, to `control.edn` beside the log, which control starts from;
-   - a provision outcome that changes nothing but the inbox — the same failure again — is not
-     written: the first is, and every outcome that changes the session;
+   - a provision outcome that changes nothing but the inbox — the same failure again, while the
+     conductor has yet to hear the first — is not written: the first is, and every outcome that
+     changes the session or puts an item the inbox does not hold;
    - a rebase is its ledger entry, whose :unit and :onto are lifted out of its body, as a landing
      entry's :step is;
    - a Session's accounting is folded into its down;
@@ -27,11 +28,14 @@
    continued by the next (`:tx-meta`'s :src-pos), so running it again at cutover appends only what
    was committed since; a run that did not finish, or one of a different translation, is never
    continued — the target is translated again from nothing (`migrate.edn` records which)."
-  (:require [clojure.edn :as edn]
+  (:require [clojure.data :as data]
+            [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.walk :as walk]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
             [nido.core.domain :as domain]
+            [nido.core.fold :as fold]
             [nido.core.store :as store]
             [nido.core.vocab :as vocab]
             [nido.libraries.murmur.blob :as blob]
@@ -238,30 +242,46 @@
   (-> s (dissoc :inbox :inbox-seq)
       (update :units (fn [us] (update-vals (or us {}) #(update % :session dissoc :attempt))))))
 
+(def ^:private accounting-kinds #{:job-accounted :job-metered :session-accounted})
+
+(defn- cascade
+  "The events of a command that `step` added to what `decide` answered by cancelling the client
+   Jobs whose Owner it ended (`domain/owner-ended-events`), given the stream's state `s0` before
+   the command: the longest end of its events, short of the accounting, that is that cascade of
+   the rest. Empty when no end of them is — a command committed before the cascade existed."
+  [s0 events]
+  (let [es (vec (remove #(accounting-kinds (:event %)) events))
+        ;; only an end of owner-ended cancellations can be one
+        from (- (count es) (count (take-while #(and (= :job-ended (:event %)) (= {:reason :owner-ended} (:detail %)))
+                                              (rseq es))))]
+    (or (some (fn [p] (let [tail (subvec es p)]
+                        (when (= tail (vec (domain/owner-ended-events s0 (subvec es 0 p))))
+                          (set tail))))
+              ;; the longest such end: within a cascade, its own end is the cascade of what is before
+              ;; it too
+              (range from (count es)))
+        #{})))
+
+(defn- items-of [inbox] (frequencies (map #(dissoc % :id) (vals inbox))))
+
 (defn- derived-here?
   "Whether event `e`, the `i`th of its command's `events`, is a fact derivable from the others —
-   and so not written — given the stream's state `s` before it and `s'` after."
-  [events i e s s' last-want]
-  (case (:event e)
-    ;; admitted by the command that opened or resumed it: nothing was requested
-    :job-admitted (boolean (some #(and (#{:job-started :job-opened :job-resumed} (:event %))
-                                       (= (:job %) (:job e)))
-                                 (take i events)))
-    ;; cancelled because its owner ended, in the command that ended the owner — which the
-    ;; state before it shows: the Job still active, its owner Job no longer, or its workstream
-    ;; closed
-    :job-ended (and (= {:reason :owner-ended} (:detail e))
-                    (let [{:keys [status owner]} (get-in s [:jobs (:job e)])]
-                      (boolean
-                       (and (domain/active-statuses status)
-                            (case (:kind owner)
-                              :job (not (domain/active-statuses (get-in s [:jobs (:id owner) :status])))
-                              :workstream (:closed? s)
-                              false)))))
-    ;; the same outcome again, for the same want: it changed nothing but the inbox
-    :provision-recorded (and (= (without-inbox s) (without-inbox s'))
-                             (= last-want (get-in s [:units (:unit e) :session :attempt :want])))
-    false))
+   and so not written — given the stream's state `s` before it and `s'` after, the command's
+   cascade `cascaded` (`cascade`) and the want the unit's last written outcome answered."
+  [events i e s s' cascaded last-want]
+  (or (contains? cascaded e)
+      (case (:event e)
+        ;; admitted by the command that opened or resumed it: nothing was requested
+        :job-admitted (boolean (some #(and (#{:job-started :job-opened :job-resumed} (:event %))
+                                           (= (:job %) (:job e)))
+                                     (take i events)))
+        ;; the same outcome again, for the same want, while the conductor has yet to hear the
+        ;; first: it changed nothing but put a second copy of an unheard item in the inbox
+        :provision-recorded (and (= (without-inbox s) (without-inbox s'))
+                                 (= last-want (get-in s [:units (:unit e) :session :attempt :want]))
+                                 (let [had (items-of (:inbox s))]
+                                   (every? had (keys (items-of (apply dissoc (:inbox s') (keys (:inbox s))))))))
+        false)))
 
 (defn- rebase-merged!
   "Refuse a rebase event of `events` that no ledger entry of the same command records, since a
@@ -307,7 +327,8 @@
    blob's value and answers its digest."
   [ctx ws tx events put]
   (rebase-merged! events)
-  (let [accounted (some #(when (= :session-accounted (:event %)) (:row %)) events)]
+  (let [accounted (some #(when (= :session-accounted (:event %)) (:row %)) events)
+        cascaded (cascade (get-in ctx [:states ws] domain/empty-state) events)]
     (loop [es (map-indexed vector events)
            s (get-in ctx [:states ws] domain/empty-state)
            ids (get-in ctx [:ids ws] {})
@@ -315,7 +336,7 @@
            rows [] minted-at {} dropped {}]
       (if-let [[i e] (first es)]
         (let [s' (domain/evolve s e)
-              derived? (derived-here? events i e s s' (get wants (:unit e)))
+              derived? (derived-here? events i e s s' cascaded (get wants (:unit e)))
               ;; a Job hears the items by the names their rows give them
               hears (when (= :job-started (:event e)) (:hears e))
               e-row (cond-> e hears (assoc :hears (vec (keep ids hears))))
@@ -392,6 +413,11 @@
 
 (defn- run-file ^java.io.File [to] (io/file to "migrate.edn"))
 
+(defn- read-run
+  "What `migrate.edn` under `to` records of the run that wrote it, or nil when there is none."
+  [to]
+  (let [f (run-file to)] (when (.exists f) (edn/read-string (slurp f)))))
+
 (defn- spit-durably!
   "Write `text` to `f` so that after a crash of the machine `f` holds it or what it held before:
    a temporary file forced to disk, renamed over `f`, and the directory forced."
@@ -429,7 +455,7 @@
    nothing (`:fresh`)."
   [to t home]
   (let [f (run-file to)
-        prior (when (.exists f) (edn/read-string (slurp f)))
+        prior (read-run to)
         leftovers (seq (filter #(.exists (io/file to %)) ["murmur.db" "blobs"]))]
     (cond (and prior (not (:finished? prior)))
           (refuse! to "an earlier run did not finish" {:run prior})
@@ -443,6 +469,19 @@
 
 (defn- finish! [to t home] (spit-durably! (run-file to) (pr-str {:translator t :home home :finished? true})))
 
+(defn- reading
+  "The home the store at `from`, translated into the directory `to`, is read under, and the
+   rehomer its old absolute paths are read through: `home` and `rehome` when given, else the
+   current clutch's own when `from` is its `core/core.db`, else the directory `to` lies in and
+   no rebasing."
+  [from ^java.io.File to home rehome]
+  (let [[tag c] (clutch/current)
+        own? (and (= :clutch tag)
+                  (= (.getCanonicalFile (io/file from)) (.getCanonicalFile (io/file (:home c) "core" "core.db"))))]
+    {:home (or (some-> home io/file .getCanonicalFile str)
+               (if own? (str (.getCanonicalFile (io/file (:home c)))) (str (.getParentFile to))))
+     :rehome (or rehome (if own? (clutch/rehomer) identity))}))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} migrate!
   "Translate the store at `from` (a `core.db`) into the directory `to`: `murmur.db` and `blobs/`
    (`:fresh true` first removes what an earlier run wrote there, and nothing else). Continues after
@@ -455,11 +494,7 @@
   (let [to (.getCanonicalFile (io/file to))
         _ (.mkdirs to)
         _ (when fresh (remove-own! to))
-        [tag c] (clutch/current)
-        own? (and (= :clutch tag)
-                  (= (.getCanonicalFile (io/file from)) (.getCanonicalFile (io/file (:home c) "core" "core.db"))))
-        home (or (some-> home io/file .getCanonicalFile str) (if own? (str (.getCanonicalFile (io/file (:home c)))) (str (.getParentFile to))))
-        rehome (or rehome (if own? (clutch/rehomer) identity))
+        {:keys [home rehome]} (reading from to home rehome)
         v (vocabulary)
         t (translator)
         _ (begin! to t home)
@@ -507,7 +542,7 @@
                            (let [at (some->> events (keep (comp :at :event)) (filter int?) seq (apply max))
                                  changes (conj (vec (map-indexed (fn [i [rel row]]
                                                                    {:op :assert :rel rel :key [ws next-tx i]
-                                                                    :row (assoc row :ws ws :tx next-tx :i i)})
+                                                                    :row (assoc row :ws ws :tx next-tx :i i :f rel)})
                                                                  rows))
                                                {:op :assert :rel :tx-meta :key [cmd]
                                                 :row (prune {:cmd cmd :tx next-tx :ws ws :at at :src-pos src-pos})})
@@ -563,6 +598,75 @@
 (defn- parse-args [args]
   (into {} (for [[k v] (partition 2 args)] [(keyword (str/replace k #"^:" "")) v])))
 
+;; ── verification ─────────────────────────────────────────────────────────────
+
+(defn- comparable
+  "Stream state `st` with what the rulings change taken out of it, so the state `core.db`'s events
+   fold to and the one the log's facts fold to can be compared whole: every home-relative path in
+   the form the log keeps; inbox items and the items a Job heard counted without their ids,
+   which the row they were heard from renames — a failure heard again before the first was
+   counted once; and what control keeps — the inbox counter, the running sources, a claim's
+   renewed lease, a Job's waiting mark, a unit's open provision attempt — left out."
+  [st]
+  (let [st (walk/postwalk #(if (and (map? %) (= 1 (count %)) (string? (:home-relative %))) (vocab/kept-path %) %)
+                          st)
+        items (fn [m] (reduce-kv (fn [acc it n] (assoc acc it (if (= :session-failed (:kind it)) 1 n)))
+                                 {} (frequencies (map #(dissoc % :id) (vals m)))))]
+    (-> st
+        (update :inbox items)
+        (dissoc :inbox-seq :running-sources)
+        (update :review-claim #(some-> % (dissoc :lease-until)))
+        (update :units (fn [us] (update-vals us #(cond-> % (:session %) (update :session dissoc :attempt)))))
+        (update :jobs (fn [js] (update-vals js #(cond-> (dissoc % :waiting-memory)
+                                                  (:hears %) (update :hears items))))))))
+
+(defn- as-kept
+  "Stream state `st` folded from `core.db`'s events with the paths the translation keeps as
+   :path attributes — a unit's session directory and the directories it may write — read as it
+   reads them (`kept`, under `*home*`): a path written before the store named its home's files
+   home-relatively is rebased and made relative where the translation made it so."
+  [st]
+  (update st :units (fn [us] (update-vals us (fn [u]
+                                              (cond-> u
+                                                (get-in u [:session :cwd]) (update-in [:session :cwd] kept)
+                                                (get-in u [:session :writable]) (update-in [:session :writable] #(mapv kept %))))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]} verify
+  "Compare every stream's state folded from the log under `to` (`nido.core.fold`, blobs read
+   whole) with the state the events of `from` fold to (`domain/evolve`), once what the rulings
+   change is taken out of both (`comparable`), paths read under the home and rehomer the
+   translation used (`reading`; by default the home its run recorded). Answers {:streams n :differ {ws [old new]}}, the differences as
+   `clojure.data/diff` gives them; a translation that holds differs nowhere."
+  [{:keys [from to home rehome]}]
+  (let [to (.getCanonicalFile (io/file to))
+        v (vocabulary)
+        bs (blob/directory (str to "/blobs"))
+        lg (mlog/open (str to "/murmur.db") v {:read-only true})
+        facts (try (reduce (fn [m {:keys [changes]}]
+                             (reduce (fn [m {:keys [rel row]}]
+                                       (if (= :tx-meta rel) m (update m (:ws row) (fnil conj []) row)))
+                                     m changes))
+                           {} (mlog/read-from lg 0))
+                   (finally (mlog/close! lg)))
+        st (store/open-reader (str from))
+        olds (try (persistent! (store/scan st 0 (fn [m {:keys [ws event]}]
+                                                  (assoc! m ws (domain/evolve (get m ws domain/empty-state) event)))
+                                           (transient {})))
+                  (finally (store/close st)))
+        wss (sort (distinct (concat (keys olds) (keys facts))))]
+    (binding [*home* (reading from to (or home (:home (read-run to))) rehome)
+              fold/*fetch* (fn [d] (vocab/blob-value (or (blob/fetch bs d)
+                                                         (throw (ex-info "a blob the log names is not held" {:digest d})))))]
+      {:streams (count wss)
+       :differ (into (sorted-map)
+                     (keep (fn [ws]
+                             (let [new (or (fold/state (reduce fold/apply-row nil (sort-by fold/order (get facts ws))))
+                                           domain/empty-state)
+                                   [a b] (data/diff (comparable (as-kept (get olds ws domain/empty-state)))
+                                                    (comparable new))]
+                               (when (or a b) [ws [a b]]))))
+                     wss)})))
+
 (defn -main
   "`run :from <core.db> :to <dir>`: translate a clutch's core store into Murmur's log under <dir>."
   [& [verb & args]]
@@ -575,4 +679,12 @@
               (spit (io/file to "migrate-report.edn") (with-out-str (pprint/pprint r)))
               (pprint/pprint r)
               (shutdown-agents)))
-    (do (println "usage: run :from <core.db> :to <dir> [:home <dir>] [:fresh true]   (a given :home is not rebased onto)") (System/exit 2))))
+    "verify" (let [{:keys [from to]} (parse-args args)
+                   {:keys [streams differ]} (verify {:from from :to to})]
+               (doseq [[ws d] differ] (println ws) (pprint/pprint d))
+               (println "verify ·" streams "streams," (count differ) "differ")
+               (shutdown-agents)
+               (System/exit (if (seq differ) 1 0)))
+    (do (println "usage: run :from <core.db> :to <dir> [:home <dir>] [:fresh true]   (a given :home is not rebased onto)")
+        (println "       verify :from <core.db> :to <dir>")
+        (System/exit 2))))

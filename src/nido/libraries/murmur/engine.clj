@@ -6,7 +6,8 @@
    touched; repairs them in height order, each at most once; cuts off at a group whose output equals
    what it was; and emits each derived relation's delta. A group function is re-run over its
    group's slices; a fold is driven by the entries that reached its group — :add for a row that
-   arrived, :retract for one that left — with its rows kept sorted when it declares :needs-rows —
+   arrived, :retract for one that left — with its rows kept sorted when it declares :needs-rows,
+   and handed in order when it declares an :order —
    and its output extracted and diffed only at the output keys those rows touch.
 
    The engine's state is one value, swapped in whole once a position has been applied, so every
@@ -23,8 +24,12 @@
    computed per group when read, kept, and computed again once its trace is stale; a :none one is
    computed when read and never kept. A user's fold must reach the same accumulator whatever order
    its rows are added in — the engine adds rows as they arrive, a batch adds them in any order —
-   and a group function must answer alike whatever order a slice's rows come in: the order of a
-   map's entries is not part of its value, and a slice stepped to, batched or rebuilt from a
+   unless it declares an :order: an ordered fold is handed its rows in that order, which must be
+   unique within a group, and a step refuses a row ordered at or before one the fold was handed
+   already (:out-of-order). A whole computation refuses a tie as a step does, but sorts every
+   row, so it hands on a row a step would have refused as late: the order is the writer's to
+   keep. And a group function must answer alike whatever order a slice's rows come in: the order
+   of a map's entries is not part of its value, and a slice stepped to, batched or rebuilt from a
    restored state lists them in orders of its own.
 
    What of the state is kept beyond memory is `persisted`; the rest — indexes, hot groups, each
@@ -206,10 +211,30 @@
 (defn- ms-key [order row k] [(order row) (client/canonical k)])
 
 (defn- fold-add [{:keys [add needs-rows order]} g k row]
-  (if needs-rows
+  (cond
+    needs-rows
     (let [ms (assoc (:ms g) (ms-key order row k) row)]
       (-> g (update :n inc) (assoc :ms ms) (assoc :acc (add (:acc g) row ms))))
+    ;; An ordered fold keeps no rows: it is handed them in order, and a row ordered before one it
+    ;; was handed already could only be folded by keeping them.
+    ;; A group's :order values are unique and rows reach it in increasing order: a tie, whose
+    ;; order a whole computation would break by key, and a row ordered before one already handed,
+    ;; are both refused, so stepping and computing whole hand the fold the same sequence. The
+    ;; vocabulary admits an ordered fold only over an append-only input, so no row leaves one.
+    order
+    (let [at (order row)]
+      (when (and (contains? g :last) (not (pos? (compare at (:last g)))))
+        (fail! :out-of-order (str "the row " (pr-str k) " ordered at " (pr-str at)
+                                  " reached an ordered fold after a row ordered at " (pr-str (:last g)))))
+      (-> g (update :n inc) (assoc :last at) (assoc :acc (add (:acc g) row))))
+    :else
     (-> g (update :n inc) (assoc :acc (add (:acc g) row)))))
+
+(defn- in-order
+  "The fold operations `ops` ([op k row]) as a fold is handed them: retractions first, then — for
+   a fold with an :order — additions in that order."
+  [{:keys [order]} ops]
+  (sort-by (fn [[op k row]] (if (= :retract op) [0] [1 (if order (ms-key order row k) [])])) ops))
 
 (defn- fold-retract [rel {:keys [retract needs-rows order]} g k row]
   (when-not retract (fail! :fold-needs-retract (str "the fold " rel " has no :retract for a row that left it")))
@@ -284,7 +309,8 @@
                        {})}
          :fold (let [[n {:keys [rows]}] (first rs)
                      _ (record n rows)
-                     g (reduce-kv (fn [g k row] (fold-add fold g k row)) (fresh-fold fold) rows)]
+                     g (reduce (fn [g [_ k row]] (fold-add fold g k row)) (fresh-fold fold)
+                               (in-order fold (map (fn [[k row]] [:add k row]) rows)))]
                  (assoc g :out (into {} (filter val) (extract-at plan gkey g (touched-keys plan gkey (vals rows))))))))}))
 
 ;; ---------------------------------------------------------------------------------------------
@@ -354,7 +380,7 @@
                   (let [g (reduce (fn [g [op k row]]
                                     (if (= op :add) (fold-add fold g k row) (fold-retract rel fold g k row)))
                                   (or prior (fresh-fold fold))
-                                  (sort-by #(if (= :retract (first %)) 0 1) ops))
+                                  (in-order fold ops))
                         at (extract-at plan gkey g (touched-keys plan gkey (map peek ops)))
                         out (reduce-kv (fn [out k row] (if row (assoc out k row) (dissoc out k))) old-out at)]
                     (when (and (zero? (:n g)) (seq out))
@@ -474,7 +500,8 @@
    rows — its indexes, its hot groups and each fold group's sorted rows — which the engine rebuilds
    whenever it is handed a state (`engine`, `rebuilt`). Whoever persists it must give it back with
    every value held as it is held here, and refuse to keep what it cannot give back so: a state
-   restored then steps as the state persisted from would have."
+   restored then steps as the state persisted from would have. An ordered fold's group keeps the
+   :order value of the last row it was handed, so that value must be one the store gives back."
   [state]
   (-> (dissoc state :idx :hot)
       (update :rels (fn [rels] (update-vals rels (fn [groups] (update-vals groups #(dissoc % :ms))))))))
@@ -647,6 +674,17 @@
   @(:db engine))
 
 (declare read-value)
+
+(defn ^{:malli/schema [:=> [:cat :map :keyword :any] :any]}
+  fold-accumulator
+  "The accumulator of the fold `rel`'s group `gkey` at the engine value `v` (`value`): what its
+   :add and :retract calls built from the rows that reached the group — nil where the group holds
+   no row, or `rel` is not a maintained fold (and where the accumulator is itself nil). For a host
+   that reads a group whole, where extracting it as rows would cost its size at every step."
+  [v rel gkey]
+  (let [{:keys [vocab state]} v]
+    (when (and (= :fold (get-in vocab [:plans rel :kind])) (contains? (:maintained state) rel))
+      (get-in state [:rels rel (log/admitted gkey) :acc]))))
 
 (defn ^{:malli/schema [:=> [:cat :any :keyword [:? :map]] ReadResult]}
   read-rel

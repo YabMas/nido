@@ -288,3 +288,60 @@
                               :state (:state @(:db (:engine lazy)))})]
         (is (contains? (get-in @(:db e) [:state :maintained]) :summary))
         (is (= {:s "a" :busy true} (get-in @(:db e) [:state :rels :summary ["a"] :out ["a"]])))))))
+
+(defn- entry [s n] {:op :assert :rel :entry :key [s n] :row {:kind :k}})
+
+(deftest an-ordered-fold-is-handed-its-rows-in-order
+  (let [v (:ok (vocab/vocabulary fns/ordered-decl))
+        w (fresh v {})]
+    (testing "one step's rows, in order whatever order they came in"
+      (tx! w (unit "a" "p" false) (entry "a" 3) (entry "a" 1) (entry "a" 2))
+      (is (= [1 2 3] (:seen (get (rows w :entries-seen) ["a"])))))
+    (testing "later steps after them, and no row is kept"
+      (tx! w (entry "a" 5))
+      (is (= [1 2 3 5] (:seen (get (rows w :entries-seen) ["a"]))))
+      (is (nil? (:ms (group w :entries-seen ["a"])))))
+    (testing "the accumulator is read whole at an engine value"
+      (is (= [1 2 3 5] (engine/fold-accumulator (engine/value (:engine w)) :entries-seen ["a"])))
+      (is (nil? (engine/fold-accumulator (engine/value (:engine w)) :entries-seen ["b"])))
+      (is (nil? (engine/fold-accumulator (engine/value (:engine w)) :standing ["a"])) "not a fold"))
+    (testing "a row ordered before one already handed is refused"
+      (let [r (tx! w (entry "a" 4))]
+        (is (= :out-of-order (get-in r [:failed :rule])) (pr-str r))))
+    (testing "an engine started over the log computes the group in order"
+      (let [lg (log/in-memory v)]
+        (log/append! lg [(unit "b" "p" false) (entry "b" 2)])
+        (log/append! lg [(entry "b" 9) (entry "b" 7)])
+        (let [e (engine/engine {:log lg :vocab v :policies {}})]
+          (engine/step! e)
+          (is (= [2 7 9] (:seen (get (:ok (engine/read-rel e :entries-seen {})) ["b"])))))))))
+
+(deftest an-ordered-fold-refuses-a-tie-and-keeps-its-place
+  (testing "an :order value already reached is refused, as a later step or a whole computation would order it differently"
+    (let [v2 (:ok (vocab/vocabulary (assoc-in fns/ordered-decl [:derived :entries-seen :fold :order] `fns/entry-kind)))
+          w2 (fresh v2 {})]
+      (tx! w2 (unit "a" "p" false) (entry "a" 9))
+      (is (= :out-of-order (get-in (tx! w2 (entry "a" 1)) [:failed :rule])) "every entry orders at :k")))
+  (testing "the place reached survives a persisted state"
+    (let [w (fresh (:ok (vocab/vocabulary fns/ordered-decl)) {})]
+      (tx! w (unit "a" "p" false) (entry "a" 5))
+      (is (= 5 (get-in (engine/persisted (:state @(:db (:engine w)))) [:rels :entries-seen (log/admitted ["a"]) :last]))))))
+
+(deftest an-ordered-fold-reads-only-what-never-retracts
+  (is (= :ordered-fold-needs-append-only
+         (:refused (vocab/vocabulary
+                    (assoc-in fns/decl [:derived :asks-seen]
+                              {:group [:s] :key [:s] :reads {:a {:rel :ask}}
+                               :fold {:init [] :add `fns/seen-add :retract `fns/seen-add
+                                      :extract `fns/seen-extract :order `fns/ask-v}}))))))
+
+(deftest an-ordered-fold-refuses-a-tie-within-a-step-and-a-whole-computation
+  (let [v (:ok (vocab/vocabulary (assoc-in fns/ordered-decl [:derived :entries-seen :fold :order] `fns/entry-kind)))]
+    (testing "two rows at one :order value in one step"
+      (is (= :out-of-order (get-in (tx! (fresh v {}) (unit "a" "p" false) (entry "a" 1) (entry "a" 2)) [:failed :rule]))))
+    (testing "and an engine computing them whole from the log"
+      (let [lg (log/in-memory v)]
+        (log/append! lg [(unit "a" "p" false) (entry "a" 1)])
+        (log/append! lg [(entry "a" 2)])
+        (let [r (engine/step! (engine/engine {:log lg :vocab v :policies {}}))]
+          (is (= :out-of-order (get-in r [:failed :rule])) (pr-str r)))))))

@@ -226,6 +226,10 @@
     "Apply the transactions after the engine's position, answering the derived deltas each
      position emitted, stamped with it, or the failed position, relation and rule."
     {:signature [:=> [:catn [:engine :any]] StepResult]})
+  (Operation fold-accumulator
+    "The accumulator of a maintained fold's group at an engine value, read whole: for a host that
+     reads a group whole, where extracting it as rows would cost its size at every step."
+    {:signature [:=> [:catn [:v :map] [:rel :keyword] [:gkey :any]] :any]})
   (Operation read-rel
     "A derived relation's rows at the engine's position, filtered by a keyed slice; a lazy group
      absent from the materialization is computed, never read as empty, and a computation that
