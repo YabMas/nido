@@ -818,6 +818,19 @@
                                                    " ORDER BY pos")] ks)
                          {:builder-fn rs/as-unqualified-lower-maps}))))
 
+(defn ^{:malli/schema [:=> [:cat :map :int :any :any] :any]} scan
+  "Reduce `f` over every event of the store after position `from`, in commit order, from `init`:
+   each {:pos :ws :cmd-key :event}, the stream key in today's form and the event in today's names
+   (`upcast`) but otherwise as stored — its paths under the store's home still in the
+   {:home-relative …} form `enc` wrote, so whoever writes it on keeps them so. Streams the events
+   off the database, so the whole log is never held: what the migration onto Murmur reads."
+  [store from f init]
+  (reduce (fn [acc row]
+            (f acc {:pos (:pos row) :ws (current-key (:ws row)) :cmd-key (:cmd_key row)
+                    :event (upcast (edn/read-string (:data row)))}))
+          init
+          (jdbc/plan (:conn store) ["SELECT pos, ws, cmd_key, data FROM events WHERE pos > ? ORDER BY pos" from])))
+
 (defn ^{:malli/schema [:=> [:cat :map :int] [:sequential :map]]} changed-since
   "Every workstream whose last commit is after position `pos`, each {:ws :pos :state} at its
    last commit, in commit order. Costs the workstreams that changed, never the ledger."

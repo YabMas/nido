@@ -159,13 +159,15 @@
                 (.setProperty "open_mode" (if read-only? "1" "6")))]
     (DriverManager/getConnection (str "jdbc:sqlite:" path) props)))
 
-(defn- sqlite-storage [path read-only?]
+(defn- sqlite-storage [path read-only? bulk?]
   (let [conn (sqlite-connection path read-only?)
         lock (Object.)]
     (if read-only?
       (exec! conn "PRAGMA query_only = 1")
       (do (exec! conn "PRAGMA journal_mode = WAL")
-          (exec! conn "PRAGMA synchronous = FULL")
+          ;; A bulk load — a log written once from elsewhere, whose loss costs only writing it
+          ;; again — skips the fsync per transaction; `close!` makes what it wrote durable.
+          (exec! conn (if bulk? "PRAGMA synchronous = OFF" "PRAGMA synchronous = FULL"))
           (exec! conn "CREATE TABLE IF NOT EXISTS murmur_tx (pos INTEGER PRIMARY KEY)")
           (exec! conn (str "CREATE TABLE IF NOT EXISTS murmur_change (pos INTEGER NOT NULL, idx INTEGER NOT NULL,"
                            " rel TEXT NOT NULL, k TEXT NOT NULL, op TEXT NOT NULL, row TEXT,"
@@ -227,7 +229,16 @@
                              rs (.executeQuery st "SELECT COALESCE(MAX(pos), 0) FROM murmur_tx")]
                    (.next rs)
                    (.getLong rs 1))))
-     :close  (fn [] (.close conn))}))
+     :close  (fn []
+               (try
+                 (when (and bulk? (not read-only?))
+                   (exec! conn "PRAGMA synchronous = FULL")
+                   ;; answers busy = 1 when a reader kept it from writing the WAL back whole
+                   (with-open [st (.createStatement conn)
+                               rs (.executeQuery st "PRAGMA wal_checkpoint(TRUNCATE)")]
+                     (when (and (.next rs) (= 1 (.getInt rs 1)))
+                       (throw (ex-info "a bulk load could not be made durable: a reader held the log" {})))))
+                 (finally (.close conn))))}))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The log
@@ -244,11 +255,13 @@
   open
   "The log kept in the SQLite database at `path` over the checked vocabulary `vocab`, created when
    absent. With `{:read-only true}` the database is opened read-only — it must exist, and nothing
-   can be appended through the handle; `:blobs` names the blob store, as for `in-memory`."
+   can be appended through the handle; `:blobs` names the blob store, as for `in-memory`. With
+   `{:bulk true}` a transaction is not forced to disk as it is appended, only the whole at
+   `close!`: for a log loaded once from elsewhere, where a crash costs loading it again."
   ([path vocab] (open path vocab {}))
-  ([path vocab {:keys [read-only blobs]}]
+  ([path vocab {:keys [read-only blobs bulk]}]
    {:vocab vocab :blobs blobs :read-only (boolean read-only)
-    :storage (sqlite-storage path (boolean read-only)) :lock (Object.)}))
+    :storage (sqlite-storage path (boolean read-only) (boolean bulk)) :lock (Object.)}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :nil]}
   close!

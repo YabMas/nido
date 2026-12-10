@@ -6,6 +6,7 @@
      bb nido:core:update             bring the clutch's own checkout onto origin's main, then upgrade from it
      bb nido:core:status             which release runs, and whether it answers
      bb nido:core:start / stop       the supervised service
+     bb nido:core:migrate            translate the clutch's core.db into Murmur's log beside it
 
    All three services run the release the current clutch's home's `core/current` points at: the
    core `clojure -M -m nido.core.release run <nido-dir>` there, and the intake host and the
@@ -586,3 +587,21 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} start [& _] (prn (service! supervisor/start!)))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} stop [& _] (prn (service! supervisor/stop!)))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} migrate
+  "`bb nido:core:migrate [:from <core.db>] [:to <dir>] [:fresh true]`: translate the current clutch's core store
+   into Murmur's log and blob store (`nido.core.migrate`), by default `<home>/core/core.db` into
+   `<home>/core/`, with the nido checkout whose bb.edn runs the task — never the project a session
+   worktree it is run from holds. Reads the store only; a finished run is continued by the next, so
+   it is run once ahead of the cutover and again, with the services stopped, for the tail."
+  [& args]
+  (let [ps (release/paths)
+        {:keys [from to fresh]} (into {} (for [[k v] (partition 2 args)] [(keyword (str/replace k #"^:" "")) v]))
+        ;; read against where it was run, not the checkout it runs in
+        from (str (fs/canonicalize (or from (str (:home ps) "/core/core.db"))))
+        to (str (fs/canonicalize (or to (str (:home ps) "/core"))))
+        checkout (or (some-> (System/getProperty "babashka.config") fs/canonicalize fs/parent str) (nido-dir))
+        r (launch/sh! {:dir checkout :out :inherit :err :inherit :timeout-ms (* 6 60 60 1000)}
+                      "clojure" "-J--enable-native-access=ALL-UNNAMED" "-M" "-m" "nido.core.migrate"
+                      (cond-> ["run" ":from" from ":to" to] fresh (into [":fresh" "true"])))]
+    (when-not (zero? (:exit r)) (System/exit (:exit r)))))

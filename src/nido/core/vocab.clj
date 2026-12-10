@@ -1,0 +1,115 @@
+(ns nido.core.vocab
+  "nido's vocabulary on Murmur: the base relations the core's log holds, and how a path in them is
+   read. HIDES how one fact is laid out as a row.
+
+   Every base relation is a family of facts about one stream, keyed [ws tx i]: the stream, the
+   log position of the transaction that recorded it — one command — and its place in that
+   transaction. One key for every family is what lets the stream's facts be read back as one
+   ordered history (a union of the families, folded in [tx i] order), which every reading of a
+   stream's state is; what is unique within a family — a ledger entry's seq, a job's id — stays
+   `decide`'s to refuse twice, as it is today. All are append-only: a fact is never retracted.
+
+   `:tx-meta` is the exception, keyed by the command's key: one row per transaction naming the
+   command it committed, its stream, when it committed, and, for a transaction the migration
+   wrote, the last position in `core.db` it was translated from.
+
+   A value too large to hold in a row — an entry's content, a record's body, a job's spec — is a
+   :blob, kept as the EDN its value prints as (`blob-bytes`). A path the core reads is a :path,
+   kept as written: relative to the clutch's home when under it, absolute otherwise; `path-under`
+   resolves one for a reader. A path inside a map or a blob keeps the {:home-relative …} form the
+   old store wrote (`nido.platform.clutch/home-refs`)."
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]))
+
+(def ^:private stream-key
+  {:ws :string :tx :int :i :int})
+
+(def families
+  "Each base relation's own attributes, beside its key [ws tx i]."
+  {;; a stream opened: a workstream created, a UnitOfWork started, a journal, loop, Session or
+   ;; operator stream opened. :opening is the opening's own map (a UnitOfWork's without its
+   ;; payload, which is :payload).
+   :stream-opened   {:kind :keyword :identity [:maybe :map] :imported [:maybe :boolean]
+                     :opening [:maybe :map] :payload [:maybe :blob] :spec [:maybe :blob]}
+   ;; one identity attribute set; a nil value unsets it
+   :ws-identity     {:attr :keyword :value :any}
+   :ws-lifecycle    {:how :keyword}
+   :conductor-input {:how :keyword :summary [:maybe :string] :arrival :any :by :any :seq [:maybe :int]}
+   :ledger-entry    {:seq :int :kind :keyword :at :any :ext [:maybe :string] :row :map
+                     :content :blob :step [:maybe :keyword] :unit [:maybe :string]
+                     :onto [:maybe :string]}
+   :record          {:seq :int :kind :any :body :blob}
+   :loop-ended      {:status :keyword :at :any :rounds [:maybe :int]}
+   :unit            {:unit :string :project :any :goal :any :trigger :any
+                     :first-job [:maybe :blob] :limits [:maybe :map] :background [:maybe :boolean]
+                     :adopted-cwd [:maybe :path]}
+   :unit-end        {:unit :string :how :keyword}
+   :unit-hold       {:unit :string :op :keyword :at :any}
+   :unknown         {:unit :string :key :any :op :keyword :how :any}
+   :landing         {:op :keyword :unit [:maybe :string] :pairs :any}
+   :session-outcome {:unit :string :want :keyword :outcome :keyword :cwd [:maybe :path]
+                     :writable [:vector :path] :session [:maybe :string] :detail :any
+                     :attempt [:maybe :string] :ready [:maybe :boolean]}
+   :session-mark    {:unit :string :op :keyword :session [:maybe :string]}
+   :main-noted      {:project :string :commit :string :observed-at :int :holding [:vector :string]}
+   :job             {:job :string :origin :keyword :unit [:maybe :string] :spec [:maybe :blob]
+                     :spec-cwd [:maybe :path] :rebase-onto :any :job-type :any :executor :any
+                     :hears [:maybe [:vector :string]] :requests :any :timeouts :any :at :any
+                     :owner [:maybe :map] :type :any :review [:maybe :map] :launcher [:maybe :map]}
+   :job-step        {:job :string :op :keyword :at :any :clock :any :call [:maybe :map]
+                     :outcome :any :detail :any :actions-unknown [:maybe :boolean] :launched :any
+                     :output [:maybe :blob] :exit :any}
+   :attempt         {:job :string :attempt :int :op :keyword :at :any :enclosure :any :bound :any
+                     :executor-state :any :reason :any :conversation :any :tokens :any :usage :any}
+   :call-resolution {:job :string :how :keyword :body :blob}
+   :operator-ask    {:ask :string :op :keyword :binds [:maybe [:vector :string]] :concerns :any
+                     :content [:maybe :blob] :answer [:maybe :blob] :reason :any :by :any :at :any}
+   :grant           {:grant :keyword :op :keyword :by :any :occurrence [:maybe :int]}
+   :chat            {:message :string :from :keyword :text :string :images [:maybe [:vector :string]]
+                     :job [:maybe :string]}
+   :notice          {:notice :string :text :string}
+   :review-claim    {:op :keyword :claim [:maybe :map]}
+   :watch           {:watch :string :op :keyword :spec [:maybe :map] :replaces :any :how :any
+                     :observed :any}
+   :session-down    {:at :any :measured [:maybe :map]}
+   :chat-enclosure  {:enclosure :any :at :any}
+   :chat-conversation {:conversation :string :at :any}
+   :operator-day    {:day :string :at :any :row :any}})
+
+(def declaration
+  "The vocabulary's declaration, as `nido.libraries.murmur.vocab/vocabulary` checks it."
+  {:base (assoc (update-vals families (fn [attrs] {:key [:ws :tx :i] :attrs (merge stream-key attrs)
+                                                   :append-only true}))
+                :tx-meta {:key [:cmd] :attrs {:cmd :string :tx :int :ws :string :at [:maybe :int]
+                                              :src-pos [:maybe :int]}
+                          :append-only true})
+   :path-resolver `path-under})
+
+(defn ^{:malli/schema [:=> [:cat :map :string] :string]} path-under
+  "Path `p` as the log keeps it, read by a reader of the clutch whose home is (:home ctx): a
+   relative path under that home (\".\" the home itself), an absolute one as written."
+  [{:keys [home]} p]
+  (cond (str/starts-with? p "/") p
+        (= "." p) (str home)
+        :else (str home "/" p)))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]} kept-path
+  "A path as a :path attribute keeps it, from the value the old store wrote: {:home-relative r}
+   becomes r (\".\" for the home itself), an absolute path stays as it is; nil stays nil."
+  [v]
+  (cond (nil? v) nil
+        (and (map? v) (string? (:home-relative v))) (let [r (:home-relative v)] (if (= "" r) "." r))
+        (string? v) v
+        :else (throw (ex-info (str "not a path: " (pr-str v)) {:value v}))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]} blob-bytes
+  "The bytes a :blob holding `v` keeps: the EDN `v` prints as."
+  [v]
+  (.getBytes ^String (binding [*print-length* nil *print-level* nil *print-namespace-maps* false]
+                       (pr-str v))
+             "UTF-8"))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]} blob-value
+  "The value the bytes of a :blob hold: the inverse of `blob-bytes`."
+  [bs]
+  (edn/read-string (String. ^bytes bs "UTF-8")))

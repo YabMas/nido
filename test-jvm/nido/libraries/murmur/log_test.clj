@@ -189,6 +189,26 @@
         (is (= "/" (last @forced)))
         (is (.endsWith ^String (first @forced) "/other"))))))
 
+(deftest a-bulk-load-forces-nothing-until-it-is-done
+  (let [dir (tmp-dir)
+        forced (atom 0)]
+    (with-redefs [blob/force-dir! (fn [_] (swap! forced inc))]
+      (let [bs (blob/directory (str dir "/home/core/blobs") {:root (str dir "/home") :bulk true})
+            n @forced
+            d (blob/put! bs (.getBytes "a body" "UTF-8"))]
+        (is (= n @forced) "a put in a bulk store forces no directory")
+        (is (= "a body" (String. ^bytes (blob/fetch bs d) "UTF-8")))
+        (blob/sync! bs)
+        (is (= (+ n 2) @forced) "sync! forces the shard and the store that the put wrote into")
+        (blob/sync! bs)
+        (is (= (+ n 2) @forced) "and nothing again once it has")
+        (let [lg (log/open (str dir "/home/core/log.db") checked {:blobs bs :bulk true})]
+          (is (= {:ok 1} (log/append! lg [{:op :assert :rel :doc :key [1] :row {:body d}}])))
+          (log/close! lg))
+        (let [lg (log/open (str dir "/home/core/log.db") checked {:read-only true :blobs bs})]
+          (is (= [1] (map :pos (log/read-from lg 0))) "what a bulk log wrote is there once it is closed")
+          (log/close! lg))))))
+
 (deftest netting-a-transaction-by-key
   (let [before {:unit {["a"] {:s "a" :closed false}}}
         net #(zset/net checked before %)

@@ -74,13 +74,13 @@
 (defn- write-durably!
   "Put the bytes `bs` in place at `target`: written whole to a temporary file, forced to disk,
    then moved into place. Their entries are forced by `settle!`, which every answer goes through."
-  [^File dir ^File target ^bytes bs]
+  [^File dir ^File target ^bytes bs force?]
   (let [tmp (File/createTempFile "blob" ".tmp" dir)]
     (with-open [ch (FileChannel/open (.toPath tmp)
                                      (into-array OpenOption [StandardOpenOption/WRITE
                                                              StandardOpenOption/TRUNCATE_EXISTING]))]
       (write-fully! ch (java.nio.ByteBuffer/wrap bs))
-      (.force ch true))
+      (when force? (.force ch true)))
     (.mkdirs (.getParentFile target))
     (Files/move (.toPath tmp) (.toPath target)
                 (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE]))))
@@ -89,23 +89,48 @@
   directory
   "A blob store kept in the directory `path`, created when absent. `opts` may name the `:root` its
    directory's ancestors are forced up to: the directory a store's owner keeps durable itself, at
-   or above `path`. With none, every ancestor up to the filesystem's root is forced."
-  [path & [{:keys [root]}]]
+   or above `path`. With none, every ancestor up to the filesystem's root is forced. With
+   `:bulk true` nothing a put writes is forced to disk as it is written — for a store loaded once
+   from elsewhere, whose loader makes what it wrote durable as a whole with `sync!` when it is
+   done, and loads it again if it is lost before."
+  [path & [{:keys [root bulk]}]]
   (let [dir (doto (File. ^String path) (make-dirs-durably! (some-> root str File.)))
         ;; The one way a blob is answered as held — by put! or by has?, which the log asks before
         ;; appending a transaction naming it: its entry in its shard and the shard's in the store
         ;; forced first, whichever put! moved it there or made the shard. The store's own entry and
         ;; its ancestors' were forced when it was constructed.
-        settle! (fn [^File f] (force-dir! (.getParentFile f)) (force-dir! dir) true)]
+        settle! (if bulk
+                  (fn [_] true)
+                  (fn [^File f] (force-dir! (.getParentFile f)) (force-dir! dir) true))
+        ;; what a bulk store wrote and has not forced yet
+        unforced (atom [])]
     {:put   (fn [bs]
               (let [d (digest-of bs) f (file-of dir d)]
-                (when-not (.exists f) (write-durably! dir f bs))
+                (when-not (.exists f)
+                  (write-durably! dir f bs (not bulk))
+                  (when bulk (swap! unforced conj f)))
                 (settle! f)
                 d))
      :fetch (fn [d] (when (digest? d)
                       (let [f (file-of dir d)] (when (.exists f) (Files/readAllBytes (.toPath f))))))
      :has?  (fn [d] (let [f (when (digest? d) (file-of dir d))]
-                      (boolean (and f (.exists f) (settle! f)))))}))
+                      (boolean (and f (.exists f) (settle! f)))))
+     :sync  (fn []
+              (let [[fs _] (reset-vals! unforced [])]
+                (doseq [^File f fs]
+                  (with-open [ch (FileChannel/open (.toPath f) (into-array OpenOption [StandardOpenOption/READ]))]
+                    (.force ch true)))
+                (doseq [d (distinct (map #(.getParentFile ^File %) fs))] (force-dir! d))
+                (when (seq fs) (force-dir! dir))
+                nil))}))
+
+(defn ^{:malli/schema [:=> [:cat :any] :nil]}
+  sync!
+  "Force to disk every blob a `:bulk` store wrote since it last did, and their entries; a store
+   that forces each put as it writes it holds none unforced."
+  [blobs]
+  (when-let [f (:sync blobs)] (f))
+  nil)
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :string]}
   put!

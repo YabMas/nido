@@ -86,9 +86,13 @@
    every reported end to the writer. The transcript is the provider's own durable record — it
    outlives a Launcher that died, and holds a headless Codex call's usage whole where its stream
    prints an estimate — so every AccountingRow's tokens come from one source the host keeps.
-   Metrology still knows no Job: the core hands it a conversation and a start, nothing else."
+   Metrology still knows no Job: the core hands it a conversation and a start, nothing else.
+
+   It reaches `Library` for Murmur: the core's log is Murmur's, its vocabulary
+   (`nido.core.vocab`) is declared against Murmur's, and the one-time translation of the old
+   store into it (`nido.core.migrate`) writes Murmur's log and blob store."
   {:prefix ["nido.core." "nido.executor."]
-   :may-depend [Platform Metrology]})
+   :may-depend [Platform Metrology Library]})
 
 ;; ── the work plane, floor first ──────────────────────────────────────────────
 ;;

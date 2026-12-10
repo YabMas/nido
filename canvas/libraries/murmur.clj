@@ -159,6 +159,9 @@
   (Operation put!
     "Store bytes, answering their digest; storing the same bytes again is a no-op."
     {:signature [:=> [:catn [:blobs :any] [:bytes :any]] :string]})
+  (Operation sync!
+    "Force to disk every blob a bulk store wrote since it last did, and their entries."
+    {:signature [:=> [:catn [:blobs :any]] :nil]})
   (Operation fetch
     "The bytes a digest names, or nil when the store holds none."
     {:signature [:=> [:catn [:blobs :any] [:digest :string]] :any]})

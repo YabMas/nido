@@ -43,6 +43,10 @@
     "Make a batch of decided commands durable as one transaction, events and derived state together, and answer each entry's last event position; a batch a constraint refuses writes nothing."
     {:signature [:=> [:catn [:store :map] [:batch [:sequential :map]]] [:vector [:maybe :int]]]
      :delegates [clutch/home-refs]})
+  (Operation scan
+    "Reduce a function over every event after a position, in commit order, in today's names but as
+     stored, streamed off the database: what the migration onto Murmur reads."
+    {:signature [:=> [:catn [:store :map] [:from :int] [:f :any] [:init :any]] :any]})
   (Operation changed-since
     "Every workstream whose last commit is after a position, at that commit, in commit order."
     {:signature [:=> [:catn [:store :map] [:pos :int]] [:sequential :map]]
