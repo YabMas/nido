@@ -256,17 +256,22 @@
                (swap! (:subs server) assoc id sub)
                (catch-up! v from)
                sub))))
-        (let [{:keys [pos hash rows]} (snapshot-at server rel where)]
-          (under-locks
-           (fn [v]
-             (if (retained-after? v pos hash)
-               (do (swap! (:subs server) assoc id sub)
-                   (when (offer! server sub {:type :snapshot :pos pos :rows rows})
-                     (catch-up! v pos)))
-               (let [rows (rows-at server v rel where)]
-                 (swap! (:subs server) assoc id sub)
-                 (offer! server sub {:type :snapshot :pos (get-in v [:state :pos]) :rows rows})))
-             sub))))))
+        ;; Every snapshot is built by `snapshot-at` — admitted under :max-builds and shared with
+        ;; identical builds in flight — and never under the server's or the engine's lock. One
+        ;; that cannot be carried forward to the engine's position now (its relation redefined or
+        ;; no longer maintained since, its history gone) is built again, the locks released first.
+        (loop []
+          (keep-maintained! server rel)
+          (let [{:keys [pos hash rows]} (snapshot-at server rel where)
+                r (under-locks
+                   (fn [v]
+                     (if (retained-after? v pos hash)
+                       (do (swap! (:subs server) assoc id sub)
+                           (when (offer! server sub {:type :snapshot :pos pos :rows rows})
+                             (catch-up! v pos))
+                           sub)
+                       ::rebuild)))]
+            (if (= ::rebuild r) (recur) r))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :int] [:maybe :map]]}
   take!

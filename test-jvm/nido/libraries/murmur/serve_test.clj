@@ -209,6 +209,24 @@
                 (is (= {:pos 1 :rows (:ok (engine/read-rel (:engine w) :summary))} (apply-all {:pos 0 :rows {}} msgs)))
                 (is (every? #(= 2 (:v %)) (vals (:rows (first msgs)))))))))))))
 
+(deftest a-snapshot-that-cannot-be-carried-forward-is-built-again-through-admission
+  (let [v2 (:ok (vocab/vocabulary (assoc-in fns/decl [:derived :summary :fn] `fns/summary-v2)))
+        w (world {} {})
+        real @#'serve/snapshot-at
+        calls (atom 0)]
+    (apply tx! w (first script))
+    (with-redefs-fn {#'serve/snapshot-at
+                     (fn [server rel where]
+                       (let [r (real server rel where)]
+                         (when (= 1 (swap! calls inc)) (store/rebuild! (:engine w) v2))
+                         r))}
+      (fn []
+        (let [msgs (drain (serve/subscribe! (:server w) :summary {}))]
+          (is (= 2 @calls) "the replacement snapshot is admitted and coalesced like the first, not read under the locks")
+          (is (= [:snapshot] (map :type msgs)))
+          (is (= {:pos 1 :rows (:ok (engine/read-rel (:engine w) :summary))} (apply-all {:pos 0 :rows {}} msgs)))
+          (is (every? #(= 2 (:v %)) (vals (:rows (first msgs))))))))))
+
 (deftest a-resume-catching-up-digests-every-n-steps
   (let [w (world {} {:digest-every 2})]
     (apply tx! w (first script))
