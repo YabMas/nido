@@ -913,15 +913,19 @@
     (when (seq u) (spit f (pr-str u)))
     u))
 
-(defn ^{:malli/schema [:=> [:cat :Started] :Outcome]}
+(defn ^{:malli/schema [:=> [:cat :Started [:? [:map [:quiet-excused? {:optional true} fn?]]]] :Outcome]}
   await-outcome!
   "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its
    committed start — the :started-at its Started carries — and, where its Enclosure's driver
    enforces caps by watchdog, its memory against its cap; its one Outcome. Its Enclosure's usage is
    sampled as it lives and once more at its end, kept for `kept-record` (`retain-usage!`). An Attempt a clock ran
    out on, or whose awaiting thread is interrupted (answered :on-request, the interrupt kept), is
-   ended with its tree first."
-  [{:keys [job attempt started-at]}]
+   ended with its tree first.
+
+   `:quiet-excused?`, a no-argument predicate asked once per silence the heartbeat would end, says
+   that silence is no stall — an agent composing an answer it does not stream — so only
+   start-to-close ends it; should the Attempt write again, its next silence is judged afresh."
+  [{:keys [job attempt started-at]} & [{:keys [quiet-excused?]}]]
   (let [k     [job attempt]
         dir   (attempt-dir job attempt)
         spec  (try (edn/read-string (slurp (file-in dir "spec.edn"))) (catch Exception _ {}))
@@ -938,8 +942,13 @@
                  {:ended :exited :exit (or (some-> (read-trimmed (file-in dir "exit")) parse-long) -1)})]
     (try
       ;; its first sample a second in, so a short Attempt is measured while it lives too
-      (loop [last-watch (- (System/currentTimeMillis) (- watchdog-ms 1000))]
-        (let [now (System/currentTimeMillis)]
+      (loop [last-watch (- (System/currentTimeMillis) (- watchdog-ms 1000)) excused-since nil]
+        (let [now (System/currentTimeMillis)
+              quiet-since (when heartbeat
+                            (let [{:keys [started-ms last-write-ms]} (kept-record job attempt)]
+                              (max started-at (or started-ms 0) (or last-write-ms 0))))
+              ;; a silence past the heartbeat that was not ended was excused
+              excused-next (if (and heartbeat (> (- now quiet-since) heartbeat)) quiet-since excused-since)]
           (cond
             (ended? k dir)
             (done! (exited))
@@ -947,20 +956,18 @@
             (and start-to-close (> (- now started-at) start-to-close))
             (do (end-attempt! k dir) (done! {:ended :clock :clock :start-to-close}))
 
-            (and heartbeat
-                 (let [{:keys [started-ms last-write-ms]} (kept-record job attempt)
-                       quiet-since (max started-at (or started-ms 0) (or last-write-ms 0))]
-                   (> (- now quiet-since) heartbeat)))
+            (and heartbeat (> (- now quiet-since) heartbeat) (not= excused-since quiet-since)
+                 (not (and quiet-excused? (try (quiet-excused?) (catch Exception _ false)))))
             (do (end-attempt! k dir) (done! {:ended :clock :clock :heartbeat}))
 
             (and enc (> (- now last-watch) watchdog-ms))
             (do (when (over-cap? enc (retain-usage! dir enc)) (enclosure/end! call! (:id enc)))
                 (Thread/sleep poll-ms)
-                (recur now))
+                (recur now excused-next))
 
             :else
             (do (Thread/sleep poll-ms)
-                (recur (if (> (- now last-watch) watchdog-ms) now last-watch))))))
+                (recur (if (> (- now last-watch) watchdog-ms) now last-watch) excused-next)))))
       (catch InterruptedException _
         (end-attempt! k dir)
         (.interrupt (Thread/currentThread))

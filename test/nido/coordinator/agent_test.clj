@@ -482,25 +482,24 @@
 
 (deftest a-codex-silent-after-its-concluding-message-runs-to-its-budget
   ;; codex writes a long answer after its last message without streaming it: that silence is
-  ;; composing, not a hung stream, so the idle watch leaves it to the budget.
-  (let [dir (fs/create-temp-dir)
-        log (str (fs/path dir "l.log"))
-        bin (script dir (str "cat >/dev/null; printf 'exec\\nrg x in /w\\n succeeded in 1ms:\\n\\n"
-                             "codex\\nThe premises hold.\\n'; sleep 3; printf 'tokens used\\n9\\n'"))
-        r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
-                            :bin bin :budget "60s" :idle "1s" :out-file log})]
-    (is (not= :stalled (-> r :unavailable :signal)) "3s of silence past a 1s idle, not stopped")
-    (is (not (:timed-out? r)))
-    (is (str/includes? (slurp log) "tokens used") "ran to its end")))
+  ;; composing, not a hung stream, so the heartbeat leaves it to the budget.
+  (with-home [tmp "r1"]
+    (let [log (str (fs/path tmp "l.log"))
+          bin (script tmp (str "cat >/dev/null; printf 'exec\\nrg x in /w\\n succeeded in 1ms:\\n\\n"
+                               "codex\\nThe premises hold.\\n'; sleep 3; printf 'tokens used\\n9\\n'"))
+          r   (agent/launch! {:agent :codex :tools :read-only :cwd (str tmp) :first-message "p"
+                              :bin bin :budget "60s" :idle "1s" :out-file log :owner owner})]
+      (is (not= {:ended :clock :clock :heartbeat} (:outcome r)) "3s of silence past a 1s idle, not stopped")
+      (is (str/includes? (slurp log) "tokens used") "ran to its end"))))
 
 (deftest a-codex-silent-in-a-command-is-still-stalled
-  (let [dir (fs/create-temp-dir)
-        log (str (fs/path dir "l.log"))
-        bin (script dir (str "cat >/dev/null; printf 'codex\\nReading the writer.\\n"
-                             "exec\\nrg x in /w\\n'; sleep 60"))
-        r   (agent/launch! {:agent :codex :tools :read-only :cwd (str dir) :first-message "p"
-                            :bin bin :budget "60s" :idle "1s" :out-file log})]
-    (is (= :stalled (-> r :unavailable :signal)) "its last message is behind it: the command hung")))
+  (with-home [tmp "r1"]
+    (let [log (str (fs/path tmp "l.log"))
+          bin (script tmp (str "cat >/dev/null; printf 'codex\\nReading the writer.\\n"
+                               "exec\\nrg x in /w\\n'; sleep 60"))
+          r   (agent/launch! {:agent :codex :tools :read-only :cwd (str tmp) :first-message "p"
+                              :bin bin :budget "60s" :idle "1s" :out-file log :owner owner})]
+      (is (= {:ended :clock :clock :heartbeat} (:outcome r)) "its last message is behind it: the command hung"))))
 
 ;; ── a log read again ────────────────────────────────────────────────────────
 

@@ -149,8 +149,8 @@
     {:signature [:=> [:catn [:job :map] [:enclosure :map]] Started]
      :delegates [enclosure/wrap]})
   (Operation await-outcome!
-    "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its committed start, the :started-at its Started carries, and sampling its Enclosure's usage as it lives and at its end for kept-record; its one Outcome."
-    {:signature [:=> [:catn [:started Started]] Outcome]})
+    "Block until a one-shot Attempt ends, watching its start-to-close and heartbeat clocks from its committed start, the :started-at its Started carries, and sampling its Enclosure's usage as it lives and at its end for kept-record; its one Outcome. A silence its caller's predicate excuses — an agent composing an answer it does not stream — is left to start-to-close."
+    {:signature [:=> [:catn [:started Started] [:opts [:? [:map [:quiet-excused? {:optional true} fn?]]]]] Outcome]})
   (Operation kept-record
     "What the launcher kept of an Attempt, read from its run directory, which no other module reads."
     {:signature [:=> [:catn [:job :string] [:attempt :int]] KeptRecord]})

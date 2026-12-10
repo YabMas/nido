@@ -498,7 +498,9 @@
      :budget         REQUIRED. \"30m\" / \"2h\"; absent or unreadable is refused before anything is
                      opened
      :idle           optional, \"15m\": the Attempt is ended once its output has not grown for this
-                     long
+                     long — unless its adapter reads the log as ending in the agent's concluding
+                     message (its caller's :concluded?): the agent is writing its answer, and its
+                     budget alone ends it
      :out-file       the log this call's stream goes to, instead of the run's shared agent.log
      :fresh-log?     start the log empty rather than appending to what earlier calls wrote
      :err-file       where stderr goes, copied from the Attempt's record once it ends
@@ -623,7 +625,13 @@
                                                                          (:degenerate caller))
                                         stop-watch (watch! stream job me feed! degenerate cancelled aborted)
                                         unlapse    (activity/on-lapse! #(do (reset! lapsed true) (.interrupt me)))
-                                        outcome    (try (launch/await-outcome! st)
+                                        outcome    (try (launch/await-outcome!
+                                                             st
+                                                             ;; an agent that has said what it found
+                                                             ;; and is writing its answer unstreamed
+                                                             ;; is no stall: its budget alone ends it
+                                                             {:quiet-excused? (when (and log-path (:concluded? caller))
+                                                                                #((:concluded? caller) (str log-path)))})
                                                         (finally (Thread/interrupted) (unlapse) (stop-watch)
                                                                  (Thread/interrupted)))
                                         ;; Ended because the dispatcher spent its budget: the
