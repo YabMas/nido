@@ -1120,6 +1120,13 @@
         (when (zero? code) (println (str "land ok · " (short-id landed) " is on origin's main")))
         (restart code)))))
 
+(defn- in-landing-job?
+  "Whether this process is already the :landing Job a landing opened (`as-landing-job` marks the
+   Job's process with NIDO_LANDING_JOB). Every process the landing starts inherits the mark — its
+   test suite included — so a test of `land-cmd` must not read it from its environment."
+  []
+  (some? (System/getenv "NIDO_LANDING_JOB")))
+
 (defn- as-landing-job
   "This landing, `args`, run as the :landing Job it is when this process runs as none: bb nido:land
    again, under this process's bb config and in its directory, as a Job opened through the
@@ -1127,7 +1134,7 @@
    Job the landing opens (its test suite, its check) is opened under it. Its exit code, -1 saying
    why when its Job did not run to an exit; nil when this process is that Job's already."
   [args]
-  (when-not (System/getenv "NIDO_LANDING_JOB")
+  (when-not (in-landing-job?)
     (let [cfg (System/getProperty "babashka.config")
           r   ((jobs/command-runner :landing)
                (-> ["bb"] (into (when cfg ["--config" cfg])) (conj "nido:land") (into (map str) args))

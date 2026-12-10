@@ -561,7 +561,10 @@
 
 (deftest a-landing-runs-as-the-landing-job-it-is
   (let [seen (atom nil)]
-    (with-redefs [nido.boot.jobs/command-runner
+    ;; Not inside a landing Job, whatever this suite's environment says: a landing runs this
+    ;; suite under NIDO_LANDING_JOB=1.
+    (with-redefs [tasks.nido-land/in-landing-job? (constantly false)
+                  nido.boot.jobs/command-runner
                   (fn [t] (fn [argv opts] (reset! seen [t argv (:env opts)]) {:exit 0 :out "" :err ""}))
                   land/land (fn [& _] (throw (ex-info "the landing ran in no Job" {})))]
       (land/land-cmd ":rev" "abc"))
