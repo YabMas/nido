@@ -141,6 +141,11 @@
                                       (for [[ws st] (sort-by key (:states (c)))
                                             e (d/live-enclosures ws st)]
                                         e)))}
+      ;; Resolved here, not required: every process that speaks to a core loads this namespace,
+      ;; and only this read needs the dispatcher's count.
+      :queues      {:queues ((requiring-resolve 'nido.core.buffer/queues)
+                             (into {} (for [[k st] (:states (c))] [k {:state st :pos 0}]))
+                             (System/currentTimeMillis))}
       {:error :unknown-op :op (:op req)})))
 
 (defn ^{:malli/schema [:=> [:cat :string :any [:? [:map-of :int :string]]] :nil]} put!

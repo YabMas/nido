@@ -467,6 +467,15 @@
     "The machine on its own page: tabs for the window, kept in the URL, over the model's body."
     {:signature [:=> [:catn [:ctx :map] [:machine [:maybe MachineModel]]] :any]
      :delegates [shell machine-fragment]})
+  (Operation queues-fragment
+    "The Queues page's body: each resource of the catalogue a Job holds or waits on, those with
+     waiters first, with its holders and its waiters in admission order; the machine's memory gate;
+     and each JobType's queue time over the window — each as the queues read model gives it."
+    {:signature [:=> [:catn [:model :map]] :string]})
+  (Operation queues-page
+    "The queues on their own page, its body polled every five seconds."
+    {:signature [:=> [:catn [:ctx :map] [:model :map]] :any]
+     :delegates [shell queues-fragment]})
   (Operation spend-fragment
     "The Spend page's body: the model's sections, each partial or unavailable figure saying why."
     {:signature [:=> [:catn [:spend [:maybe SpendModel]]] :string]})

@@ -24,7 +24,7 @@
   ["/" "/workstreams" "/workstreams?sel=nido:ws-1" "/workstreams/nido/ws-1"
    "/domain" "/functionality" "/structure" "/structure/establish" "/structure/drains" "/structure/drains/nido/ws-1" "/presentation"
    "/operations" "/operations/improvements" "/operations/recovery" "/operations/review-queue" "/operations/machine"
-   "/operations/spend" "/operations/release" "/development"])
+   "/operations/queues" "/operations/spend" "/operations/release" "/development"])
 
 (deftest every-page-carrying-the-chat-has-a-declared-place
   (with-redefs [work/workstream (fn [p w _] {:label "a workstream" :stage :design :project p :ws-id w})]
@@ -40,7 +40,7 @@
   ;; one, and the catalog's drops the panel. A count that moves means a page was added or removed:
   ;; list its route in chat-pages above, then move this number.
   (let [src (slurp (io/file "src/nido/ui/server.clj"))]
-    (is (= 18 (count (re-seq #"\(rail-ctx req" src))))))
+    (is (= 19 (count (re-seq #"\(rail-ctx req" src))))))
 
 (deftest a-selected-workstream-is-named-with-its-gate-and-open-entry
   (with-redefs [work/workstream

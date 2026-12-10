@@ -391,6 +391,96 @@
        (checked state now {:ws ws :key (str "dispatch/expire/" ws "/" (:id t) "/" (name clock))
                            :command {:command :expire-job :job (:id t) :clock clock}})))))
 
+;; ── the queues, as the dispatcher counts them ───────────────────────────────
+
+(defn- queue-job
+  "Job `t` of stream `ws` as a queue names it: its stream, id, JobType and unit."
+  [ws t]
+  (cond-> {:ws ws :job (:id t) :type (d/job-type t)}
+    (:unit t) (assoc :unit (:unit t))))
+
+(defn- capacities
+  "{resource capacity} over `states`: one for each of the catalogue's exclusives named in a Request,
+   and what the limits of each unit declare for its resource. Memory has none here — the machine's
+   gate decides it."
+  [states]
+  (merge
+   (into {} (for [{:keys [state]} (vals states)
+                  u (vals (:units state))
+                  :let [{:keys [resource capacity]} (:limits u)]
+                  :when (and resource capacity)]
+              [resource capacity]))
+   (into {} (for [{:keys [state]} (vals states)
+                  t (vals (:jobs state))
+                  r (get-in t [:machine :requests])
+                  :when (job/exclusive (:resource r))]
+              [(:resource r) 1]))))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:vector :map]]}
+  queues
+  "The catalogue as the dispatcher counts it over `states` ({ws {:state :pos}}, as last committed)
+   at `now` (epoch ms): one entry per resource a Job holds or waits on, by resource name —
+   {:resource :capacity :held :holders :waiting}, plus :machine-scope? for memory, whose capacity
+   and count are the machine's gate's and so absent here.
+
+   :holders are what `held-of` counts: a running Job's Requests (:by :job, :since its admission),
+   a unit holding its limits' resource (:by :unit, through its latest Job), a stream holding an
+   exclusive until it is over (:by :stream). :waiting are the Pending and Starved Jobs in the order
+   the dispatcher considers them — oldest-opened first — each under every resource it still needs
+   (one its unit or stream already holds is not), with its :position in that one order across the
+   catalogue, its :since (opened at), and :backing-off? for a conductor Job waiting out a refusal,
+   which the dispatcher skips until its retry time."
+  [states now]
+  (let [held  (held-of states)
+        caps  (capacities states)
+        add   (fn [m [res k x]] (update-in m [res k] (fnil conj []) x))
+        holds (concat
+               (for [[ws {:keys [state]}] states
+                     t (vals (:jobs state))
+                     :when (= :running (get-in t [:machine :state]))
+                     :let [own (unit-resource state (:unit t))]
+                     r (get-in t [:machine :requests])
+                     :when (and (not= own (:resource r)) (not (stream-held? (:resource r))))]
+                 [(:resource r) :holders
+                  (assoc (queue-job ws t) :by :job
+                         :since (:from (peek (get-in t [:machine :admissions]))))])
+               (for [[ws {:keys [state]}] states
+                     u (keys (:units state))
+                     :let [res (unit-resource state u)]
+                     :when (and res (unit-holds? state u))
+                     :let [t (last (sort-by :started (filter #(= u (:unit %)) (vals (:jobs state)))))]]
+                 [res :holders (assoc (queue-job ws t) :by :unit)])
+               (for [[ws {:keys [state]}] states
+                     res (stream-holds state)]
+                 [res :holders {:ws ws :by :stream}]))
+        order (sort-by (juxt #(get-in % [1 :machine :opened-at]) first #(get-in % [1 :id]))
+                       (for [[ws {:keys [state]}] states
+                             t (vals (:jobs state))
+                             :when (#{:pending :starved} (get-in t [:machine :state]))]
+                         [ws t]))
+        waits (for [[i [ws t]] (map-indexed vector order)
+                    :let [state (:state (states ws))
+                          kept  (cond-> (stream-holds state)
+                                  (unit-holds? state (:unit t)) (conj (unit-resource state (:unit t))))]
+                    r (get-in t [:machine :requests])
+                    :when (not (contains? kept (:resource r)))]
+                [(:resource r) :waiting
+                 (cond-> (assoc (queue-job ws t) :position (inc i)
+                                :state (get-in t [:machine :state])
+                                :since (get-in t [:machine :opened-at]))
+                   (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? state now))
+                   (assoc :backing-off? true))])
+        by-res (reduce add {} (concat holds waits))]
+    (vec (for [res (sort (keys by-res))
+               :let [{:keys [holders waiting]} (by-res res)
+                     machine? (machine-scope? {:resource res})]]
+           (cond-> {:resource res
+                    :holders  (vec holders)
+                    :waiting  (vec (sort-by :position waiting))}
+             machine?                  (assoc :machine-scope? true)
+             (not machine?)            (assoc :held (get held res 0))
+             (and (not machine?) (caps res)) (assoc :capacity (caps res)))))))
+
 (defn- next-expiry-in
   "Milliseconds from `now` until the earliest running Job's :budget runs out, or nil when none
    counts one down — no commit announces a budget running out."

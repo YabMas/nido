@@ -16,7 +16,8 @@
    every workstream as committed, and what follows is live. A reader that renders needs to
    know that, since a workstream the catch-up has not reached yet reads as one the core never
    heard of."
-  (:require [nido.core.domain :as d]
+  (:require [nido.core.buffer :as buffer]
+            [nido.core.domain :as d]
             [nido.core.store :as store])
   (:import [java.util.concurrent ArrayBlockingQueue TimeUnit]))
 
@@ -105,6 +106,7 @@
      :workstreams #(store/workstreams reader)
      :accounting  #(store/accounting reader %1 %2 %3)
      :enclosures  #(store/enclosures reader %1 %2)
+     :queues      #(buffer/queues (store/live-states reader) (System/currentTimeMillis))
      :subscribe   (fn [from]
                     (let [sub (subscribe! feed reader from {})]
                       {:next  #(take! sub %)

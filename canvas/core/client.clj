@@ -30,7 +30,8 @@
    [:workstreams [:map [:op [:= :workstreams]]]]
    [:accounting  [:map [:op [:= :accounting]] [:from :int] [:to :int]
                   [:prefix {:optional true} :string]]]
-   [:enclosures  [:map [:op [:= :enclosures]] [:from :int] [:to :int]]]])
+   [:enclosures  [:map [:op [:= :enclosures]] [:from :int] [:to :int]]]
+   [:queues      [:map [:op [:= :queues]]]]])
 
 (Kind Unavailable
   "No core answered: the daemon at the socket named is not running, or did not reply. Answered as
@@ -61,6 +62,7 @@
        [:map [:workstreams [:vector :string]]]
        [:map [:rows [:vector :map]]]
        [:map [:enclosures [:vector :map]]]
+       [:map [:queues [:vector :map]]]
        [:map [:error :any]]
        Unavailable])
 
@@ -152,6 +154,11 @@
      Job, that Job's stream, JobType and owner chain, and when it ended where it has — as a
      ReadReply."
     {:signature [:=> [:catn [:from :int] [:to :int]] ReadReply]
+     :delegates [request!]})
+  (Operation queues
+    "Every resource of the catalogue a live Job holds or waits on, with its capacity, holders and
+     waiters in the order the dispatcher admits them, as a ReadReply."
+    {:signature [:=> [:catn] ReadReply]
      :delegates [request!]})
   (Operation workstreams
     "The key of every workstream, run and journal the core holds, whatever project it names and

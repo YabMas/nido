@@ -200,7 +200,8 @@
    [:workstreams [:map [:op [:= :workstreams]]]]
    [:accounting  [:map [:op [:= :accounting]] [:from :int] [:to :int]
                   [:prefix {:optional true} :string]]]
-   [:enclosures  [:map [:op [:= :enclosures]] [:from :int] [:to :int]]]])
+   [:enclosures  [:map [:op [:= :enclosures]] [:from :int] [:to :int]]]
+   [:queues      [:map [:op [:= :queues]]]]])
 
 (def Unavailable
   "No core answered: the daemon at `:socket` is not running, or did not reply."
@@ -230,6 +231,7 @@
        [:map [:workstreams [:vector :string]]]
        [:map [:rows [:vector :map]]]
        [:map [:enclosures [:vector :map]]]
+       [:map [:queues [:vector :map]]]
        [:map [:error :any]]
        Unavailable])
 
@@ -317,6 +319,14 @@
   [from to]
   (let [r (request! {:op :enclosures :from from :to to})]
     (if (unavailable? r) r (update r :enclosures #(vec (or % []))))))
+
+(defn ^{:malli/schema [:=> [:cat] ReadReply]} queues
+  "{:queues [queue …]}: every resource of the catalogue a live Job holds or waits on, with its
+   capacity, holders and waiters in the order the dispatcher admits them
+   (`nido.core.buffer/queues`); or `Unavailable`."
+  []
+  (let [r (request! {:op :queues})]
+    (if (unavailable? r) r (update r :queues #(vec (or % []))))))
 
 (defn ^{:malli/schema [:=> [:cat] ReadReply]} workstreams
   "{:workstreams [key …]}: the key of every workstream, UnitOfWork and journal the core holds, whatever

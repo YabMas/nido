@@ -2982,6 +2982,11 @@
      (host-card host)
      (release-card release)
      (ops-card
+      {:href     "/operations/queues"
+       :title    "Queues"
+       :headline "what Jobs wait on"
+       :lines    ["each resource's holders and waiters, in admission order"]})
+     (ops-card
       {:href     "/operations/spend"
        :title    "Spend"
        :headline "tokens · wall clock"
@@ -3403,6 +3408,85 @@
       (c/tabs {} (for [k ["1h" "24h" "7d"]]
                    {:label k :href (str "/operations/machine?window=" k) :current? (= k w)}))
       (h/raw (machine-fragment machine))])))
+
+;; ---------------------------------------------------------------------------
+;; Queues — what the factory's Jobs wait on now. Every figure is the queues read model's
+;; (`nido.coordinator.view.queues/read-at`); the page lays them out and computes none.
+
+(defn- queue-dur
+  "Milliseconds as a person reads a wait: 850ms, 12s, 4m, 2h05."
+  [ms]
+  (cond (nil? ms) "—"
+        (< ms 1000) (str ms "ms")
+        (< ms 60000) (str (quot ms 1000) "s")
+        (< ms 3600000) (str (quot ms 60000) "m")
+        :else (format "%dh%02d" (quot ms 3600000) (quot (mod ms 3600000) 60000))))
+
+(defn- queue-who
+  "A holder's or waiter's cells: its stream, its Job and its JobType."
+  [{:keys [ws job type by]}]
+  (list [:td.mono ws] [:td.mono (or job (str "(its " (name by) ")"))] [:td (some-> type name)]))
+
+(defn- queue-resource [{:keys [resource capacity held machine-scope? full? holders waiting]}]
+  [:div.ops-card-body
+   [:h3 resource " "
+    [:span.meta (cond machine-scope? "machine-scope · the memory gate decides it"
+                      capacity       (str held " / " capacity " held" (when full? " · full"))
+                      :else          (str held " held · no capacity declared"))]]
+   [:table
+    [:tr [:th ""] [:th "stream"] [:th "job"] [:th "type"] [:th "state"] [:th "for"]]
+    (for [h holders]
+      [:tr [:td "holds"] (queue-who h) [:td (if (= :job (:by h)) "running" (str "held by its " (name (:by h))))]
+       [:td (queue-dur (:for-ms h))]])
+    (for [w waiting]
+      [:tr [:td (str "#" (:position w))] (queue-who w)
+       [:td (str (name (:state w)) (when (:backing-off? w) " · backing off"))] [:td (queue-dur (:for-ms w))]])]])
+
+(defn ^{:malli/schema [:=> [:cat :map] :string]}
+  queues-fragment
+  "The Queues page's body, patched under #queues by its poll: each resource of the catalogue a Job
+   holds or waits on — those with waiters first — with its holders and its waiters in the order they
+   will be admitted; the machine's memory gate; and how long each JobType waited to start over the
+   window, each as the read model gives it."
+  [{:keys [resources unreadable gate queue-times times-unreadable window-ms]}]
+  (str
+   (h/html
+    [:div {:id "queues"}
+     [:h3 "Catalogue"]
+     (cond
+       unreadable        [:p.ops-empty (str "The catalogue could not be read: " unreadable)]
+       (empty? resources) [:p.ops-empty "Nothing holds or waits on any resource."]
+       :else             (map queue-resource resources))
+     [:h3 "Memory gate"]
+     (let [{:keys [measured? unmeasured available-bytes pressure leases waiters]} gate]
+       (list
+        [:div.meta (str "Machine-wide, every clutch · "
+                        (if measured? "measured" (str "UNMEASURED — could not read " (str/join ", " (map name (sort unmeasured)))))
+                        " · available " (if available-bytes (format "%.1f GiB" (/ (double available-bytes) 1073741824)) "?")
+                        " · pressure " (if pressure (format "%.2f" pressure) "?")
+                        " · " (count leases) " leases · " (count waiters) " waiting")]
+        (when (seq waiters)
+          [:table [:tr [:th "kind"] [:th "priority"] [:th "pid"]]
+           (for [{:keys [kind priority holder]} waiters]
+             [:tr [:td (name kind)] [:td priority] [:td holder]])])))
+     [:h3 (str "Queue time by JobType · last " (quot (or window-ms 0) 3600000) "h")]
+     (cond
+       times-unreadable     [:p.ops-empty (str "Queue times could not be read: " times-unreadable)]
+       (empty? queue-times) [:p.ops-empty "No Job ended in the window."]
+       :else
+       [:table [:tr [:th "type"] [:th "jobs"] [:th "p50"] [:th "p95"] [:th "max"]]
+        (for [{:keys [type jobs p50-ms p95-ms max-ms]} queue-times]
+          [:tr [:td (name type)] [:td jobs] [:td (queue-dur p50-ms)] [:td (queue-dur p95-ms)] [:td (queue-dur max-ms)]])])])))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] :any]}
+  queues-page
+  "The queues on their own page, polled every five seconds."
+  [ctx model]
+  (shell
+   (assoc ctx :active :operations :title "Queues")
+   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/queues')")}
+    (ops-crumb "Queues")
+    (h/raw (queues-fragment model))]))
 
 ;; ---------------------------------------------------------------------------
 ;; Spend — where tokens and wall clock went. Every figure is the spend model's

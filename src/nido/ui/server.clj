@@ -8,6 +8,7 @@
             [nido.notion.client :as client]
             [nido.coordinator.view.host :as host-view]
             [nido.coordinator.view.machine :as machine-view]
+            [nido.coordinator.view.queues :as queues-view]
             [nido.coordinator.view.spend :as spend-view]
             [nido.platform.admission :as admission]
             [nido.platform.core :as core]
@@ -1160,6 +1161,7 @@
     {:path "/operations/improvements" :title "Improvements"}
     {:path "/operations/recovery" :title "Session recovery"}
     {:path "/operations/machine" :title "Machine"}
+    {:path "/operations/queues" :title "Queues"}
     {:path "/operations/review-queue" :title "Review queue"}
     {:path "/operations/release" :title "nido release"}
     {:path "/structure" :title "Structure"}
@@ -1322,7 +1324,16 @@
       ["_fragment" "operations" "machine"]
       (sse-response (sse-fragment (views/machine-fragment (machine-model (machine-window req)))))
 
-      ;; GET /operations/spend — where tokens and wall clock went
+      ;; GET /operations/queues — what the factory's Jobs wait on now
+      ["operations" "queues"]
+      (html-response 200 (views/queues-page
+                          (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
+                          (queues-view/read-at (System/currentTimeMillis))))
+
+      ["_fragment" "operations" "queues"]
+      (sse-response (sse-fragment (views/queues-fragment (queues-view/read-at (System/currentTimeMillis)))))
+
+            ;; GET /operations/spend — where tokens and wall clock went
       ["operations" "spend"]
       (let [subject (spend-subject req)]
         (html-response 200 (views/spend-page

@@ -120,6 +120,10 @@
   (Operation stuck-attempt
     "The workstream's stuck Attempt, or nothing: the one reading every stuck mark comes from."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
+  (Operation job-type
+    "The JobType a Job is of: a client Job's own, a core Job's its spec names, else the conductor's
+     :dispose and a unit's :agent."
+    {:signature [:=> [:catn [:job :map]] [:or :keyword :string]]})
   (Operation live-enclosures
     "Every Enclosure an Attempt of a stream's not-yet-ended Jobs recorded, with its Job, JobType and
      owner chain read by the rules a Job's AccountingRow is folded by: what the store's and the

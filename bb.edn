@@ -711,6 +711,11 @@
    :doc "Where nido's work spent tokens and wall clock: tokens by kind and model per workstream, stage, role, turn and conversation, the operator's and the unattributed totals, each workstream's wall clock split into working, waiting on a person and neither, its repeated or wasted spend, daily totals and comparisons — read from Metrology's agent series joined to nido's records. [:project p] [:ws id] [:from YYYY-MM-DD :to YYYY-MM-DD | :days n] [:compare ws-a,ws-b | :compare D..D,D..D]"
    :task (apply nido-spend-cmd/show-cmd *command-line-args*)}
 
+  nido:queues:show
+  {:requires ([tasks.nido-queues-cmd :as nido-queues-cmd])
+   :doc "What the factory's Jobs wait on now: each resource of the catalogue a Job holds or waits on — its capacity, holders and waiters in admission order — the machine's memory gate, and each JobType's queue time over the last day."
+   :task (apply nido-queues-cmd/show-cmd *command-line-args*)}
+
   nido:runs:show
   {:requires ([tasks.nido-runs :as nido-runs])
    :doc "Show a run: a review loop's summary and report from the core ([:json true] prints the report alone, as JSON), else the core's summary of the run + last 50 lines of agent.log: <run-id>"

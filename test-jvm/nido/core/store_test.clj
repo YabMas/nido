@@ -481,6 +481,25 @@
           "an ended Job's, read from its AccountingRow: its owner's end cancelled the other")
       (is (empty? (store/enclosures s 2001 3000)) "none live, none ended in the span"))))
 
+(deftest the-live-states-are-the-streams-a-job-is-open-on
+  (with-store [s]
+    (let [step! (fn [ws k c] (let [before (store/state s ws)
+                                   [state events] (d/step before (assoc c :stream ws))]
+                               (store/commit! s [{:key k :ws ws :events (vec events) :state state :outcome {}}])))
+          job!  (fn [ws n] (step! ws (str "c" n) {:command :create-workstream :identity {:project :nido :created-at "t"}})
+                  (step! ws (str "o" n) {:command :open-job :job "a" :type :review-judge
+                                         :owner {:kind :workstream :id ws} :budget-ms 60000 :spec {} :now 1000}))]
+      (job! "nido/ws-waiting" 1)
+      (job! "nido/ws-ended" 2)
+      (step! "nido/ws-ended" "a2" {:command :admit-job :job "a" :now 1100})
+      (step! "nido/ws-ended" "e2" {:command :record-outcome :job "a" :attempt 1 :outcome :failed :now 2000})
+      (step! "nido/ws-idle" "c3" {:command :create-workstream :identity {:project :nido :created-at "t"}})
+      (let [live (store/live-states s)]
+        (is (= #{"nido/ws-waiting"} (set (keys live)))
+            "a Job waiting for admission makes its stream live; an ended Job's, or none, does not")
+        (is (= :pending (get-in live ["nido/ws-waiting" :state :jobs "a" :machine :state])))
+        (is (pos-int? (get-in live ["nido/ws-waiting" :pos])))))))
+
 (deftest every-accounting-row-is-kept-with-the-event-that-carries-it
   (with-store [s]
     (let [ws "nido/ws-1"

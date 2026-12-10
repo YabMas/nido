@@ -336,3 +336,23 @@
     (is (= {"land-1" :admit-job "land-2" :starve-job "test-1" :admit-job}
            (into {} (map (juxt (comp :job :command) (comp :command :command))) ds))
         "one landing at a time; a Job of another type waits on no lane")))
+
+(deftest the-queues-read-what-the-dispatcher-counts-holders-and-waiters-in-its-order
+  (let [states {"work:p/a" {:state (fire "a" 100 in-flight-1)}
+                "work:p/b" {:state (fire "b" 200 in-flight-1)}
+                "work:p/c" {:state (fire "c" 300 in-flight-1)}}
+        s1     (apply-all states 400 (remove nil? (#'b/dispatch states 400 (constantly true))))
+        qs     (into {} (map (juxt :resource identity)) (b/queues s1 450))
+        cap    (qs "trigger:p/t")]
+    (is (= {:capacity 1 :held 1} (select-keys cap [:capacity :held])))
+    (is (= [["work:p/a" :unit]] (mapv (juxt :ws :by) (:holders cap)))
+        "the fire's unit holds the trigger's one unit")
+    (is (= [["work:p/b" 1 :starved 200] ["work:p/c" 2 :starved 300]]
+           (mapv (juxt :ws :position :state :since) (:waiting cap)))
+        "the two past the cap wait in arrival order, the order the dispatcher admits them in")
+    (let [mem (qs "memory")]
+      (is (:machine-scope? mem) "memory is the machine's gate's to count")
+      (is (not (contains? mem :capacity)))
+      (is (= ["work:p/a"] (mapv :ws (:holders mem))) "the running Job holds its memory lease")
+      (is (= ["work:p/b" "work:p/c"] (mapv :ws (:waiting mem)))))
+    (is (= :agent (:type (first (:holders cap)))) "each is named by its JobType")))

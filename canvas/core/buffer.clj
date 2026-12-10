@@ -78,6 +78,14 @@
     "Whether a state owes its conductor a wake: its inbox holds items, it is not closed, no
      Dispose Job runs or waits to resume, and it is not stopped."
     {:signature [:=> [:catn [:state :map] [:max-failures :int]] :boolean]})
+  (Operation queues
+    "The catalogue as the dispatcher counts it over the committed states of streams, at a time: one
+     entry per resource a Job holds or waits on — its capacity and what is held of it where the core
+     counts it, its holders (a running Job's Requests, a unit holding its limits' resource, a stream
+     holding an exclusive) and its waiters in the one order the dispatcher considers them, oldest
+     opened first. Memory is marked machine-scope: the machine's gate counts it. A read; it decides
+     nothing."
+    {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:vector :map]]})
   (Operation wakes
     "The conductor wakes to issue across every workstream: a wake for a person's input at once, the
      rest only while fewer than the wake cap of background Dispose Jobs run, in the order they

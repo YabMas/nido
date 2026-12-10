@@ -128,6 +128,11 @@
      streams holding a Job not yet ended. A read; it keeps nothing of its own."
     {:signature [:=> [:catn [:store :map] [:from :int] [:to :int]] [:vector :map]]
      :delegates [accounting]})
+  (Operation live-states
+    "The committed state and position of every stream holding a Job not yet ended — a Job waiting
+     for admission among them — or a unit open: the streams the dispatcher's catalogue is counted
+     over, read without a scan of every stream."
+    {:signature [:=> [:catn [:store :map]] [:map-of :string :map]]})
   (Operation move-workstreams!
     "Move everything the store keeps for the named projects from one store to another: every
      workstream's events in their order, the command outcomes, the entries and the records, with

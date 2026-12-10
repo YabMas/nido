@@ -1020,6 +1020,22 @@
                 (update e :owners today))]
     (vec (concat ended live))))
 
+(defn ^{:malli/schema [:=> [:cat :map] [:map-of :string :map]]} live-states
+  "{ws {:state :pos}} for every stream with a Job open — running, asked or resolved; a Job waiting
+   for admission is running here — or a unit open, keyed in today's form: the streams the
+   dispatcher's catalogue is counted over, read without a scan of every stream. A workstream that
+   holds an exclusive with neither is not among them, so its hold is not seen."
+  [store]
+  (into {}
+        (for [{:keys [ws pos]} (jdbc/execute! (:conn store)
+                                              ["SELECT w.ws, w.pos FROM workstreams w WHERE w.ws IN
+                                                (SELECT ws FROM jobs WHERE status IN ('running','asked','resolved')
+                                                 UNION SELECT ws FROM units WHERE status = 'open')"]
+                                              {:builder-fn rs/as-unqualified-lower-maps})
+              :let [st (parsed-state store ws pos)]
+              :when st]
+          [(current-key ws) {:state st :pos pos}])))
+
 ;; ── moving a project group between stores ────────────────────────────────────
 
 (defn- of-projects?

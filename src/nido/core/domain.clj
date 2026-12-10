@@ -2575,7 +2575,8 @@
               (conj {:kind :unit-of-work :id (:unit t)}))]
     (vec (distinct (cond-> own stream-owner (conj stream-owner))))))
 
-(defn- job-type
+(defn ^{:malli/schema [:=> [:cat :map] [:or :keyword :string]]}
+  job-type
   "The JobType a Job is of: a client Job's own; a core Job's its spec names, else the conductor's
    :dispose and a unit's :agent."
   [t]
