@@ -50,10 +50,10 @@
         (is (= 3 from))
         (is (every? #(<= 2 %) @seen) "nothing before the snapshot's position is read again")
         (is (= (batch-of lg checked) (all-rows e checked)))))
-    (testing "a derived relation whose hash moved is rebuilt; the others are loaded"
+    (testing "a snapshot written under another derived declaration is never loaded"
       (let [v2 (:ok (vocab/vocabulary (assoc-in fns/decl [:derived :summary :fn] `fns/summary-v2)))
             {e :ok from :from} (store/cold-start {:log lg :vocab v2 :snapshots snaps})]
-        (is (= 3 from))
+        (is (= 0 from))
         (is (every? #(= 2 (:v %)) (vals (:ok (engine/read-rel e :summary)))))
         (is (= (batch-of lg v2) (all-rows e v2)))))
     (testing "a snapshot written under another base declaration is never loaded"

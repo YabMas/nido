@@ -7,10 +7,10 @@
    clojure.edn, one file per snapshot in a directory of their own, never in the log's database.
    Indexes are not written: they are rebuilt from the rows on load.
 
-   A cold start loads the newest snapshot whose base relations' hashes are the vocabulary's,
-   keeps every derived relation whose hash is unchanged, computes the others whole from their
-   inputs, and folds only the log after the snapshot's position, as one batch. With no such
-   snapshot it folds the whole log as one batch.
+   A cold start loads the newest snapshot whose definition hashes, base and derived, are all the
+   vocabulary's, and folds only the log after the snapshot's position, as one batch. With no such
+   snapshot it folds the whole log as one batch: a changed definition is never patched into a
+   snapshot at start — moving a running engine onto it is the blue/green rebuild below.
 
    Rebuilding a running engine onto a changed vocabulary is blue/green: the relations whose hash
    moved, and so everything that reads them, are computed beside the engine from the state it held
@@ -69,28 +69,28 @@
 (defn- usable [lg vocab f]
   (let [snap (try (edn/read-string (slurp f)) (catch Exception _ nil))]
     (when (and (= 1 (:murmur/snapshot snap))
-               (every? #(= (get-in snap [:hashes %]) (get-in vocab [:hashes %])) (:base vocab))
+               (= (:hashes snap) (:hashes vocab))
                (log-reaches? lg (:pos snap)))
       snap)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   cold-start
   "An engine over `(:log opts)` for the checked vocabulary `(:vocab opts)` under `(:policies
-   opts)`, keeping its snapshots in the directory `(:snapshots opts)`: from the newest usable
-   snapshot there, then the log after it folded as one batch. Answers `{:ok engine :from pos}` —
+   opts)`, keeping its snapshots in the directory `(:snapshots opts)`: from the newest snapshot
+   there computed under exactly the vocabulary's definition hashes, then the log after it folded
+   as one batch. Answers `{:ok engine :from pos}` —
    `pos` the snapshot's position, 0 with none — or `{:failed f}`."
   [{:keys [log vocab policies snapshots]}]
   (let [lg log
         snap (when snapshots
                (some #(usable lg vocab %) (when (.isDirectory (File. ^String snapshots)) (snapshot-files snapshots))))
-        state (if snap
-                (engine/rebuilt vocab policies (:state snap) (:hashes snap))
-                {:ok nil})]
-    (if (:failed state)
-      state
-      (let [e (assoc (engine/engine {:log lg :vocab vocab :policies policies :state (:ok state)})
-                     :snapshots snapshots)
-            r (engine/batch! e)]
+        e (try (assoc (engine/engine {:log lg :vocab vocab :policies policies :state (:state snap)})
+                      :snapshots snapshots)
+               (catch clojure.lang.ExceptionInfo ex
+                 (if-let [f (:failure (ex-data ex))] {:failed f} (throw ex))))]
+    (if (:failed e)
+      e
+      (let [r (engine/batch! e)]
         (if (:failed r)
           {:failed (:failed r)}
           {:ok e :from (:pos snap 0)})))))
