@@ -470,13 +470,15 @@
       (is (false? (:started enc)) "no recorder bound: nothing starts unrecorded"))
     (cmd! session-k {:command :open-session :session {:id session-k :project "p" :instance-id "inst"}})
     (cmd! session-k {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k} :spec {}})
-    (let [encl (nido.platform.enclosure/make {:kind :session :id session-k} :session {})
+    (let [go   (java.io.File/createTempFile "service-go" "")
+          _    (.delete go)
+          encl (nido.platform.enclosure/make {:kind :session :id session-k} :session {})
           st   (binding [launch/*recorder*
                          {:attempt (fn [{:keys [attempt enclosure bound]}]
                                      (let [o (cmd! session-k {:command :record-attempt :job "pg" :attempt attempt
                                                               :enclosure enclosure :bound bound})]
                                        {:recorded :committed :committed-at (:at (first (:events o)))}))}]
-                 (launch/start-service! {:id (str session-k "/pg") :attempt 1 :argv ["sh" "-c" "sleep 0.3; exit 7"]
+                 (launch/start-service! {:id (str session-k "/pg") :attempt 1 :argv ["sh" "-c" (str "while [ ! -e '" go "' ]; do sleep 0.05; done; exit 7")]
                                          :session session-k}
                                         encl))
           reap (fn [] (rec/reap! {:states (fn [] {session-k (store/state s session-k)})
@@ -484,6 +486,7 @@
       (is (:started st))
       (reap)
       (is (= :running (:status (turn-of s session-k "pg"))) "running while its process runs")
+      (spit go "")
       (is (await-until #(= {:exit 7} (launch/exit-of (str "attempt:1:" session-k "/pg"))) 10000))
       (reap)
       (is (= :failed (get-in (turn-of s session-k "pg") [:machine :state])))
