@@ -51,6 +51,11 @@
       (is (nil? (get-in fns/decl [:derived :max-ask :fold :touches])))
       (is (:ok (vocab/vocabulary {:base base :derived {:max-ask (get-in fns/decl [:derived :max-ask])}}))))))
 
+(deftest a-declaration-its-canonical-form-does-not-keep-is-refused
+  (testing "a declaration hashed by a form that reads back as another would share its hash"
+    (is (= {:refused :unrepresentable :rel :m}
+           (refusal {:base {:m {:key [:k] :attrs {:k :string (keyword "a b") :int}}}})))))
+
 (deftest a-group-function-over-an-unbounded-slice-is-refused
   (is (= {:refused :unbounded-slice :rel :f}
          (refusal {:base base

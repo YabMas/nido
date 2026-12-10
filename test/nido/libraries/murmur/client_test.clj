@@ -37,3 +37,12 @@
       (doseq [[a b] [[1 1.0] [1 1M] [1.0 1M] [(float 1.1) 1.1] [1 "1"]]]
         (is (not= a b))
         (is (not= (client/canonical a) (client/canonical b)) (str (pr-str a) " and " (pr-str b)))))))
+
+(deftest representable-is-the-round-trip
+  (testing "values whose canonical EDN reads back = to them, and writes the same again"
+    (doseq [x [nil true "s" :k :ns/k 'sym \a 1 1N 3/4 1.25M 1.5 ##Inf #uuid "00000000-0000-0000-0000-000000000001"
+               {:a [1 #{2 "x"}] "b" {:c nil}} '(1 2)]]
+      (is (client/representable? x) (pr-str x))))
+  (testing "values the round trip does not give back, whatever their type"
+    (doseq [x [(symbol "nil") (symbol "true") (keyword "a b") (symbol "a b") ##NaN {:n ##NaN} [(keyword "x y")]]]
+      (is (not (client/representable? x)) (pr-str x)))))

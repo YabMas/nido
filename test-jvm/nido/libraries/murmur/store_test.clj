@@ -75,6 +75,21 @@
       (is (= 1 from))
       (is (= {["a"] {:k "a" :x (float 1.1)} ["b"] {:k "b" :x 1.25M}} (:ok (engine/read-rel e :m)))))))
 
+(deftest a-state-that-would-not-read-back-is-never-snapshotted
+  (let [v (:ok (vocab/vocabulary {:base {:e {:key [:s :n] :attrs {:s :string :n :int} :append-only true}}
+                                  :derived {:r {:group [:s] :key [:s] :reads {:e {:rel :e}}
+                                                :fold {:init nil :add `fns/rec-add :extract `fns/rec-extract}}}}))
+        lg (log/in-memory v)
+        snaps (str (tmp-dir) "/snapshots")]
+    (log/append! lg [{:op :assert :rel :e :key ["a" 1] :row {}}])
+    (let [{e :ok} (store/cold-start {:log lg :vocab v :snapshots snaps})]
+      (is (= {["a"] {:s "a"}} (:ok (engine/read-rel e :r))))
+      (testing "a fold accumulator holding a record is refused before anything is written"
+        (let [ex (try (store/snapshot! e) nil (catch clojure.lang.ExceptionInfo x x))]
+          (is (= :unrepresentable (:murmur/rule (ex-data ex))))
+          (is (= [:r] (:murmur/rels (ex-data ex))))
+          (is (empty? (filter #(.endsWith ^String % ".edn") (vec (.list (File. snaps)))))))))))
+
 (deftest blue-green-rebuild
   (let [lg (log/in-memory checked)
         e (engine/engine {:log lg :vocab checked})]

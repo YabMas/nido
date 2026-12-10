@@ -53,6 +53,9 @@
 
 (defrecord Rec [s])
 
+(defn rec-add [_ row] (->Rec (:s row)))
+(defn rec-extract [acc _k] {:s (:s acc)})
+
 (defn as-record
   "A derivation answering its row as a record, which no serialization of Murmur's keeps."
   [{:keys [s]} _]

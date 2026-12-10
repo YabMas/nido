@@ -7,7 +7,8 @@
    disagree about bytes. Plain maps only: no records, protocols, deftypes or Java collections, and
    nothing babashka does not bundle.
 
-   A view is `{:pos p :rows {row-key row}}`; a fresh subscriber starts from `{:pos 0 :rows {}}`.")
+   A view is `{:pos p :rows {row-key row}}`; a fresh subscriber starts from `{:pos 0 :rows {}}`."
+  (:require [clojure.edn :as edn]))
 
 (def View
   "A subscriber's view of a derived relation: the position it reflects and its rows by row key."
@@ -79,19 +80,18 @@
 (defn ^{:malli/schema [:=> [:cat :any] :boolean]}
   representable?
   "Whether `canonical` writes `x` faithfully: as EDN that reads back `=` to it, and the same as
-   every value `=` to it. Plain maps, sets and sequential collections of such values, nil,
-   booleans, strings, keywords, symbols, characters, UUIDs, a java.util.Date, and integers,
-   ratios, decimals and floats — nothing else: not a record, which `canonical` would write as the
-   plain map it is not `=` to, nor any other type it has no form of its own for."
+   every value `=` to it. Decided by the round trip itself — `x`'s canonical form read back as
+   EDN must be `=` to `x` and write the same canonical form again — never by a list of types, so
+   whatever `=` and the reader disagree on is refused: a record (read back as the plain map it is
+   not `=` to), a symbol or keyword that prints as something else (`(symbol \"nil\")`, a keyword
+   holding a space), a NaN (`=` to nothing), a value printed as no EDN at all, a collection whose
+   printed order is not its canonical one."
   [x]
-  (cond
-    (or (nil? x) (boolean? x) (string? x) (keyword? x) (symbol? x) (char? x) (uuid? x)) true
-    (number? x)     (or (integer? x) (ratio? x) (decimal? x) (float? x))
-    #?@(:clj [(= java.util.Date (type x)) true])
-    (record? x)     false
-    (map? x)        (every? (fn [[k v]] (and (representable? k) (representable? v))) x)
-    (or (set? x) (sequential? x)) (every? representable? x)
-    :else false))
+  (try
+    (let [s (canonical x)
+          y (edn/read-string s)]
+      (and (= x y) (= s (canonical y))))
+    (catch #?(:clj Exception :cljs :default) _ false)))
 
 (defn- hex [bs]
   (apply str (map #(let [s (Integer/toHexString (bit-and (int %) 0xff))]

@@ -104,6 +104,9 @@
       (testing "a record nested in a row under :any, and a value canonical has no form for"
         (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y [{:r (->K 1)}]}}])))))
         (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y (java.time.Instant/now)}}]))))))
+      (testing "a symbol or keyword that prints as another value, which would collapse two keys into one"
+        (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a (symbol "nil")}] :row {}}])))))
+        (is (= :attr-type (:rule (:failed (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y (keyword "a b")}}]))))))
       (is (= {:ok 1} (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y [1 #{"x"} {:z nil}]}}])))
       (log/close! lg))))
 

@@ -272,6 +272,13 @@
                 (refuse :unknown-relation rel (str rel "'s tier " tier " is not declared"))))
           heights (heights! (keys base) (update-vals plans deps-of))]
       (doseq [[rel p] plans] (check-plan! decl plans rel p))
+      ;; A declaration is hashed by its canonical form, so it must be one that form keeps: two
+      ;; declarations that print alike would otherwise share a hash.
+      (doseq [[rel d] (concat base derived)]
+        (when-not (client/representable? d)
+          (refuse :unrepresentable rel (str rel "'s declaration holds a value its canonical form does not "
+                                            "read back as — a record, a NaN, or a symbol or keyword that "
+                                            "prints as another value"))))
       (let [order (sort-by (juxt heights str) (keys plans))
             hashes (reduce (fn [hs rel]
                              (assoc hs rel

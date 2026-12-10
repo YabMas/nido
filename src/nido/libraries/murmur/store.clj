@@ -38,23 +38,45 @@
   [x]
   (cond
     (instance? Float x) (double x)
+    (record? x)         x
     (map-entry? x)      (mapv floats-as-doubles x)
     (map? x)            (into (empty x) (map (fn [[k v]] [(floats-as-doubles k) (floats-as-doubles v)])) x)
     (seq? x)            (apply list (map floats-as-doubles x))
     (coll? x)           (into (empty x) (map floats-as-doubles) x)
     :else               x))
 
-(defn- write-edn! [^File dir ^String name data]
-  (let [tmp (File/createTempFile "snapshot" ".tmp" dir)]
-    (binding [*print-length* nil *print-level* nil *print-meta* false *print-namespace-maps* false]
-      (spit tmp (pr-str (floats-as-doubles data))))
-    (Files/move (.toPath tmp) (.toPath (File. dir name))
-                (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE]))))
+(defn- printed [x]
+  (binding [*print-length* nil *print-level* nil *print-meta* false *print-namespace-maps* false]
+    (pr-str x)))
+
+(defn- reads-back? [x s]
+  (= x (try (edn/read-string s) (catch Exception _ ::unreadable))))
+
+(defn- write-edn!
+  "Write `data` to `name` in `dir` as EDN, refusing — before anything is written — data whose EDN
+   does not read back `=` to it: what a snapshot holds is kept only if reading it gives it back.
+   Throws ex-info carrying the rule :unrepresentable and the relations whose state does not."
+  [^File dir ^String name data]
+  (let [data (floats-as-doubles data)
+        s (printed data)]
+    (when-not (reads-back? data s)
+      (let [rels (vec (for [[rel groups] (get-in data [:state :rels])
+                            :when (not (reads-back? groups (printed groups)))]
+                        rel))]
+        (throw (ex-info (str "the snapshot does not read back equal to the state it holds"
+                             (when (seq rels) (str ": " (pr-str rels) "'s state is not plain EDN")))
+                        {:murmur/rule :unrepresentable :murmur/rels rels}))))
+    (let [tmp (File/createTempFile "snapshot" ".tmp" dir)]
+      (spit tmp s)
+      (Files/move (.toPath tmp) (.toPath (File. dir name))
+                  (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE])))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   snapshot!
   "Write the engine's state at its position to its snapshot directory, keyed by the definition
-   hashes it was computed under; answers the position written."
+   hashes it was computed under; answers the position written. A state whose EDN would not read
+   back `=` to it — a fold accumulator holding a record, say — is refused before anything is
+   written, by an ex-info carrying the rule :unrepresentable."
   [engine]
   (let [dir (doto (File. ^String (:snapshots engine)) (.mkdirs))
         {:keys [vocab state]} (engine/value engine)
