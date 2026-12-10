@@ -85,19 +85,24 @@
         "a base relation is no tier")
     (is (:ok (vocab/vocabulary (with standing))))))
 
-(deftest a-read-naming-an-on-attribute-twice-is-refused
+(deftest an-attribute-vector-naming-an-attribute-twice-is-refused
+  (testing "a base :key, which would keep a row under a key its own attributes do not rebuild"
+    (is (= {:refused :shape :rel :m}
+           (refusal {:base {:m {:key [:id :id] :attrs {:id :int}}}}))))
   (testing "a user's read, which would route a row by one :by partner while its slice demands both"
-    (is (= {:refused :repeated-on :rel :g}
+    (is (= {:refused :shape :rel :g}
            (refusal {:base base
                      :derived {:g {:group [:s] :key [:s] :reads {:a {:rel :ask :by [:s :id] :on [:s :s]}}
                                    :fold {:init {} :add `fns/asks-add :retract `fns/asks-retract
                                           :extract `fns/count-extract}}}}))))
-  (testing "an operator's: a join :on two pairs sharing a left attribute"
-    (is (= {:refused :repeated-on :rel :j}
+  (testing "an operator's: a join :on two pairs sharing a left attribute, and a group-by's :by"
+    (is (= {:refused :shape :rel :j}
            (refusal {:base base
                      :derived {:j {:join {:left :ask :right :unit :on [[:s :s] [:s :project]]
                                           :bounded {:left 1 :right 1}}
-                                   :key [:s :id]}}})))))
+                                   :key [:s :id]}}})))
+    (is (= {:refused :shape :rel :c}
+           (refusal {:base base :derived {:c {:group-by {:from :unit :by [:project :project] :agg {:n :count}}}}})))))
 
 (deftest other-definition-time-refusals
   (is (= {:refused :anonymous-fn :rel :f}

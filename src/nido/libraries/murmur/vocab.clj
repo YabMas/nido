@@ -18,9 +18,10 @@
                        :select {…} | :union […] | :join {…} | :group-by {…}}}}
 
    A read hands a group the rows of relation r whose :by attributes equal the group's :on
-   attributes (both default to the group's), each :on attribute named once. A keyed read is :on the
-   whole group key; a :broadcast read is :on part of it and is withheld from a group the relation's
-   :tier reads as cold — a group is cold exactly when its tier relation holds a row in it.
+   attributes (both default to the group's). Every attribute vector — :key, :group, :by, :on —
+   names each attribute once. A keyed read is :on the whole group key; a :broadcast read is :on
+   part of it and is withheld from a group the relation's :tier reads as cold — a group is cold
+   exactly when its tier relation holds a row in it.
 
    A fold's output is answered by key: (:extract acc k) is the group's row at the output key k, or
    nil, and (:touches row) the output keys a row's arrival or departure can change. A fold keyed
@@ -65,7 +66,13 @@
 ;; ---------------------------------------------------------------------------------------------
 ;; Checks
 
-(defn- attrs? [x] (and (vector? x) (every? keyword? x)))
+(defn- attrs?
+  "Whether `x` is a vector of attributes, each named once. Every attribute vector the log or the
+   engine maps positionally onto values — a :key, a :group, a read's :by and :on — is checked by
+   this, so a vector naming an attribute twice, which would place two values at one attribute and
+   keep only the last, is refused wherever it is declared."
+  [x]
+  (and (vector? x) (every? keyword? x) (= (count x) (count (set x)))))
 
 (defn- check-functions!
   "No anonymous function anywhere in a declaration: a function is named by a qualified symbol, so
@@ -88,7 +95,7 @@
   (when (contains? decl :support)
     (refuse :support-unbuilt rel (str rel " declares :support; per-tuple support traces are not built in v0.1")))
   (when-not (and (attrs? key) (seq key))
-    (refuse :shape rel (str "the base relation " rel "'s :key is a non-empty vector of attributes")))
+    (refuse :shape rel (str "the base relation " rel "'s :key is a non-empty vector of attributes, each named once")))
   (when-not (and (map? attrs) (every? keyword? (keys attrs)))
     (refuse :shape rel (str "the base relation " rel "'s :attrs maps attributes to types")))
   (doseq [[a t] attrs]
@@ -111,7 +118,7 @@
 (defn- check-reads! [rel group reads]
   (doseq [[n {:keys [by on bounded broadcast]}] reads]
     (when-not (and (attrs? by) (attrs? on) (= (count by) (count on)))
-      (refuse :shape rel (str rel "'s read " n " pairs its :by attributes with as many :on attributes")))
+      (refuse :shape rel (str rel "'s read " n " pairs its :by attributes with as many :on attributes, each named once")))
     (when-not (or (nil? bounded) (pos-int? bounded))
       (refuse :shape rel (str rel "'s read " n " declares a :bounded that is not a positive integer")))
     (if broadcast
@@ -127,7 +134,7 @@
   "The plan of a derived relation declared with :fn or :fold."
   [rel {:keys [group key reads fold tier] f :fn :as decl} known]
   (when-not (and (attrs? group) (seq group))
-    (refuse :shape rel (str rel "'s :group is a non-empty vector of attributes")))
+    (refuse :shape rel (str rel "'s :group is a non-empty vector of attributes, each named once")))
   (when-not (and (map? reads) (seq reads))
     (refuse :shape rel (str rel " declares no :reads")))
   (let [reads (into {} (map (fn [[n spec]] [n (normalize-read rel group n spec known)])) reads)]
@@ -175,14 +182,18 @@
 (defn- append-only-base? [decl rel] (true? (get-in decl [:base rel :append-only])))
 
 (defn- check-plan! [decl plans rel {:keys [kind group key reads tier fold operator]}]
-  ;; A row is routed to its group by reading each :on attribute off its :by partner, so an :on
-  ;; attribute named twice would route a row by one partner while the slice demands both — a
-  ;; user's read or an operator's (a join :on two pairs sharing a left attribute) alike.
-  (doseq [[n {:keys [on]}] reads]
-    (when-not (= (count on) (count (set on)))
-      (refuse :repeated-on rel (str rel "'s read " n " names an :on attribute more than once: " on))))
+  ;; Every plan's attribute vectors, a user's and an operator's alike (a group-by's :by, a join's
+  ;; :on pairs), each naming every attribute once: a row is routed to its group by reading each
+  ;; :on attribute off its :by partner, so one named twice would route it by one partner while the
+  ;; slice demands both.
   (when-not (and (attrs? key) (seq key))
-    (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes")))
+    (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes, each named once")))
+  (when-not (attrs? group)
+    (refuse :shape rel (str rel "'s :group " group " is not a vector of attributes, each named once")))
+  (doseq [[n {:keys [by on]}] reads
+          [what v] [[":by" by] [":on" on]]]
+    (when-not (attrs? v)
+      (refuse :shape rel (str rel "'s read " n " " what " " v " is not a vector of attributes, each named once"))))
   (when-not (every? (set key) group)
     (refuse :key-covers-group rel (str rel "'s :key " key " does not hold every attribute of its group " group)))
   (when (= kind :fn)
@@ -232,7 +243,7 @@
               (refuse :unknown-relation rel (str rel " reads " r ", which the vocabulary does not declare"))))
           (when (:select d) (resolve-fn! rel ":where" (get-in d [:select :where])))
           (when (and (or (:union d) (:join d)) (not (and (attrs? (:key d)) (seq (:key d)))))
-            (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes")))
+            (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes, each named once")))
           (let [op (try (ops/plan rel d relations)
                         (catch clojure.lang.ExceptionInfo e
                           (if-let [rule (:murmur/rule (ex-data e))]
