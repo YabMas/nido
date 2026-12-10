@@ -77,8 +77,13 @@
    services or helpers or makes any other bounded call [operator-enclosure]. That one call is the
    setup itself, made while no Owner can be confirmed (`launch/*bootstrapping*`); every call after
    it asks the recorder port, which the record it wrote answers. Throws, saying why, when the
-   setup fails or records no operator. Does nothing where the store records one."
+   setup fails or records no operator, and — making nothing — when `home` is no existing directory:
+   a setup never creates the home it sets up, so no machine directory reads as a home for it.
+   Does nothing where the store records one."
   [home dir env]
+  (when-not (.isDirectory (io/file home))
+    (throw (ex-info (str "no clutch home at " home " to set up — a setup makes none")
+                    {:refused :no-home :home home})))
   (when-not (operator-of home)
     (let [r (binding [launch/*bootstrapping* true]
               (launch/call! ["clojure" "-M" "-m" "nido.core.release" "setup"]

@@ -161,3 +161,27 @@
                 [:conversation {:session "session:brian/brian--x" :conversation conv}]]
                @recorded)
             "both recorded on the Session before the agent runs")))))
+
+(deftest a-reopened-conversation-resumes-in-the-sessions-chat-enclosure
+  ;; [session-enclosure] [session-row]: a revived Session's conversation is its chat again — recorded
+  ;; on the Session, and resumed inside its chat Enclosure, where it stands (Claude finds a
+  ;; conversation by the directory it ran in).
+  (let [enc      {:id "nido-enc-session-00000000000000d2" :owner {:kind :session :id "session:brian/brian--x"}
+                  :class :session :driver :darwin :caps {} :capabilities {}}
+        recorded (atom [])
+        handed   (atom nil)]
+    (with-redefs [service-job/*port* {:session-key (fn [p i] (str "session:" p "/" i))
+                                      :chat-enclosure (fn [o] (swap! recorded conj [:enclosure o])
+                                                        {:answer :opened :enclosure enc})
+                                      :chat-conversation (fn [o] (swap! recorded conj [:conversation o])
+                                                           {:answer :recorded})}
+                  launch/exec! (fn [argv dir e] (reset! handed {:argv argv :dir dir :enclosure e}))]
+      (work/work ":resume" "c-1" ":project" "brian" ":instance-id" "brian--x")
+      (let [{:keys [argv dir enclosure]} @handed]
+        (is (= enc enclosure) "resumed inside the Session's chat Enclosure")
+        (is (nil? dir) "where it stands")
+        (is (= ["claude" "--resume" "c-1" "--dangerously-skip-permissions"] (take-last 4 argv)))
+        (is (some #{":agent-run"} argv) "under an agent-run lease")
+        (is (= [[:enclosure {:session "session:brian/brian--x" :project "brian" :instance-id "brian--x"}]
+                [:conversation {:session "session:brian/brian--x" :conversation "c-1"}]]
+               @recorded))))))

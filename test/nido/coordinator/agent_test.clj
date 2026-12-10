@@ -466,9 +466,9 @@
                :bin bin :budget "60s" :idle "1s" :out-file log :owner owner}
           r   (agent/launch! c)]
       (is (= {:ended :clock :clock :heartbeat} (:outcome r)))
-      (is (= :stalled (-> (report r c) :unavailable :signal)))
-      (is (str/includes? (-> (report r c) :unavailable :message) "wrote nothing for 1s"))
-      (is (not (:timed-out? (report r c))) "the budget did not stop it")
+      (is (= :timed-out (:status (report r c))) "Aborted on its heartbeat: :timed-out, never :unavailable")
+      (is (nil? (:unavailable (report r c))))
+      (is (str/includes? (:stalled (report r c)) "wrote nothing for 1s"))
       (is (< (- (System/currentTimeMillis) t0) 30000) "stopped by its silence, long before its budget"))))
 
 (deftest a-call-that-keeps-writing-is-not-stalled

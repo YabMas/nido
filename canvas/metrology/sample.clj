@@ -79,6 +79,15 @@
     {:signature [:=> [:catn [:claude-root :string] [:dirs [:sequential :string]] [:since-ms [:maybe :int]]
                          [:until-ms [:? [:maybe :int]]]]
                  [:map-of :string [:map-of :string [:map-of :keyword :int]]]]})
+  (Operation dir-codex-conversations
+    "The tokens each interactive Codex conversation run in any of the named directories spent from a
+     time on, and before another where one is given, read from its rollouts: by conversation id,
+     then model and kind, each response once. A terminal Codex names its conversation only once it
+     runs, so a Session's chat records no id for it; a rollout `codex exec` started is a headless
+     Job's, counted on that Job's row alone, and never one of these."
+    {:signature [:=> [:catn [:codex-root :string] [:dirs [:sequential :string]] [:since-ms [:maybe :int]]
+                         [:until-ms [:? [:maybe :int]]]]
+                 [:map-of :string [:map-of :string [:map-of :keyword :int]]]]})
   (Operation dir-points
     "Named directories' sizes, each under the path it was asked about, from [path du-output] pairs:
      only the size is read from each call's output."

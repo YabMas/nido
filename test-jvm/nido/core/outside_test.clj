@@ -409,7 +409,8 @@
   (testing "with the exit its wrapper kept"
     (let [{:keys [submitted ends]}
           (reap-service! (session-with-service 1001)
-                         {:live (constantly {:live #{}}) :exit-of (fn [k job n] (is (= [session-k "pg" 1] [k job n])) {:exit 3})})]
+                         {:live (constantly {:live #{}}) :members (constantly {:members []})
+                          :exit-of (fn [k job n] (is (= [session-k "pg" 1] [k job n])) {:exit 3})})]
       (is (= [] ends))
       (is (= [{:command :record-outcome :job "pg" :attempt 1 :outcome :failed
                :detail {:reason :service-exited} :exit {:code 3} :measured {:tokens {}}}]
@@ -417,11 +418,13 @@
   (testing "with none, gone with no exit written, once its start is past the grace"
     (is (= [{:unrecorded true}]
            (map :exit (:submitted (reap-service! (session-with-service 1001)
-                                                 {:live (constantly {:live #{}}) :start-grace-ms 500
+                                                 {:live (constantly {:live #{}}) :members (constantly {:members []})
+                                                  :start-grace-ms 500
                                                   :exit-of (constantly {:unrecorded true})}))))))
   (testing "a start not yet past the grace is still starting"
     (is (= [] (:submitted (reap-service! (session-with-service 1900)
-                                         {:live (constantly {:live #{}}) :start-grace-ms 500
+                                         {:live (constantly {:live #{}}) :members (constantly {:members []})
+                                                  :start-grace-ms 500
                                           :exit-of (constantly {:unrecorded true})})))))
   (testing "an Enclosure the driver still lists live that holds no process is failed by its members"
     ;; [reap-converges]: listed live is no answer; its members, read again while Unavailable, are.
@@ -436,6 +439,20 @@
       (is (= [{:command :record-outcome :job "pg" :attempt 1 :outcome :failed
                :detail {:reason :service-exited} :exit {:code 3} :measured {:tokens {}}}]
              submitted))))
+  (testing "an Enclosure missing from the listing is read through its members, not assumed empty"
+    ;; [reap-converges]: a listing that raced is no answer either.
+    (is (= [] (:submitted (reap-service! (session-with-service 1001)
+                                         {:live (constantly {:live #{}})
+                                          :members (constantly {:members [4242]})
+                                          :exit-of (constantly {:exit 3})})))
+        "its members still hold a process: left alone")
+    (let [reads (atom [{:unavailable true :why "systemctl did not answer"} {:members []}])]
+      (is (= [:failed]
+             (map :outcome (:submitted (reap-service! (session-with-service 1001)
+                                                      {:live (constantly {:live #{}})
+                                                       :members (fn [_] (let [r (first @reads)] (swap! reads #(vec (rest %))) r))
+                                                       :exit-of (constantly {:exit 3})})))))
+      (is (empty? @reads) "Unavailable is read again, never taken for empty")))
   (testing "a members reading that never answers commits nothing"
     (let [stop (atom 0)]
       (is (= [] (:submitted (reap-service! (session-with-service 1001)

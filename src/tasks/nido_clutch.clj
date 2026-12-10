@@ -106,14 +106,13 @@
 (declare refuse!)
 
 (defn- set-up!
-  "A setup verb's first act: where the store under the home this process acts for records no
-   operator yet, open it and record its operator (`release/set-up!`), before any of the verb's
-   bounded calls, which then run in that operator's Enclosure with it durable. Nothing where this
-   process acts for no clutch it can resolve. Refuses, saying why, when the setup fails."
-  []
-  (when-let [home (try (release/nido-home) (catch clojure.lang.ExceptionInfo _ nil))]
-    (try (release/set-up! home (str (core/nido-source-dir)) (clutch/child-env))
-         (catch clojure.lang.ExceptionInfo e (refuse! (ex-message e))))))
+  "A setup verb's act before its first bounded call, once it has read what it is refused on: where
+   the store under `home` — the existing home the verb's calls are confirmed against — records no
+   operator yet, open it and record its operator (`release/set-up!`), so those calls run in that
+   operator's Enclosure with it durable. Refuses, saying why, when the setup fails."
+  [home]
+  (try (release/set-up! home (str (core/nido-source-dir)) (clutch/child-env))
+       (catch clojure.lang.ExceptionInfo e (refuse! (ex-message e)))))
 
 (defn- install-dir
   "The nido checkout nido:core:install runs in, from `registry`, a registry the caller read for
@@ -721,14 +720,15 @@
    shared cluster of the legacy home runs, and while a first turn queued before specs kept their
    paths waits (`legacy-first-turns`). A legacy credential that could not be moved fails the
    adoption once everything else is done; `:secrets true` on an adopted machine moves the legacy
-   credentials to the mothership's again, and does nothing else. While the store of the home it
-   acts for records no operator, it first records that operator (`set-up!`), so its bounded calls
-   run in its operator Enclosure with that Owner durable. Exits 1 on a refusal."
+   credentials to the mothership's again, and does nothing else. Once it has read what it is
+   refused on, and before its first bounded call, it records the operator of the home those calls
+   are confirmed against — the legacy home, or the fresh one once made — where its store records
+   none (`set-up!`), so they run in its operator Enclosure with that Owner durable. Exits 1 on a
+   refusal."
   [& args]
   (let [[_ opts] (task-args/split-args args)]
     (do
       (try
-        (set-up!)
         (let [m      (machine)
               band   (or (:band opts) default-mothership-band)
               home   (clutch/home-of m "mothership")
@@ -736,6 +736,7 @@
           (if (and (:secrets opts) (fs/exists? (clutch/clutches-file m)))
             ;; the one step of an adoption that may be run again: the credential move it left undone
             (let [c {:name "mothership" :home home :machine m :mothership? true}]
+              (set-up! (release/nido-home))
               (when-let [why (adopt-secrets! c)]
                 (refuse! (str why " — run bb nido:clutch:adopt :secrets true again")))
               (println "adopt ok · the legacy credentials moved"))
@@ -748,7 +749,8 @@
                                 " — adopt moves the machine directory's home; run it without NIDO_HOME"))))
               (when (fs/exists? home) (refuse! (str home " already exists — move it aside first")))
               (if legacy
-                (let [registry (project/list-projects)
+                (let [_        (set-up! legacy)
+                      registry (project/list-projects)
                       srcs     (:sources (sources-and-secrets (keys registry) true))]
                   (when-not (contains? registry "nido")
                     (refuse! (str "the legacy home's registry lacks the nido project — bb nido:project:add nido <checkout> first")))
@@ -785,11 +787,15 @@
                       c   (do (fs/create-dirs home)
                               (clutch/register! {:name "mothership" :band band :sources #{}} m))]
                   (println "adopt · a fresh mothership at" home)
-                  (print (run-child! c (pr-str `(do (require 'nido.platform.core 'nido.platform.project)
-                                                    ((resolve 'nido.platform.core/ensure-nido-home!))
-                                                    ((resolve 'nido.platform.project/add!) "nido" ~dir)))
-                                     nil))
-                  (when-not (false? (:install opts)) (install-services! c dir))))
+                  ;; Its calls are the new home's: set up once that home exists, and confirmed
+                  ;; against its store, never a home the machine directory would then read as legacy.
+                  (set-up! home)
+                  (binding [launch/*recorder* (store-recorder home)]
+                    (print (run-child! c (pr-str `(do (require 'nido.platform.core 'nido.platform.project)
+                                                      ((resolve 'nido.platform.core/ensure-nido-home!))
+                                                      ((resolve 'nido.platform.project/add!) "nido" ~dir)))
+                                       nil))
+                    (when-not (false? (:install opts)) (install-services! c dir)))))
               (println "adopt ok"))))
         (catch clojure.lang.ExceptionInfo e
           (if (:refused (ex-data e))
@@ -1439,14 +1445,13 @@
    source by, an imported mothership lists the source machine as one whose clutches phone it home.
    Refused on a machine whose directory still holds a home not yet adopted, where the home or the
    name exists, for a band register! would refuse and for a checkout that does not exist here.
-   While the store of the home it acts for records no operator, it first records that operator
-   (`set-up!`), so its bounded calls run in its operator Enclosure with that Owner durable. Exits 1
-   on a refusal."
+   Once the home is moved here, and before its first bounded call, it records that home's operator
+   where its store records none (`set-up!`), its calls confirmed against that store, so they run in
+   its operator Enclosure with that Owner durable. Exits 1 on a refusal."
   [& args]
   (let [[_ opts] (task-args/split-args args)]
     (do
       (try
-        (set-up!)
         (let [from (some-> (:from opts) str fs/absolutize str)
               _    (when-not (and from (fs/exists? (fs/path from "manifest.edn")) (fs/directory? (fs/path from "home")))
                      (refuse! (str "name an export: :from <dir> holding manifest.edn and home/ (bb nido:clutch:export)")))
@@ -1472,6 +1477,10 @@
             (fs/move (fs/path from "home") home)
             (println "import ·" (:clutch man) "moved to" home)
             (println "import · relocated" (relocate-files! home moves) "file(s)")
+            ;; Its calls are the imported home's: set up once that home is here, and confirmed
+            ;; against its store, never the machine directory's.
+            (set-up! home)
+            (binding [launch/*recorder* (store-recorder home)]
             (when (fs/exists? (fs/path home "core" "core.db"))
               (println "import · relocated store rows" (pr-str (relocate-store! home moves))))
             (let [c (clutch/register! {:name nm :band band :sources (set (:sources man))} m)]
@@ -1491,7 +1500,7 @@
                   (println "import · :remote-host ignored —" nm "is not this machine's mothership")))
               (when-not (false? (:install opts))
                 (install-services! c (or (get dirs "nido") (core/nido-source-dir))))
-              (println "import ok ·" nm "at" home))))
+              (println "import ok ·" nm "at" home)))))
         (catch clojure.lang.ExceptionInfo e
           (if (:refused (ex-data e))
             (do (println (str "import REFUSED · " (ex-message e))) (exit! 1))

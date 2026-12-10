@@ -237,9 +237,8 @@
       (is (= ["conflicted"] (map second tabs))
           "the running conversation is left alone; the other reopens")
       (is (str/ends-with? (:command (nth (first tabs) 2))
-                          (str "'tasks.nido-admission' 'run' ':kind' ':agent-run' '--' "
-                               "'claude' '--resume' 'c-conf' '--dangerously-skip-permissions'"))
-          "reopened under an agent-run lease")
+                          "'nido:work' ':resume' 'c-conf' ':project' 'brian' ':instance-id' 'brian--conflicted'")
+          "reopened through nido's work verb, which enters the Session's chat Enclosure")
       (is (str/ends-with? (:dir (nth (first tabs) 2)) "/brian-worktrees/conflicted")
           "in the cwd it ran in"))
     (is (str/includes? out "already running in /running"))

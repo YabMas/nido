@@ -15,15 +15,28 @@
                   sample/dir-conversations (fn [_ _ s & _] (reset! since s)
                                              {"chat-1"      {"m" {:input 5}}
                                               "chat-before" {"m" {:input 9}}
-                                              "job-conv"    {"m" {:input 70}}})]
+                                              "job-conv"    {"m" {:input 70}}})
+                  sample/dir-codex-conversations (constantly {})]
       (is (= {"chat-1" {"m" {:input 5}}}
              (#'jobs/chat-conversations "session:nido/i" ["/w"])))
       (is (= 1000 @since) "its tokens are read from its latest down on"))))
 
 (deftest a-session-whose-chat-recorded-nothing-carries-no-tokens
   (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"}}})
-                sample/dir-conversations (fn [& _] {"job-conv" {"m" {:input 70}}})]
+                sample/dir-conversations (fn [& _] {"job-conv" {"m" {:input 70}}})
+                sample/dir-codex-conversations (constantly {})]
     (is (= {} (#'jobs/chat-conversations "session:nido/i" ["/w"])))))
+
+(deftest a-sessions-row-carries-its-terminal-codex-chats
+  ;; A terminal Codex chat records no id: its interactive rollouts in the Session's directories,
+  ;; since its latest down, are its chat's [session-row].
+  (let [asked (atom nil)]
+    (with-redefs [client/state (constantly {:state {:session-stream {:id "session:nido/i"} :down-at 1000}})
+                  sample/dir-conversations (fn [& _] {})
+                  sample/dir-codex-conversations (fn [_ dirs since & _] (reset! asked [dirs since])
+                                                   {"codex-1" {"gpt" {:input 3}}})]
+      (is (= {"codex-1" {"gpt" {:input 3}}} (#'jobs/chat-conversations "session:nido/i" ["/w"])))
+      (is (= [["/w"] 1000] @asked) "in its directories, from its latest down on"))))
 
 (deftest with-no-core-answering-the-operator-is-confirmed-by-its-store-record-alone
   ;; [owned-before-it-exists] [operator-enclosure]: no process is started to learn it, and a clutch

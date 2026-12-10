@@ -39,7 +39,7 @@
    [nido.coordinator.record.session-events :as session-events]
    [nido.coordinator.work :as work]
    [nido.platform.core :as core]
-   [nido.platform.admission :as admission]
+   [nido.platform.clutch :as clutch]
    [nido.platform.launch :as launch]
    [nido.platform.process :as process]
    [nido.platform.project :as project]
@@ -49,7 +49,6 @@
    [nido.session.fleet :as fleet]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.revive :as revive]
-   [nido.session.service-job :as service-job]
    [nido.session.state :as state]))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -311,14 +310,15 @@
            :gone              "  worktree is gone"))))
 
 (defn- resume-command
-  "The command that reopens conversation `id` where it ran, with permissions skipped as every
-   session nido starts runs — typed into a person's terminal, so it waits there for memory under
-   an agent-run lease like every agent session nido starts. Never nested in a lease of the process
-   building it: the terminal that runs it is inside none of them."
-  [id]
-  (str/join " " (map process/quoted (admission/wrap-command
-                                     :agent-run ["claude" "--resume" id "--dangerously-skip-permissions"]
-                                     {:nest? false}))))
+  "The command that reopens conversation `id` of runtime `instance-id` of `project`'s Session
+   where it ran, typed into a person's terminal: nido's `work` verb against this clutch, which
+   records the conversation on the Session and starts it inside the Session's chat Enclosure, as
+   every start of a Session's chat is [session-enclosure] [session-row]."
+  [project instance-id id]
+  (str (clutch/shell-env (clutch/child-env))
+       (str/join " " (map process/quoted ["bb" "--config" (str (fs/path (core/nido-source-dir) "bb.edn"))
+                                          "nido:work" ":resume" id ":project" (name project)
+                                          ":instance-id" instance-id]))))
 
 (defn- running-conversations
   "Every conversation Claude Code lists with a live process (`claude agents --json --all`), keyed
@@ -330,10 +330,10 @@
        (catch Exception _ {})))
 
 (defn- reopen!
-  "Open `conversation` where it ran: a typed command in a Warp tab at its recorded cwd, or —
-   outside Warp — the command and its directory printed for a person to run. A conversation
-   already running is left where it is and said to be."
-  [session conversation running]
+  "Open `conversation` of runtime `instance-id` of `project`'s Session where it ran: a typed
+   command in a Warp tab at its recorded cwd, or — outside Warp — the command and its directory
+   printed for a person to run. A conversation already running is left where it is and said to be."
+  [project instance-id session conversation running]
   (cond
     (nil? conversation)
     (println (str "    " session ": no conversation recorded — nothing to reopen"))
@@ -343,11 +343,13 @@
                   " — reach it with `claude agents`"))
 
     (lifecycle/warp?)
-    (do (lifecycle/spawn-tab! session {:dir (:cwd conversation) :command (resume-command (:id conversation))})
+    (do (lifecycle/spawn-tab! session {:dir (:cwd conversation)
+                                     :command (resume-command project instance-id (:id conversation))})
         (println (str "    " session ": reopened in a new tab")))
 
     :else
-    (println (str "    " session ": cd " (:cwd conversation) " && " (resume-command (:id conversation))))))
+    (println (str "    " session ": cd " (:cwd conversation) " && "
+                  (resume-command project instance-id (:id conversation))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   revive
@@ -410,13 +412,10 @@
                   (println (str "  ↑ " (get-in facts [:casualty :project]) "/" s))
                   (let [project (get-in facts [:casualty :project])]
                     (lifecycle/up! s (on-its-workstream project s {:project project}))))
-                ;; The reopened conversation is the Session's chat again: recorded on it, so its
-                ;; next down's row meters what it spends from here [session-row].
-                (when-let [id (and (= :revive row) (get-in facts [:conversation :id]))]
-                  (when-not (running id)
-                    (service-job/record-chat-conversation!
-                     [(get-in facts [:casualty :project]) (get-in facts [:casualty :instance-id])] id)))
-                (reopen! s (:conversation facts) running)
+                ;; The reopened conversation is the Session's chat again: the command reopening it
+                ;; records it on the Session and starts it in the Session's chat Enclosure.
+                (reopen! (get-in facts [:casualty :project]) (get-in facts [:casualty :instance-id])
+                         s (:conversation facts) running)
                 (casualties/settle! [(:casualty facts)])
                 (catch Exception e
                   (println (str "    " s ": could not be brought up — " (ex-message e))))))))))

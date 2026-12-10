@@ -107,10 +107,31 @@
       (throw (ex-info (str "Unsupported nido work agent: " agent)
                       {:agent agent :supported [:claude :codex]})))))
 
+(declare start-work)
+
+(defn- resume-work
+  "Reopen Claude conversation `resume` of runtime `instance-id` of `project`'s Session where this
+   process stands — the directory the conversation ran in, which is where Claude finds it — as
+   the Session's chat again: recorded on the Session first, then started inside the Session's chat
+   Enclosure, waiting for memory under an agent-run lease [session-enclosure] [session-row]."
+  [{:keys [resume project instance-id]}]
+  (let [of [(str (name project)) (str instance-id)]
+        enc (apply service-job/chat-enclosure of)]
+    (service-job/record-chat-conversation! of (str resume))
+    (launch/exec! (admission/wrap-command :agent-run ["claude" "--resume" (str resume)
+                                                      "--dangerously-skip-permissions"])
+                  nil enc)))
+
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   work [& args]
-  (let [[_ opts] (task-args/split-args args #{:name :prompt-file :model})
-        {:keys [project session]} (session-from-cwd!)
+  (let [[_ opts] (task-args/split-args args #{:name :prompt-file :model :resume :instance-id})]
+    (if (:resume opts)
+      (resume-work opts)
+      (start-work opts))))
+
+(defn- start-work
+  [opts]
+  (let [{:keys [project session]} (session-from-cwd!)
         ;; The agent is the Session's chat: it runs in the Enclosure the Session records for its
         ;; chat, which the Session's down ends, and a Claude conversation is started under an id
         ;; recorded on the Session first, which its row is metered from [session-enclosure]

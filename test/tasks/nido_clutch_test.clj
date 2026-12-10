@@ -29,6 +29,10 @@
   "Every home a setup verb set up (`release/set-up!`) in the running test — never a JVM."
   (atom []))
 
+(def ^:private real-set-up!
+  "`release/set-up!` itself, which the fixture stubs for every other test."
+  release/set-up!)
+
 (use-fixtures :each
   (fn [t] (reset! set-ups [])
     (with-redefs [release/set-up! (fn [home _ _] (swap! set-ups conj home) nil)] (t))))
@@ -396,23 +400,29 @@
               "the nido project is registered by a child acting for the new home"))))))
 
 (deftest a-setup-verb-records-its-operator-before-any-call
-  ;; [operator-enclosure]: adopt opens its clutch's store and records the operator first
-  ;; (`release/set-up!`), so its children and its install run with that Owner durable — never
-  ;; through a bypass of the recorder port.
+  ;; [operator-enclosure]: adopt reads what it is refused on first, then opens the store of the home
+  ;; its calls are confirmed against and records the operator (`release/set-up!`), so its children
+  ;; and its install run with that Owner durable — never through a bypass of the recorder port —
+  ;; and a fresh machine's directory is never set up, so it never reads as a legacy home.
   (with-parent
     (fn [parent]
-      (let [m (str parent "/.nido") seen (atom [])]
+      (let [m    (str parent "/.nido")
+            home (str m "/homes/mothership")
+            seen (atom [])]
         (with-redefs [nc/machine      (constantly m)
                       clutch/current  (constantly [:legacy m])
-                      release/set-up! (fn [home _ _] (swap! seen conj [:set-up home]))
+                      release/set-up! (fn [h _ _] (swap! seen conj [:set-up h (fs/directory? h)]))
                       nc/run-child!   (fn [_ _ _] (swap! seen conj [:child nido.platform.launch/*bootstrapping*]) "")
                       nc/install-services! (fn [_ _] (swap! seen conj [:install nido.platform.launch/*bootstrapping*]))
                       nc/exit!        (fn [c] (throw (ex-info "exited" {:code c})))]
-          (with-out-str (nc/adopt))
-          (is (= [:set-up m] (first @seen)) "the store is set up before anything else")
+          (is (str/includes? (with-out-str (nc/adopt)) "a fresh mothership")
+              "a fresh machine is adopted as one, never read as a legacy home")
+          (is (= [:set-up home true] (first @seen)) "the new home is set up once it exists, before any call")
           (is (= [[:child false] [:install false]] (rest @seen))
-              "and its child and its install ask the recorder port as any other"))
+              "and its child and its install ask the recorder port as any other")
+          (is (not (fs/exists? (str m "/core"))) "the machine directory holds no store"))
         (testing "a setup that fails refuses the verb before any call"
+          (fs/delete-tree m)
           (let [seen (atom [])]
             (with-redefs [nc/machine      (constantly m)
                           clutch/current  (constantly [:legacy m])
@@ -422,6 +432,16 @@
                           nc/exit!        (fn [c] (throw (ex-info "exited" {:code c})))]
               (is (re-find #"setting up failed|exited" (try (with-out-str (nc/adopt)) (catch Exception e (ex-message e)))))
               (is (empty? @seen)))))))))
+
+(deftest a-setup-never-creates-the-home-it-sets-up
+  ;; The common source of a machine directory read as a legacy home: a setup that made the home it
+  ;; was handed. It refuses one that does not exist, and makes nothing.
+  (with-parent
+    (fn [parent]
+      (let [home (str parent "/.nido")]
+        (is (= :no-home (:refused (ex-data (try (real-set-up! home parent {}) nil
+                                                (catch clojure.lang.ExceptionInfo e e))))))
+        (is (not (fs/exists? home)))))))
 
 (deftest adopt-refuses-a-band-register-would-refuse-before-it-changes-anything
   (with-parent

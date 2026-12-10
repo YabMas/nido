@@ -412,13 +412,14 @@
       (doseq [[k t down?] (service-jobs (states))
               :let [enc   (get-in t [:launch :enclosure])
                     n     (get-in t [:launch :attempt])
-                    ;; Listed live is not alive: a driver may list a unit that holds no process
-                    ;; (an active, empty slice). Its members decide, read until they answer
+                    ;; Neither listed live nor absent from the listing decides: a driver may list
+                    ;; a unit that holds no process (an active, empty slice), or miss one a
+                    ;; listing raced. Its members decide, read through the port until they answer
                     ;; [reap-converges]; nil only when this pass is stopped first.
                     listed? (contains? (:live reading) enc)
-                    held  (if (and listed? (not down?))
-                            (until-answered #(members enc) #(not (:unavailable %)) retry-ms stop?)
-                            {:members []})
+                    held  (if down?
+                            {:members []}
+                            (until-answered #(members enc) #(not (:unavailable %)) retry-ms stop?))
                     live? (boolean (seq (:members held)))]
               :when held]
         ;; What a live service's Enclosure uses is kept each pass, so its outcome carries it even

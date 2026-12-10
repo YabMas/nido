@@ -235,29 +235,28 @@
     (is (= 1 (count calls)))
     (is (empty? slept))))
 
-(def stalled {:signal :stalled :message "codex was stopped: it wrote nothing for 15m"})
+(def ^:private stalled-answer
+  "A judge's JobAnswer when its heartbeat ran out: the core Aborted it on that clock."
+  {:answer :ended :job "j" :state :aborted :outcome {:ended :clock :clock :heartbeat}})
 
-(deftest a-stalled-judge-is-relaunched-once-at-once
-  (let [{:keys [exit timed-out calls slept]} (attempted {:codex [{:unavailable stalled} :answered]})]
-    (is (zero? exit))
-    (is (not timed-out))
-    (is (= [[:codex "stack-round-1.log"] [:codex "stack-round-1.log"]] calls))
-    (is (= [0] slept))))
-
-(deftest a-judge-that-stalls-again-is-stood-in-for
-  (let [{:keys [exit judged-by calls]} (attempted {:codex [{:unavailable stalled}]})]
-    (is (zero? exit))
-    (is (= [[:codex "stack-round-1.log"] [:codex "stack-round-1.log"] [:claude "stack-round-1-claude.log"]]
-           calls))
-    (is (= {:reviewer :claude :executes? false :instead-of :codex :because (:message stalled)} judged-by))))
-
-(deftest a-stall-nothing-recovered-is-answered-as-the-clock
-  (let [{:keys [timed-out unavailable calls] why :stalled}
-        (attempted {:claude [{:unavailable stalled}]} {:reviewer :claude})]
-    (is (= 2 (count calls)) "relaunched once; claude has no stand-in")
-    (is timed-out "the round's outcome is the clock's, never a reviewer its vendor refused")
-    (is (= (:message stalled) why))
-    (is (nil? unavailable))))
+(deftest a-stalled-judge-is-timed-out-never-relaunched-nor-stood-in
+  ;; [review-runs-inside-a-wall-clock] [one-job-machine]: a launch Aborted on its heartbeat is
+  ;; :timed-out from its committed JobState — never run again, never handed to a stand-in.
+  (let [dir   (str (fs/create-temp-dir))
+        calls (atom [])
+        slept (atom [])
+        r     (with-redefs [agent/launch! (fn [{a :agent}] (swap! calls conj a) stalled-answer)
+                            launch/sleep! #(swap! slept conj %)]
+                (launch/run-reviewer! {:reviewer :codex :cwd dir :prompt "p"
+                                       :schema-path (doto (str dir "/s.json") (spit "{}"))
+                                       :out-path (str dir "/o.json") :log-path (str dir "/r.log")}))]
+    (is (= [:codex] @calls) "one launch: no relaunch, no stand-in")
+    (is (empty? @slept))
+    (is (:timed-out r) "the round's outcome is the clock's")
+    (is (str/includes? (:stalled r) "wrote nothing for") "the line saying it stalled")
+    (is (nil? (:unavailable r)) "never a reviewer its vendor refused")
+    (is (nil? (:killed-on r)) "a stall is no budget's kill")
+    (is (= {:reviewer :codex :executes? (agent/executes? :codex)} (:judged-by r)))))
 
 (deftest a-judge-launches-under-its-idle-clock
   (let [idles (atom [])
@@ -266,39 +265,6 @@
       (launch/run-reviewer! {:cwd dir :prompt "p" :schema-path (doto (str dir "/s.json") (spit "{}"))
                              :out-path (str dir "/o.json") :log-path (str dir "/r.log")}))
     (is (= [launch/judge-idle] @idles))))
-
-(deftest a-stall-is-not-relaunched-once-the-deadline-leaves-nothing
-  (let [dir   (str (fs/create-temp-dir))
-        log   (str dir "/r.log")
-        calls (atom 0)]
-    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [out-file]}]
-                                  (swap! calls inc)
-                                  (spit out-file "hung here")
-                                  (Thread/sleep 300)
-                                  {:status :unavailable :exit-code 143 :unavailable stalled}))]
-      (let [r (binding [launch/*deadline-ms* (+ (System/currentTimeMillis) 200)]
-                (launch/run-reviewer! {:reviewer :codex :cwd dir :prompt "p"
-                                       :schema-path (doto (str dir "/s.json") (spit "{}"))
-                                       :out-path (str dir "/o.json") :log-path log}))]
-        (is (= 1 @calls) "neither the relaunch nor the stand-in")
-        (is (:timed-out r))
-        (is (fs/exists? log) "nothing was relaunched over it")))))
-
-(deftest a-relaunch-keeps-the-stalled-transcript-aside
-  (let [dir (str (fs/create-temp-dir))
-        log (str dir "/r.log")
-        n   (atom 0)]
-    (with-redefs [agent/launch! (launches/as-answer (fn [{:keys [out-file]}]
-                                  (spit out-file (str "attempt " (swap! n inc)))
-                                  (if (= 1 @n)
-                                    {:status :unavailable :exit-code 143 :unavailable stalled}
-                                    {:status :answered :exit-code 0})))
-                  launch/sleep! (fn [_])]
-      (launch/run-reviewer! {:reviewer :codex :cwd dir :prompt "p"
-                             :schema-path (doto (str dir "/s.json") (spit "{}"))
-                             :out-path (str dir "/o.json") :log-path log}))
-    (is (= "attempt 1" (slurp (str dir "/r-stalled.log"))) "where the stream hung")
-    (is (= "attempt 2" (slurp log)))))
 
 (deftest a-judge-killed-on-its-budget-while-working-is-not-relaunched
   (let [{:keys [timed-out unavailable calls budgets]}
@@ -344,8 +310,6 @@
 
 ;; ── which attempt each launch is ────────────────────────────────────────────
 
-(def ^:private stalled {:signal :stalled :message "codex was stopped: it wrote nothing for 15m"})
-
 (defn- kept-launches
   "`run-reviewer!` over `opts` with each agent's calls answered from `answers` as `attempted`
    does, every report naming a conversation of its own, each kept as launch! keeps a launch's
@@ -386,12 +350,14 @@
     (is (every? (fn [[k r]] (and (= "loop:nido/review-9" k) (= ["review-9" :review 3 :review-judge]
                                                   ((juxt :loop :stage :round :role) r))))
                 kept)
-        "on the loop, stage, round and role the caller handed"))
-  (is (= [:first :relaunch]
-         (map (comp :attempt second)
-              (kept-launches {:codex [{:unavailable stalled} :answered]}
-                             {:reviewer :codex :loop-launch a-loop})))
-      "a stall's is a relaunch"))
+        "on the loop, stage, round and role the caller handed")))
+
+(deftest a-stalled-launch-keeps-a-timed-out-record
+  (let [kept (atom [])]
+    (with-redefs [records/append-loop! (fn [_ [r]] (swap! kept conj r) true)]
+      (#'agent/keep-launch! (assoc a-loop :attempt :first) :codex stalled-answer 0 1))
+    (is (= [[:first :timed-out]] (map (juxt :attempt :outcome) @kept))
+        "Aborted on its heartbeat: :timed-out, as every Aborted launch")))
 
 (deftest a-reviewer-no-loop-launches-keeps-no-record
   (is (empty? (kept-launches {:codex [{:unavailable quota}]} {:reviewer :codex}))

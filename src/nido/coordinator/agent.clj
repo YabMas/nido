@@ -154,7 +154,7 @@
                        (or (not schema) (coll? (:answer reading))))
         status    (cond lapsed?                         :lapsed
                         timed-out?                      :timed-out
-                        (or degenerate stalled)         :unavailable
+                        degenerate                      :unavailable
                         answered?                       :answered
                         (= :unavailable (:status reading)) :unavailable
                         :else                           :failed)]
@@ -166,9 +166,7 @@
       degenerate (assoc :unavailable {:signal :degenerate-output
                                       :message (str (name agent) " was stopped: its stream turned degenerate ("
                                                     (name degenerate) ")")})
-      stalled    (assoc :unavailable {:signal :stalled
-                                      :message (str (name agent) " was stopped: it wrote nothing for "
-                                                    stalled)})
+      stalled    (assoc :stalled (str (name agent) " was stopped: it wrote nothing for " stalled))
       (= :failed status)
       (assoc :why (or (some-> (:result-text reading) str str/trim not-empty)
                       (:last-line reading)
@@ -449,11 +447,12 @@
                                    :ended-at     ended
                                    :outcome      (case (:answer answer)
                                                    :succeeded (get-in answer [:output :status] :answered)
-                                                   :ended (cond (= {:ended :clock :clock :start-to-close} (:outcome answer)) :timed-out
-                                                                (= {:ended :clock :clock :heartbeat} (:outcome answer))     :failed
-                                                                ;; Aborted before any Attempt ran
-                                                                (= :aborted (:state answer))                                :timed-out
-                                                                :else                                                       :failed)
+                                                   ;; its committed JobState first: Aborted — on any
+                                                   ;; clock, its heartbeat's included — is :timed-out
+                                                   :ended (if (or (= :aborted (:state answer))
+                                                                  (= :clock (:ended (:outcome answer))))
+                                                            :timed-out
+                                                            :failed)
                                                    :failed)}]))
       (binding [*out* *err*]
         (println "nido: the launch record of loop" loop "did not reach its stream in time")))
@@ -654,7 +653,7 @@
                                         report     (settle reading
                                                            {:exit exit :agent agent :schema (:schema call)
                                                             :session-id (:session-id call) :log-path log-path
-                                                            :timed-out? (= {:ended :clock :clock :start-to-close} outcome)
+                                                            :timed-out? (= :clock (:ended outcome))
                                                             :stalled (when (= {:ended :clock :clock :heartbeat} outcome)
                                                                        (:idle call))
                                                             :lapsed? @lapsed :degenerate @degenerate})

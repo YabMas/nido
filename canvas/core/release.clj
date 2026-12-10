@@ -33,6 +33,13 @@
      the record the core writes once its store holds it, or nil: what a verb run while no core
      answers confirms that Owner durable by, without starting a process."
     {:signature [:=> [:catn [:home :string]] [:maybe [:map [:id :string] [:at :int]]]]})
+  (Operation set-up!
+    "The act a verb setting up the clutch under a nido home makes before its first bounded call:
+     where that home's store records no operator yet, open the store — in a JVM, from a nido
+     checkout, acting for the clutch an environment names — and record its :operator Owner, so the
+     calls after it run in that operator's Enclosure with it durable. Never creates the home; throws,
+     saying why, when there is none or the setup fails."
+    {:signature [:=> [:catn [:home :string] [:dir :string] [:env [:map-of :string :string]]] :nil]})
   (Operation current-release
     "The directory of the release the live link points at, or nil."
     {:signature [:=> [:catn [:paths :map]] [:maybe :string]]})

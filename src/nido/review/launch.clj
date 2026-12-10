@@ -67,9 +67,9 @@
   answer-report
   "The report a review reads of one agent call: `answer`, `agent/launch!`'s JobAnswer for `call`.
    A succeeded Job's typed output is the report itself. An ended Job's is its log read again by
-   its agent's adapter (`agent/read-log`, over the call's own `:out-file`), under the Outcome its
-   Attempt ended with: its start-to-close clock is :timed-out; its heartbeat a stall
-   (:unavailable, signal :stalled); an end on request :lapsed once the review claim it ran under
+   its agent's adapter (`agent/read-log`, over the call's own `:out-file`), under its committed
+   JobState and the Outcome its Attempt ended with: an Aborted Job, or any clock's Outcome, is
+   :timed-out — a heartbeat's with :stalled saying so; an end on request :lapsed once the review claim it ran under
    lapsed, else a stream stopped as degenerate (:unavailable, signal :degenerate-output); an exit
    the adapter's own reading, :answered read as :failed. A call that ran nothing — its budget or
    the core refused it, the core was unreachable, or its Attempt never started — is :failed,
@@ -89,16 +89,14 @@
             why  (or (some-> (:result-text r) str str/trim not-empty) (:last-line r)
                      (if o (str "exited " code) (str "its Job was " (name (:state answer)))))]
         (cond
-          (= [:clock :start-to-close] [ended clock])
-          (assoc base :status :timed-out :timed-out? true)
-          (= [:clock :heartbeat] [ended clock])
-          (assoc base :status :unavailable
-                 :unavailable {:signal :stalled
-                               :message (str (name who) " was stopped: it wrote nothing for " (or idle "its idle limit"))})
-          ;; Aborted with no Attempt's clock to say so — its budget or schedule spent before
-          ;; one ran: a timed-out launch all the same [review-runs-inside-a-wall-clock]
-          (= :aborted (:state answer))
-          (assoc base :status :timed-out :timed-out? true)
+          ;; Its committed JobState first: an Aborted launch — whichever clock ran out, its
+          ;; budget, its heartbeat or one the dispatcher counted — is :timed-out, never retried
+          ;; and never stood in for [one-job-machine] [review-runs-inside-a-wall-clock]. A
+          ;; heartbeat's says it stalled.
+          (or (= :aborted (:state answer)) (= :clock ended))
+          (cond-> (assoc base :status :timed-out :timed-out? true)
+            (= :heartbeat clock)
+            (assoc :stalled (str (name who) " was stopped: it wrote nothing for " (or idle "its idle limit"))))
           (and (= :on-request ended) (activity/lapsed?))
           (assoc base :status :lapsed :lapsed? true)
           (and (= :on-request ended) (not= :cancelled (:state answer)))
@@ -327,14 +325,12 @@
    A degenerate reply, once and at once: it is one bad sample of a prompt the same judge answers
    in minutes, and its prefix is no answer to keep — it lacks the schema's closing fields.
 
-   A stall, once and at once: a stream that went silent mid-reading (`judge-idle`) is the vendor's
-   transport hanging, not the prompt, and the same prompt read again usually answers. A second
-   stall goes to the stand-in where the registry names one for it.
+   Never a stall: a launch stopped on `judge-idle` was Aborted on its heartbeat, and an Aborted
+   launch is :timed-out, never run again [review-runs-inside-a-wall-clock].
 
    Not a 429, whose window is minutes — a short backoff only spends the wait without outlasting it."
   {:capacity          [20000 60000]
-   :degenerate-output [0]
-   :stalled           [0]})
+   :degenerate-output [0]})
 
 (defn- sleep!
   "Seam for tests."
@@ -381,6 +377,7 @@
   [report log-path judged-by]
   (cond-> {:exit (or (:exit-code report) -1) :log-path log-path :judged-by judged-by}
     (= :timed-out (:status report))   (assoc :timed-out true)
+    (:stalled report)                 (assoc :stalled (:stalled report))
     (= :lapsed (:status report))      (assoc :lapsed true)
     (= :unavailable (:status report)) (assoc :unavailable (:unavailable report))
     (:usage-limit report)             (assoc :usage-limit (:usage-limit report)
@@ -391,23 +388,6 @@
   "Whether the caller's deadline leaves any of `budget-ms` for another launch."
   [budget-ms]
   (pos? (budget-left-ms budget-ms)))
-
-(defn- keep-stalled-log!
-  "Move a stalled launch's log aside before the same reviewer is run again over `log-path`: the
-   silence it ended in is the only record of where the stream hung."
-  [log-path]
-  (let [aside (str (str/replace log-path #"\.log$" "") "-stalled.log")]
-    (try (when (fs/exists? log-path) (fs/move log-path aside {:replace-existing true}))
-         (catch Exception _ nil))))
-
-(defn- clocked
-  "`r`, a launch's answer, with a stall nothing recovered answered as the clock's: the reviewer
-   was stopped while it ran, not refused before it could, so it reads :timed-out — `:stalled`
-   saying which clock — and never as a reviewer its vendor would not run."
-  [r]
-  (if (= :stalled (get-in r [:unavailable :signal]))
-    (-> r (dissoc :unavailable) (assoc :timed-out true :stalled (get-in r [:unavailable :message])))
-    r))
 
 (defn- run-within!
   "`run-reviewer!` over a launch budget already settled: the primary, its transient retries, and
@@ -420,22 +400,19 @@
                          n     (get retried sig 0)]
                      (if (and (< n (count waits)) (room? budget-ms))
                        (do (sleep! (nth waits n))
-                           (when (= :stalled sig) (keep-stalled-log! log-path))
-                           ;; A stall's is a relaunch; any other transient refusal's a retry.
-                           (recur (assoc retried sig (inc n)) (if (= :stalled sig) :relaunch :retry)))
+                           (recur (assoc retried sig (inc n)) :retry))
                        r)))
         stand-in (agent/stand-in reviewer)
         u        (:unavailable r)]
-    (clocked
-     (if (and (contains? (:on stand-in) (:signal u)) (room? budget-ms))
-       (let [who  (:agent stand-in)
-             log' (stand-in-log log-path who)]
-         (ran (run-one! who opts log' :stand-in) log'
-              {:reviewer   who
-               :executes?  (executes? who)
-               :instead-of reviewer
-               :because    (:message u)}))
-       r))))
+    (if (and (contains? (:on stand-in) (:signal u)) (room? budget-ms))
+      (let [who  (:agent stand-in)
+            log' (stand-in-log log-path who)]
+        (ran (run-one! who opts log' :stand-in) log'
+             {:reviewer   who
+              :executes?  (executes? who)
+              :instead-of reviewer
+              :because    (:message u)}))
+      r)))
 
 (def judge-budget
   "The wall clock one reviewer launch runs under when its caller names none — a diff round or a
@@ -467,9 +444,9 @@
    Every launch runs under `:budget` (`judge-budget` when absent) and `judge-idle`, each cut to
    what the run's `*deadline-ms*` leaves, and no retry or stand-in is launched once that
    leaves nothing. A launch killed on its budget answers :timed-out true: it was still working,
-   and another launch would work as long. One stopped on `judge-idle` is a stall, retried and
-   then stood in for like a refusal; a stall nothing recovered answers :timed-out true with
-   :stalled, the line saying so. A launch ended because the review claim it runs under lapsed
+   and another launch would work as long. One stopped on `judge-idle` was Aborted on its heartbeat
+   and answers :timed-out true with :stalled, the line saying so — never relaunched, never stood
+   in for [review-runs-inside-a-wall-clock]. A launch ended because the review claim it runs under lapsed
    answers :lapsed true, and nothing is launched after it. With nothing left on the deadline
    nothing is launched, and the answer is :timed-out with :exit -1.
 
@@ -479,7 +456,7 @@
    `:loop-launch` is the loop launch a caller with a loop hands — {:project :loop :stage :round
    :role}, `*loop-launch*` with its role — and keeps no record here: each launch is handed it on to
    `agent/launch!` with which attempt that launch is — :first, :retry after a transient refusal,
-   :relaunch after a stall, :stand-in — and launch! keeps the record. A caller with no loop hands
+   :stand-in — and launch! keeps the record. A caller with no loop hands
    none, and its launches keep none."
   [{:keys [reviewer log-path budget] :as opts}]
   (let [reviewer  (or reviewer (agent/default-agent))
