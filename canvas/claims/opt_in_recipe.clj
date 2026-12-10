@@ -17,4 +17,4 @@
 
 (Claim review-runs-inside-a-wall-clock
   "Every review judge launch is Aborted at its :budget — 30m by default — and ends when the review Job owning it ends [judges-are-child-jobs]; an Aborted launch is :timed-out, never retried, never stood in for, and records no verdict. A review loop given a wall clock (2h by default from the review tasks) stops at the top of the first round past it with status :timed-out, which the pipeline escalates to the person."
-  {:about [launch! wait-within!] :evidence "test"})
+  {:about [launch! wait-within!] :evidence "test" :reads [launch! wait-within!] :kind "guarantee" :source "judged"})

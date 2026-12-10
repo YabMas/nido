@@ -8,4 +8,4 @@
 
 (Claim only-supersedable-kinds-retractable
   "A :retraction is accepted only when it names a :baseline, :design or :intent on the same workstream; one naming a :triage or any other kind is refused, and the refusal says that nothing can supersede that kind."
-  {:about [append-entry!] :evidence "test"})
+  {:about [append-entry!] :evidence "test" :owner append-entry! :reads [append-entry!] :kind "guarantee" :source "judged"})

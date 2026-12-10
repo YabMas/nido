@@ -14,12 +14,21 @@
    it binds.
 
    nido's rather than fukan.common's, and on purpose: fukan grows its shipped vocabulary when a
-   second project needs it, and nido is the first consumer of either sort."
+   second project needs it, and nido is the first consumer of either sort.
+
+   A Claim is a species of the fabric's (`fukan.fabric.claim/Claim`, W5 of the fabric rollout): it
+   inherits `:owner`, `:reads`, `:kind` and `:source`, and with them the fabric's laws and its
+   liveness reading. nido still decides everything by its own records; the fabric reads alongside,
+   in shadow. `:about` stays until the readers that compare it with a design record's move to
+   `:reads`, which holds the same elements meanwhile."
   (:require [fukan.canvas.core.structure :refer [defstructure]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.code.kind :refer [Kind]]
-            [fukan.common.vocab.code.stratum :refer [Stratum]]))
+            [fukan.common.vocab.code.stratum :refer [Stratum]]
+            ;; the tier loads as a whole, through its index: its relations reach across its sorts
+            [fukan.fabric]
+            [fukan.fabric.claim :as fabric]))
 
 (defstructure Role
   "A named set of declared elements a claim may speak about as one. Its players are authored;
@@ -38,6 +47,7 @@
    guards nothing."
   {:about    [:+ Module Operation Kind Role Stratum]
    :evidence [:enum "round" "test" "law"]}
+  (sub fabric/Claim)
   (law "one Claim per name — a claim id names exactly one Claim anywhere in the declaration"
     {:offenders [?claim]
      :where [(named ?claim ?id)

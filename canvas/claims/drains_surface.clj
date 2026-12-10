@@ -17,16 +17,16 @@
 
 (Claim drain-states-said-by-the-state-level
   "A drain's phase and a slice's state are said on the page only through ui-components-state: each is a chip in its state's semantic hue — the person's yellow where the person owes the move (a proposal to approve, a drain to close, a slice to land), the working blue where nido or an agent has it, ok for landed — with its words, and ui-views holds no word table for either."
-  {:about [ui-components-state ui-views ui-state-marks] :evidence "round"})
+  {:about [ui-components-state ui-views ui-state-marks] :evidence "round" :reads [ui-components-state ui-views ui-state-marks] :kind "guarantee" :source "judged"})
 
 (Claim start-posts-only-the-chosen-source
   "The start form's established-by source is one choice between a workstream and a landed commit, each field under a visible label; ui-server hands work/start-drain! only the chosen source's value, so a start never carries both."
-  {:about [drains-page ui-server] :evidence "round"})
+  {:about [drains-page ui-server] :evidence "round" :reads [drains-page ui-server] :kind "guarantee" :source "judged"})
 
 (Claim trend-drawn-as-a-sparkline
   "A drain's census trend under its current recipe, when it has two or more readings, is drawn by ui-components-control's sparkline — an SVG whose points are computed from the readings, with no style attribute and the readings in its accessible name — and no arrow-joined trend string is written."
-  {:about [ui-components-control drains-fragment ui-visual-language] :evidence "round"})
+  {:about [ui-components-control drains-fragment ui-visual-language] :evidence "round" :reads [ui-components-control drains-fragment ui-visual-language] :kind "guarantee" :source "judged"})
 
 (Claim test-suite-passes
   "bb nido:test passes on the change, nido.ui.controls-test and nido.ui.catalog-test among its tests."
-  {:about [ui-views ui-components-control ui-components-state ui-catalog-scenes] :evidence "round"})
+  {:about [ui-views ui-components-control ui-components-state ui-catalog-scenes] :evidence "round" :reads [ui-views ui-components-control ui-components-state ui-catalog-scenes] :kind "guarantee" :source "judged"})

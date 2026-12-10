@@ -8,4 +8,4 @@
 
 (Claim one-workstream-per-session-name
   "record-session refuses any write that brings a session record into existence — create!, or write! of a record whose path holds none — when another workstream of the project already holds the name, and makes that check and the write one step under a per-project lock; so no writer, the three lanes included, can make a second holder."
-  {:about [create! write!] :evidence "round"})
+  {:about [create! write!] :evidence "round" :reads [create! write!] :kind "guarantee" :source "judged"})

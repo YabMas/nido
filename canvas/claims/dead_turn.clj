@@ -10,8 +10,8 @@
 
 (Claim session-end-is-recorded
   "The session hook appends a session-end fact carrying the reason Claude Code gives for every SessionEnd payload that names a session, a sixth kind in a conversation's log, and the launch baseline hooks SessionEnd wherever it hooks the other five."
-  {:about [nido-session-hook record-session-events] :evidence "test"})
+  {:about [nido-session-hook record-session-events] :evidence "test" :reads [nido-session-hook record-session-events] :kind "guarantee" :source "judged"})
 
 (Claim stop-kinds-are-two
   "A :blocker's :stop names its kind as :dialog or :dead-turn, and the write contract refuses any other."
-  {:about [validate-event] :evidence "test"})
+  {:about [validate-event] :evidence "test" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})

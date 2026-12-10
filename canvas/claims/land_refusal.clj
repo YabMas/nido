@@ -22,36 +22,36 @@
 
 (Claim refusal-recorded-for-every-procedure
   "Every refusal pr-land* answers for the workstream it resolved — land!'s refusal by any procedure, :push-main included, and its own refusal of a PR that is not the workstream's own — is appended as one :landing :refused entry whose :words are the words that refusal was answered in."
-  {:about [pr-land* append-landing-refused!] :evidence "round"})
+  {:about [pr-land* append-landing-refused!] :evidence "round" :reads [pr-land* append-landing-refused!] :kind "guarantee" :source "judged"})
 
 (Claim push-main-refusal-carried
   "For :push-main, land! runs bb nido:land passing its output through as it prints while keeping it. A run that printed a `land pushed · ` line is answered ok whatever its exit code — main took it, and a failed recording or core upgrade after the push is no refusal. Any other non-zero run is answered as a refusal in the words it reported: the `land REFUSED · ` and way-out lines it printed; else — a run that failed before the gate answered, such as the worktree's own code failing to load — the last lines of its output, error output included — never the exit code alone."
-  {:about [land! nido-land/land] :evidence "round"})
+  {:about [land! nido-land/land] :evidence "round" :reads [land! nido-land/land] :kind "guarantee" :source "judged"})
 
 (Claim refused-candidate-leaves-release
   "lane-pipeline places :landing-refused where it would otherwise place :land-granted, :release-candidate or :published, while the workstream's current landing — its :refused entries written after its newest :merged, :phase-gate, :reopened and :sent-back, and its :ejected entries that name a PR a :submitted written after that boundary names and are written after that :submitted, which lane-pipeline reads off the ledger itself; a refusal outside it is history and places nothing — holds a refusal newer than its newest :submitted and than every :merge grant the ledger records unspent; that refusal is what placed it. The refusals in a row are those of the current landing written after its newest :renewed; a :submitted does not start them again. Its next is {:stage :clear-refusal :mode :working-copy} while fewer than three are in a row, and {:stage :answer-refusal :mode :human} from the third on."
-  {:about [drive/lane-pipeline drive/of lane-reentry] :evidence "round"})
+  {:about [drive/lane-pipeline drive/of lane-reentry] :evidence "round" :reads [drive/lane-pipeline drive/of lane-reentry] :kind "guarantee" :source "judged"})
 
 (Claim refusal-words
   "coordinator-report answers the words of a :landing entry that places :landing-refused, the one reading both the brief and the row quote: a :refused entry's :words; for an :ejected entry, a sentence saying the merge queue removed its PR, followed by GitHub's :reason where the entry carries one, or saying GitHub gave no reason where it carries none."
-  {:about [coordinator-report] :evidence "round"})
+  {:about [coordinator-report] :evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim conductor-told-the-refusal
   "At :landing-refused, a conductor's brief quotes the refusal's words [refusal-words] verbatim and never tells the conductor the workstream is a release candidate or that nothing is owed. With the core holding the :merge grant and fewer than three refusals in a row, it directs, without asking the person, the unit whose working copy holds the change to fetch, rebase onto main@origin — for a PR, rebase its branch onto its base and push it — resolve the conflicts, run bb nido:test and bb nido:land:check (for a PR project, the project's own checks), then run nido:workstream:pr:land again and report what it printed; and to ask the person through the core instead of landing only when it can name the intent's done-when condition or the design claim, by id, that clearing the refusal would break, naming it in the ask. From the third refusal in a row, or with no grant held, it says the move is the person's and directs no unit, save the rebase onto a noted main that [conductor-directs-the-rebase] directs. While the recipe runs and its design is not cleared — every unit turn but the owed main rebase read-only on the code — it says the refusal is worked only once the design clears, and directs no unit to clear or land it, whatever the grant and the count. A brief that tells the conductor of the person's Land at :landing-refused directs nothing of its own: the direction is this claim's alone."
-  {:about [brief] :evidence "round"})
+  {:about [brief] :evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim person-sees-the-refusal
   "coordinator-work places a refused workstream's row at :landing-refused, never :land-granted or :release-candidate, carrying the refusal's words [refusal-words] verbatim, and never offers Land on it while the core holds the :merge grant. With the grant held and fewer than three refusals in a row the row reads as nido clearing the refusal and does not need the person. From the third, with the grant held, it needs the person, quoting the words of each refusal in the row, and offers Try again — which appends a :landing :renewed, the person's act, leaving the grant held, so the refusals in a row start again — and Send back. With no grant held — a landing the person ran without pressing Land — the person owes the move and is offered Land, which at :landing-refused first appends a :landing :renewed, as Try again does, so the refusals in a row start again, and then gives the core the :merge grant; the conductor hears that Land and, under [conductor-told-the-refusal], directs the unit to clear the refusal."
-  {:about [coordinator-work] :evidence "round"})
+  {:about [coordinator-work] :evidence "round" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim sent-back-restarts
   "A :sent-back — written only from :release-candidate, :published, :land-granted or :landing-refused, by the conductor's send_back tool on the person's words — is a restart: no trail record before it is a stage passed, and in the same core commit it spends the :merge grant the core held."
-  {:about [send-back* lane-reentry] :evidence "round"})
+  {:about [send-back* lane-reentry] :evidence "round" :reads [send-back* lane-reentry] :kind "guarantee" :source "judged"})
 
 (Claim refused-landing-replayed
   "A test replays ws-20261202-851db1 — a Land on a :push-main workstream refused because its copy conflicts with origin's main over eight files, the grant held — and finds that the next conductor brief directs a unit to rebase onto main@origin, resolve, re-check and run pr:land again, reads neither 'ready to land' nor 'Owed: nothing', and that the workstream's board row neither reads :release-candidate or :land-granted nor offers Land."
-  {:about [brief coordinator-work drive/of] :evidence "test"})
+  {:about [brief coordinator-work drive/of] :evidence "test" :reads [brief coordinator-work drive/of] :kind "guarantee" :source "judged"})
 
 (Claim refusal-heard-by-the-conductor
   "Two landing records are followed by no unit turn's end, so each posts a notice to the workstream's core, keyed by that record, which wakes the conductor with no person's action: an :ejected that on-queue-step! records on a workstream whose core holds the :merge grant, keyed by GitHub's event id for the step; and the :renewed the person's Try again records, keyed by that entry."
-  {:about [lane-github-merge coordinator-work] :evidence "round"})
+  {:about [lane-github-merge coordinator-work] :evidence "round" :reads [lane-github-merge coordinator-work] :kind "guarantee" :source "judged"})

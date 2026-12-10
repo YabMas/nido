@@ -12,20 +12,20 @@
 
 (Claim landing-names-what-it-landed-as
   "A :merged landing names what it landed as — the pull request a merge carried, or the commit main was fast-forwarded to, exactly one of the two — with the design whose work it carries, and a landing written naming a pull request reads as it did."
-  {:about [coordinator-report] :evidence "round"})
+  {:about [coordinator-report] :evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim landing-recorded-by-the-gate
   "bb nido:land:record records a landing only for the commit it is given — the one nido:land's gate pushed — else the worktree's own tip, once origin's main holds that commit, and only while the workstream's governing design, as record-standing's governing-design gives it, stands. On a workstream still open it attempts once to append a :merged naming that commit and that design through `append-entry-once!` with that commit as the entry's identity — so a :merged an earlier run's append committed without that run learning it is not written again, and none is appended when one already names that commit — and then closes the workstream, in the order landing-closes-by-plan gives both landing paths. Its outcome is one contract, which its entry point exits with: non-zero, naming its way out, when it cannot show the landing eligible or the close fails; zero once the close is made, whether or not the best-effort :merged was appended, and over a workstream already closed, where it writes nothing."
-  {:about [nido-land] :evidence "round"})
+  {:about [nido-land] :evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim interrupted-append-completed-once
   "`append-entry-once!` writes an entry of a kind only when no entry of that kind satisfying the caller's identity is on the workstream's ledger as the core holds it — one an earlier append committed while its writer saw the reply lost included, which a read holds. Under the append lock it writes nothing over a match and otherwise appends as `append-entry!` does. An entry that does not parse through the read contract satisfies no identity and is left as it is."
-  {:about [record-workstream] :evidence "round"})
+  {:about [record-workstream] :evidence "round" :owner record-workstream :reads [record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim landing-recipe-runs-the-recording
   "Nido's landing recipe for its own work, CLAUDE.md's 'Landing work — no pull requests', runs bb nido:land:record as its step after jj git push -b main. The step stops the recipe, naming why, on every outcome land:record answers non-zero — origin's main not holding the worktree's tip and the workstream's governing design not standing among them — and the recipe's way out is to repair the cause and run the step again; a :merged that could not be appended before a close that was made does not stop it."
-  {:about [nido-land] :evidence "round"})
+  {:about [nido-land] :evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim recording-a-landing-changes-no-standing
   "Recording a landing changes no design's standing: standing reads no landing entry, so a design stands identically before and after its workstream's landing is appended."
-  {:about [record-standing] :evidence "round"})
+  {:about [record-standing] :evidence "round" :owner record-standing :reads [record-standing] :kind "guarantee" :source "judged"})

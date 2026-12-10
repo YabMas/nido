@@ -12,8 +12,8 @@
 
 (Claim qa-yardstick-per-class
   "record-standing's qa-yardstick names the one citation a workstream's QA plans are counted by: for a slice (record-drain's slice?) {:recipe {:seq v}}, v the recipe version it runs under (record-drain's slice-version), whatever its own ledger holds; for every other workstream {:design {:seq n}}, n the seq of its governing design; nil when there is neither. governing-design itself is unchanged and reads only the workstream's own ledger."
-  {:about [qa-yardstick record-standing] :evidence "round"})
+  {:about [qa-yardstick record-standing] :evidence "round" :reads [qa-yardstick record-standing] :kind "guarantee" :source "judged"})
 
 (Claim qa-plan-cites-yardstick
   "A :qa-plan carries exactly one of {:design {:seq N}} and {:recipe {:seq V}}. Its append on a slice is accepted only citing {:recipe {:seq V}} with V the recipe version the slice runs under, a :recipe entry on its drain's ledger; on any other workstream only citing {:design {:seq N}} with N a :design on its own ledger. Each refusal names the citation that workstream's plan must carry."
-  {:about [record-workstream coordinator-report] :evidence "round"})
+  {:about [record-workstream coordinator-report] :evidence "round" :reads [record-workstream coordinator-report] :kind "guarantee" :source "judged"})

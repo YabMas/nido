@@ -12,5 +12,5 @@
 
 (Claim seats-of-a-generation
   "Every generation has at least one seat: one per id it fixes, each seat's id that element's id, or — while it fixes none, whether no design marks any or its opening carries none — exactly one whole seat whose id is the generation's own and is no element's id; its interface is the governing design's whole (none before a design)."
-  {:about [record-seats] :evidence "round"})
+  {:about [record-seats] :evidence "round" :owner record-seats :reads [record-seats] :kind "guarantee" :source "judged"})
 

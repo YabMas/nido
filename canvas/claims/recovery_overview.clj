@@ -11,28 +11,28 @@
 
 (Claim overview-derived-on-read
   "work/session-recovery reads kept failures and the recovery source's readings of its recoveries — recovery runs, archived recovery holders and the recovery journal — on each call and derives the whole overview from them through view-recoveries, which reads nothing itself and stores nothing."
-  {:about [view-recoveries coordinator-work] :evidence "round"})
+  {:about [view-recoveries coordinator-work] :evidence "round" :reads [view-recoveries coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim overview-uses-the-sources-decisions
   "The overview's owed failures, in-flight causes and next-due times are the recovery source's owed, in-flight? and due-at applied to the same records and the pacing the clutch's recovery source runs with."
-  {:about [view-recoveries source-start-failures] :evidence "round"})
+  {:about [view-recoveries source-start-failures] :evidence "round" :reads [view-recoveries source-start-failures] :kind "guarantee" :source "judged"})
 
 (Claim feed-is-the-records-in-order
   "The activity feed holds one event for each failure kept, recovery Run fired, recovery Run ended :done or :failed, :session-diagnosis, :session-restored, :blocker, :merged and :pr-opened entry and recovery closure there is, each at the time its own record carries, ordered newest first with equal times in a fixed order; a page of it is the at most eighty events that follow a position in that order, from the newest when there is none, and names the position of the next older page when events remain, so over the same records following older pages from the newest reaches every event exactly once."
-  {:about [view-recoveries] :evidence "round"})
+  {:about [view-recoveries] :evidence "round" :owner view-recoveries :reads [view-recoveries] :kind "guarantee" :source "judged"})
 
 (Claim operations-carries-recovery-in-one-poll
   "The recovery page (/operations/recovery) and its five-second poll render the recovery section from work/session-recovery, the poll as one SSE event patching #recovery; when recovery cannot be read the section says so, and the Operations home's recovery card says so too rather than counting zero."
-  {:about [ui-server ui-views] :evidence "round"})
+  {:about [ui-server ui-views] :evidence "round" :reads [ui-server ui-views] :kind "guarantee" :source "judged"})
 
 (Claim feed-page-kept-across-polls
   "The Operations page shows the feed page at the position its URL names, the newest when it names none, and links to the next older page when the view names one and to the newest when it is not on it; its five-second poll requests that same position, so a person reading an older page is not returned to the newest."
-  {:about [ui-server ui-views] :evidence "round"})
+  {:about [ui-server ui-views] :evidence "round" :reads [ui-server ui-views] :kind "guarantee" :source "judged"})
 
 (Claim one-row-one-state
   "Each cause with an owed failure or a recovery run not yet over is one row with exactly one state — needs-you when its latest recovery run stopped for a person, else recovering when one is queued or running, else waiting when its next due time is after now, else owed — and a cause with neither is a row only when its latest recovery ended within the last seven days, restored when it ended :done and dismissed otherwise."
-  {:about [view-recoveries] :evidence "round"})
+  {:about [view-recoveries] :evidence "round" :owner view-recoveries :reads [view-recoveries] :kind "guarantee" :source "judged"})
 
 (Claim due-at-answers-when
   "due-at answers when a cause may next be recovered from its recovery runs, oldest first: after k runs in a row at the end that left it owed, the last one's end plus the poll interval doubled k-1 times, capped at the ceiling; nil when the latest did not leave it owed. due? holds exactly when due-at is nil or not after the given time."
-  {:about [source-start-failures] :evidence "round"})
+  {:about [source-start-failures] :evidence "round" :owner source-start-failures :reads [source-start-failures] :kind "guarantee" :source "judged"})

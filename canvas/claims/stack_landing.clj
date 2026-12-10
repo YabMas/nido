@@ -13,32 +13,32 @@
 
 (Claim stack-lands-as-one-merge
   "land-pr! reads the open GitHub stack of the PR it is given before it asks GitHub for anything else. When the PR tops one, land-pr! removes that stack's record (unstack!), then moves the PR's base to the stack's base (retarget-pr!), and only then asks for a merge by the declared route. It makes no merge, auto-merge or enqueue request for a PR while that PR is in an open stack, and none for any PR but the one it was given. So a stack lands on its base as the one merge of its top PR, whose head carries every layer."
-  {:about [land-pr! pr-stack unstack! retarget-pr!] :evidence "test"})
+  {:about [land-pr! pr-stack unstack! retarget-pr!] :evidence "test" :reads [land-pr! pr-stack unstack! retarget-pr!] :kind "guarantee" :source "judged"})
 
 (Claim only-the-top-collapses
   "land-pr! given a PR that is in an open stack but is not its top changes nothing on GitHub and refuses, naming the stack's top PR. A collapse onto a lower layer would land only part of the arc."
-  {:about [land-pr!] :evidence "test"})
+  {:about [land-pr!] :evidence "test" :owner land-pr! :reads [land-pr!] :kind "guarantee" :source "judged"})
 
 (Claim stack-read-decides
   "A PR lands without a collapse only when pr-stack answers that it is in no open stack. squash-pr!, which land! calls directly for :pr-squash, is held to this as land-pr! is: it reads the PR's stack before any write, collapses a stack the PR tops as land-pr! does, and refuses a stacked PR that is not its top. When the stack read fails, land-pr! and squash-pr! refuse before any write. When the unstack or the retarget fails, they stop there and ask for no merge."
-  {:about [land-pr! squash-pr! pr-stack] :evidence "test"})
+  {:about [land-pr! squash-pr! pr-stack] :evidence "test" :reads [land-pr! squash-pr! pr-stack] :kind "guarantee" :source "judged"})
 
 (Claim draft-readied-before-merge
   "land-pr! marks a draft PR ready before it asks for a merge by any route, and after any collapse it makes, so the PR it hands GitHub is never a draft."
-  {:about [land-pr!] :evidence "test"})
+  {:about [land-pr!] :evidence "test" :owner land-pr! :reads [land-pr!] :kind "guarantee" :source "judged"})
 
 (Claim verb-picks-the-landing-pr
   "pr-land*, where the landing names a PR, hands land! all the workstream's :github refs as :prs, and the :pr when one is named. With no :pr, land! settles on a PR from :prs alone. When any open PR in :prs is in an open stack, it settles only on the top of the one open stack that holds every open PR in :prs, when that top is one of them. When none is stacked, it settles on the one open PR that no other open PR in :prs is based on; where several are, on the one whose head contains every other open PR's head; and on the one ref when :prs holds a single PR. Any other shape is refused before anything is written, in a sentence that names the refs and does not ask the person for a PR. A named :pr still lands only when own-pr answers for it."
-  {:about [pr-land* land! pr-stack pr-branches head-contains?] :evidence "test"})
+  {:about [pr-land* land! pr-stack pr-branches head-contains?] :evidence "test" :reads [pr-land* land! pr-stack pr-branches head-contains?] :kind "guarantee" :source "judged"})
 
 (Claim unstacked-chain-finished
   "When the PR land! settles on is in no open stack and its base is the head branch of another of the workstream's own open PRs, land! moves its base to the repository's default branch (retarget-pr!) and lands it as the one merge; when its base already is the default branch, it lands it without a retarget. So a landing cut short after its unstack, or after its retarget, is finished by the next Land with nobody naming a PR or a base. Only the settled PR is retargeted or handed to GitHub. A settled PR, or any open PR of :prs, whose base is neither the default branch nor the head branch of one of the workstream's own open PRs is refused before anything is written, in a sentence saying what blocked the landing and what to do next."
-  {:about [land! pr-branches retarget-pr! land-pr!] :evidence "test"})
+  {:about [land! pr-branches retarget-pr! land-pr!] :evidence "test" :reads [land! pr-branches retarget-pr! land-pr!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-says-next-step
   "Every refusal land! answers for a PR procedure carries in :detail a sentence that says what blocked the landing and what the person does next. GitHub's own words go in :github beside it, never in their place. pr-land* records that sentence, followed by GitHub's words when there are any, as the :landing :refused entry's :words."
-  {:about [land! pr-land*] :evidence "test"})
+  {:about [land! pr-land*] :evidence "test" :reads [land! pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim verification-stays-off-brian
   "Every GitHub call land-pr!, squash-pr!, pr-stack, pr-branches, unstack!, retarget-pr! and head-contains? make goes through sh!, and every test of this change stubs sh!, so no test reaches a real gh."
-  {:about [land-pr! squash-pr! pr-stack pr-branches unstack! retarget-pr! head-contains?] :evidence "round"})
+  {:about [land-pr! squash-pr! pr-stack pr-branches unstack! retarget-pr! head-contains?] :evidence "round" :reads [land-pr! squash-pr! pr-stack pr-branches unstack! retarget-pr! head-contains?] :kind "guarantee" :source "judged"})

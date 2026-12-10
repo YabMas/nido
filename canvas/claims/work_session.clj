@@ -14,13 +14,13 @@
 
 (Claim work-session-predicate
   "work-session? is true of a session record exactly when it is marked neither :conductor nor :chat."
-  {:about [work-session?] :evidence "round"})
+  {:about [work-session?] :evidence "round" :owner work-session? :reads [work-session?] :kind "guarantee" :source "judged"})
 
 (Claim env-is-latest-live-work-heavy
   "A workstream's environment is, of its records work-session? admits, the latest-created one that is :heavy and live; nil when there is none. A chat record, however new and heavy, is never the environment."
-  {:about [environment work-session?] :evidence "round"})
+  {:about [environment work-session?] :evidence "round" :reads [environment work-session?] :kind "guarantee" :source "judged"})
 
 (Claim choosers-use-the-predicate
   "open-target, the improvement sweep's reading of an attempt's sessions, and attach's suggested session to enter choose or count only records work-session? admits."
-  {:about [open-target coordinator-work nido-attach] :evidence "round"})
+  {:about [open-target coordinator-work nido-attach] :evidence "round" :reads [open-target coordinator-work nido-attach] :kind "guarantee" :source "judged"})
 

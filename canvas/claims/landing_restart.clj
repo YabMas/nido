@@ -10,4 +10,4 @@
 
 (Claim lands-through-the-gate
   "This change lands only through bb nido:land, whose gate runs bb nido:test and bb nido:land:check at the landed tip and refuses on either."
-  {:about [nido-land] :evidence "round"})
+  {:about [nido-land] :evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})

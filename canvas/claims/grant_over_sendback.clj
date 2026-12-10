@@ -10,4 +10,4 @@
 
 (Claim record-loops-run-only-what-was-asked
   "bb nido:review:design and bb nido:review:baseline refuse, before any round runs and exiting non-zero, a command line naming any option the loop does not read, naming each such option with the nearest one it does read; unknown-opts-refusal is what names them."
-  {:about [design-cmd baseline-cmd unknown-opts-refusal] :evidence "test"})
+  {:about [design-cmd baseline-cmd unknown-opts-refusal] :evidence "test" :reads [design-cmd baseline-cmd unknown-opts-refusal] :kind "guarantee" :source "judged"})

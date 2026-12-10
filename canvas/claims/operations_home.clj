@@ -8,4 +8,4 @@
 
 (Claim home-cards-read-what-pages-read
   "The Operations home renders one card per concern — the improvement backlog, session recovery, and the review queue wherever a project declares its trigger — each linking to that concern's own page and computed from the same work readings that page renders; a concern whose reading failed says so on its card rather than showing zero."
-  {:about [operations-home-cards handle-request] :evidence "round"})
+  {:about [operations-home-cards handle-request] :evidence "round" :reads [operations-home-cards handle-request] :kind "guarantee" :source "judged"})

@@ -9,8 +9,8 @@
 
 (Claim operations-shows-the-hold
   "The improvement-backlog page (/operations/improvements) and its five-second poll render improvement-holds above the proposals as a fragment of its own, patched in the same SSE event as the proposals: each hold as one line naming what it works on, no holds as nothing; and a reading that could not be made as a sentence saying so, with the proposals still rendered."
-  {:about [sweep-fragment improvements-page handle-request] :evidence "round"})
+  {:about [sweep-fragment improvements-page handle-request] :evidence "round" :reads [sweep-fragment improvements-page handle-request] :kind "guarantee" :source "judged"})
 
 (Claim holds-are-open-attempts
   "improvement-holds answers, for each project whose triggers declare an :improvement-sweep source, one hold per improvement attempt run not yet over, read from the core on every call, each in state :working."
-  {:about [improvement-holds] :evidence "round"})
+  {:about [improvement-holds] :evidence "round" :owner improvement-holds :reads [improvement-holds] :kind "guarantee" :source "judged"})
