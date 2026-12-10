@@ -162,7 +162,7 @@
   {:about [launch/platform-launch] :evidence "round"})
 
 (Claim jobs-by-type
-  "Agent judges, fukan checks, test suites, session services that start a program of their own, landings and the core's own agent work each run as Jobs of a named JobType; a bounded call is a short command such as a jj, git, gh, psql or sysctl call, and none of those six is made as one."
+  "Agent judges, fukan checks, test suites, session services that start a program of their own, landings and the core's own agent work each run as Jobs of a named JobType; a bounded call is a short command such as a jj, git, gh, psql or sysctl call, and none of those six is made as one. What the queue covers is the work whose concurrent starts make the host's memory spikes; these run unqueued, each once at a time by its nature: a bounded call, which a Job waiting on its own call would deadlock behind other Jobs; the core, intake and dashboard processes [operator-enclosure]; an update's release rebuild and decode, one per landing behind the merge lane; the read-only core a clutch's adopt or import starts; the store-opening process a clutch's setup starts before its core exists; a dashboard preview; and the wrapper process the dashboard starts for a landing, an update or a Session's bring-up, whose own work is queued."
   {:about [job/JobType launch/platform-launch turn/core-turn agent/coordinator-agent] :evidence "round"})
 
 (Claim session-row
