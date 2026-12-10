@@ -329,6 +329,9 @@
                 "-o" "ControlMaster=yes" "-o" (str "ControlPath=" ctl)
                 "-L" (str "127.0.0.1:" local ":127.0.0.1:" dashboard-port)
                 host remote]]
+    ;; On a machine that holds no clutch the desk runs in no Enclosure, and so does every bounded
+    ;; call it makes [desk-owned-by-its-lifetime].
+    (when-not (holds-clutch?) (launch/desk-unenclosed!))
     (fs/create-dirs (fs/parent ctl))
     (loop [wait 1000]
       (log! "connecting to " host " (dashboard on http://localhost:" local ")")

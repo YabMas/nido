@@ -156,7 +156,10 @@
                     :operator ["-p" "OOMPolicy=continue"])
                   ["--" "sh" "-c" (rank-script class (some? (:memory caps))) "sh"]
                   argv))
-     :env {}}))
+     ;; systemd-run --user finds the user manager through these, so a start whose environment
+     ;; is cleared still reaches it.
+     :env (into {} (keep (fn [k] (some->> (System/getenv k) (vector k))))
+                ["XDG_RUNTIME_DIR" "DBUS_SESSION_BUS_ADDRESS"])}))
 
 (defn- answered
   "`res`, a bounded call's CallResult, as its output when it exited 0, else a reason it did not."

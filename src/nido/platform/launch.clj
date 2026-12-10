@@ -59,6 +59,36 @@
    :operator Owner its clutch's core store records. nil until bound."
   nil)
 
+(def ^:dynamic *enclosure*
+  "The Enclosure this process runs in when it was started inside none, bound by its composition
+   root — bb.edn's :init for a verb, the dashboard and the intake host, the core's -main for the
+   core — to its clutch's operator Enclosure, or to a delay of it made on first use: every bounded
+   call the process makes runs inside it [bounded-call-in-caller-enclosure]. A process started
+   inside an Enclosure — by this launcher, or by a bounded call made in one — runs in that one
+   whatever this holds (`inherited-enclosure`). nil until bound, which a bounded call reads as no
+   Enclosure: it refuses, unless the process is the desk on a machine that holds no clutch
+   (`desk-unenclosed!`)."
+  nil)
+
+(def ^:private enclosure-var
+  "The environment variable naming the Enclosure a process was started inside: every process this
+   launcher starts in an Enclosure, and every bounded call, carries it, and what they start
+   inherits it."
+  "NIDO_ENCLOSURE")
+
+(defonce ^:private desk-without-clutch
+  ;; Whether this process declared itself the desk on a machine that holds no clutch.
+  (atom false))
+
+(defn ^{:malli/schema [:=> [:cat] :nil]}
+  desk-unenclosed!
+  "Declare this process the desk on a machine that holds no clutch, which runs in no Enclosure: a
+   bounded call it makes then runs under its deadline alone [desk-owned-by-its-lifetime]. Offered
+   to the desk alone, as `start-tethered!` is; a process started inside an Enclosure stays in it."
+  []
+  (reset! desk-without-clutch true)
+  nil)
+
 (defn ^{:malli/schema [:=> [:cat] :Enclosure]}
   operator-enclosure
   "Its clutch's operator Enclosure, as this process's composition root gives it (`*operator*`), for
@@ -309,7 +339,8 @@
             {:started false :refused :enclosure-failed :because why}
             ;; Given a standard input, the wrapper reads it from the file kept beside the record.
             (let [in (if (string? stdin) (doto (file-in rdir "stdin") (spit stdin)) :kept)
-                  p  (spawn! (:argv wrapped) (merge env (:env wrapped)) dir {:in in :out :kept :err :kept})]
+                  p  (spawn! (:argv wrapped) (merge env {enclosure-var (:id enc)} (:env wrapped)) dir
+                             {:in in :out :kept :err :kept})]
               (if-let [why (:host-refused p)]
                 {:started false :refused :host-refused :because why}
                 (do (when awaited? (swap! live-attempts assoc [id attempt] p))
@@ -368,7 +399,8 @@
                          (catch Exception e {:failed (or (ex-message e) (str e))}))]
         (if-let [why (:failed wrapped)]
           {:started false :refused :enclosure-failed :because why}
-          (let [p (spawn! (:argv wrapped) (merge no-job-identity (:env wrapped)) nil streams)]
+          (let [p (spawn! (:argv wrapped) (merge no-job-identity {enclosure-var (:id enclosure)} (:env wrapped))
+                          nil streams)]
             (if-let [why (:host-refused p)]
               {:started false :refused :host-refused :because why}
               (let [^Process p p]
@@ -388,7 +420,7 @@
   (let [p (spawn! (wrapper-argv "" {:lock 0 :piddir 0 :tether 1 :refusals 0
                                     :in (:in streams) :out (:out streams) :err (:err streams)}
                                 nil argv)
-                  {} nil streams)]
+                  {enclosure-var nil} nil streams)]
     (if-let [why (:host-refused p)]
       {:started false :refused :host-refused :because why}
       (let [^Process p p]
@@ -486,28 +518,48 @@
          (.waitFor k 5 TimeUnit/SECONDS))
        (catch Exception _ nil)))
 
-(defn ^{:malli/schema [:=> [:cat [:sequential :string] :map] :CallResult]}
-  call!
-  "Run a short command to its end or its deadline, inside the caller's enclosure: `opts` carries
-   :timeout-ms, required — a call without one does not start — and optionally :dir, :env (added to
-   this process's, or, with :clear-env?, to none; a nil value removes the variable) and :in (a
-   string written to its stdin, or :inherit, this process's own; else it reads nothing). Its output is answered as strings unless `opts` says otherwise: :out
-   :inherit and :err :inherit pass a stream through to this process's own, :err :out merges
-   stderr into stdout, :out-file sends stdout to that file, and :on-line takes stdout line by line
-   — a line it answers :stop for ends the call and every descendant it has, as its deadline would,
-   answered as the exit it then has. :on-start is handed the started process's ProcessHandle
-   before it is waited for. A stream not answered as a string reads \"\". Answers its
-   exit and output, that its deadline ended it and every descendant it had, or that it could not
-   be started and why. It runs in a process group of its own (`group-prefix`), which an end ends
-   whole — one that reads this process's own stdin (:in :inherit) too, made the terminal's
-   foreground group where that stdin is a terminal and handed back when it ends
-   (`inherit-group-prefix`)."
-  [argv {:keys [timeout-ms dir env clear-env? in out err out-file on-line on-start]}]
+(defn- inherited-enclosure
+  "The id of the Enclosure this process was started inside, as its environment names it — set by
+   this launcher on every process it starts in one and on every bounded call — or nil where it
+   names none: a process its supervisor, a person's shell or a session's terminal started."
+  []
+  (not-empty (System/getenv enclosure-var)))
+
+(defn- placement
+  "Where a bounded call this process makes runs: inside the Enclosure the process was started in
+   ({:env} carrying its id, nothing to wrap — what the process starts is in it already); inside
+   the one its composition root bound (`*enclosure*`), {:enclosure}, each call wrapped into it by
+   its driver; for the desk on a machine that holds no clutch, in none ({:env {}}); else
+   {:refused why}. The root's Enclosure is made here, on the first call that needs it."
+  []
+  (cond
+    (inherited-enclosure)  {:env {enclosure-var (inherited-enclosure)}}
+    @desk-without-clutch   {:env {}}
+    :else
+    (let [port *enclosure*
+          enc  (try (if (delay? port) @port port)
+                    (catch Throwable t {::failed (or (ex-message t) (str t))}))]
+      (cond
+        (::failed enc) {:refused (str "this process's Enclosure could not be made: " (::failed enc))}
+        (map? enc)     {:enclosure enc}
+        :else          {:refused (str "no Enclosure is bound in this process, and it was started in none: "
+                                      "a bounded call runs only inside its caller's Enclosure")}))))
+
+(defn- run-call
+  "A bounded call of `argv` under `opts`, as `call!` describes it, placed as `placed` says — its
+   `placement`, or {} for the host probe."
+  [argv {:keys [timeout-ms dir env clear-env? in out err out-file on-line on-start]} placed]
   (if-not (and (int? timeout-ms) (pos? timeout-ms))
     {:not-started true :message "a bounded call runs only under a positive :timeout-ms deadline"}
-    (let [p (try
-              (let [pb (ProcessBuilder. ^java.util.List (into (if (= :inherit in) inherit-group-prefix group-prefix)
-                                                              (map str) argv))]
+    (let [argv (mapv str argv)
+          p (try
+              (let [wrapped (when-let [enc (:enclosure placed)] (enclosure/wrap enc argv))
+                    env     (merge env
+                                   (:env placed)
+                                   (when-let [enc (:enclosure placed)] {enclosure-var (:id enc)})
+                                   (:env wrapped))
+                    pb      (ProcessBuilder. ^java.util.List (into (if (= :inherit in) inherit-group-prefix group-prefix)
+                                                                   (or (:argv wrapped) argv)))]
                 (when dir (.directory pb (io/file (str dir))))
                 (let [e (.environment pb)]
                   (when clear-env? (.clear e))
@@ -579,6 +631,33 @@
           ;; a call that took the terminal's foreground gives it back to this process's group,
           ;; however it ended
           (finally (when (= :inherit in) (take-terminal-back!))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] :map] :CallResult]}
+  call!
+  "Run a short command to its end or its deadline, inside the caller's Enclosure: `opts` carries
+   :timeout-ms, required — a call without one does not start — and optionally :dir, :env (added to
+   this process's, or, with :clear-env?, to none; a nil value removes the variable) and :in (a
+   string written to its stdin, or :inherit, this process's own; else it reads nothing). Its output is answered as strings unless `opts` says otherwise: :out
+   :inherit and :err :inherit pass a stream through to this process's own, :err :out merges
+   stderr into stdout, :out-file sends stdout to that file, and :on-line takes stdout line by line
+   — a line it answers :stop for ends the call and every descendant it has, as its deadline would,
+   answered as the exit it then has. :on-start is handed the started process's ProcessHandle
+   before it is waited for. A stream not answered as a string reads \"\". Answers its
+   exit and output, that its deadline ended it and every descendant it had, or that it could not
+   be started and why — :refused :unenclosed among those, for a process that runs in no Enclosure
+   and is not the desk on a machine that holds no clutch [bounded-call-in-caller-enclosure].
+
+   The caller's Enclosure is the one this process was started inside, else the one its
+   composition root bound (`*enclosure*`), into which its driver wraps the call; the call carries
+   its id in NIDO_ENCLOSURE, so what it starts is in it too. It runs in a process group of its own
+   (`group-prefix`), which an end ends whole — one that reads this process's own stdin (:in
+   :inherit) too, made the terminal's foreground group where that stdin is a terminal and handed
+   back when it ends (`inherit-group-prefix`)."
+  [argv opts]
+  (let [placed (if (and (int? (:timeout-ms opts)) (pos? (:timeout-ms opts))) (placement) {})]
+    (if-let [why (:refused placed)]
+      {:not-started true :refused :unenclosed :message why}
+      (run-call argv opts placed))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:* :any]] [:map [:exit :int] [:out :string] [:err :string]]]}
   sh!
@@ -806,5 +885,8 @@
         (done! {:ended :on-request})))))
 
 ;; The Enclosure port probes which driver encloses on this host through this launcher's bounded
-;; call — once per process, at the first Enclosure it makes [no-manager-no-scope].
-(enclosure/bind-call! call!)
+;; call — once per process, at the first Enclosure it makes [no-manager-no-scope]. That probe is
+;; the one bounded call made in no Enclosure on a machine that holds a clutch: it decides how any
+;; Enclosure is made, so it precedes the first, the process's own among them; systemd's places
+;; the program it runs in a probe scope of its own.
+(enclosure/bind-call! #(run-call %1 %2 {}))

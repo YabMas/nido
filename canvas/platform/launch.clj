@@ -90,11 +90,13 @@
 
 (Kind CallResult
   "What a bounded call answers: its exit and output, that its deadline ended it, or that it could
-   not be started and why."
+   not be started and why — refused as :unenclosed where its caller runs in no Enclosure and is not
+   the desk on a machine that holds no clutch [bounded-call-in-caller-enclosure]."
   [:or
    [:map {:closed true} [:exit :int] [:out :string] [:err :string]]
    [:map {:closed true} [:timed-out [:= true]]]
-   [:map {:closed true} [:not-started [:= true]] [:message :string]]])
+   [:map {:closed true} [:not-started [:= true]] [:refused {:optional true} [:= :unenclosed]]
+    [:message :string]]])
 
 (Kind Exit
   "How a process no launcher awaits ended, read from the exit record the launcher's wrapper keeps
@@ -174,8 +176,12 @@
     "How a service Attempt or an owned process ended, from the exit record its wrapper kept."
     {:signature [:=> [:catn [:kept :string]] Exit]})
   (Operation call!
-    "Run a short command to its end or its deadline, inside the caller's enclosure."
-    {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]})
+    "Run a short command to its end or its deadline, inside the caller's Enclosure: the one the calling process was started inside, else the one its composition root bound, into which the call is wrapped; refused where there is neither, unless the caller is the desk on a machine that holds no clutch."
+    {:signature [:=> [:catn [:argv [:sequential :string]] [:opts :map]] CallResult]
+     :delegates [enclosure/wrap]})
+  (Operation desk-unenclosed!
+    "Declare the calling process the desk on a machine that holds no clutch, which runs in no Enclosure, so a bounded call it makes runs under its deadline alone [desk-owned-by-its-lifetime]; offered to the desk alone."
+    {:signature [:=> [:catn] :nil]})
   (Operation sh!
     "A bounded call answered as an exit and its output whatever became of it, for a caller that reads nothing else: a deadline that ended it reads exit 124, a start the host refused exit 127, each with why on its stderr; asked to check, any exit but 0 throws."
     {:signature [:=> [:catn [:opts :map] [:argv [:* :any]]]

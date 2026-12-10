@@ -154,7 +154,7 @@
   {:about [domain/core-domain job/core-job] :evidence "round"})
 
 (Claim bounded-call-in-caller-enclosure
-  "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime] — and is ended with every descendant it has at its deadline."
+  "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime], and for the host's one probe of how it encloses, which every Enclosure waits on — refuses, as :unenclosed, to run anywhere else in none, and is ended with every descendant it has at its deadline."
   {:about [launch/platform-launch] :evidence "round"})
 
 (Claim spawn-classified

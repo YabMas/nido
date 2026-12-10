@@ -745,6 +745,13 @@
    release's fold. `decode-store`: convert the store back to the format before this release's.
    `gate <nido-dir>`: print what the gate would refuse."
   [& [cmd a]]
+  ;; The core's composition root: the core, and its rebuild, decode and gate, run in their
+  ;; clutch's operator Enclosure, made at the first bounded call, which runs there
+  ;; [operator-enclosure].
+  (alter-var-root #'launch/*enclosure*
+                  (constantly (delay ((requiring-resolve 'nido.platform.enclosure/make)
+                                      {:kind :operator :id ((requiring-resolve 'nido.core.client/operator-key))}
+                                      :operator {}))))
   (case cmd
     "run"     (run! {:rev (str (.getFileName (.toRealPath (.toPath (io/file (System/getProperty "user.dir")))
                                                           (make-array java.nio.file.LinkOption 0))))

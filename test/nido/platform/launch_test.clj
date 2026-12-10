@@ -252,3 +252,70 @@
       (is (= {:ended :exited :exit 0} (launch/await-outcome! s)))
       (is (seq (:usage (launch/kept-record "j9" 1)))
           "what its Enclosure was sampled at while it lived outlasts its end"))))
+
+;; ── the caller's Enclosure [bounded-call-in-caller-enclosure] ────────────────
+
+(defn- placed-in
+  "Run `f` as a process started inside no Enclosure, whose composition root bound `port`."
+  [port f]
+  (with-redefs [launch/inherited-enclosure (constantly nil)]
+    (binding [launch/*enclosure* port]
+      (f))))
+
+(def ^:private bb-path
+  (-> (java.lang.ProcessHandle/current) .info .command (.orElse "bb")))
+
+(deftest a-verb-s-bounded-call-runs-inside-its-operator-enclosure
+  (let [enc (enclosure/make {:kind :operator :id "operator:clutch"} :operator {})]
+    (placed-in
+     (delay enc)
+     (fn []
+       (is (= (str (:id enc) "\n") (:out (launch/call! ["sh" "-c" "echo $NIDO_ENCLOSURE"] {:timeout-ms 5000})))
+           "the call carries its Enclosure's id, so what it starts is in it too")
+       (testing "and is found among that Enclosure's members while it runs"
+         (let [pid  (promise)
+               call (future (launch/call! [bb-path "-e" "(Thread/sleep 6000)"]
+                                          {:timeout-ms 20000 :on-start #(deliver pid (.pid ^java.lang.ProcessHandle %))}))
+               m    (await-members (:id enc) #(some #{(deref pid 5000 nil)} (:members %)))]
+           (is (some #{(deref pid 5000 nil)} (:members m)))
+           (enclosure/end! launch/call! (:id enc))
+           (deref call 20000 nil)))))))
+
+(deftest a-bounded-call-in-no-enclosure-is-refused
+  (placed-in
+   nil
+   (fn []
+     (let [r (launch/call! ["true"] {:timeout-ms 5000})]
+       (is (= :unenclosed (:refused r)))
+       (is (:not-started r))
+       (is (str/includes? (:message r) "no Enclosure")))
+     (is (= 127 (:exit (launch/sh! {:timeout-ms 5000} "true"))) "answered as a start that did not happen")))
+  (testing "nor where the root's Enclosure could not be made"
+    (placed-in
+     (delay (throw (ex-info "no host driver" {})))
+     #(let [r (launch/call! ["true"] {:timeout-ms 5000})]
+        (is (= :unenclosed (:refused r)))
+        (is (str/includes? (:message r) "no host driver"))))))
+
+(deftest a-process-started-in-an-enclosure-calls-inside-it
+  (with-redefs [launch/inherited-enclosure (constantly "nido-enc-job-0123456789abcdef")]
+    (binding [launch/*enclosure* nil]
+      (is (= "nido-enc-job-0123456789abcdef\n"
+             (:out (launch/call! ["/bin/sh" "-c" "echo $NIDO_ENCLOSURE"] {:timeout-ms 5000 :clear-env? true})))
+          "its call carries the Enclosure it inherited, even with its environment cleared"))))
+
+(deftest the-desk-without-a-clutch-calls-in-no-enclosure
+  (let [declared @#'launch/desk-without-clutch]
+    (try
+      (placed-in
+       nil
+       (fn []
+         (launch/desk-unenclosed!)
+         (is (= {:exit 0 :out "" :err ""} (launch/call! ["true"] {:timeout-ms 5000})))))
+      (finally (reset! declared false)))))
+
+(deftest every-verb-s-root-binds-its-clutch-s-operator-enclosure
+  ;; This process runs under bb.edn's :init, as every verb, the dashboard and the intake host do.
+  (let [enc (let [p launch/*enclosure*] (if (delay? p) @p p))]
+    (is (= :operator (:class enc)))
+    (is (= {:kind :operator :id "operator:clutch"} (:owner enc)))))
