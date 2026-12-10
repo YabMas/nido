@@ -110,6 +110,19 @@
       (is (= {:ok 1} (log/append! lg [{:op :assert :rel :m :key [{:a 1}] :row {:y [1 #{"x"} {:z nil}]}}])))
       (log/close! lg))))
 
+(deftest a-blob-is-written-whole-whatever-a-write-takes
+  (let [out (java.io.ByteArrayOutputStream.)
+        ;; A channel that takes at most three bytes a write, as a FileChannel may.
+        ch (reify java.nio.channels.WritableByteChannel
+             (write [_ buf]
+               (let [n (min 3 (.remaining buf)) bs (byte-array n)]
+                 (.get buf bs) (.write out bs) n))
+             (isOpen [_] true)
+             (close [_]))
+        bs (.getBytes "a body longer than one write" "UTF-8")]
+    (#'blob/write-fully! ch (java.nio.ByteBuffer/wrap bs))
+    (is (= (seq bs) (seq (.toByteArray out))))))
+
 (deftest the-memory-log
   (let [blobs (blob/memory)]
     (appends-and-refuses (log/in-memory checked {:blobs blobs}) blobs)))

@@ -222,6 +222,18 @@
     (tx! w {:op :retract :rel :m :key ["f"]})
     (is (= {:g 1.5 :n 1} (get (rows w :t) [1.5])) "and leaves it on retraction")))
 
+(deftest a-group-by-row-is-its-group-key-not-a-kept-row
+  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :string :g :any}}}
+                                  :derived {:t {:group-by {:from :m :by [:g] :agg {:n :count}}}}}))
+        w (fresh v {})
+        batch (fn [] (let [e (engine/engine {:log (:log w) :vocab v})] (engine/batch! e) (:ok (engine/read-rel e :t))))]
+    (tx! w {:op :assert :rel :m :key ["a"] :row {}})
+    (tx! w {:op :assert :rel :m :key ["b"] :row {:g nil}})
+    (tx! w {:op :retract :rel :m :key ["b"]})
+    (is (= {[nil] {:g nil :n 1}} (rows w :t)) "every :by attribute, nil where the rows hold none")
+    (is (= (batch) (rows w :t)) "as recomputing the log gives, whichever row arrived last")
+    (is (:ok (trace/explain (:engine w) :t [nil])) "and explain reproduces it")))
+
 (deftest a-sum-retracts-exactly
   (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :string :g :string :x :number}}}
                                   :derived {:t {:group-by {:from :m :by [:g] :agg {:sum [:sum :x]}}}}}))

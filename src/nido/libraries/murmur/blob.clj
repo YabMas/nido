@@ -39,43 +39,52 @@
     (.force ch true)))
 
 (defn- make-dirs-durably!
-  "Create `d` and any missing ancestor, forcing the parent of each one created."
+  "Create `d` when absent and force the entry of `d` and of every ancestor of it, up to the root —
+   on every call, whoever created them: a directory another store's constructor made, and has not
+   forced yet, is as liable to vanish as one made here."
   [^File d]
-  (let [made (vec (take-while #(not (.exists ^File %)) (iterate #(.getParentFile ^File %) (.getAbsoluteFile d))))]
-    (.mkdirs d)
-    ;; `d`'s own entry too, whoever made it: another store over the same path may not have forced it yet.
-    (doseq [^File m (distinct (cons (.getAbsoluteFile d) (reverse made)))] (force-dir! (.getParentFile m)))))
+  (.mkdirs d)
+  (doseq [^File p (take-while some? (iterate #(.getParentFile ^File %) (.getParentFile (.getAbsoluteFile d))))]
+    (force-dir! p)))
 
-(defn- write-durably! [^File dir ^File target ^bytes bs]
+(defn- write-fully!
+  "Write every byte of `buf` to `ch`: a channel's write may take only part of a buffer."
+  [^java.nio.channels.WritableByteChannel ch ^java.nio.ByteBuffer buf]
+  (while (.hasRemaining buf) (.write ch buf)))
+
+(defn- write-durably!
+  "Put the bytes `bs` in place at `target`: written whole to a temporary file, forced to disk,
+   then moved into place. Their entries are forced by `settle!`, which every answer goes through."
+  [^File dir ^File target ^bytes bs]
   (let [tmp (File/createTempFile "blob" ".tmp" dir)]
     (with-open [ch (FileChannel/open (.toPath tmp)
                                      (into-array OpenOption [StandardOpenOption/WRITE
                                                              StandardOpenOption/TRUNCATE_EXISTING]))]
-      (.write ch (java.nio.ByteBuffer/wrap bs))
+      (write-fully! ch (java.nio.ByteBuffer/wrap bs))
       (.force ch true))
     (.mkdirs (.getParentFile target))
     (Files/move (.toPath tmp) (.toPath target)
-                (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE]))
-    ;; The blob's entry in its shard, and the shard's in the store — whichever put! made the shard.
-    (force-dir! (.getParentFile target))
-    (force-dir! dir)))
+                (into-array java.nio.file.CopyOption [StandardCopyOption/ATOMIC_MOVE]))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]}
   directory
   "A blob store kept in the directory `path`, created when absent."
   [path]
   (let [dir (doto (File. ^String path) (make-dirs-durably!))
-        ;; A blob seen in place may have just been moved there by a put! still forcing it, so
-        ;; answering that it is held forces its entries first: neither put! nor has? — which the
-        ;; log asks before appending a transaction naming it — answers ahead of its durability.
-        held! (fn [^File f] (when (.exists f) (force-dir! (.getParentFile f)) (force-dir! dir) true))]
+        ;; The one way a blob is answered as held — by put! or by has?, which the log asks before
+        ;; appending a transaction naming it: its entry in its shard and the shard's in the store
+        ;; forced first, whichever put! moved it there or made the shard. The store's own entry and
+        ;; its ancestors' were forced when it was constructed.
+        settle! (fn [^File f] (force-dir! (.getParentFile f)) (force-dir! dir) true)]
     {:put   (fn [bs]
               (let [d (digest-of bs) f (file-of dir d)]
-                (when-not (held! f) (write-durably! dir f bs))
+                (when-not (.exists f) (write-durably! dir f bs))
+                (settle! f)
                 d))
      :fetch (fn [d] (when (digest? d)
                       (let [f (file-of dir d)] (when (.exists f) (Files/readAllBytes (.toPath f))))))
-     :has?  (fn [d] (boolean (and (digest? d) (held! (file-of dir d)))))}))
+     :has?  (fn [d] (let [f (when (digest? d) (file-of dir d))]
+                      (boolean (and f (.exists f) (settle! f)))))}))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :string]}
   put!

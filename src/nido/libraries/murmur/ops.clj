@@ -109,7 +109,7 @@
 
 (defn- agg-step
   "The fold's accumulator with `row` added (`sign` 1) or retracted (-1). The declared aggregates
-   are kept under :aggs, apart from the fold's own :n and :by, so no name a declaration picks can
+   are kept under :aggs, apart from the fold's own :n, so no name a declaration picks can
    reach them; each is an exact accumulator, so a retraction undoes its addition."
   [sign aggs row]
   (fn [acc]
@@ -140,10 +140,12 @@
   {:group by :key by
    :reads {:from {:rel from :by by :on by}}
    :fold {:init {:n 0 :aggs {}}
-          :add (fn [acc row] ((agg-step 1 agg row) (-> acc (update :n inc) (assoc :by (select-keys row by)))))
+          :add (fn [acc row] ((agg-step 1 agg row) (update acc :n inc)))
           :retract (fn [acc row] ((agg-step -1 agg row) (update acc :n dec)))
-          :extract (fn [{:keys [n] :as acc} _k]
-                     (when (pos? n) (merge (:by acc) (agg-values agg (:aggs acc)))))}
+          ;; The :by attributes come from the group key — every one of them, nil where the rows
+          ;; grouped under it hold none — never from a row the fold happened to keep.
+          :extract (fn [{:keys [n] :as acc} k]
+                     (when (pos? n) (merge (zipmap by k) (agg-values agg (:aggs acc)))))}
    :input-key (key-of relations from)
    :rel rel})
 
