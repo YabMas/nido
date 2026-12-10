@@ -309,6 +309,53 @@
              :when (and m (number? value))]
          (cond-> (point id m t value) partial (assoc :partial true)))))
 
+;; ── macOS: host and launchd services ─────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :string :string :string :string :int] [:vector :Point]]}
+  darwin-host-points
+  "The host's points at `t` on macOS, where there is no /proc: load from `sysctl -n vm.loadavg`
+   (`{ 1.0 2.0 3.0 }`), swap used from `sysctl -n vm.swapusage`, total memory from
+   `sysctl -n hw.memsize`, and available memory from `vm_stat` — free, inactive and speculative
+   pages times its page size, the pages the kernel hands out without paging anything out. A figure
+   its output does not hold yields no point."
+  [loadavg-out swap-out memsize-out vmstat-out t]
+  (let [[l1 l5 l15] (map ->num (re-seq #"\d+(?:\.\d+)?" (str loadavg-out)))
+        swap (some->> (re-find #"used = ([\d.]+)M" (str swap-out)) second parse-double)
+        total (some-> (str/trim (str memsize-out)) parse-long)
+        page (some->> (re-find #"page size of (\d+) bytes" (str vmstat-out)) second parse-long)
+        pages (fn [k] (some->> (re-find (re-pattern (str "(?m)^Pages " k ":\\s+(\\d+)")) (str vmstat-out))
+                               second parse-long))
+        avail (when (and page (pages "free") (pages "inactive"))
+                (* page (+ (pages "free") (pages "inactive") (or (pages "speculative") 0))))]
+    (vec (keep (fn [[m v]] (when v (point "host" m t v)))
+               [[:host/load1 l1] [:host/load5 l5] [:host/load15 l15]
+                [:host/swap-used-bytes (some-> swap (* 1024 1024) long)]
+                [:host/mem-total-bytes total] [:host/mem-available-bytes avail]]))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:map-of :string :int]]}
+  launchd-services
+  "nido's running launchd services from `launchctl list` output, as {label pid}: every label under
+   `dev.nido.` with a pid. A service launchd holds but is not running (pid `-`) is not in it."
+  [launchctl-out]
+  (into (sorted-map)
+        (for [[_ pid label] (re-seq #"(?m)^(\d+)\s+\S+\s+(dev\.nido\.\S+)$" (str launchctl-out))]
+          [label (parse-long pid)])))
+
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :int] :string :int] [:vector :Point]]}
+  service-points
+  "Each launchd service's points at `t`, under its label, from `ps -o pid=,rss=,%cpu= -p …` output:
+   resident memory and CPU percent of the service's own process. Every point is :partial: a
+   service's children are not summed — the Jobs it launches are Enclosures of their own, measured
+   under their ids — and RSS is not a cgroup's memory.current."
+  [services ps-out t]
+  (let [label-of (into {} (map (fn [[l p]] [p l])) services)]
+    (vec (for [[_ pid rss cpu] (re-seq #"(?m)^\s*(\d+)\s+(\d+)\s+([\d.]+)\s*$" (str ps-out))
+               :let [label (label-of (parse-long pid))]
+               :when label
+               p [(point label :unit/mem-bytes t (* 1024 (parse-long rss)))
+                  (point label :unit/cpu-pct t (parse-double cpu))]]
+           (assoc p :partial true)))))
+
 ;; ── JVMs ─────────────────────────────────────────────────────────────────────
 
 (defn- jstat-gc
@@ -1192,11 +1239,12 @@
   "How long one call of each tool `sample!` starts may run before it is killed and answers
    nothing: df on every :fast pass, jstat twice per JVM, psql once per cluster, du once per
    directory. A call that overruns costs that call's points alone — never the pass, never another
-   unit's points — and, since a pass's calls run at once (`concurrently`), holds its pass up by at
+   unit's points — sysctl, vm_stat, launchctl and ps read a macOS host's figures on its :fast
+   pass, and launchctl its services' JVMs on its :jvm pass — and, since a pass's calls run at once (`concurrently`), holds its pass up by at
    most its limit however many of them hang: a :fast pass, whose only tool is df, ends within 5 s
    of its reads, a :dirs pass within du's 300 s, so the downsample after a :fast pass and the
    store's hold deadline never wait on a hung tool."
-  {"df" 5000 "jstat" 10000 "psql" 10000 "du" 300000})
+  {"df" 5000 "jstat" 10000 "psql" 10000 "du" 300000 "sysctl" 5000 "vm_stat" 5000 "launchctl" 5000 "ps" 5000})
 
 (defn- run
   "A tool's stdout, or nil when it cannot start, outruns `limit-ms` — it and every process it
@@ -1261,7 +1309,10 @@
    as :unread the files whose read still fails, for its caller to keep once it keeps the pass.
    `:proc-root`, `:cgroup-root` and `:home` default to the host's own. A :fast pass on a host with
    no cgroup tree (macOS) reads every live Enclosure through the Enclosure port instead, each under
-   its id (`enclosure-points`); one handed a `:cgroup-root` walks that tree alone."
+   its id (`enclosure-points`); one handed a `:cgroup-root` walks that tree alone. A host with no
+   /proc (macOS) also reads its load and memory from sysctl and vm_stat (`darwin-host-points`)
+   and each running launchd `dev.nido.*` service under its label (`service-points`), and its :jvm
+   pass reads those services' own processes."
   [pass {:keys [db-user-by-home proc-root cgroup-root home tool-limits-ms agent-roots since-ms]
          :or {proc-root "/proc" cgroup-root "/sys/fs/cgroup"} :as opts}]
   (let [t (System/currentTimeMillis)
@@ -1280,19 +1331,47 @@
                        (when-let [why (:why l)] (throw (ex-info (str "the live Enclosures could not be listed: " why) {})))
                        (into {} (keep (fn [id] (let [u (enclosure/sample launch/call! id)]
                                                  (when (:usage u) [id (:usage u)]))))
-                             (:live l))))]
-          {:kind :fast :at t :covered (into (set (keys units)) (keys encs))
+                             (:live l))))
+              darwin? (and (nil? (:cgroup-root opts)) (not (fs/directory? proc-root)))
+              ;; No /proc (macOS): the host is read from sysctl and vm_stat, and nido's launchd
+              ;; services from launchctl and ps, each under its label.
+              [darwin-host svcs svc-points]
+              (when darwin?
+                (let [[la sw ms vm lc] (concurrently #(call (first %) (second %))
+                                                     [["sysctl" ["/usr/sbin/sysctl" "-n" "vm.loadavg"]]
+                                                      ["sysctl" ["/usr/sbin/sysctl" "-n" "vm.swapusage"]]
+                                                      ["sysctl" ["/usr/sbin/sysctl" "-n" "hw.memsize"]]
+                                                      ["vm_stat" ["/usr/bin/vm_stat"]]
+                                                      ["launchctl" ["/bin/launchctl" "list"]]])
+                      svcs (launchd-services (str lc))
+                      ps (when (seq svcs)
+                           (call "ps" (into ["/bin/ps" "-o" "pid=,rss=,%cpu=" "-p"]
+                                            [(str/join "," (vals svcs))])))]
+                  [(darwin-host-points (str la) (str sw) (str ms) (str vm) t) svcs
+                   (service-points svcs (str ps) t)]))]
+          {:kind :fast :at t :covered (-> (set (keys units)) (into (keys encs)) (into (keys svcs)))
            :points (-> (host-points proc-root cgroup-root df t)
+                       (into darwin-host)
                        (into (unit-points units proc-root t))
-                       (into (enclosure-points encs t)))})
+                       (into (enclosure-points encs t))
+                       (into svc-points))})
 
         :jvm
         (let [jstat (tool "jstat")
-              jvms (->> (java-pids proc-root)
+              ;; No /proc (macOS): the JVMs read are nido's launchd services' own processes, each
+              ;; under its label; jstat answers nothing for a service that is not a JVM (bb).
+              darwin-pids (when-not (fs/directory? proc-root)
+                            (map (fn [[label pid]] [label pid])
+                                 (launchd-services (str (call "launchctl" ["/bin/launchctl" "list"])))))
+              jvms (->> (if darwin-pids
+                          (map (fn [[label pid]] {:label label :pid pid}) darwin-pids)
+                          (java-pids proc-root))
                         (keep (fn [pid]
-                                (when-let [unit (cgroup-unit (some->> (read-text (str proc-root "/" pid "/cgroup"))
+                                (if (map? pid)
+                                  [(:label pid) (:pid pid)]
+                                  (when-let [unit (cgroup-unit (some->> (read-text (str proc-root "/" pid "/cgroup"))
                                                                       (re-find #"(?m)^0::(.*)$") second))]
-                                  [unit pid])))
+                                    [unit pid]))))
                         (concurrently
                          (fn [[unit pid]]
                            (when jstat

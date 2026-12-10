@@ -28,8 +28,9 @@
    /proc's stat, loadavg,
    meminfo, vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids,
    io, pressure, memory.events and cgroup.controllers files; df's columns; jstat's columns; psql's rows; du's
-   lines — how long each tool call may run before it is killed — and which units exist,
-   discovered from the cgroup tree at each pass. Every reader is a
+   lines; on a host with no /proc (macOS), sysctl's and vm_stat's figures, launchctl's service
+   list and ps's columns — how long each tool call may run before it is killed — and which units
+   exist, discovered from the cgroup tree at each pass. Every reader is a
    pure function of the roots and captured outputs it is handed, so a fixture tests it; the live
    read is a separate step.
 
@@ -59,6 +60,20 @@
      unit name and partial wherever its driver could not see a figure whole — how a :fast pass
      measures the units nido placed where there is no cgroup tree to walk."
     {:signature [:=> [:catn [:samples [:map-of :string :map]] [:t :int]] [:vector Point]]})
+  (Operation darwin-host-points
+    "The host's points on a host with no /proc (macOS): load, swap used, total memory and the memory
+     handed out without paging, from captured sysctl and vm_stat outputs. A figure an output lacks
+     yields no point."
+    {:signature [:=> [:catn [:loadavg-out :string] [:swap-out :string] [:memsize-out :string]
+                      [:vmstat-out :string] [:t :int]]
+                 [:vector Point]]})
+  (Operation launchd-services
+    "nido's running launchd services, from a captured launchctl list, as {label pid}."
+    {:signature [:=> [:catn [:launchctl-out :string]] [:map-of :string :int]]})
+  (Operation service-points
+    "Each launchd service's resident memory and CPU percent from a captured ps output, under its
+     label — its own process, never its tree, so every point is partial."
+    {:signature [:=> [:catn [:services [:map-of :string :int]] [:ps-out :string] [:t :int]] [:vector Point]]})
   (Operation jvm-points
     "Every JVM's points from its jstat output, under the unit its pid's cgroup names and labelled
      with its pid — never summed over a unit's JVMs — and the live-JVM count: the processes under a
@@ -134,4 +149,5 @@
                   [:map [:kind [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:covered [:set :string]]
                    [:points [:vector Point]]]
                   [:map [:failed [:enum :fast :jvm :pg :dirs :agents]] [:at :int] [:why :string]]]]
-     :delegates [host-points unit-census unit-points enclosure-points jvm-points pg-points dir-points agent-points]}))
+     :delegates [host-points darwin-host-points launchd-services service-points unit-census unit-points
+                 enclosure-points jvm-points pg-points dir-points agent-points]}))

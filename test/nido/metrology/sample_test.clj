@@ -489,7 +489,7 @@
       (finally (fs/delete-tree tmp)))))
 
 (deftest every-tool-has-a-limit
-  (is (= #{"df" "jstat" "psql" "du"} (set (keys @#'sut/tool-limits))))
+  (is (= #{"df" "jstat" "psql" "du" "sysctl" "vm_stat" "launchctl" "ps"} (set (keys @#'sut/tool-limits))))
   (is (every? pos-int? (vals @#'sut/tool-limits))))
 
 ;; ── agent conversations, from fixture transcripts and rollouts ──────────────
@@ -1086,3 +1086,39 @@
           "none where the host holds no transcript of it")
       (is (= {} (sut/conversation-tokens claude codex "job/1" nil)) "nor for a name that is no conversation's")
       (finally (fs/delete-tree tmp)))))
+
+(deftest macos-host-figures-from-sysctl-and-vm-stat
+  (let [pts (sut/darwin-host-points "{ 8.87 17.55 28.88 }\n"
+                                    "total = 2048.00M  used = 852.50M  free = 1195.50M  (encrypted)\n"
+                                    "51539607552\n"
+                                    (str "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+                                         "Pages free:                                   289756.\n"
+                                         "Pages active:                                1139440.\n"
+                                         "Pages inactive:                              1104588.\n"
+                                         "Pages speculative:                             37936.\n")
+                                    7)
+        by (into {} (map (juxt :metric :v)) pts)]
+    (is (every? #(= "host" (:unit %)) pts))
+    (is (= {:host/load1 8.87 :host/load5 17.55 :host/load15 28.88
+            :host/swap-used-bytes (long (* 852.5 1024 1024))
+            :host/mem-total-bytes 51539607552
+            :host/mem-available-bytes (* 16384 (+ 289756 1104588 37936))}
+           by))
+    (testing "a figure its output lacks yields no point, never a zero"
+      (is (empty? (sut/darwin-host-points "" "" "" "" 7))))))
+
+(deftest a-launchd-services-figures-are-recorded-under-its-label
+  (let [svcs (sut/launchd-services (str "PID\tStatus\tLabel\n"
+                                        "4294\t0\tdev.nido.mothership.core\n"
+                                        "-\t0\tdev.nido.mothership.stopped\n"
+                                        "512\t0\tcom.apple.something\n"
+                                        "4504\t0\tdev.nido.mothership.dashboard\n"))]
+    (is (= {"dev.nido.mothership.core" 4294 "dev.nido.mothership.dashboard" 4504} svcs)
+        "only running dev.nido.* services")
+    (let [pts (sut/service-points svcs " 4294 1687200   6.1\n 4504  465360   0.4\n 999 1 1.0\n" 7)]
+      (is (= #{["dev.nido.mothership.core" :unit/mem-bytes (* 1024 1687200)]
+               ["dev.nido.mothership.core" :unit/cpu-pct 6.1]
+               ["dev.nido.mothership.dashboard" :unit/mem-bytes (* 1024 465360)]
+               ["dev.nido.mothership.dashboard" :unit/cpu-pct 0.4]}
+             (set (map (juxt :unit :metric :v) pts))))
+      (is (every? :partial pts) "a service's own process, not its whole tree"))))
