@@ -227,3 +227,17 @@
       (is (= :ran (release/with-upgrade-lock ps (constantly :ran))) "a dead holder's lock is taken")
       (is (not (.exists (io/file (:core ps) "upgrade.lock"))) "and let go once the thunk ends")
       (finally (.destroyForcibly other)))))
+
+(deftest setting-up-a-clutch-opens-its-store-and-records-its-operator-first
+  ;; [operator-enclosure]: the setup verb opens the store — creating it — and records the :operator
+  ;; Owner, and writes what a verb run with no core confirms it by, before anything else runs.
+  (let [home (tmp)]
+    (is (nil? (release/operator-of home)) "a home set up by no one records no operator")
+    (with-redefs [release/nido-home (constantly home)]
+      (with-out-str (release/-main "setup")))
+    (let [op (release/operator-of home)]
+      (is (= "operator:clutch" (:id op)))
+      (is (pos-int? (:at op))))
+    (let [s (store/open (:db (release/paths home)))]
+      (try (is (= "operator:clutch" (get-in (store/state s "operator:clutch") [:operator-stream :id])))
+           (finally (store/close s))))))

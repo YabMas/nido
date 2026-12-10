@@ -29,6 +29,7 @@
    [nido.core.api :as api]
    [nido.core.client :as client]
    [nido.core.images :as images]
+   [nido.core.release :as release]
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.control :as control]
    [nido.coordinator.daemon.supervisor :as sup]
@@ -197,27 +198,18 @@
 
 (defn- store-recorder
   "The recorder port a verb binds while the core of `home` is stopped, so no core client answers:
-   its clutch's operator Owner confirmed durable by a read of the store under `home` — the
-   :operator-opened its operator stream begins with, read by a bounded `sqlite3 -readonly` call —
-   and no other Owner; it commits no Attempt and records nothing [owned-before-it-exists]."
+   its clutch's operator Owner confirmed durable by the record the core writes once the store under
+   `home` holds it (`release/operator-of`), read in this process, so no process is started to learn
+   it — and no other Owner; it commits no Attempt and records nothing [owned-before-it-exists]."
   [home]
-  (let [db (str home "/core/core.db")]
-    {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
-     :owner   (fn [{:keys [kind id]}]
-                (if-not (and (= :operator kind) (= id (client/operator-key)))
+  {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
+   :owner   (fn [{:keys [kind id]}]
+              (let [op (release/operator-of home)]
+                (cond
+                  (not (and (= :operator kind) (= id (client/operator-key))))
                   {:recorded :refused :reason :not-an-owned-process}
-                  (let [r  (launch/call! ["sqlite3" "-readonly" db
-                                          (str "SELECT data FROM events WHERE ws = '" id "' ORDER BY pos LIMIT 1")]
-                                         {:timeout-ms 30000})
-                        e  (when (= 0 (:exit r)) (some-> (:out r) str/trim not-empty edn/read-string))
-                        at (get-in e [:operator :at])]
-                    (cond
-                      (not= 0 (:exit r)) {:recorded :unreachable
-                                          :cause (str "the store under " home " could not be read: "
-                                                      (or (:message r) (some-> (:err r) str/trim) "its deadline passed"))}
-                      (and (= :operator-opened (:event e)) (= id (get-in e [:operator :id])) (int? at))
-                      {:recorded :committed :position 0 :committed-at at}
-                      :else {:recorded :refused :reason :owner-not-held}))))}))
+                  (and op (= id (:id op))) {:recorded :committed :position 0 :committed-at (:at op)}
+                  :else {:recorded :refused :reason :owner-not-held})))})
 
 (defn- with-store-served
   "Call `f` while a JVM serves reads of the core store under `home` on that home's core socket

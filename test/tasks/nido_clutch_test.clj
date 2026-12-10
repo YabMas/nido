@@ -1174,10 +1174,10 @@
   (with-parent
     (fn [home]
       (fs/create-dirs (fs/path home "core"))
-      (nido.platform.launch/sh! {:timeout-ms 10000 :check? true} "sqlite3" (str (fs/path home "core" "core.db"))
-                                (str "CREATE TABLE events(pos INTEGER PRIMARY KEY AUTOINCREMENT, ws TEXT, cmd_key TEXT, data TEXT);"
-                                     "INSERT INTO events(ws, cmd_key, data) VALUES ('operator:clutch', 'k',"
-                                     " '{:event :operator-opened, :operator {:id \"operator:clutch\", :at 42}}');"))
+      (spit (str (fs/path home "core" "core.db")) "")
+      ;; what the core writes once its store holds the operator, read in-process: no process is
+      ;; started to confirm the Owner [owned-before-it-exists]
+      (spit (str (fs/path home "core" "operator.edn")) (pr-str {:id "operator:clutch" :at 42}))
       (let [seen (atom nil)]
         (with-redefs [nido.platform.launch/operator-enclosure
                       (fn [] {:id "e" :owner {:kind :operator :id "operator:clutch"} :class :operator})
@@ -1189,4 +1189,7 @@
           (binding [nido.platform.launch/*recorder* nil]
             (is (thrown? clojure.lang.ExceptionInfo (#'nc/with-store-served home (constantly :read))))))
         (is (= {:recorded :committed :position 0 :committed-at 42} @seen)
-            "its Owner is confirmed by the store's own record of the operator")))))
+            "its Owner is confirmed by the store's own record of the operator"))
+      (testing "and refused where the store records none"
+        (fs/delete (fs/path home "core" "operator.edn"))
+        (is (= :refused (:recorded ((:owner (#'nc/store-recorder home)) {:kind :operator :id "operator:clutch"}))))))))

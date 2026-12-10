@@ -3872,4 +3872,7 @@
     (is (= ["improvement-sweep"]
            (:exclusive (limits :nido {:name :x :source {:type :improvement-sweep} :exclusive ["improvement-sweep"]} {})))
         "named once")
-    (is (nil? (:exclusive (limits :nido {:name :y :source {:type :notion-view}} {}))))))
+    (is (= ["improvement-sweep"]
+           (:exclusive (limits :nido {:name :phonehome-defect :source {:type :phonehome} :skill :fix-nido-defect} {})))
+        "a phoned-home defect's repair, declared without the slot, takes it by what it runs")
+    (is (nil? (:exclusive (limits :nido {:name :y :source {:type :notion-view} :skill :triage-bug} {}))))))

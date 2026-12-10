@@ -5,8 +5,6 @@
    bb.edn's :init installs it, lazily, in every task's process — with the launcher's own ports for an owned process that is no Job's Attempt: the recorder that
    confirms its Owner durable, and its clutch's operator Enclosure (`launcher-ports`)."
   (:require [babashka.fs :as fs]
-            [clojure.edn :as edn]
-            [clojure.string :as str]
             [nido.coordinator.agent :as agent]
             [nido.core.client :as client]
             [nido.core.domain :as domain]
@@ -52,24 +50,20 @@
 
 (defn- operator-in-store
   "Whether its clutch's operator `owner` is durable in the core store when no core answers — a
-   verb run while the core is stopped (its start, an upgrade, a split): the :operator-opened its
-   stream begins with, read by a bounded `sqlite3 -readonly` call; `unreached`, the client's
-   answer, when the store holds none or could not be read [owned-before-it-exists]."
-  [{:keys [id]} unreached]
-  (let [db (str (:db ((requiring-resolve 'nido.core.release/paths))))]
-    (if-not (fs/exists? db)
-      unreached
-      (let [r  ((requiring-resolve 'nido.platform.launch/call!)
-                ["sqlite3" "-readonly" db (str "SELECT data FROM events WHERE ws = '" id "' ORDER BY pos LIMIT 1")]
-                {:timeout-ms 30000})
-            e  (when (= 0 (:exit r)) (try (some-> (:out r) str/trim not-empty edn/read-string)
-                                          (catch Exception _ nil)))
-            at (get-in e [:operator :at])]
-        (cond
-          (not= 0 (:exit r)) unreached
-          (and (= :operator-opened (:event e)) (= id (get-in e [:operator :id])))
-          {:recorded :committed :position 0 :committed-at (if (int? at) at 0)}
-          :else {:recorded :refused :reason :owner-not-held})))))
+   verb run while the core is stopped (its start, an upgrade, a split): read in this process from
+   the record the core writes once its store holds that Owner (`release/operator-of`), so nothing
+   is started to learn it; refused, naming the setup command, where the store holds none yet — a
+   clutch set up by no one [owned-before-it-exists] [operator-enclosure]."
+  [{:keys [id]} _unreached]
+  (let [home ((requiring-resolve 'nido.core.release/nido-home))
+        op   ((requiring-resolve 'nido.core.release/operator-of) home)]
+    (cond
+      (nil? op)          {:recorded :refused :reason :clutch-not-set-up
+                          :cause (str "no core answers, and the store under " home " records no operator: "
+                                      "set the clutch up first — `clojure -M -m nido.core.release setup` "
+                                      "from nido's checkout, with NIDO_HOME naming its home")}
+      (= id (:id op))    {:recorded :committed :position 0 :committed-at (:at op)}
+      :else              {:recorded :refused :reason :owner-not-held})))
 
 (defn ^{:malli/schema [:=> [:cat] :map]}
   launcher-ports

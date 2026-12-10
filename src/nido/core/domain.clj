@@ -633,6 +633,11 @@
       (and (not (:unit-of-work state)) (= :failed outcome)) (hear-later {:kind :session-failed :unit unit :want want :detail detail})
       (and (not (:unit-of-work state)) unit-ready?)         (hear-later {:kind :unit-ready :unit unit}))))
 
+(defmethod evolve :session-runtime-recorded [state {:keys [unit session]}]
+  ;; The Session a unit's session runs on, as the session verb named it when it brought it down:
+  ;; what its removal waits on when no :up recorded it [owner-ends-state-ends].
+  (assoc-in state [:units unit :session :runtime] session))
+
 (defmethod evolve :session-lost [state {:keys [unit]}]
   ;; Its worktree is kept: bringing the session up again is bringing up the same one.
   (update-in state [:units unit :session] #(-> % (assoc :status :none) (dissoc :detail))))
@@ -1705,6 +1710,12 @@
                            (not-any? #(= unit (:unit %)) (vals (:jobs state))))
                       (assoc :unit-ready? true))))))
 
+(defmethod decide :record-session-runtime [state {:keys [unit session]}]
+  (cond
+    (nil? (get-in state [:units unit]))       (refuse :no-such-unit :unit unit)
+    (not (and (string? session) (seq session))) (refuse :session-runtime-needs-a-session :unit unit)
+    :else (accept {:event :session-runtime-recorded :unit unit :session session})))
+
 (defmethod decide :record-session-lost [state {:keys [unit]}]
   (cond
     (not= :ready (get-in state [:units unit :session :status])) (refuse :session-not-ready :unit unit)
@@ -2680,8 +2691,8 @@
 (def unit-of-work-commands
   "The commands a UnitOfWork admits: its one unit's mechanics, and the records of what it did. Every
    other command is a workstream's."
-  #{:record-provision-attempt :record-provision-outcome :record-session-lost :start-job
-    :record-outcome :append-record :admit-job :starve-job :expire-job
+  #{:record-provision-attempt :record-provision-outcome :record-session-lost :record-session-runtime
+    :start-job :record-outcome :append-record :admit-job :starve-job :expire-job
     :record-attempt :record-stuck :record-waiting :open-job})
 
 (def loop-commands

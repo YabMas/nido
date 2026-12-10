@@ -54,7 +54,19 @@
      {:home home :core core :db (str core "/core.db") :socket (str core "/core.sock")
       :turns (str core "/turns") :workstreams (str core "/workstreams") :images (str core "/images")
       :releases (str core "/releases") :current (str core "/current") :previous (str core "/previous")
-      :release-file (str core "/release.edn") :stopped-file (str core "/stopped.edn")})))
+      :release-file (str core "/release.edn") :stopped-file (str core "/stopped.edn")
+      :operator-file (str core "/operator.edn")})))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:map [:id :string] [:at :int]]]]} operator-of
+  "Its clutch's :operator Owner as the store under nido home `home` holds it — {:id :at}, read from
+   the record the core writes once its store holds that Owner (`:operator-file`), in this process —
+   or nil when the store holds none yet, or none was ever opened there: what a verb run while no
+   core answers confirms the Owner durable by, without starting a process [owned-before-it-exists]."
+  [home]
+  (let [f (io/file (:operator-file (paths home)))]
+    (when (.isFile f)
+      (let [m (try (edn/read-string (slurp f)) (catch Exception _ nil))]
+        (when (and (string? (:id m)) (int? (:at m))) (select-keys m [:id :at]))))))
 
 (defn- link-target [link]
   (let [p (.toPath (io/file link))]
@@ -97,12 +109,13 @@
 ;; ── a start ──────────────────────────────────────────────────────────────────
 
 (defn- operator-recorded!
-  "Record its clutch's :operator Owner in store `s` once — committed directly, before the writer
-   starts, since the gate's probes already run in its Enclosure — and answer the recorder port
-   this core binds platform-launch to: an Owner is durable when `s` holds its stream, its clutch's
-   operator or a Session; any other owns no process that is no Job's Attempt
-   [owned-before-it-exists]. A Job's Attempt binds its own recorder."
-  [s]
+  "Record its clutch's :operator Owner in store `s`, under nido home `home`, once — committed
+   directly, before the writer starts, since the gate's probes already run in its Enclosure — then
+   write the record `operator-of` reads, and answer the recorder port this core binds
+   platform-launch to: an Owner is durable when `s` holds its stream, its clutch's operator or a
+   Session; any other owns no process that is no Job's Attempt [owned-before-it-exists]. A Job's
+   Attempt binds its own recorder."
+  [s home]
   (let [req   #(requiring-resolve %)
         k     ((req 'nido.core.client/operator-key))
         state #((req 'nido.core.store/state) s %)]
@@ -113,6 +126,16 @@
         (when-not refused
           ((req 'nido.core.store/commit!) s [{:key (str "open/" k "/" (random-uuid)) :ws k
                                               :events (vec evs) :outcome {:events (vec evs)} :state st'}]))))
+    ;; Written only once the store holds it, and replaced whole, so a reader sees it or nothing.
+    (when-let [op (get-in (state k) [:operator-stream])]
+      (let [f   (io/file (:operator-file (paths home)))
+            tmp (io/file (str f ".tmp"))]
+        (io/make-parents f)
+        (spit tmp (pr-str {:id (:id op) :at (or (:at op) 0)}))
+        (java.nio.file.Files/move (.toPath tmp) (.toPath f)
+                                  (into-array java.nio.file.CopyOption
+                                              [java.nio.file.StandardCopyOption/REPLACE_EXISTING
+                                               java.nio.file.StandardCopyOption/ATOMIC_MOVE]))))
     {:attempt (fn [_] {:recorded :refused :reason :not-a-job-attempt})
      :owner   (fn [{:keys [kind id]}]
                 (let [st (try (state (str id)) (catch Exception _ ::unread))
@@ -368,7 +391,7 @@
         s ((req 'nido.core.store/open) (:db ps))
         ;; Its clutch's operator, durable before any bounded call the core makes in its Enclosure
         ;; — the gate's probes the first [owned-before-it-exists].
-        _ (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s)))
+        _ (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
         probes (or probes (assoc ((req 'nido.executor.registry/probes))
                                  :session-verb [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn")
                                                 "nido:session:provision" ":check" "true"]))
@@ -780,7 +803,9 @@
   "`run <nido-dir>`: run the daemon, as the release it runs from (its working directory's real
    name — the supervisor runs it in `current`). `rebuild`: rebuild the stored state under this
    release's fold. `decode-store`: convert the store back to the format before this release's.
-   `gate <nido-dir>`: print what the gate would refuse."
+   `gate <nido-dir>`: print what the gate would refuse. `setup`: the command a person types to set
+   up a clutch — open its store, creating it where there is none, and record its :operator Owner in
+   it, before anything of the clutch is started or called; nothing else [operator-enclosure]."
   [& [cmd a]]
   ;; The core's composition root: the core, and its rebuild, decode and gate, run in their
   ;; clutch's operator Enclosure, made at the first bounded call, which runs there
@@ -802,6 +827,13 @@
                                      ((requiring-resolve 'nido.core.store/rebuild!) s))
                          "workstreams")
                 ((requiring-resolve 'nido.core.store/close) s))
-    "gate"    (let [s ((requiring-resolve 'nido.core.store/open) (:db (paths)))]
+    "setup"   (let [ps (paths)
+                    s  ((requiring-resolve 'nido.core.store/open) (:db ps))]
+                (try (operator-recorded! s (:home ps))
+                     (println "its clutch's operator is recorded in" (:db ps) (pr-str (operator-of (:home ps))))
+                     (finally ((requiring-resolve 'nido.core.store/close) s))))
+    "gate"    (let [ps (paths)
+                    s  ((requiring-resolve 'nido.core.store/open) (:db ps))]
+                (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
                 (prn (gate s {:probes {:session-verb ["bb" "--config" (str a "/bb.edn") "nido:session:provision" ":check" "true"]}}))
                 ((requiring-resolve 'nido.core.store/close) s))))

@@ -232,15 +232,19 @@
     id))
 
 (defn- session-hold
-  "What Session `sk` of `states` — the one a unit's session came up on — still holds of that
-   session: :clear when it is no Session this store holds, or a down of it is committed since its
-   last Job or chat Enclosure was opened, each of its Jobs has ended and no Enclosure of them or
-   of its chat is in `still-live`; :owes-down when no such down is committed; else :running, its
-   Enclosures not yet confirmed ended [owner-ends-state-ends] [reap-converges]."
+  "What Session `sk` of `states` — the one a unit's session runs on — still holds of that session:
+   :unresolved when no Session is named for it — an :up from before Sessions were recorded on it,
+   or one that never came up — since an unknown Session is never read as holding nothing; :clear
+   when it is no Session this store holds, or a down of it is committed since its last Job or chat
+   Enclosure was opened, each of its Jobs has ended and no Enclosure of them or of its chat is in
+   `still-live`; :owes-down when no such down is committed; else :running, its Enclosures not yet
+   confirmed ended [owner-ends-state-ends] [reap-converges]."
   [states sk still-live]
   (let [st (get states sk)]
-    (if-not (:session-stream st)
-      :clear
+    (cond
+      (nil? sk) :unresolved
+      (not (:session-stream st)) :clear
+      :else
       (let [down   (:down-at st)
             latest (reduce max 0 (concat (keep #(get-in % [:machine :opened-at]) (vals (:jobs st)))
                                          (keep :at (:chat-enclosures st))))]
@@ -269,8 +273,8 @@
           [k (vec (sort units))])))
 
 (defn- removable-units
-  "{stream-key [unit ...]} of `ended-owner-units` whose session's Session — the one it came up on,
-   as its :up recorded it — holds nothing still: :clear by `session-hold`. `still-live` is the ids
+  "{stream-key [unit ...]} of `ended-owner-units` whose session's Session — the one it runs on, as
+   its :up or its down recorded it — holds nothing still: :clear by `session-hold`. `still-live` is the ids
    the pass's reading found live, less those it confirmed ended [owner-ends-state-ends]."
   [states still-live]
   (into {}
@@ -284,11 +288,13 @@
 
 (defn- sessions-owing-a-down
   "[stream-key unit] for every unit of `ended-owner-units` whose Session owes a down before it is
-   removed (`session-hold` :owes-down)."
+   removed, or is not yet known (`session-hold` :owes-down or :unresolved): bringing it down names
+   it."
   [states still-live]
   (for [[k units] (ended-owner-units states still-live)
         unit units
-        :when (= :owes-down (session-hold states (get-in states [k :units unit :session :runtime]) still-live))]
+        :when (#{:owes-down :unresolved}
+               (session-hold states (get-in states [k :units unit :session :runtime]) still-live))]
     [k unit]))
 
 (defn- until-answered
@@ -324,9 +330,11 @@
                 database clone — as attempt `{:ws :unit :attempt :want :project :cwd}` names it,
                 and is idempotent; core-provision's `remover` is the one the composition root
                 supplies. Absent, a pass removes nothing
-     :stop!     (fn [{:ws :unit :project :cwd}]) -> whether the unit's session was brought down: its
-                Session's down committed and its services stopped, before its removal; core-provision's
-                `stopper` is the one the composition root supplies
+     :stop!     (fn [{:ws :unit :project :cwd}]) -> {:stopped :session}: whether the unit's session
+                was brought down — its Session's down committed and its services stopped — before
+                its removal, and the Session the verb names for it; core-provision's `stopper` is
+                the one the composition root supplies. Absent, a session no Session is named for is
+                never removed
    It cancels every client Job whose opener no longer runs while no Attempt of it is recorded,
    and ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed —
    :resource-exhausted where what its run directory kept shows the host refused it, and carrying
@@ -351,7 +359,8 @@
    removed through `:remove!` once every Job of it has ended and every Enclosure its Attempts were
    recorded in is confirmed not live by this pass, and the Session the session came up on is down
    with every Enclosure it holds — its service Jobs' and its chat's — confirmed ended
-   [owner-ends-state-ends]: a Session not down is brought down through `:stop!`, and its
+   [owner-ends-state-ends]: a Session not down, or not yet named — the verb then names it, and it
+   is recorded on the unit — is brought down through `:stop!`, and its
    Enclosures, ended by the passes that then find its down, are waited on before the removal; the removal is recorded
    as a provisioning attempt before it is made and its outcome after, so a removal done is owed
    nothing again, one a kill cut short is made again under the same attempt, and one that failed
@@ -434,12 +443,19 @@
         (let [still-live (reduce disj (set (:live reading)) @ended)]
           ;; A session whose Session is still up is brought down first: its down committed, the
           ;; passes after it end what that Session holds, and only then is it removed.
+          ;; One no Session is named for is brought down the same way, and the Session the verb
+          ;; names is recorded on it before anything rests on it.
           (when stop!
             (doseq [[k unit] (sessions-owing-a-down (states) still-live)
-                    :let [st (get (states) k)]]
-              (try (stop! {:ws k :unit unit :project (get-in st [:units unit :project])
-                           :cwd (get-in st [:units unit :session :cwd])})
-                   (catch Throwable _ nil))))
+                    :let [st (get (states) k)
+                          r  (try (stop! {:ws k :unit unit :project (get-in st [:units unit :project])
+                                          :cwd (get-in st [:units unit :session :cwd])})
+                                  (catch Throwable _ nil))]
+                    :when (and (:stopped r) (string? (:session r))
+                               (not (get-in st [:units unit :session :runtime])))]
+              (await! (submit {:key (str "reap/runtime/" k "/" unit "/" (:session r)) :ws k
+                               :command {:command :record-session-runtime :unit unit
+                                         :session (:session r)}}))))
           (doseq [[k units] (removable-units (states) still-live)
                   unit units
                   :when (not (get-in (states) [k :units unit :session :attempt]))

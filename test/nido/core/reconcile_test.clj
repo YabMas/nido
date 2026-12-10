@@ -209,6 +209,8 @@
                                   {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
                                    :command {:command :record-provision-outcome :unit (:unit a)
                                              :attempt (:attempt a) :outcome :done}})
+                      ;; the verb names a Session this store holds no stream of
+                      :stop!    (fn [_] {:stopped true :session "session:p/gone"})
                       :retry-ms 1
                       :stop?    (or stop? (constantly false))
                       :now      (constantly 5000)})
@@ -292,7 +294,7 @@
                                  :end!     (fn [id] (swap! log conj [:end id]) (swap! live disj id) {:ended true})
                                  :stop!    (fn [a] (swap! log conj [:stop (:unit a)])
                                              (swap! sts update session-k step! {:command :commit-session-down :now 2000})
-                                             true)
+                                             {:stopped true :session session-k})
                                  :remove!  (fn [a] (swap! log conj [:remove (:unit a)])
                                              {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
                                               :command {:command :record-provision-outcome :unit (:unit a)
@@ -305,3 +307,43 @@
     (pass!)
     (is (= [[:stop "u"] [:end "chat-a"] [:remove "u"]] @log)
         "the next pass ends its chat, and only then removes the session")))
+
+(deftest a-session-no-session-is-named-for-is-held-until-its-session-is-named
+  ;; An :up recorded before Sessions were named on it — or one that never came up — holds its
+  ;; removal: the verb's down names the Session, which is recorded, and its chat is ended before
+  ;; the removal [owner-ends-state-ends].
+  (let [ws   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                 (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
+                 (step! {:command :record-provision-attempt :unit "u" :attempt "up-u" :want :up})
+                 (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :outcome :done :cwd "/wt/u"})
+                 (step! {:command :record-merge :unit "u"})
+                 (step! {:command :close-workstream}))
+        sess (-> d/empty-state
+                 (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                 (step! {:command :open-chat-enclosure :enclosure (chat-enc "chat-a") :now 1000}))
+        sts  (atom {"p/ws" ws session-k sess})
+        live (atom #{"chat-a"})
+        log  (atom [])
+        stop (atom (fn [_] nil))
+        pass! #(reconcile/reap! {:states   (fn [] @sts)
+                                 :submit   (fn [{:keys [ws command]}] (swap! sts update ws step! (assoc command :now 200)) nil)
+                                 :alive?   (constantly true)
+                                 :live     (fn [] {:live @live})
+                                 :end!     (fn [id] (swap! log conj [:end id]) (swap! live disj id) {:ended true})
+                                 :stop!    (fn [a] (@stop a))
+                                 :remove!  (fn [a] (swap! log conj [:remove (:unit a)])
+                                             {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
+                                              :command {:command :record-provision-outcome :unit (:unit a)
+                                                        :attempt (:attempt a) :outcome :done}})
+                                 :retry-ms 1
+                                 :now      (constantly 5000)})]
+    (pass!)
+    (is (empty? @log) "a verb that names no Session leaves it held, never removed")
+    (reset! stop (fn [a] (swap! log conj [:stop (:unit a)])
+                   (swap! sts update session-k step! {:command :commit-session-down :now 2000})
+                   {:stopped true :session session-k}))
+    (pass!)
+    (is (= session-k (get-in @sts ["p/ws" :units "u" :session :runtime])) "the Session the verb named is recorded")
+    (is (= [[:stop "u"]] @log) "and nothing is removed while its chat runs")
+    (pass!)
+    (is (= [[:stop "u"] [:end "chat-a"] [:remove "u"]] @log))))

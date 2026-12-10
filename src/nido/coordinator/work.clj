@@ -3877,18 +3877,30 @@
       (:agent trigger) (assoc :executor (:agent trigger))
       (seq paths)      (assoc :paths paths))))
 
+(def ^:private sweep-skills
+  "The skills whose work takes the improvement sweep's one slot: its plan, its claims, and the
+   repair of a nido defect a clutch phoned home — each lands nido's main, one at a time."
+  #{:plan-improvements :implement-improvement :fix-nido-defect})
+
+(defn- serves-the-sweep?
+  "Whether a fire of `trigger` takes the improvement sweep's one slot: one of the sweep's own
+   source, or one running a skill of `sweep-skills` — whatever the trigger declares."
+  [trigger]
+  (boolean (or (= :improvement-sweep (get-in trigger [:source :type]))
+               (sweep-skills (some-> (:skill trigger) name keyword)))))
+
 (defn- trigger-limits
   "What bounds the jobs of a unit `trigger`'s fire on `payload` opens in `project`, as the core
    admits them, or nil: its :max-in-flight as the capacity of the trigger's in-flight resource, its
    :exclusive — each rendered on the payload, as its :payload is — as the catalogue's exclusives
-   every job requests, and its :limits :budget as each job's :budget. A fire of the improvement
-   sweep's source — its plan's or a claim's, built in or declared — requests the sweep's one slot
-   whatever the trigger declares, so every Job serving the sweep takes it [exclusive-not-capacity]."
+   every job requests, and its :limits :budget as each job's :budget. A fire that serves the sweep
+   (`serves-the-sweep?`) — its plan's, a claim's or a phoned-home defect's, built in or declared —
+   requests the sweep's one slot whatever the trigger declares, so every Job serving it takes it
+   [exclusive-not-capacity]."
   [project trigger payload]
   (let [cap    (:max-in-flight trigger)
         excl   (vec (distinct (concat (map #(triggers/render-payload % (or payload {})) (:exclusive trigger))
-                                      (when (= :improvement-sweep (get-in trigger [:source :type]))
-                                        ["improvement-sweep"]))))
+                                      (when (serves-the-sweep? trigger) ["improvement-sweep"]))))
         budget (some-> (get-in trigger [:limits :budget]) sources/duration-ms)]
     (not-empty (cond-> {}
                  cap        (assoc :resource (str "trigger:" (name project) "/" (name (:name trigger)))

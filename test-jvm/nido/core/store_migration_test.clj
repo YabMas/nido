@@ -26,3 +26,16 @@
       (try
         (is (not (:rebuilt? s)) "once rebuilt, it is owed no more")
         (finally (store/close s))))))
+
+(deftest references-to-what-a-legacy-event-named-are-read-in-todays-names
+  ;; [history-folds] [legacy-names-upcast]: a stored :hears names an inbox item by the kind its
+  ;; legacy event gave it, and a stored settlement names an Attempt's unknown in turn terms; each is
+  ;; read naming what today's fold of that event names, so the item is heard and the unknown settled.
+  (let [upcast #'store/upcast]
+    (is (= {:event :job-started :job "t" :hears ["#1 job-ended" "#2 job-asked" "#3 chat"]}
+           (upcast {:event :turn-started :turn "t" :hears ["#1 turn-ended" "#2 turn-asked" "#3 chat"]})))
+    (is (= {:event :unknown-settled :unit "u" :key ((requiring-resolve 'nido.core.domain/attempt-unknown-key) "t" 2)}
+           (upcast {:event :unknown-settled :unit "u" :key "turn t run 2"})))
+    (is (= {:event :unknown-recorded :unit "u" :key "a person's own"}
+           (upcast {:event :unknown-recorded :unit "u" :key "a person's own"}))
+        "a reference no rule names is kept")))

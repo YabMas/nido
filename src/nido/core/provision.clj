@@ -102,13 +102,16 @@
   "The reaper's stopping port over the session verb: (fn [attempt]) that brings the unit's session
    attempt `{:ws :unit :project :cwd}` names down — its Session's down committed, its services
    stopped, through session-lifecycle's down — before the reaper removes it, so every Enclosure
-   its Session holds is ended first [owner-ends-state-ends]. Answers whether the verb did. Takes
-   `start`'s options."
+   its Session holds is ended first [owner-ends-state-ends]. Answers {:stopped :session}: whether
+   the verb did, and the core's name for the Session it names for the unit's session, or nil.
+   Takes `start`'s options."
   [{:keys [timeout-ms run-verb] :or {timeout-ms default-timeout-ms run-verb run-verb!} :as opts}]
   (fn [a]
-    (let [r (try (run-verb (verb-argv opts (assoc a :want :stopped)) timeout-ms)
-                 (catch Throwable t {:exit nil :out (str (.getMessage t))}))]
-      (and (= 0 (:exit r)) (not (:error (parse-result (:out r))))))))
+    (let [r   (try (run-verb (verb-argv opts (assoc a :want :stopped)) timeout-ms)
+                   (catch Throwable t {:exit nil :out (str (.getMessage t))}))
+          res (parse-result (:out r))]
+      {:stopped (boolean (and (= 0 (:exit r)) (not (:error res))))
+       :session (when (string? (:session res)) (:session res))})))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} start
   "Start the provisioner. Options:

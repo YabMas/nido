@@ -19,6 +19,12 @@
      attempt names — its worktree, session home and database clone — and answering the keyed
      command recording the outcome. Idempotent, as the verb is."
     {:signature [:=> [:catn [:opts :map]] fn?]})
+  (Operation stopper
+    "The reaper's stopping port over the session verb: a function bringing the unit's session an
+     attempt names down — its Session's down committed, its services stopped — before its removal,
+     and answering the Session the verb names for it, so its removal waits on every Enclosure that
+     Session holds."
+    {:signature [:=> [:catn [:opts :map]] fn?]})
   (Operation start
     "Start the provisioner. A start hands it every workstream not closed, which is how an attempt a
      kill left is made again. It makes every attempt but a destroy, which is the reaper's."

@@ -181,15 +181,38 @@
                m renames)
     m))
 
-(defn- upcast
-  "Event `e` in today's names: its kind and the keys the upcasting table names renamed, and
-   nothing else touched. An event committed under today's names is returned as it is."
+(defn- rewrite-reference
+  "String `s` rewritten by the first of `rules` ([[pattern replacement] …]) whose pattern matches
+   it whole, else `s`."
+  [rules s]
+  (or (some (fn [[pat rep]] (let [m (re-matcher (re-pattern pat) s)]
+                              (when (.matches m) (.replaceFirst m ^String rep))))
+            rules)
+      s))
+
+(defn- upcast-references
+  "Event `e` with the references the upcasting table names for its kind (`:references`) rewritten
+   into today's names: a string, or each string of a vector, under each key it names."
   [e]
-  (if-let [{:keys [as keys in]} (get-in @legacy [:events (:event e)])]
-    (reduce-kv (fn [ev k renames] (cond-> ev (map? (get ev k)) (update k rename-keys* renames)))
-               (cond-> (rename-keys* e keys) as (assoc :event as))
-               in)
-    e))
+  (reduce-kv (fn [ev k rules]
+               (let [v (get ev k)]
+                 (cond (string? v)     (assoc ev k (rewrite-reference rules v))
+                       (sequential? v) (assoc ev k (mapv #(if (string? %) (rewrite-reference rules %) %) v))
+                       :else           ev)))
+             e
+             (get-in @legacy [:references (:event e)])))
+
+(defn- upcast
+  "Event `e` in today's names: its kind and the keys the upcasting table names renamed, then the
+   references it carries to what earlier events named renamed with them (`upcast-references`),
+   and nothing else touched. An event committed under today's names is returned as it is."
+  [e]
+  (upcast-references
+   (if-let [{:keys [as keys in]} (get-in @legacy [:events (:event e)])]
+     (reduce-kv (fn [ev k renames] (cond-> ev (map? (get ev k)) (update k rename-keys* renames)))
+                (cond-> (rename-keys* e keys) as (assoc :event as))
+                in)
+     e)))
 
 (defn- current-key
   "Stream key `k`, as stored, in today's form: a legacy prefix replaced by the one it became."

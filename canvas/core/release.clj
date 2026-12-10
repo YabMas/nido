@@ -28,6 +28,11 @@
   (Operation paths
     "The core's paths under a nido home: its store, socket, turns, releases and the live link."
     {:signature [:=> [:catn [:home [:? :string]]] :map]})
+  (Operation operator-of
+    "Its clutch's :operator Owner as the store under a nido home holds it, read in this process from
+     the record the core writes once its store holds it, or nil: what a verb run while no core
+     answers confirms that Owner durable by, without starting a process."
+    {:signature [:=> [:catn [:home :string]] [:maybe [:map [:id :string] [:at :int]]]]})
   (Operation current-release
     "The directory of the release the live link points at, or nil."
     {:signature [:=> [:catn [:paths :map]] [:maybe :string]]})

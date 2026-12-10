@@ -563,7 +563,8 @@
           (do (swap! owners-confirmed conj k) nil)
           (str "this process's Enclosure's Owner is not confirmed durable in the core store: "
                (case (:recorded rec)
-                 :refused (str "the core refused it, " (some-> (:reason rec) name))
+                 :refused (str "the core refused it, " (some-> (:reason rec) name)
+                               (some->> (:cause rec) (str ": ")))
                  :unreachable (str "the core could not be reached, " (:cause rec))
                  (pr-str rec))))))))
 
@@ -828,14 +829,20 @@
   "The descendants of `ph` that are members of the Attempt's own Enclosure `enc-id`, as its driver
    reads them: a descendant in another Enclosure — a Job opened from inside this one, a Session's
    service started beneath it — is that one's, and its end is not this Attempt's
-   [nested-work-runs-on-its-allocation]. Every descendant where the Attempt names no Enclosure or
-   its members could not be read."
-  [^java.lang.ProcessHandle ph enc-id]
-  (let [ds (vec (iterator-seq (.iterator (.descendants ph))))
-        m  (when enc-id (try (enclosure/members call! enc-id) (catch Throwable _ nil)))]
-    (if-let [own (some-> (:members m) set)]
-      (filterv #(own (.pid ^java.lang.ProcessHandle %)) ds)
-      ds)))
+   [nested-work-runs-on-its-allocation]. A reading answered Unavailable is made again until
+   `until-ms`; one never answered establishes no member, so none is named — an Unavailable reading
+   never widens what is ended [reap-converges]. Every descendant only where the Attempt names no
+   Enclosure, so has none to tell them from."
+  [^java.lang.ProcessHandle ph enc-id until-ms]
+  (let [ds (vec (iterator-seq (.iterator (.descendants ph))))]
+    (if-not enc-id
+      ds
+      (let [own (loop []
+                  (let [m (try (enclosure/members call! enc-id) (catch Throwable _ nil))]
+                    (cond (:members m) (set (:members m))
+                          (< (System/currentTimeMillis) until-ms) (do (Thread/sleep 200) (recur))
+                          :else #{})))]
+        (filterv #(own (.pid ^java.lang.ProcessHandle %)) ds)))))
 
 (defn- end-attempt!
   "End the Attempt in `dir` and its tree: ask its wrapper — which forwards it to the Attempt's
@@ -849,8 +856,8 @@
                     (catch Exception _ nil))
         gone? #(not (.isAlive ph))]
     (when ph
-      (let [ds (own-descendants ph enc-id)
-            until (+ (System/currentTimeMillis) (long *kill-grace-ms*))]
+      (let [until (+ (System/currentTimeMillis) (long *kill-grace-ms*))
+            ds (own-descendants ph enc-id until)]
         (.destroy ph)
         (doseq [^java.lang.ProcessHandle c ds] (.destroy c))
         (loop [] (when (and (or (not (gone?)) (some #(.isAlive ^java.lang.ProcessHandle %) ds))
@@ -858,7 +865,7 @@
                    (Thread/sleep 100) (recur)))
         ;; what outlived its grace — a descendant the wrapper's end orphaned among them — goes now
         (.destroyForcibly ph)
-        (doseq [^java.lang.ProcessHandle c (distinct (concat ds (own-descendants ph enc-id)))]
+        (doseq [^java.lang.ProcessHandle c (distinct (concat ds (own-descendants ph enc-id (+ (System/currentTimeMillis) (long *kill-grace-ms*)))))]
           (.destroyForcibly c)))
       (loop [n 0] (when (and (< n 40) (not (gone?))) (Thread/sleep 250) (recur (inc n)))))))
 

@@ -34,4 +34,15 @@
   :unit-opened   {:keys {:first-turn :first-job}}
   :run-started   {:as :unit-of-work-started :keys {:run :unit-of-work}}
   :loop-opened   {:in {:loop {:run-id :id}}}
-  :review-claim-taken {:in {:claim {:run-id :loop}}}}}
+  :review-claim-taken {:in {:claim {:run-id :loop}}}}
+
+ ;; References an event carries to what an earlier event's fold named under a legacy name, rewritten
+ ;; as the event is read so they name it as today's fold does: {kind {key [[pattern replacement]]}},
+ ;; the kind as it reads after :events above, each pattern a regex matched against the whole string
+ ;; under the key, or each string of a vector there; the first that matches is replaced, a string
+ ;; none matches is kept. An inbox item's id carries its kind (`#<n> <kind>`), so a conductor's
+ ;; :hears names a renamed item by its old kind; an Attempt's unknown names its Job and Attempt.
+ :references
+ {:job-started      {:hears [["^(#\\d+ )turn-(ended|asked)$" "$1job-$2"]]}
+  :unknown-recorded {:key   [["^turn (.+) run (\\d+)$" "job $1 attempt $2"]]}
+  :unknown-settled  {:key   [["^turn (.+) run (\\d+)$" "job $1 attempt $2"]]}}}
