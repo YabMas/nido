@@ -3,7 +3,7 @@
    starts is a plain one until the person activates nido's recipe on its workstream, and every
    review launch, and every review loop, ends inside a wall clock.
 
-   Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
+   Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.record.standing :refer [activated?]]
@@ -17,4 +17,4 @@
 
 (Claim review-runs-inside-a-wall-clock
   "Every review judge launch is Aborted at its :budget — 30m by default — and ends when the review Job owning it ends [judges-are-child-jobs]; an Aborted launch is :timed-out, never retried, never stood in for, and records no verdict. A review loop given a wall clock (2h by default from the review tasks) stops at the top of the first round past it with status :timed-out, which the pipeline escalates to the person."
-  {:about [launch! wait-within!] :evidence "test" :reads [launch! wait-within!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :reads [launch! wait-within!] :kind "guarantee" :source "judged"})

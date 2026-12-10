@@ -1,7 +1,7 @@
 (ns canvas.claims.headless-launch
   "The claims the headless-launch design commits nido to, declared where they live on.
 
-   Each Claim's name is the claim's id, its docstring the statement, and its :about the elements
+   Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.agent :refer [launch! parse-budget-ms]]
@@ -9,12 +9,12 @@
 
 (Claim headless-agents-run-in-the-foreground
   "Every claude one-shot call that executor-claude builds the command line for runs with CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 and CLAUDE_CODE_DISABLE_CRON=1 in its environment whatever the caller passes, and with --disallowedTools ScheduleWakeup on its command, so its agent is offered no run_in_background parameter, no Cron tool and no ScheduleWakeup."
-  {:about [executor-claude] :evidence "round" :owner executor-claude :reads [executor-claude] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner executor-claude :reads [executor-claude] :kind "guarantee" :source "judged"})
 
 (Claim budget-is-the-only-clock
   "Every claude one-shot call that executor-claude builds the command line for runs with CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0, so claude sets no ceiling of its own on waiting for work its agent is still running, and the budget launch! runs the call under is the only limit on how long the process runs."
-  {:about [executor-claude launch! parse-budget-ms] :evidence "round" :reads [executor-claude launch! parse-budget-ms] :kind "guarantee" :source "judged"})
+  {:evidence "round" :reads [executor-claude launch! parse-budget-ms] :kind "guarantee" :source "judged"})
 
 (Claim interactive-sessions-keep-claudes-defaults
   "A session a person drives never passes through launch! and is started with none of the headless settings."
-  {:about [launch!] :evidence "round" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})

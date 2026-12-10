@@ -601,3 +601,14 @@
             (is (= 1 (runs counter)))))
         (finally (doseq [^java.nio.channels.FileChannel ch held] (.close ch))
                  (fs/delete-tree wt) (fs/delete-tree gate))))))
+
+(deftest a-claims-subjects-are-its-reads-or-a-pre-fabric-about
+  (let [listing {:status :listed
+                 :elements [{:name "now" :sort :canvas.vocab.claim/Claim :doc "A  claim."
+                             :refs {:reads ["canvas.m/m"] :owner ["canvas.m/m"]}}
+                            {:name "before" :sort :canvas.vocab.claim/Claim :doc "B."
+                             :refs {:about ["canvas.m/m"]}}
+                            {:name "m" :sort :fukan.common.vocab.code.module/Module :refs {}}]}]
+    (is (= {"now" {:statement "A claim." :about #{"canvas.m/m"}}
+            "before" {:statement "B." :about #{"canvas.m/m"}}}
+           (design/declared-claims listing)))))

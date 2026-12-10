@@ -378,7 +378,7 @@
 
 (defn- claim-row [id doc]
   {:name id :id (str "canvas.claims/" id) :sort :canvas.vocab.claim/Claim :doc doc
-   :refs {:about ["canvas.order/aggregate"]}})
+   :refs {:reads ["canvas.order/aggregate"]}})
 
 (deftest a-claim-declared-with-another-statement-is-found-before-a-judge-reads-it
   ;; Seen live: two claims' canvas/ docstrings had drifted from the record before the run began,
@@ -3702,8 +3702,8 @@
 
 (deftest a-held-claim-s-declaration-is-put-back-by-its-form
   (let [before (str "(ns canvas.claims.x)\n\n"
-                    "(Claim sent-upright\n  \"a sent image is upright\"\n  {:about [send] :evidence \"test\"})\n\n"
-                    "(Claim keyed-on-medium\n  \"resolution is keyed on medium\"\n  {:about [send]})\n")
+                    "(Claim sent-upright\n  \"a sent image is upright\"\n  {:evidence \"test\" :reads [send] :kind \"guarantee\" :source \"judged\"})\n\n"
+                    "(Claim keyed-on-medium\n  \"resolution is keyed on medium\"\n  {:reads [send] :kind \"guarantee\" :source \"judged\"})\n")
         now    (-> before
                    (str/replace "a sent image is upright" "a sent image is upright (and \\\"received\\\")")
                    (str/replace "keyed on medium\"" "keyed on medium, read once\""))

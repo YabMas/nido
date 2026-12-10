@@ -5,7 +5,7 @@
    and a QA stage on the spine. The landing brief it rendered from the plan alone is now rendered
    with what the plan's walks recorded — canvas.claims.qa-walk-report — and the one QA reading's
    state rule is canvas.claims.qa-walk-supersede's, the newest walk deciding. Each Claim's name is the
-   claim's id, its docstring the statement, and its :about the elements it is about."
+   claim's id, its docstring the statement, and its :reads the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drive :refer [arc lane-pipeline of]]
             [canvas.coordinator.record.standing :refer [record-standing]]
@@ -18,24 +18,24 @@
 
 (Claim qa-records-are-checked
   "A QA plan and a QA walk are registered record kinds, parsed at the append: a :product plan carries at least one step, a :none plan carries its reason, step ids are unique in a plan, and a walk is refused unless the plan it cites is a :product plan and the walk gives exactly one result for every step id of it, each result naming at least one screenshot digest; a result is :pass or a failing one — :fail, or :blocked for a step the walk could not carry out, which everything reading the walk counts as not passed. A screenshot is kept with `bb nido:workstream:screenshot:add`, which keeps a file's bytes through core-images' put! under the nido home's QA screenshot root, `qa/screenshots/`, and prints their digest. Whether those bytes are kept is checked by the task layer, which may reach core-images, not by the ledger: `bb nido:workstream:entry:add` refuses, before it appends, a walk naming a digest core-images' fetch finds nothing kept for under that root."
-  {:about [coordinator-report record-workstream entry-add* screenshot-add*] :evidence "round" :reads [coordinator-report record-workstream entry-add* screenshot-add*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :reads [coordinator-report record-workstream entry-add* screenshot-add*] :kind "guarantee" :source "judged"})
 
 (Claim qa-is-readable
   "QA plans and walks are appended through the existing `bb nido:workstream:entry:add` verb, and `bb nido:workstream:show` prints, for any workstream and whichever entry is newest, its QA reading, whether its change is product-facing — :product or :none from the plan that reading stands on, or `unclassified` where no plan cites the governing design — and that plan's sections and steps."
-  {:about [show* record-standing] :evidence "round" :reads [show* record-standing] :kind "guarantee" :source "judged"})
+  {:evidence "round" :reads [show* record-standing] :kind "guarantee" :source "judged"})
 
 (Claim qa-declared-per-project
   "A project takes on the QA stage only by a :qa declaration on its registry entry, read through one platform-project accessor that refuses an unrecognised value by name; every workstream of a project without one reads :off."
-  {:about [platform-project] :evidence "round" :owner platform-project :reads [platform-project] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner platform-project :reads [platform-project] :kind "guarantee" :source "judged"})
 
 (Claim qa-gates-the-candidate
   "A QA reading of :owed or :failed keeps a workstream off :reviewed and off every standard-arc position whose next action is :land — :land-granted, :release-candidate and :published — whether or not its implementation review passed or a merge grant is unspent. With the implementation review passed, :owed places :qa-owed, next :walk-qa, where the newest plan citing the governing design is a :product plan, and :qa-unplanned, next :plan-qa, where it is not — both in :authoring mode, and both next actions in spine stage :qa. Where a :review stands in the trail but the implementation review has not passed — as after a build recorded since it — :owed places :implemented, next :review-implementation. :failed places :qa-failed, next :address-qa in :working-copy mode, in spine stage :implementation. Under :off, :not-applicable or :passed the fold places what it places today."
-  {:about [lane-pipeline of] :evidence "round" :reads [lane-pipeline of] :kind "guarantee" :source "judged"})
+  {:evidence "round" :reads [lane-pipeline of] :kind "guarantee" :source "judged"})
 
 (Claim qa-stage-drawn-or-greyed
   "The spine is intent, baseline, design, implementation, qa. Which stage a record is grouped in is its kind's, apart from the spine stage of the next action that writes it: :qa-walk entries belong to :qa and :qa-plan entries to :design, whichever action wrote the plan. A workstream whose QA reads :off or :not-applicable draws :qa in a sixth state, :off, whose greyed mark and words arc-mark and ui-state-marks give — never :skipped or :ahead, and never a colour arc-row chooses itself; every other workstream draws :qa by the arc's existing rule from its position's stage, as every spine stage is drawn."
-  {:about [arc ui-components-state arc-mark] :evidence "round" :reads [arc ui-components-state arc-mark] :kind "guarantee" :source "judged"})
+  {:evidence "round" :reads [arc ui-components-state arc-mark] :kind "guarantee" :source "judged"})
 
 (Claim conductor-told-qa
   "The conductor learns what is owed from the pipeline's next-action stage, worded per stage, including :walk-qa and :address-qa; both its standing rule and its :review-implementation direction say a workstream is a release candidate once the implementation review converges and its QA passes or does not apply, and neither calls a converged review a release candidate by itself."
-  {:about [core-buffer] :evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})

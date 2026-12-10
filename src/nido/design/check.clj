@@ -700,7 +700,8 @@
 (defn ^{:malli/schema [:=> [:cat :DeclaredElements] [:map-of :string :map]]}
   declared-claims
   "The Claim instances `listing` holds, by id — a Claim's instance name — each as its statement
-   (`claim-text` of its docstring) and the set of subjects its `:about` names. Empty for a listing
+   (`claim-text` of its docstring) and, as `:about`, the set of subjects its `:reads` names — the
+   field a design record calls `:about`. Empty for a listing
    that is not `:listed`.
 
    Keying by name drops nothing only because the declaration's own law holds a Claim's name
@@ -709,7 +710,9 @@
   (into {}
         (keep (fn [{nm :name doc :doc refs :refs s :sort}]
                 (when (= "Claim" (name s))
-                  [nm {:statement (claim-text doc) :about (set (:about refs))}])))
+                  ;; a declaration from before the fabric (W5) named the subjects :about; read as
+                  ;; :reads, so a branch's claims compare equal to its base's across the rename
+                  [nm {:statement (claim-text doc) :about (set (or (:reads refs) (:about refs)))}])))
         (when (= :listed (:status listing)) (:elements listing))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe [:vector :string]] [:vector :string]] :string]}

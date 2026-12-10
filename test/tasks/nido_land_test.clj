@@ -338,7 +338,7 @@
 
 (defn- claim-row [nm doc about]
   {:id (str "canvas.claims/" nm) :name nm :sort :canvas.vocab.claim/Claim
-   :declaration (str (hash [nm doc about])) :doc doc :refs {:about about}})
+   :declaration (str (hash [nm doc about])) :doc doc :refs {:reads about}})
 
 (defn- listed [& rows] {:status :listed :elements (vec rows)})
 

@@ -454,7 +454,7 @@
                         (doseq [d diffs] (println (str "  " d)))
                         (println "\nHow to clear it:")
                         (println (str "  A claim lives on in canvas/ as a Claim whose name is its id, whose\n"
-                                      "  docstring is its statement and whose :about names its subjects. Declare\n"
+                                      "  docstring is its statement and whose :reads names its subjects. Declare\n"
                                       "  what the design states — or, if the declaration is right, supersede the\n"
                                       "  design so it states that, and have it decided again."))
                         1))))))))))

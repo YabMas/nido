@@ -191,7 +191,7 @@
            ["a nameless Kind no Module holds" "canvas/ui/nameless.clj"
             "(ns canvas.ui.nameless)\n(Kind)\n(Module ui-page \"p\")"]
            ["a Claim form" "canvas/claims/page.clj"
-            "(ns canvas.claims.page)\n(Claim page-renders \"it renders\" {:about [ui-page]})"]
+            "(ns canvas.claims.page)\n(Claim page-renders \"it renders\" {:evidence \"round\" :reads [ui-page] :kind \"guarantee\" :source \"judged\"})"]
            ["no Module" "canvas/ui/empty.clj" "(ns canvas.ui.empty)"]
            ["a Kind no Module holds" "canvas/ui/loose.clj"
             "(ns canvas.ui.loose)\n(Kind Stray \"s\")\n(Module ui-page \"p\")"]

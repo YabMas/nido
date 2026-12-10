@@ -440,7 +440,18 @@ Write the other two only when the tests or the law exist.
 
 **In a project with a `canvas/`, a design's claims live on in it.** Declare each one in `canvas/` as a
 `Claim`, in the same change as the design: its name is the claim's id, its
-docstring the statement, and its `:about` the elements or `Role`s it names.
+docstring the statement, and its `:reads` the elements or `Role`s the record's
+`:about` names. A `Claim` is also the fabric's (`fukan.fabric.claim/Claim`), so it
+says three more things:
+
+- `:kind` — `"guarantee"` for what the design commits the area to; `"assumption"`
+  for a claim that states something about the existing system the design relies on.
+- `:source` — `"computed"` when `:evidence` is `"law"`, otherwise `"judged"`.
+- `:owner` — the one element that answers for the claim, when there is one: give it
+  when `:reads` names a single element, and when one of several plainly owns the
+  claim. Leave it out rather than force one onto a claim several elements share.
+  An owner must be a member of the `design` level in `canvas/levels.clj`; add it
+  there when it is new, or the check refuses the claim.
 
 ```clojure
 (ns canvas.order.claims
@@ -449,7 +460,7 @@ docstring the statement, and its `:about` the elements or `Role`s it names.
 
 (Claim one-summing-path
   "the aggregate is the only thing that sums lines"
-  {:about [aggregate] :evidence "round"})
+  {:evidence "round" :owner aggregate :reads [aggregate] :kind "guarantee" :source "judged"})
 ```
 
 `land:check` refuses a branch whose declared claims are not its design's: a

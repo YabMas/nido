@@ -19,8 +19,9 @@
    A Claim is a species of the fabric's (`fukan.fabric.claim/Claim`, W5 of the fabric rollout): it
    inherits `:owner`, `:reads`, `:kind` and `:source`, and with them the fabric's laws and its
    liveness reading. nido still decides everything by its own records; the fabric reads alongside,
-   in shadow. `:about` stays until the readers that compare it with a design record's move to
-   `:reads`, which holds the same elements meanwhile."
+   in shadow. What a claim is about is its `:reads` — the elements, roles or strata it names, the
+   set a landing compares with its design record's `:about` — and, where one element answers for
+   it, its `:owner`."
   (:require [fukan.canvas.core.structure :refer [defstructure]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
@@ -36,18 +37,27 @@
   {:plays [:+ Module Operation Kind]})
 
 (defstructure Claim
-  "One statement about the declared design, about the elements, roles or strata it names — a
+  "One statement about the declared design, about the elements, roles or strata it reads — a
    claim about a level is as much a claim about the design as one about a module. Its instance
    name is its id — the id a baseline or design record carries for it — and its docstring is its
-   statement. `:evidence` says what checks it: a round's judgement, named tests, or a named law.
+   statement. `:evidence` says what checks it: a round's judgement, named tests, or a named law;
+   `:source` (the fabric's) is \"computed\" exactly for a law.
 
    A name is unique across the whole declaration, not only within its namespace as the grammar
    holds for every other sort, because a record carries a claim by that name alone. This law is
    the one place that holds it; a reader of the declared elements keys claims by name and
    guards nothing."
-  {:about    [:+ Module Operation Kind Role Stratum]
-   :evidence [:enum "round" "test" "law"]}
+  {:evidence [:enum "round" "test" "law"]}
   (sub fabric/Claim)
+  (law "a Claim reads only declared modules, operations, kinds, roles or strata"
+    {:offenders [?claim ?x]
+     :where [(is ?claim :canvas.vocab.claim/Claim)
+             (reads ?claim ?x)
+             (not (is ?x :fukan.common.vocab.code.module/Module))
+             (not (is ?x :fukan.common.vocab.code.operation/Operation))
+             (not (is ?x :fukan.common.vocab.code.kind/Kind))
+             (not (is ?x :canvas.vocab.claim/Role))
+             (not (is ?x :fukan.common.vocab.code.stratum/Stratum))]})
   (law "one Claim per name — a claim id names exactly one Claim anywhere in the declaration"
     {:offenders [?claim]
      :where [(named ?claim ?id)
