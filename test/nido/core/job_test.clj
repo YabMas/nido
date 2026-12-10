@@ -89,6 +89,22 @@
     (is (= (+ 100 100) (:queue-ms row)) "Pending and Starved again after the Hold is queue wait")
     (is (= 500 (+ (:queue-ms row) (:held-ms row) (:running-ms row))) "the figures partition its span")))
 
+(deftest an-exhausted-attempt-leaves-its-job-pending-for-the-next
+  (let [j (step (opened)
+                {:event :admitted :at 200} {:event :attempt-started :at 210 :attempt (attempt 1 210)}
+                {:event :attempt-ended :at 300 :n 1 :outcome {:ended :exited :exit 1} :report {:status :exhausted}})]
+    (is (= :pending (:state j)) "not terminal: the host refusing it says nothing of its work")
+    (is (= [{:from 200 :to 300}] (:admissions j)) "its admission closed, so its budget stops running")
+    (is (= :pending (:ended (first (:attempts j)))))
+    (let [j (step j {:event :admitted :at 500} {:event :attempt-started :at 510 :attempt (attempt 2 510)}
+                  {:event :attempt-ended :at 600 :n 2 :outcome {:ended :exited :exit 0}
+                   :report {:status :completed :output {}}})
+          row (job/accounting-row j {})]
+      (is (= :succeeded (:state j)) "its next Attempt, of the same Job, ends it")
+      (is (= 2 (:attempts row)) "one row, both Attempts in it")
+      (is (= (+ 100 200) (:queue-ms row)) "the backoff is queue wait, not admitted time")
+      (is (= 500 (+ (:queue-ms row) (:held-ms row) (:running-ms row))) "the figures partition its span"))))
+
 (deftest usage-sums-consumption-and-keeps-the-largest-level
   (let [j (step (opened) {:event :admitted :at 200} {:event :cancelled :at 300})
         row (job/accounting-row j {:meters [{:attempt 1 :usage {:cpu-usec {:value 10 :partial false}

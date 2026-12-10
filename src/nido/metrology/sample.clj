@@ -13,7 +13,7 @@
    HIDES where each figure comes from and how its text is parsed: the providers' conversation logs
    — Claude Code's transcripts and its subagents', Codex's rollouts — how a message's usage is told
    apart from a repeat of it, and how long a gap between messages still counts as busy; /proc's stat, loadavg, meminfo,
-   vmstat, diskstats, pressure, file-nr and per-pid io and comm; cgroup v2's memory, cpu, pids, io,
+   vmstat, diskstats, pressure, file-nr and per-pid io, comm and cmdline; cgroup v2's memory, cpu, pids, io,
    pressure, memory.events and cgroup.controllers files; df's, jstat's, psql's and du's output — and which units
    exist, discovered from the cgroup tree at each pass. Every reader is a pure function of the
    roots and captured outputs it is handed, so a fixture tests it; `sample!` alone reads the live
@@ -26,8 +26,7 @@
    [nido.platform.core :as core]
    [nido.platform.enclosure :as enclosure]
    [nido.platform.launch :as launch]
-   [nido.platform.presence :as presence]
-   [nido.platform.process :as proc]))
+   [nido.platform.presence :as presence]))
 
 ;; ── the catalog ──────────────────────────────────────────────────────────────
 
@@ -219,6 +218,10 @@
 
 ;; ── units ────────────────────────────────────────────────────────────────────
 
+(def ^:private class-slices
+  "nido.slice's slices whose cgroups hold every unit under them."
+  #{"nido-jobs.slice" "nido-sessions.slice"})
+
 (defn ^{:malli/schema [:=> [:cat :string] [:map-of :string :string]]}
   unit-census
   "Every nido unit's cgroup under `cgroup-root`, as {unit-name dir}: nido.slice's nido-jobs.slice
@@ -231,7 +234,7 @@
   (into (sorted-map)
         (concat
          (when-let [ns (nido-slice cgroup-root)]
-           (for [slice ["nido-jobs.slice" "nido-sessions.slice"]
+           (for [slice (sort class-slices)
                  :let [d (str ns "/" slice)]
                  :when (fs/directory? d)
                  u (cons d (filter fs/directory? (fs/list-dir d)))]
@@ -389,8 +392,23 @@
   [pg-data]
   (some-> (read-text (str pg-data "/postmaster.pid")) str/split-lines (nth 3 nil) str/trim parse-long))
 
+(defn- cluster-parts
+  "[home id] of the Postgres cluster whose postmaster runs in unit cgroup `dir`, read off the
+   data directory its postmaster was started with (`-D`, in /proc/<pid>/cmdline under
+   `proc-root`), which every cluster nido runs keeps at <nido home>/<home>/<id>/pg-data — home one
+   of state (id: the instance), shared, templates or test-pg (id: the project). nil where no member
+   of the unit was started on a pg-data directory."
+  [dir proc-root]
+  (some (fn [pid]
+          (let [argv (some-> (read-text (str proc-root "/" pid "/cmdline")) (str/split #"\u0000"))
+                d    (second (drop-while #(not= "-D" %) argv))]
+            (when (and d (= "pg-data" (str (fs/file-name d))))
+              (let [id (fs/parent d)]
+                [(str (fs/file-name (fs/parent id))) (str (fs/file-name id))]))))
+        (member-pids dir)))
+
 (defn- pg-login
-  "How `sample!` reads the cluster a :pg scope's owner names — home and id — under nido home
+  "How `sample!` reads the cluster `cluster-parts` names — home and id — under nido home
    `home-dir`: one psql over TCP to 127.0.0.1 at the port the cluster's own postmaster.pid records,
    against the maintenance database postgres, as the :db-user `db-user-by-home` hands for the home,
    never with a password. nil where the home has no :db-user or the cluster no port."
@@ -1143,8 +1161,9 @@
   "Read the live host for one kind of pass — :fast (host and units), :jvm, :pg, :dirs or :agents — as
    {:kind :at :covered :points}: for a :fast pass :covered is every nido unit its complete walk of
    the cgroup tree found; for another the units, clusters or directories it read. A pass it could
-   not read answers {:failed kind :at :why}. A :pg pass reads each cluster nido placed — a :pg
-   scope, its home and id read from the scope's name by `scope-owner` — logging in as the :db-user
+   not read answers {:failed kind :at :why}. A :pg pass reads each cluster whose postmaster runs in a
+   nido unit, its home and id read off the data directory that postmaster was started on
+   (`cluster-parts`) — logging in as the :db-user
    `:db-user-by-home` hands for that home (`pg-login`); it reads no session state. Every tool call
    runs under its tool's limit (`tool-limits`, overridden per tool by `:tool-limits-ms`) and one
    that overruns is killed and costs only the points that call would have read. An :agents pass
@@ -1202,9 +1221,12 @@
 
         :pg
         (let [psql (or (tool "psql") "psql")
-              reads (->> (for [[unit _] (unit-census cgroup-root)
-                               :let [{:keys [kind parts]} (proc/scope-owner unit)]
-                               :when (and (= :pg kind) parts)
+              reads (->> (for [[unit dir] (unit-census cgroup-root)
+                               ;; A class slice holds every cluster under it: each is read as
+                               ;; the unit it runs in, never twice.
+                               :when (not (class-slices unit))
+                               :let [parts (cluster-parts dir proc-root)]
+                               :when parts
                                :let [login (pg-login home parts db-user-by-home psql)]
                                :when login]
                            [unit login])

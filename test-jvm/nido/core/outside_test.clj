@@ -375,6 +375,7 @@
     (rec/reap! (merge {:states (constantly {session-k st})
                        :submit #(do (swap! submitted conj (:command %)) nil)
                        :end! (fn [id] (swap! ends conj id) {:ended true})
+                       :sample (constantly nil)
                        :retry-ms 10 :now (constantly 2000)}
                       opts))
     {:submitted @submitted :ends @ends}))
@@ -385,7 +386,7 @@
                        {:live (constantly {:live #{"e-pg"}})})]
     (is (= ["e-pg"] ends) "its Enclosure is ended, whatever it still holds")
     (is (= [{:command :record-outcome :job "pg" :attempt 1 :outcome :completed
-             :detail {:reason :session-down}}]
+             :detail {:reason :session-down} :measured {:tokens {}}}]
            submitted)
         "and only then is the Job recorded, :completed — succeeded")))
 
@@ -410,7 +411,7 @@
                          {:live (constantly {:live #{}}) :exit-of (fn [k job n] (is (= [session-k "pg" 1] [k job n])) {:exit 3})})]
       (is (= [] ends))
       (is (= [{:command :record-outcome :job "pg" :attempt 1 :outcome :failed
-               :detail {:reason :service-exited} :exit {:code 3}}]
+               :detail {:reason :service-exited} :exit {:code 3} :measured {:tokens {}}}]
              submitted))))
   (testing "with none, gone with no exit written, once its start is past the grace"
     (is (= [{:unrecorded true}]

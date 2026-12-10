@@ -258,31 +258,46 @@
       (doseq [p (mapv submit cs)] (deref p 60000 nil)))
     (io/delete-file stopped-file true)))
 
+(defn- parent-depth
+  "How many owning Jobs' leases lie above `k` in `desired` ({lease-key {:parent …}}): a lease is
+   taken after its parent's, so it nests in it."
+  [desired k]
+  (loop [k k n 0]
+    (if-let [p (and (< n 64) (get-in desired [k :parent]))] (recur p (inc n)) n)))
+
 (defn- machine-port
   "The dispatcher's machine port over the machine's memory gate (platform-admission): `:hold!`
    takes a lease at once or answers that it cannot — once per key, a key already held answering
    held, and nested only in the lease of the Job that owns it, never in another this process holds — and `:sync!` keeps exactly the leases the Jobs
    running now hold, covering the members of each one's Enclosure so what they use is netted off
-   what the lease owes. A lease taken is kept a minute before it is first seen held, while the
+   what the lease owes. A running Job this process holds no lease for — one a core before it
+   admitted, whose lease ended with that core — has one taken for it, nested as `:hold!` nests,
+   so what it uses is on the gate again; where the gate cannot admit it at once, the next sync
+   asks again. A lease taken is kept a minute before it is first seen held, while the
    admission it was taken for commits. Leases end with this process."
   []
   (let [req     #(requiring-resolve %)
         leases  (atom {})
         grace   60000
-        cover-ms 30000]
+        cover-ms 30000
+        ;; Nested only in the lease of the Job that owns it, never in whatever lease this process
+        ;; happens to hold: independent Jobs reserve side by side.
+        take!   (fn [k kind parent]
+                  (let [nest (some-> parent (@leases) :lease :id)
+                        r ((req 'nido.platform.admission/try-admit!) kind
+                           (cond-> {:nest? false} nest (assoc :nested-in nest)))]
+                    (when-not (or (:starved r) (:refused r))
+                      (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}))
+                    r))]
     {:hold! (fn [k kind & [parent]]
               (if (contains? @leases k)
                 ;; Dispatched again before its admission was published: the lease it took holds.
                 true
-                ;; Nested only in the lease of the Job that owns it, never in whatever lease this
-                ;; process happens to hold: independent Jobs reserve side by side.
-                (let [nest (some-> parent (@leases) :lease :id)
-                      r ((req 'nido.platform.admission/try-admit!) kind
-                         (cond-> {:nest? false} nest (assoc :nested-in nest)))]
+                (let [r (take! k kind parent)]
                   (cond
                     (:starved r) false
                     (:refused r) (do (log "no measured cost for" kind "- its Jobs are not gated on memory") true)
-                    :else        (do (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}) true)))))
+                    :else        true))))
      :sync! (fn [desired]
               (let [now (System/currentTimeMillis)]
                 (doseq [[k {:keys [lease at seen?]}] @leases
@@ -290,6 +305,11 @@
                   (swap! leases dissoc k)
                   (try ((req 'nido.platform.admission/release!) lease)
                        (catch Throwable t (log "releasing a memory lease failed:" (.getMessage t)))))
+                (doseq [k (sort-by #(parent-depth desired %) (keys desired))
+                        :let [{:keys [kind parent]} (get desired k)]
+                        :when (not (contains? @leases k))]
+                  (try (take! k kind parent)
+                       (catch Throwable t (log "taking a running Job's memory lease failed:" (.getMessage t)))))
                 (doseq [[k {:keys [enclosure]}] desired
                         :let [{:keys [lease covered-at]} (get @leases k)]
                         :when lease]

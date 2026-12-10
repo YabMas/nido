@@ -117,7 +117,9 @@
 (Kind Attempt
   "One execution of a Job: its number, its Enclosure, what it is bound to, when it started, its
    executor state (an agent's conversation, which a later Attempt may continue), and — only once
-   it has ended — when and how. A live Attempt carries neither; an ended one carries both, and,
+   it has ended — when and how, how being the state its end moved the Job to (:pending for one the
+   host refused resources to, whose Job waits for its next). A live Attempt carries neither; an
+   ended one carries both, and,
    where its process's end was observed, :exit — the code it exited with, or :unrecorded where it
    went with none written (a SIGKILL or an out-of-memory kill), as platform-launch's exit-of reads
    a service Attempt's."
@@ -129,7 +131,7 @@
     [:n :int] [:enclosure :string] [:bound Binding] [:started-at :int]
     [:executor-state {:optional true} :map]
     [:ended-at :int]
-    [:ended [:enum :succeeded :failed :aborted :cancelled :held]]
+    [:ended [:enum :succeeded :failed :aborted :cancelled :held :pending]]
     [:exit {:optional true} [:or [:map {:closed true} [:code :int]]
                                  [:map {:closed true} [:unrecorded [:= true]]]]]]])
 

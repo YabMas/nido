@@ -13,8 +13,8 @@
        across every workstream, in the order the wakes became owed
      - once the last `:max-failures` conductor jobs failed, a stop ask is raised to the person;
        nothing wakes that conductor until the person answers it, a person's input included
-     - a conductor job the host refused resources to (`d/exhausted?`) is no failure: it defers
-       the next wake by a doubling backoff and raises nothing
+     - a conductor job the host refused resources to (`d/exhausted?`) is no failure: it stays
+       open, admitted to its next Attempt only after a doubling backoff, and raises nothing
      - a unit whose session is not what it should be gets a provisioning attempt recorded, which
        core-provision then makes
      - a watch whose condition the core decides — over its workstream's state, another
@@ -248,18 +248,24 @@
   [ws t]
   (str ws "/" (:id t) "/" (count (get-in t [:machine :admissions]))))
 
+(declare parent-lease-key)
+
 (defn- machine-held
-  "{lease-key {:kind :enclosure}} — the machine-scope Requests every admitted, running Job of
-   `states` holds now, with the Enclosure its Attempt's record names once committed, whose members
-   the lease covers. What the machine port keeps leased; every other lease it holds it releases."
+  "{lease-key {:kind :parent :enclosure}} — the machine-scope Requests every admitted, running Job
+   of `states` holds now, with the lease key of the Job owning it (`parent-lease-key`), where one
+   does, and the Enclosure its Attempt's record names once committed, whose members the lease
+   covers. What the machine port keeps leased — taking again one it does not hold, a Job admitted
+   by a core before this one — and every other lease it holds it releases."
   [states]
   (into {}
         (for [[ws {:keys [state]}] states
               t (vals (:jobs state))
               :when (= :running (get-in t [:machine :state]))
               r (get-in t [:machine :requests])
-              :when (machine-scope? r)]
+              :when (machine-scope? r)
+              :let [parent (parent-lease-key states ws t)]]
           [(lease-key ws t) (cond-> {:kind (:kind r :agent-run)}
+                              parent                  (assoc :parent parent)
                               (d/attempt-recorded? t) (assoc :enclosure (get-in t [:launch :enclosure])))])))
 
 (defn- parent-lease-key
@@ -301,7 +307,9 @@
   (let [waiting (sort-by (juxt #(get-in % [1 :machine :opened-at]) first #(get-in % [1 :id]))
                          (for [[ws {:keys [state]}] states
                                t (vals (:jobs state))
-                               :when (#{:pending :starved} (get-in t [:machine :state]))]
+                               :when (#{:pending :starved} (get-in t [:machine :state]))
+                               ;; A Dispose Job waits out its backoff unadmitted, holding no lease.
+                               :when (not (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? state now)))]
                            [ws t]))]
     (concat
      (loop [[[ws t] & more] waiting, held (held-of states), out []]
@@ -1074,8 +1082,9 @@
      :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key kind
                     parent-lease-key]) -> whether the machine's gate leased it at once, nested in
                     the parent's lease where one is named, :sync! (fn [{lease-key
-                    {:kind :enclosure}}]) keep exactly those leases, covering each one's Enclosure
-                    members}; absent, a machine-scope Request always fits
+                    {:kind :parent :enclosure}}]) keep exactly those leases, taking any it does
+                    not hold, covering each one's Enclosure members}; absent, a machine-scope
+                    Request always fits
    Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every
    workstream not closed the same way."
   [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine]

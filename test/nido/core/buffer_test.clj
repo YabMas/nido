@@ -72,42 +72,61 @@
     (is (= [:raise-conductor-stop] (map (comp :command :command) (b/decisions opts "ws" s 9)))
         "nothing wakes the conductor again: the person is asked instead")))
 
-(defn- exhausted-conductor-turns [n at]
-  (state-after (concat [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-                        {:command :start-job :job "t" :unit "u" :spec spec}
-                        {:command :record-outcome :job "t" :outcome :completed}]
-                       (mapcat (fn [i] (let [k (str "k" i)]
-                                         [{:command :start-job :job k :unit nil :spec spec :hears :inbox}
-                                          {:command :record-outcome :job k :outcome :failed
-                                           :detail {:reason :resource-exhausted :at at}}]))
-                               (range n)))))
+(defn- exhausted-conductor-turns
+  "One Dispose Job k whose first `n` Attempts the host refused, the first admitted at `at` and each
+   later one as its backoff ends: [state, when the last was refused]."
+  [n at]
+  (loop [s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
+                         {:command :start-job :job "t" :unit "u" :spec spec}
+                         {:command :record-outcome :job "t" :outcome :completed}
+                         {:command :start-job :job "k" :unit nil :spec spec :hears :inbox :now at}])
+         i 0 now at]
+    (if (= i n)
+      [s now]
+      (let [s (state-after-from s [{:command :admit-job :job "k" :now now}
+                                   {:command :record-outcome :job "k" :outcome :failed :now now
+                                    :detail {:reason :resource-exhausted :at now}}])]
+        (if (= (inc i) n)
+          [s now]
+          (recur s (inc i) (:conductor-retry-at s)))))))
 
 (deftest a-conductor-the-host-refuses-backs-off-and-is-not-stopped
-  (let [at 1000000
-        s  (exhausted-conductor-turns 3 at)]
+  (let [[s at] (exhausted-conductor-turns 3 1000000)
+        k      (get-in s [:jobs "k"])]
     (is (= 0 (:conductor-failures s)) "a refused run is not the conductor failing")
     (is (= 3 (:conductor-exhaustions s)))
     (is (= (+ at (d/exhaustion-backoff-ms 3)) (:conductor-retry-at s)))
     (is (seq (:inbox s)) "what it heard is back in the inbox")
+    (is (= [:running :pending 4 3] [(:status k) (get-in k [:machine :state]) (:attempt k)
+                                    (count (get-in k [:machine :attempts]))])
+        "its Job stays open, Pending its fourth Attempt: no new Job, no AccountingRow yet")
     (is (empty? (filter #(= :raise-conductor-stop (get-in % [:command :command]))
                         (b/decisions opts "ws" s 9)))
         "no stop ask: the person is not asked about the host's limits")
-    (let [states {"ws" {:state s :pos 9}}]
-      (testing "no wake before the retry time, a person's input included"
-        (is (empty? (b/wakes (assoc opts :now (dec (:conductor-retry-at s))) states ["ws"])))
-        (is (empty? (b/wakes (assoc opts :now (dec (:conductor-retry-at s)))
+    (let [states {"ws" {:state s :pos 9}}
+          retry  (:conductor-retry-at s)
+          admits (fn [now] (map (comp :command :command) (remove nil? (#'b/dispatch states now (constantly true)))))]
+      (testing "no wake and no admission before the retry time, a person's input included"
+        (is (empty? (b/wakes (assoc opts :now (dec retry)) states ["ws"])))
+        (is (empty? (b/wakes (assoc opts :now (dec retry))
                              {"ws" {:state (state-after-from s [{:command :post-chat :message "m" :text "hi"}]) :pos 10}}
-                             ["ws"]))))
-      (testing "the wake once it has come"
-        (is (= ["conductor-9"] (map (comp :job :command) (b/wakes (assoc opts :now (:conductor-retry-at s)) states ["ws"])))))
+                             ["ws"])))
+        (is (empty? (admits (dec retry))))
+        (is (= :conductor-backing-off (refusal* s {:command :admit-job :job "k" :now (dec retry)}))))
+      (testing "once it has come, the same Job is admitted to its next Attempt, not a new one woken"
+        (is (empty? (b/wakes (assoc opts :now retry) states ["ws"])))
+        (is (= [:admit-job] (admits retry)))
+        (let [s2 (state-after-from s [{:command :admit-job :job "k" :now retry}])]
+          (is (empty? (:inbox s2)) "it hears again what it heard")
+          (is (= 4 (count (get-in s2 [:jobs "k" :machine :attempts]))))))
       (testing "the rules' loop is told when to look again"
-        (is (= 1001 (b/next-retry-in states (- (:conductor-retry-at s) 1000))))
-        (is (nil? (b/next-retry-in states (:conductor-retry-at s))))))))
+        (is (= 1001 (b/next-retry-in states (- retry 1000))))
+        (is (nil? (b/next-retry-in states retry)))))))
 
-(deftest a-backoff-that-ends-while-the-wakes-are-decided-still-wakes
+(deftest a-backoff-that-ends-while-the-wakes-are-decided-still-admits
   ;; The retry time passes after `wakes` read the clock and before the loop computes its wait: the
   ;; loop must still look again, not block on an empty queue until an unrelated commit.
-  (let [s (exhausted-conductor-turns 1 (+ (- (System/currentTimeMillis) (d/exhaustion-backoff-ms 1)) 50))
+  (let [[s] (exhausted-conductor-turns 1 (+ (- (System/currentTimeMillis) (d/exhaustion-backoff-ms 1)) 50))
         submitted (atom [])
         orig b/wakes]
     (with-redefs [b/wakes (fn [& args] (let [r (doall (apply orig args))] (Thread/sleep 200) r))]
@@ -115,8 +134,8 @@
         (try
           (b/changed! buf [{:ws "ws" :state s :pos 9}])
           (Thread/sleep 800)
-          (is (some #(= :start-job (get-in % [:command :command])) @submitted)
-              "the conductor is woken once its retry time has come")
+          (is (some #(= [:admit-job "k"] ((juxt :command :job) (:command %))) @submitted)
+              "the conductor's Job is admitted to its next Attempt once its retry time has come")
           (finally (b/stop! buf)))))))
 
 (deftest the-backoff-doubles-to-a-ceiling
@@ -124,9 +143,10 @@
          (map d/exhaustion-backoff-ms [1 2 3 4 5 6 20]))))
 
 (deftest a-conductor-turn-that-completes-clears-the-backoff
-  (let [s (state-after-from (exhausted-conductor-turns 2 5)
-                            [{:command :start-job :job "ok" :unit nil :spec spec :hears :inbox}
-                             {:command :record-outcome :job "ok" :outcome :completed}])]
+  (let [[s0] (exhausted-conductor-turns 2 5)
+        s (state-after-from s0 [{:command :admit-job :job "k" :now (:conductor-retry-at s0)}
+                                {:command :record-outcome :job "k" :outcome :completed :now (:conductor-retry-at s0)}])]
+    (is (= :completed (get-in s [:jobs "k" :status])) "the Job it kept open ends with its last Attempt")
     (is (= [0 0 nil] ((juxt :conductor-failures :conductor-exhaustions :conductor-retry-at) s)))))
 
 (deftest a-unit-owes-its-session-before-its-first-turn

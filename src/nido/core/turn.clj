@@ -6,10 +6,11 @@
    An executor is a map of these functions, and nothing above this namespace names a provider:
      :launch    (fn [attempt] -> {:argv [...] :env {...} :files {abs-path content}
                                   :executor-state {...}})
-                what to start for `attempt`, which is {:job-dir :dir :attempt :spec :resolution
-                :resolved-call}: :dir is the Attempt's own directory for the executor's files, kept
-                under :job-dir beside its Job's other Attempts, and an Attempt past the first
-                resumes the Job with :resolution. :executor-state — an agent's conversation — is
+                what to start for `attempt`, which is {:job-dir :dir :attempt :spec :fresh?
+                :resolution :resolved-call}: :dir is the Attempt's own directory for the executor's
+                files, kept under :job-dir beside its Job's other Attempts, and an Attempt past the
+                first resumes the Job with :resolution — but one marked :fresh?, following an
+                Attempt the host refused resources to, starts the Job over as a first does. :executor-state — an agent's conversation — is
                 committed on the Attempt's record before its process starts.
      :outcome   (fn [{:dir :stdout}] -> outcome or nil)
                 the one outcome a finished Attempt's output carries, or nil when it carries none
@@ -278,6 +279,7 @@
               deadline-ms (or (:deadline-ms spec) default-deadline-ms)
               {:keys [argv env files executor-state]}
               ((:launch executor) {:job-dir (str jdir) :dir (str dir) :attempt n :spec spec
+                                   :fresh? (= n (:fresh t))
                                    :resolution (:resolution t) :resolved-call (:resolved-call t)
                                    :previous-stdout (previous-stdout ws job jdir n)})
               _   (doseq [[path content] files] (io/make-parents (io/file path)) (spit (io/file path) content))

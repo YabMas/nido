@@ -14,7 +14,8 @@
      :admitted         — every Request fit; opens an Admission
      :attempt-started  — :attempt, an Attempt value
      :attempt-ended    — :n, :outcome (the launcher's Outcome), :report (what its executor
-                         reported: {:status :completed :output …}, {:status :asked} or
+                         reported: {:status :completed :output …}, {:status :asked},
+                         {:status :exhausted} — the host refused it resources — or
                          {:status :failed}) and, optionally, :exit — how its process's end was
                          observed where no launcher awaited it ({:code n}, or {:unrecorded true}
                          for one gone with no exit written), as the reaper reads a service's
@@ -22,7 +23,8 @@
      :expired          — :clock, a Job clock `expired` answered
      :cancelled        — its owner ended, or a person cancelled it
    An :attempt-ended event is where a launch Outcome becomes a JobState: exited 0 with a completed
-   report and an output moves the Job to :succeeded; an asked report Holds it; a clock Outcome
+   report and an output moves the Job to :succeeded; an asked report Holds it; an exhausted report
+   makes it Pending again, its admission closed, to wait for its next Attempt; a clock Outcome
    aborts it; an on-request Outcome cancels it; every other end fails it.
 
    HIDES the transition table, the fit computation, the measured Request and how an AccountingRow
@@ -79,6 +81,7 @@
     :exited (cond
               (and (zero? exit) (= :completed (:status report)) (contains? report :output)) :succeeded
               (= :asked (:status report)) :held
+              (= :exhausted (:status report)) :pending
               :else :failed)
     :failed))
 
@@ -118,6 +121,8 @@
                                :succeeded (-> job (to-terminal :succeeded at) (assoc :output (:output report)))
                                :held (-> job (assoc :state :held) (update :admissions close-admission at)
                                          (open-wait :held at))
+                               :pending (-> job (assoc :state :pending) (update :admissions close-admission at)
+                                            (open-wait :queued at))
                                (to-terminal job to at)))))
         :held (if (#{:running :pending :starved} state)
                 (-> job (assoc :state :held) (update :admissions close-admission at) (open-wait :held at))

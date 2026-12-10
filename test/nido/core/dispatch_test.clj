@@ -198,6 +198,36 @@
     (is (= [{:nest? false} {:nest? false :nested-in "L1"}] @calls)
         "one lease for k1, and k2 nested in k1's alone")))
 
+(deftest the-machine-port-takes-a-lease-for-a-running-job-it-holds-none-for
+  ;; A core restarted under Jobs whose Launchers survive: they are admitted, so dispatch never asks
+  ;; :hold! for them, and their leases ended with the old core.
+  (let [ws    (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own   {:kind :workstream :id "p/ws-1"}
+        s     (-> ws
+                  (step! {:command :open-job :job "p" :type :review :owner own :budget-ms 60000 :spec {} :now 100})
+                  (step! {:command :admit-job :job "p" :now 110})
+                  (step! {:command :open-job :job "c" :type :review-judge :owner {:kind :job :id "p"}
+                          :budget-ms 60000 :spec {} :now 120})
+                  (step! {:command :admit-job :job "c" :now 130}))
+        desired (#'b/machine-held {"p/ws-1" {:state s}})
+        calls (atom [])
+        starve? (atom true)
+        port  (#'nido.core.release/machine-port)]
+    (is (= {"p/ws-1/p/1" {:kind :agent-run} "p/ws-1/c/1" {:kind :agent-run :parent "p/ws-1/p/1"}} desired)
+        "each running Job's lease, with the lease of the Job owning it")
+    (with-redefs [nido.platform.admission/try-admit!
+                  (fn [_ opts] (swap! calls conj opts)
+                    (if @starve? {:starved "full"} {:id (str "L" (count @calls))}))]
+      ((:sync! port) desired)
+      (is (= 2 (count @calls)) "the gate is asked for both")
+      (reset! calls [])
+      (reset! starve? false)
+      ((:sync! port) desired)
+      (is (= [{:nest? false} {:nest? false :nested-in "L1"}] @calls)
+          "a starved one is asked again at the next sync; the owner's first, the child nested in it")
+      ((:sync! port) desired)
+      (is (= 2 (count @calls)) "a lease held is not taken twice"))))
+
 (deftest a-job-waiting-on-memory-is-asked-for-again-on-a-timer
   (is (#'b/memory-waiting? {"work:p/a" {:state (fire "a" 100 nil)}}))
   (is (not (#'b/memory-waiting? {})))

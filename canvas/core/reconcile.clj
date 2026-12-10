@@ -5,6 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.platform.launch :as launch]
             [canvas.platform.enclosure :as enclosure]
+            [canvas.core.turn :as turn]
             [fukan.common.typing.malli]))
 
 (Module core-reconcile
@@ -47,15 +48,18 @@
     {:signature [:=> [:catn [:launcher :map]] [:maybe :boolean]]})
   (Operation reap!
     "One reaper pass over committed state: cancel the client Jobs whose opener is gone before any
-     Attempt of theirs is recorded, terminate the Jobs whose Launcher is gone, end the
-     session service Jobs a down of whose Session is committed since they were opened (:succeeded,
+     Attempt of theirs is recorded, terminate the Jobs whose Launcher is gone — classified as
+     resource-exhausted on the refusal evidence their run directory kept, as a watched end is, and
+     metered from the usage kept there where no pass sampled them — end the session service Jobs a down of whose Session is committed since they were opened (:succeeded,
      once end! confirms their Enclosure ended) or, while none is, whose Enclosure a members reading
-     answers empty (:failed), end the Enclosures whose Owner is terminal or gone and a downed
+     answers empty (:failed), cancel one whose Attempt was never recorded once such a down is
+     committed, end the Enclosures whose Owner is terminal or gone and a downed
      Session's chat Enclosure, and remove the on-disk state such an Owner held once its Enclosures
      are ended; each end submitted as a command. It returns only once the pass has completed as
      reap-converges states."
     {:signature [:=> [:catn [:opts :map]] :nil]
-     :delegates [enclosure/live enclosure/members enclosure/end! enclosure/sample launch/exit-of launch/call!]})
+     :delegates [enclosure/live enclosure/members enclosure/end! enclosure/sample launch/exit-of
+                 launch/kept-record launch/call! turn/classify-exhaustion]})
   (Operation start
     "Start a reconciler converging on events, resyncing at most once a minute."
     {:signature [:=> [:catn [:opts :map]] :map]})

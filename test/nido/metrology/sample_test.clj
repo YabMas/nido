@@ -7,8 +7,7 @@
    [clojure.set :as set]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.metrology.sample :as sut]
-   [nido.platform.process :as proc]))
+   [nido.metrology.sample :as sut]))
 
 (def ^:private fx "test/fixtures/metrology")
 (def ^:private proc-root (str fx "/proc"))
@@ -264,32 +263,43 @@
       (finally (fs/delete-tree tmp)))))
 
 (defn- pg-fixture!
-  "A cgroup root holding one :pg scope per home, named as nido names them, and a nido home whose
-   clusters' postmaster.pid record ports 6001.. — answers [cgroup-root home {home unit}]."
+  "A cgroup root holding one session Enclosure's slice per home, named as the systemd driver names
+   them, each with a postmaster started on that home's cluster in a scope inside it, a /proc root
+   giving each postmaster's argv, and a nido home whose clusters' postmaster.pid record ports
+   6001.. — answers [cgroup-root home {home unit} proc-root]."
   [tmp]
-  (let [cg (str tmp "/cgroup") home (str tmp "/home")
+  (let [cg (str tmp "/cgroup") home (str tmp "/home") procs (str tmp "/proc")
         homes [["state" "brian--a"] ["shared" "brian"] ["templates" "brian"] ["test-pg" "brian"]]]
     [cg home
      (into {} (map-indexed
                (fn [i [h id]]
-                 (let [unit (proc/scope-name {:kind :pg :parts [h id]})
-                       d (fs/path cg "user.slice/user-1000.slice/user@1000.service/nido.slice/nido-sessions.slice" unit)]
+                 (let [unit (format "nido-sessions-operator-o_%016x.slice" i)
+                       pid  (+ 4000 i)
+                       data (str (fs/path home h id "pg-data"))
+                       d (fs/path cg "user.slice/user-1000.slice/user@1000.service/nido.slice/nido-sessions.slice"
+                                  unit "nido-in-0.scope")]
                    (fs/create-dirs d)
-                   (fs/create-dirs (fs/path home h id "pg-data"))
-                   (spit (str (fs/path home h id "pg-data" "postmaster.pid"))
-                         (str "4242\n" home "/" h "/" id "/pg-data\n1796000000\n" (+ 6001 i) "\n/tmp\n127.0.0.1\n"))
+                   (spit (str (fs/path d "cgroup.procs")) (str pid "\n"))
+                   (fs/create-dirs (fs/path procs (str pid)))
+                   (spit (str (fs/path procs (str pid) "cmdline"))
+                         (str/join "\u0000" ["/usr/lib/postgresql/16/bin/postgres" "-D" data "-p" (str (+ 6001 i)) ""]))
+                   (fs/create-dirs data)
+                   (spit (str (fs/path data "postmaster.pid"))
+                         (str "4242\n" data "\n1796000000\n" (+ 6001 i) "\n/tmp\n127.0.0.1\n"))
                    [h unit]))
-               homes))]))
+               homes))
+     procs]))
 
 (deftest a-pg-pass-logs-in-to-each-cluster-as-its-homes-db-user
   (let [tmp (str (fs/create-temp-dir)) calls (atom [])]
     (try
-      (let [[cg home units] (pg-fixture! tmp)
+      (let [[cg home units procs] (pg-fixture! tmp)
             users {"state" "u-state" "shared" "u-shared" "templates" "u-templates" "test-pg" "u-test"}]
         (with-redefs [sut/tool (constantly "psql")
                       sut/run (answering calls [[#"^psql " (recorded "psql-test-pg.txt")]])]
-          (let [r (sut/sample! :pg {:cgroup-root cg :home home :db-user-by-home users})]
-            (is (= (set (vals units)) (:covered r)) "each of the four homes, test-pg's included")
+          (let [r (sut/sample! :pg {:cgroup-root cg :proc-root procs :home home :db-user-by-home users})]
+            (is (= (set (vals units)) (:covered r))
+                "each of the four homes, test-pg's included, under the Enclosure its postmaster runs in — never also under the class slice above it")
             (is (= 6 (v (:points r) (units "test-pg") :pg/connections)))
             (doseq [[i h] (map-indexed vector ["state" "shared" "templates" "test-pg"])
                     :let [{:keys [argv env]} (some #(when (some #{(str (+ 6001 i))} (:argv %)) %) @calls)]]
@@ -303,7 +313,7 @@
         (reset! calls [])
         (with-redefs [sut/tool (constantly "psql")
                       sut/run (answering calls [[#"^psql " ""]])]
-          (let [r (sut/sample! :pg {:cgroup-root cg :home home :db-user-by-home {"shared" "user"}})]
+          (let [r (sut/sample! :pg {:cgroup-root cg :proc-root procs :home home :db-user-by-home {"shared" "user"}})]
             (is (= [(units "shared")] (vec (:covered r))) "a home with no :db-user is not logged in to")
             (is (= 1 (count @calls))))))
       (finally (fs/delete-tree tmp)))))
@@ -436,13 +446,13 @@
 (deftest a-hung-psql-costs-only-its-clusters-points
   (let [tmp (str (fs/create-temp-dir))]
     (try
-      (let [[cg home units] (pg-fixture! tmp)
+      (let [[cg home units procs] (pg-fixture! tmp)
             ;; port 6002 is the shared home's cluster (pg-fixture! numbers them in home order)
             psql (fixture-tool! tmp "psql"
                                 (str "[ \"$4\" = 6002 ] && exec sleep 30\n"
                                      "cat " (fs/absolutize (str fx "/psql-test-pg.txt"))))]
         (with-redefs [sut/tool (fn [n] (when (= "psql" n) psql))]
-          (let [[r ms] (elapsed-ms #(sut/sample! :pg {:cgroup-root cg :home home
+          (let [[r ms] (elapsed-ms #(sut/sample! :pg {:cgroup-root cg :proc-root procs :home home
                                                       :db-user-by-home (zipmap (keys units) (repeat "user"))
                                                       :tool-limits-ms {"psql" 1000}}))]
             (is (< ms 3000))

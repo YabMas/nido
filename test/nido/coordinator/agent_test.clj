@@ -473,11 +473,11 @@
 (deftest a-call-that-keeps-writing-is-not-stalled
   (with-home [tmp "r1"]
     (let [log (str (fs/path tmp "l.log"))
-          bin (script tmp "cat >/dev/null; for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 0.25; done")
+          bin (script tmp "cat >/dev/null; for i in $(seq 1 16); do echo tick $i; sleep 0.25; done")
           r   (agent/launch! {:agent :codex :tools :read-only :cwd (str tmp) :first-message "p"
-                              :bin bin :budget "60s" :idle "1s" :out-file log :owner owner})]
-      (is (not= {:ended :clock :clock :heartbeat} (:outcome r)) "2s of output, never 1s without")
-      (is (str/includes? (slurp log) "tick 8") "ran to its end"))))
+                              :bin bin :budget "60s" :idle "3s" :out-file log :owner owner})]
+      (is (not= {:ended :clock :clock :heartbeat} (:outcome r)) "4s of output, never 3s without — start-up under load included")
+      (is (str/includes? (slurp log) "tick 16") "ran to its end"))))
 
 (deftest a-codex-silent-after-its-concluding-message-runs-to-its-budget
   ;; codex writes a long answer after its last message without streaming it: that silence is

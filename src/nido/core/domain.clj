@@ -751,6 +751,9 @@
 (defmethod evolve :job-admitted [state {:keys [job at]}]
   (let [t (get-in state [:jobs job])]
     (-> state
+        ;; A Dispose Job admitted to a later Attempt hears again what it heard: out of the inbox.
+        (cond-> (and (conductor-job? t) (seq (get-in t [:machine :attempts])))
+          (update :inbox #(apply dissoc % (keys (:hears t)))))
         (update-in [:jobs job] starved-ended at)
         (move-in job {:event :admitted :at at})
         (move-in job {:event :attempt-started :at at
@@ -808,8 +811,21 @@
       ;; A client Job is heard by nobody here: its opener awaits it.
       (and (conductor-job? t) disposed?)       conductor-settled
       (and (conductor-job? t) (not disposed?)) (update :inbox merge hears)
-      (and (conductor-job? t) (not disposed?) (exhausted? detail))       (conductor-exhausted detail)
-      (and (conductor-job? t) (not disposed?) (not (exhausted? detail))) (update :conductor-failures inc))))
+      (and (conductor-job? t) (not disposed?)) (update :conductor-failures inc))))
+
+(defmethod evolve :job-exhausted [state {:keys [job detail at]}]
+  ;; A Dispose Job's Attempt the host refused resources to: that Attempt ends and the Job stays
+  ;; open, Pending, for its next one — admitted once the backoff it sets is over, and started
+  ;; afresh (`:fresh`), since the refused Attempt may have left nothing to resume. What it heard is
+  ;; in the inbox again until that admission; it is no conductor failure.
+  (let [{:keys [attempt hears] :as t} (get-in state [:jobs job])]
+    (-> state
+        (update-in [:jobs job] #(-> % (assoc :exited attempt :attempt (inc attempt) :fresh (inc attempt)
+                                             :detail detail)
+                                    (move {:event :attempt-ended :at at :n attempt
+                                           :outcome {:ended :exited :exit 1} :report {:status :exhausted}})))
+        (update :inbox merge hears)
+        (conductor-exhausted (cond-> detail (nil? (:at detail)) (assoc :at at))))))
 
 (defmethod evolve :attempt-recorded [state {:keys [job attempt enclosure bound executor-state at]}]
   ;; The Attempt's record, committed through the launcher's recorder port before its process
@@ -1791,6 +1807,10 @@
                 now (assoc :at now)))
       (= outcome :asked)
       (accept (cond-> {:event :job-asked :job job :call call} now (assoc :at now)))
+      ;; A Dispose Attempt the host refused resources to ends that Attempt, not its Job: the Job
+      ;; waits out the backoff for its next one [an-exhausted-conductor-backs-off].
+      (and (= :failed outcome) (conductor-job? t) (exhausted? detail))
+      (accept (cond-> {:event :job-exhausted :job job :detail detail} now (assoc :at now)))
       (#{:completed :failed :cancelled} outcome)
       (let [ended (cond-> {:event :job-ended :job job :outcome outcome}
                     now              (assoc :at now)
@@ -1882,6 +1902,9 @@
   (let [[_ why] (waiting-job state job)]
     (cond why        why
           (nil? now) (refuse :admission-needs-a-clock)
+          (and (conductor-job? (get-in state [:jobs job]))
+               (some-> (:conductor-retry-at state) (> now)))
+          (refuse :conductor-backing-off :job job :until (:conductor-retry-at state))
           :else      (accept {:event :job-admitted :job job :at now}))))
 
 (defmethod decide :starve-job [state {:keys [job now]}]

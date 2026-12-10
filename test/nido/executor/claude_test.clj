@@ -175,6 +175,22 @@
         (is (str/includes? p "toolu_01EjtRm65T17YPeFTr218aSd")))
       (finally (fs/delete-tree tdir)))))
 
+(deftest a-fresh-attempt-starts-a-new-conversation
+  ;; It follows an Attempt the host refused, whose conversation may never have begun: nothing to
+  ;; resume, and nothing read from the Job's directory.
+  (let [tdir (str (fs/create-temp-dir))]
+    (try
+      (let [{:keys [argv files executor-state]}
+            ((:launch (claude/executor {:src "/src"}))
+             {:job-dir tdir :dir (str (fs/path tdir "attempt-2")) :attempt 2 :fresh? true
+              :spec {:instructions "go"}})
+            sid (:conversation executor-state)]
+        (is (= ["--session-id" sid] (take 2 (drop (.indexOf ^java.util.List argv "--session-id") argv))))
+        (is (not-any? #{"--resume"} argv))
+        (is (= "go" (last argv)) "prompted with its instructions, as a first Attempt is")
+        (is (= sid (get files (str (fs/path tdir "claude-session-id")))) "the new conversation is the Job's"))
+      (finally (fs/delete-tree tdir)))))
+
 (defn- alive? [pid] (zero? (.waitFor (.start (ProcessBuilder. ^java.util.List ["kill" "-0" (str pid)])))))
 
 (deftest a-run-ends-with-its-background-tasks-at-its-deferral

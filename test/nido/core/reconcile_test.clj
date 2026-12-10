@@ -83,3 +83,56 @@
         (reconcile/reap! {:states (constantly {"p/ws" opened}) :submit #(swap! submitted conj %)
                           :alive? (constantly true) :live (constantly {:live #{}}) :retry-ms 1})
         (is (empty? @submitted))))))
+
+(deftest a-reaped-attempt-is-classified-and-metered-from-what-its-launcher-kept
+  (let [submitted (atom [])
+        reads     (atom [])
+        kept      {:stderr "fork: retry: Resource temporarily unavailable\n" :forks-refused 2
+                   :usage {:cpu-usec {:value 7 :partial false}}}]
+    (reconcile/reap! {:states   (constantly {"p/ws" (launched)})
+                      :submit   (fn [e] (swap! submitted conj e) nil)
+                      :alive?   (constantly false)
+                      :live     (constantly {:live #{}})
+                      :sample   (fn [_] (throw (ex-info "its process is gone" {})))
+                      :kept     (fn [id n] (swap! reads conj [id n]) kept)
+                      :now      (constantly 5000)
+                      :retry-ms 1})
+    (is (= [["p/ws/j" 1]] @reads) "read under the launch id its executor started it with")
+    (let [{:keys [command]} (first @submitted)]
+      (is (= :failed (:outcome command)))
+      (is (= {:reason :resource-exhausted :at 5000 :was {:reason :launcher-gone} :pid-refusals 2}
+             (dissoc (:detail command) :message))
+          "the host's refusal, kept in its run directory, classifies it as a watched end would")
+      (is (= {:cpu-usec {:value 7 :partial false}} (get-in command [:measured :usage]))
+          "the usage its launcher kept, no pass having sampled it")
+      (let [[s' _ refused] (d/step (launched) (assoc command :now 5000))]
+        (is (nil? refused))
+        (is (= :failed (get-in s' [:jobs "j" :status])))))
+    (testing "nothing kept of it: an ordinary launcher-gone failure"
+      (reset! submitted [])
+      (reconcile/reap! {:states (constantly {"p/ws" (launched)}) :submit #(swap! submitted conj %)
+                        :alive? (constantly false) :live (constantly {:live #{}})
+                        :kept (fn [_ _] {:usage {}}) :retry-ms 1})
+      (is (= {:reason :launcher-gone} (get-in (first @submitted) [:command :detail]))))))
+
+(def ^:private session-k "session:nido/inst-1")
+
+(deftest a-service-job-whose-attempt-was-never-recorded-is-cancelled-once-its-session-is-down
+  (let [opened (-> d/empty-state
+                   (step! {:command :open-session :session {:id session-k :project "nido" :instance-id "inst-1"}})
+                   (step! {:command :open-job :job "pg" :type :service/pg :owner {:kind :session :id session-k}
+                           :spec {} :now 1000}))
+        reap   (fn [st] (let [submitted (atom [])]
+                          (reconcile/reap! {:states (constantly {session-k st}) :submit #(swap! submitted conj %)
+                                            :alive? (constantly false) :live (constantly {:live #{}}) :retry-ms 1})
+                          @submitted))]
+    (is (empty? (reap opened)) "while its Session is up, its starter may still record it")
+    (let [down (step! opened {:command :commit-session-down :now 2000})
+          [{:keys [key command]} :as all] (reap down)]
+      (is (= 1 (count all)))
+      (is (= [(str "outcome/" session-k "/pg/1") :record-outcome :cancelled :session-down]
+             [key (:command command) (:outcome command) (get-in command [:detail :reason])]))
+      (let [[s' _ refused] (d/step down (assoc command :now 2100))]
+        (is (nil? refused) "the core takes it")
+        (is (= :cancelled (get-in s' [:jobs "pg" :status])) "its one terminal state")
+        (is (empty? (reap s')) "and nothing more is owed")))))

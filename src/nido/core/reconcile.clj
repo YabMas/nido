@@ -14,6 +14,7 @@
    A reconciler converges on events and resyncs at most once a `:resync-ms` (default a minute),
    so a fact an event delivers is never polled for. Idle, its thread blocks."
   (:require [nido.core.domain :as d]
+            [nido.core.turn :as turn]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch])
   (:import [java.lang ProcessHandle]
@@ -67,21 +68,33 @@
   "A Job's statuses once it has ended: nothing of it runs and nothing resumes it."
   #{:completed :failed :cancelled})
 
+(defn- launch-id
+  "The launch id a Job's Attempt is started under — its stream and its Job, as the executor and
+   the job-client name every Job they start — which is how its run directory, and what its
+   launcher and wrapper kept there, is found again."
+  [stream job]
+  (str stream "/" job))
+
 (defn- launcher-gone
-  "[enclosure-id command] for every Job of `states` whose current Attempt is recorded as bound to
-   a Launcher `alive?` answers is gone, whose end the core still awaits: the Enclosure its Attempt
-   was recorded in, and the command failing that Attempt, keyed as its executor would have reported
-   it, so whichever lands first is the one."
-  [states alive?]
+  "[enclosure-id command kept-usage] for every Job of `states` whose current Attempt is recorded
+   as bound to a Launcher `alive?` answers is gone, whose end the core still awaits: the Enclosure
+   its Attempt was recorded in; the command failing that Attempt, keyed as its executor would have
+   reported it, so whichever lands first is the one, and classified on what `kept` (launch's
+   kept-record) reads of its run directory as its executor classifies one it watched end
+   [a-refused-run-is-resource-exhausted]; and the usage its launcher kept of it while it lived."
+  [states alive? kept now]
   (for [[ws st] states
         t (vals (:jobs st))
         :let [{:keys [bound attempt enclosure]} (:launch t)]
         :when (and (d/attempt-awaited? t) (d/attempt-recorded? t) (:launcher bound)
-                   (false? (alive? (:launcher bound))))]
+                   (false? (alive? (:launcher bound))))
+        :let [k (try (kept (launch-id ws (:id t)) attempt) (catch Throwable _ nil))]]
     [enclosure
      {:key (str "outcome/" ws "/" (:id t) "/" attempt) :ws ws
-      :command {:command :record-outcome :job (:id t) :attempt attempt :outcome :failed
-                :detail {:reason :launcher-gone}}}]))
+      :command (merge {:command :record-outcome :job (:id t) :attempt attempt}
+                      (turn/classify-exhaustion {:outcome :failed :detail {:reason :launcher-gone}}
+                                                (:stderr k) (:forks-refused k) now))}
+     (not-empty (:usage k))]))
 
 (defn- opener-gone
   "The command cancelling every client Job of `states` whose opener `alive?` answers is gone while
@@ -166,12 +179,25 @@
               down   (:down-at st)]]
     [k t (boolean (and down opened (>= down opened)))]))
 
-(defn- service-launch-id
-  "The launch id a service Job's Attempt is started under — its stream and its Job, as the
-   job-client names every Job it opens — which is how its run directory, and the exit its wrapper
-   kept there, is found again."
-  [stream job]
-  (str stream "/" job))
+(defn- unstarted-service-jobs
+  "The command cancelling every service Job of `states` — a session-owned Job of a :service/
+   type — whose Attempt was never recorded, once a down of its Session is committed at or after
+   it was opened: its starter died between opening it and recording its Attempt, so no process of
+   it ever ran and nothing else ends it [one-terminal-row]. Keyed as its starter would have ended
+   it, so whichever lands first is the one."
+  [states]
+  (for [[k st] states
+        :when (:session-stream st)
+        t (sort-by :id (vals (:jobs st)))
+        :let [opened (get-in t [:machine :opened-at])
+              down   (:down-at st)]
+        :when (and (= :session (get-in t [:owner :kind])) (= :running (:status t))
+                   (= "service" (some-> (:type t) namespace))
+                   (not (d/attempt-recorded? t))
+                   down opened (>= down opened))]
+    {:key (str "outcome/" k "/" (:id t) "/" (:attempt t)) :ws k
+     :command {:command :record-outcome :job (:id t) :attempt (:attempt t) :outcome :cancelled
+               :detail {:reason :session-down}}}))
 
 (defn- service-outcome
   "The command recording service Job `t` of stream `k` ended as `outcome`, keyed as its starter
@@ -206,13 +232,16 @@
      :stop?     (fn []) -> whether the reaper is stopping, which alone cuts a pass short
      :exit-of   (fn [stream job attempt]) -> how a service Attempt's process ended, platform-launch's
                 Exit (default: `launch/exit-of` of its run directory)
+     :kept      (fn [launch-id attempt]) -> what an Attempt's launcher and wrapper kept of it,
+                platform-launch's KeptRecord (default `launch/kept-record`)
      :now       (fn []) -> epoch ms (default the wall clock)
      :start-grace-ms how long after its record a service Attempt with no member and no exit
                 written is taken as still starting rather than gone (default 60s)
    It cancels every client Job whose opener no longer runs while no Attempt of it is recorded,
    and ends every Job whose current Attempt is bound to a Launcher that no longer runs, failed —
-   committed only once the reading has answered and that Attempt's Enclosure, if live, is
-   confirmed ended — and
+   :resource-exhausted where what its run directory kept shows the host refused it, and carrying
+   the usage kept there where no pass sampled its Enclosure — committed only once the reading has
+   answered and that Attempt's Enclosure, if live, is confirmed ended — and
    every live Enclosure an Attempt's record names whose Job has ended, through the driver. A
    reading answered Unavailable, or an end not confirmed, is made again within the pass, never read
    as an empty Enclosure or an ended one, and the pass returns only once each has answered. An
@@ -223,28 +252,33 @@
    of its Session is committed since it was opened, its Enclosure is ended, whatever it still
    holds, and only once that end is confirmed is the Job committed :succeeded; while no such down
    is committed, a reading in which its Enclosure has no live member commits it :failed, its
-   Attempt carrying the exit `exit-of` reads, or none where the process went without one."
-  [{:keys [states submit alive? live end! sample retry-ms stop? exit-of now start-grace-ms]
-    :or {alive? launcher-alive? retry-ms 2000 stop? (constantly false)
+   Attempt carrying the exit `exit-of` reads, or none where the process went without one. One whose
+   Attempt was never recorded started nothing, and is cancelled once such a down is committed."
+  [{:keys [states submit alive? live end! sample retry-ms stop? exit-of kept now start-grace-ms]
+    :or {alive? launcher-alive? kept launch/kept-record retry-ms 2000 stop? (constantly false)
          now #(System/currentTimeMillis) start-grace-ms 60000}}]
   (let [live    (or live #(enclosure/live launch/call!))
         end!    (or end! #(enclosure/end! launch/call! %))
         sample  (or sample #(enclosure/sample launch/call! %))
-        exit-of (or exit-of (fn [k job n] (launch/exit-of (str "attempt:" n ":" (service-launch-id k job)))))
+        exit-of (or exit-of (fn [k job n] (launch/exit-of (str "attempt:" n ":" (launch-id k job)))))
         await!  (fn [p] (when (instance? clojure.lang.IDeref p) (deref p 60000 nil)))
         sts     (states)]
     (when-let [reading (until-answered live #(not (:unavailable %)) retry-ms stop?)]
       ;; A Job whose Launcher is gone is failed only once the reading has answered and its
       ;; Enclosure, if live, is confirmed ended [reap-converges]: never committed terminal while
       ;; its processes may still run. Each answered before the Enclosures are ended by owner.
-      (doseq [[enc envelope] (launcher-gone sts alive?)
+      ;; Its meter is what this pass sampled before ending it, else — its process gone before
+      ;; any pass sampled it — the usage its launcher kept [every-attempt-is-metered].
+      (doseq [[enc envelope kept-usage] (launcher-gone sts alive? kept (now))
               :when (or (not (contains? (:live reading) enc))
                         (until-answered #(do (when-not (contains? @retained enc)
                                                (some->> (try (:usage (sample enc)) (catch Throwable _ nil))
                                                         not-empty (retain! enc)))
                                              (end! enc))
                                         #(true? (:ended %)) retry-ms stop?))]
-        (await! (submit (metered-command envelope (constantly nil) enc))))
+        (await! (submit (metered-command envelope
+                                         (fn [id] (when-not (contains? @retained id) {:usage kept-usage}))
+                                         enc))))
       ;; A client Job whose opener is gone before any Attempt of it was recorded started nothing,
       ;; so it is cancelled at once, never left Pending in the dispatcher's queue.
       (doseq [envelope (opener-gone (states) alive?)]
@@ -281,7 +315,9 @@
               (await! (submit (metered-command
                                (service-outcome k t :failed {:reason :service-exited}
                                                 (if (int? code) {:code code} {:unrecorded true}))
-                               sample enc))))))))
+                               sample enc)))))))
+      (doseq [envelope (unstarted-service-jobs (states))]
+        (await! (submit envelope))))
     nil))
 
 ;; ── reconcilers ──────────────────────────────────────────────────────────────

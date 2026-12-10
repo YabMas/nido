@@ -25,7 +25,9 @@
    second PreToolUse hook, which refuses every file-editing tool pointed into its working copy
    outside the spec's `:writable` dirs.
 
-   A turn's first run is prompted with the spec's `:instructions`, followed, when the spec names
+   A turn's first run — and a fresh one, following a run the host refused resources to, which
+   starts a new conversation rather than resuming one that may never have begun — is prompted
+   with the spec's `:instructions`, followed, when the spec names
    `:images` (digests), by one image block per image in order, read through the executor's `:image`
    option. A prompt with images goes in as one stream-json user message, written among the run's
    files and redirected to the run's stdin by its own command line — the runner gives every run
@@ -144,11 +146,13 @@
    its settings, hooks' records and stdin are, and the stdout of the Attempt before it
    (`:previous-stdout`), which says whether its deferred ask is still pending to re-offer."
   [{:keys [claude-bin bb-bin src add-dirs image] :or {claude-bin "claude" bb-bin "bb"}}
-   {:keys [job-dir dir attempt spec resolution resolved-call previous-stdout]}]
+   {:keys [job-dir dir attempt spec fresh? resolution resolved-call previous-stdout]}]
   (let [src (or src (src-dir))
         turn-dir job-dir
         run-dir dir
-        run attempt
+        ;; A fresh Attempt follows one the host refused, whose conversation may never have begun:
+        ;; it starts a new one, as the first does.
+        run (if fresh? 1 attempt)
         sid (if (= 1 run)
               (str (UUID/randomUUID))
               (str/trim (slurp (session-file turn-dir))))

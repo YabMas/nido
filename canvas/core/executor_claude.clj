@@ -10,7 +10,8 @@
    daemon, with nido's ask tool, a PreToolUse hook that defers the ask, and `--resume`
    to deliver a resolution. A
    turn whose run ended without an outcome is taken back as the outcome failed,
-   never resumed. A first run whose spec names images is prompted on stdin, as one stream-json
+   never resumed. A run following one the host refused resources to starts a new conversation,
+   as a first does, rather than resuming. A first run whose spec names images is prompted on stdin, as one stream-json
    user message: the instructions, then one image block per image, read from the image store.
    Every run is supervised, and the supervisor ends Claude and everything it started at the first
    deferred call: Claude otherwise stays alive past a deferral while a background task of its runs,

@@ -876,11 +876,11 @@
 (deftest a-run-starts-no-round-it-has-less-time-left-for-than-its-shortest-round-took
   (let [rounds (atom 0)
         [events emit] (capturing)
-        pipe [(stage :review (fn [c] (swap! rounds inc) (Thread/sleep 300)
+        pipe [(stage :review (fn [c] (swap! rounds inc) (Thread/sleep 1000)
                                (assoc c :findings [{:title (str "x" @rounds)}])))]
-        out (run-loop {:run-id "r1" :pipeline pipe :emit emit :wall-clock-ms 500})]
+        out (run-loop {:run-id "r1" :pipeline pipe :emit emit :wall-clock-ms 1600})]
     (is (= :timed-out (:status out)))
-    (is (= 1 @rounds) "200ms left after a 300ms round: the second would be killed mid-step")
+    (is (= 1 @rounds) "600ms left after a 1000ms round: the second would be killed mid-step")
     (is (re-find #"shortest round" (:error out)))
     (is (= :timed-out (:status (last @events))))))
 
