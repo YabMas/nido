@@ -401,11 +401,13 @@
            (catch Throwable t (log "the start sweep failed:" (.getMessage t))))
       ;; The reaper's first pass ends every Job a stopped core launched, and their Enclosures —
       ;; its Launcher no longer runs — before a session they ran in is recorded lost.
-      ;; Run here, before anything below reads the units, and given half a minute at most to
-      ;; have its Enclosure readings answered; every pass after it is the reaper thread's.
-      (let [until (+ (System/currentTimeMillis) 30000)]
+      ;; Run here, before anything below reads the units, and to its end: it returns only once
+      ;; every reading and every end it makes has answered [reap-converges]. Only this process
+      ;; stopping cuts it short; every pass after it is the reaper thread's.
+      (let [stopping (atom false)]
+        (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable #(reset! stopping true)))
         ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit
-                                           :stop? #(> (System/currentTimeMillis) until)}))
+                                           :stop? #(deref stopping)}))
       (swap! parts assoc :reaper
              ((req 'nido.core.reconcile/start)
               {:name "nido-reaper" :resync-ms 60000

@@ -12,14 +12,14 @@
    HIDES how the explorer is asked for — the project's fukan command with the `explore` verb — and
    that it listens on a port platform-process picked for it in the clutch's band and holds until
    the explorer stops, passed as fukan's --port; the one line it announces once listening is the
-   only readiness signal there is; and that its start waits for a lease of the fukan kind from
-   platform-admission, held for the process's life. Like `design-check` it never reads the model;
+   only readiness signal there is; and that it runs as a :fukan-check Job of its own, capped as
+   every fukan verb is, through the job port a composition root binds. Like `design-check` it never reads the model;
    fukan draws it.
    A directory rather than a revision, for the reason `diff` takes one: the caller holds the
    revision and materializes it."
   (Operation start!
     "Start an explorer over a directory's declaration and answer its handle at once, or nil when
-     the directory declares no design. It dies with the process that started it."
+     the directory declares no design. Its Job ends with the process that started it."
     {:signature [:=> [:catn [:project-name ProjectName] [:dir :string]] [:maybe :map]]
      :delegates [check/design-of check/fukan-argv]})
   (Operation address

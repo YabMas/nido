@@ -18,6 +18,7 @@
    [babashka.fs :as fs]
    [clojure.pprint]
    [clojure.string :as str]
+   [nido.design.check :as design]
    [nido.platform.admission :as admission]
    [nido.platform.launch :as launch]
    [nido.platform.task-args :as task-args]))
@@ -208,33 +209,34 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   demo
-  "Run two heavy jobs of `:kind` (default :fukan — a real fukan check over this checkout's
-   canvas) at once through the gate, with the headroom narrowed so that what the gate may admit
-   against covers one job's cost and not two, and record when each started and ended, the host's
-   OOM kills and its swap. Writes the record to `:out` (EDN) and prints it."
+  "Run two heavy fukan checks over this checkout's canvas at once, each as the :fukan-check Job
+   every fukan verb runs as (`nido.design.check/*runner*`, bound by bb.edn's :init) — so the core's
+   dispatcher admits each on the machine's memory, in a capped :job Enclosure — and record when
+   each started and ended, the host's OOM kills and its swap. Writes the record to `:out` (EDN)
+   and prints it."
   [& args]
   (let [[_ {:keys [out]}] (task-args/split-args args)
         dir        (System/getProperty "user.dir")
         cost       (-> ((deref #'admission/*read-cost-table*)) :fukan :peak-bytes)
         avail      (* 1024 (meminfo-kib "MemAvailable"))
-        ;; One cost and a half fits: the first job is admitted, the second is not until it ends.
-        headroom   (max 0 (- avail (long (* 1.5 cost))))
         fukan      ["clojure" "-M:fukan" "-m" "fukan.cli" "check" "--src" "src" "--spec-dirs" "canvas"]
+        run        (or design/*runner*
+                       (throw (ex-info "no job port is bound in this process: a fukan check runs only as a Job" {})))
         job        (fn [n]
-                     (let [argv (admission/wrap-command
-                                 :fukan ["sh" "-c" (str "echo START $(date +%s%3N); "
-                                                       (str/join " " fukan) " >/dev/null 2>&1; "
-                                                       "echo END $(date +%s%3N)")])
+                     (let [argv ["sh" "-c" (str "echo START $(date +%s%3N); "
+                                                (str/join " " fukan) " >/dev/null 2>&1; "
+                                                "echo END $(date +%s%3N)")]
                            t0   (System/currentTimeMillis)]
                        (future
-                         (let [r     (launch/call! argv {:dir dir :err :out :timeout-ms (* 60 60 1000)
-                                                         :env {"NIDO_ADMISSION_HEADROOM_BYTES" (str headroom)}})
+                         (let [r     (run argv {:dir dir :timeout-ms (* 60 60 1000) :caps design/fukan-caps})
                                lines (str/split-lines (str (:out r)))
                                ts    (into {} (keep #(when-let [[_ k v] (re-find #"^(START|END) (\d+)" %)]
                                                        [(keyword (str/lower-case k)) (parse-long v)]))
                                            lines)]
-                           (assoc ts :job n :launched t0 :exit (if (:timed-out r) :timed-out (:exit r))
-                                  :log (vec (remove #(re-find #"^(START|END) " %) lines)))))))
+                           (assoc ts :job n :launched t0
+                                  :exit (cond (:timed-out r) :timed-out (:not-started r) :not-started :else (:exit r))
+                                  :log (vec (remove #(re-find #"^(START|END) " %)
+                                                    (concat lines (str/split-lines (str (or (:message r) (:err r))))))))))))
         swap0      (* 1024 (- (meminfo-kib "SwapTotal") (meminfo-kib "SwapFree")))
         oom0       (oom-kills)
         swap-peak  (atom swap0)
@@ -250,8 +252,6 @@
                     :kind              :fukan
                     :cost-bytes        cost
                     :mem-available     avail
-                    :headroom-bytes    headroom
-                    :admissible-bytes  (- avail headroom)
                     :combined-cost     (* 2 cost)
                     :jobs              [ra rb]
                     :serialized?       (boolean (and (:end ra) (:start rb) (>= (:start rb) (:end ra))))

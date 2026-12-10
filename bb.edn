@@ -322,7 +322,7 @@
 
   nido:admission:demo
   {:requires ([tasks.nido-admission :as nido-admission])
-   :doc "Demonstrate the memory gate on this host: two fukan checks started at once, with the headroom narrowed so only one fits; records start/end times, OOM kills and swap. [:out <file.edn>]"
+   :doc "Demonstrate the memory gate on this host: two fukan checks started at once, each as the :fukan-check Job every fukan verb runs as, admitted by the core's dispatcher; records start/end times, OOM kills and swap. [:out <file.edn>]"
    :task (apply nido-admission/demo *command-line-args*)}
 
   nido:admission:status

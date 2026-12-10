@@ -447,11 +447,28 @@
 
 (def ^:private inherit-group-prefix
   "What a bounded call that reads this process's own stdin is started under: `group-prefix`'s
-   process group of its own wherever that stdin is no terminal — a pipe or a file, as it is inside
-   a core Attempt, reads the same from any group — so its deadline ends what it starts as any
-   call's does. Only a terminal's stdin keeps it in its caller's group, since a group not in the
-   terminal's foreground is stopped as it reads; there its descendants are ended as they were seen."
-  ["perl" "-e" "setpgrp(0,0) unless -t STDIN; exec {$ARGV[0]} @ARGV; print STDERR \"could not start $ARGV[0]: $!\\n\"; exit 127"])
+   process group of its own, so its deadline ends what it starts — what forked and was left behind
+   included — as any call's does [bounded-call-in-caller-enclosure]. Where that stdin is a
+   terminal, the group is made the terminal's foreground one as well, since a group that is not is
+   stopped as it reads; SIGTTOU is ignored only for that and put back before the program runs.
+   `take-terminal-back!` returns the foreground to this process's group once the call ends."
+  ["perl" "-MPOSIX" "-e"
+   "setpgrp(0,0); if (-t STDIN) { $SIG{TTOU}='IGNORE'; POSIX::tcsetpgrp(0, $$); $SIG{TTOU}='DEFAULT'; } exec {$ARGV[0]} @ARGV; print STDERR \"could not start $ARGV[0]: $!\\n\"; exit 127"])
+
+(defn- take-terminal-back!
+  "Make this process's own group the foreground group of the terminal its stdin is, where it is
+   one — after a call that took the foreground (`inherit-group-prefix`) — so this process reads it
+   again. A stdin that is no terminal is left alone. Never throws."
+  []
+  (try (let [pb (doto (ProcessBuilder. ^java.util.List
+                                       ["perl" "-MPOSIX" "-e"
+                                        "if (-t STDIN) { $SIG{TTOU}='IGNORE'; POSIX::tcsetpgrp(0, getpgrp()); }"])
+                  (.redirectInput ProcessBuilder$Redirect/INHERIT)
+                  (.redirectOutput (ProcessBuilder$Redirect/to (io/file "/dev/null")))
+                  (.redirectError (ProcessBuilder$Redirect/to (io/file "/dev/null"))))
+             k  (.start pb)]
+         (when-not (.waitFor k 5 TimeUnit/SECONDS) (.destroyForcibly k)))
+       (catch Exception _ nil)))
 
 (defn- runnable?
   "Whether `prog` names a program an exec would start: a path (relative to `dir`) to an executable
@@ -482,8 +499,8 @@
    before it is waited for. A stream not answered as a string reads \"\". Answers its
    exit and output, that its deadline ended it and every descendant it had, or that it could not
    be started and why. It runs in a process group of its own (`group-prefix`), which an end ends
-   whole — one that reads this process's own stdin (:in :inherit) too, except where that stdin is
-   a terminal, which a group not in the terminal's foreground could not read
+   whole — one that reads this process's own stdin (:in :inherit) too, made the terminal's
+   foreground group where that stdin is a terminal and handed back when it ends
    (`inherit-group-prefix`)."
   [argv {:keys [timeout-ms dir env clear-env? in out err out-file on-line on-start]}]
   (if-not (and (int? timeout-ms) (pos? timeout-ms))
@@ -509,6 +526,7 @@
               (catch Exception e {:not-started (or (ex-message e) (str e))}))]
       (if-let [why (:not-started p)]
         {:not-started true :message why}
+        (try
         (let [^Process p p
               _    (when on-start (on-start (.toHandle p)))
               stop (promise)
@@ -527,8 +545,6 @@
                 note! #(vswap! known into (iterator-seq (.iterator (.descendants (.toHandle p)))))
                 end-all! (fn []
                            (kill-tree! (.toHandle p))
-                           ;; a call that kept its terminal's group has no group of its own: the
-                           ;; kill finds none and ends nothing
                            (end-group! (.pid p))
                            (doseq [^java.lang.ProcessHandle d @known] (.destroyForcibly d)))
                 ;; a reader still blocked once the deadline has passed is let go: nothing it reads
@@ -559,7 +575,10 @@
                     (close!)
                     {:timed-out true})
 
-                :else (recur (inc n))))))))))
+                :else (recur (inc n))))))
+          ;; a call that took the terminal's foreground gives it back to this process's group,
+          ;; however it ended
+          (finally (when (= :inherit in) (take-terminal-back!))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:* :any]] [:map [:exit :int] [:out :string] [:err :string]]]}
   sh!

@@ -77,4 +77,10 @@
     {:signature [:=> [:catn [:fact RowFact]] :string]})
   (Operation figures
     "What row facts sum to."
-    {:signature [:=> [:catn [:facts [:sequential RowFact]]] Figures]}))
+    {:signature [:=> [:catn [:facts [:sequential RowFact]]] Figures]})
+  (Operation job-conversations
+    "The conversations the rows of Jobs that ended in a span name — each counted on its own Job's
+     row — or why they could not be read."
+    {:signature [:=> [:catn [:from :int] [:to :int]]
+                 [:or [:map {:closed true} [:conversations [:set :string]]]
+                  [:map {:closed true} [:unreadable :string]]]]}))
