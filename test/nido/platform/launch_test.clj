@@ -358,6 +358,23 @@
         (placed-in (delay enc)
                    #(is (= 0 (:exit (launch/call! ["true"] {:timeout-ms 5000})))))))))
 
+(deftest a-setup-verb-s-call-runs-enclosed-before-its-owner-is-durable
+  ;; [owned-before-it-exists]: a verb setting up a clutch whose store records no operator yet calls
+  ;; before any core could answer for that Owner — inside its Enclosure all the same.
+  (let [enc (enclosure/make {:kind :operator :id "operator:unset-up"} :operator {})
+        rec {:owner (fn [_] {:recorded :unreachable :cause "no core"})}]
+    (binding [launch/*recorder* rec]
+      (placed-in (delay enc)
+                 (fn []
+                   (binding [launch/*bootstrapping* true]
+                     (is (= (str (:id enc) "\n")
+                            (:out (launch/call! ["sh" "-c" "echo $NIDO_ENCLOSURE"] {:timeout-ms 5000})))
+                         "it runs, carrying its Enclosure's id"))
+                   (testing "and leaves its Owner unconfirmed once the verb is done"
+                     (let [r (launch/call! ["true"] {:timeout-ms 5000})]
+                       (is (:not-started r))
+                       (is (str/includes? (str (:message r)) "not confirmed durable")))))))))
+
 (deftest a-darwin-enclosure-s-members-stop-at-another-enclosure
   ;; [host-protections-kept] [nested-work-runs-on-its-allocation]: a Job opened from inside this
   ;; Enclosure, and a Session's service started beneath it, are their own Enclosures' members alone,

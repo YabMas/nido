@@ -64,12 +64,24 @@
    root — bb.edn's :init for a verb, the dashboard and the intake host, the core's -main for the
    core — to its clutch's operator Enclosure, or to a delay of it made on first use: every bounded
    call the process makes runs inside it [bounded-call-in-caller-enclosure], once the recorder
-   port has answered its Owner durable, and is refused until it has [owned-before-it-exists]. A process started
+   port has answered its Owner durable, and is refused until it has [owned-before-it-exists] — but
+   for a setup verb's, before its clutch's store records any Owner (`*bootstrapping*`). A process started
    inside an Enclosure — by this launcher, or by a bounded call made in one — runs in that one
    whatever this holds (`inherited-enclosure`). nil until bound, which a bounded call reads as no
    Enclosure: it refuses, unless the process is the desk on a machine that holds no clutch
    (`desk-unenclosed!`)."
   nil)
+
+(def ^:dynamic *bootstrapping*
+  "Whether this thread runs a verb that sets up its clutch before the clutch's core store records
+   its operator — `bb nido:core:install`, `bb nido:clutch:adopt` or `bb nido:clutch:import`, each
+   binding it true only while the store under the home it acts for holds no operator record, since
+   the core that writes that record starts only once those verbs' own bounded calls have run. While
+   true, the Enclosure the composition root bound (`*enclosure*`) authorizes a bounded call with no
+   durable-Owner answer; the call still runs inside it, wrapped by its driver and carrying its id,
+   so what it starts inherits that Enclosure. It touches nothing else: an owned process, an
+   Attempt and a hand-off still ask the recorder port [owned-before-it-exists]."
+  false)
 
 (def ^:private enclosure-var
   "The environment variable naming the Enclosure a process was started inside: every process this
@@ -550,14 +562,15 @@
   false)
 
 (defn- owner-durable
-  "nil when the recorder port answers `enc`'s Owner durable, else why not
-   [owned-before-it-exists]: an Enclosure bound by a composition root authorizes a bounded call
-   only once its Owner is, never by being bound."
+  "nil when the recorder port answers `enc`'s Owner durable, or while a setup verb runs before its
+   store records any Owner (`*bootstrapping*`), else why not [owned-before-it-exists]: an
+   Enclosure bound by a composition root authorizes a bounded call only once its Owner is, never by
+   being bound. What `*bootstrapping*` lets through is not remembered as confirmed."
   [enc]
   (let [r   *recorder*
         r   (try (if (delay? r) @r r) (catch Throwable _ nil))
         k   [(System/identityHashCode r) (:owner enc)]]
-    (when-not (or *confirming* (contains? @owners-confirmed k))
+    (when-not (or *confirming* *bootstrapping* (contains? @owners-confirmed k))
       (let [rec (binding [*confirming* true] (recorder-answer :owner (:owner enc)))]
         (if (= :committed (:recorded rec))
           (do (swap! owners-confirmed conj k) nil)
@@ -572,7 +585,8 @@
   "Where a bounded call this process makes runs: inside the Enclosure the process was started in
    ({:env} carrying its id, nothing to wrap — what the process starts is in it already); inside
    the one its composition root bound (`*enclosure*`), {:enclosure}, each call wrapped into it by
-   its driver, once the recorder port has answered its Owner durable (`owner-durable`); for the
+   its driver, once the recorder port has answered its Owner durable or while a setup verb
+   bootstraps its clutch (`owner-durable`); for the
    desk on a machine that holds no clutch, in none ({:env {}}); else {:refused why}. The root's
    Enclosure is made here, on the first call that needs it."
   []

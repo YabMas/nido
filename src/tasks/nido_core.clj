@@ -216,22 +216,26 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} install
   "Install this checkout as a release, point `current` at it, and install and start the core's
    supervised service; once it serves, the intake host's and the dashboard's, run from that
-   release, as an upgrade starts them (`start-others!`). Exits 1 when the core does not serve or
-   either of the others is not installed or does not serve."
+   release, as an upgrade starts them (`start-others!`). On a clutch whose store records no
+   operator yet, its bounded calls run in its operator Enclosure before any core could confirm
+   that Owner — the core it starts is what records it (`launch/*bootstrapping*`). Exits 1 when the
+   core does not serve or either of the others is not installed or does not serve."
   [& _]
-  (let [ps (release/paths) dir (nido-dir) rev (release-name dir)
-        rdir (release/install-release! ps dir rev (checkout-base dir))]
-    (fs/create-dirs (:core ps))
-    (fs/delete-if-exists (:current ps))
-    (fs/create-sym-link (:current ps) rdir)
-    (let [r (service! #(supervisor/install! (service-spec dir)))]
-      (println (if (:ok? r) (str "core installed: release " rev) (str "core NOT installed — " (:err r))))
-      (if-not (and (:ok? r) (release/serving? (assoc ps :rev rev) 180000))
-        (do (println "core NOT serving on" (:socket ps)) (System/exit 1))
-        (do (println "core serving on" (:socket ps))
-            (when-let [why (start-others!)]
-              (println "install FAILED —" why)
-              (System/exit 1)))))))
+  (let [ps (release/paths)]
+    (binding [launch/*bootstrapping* (nil? (release/operator-of (:home ps)))]
+      (let [dir (nido-dir) rev (release-name dir)
+            rdir (release/install-release! ps dir rev (checkout-base dir))]
+        (fs/create-dirs (:core ps))
+        (fs/delete-if-exists (:current ps))
+        (fs/create-sym-link (:current ps) rdir)
+        (let [r (service! #(supervisor/install! (service-spec dir)))]
+          (println (if (:ok? r) (str "core installed: release " rev) (str "core NOT installed — " (:err r))))
+          (if-not (and (:ok? r) (release/serving? (assoc ps :rev rev) 180000))
+            (do (println "core NOT serving on" (:socket ps)) (System/exit 1))
+            (do (println "core serving on" (:socket ps))
+                (when-let [why (start-others!)]
+                  (println "install FAILED —" why)
+                  (System/exit 1)))))))))
 
 (defn- rebuild! [release-dir]
   (let [r (launch/sh! {:timeout-ms verb-ms :dir release-dir} "clojure" "-M" "-m" "nido.core.release" "rebuild")]

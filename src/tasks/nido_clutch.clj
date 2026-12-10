@@ -103,6 +103,15 @@
                       {:refused :child-failed})))
     (:out r)))
 
+(defn- unset-up?
+  "Whether the store under the home this process acts for records no operator yet — a clutch no
+   core has started on, whose setup verb's bounded calls then run in its operator Enclosure before
+   any core could confirm that Owner (`launch/*bootstrapping*`). False where this process acts for
+   no clutch it can resolve."
+  []
+  (try (nil? (release/operator-of (release/nido-home)))
+       (catch clojure.lang.ExceptionInfo _ false)))
+
 (defn- install-dir
   "The nido checkout nido:core:install runs in, from `registry`, a registry the caller read for
    the clutch it acts for — before register!, as a process registering a clutch may act for none
@@ -709,76 +718,79 @@
    shared cluster of the legacy home runs, and while a first turn queued before specs kept their
    paths waits (`legacy-first-turns`). A legacy credential that could not be moved fails the
    adoption once everything else is done; `:secrets true` on an adopted machine moves the legacy
-   credentials to the mothership's again, and does nothing else. Exits 1 on a refusal."
+   credentials to the mothership's again, and does nothing else. While the store of the home it
+   acts for records no operator, its bounded calls run in its operator Enclosure unconfirmed
+   (`unset-up?`). Exits 1 on a refusal."
   [& args]
   (let [[_ opts] (task-args/split-args args)]
-    (try
-      (let [m      (machine)
-            band   (or (:band opts) default-mothership-band)
-            home   (clutch/home-of m "mothership")
-            legacy (and (fs/exists? m) m)]
-        (if (and (:secrets opts) (fs/exists? (clutch/clutches-file m)))
-          ;; the one step of an adoption that may be run again: the credential move it left undone
-          (let [c {:name "mothership" :home home :machine m :mothership? true}]
-            (when-let [why (adopt-secrets! c)]
-              (refuse! (str why " — run bb nido:clutch:adopt :secrets true again")))
-            (println "adopt ok · the legacy credentials moved"))
-          (do
-            (when (fs/exists? (clutch/clutches-file m))
-              (refuse! (str (clutch/clutches-file m) " exists: this machine is already adopted")))
-            (let [[_ cur] (clutch/current)]
-              (when (not= (str (fs/canonicalize cur)) (str (fs/canonicalize m)))
-                (refuse! (str "NIDO_HOME names " cur ", not the machine directory " m
-                              " — adopt moves the machine directory's home; run it without NIDO_HOME"))))
-            (when (fs/exists? home) (refuse! (str home " already exists — move it aside first")))
-            (if legacy
-              (let [registry (project/list-projects)
-                    srcs     (:sources (sources-and-secrets (keys registry) true))]
-                (when-not (contains? registry "nido")
-                  (refuse! (str "the legacy home's registry lacks the nido project — bb nido:project:add nido <checkout> first")))
-                (when-let [why (adopt-checks legacy)] (refuse! why))
-                (when-let [why (legacy-refusal (or (with-store-read legacy #(legacy-first-turns legacy (keys registry))) []))]
-                  (refuse! why))
-                ;; what register! would refuse, refused before anything is undone
-                (clutch/check-registration! {:name "mothership" :band band :sources srcs} m)
-                (units! "removing today's units" sup/uninstall!)
-                (println "adopt · today's units removed")
-                ;; uninstall! stops only supervised units: a service run in the foreground still
-                ;; acts on the legacy home, and must not have it moved under it
-                (when-let [running (seq (services-running))]
-                  (refuse! (str "services still run on the legacy home outside the supervisor: "
-                                (str/join ", " (map name running))
-                                " — stop them, then run bb nido:clutch:adopt again")))
-                ;; what runs out of the home, read from the processes its records name — after the
-                ;; units are gone, so the home's own services' records name none
-                (when-let [running (seq (running-in legacy [legacy]))]
-                  (refuse! (str "processes run out of " (str/join ", " running)
-                                " — bring their sessions down, let their turns end and stop their clusters, then run bb nido:clutch:adopt again")))
-                (remove-runtime-checkouts! legacy)
-                (remove-session-homes! legacy nil)
-                (move-home! legacy home (set (keys registry)))
-                (println "adopt · the legacy home moved to" home)
-                (let [c (clutch/register! {:name "mothership" :band band :sources srcs} m)]
-                  (println "adopt · registered the mothership, band" (pr-str band))
-                  (let [why (adopt-secrets! c)]
-                    (when-not (false? (:install opts)) (install-services! c (install-dir registry)))
-                    (when why
-                      (refuse! (str why " — everything else is adopted; run bb nido:clutch:adopt :secrets true to move them again"))))))
-              (let [dir (str (fs/canonicalize (System/getProperty "user.dir")))
-                    _   (clutch/check-registration! {:name "mothership" :band band :sources #{}} m)
-                    c   (do (fs/create-dirs home)
-                            (clutch/register! {:name "mothership" :band band :sources #{}} m))]
-                (println "adopt · a fresh mothership at" home)
-                (print (run-child! c (pr-str `(do (require 'nido.platform.core 'nido.platform.project)
-                                                  ((resolve 'nido.platform.core/ensure-nido-home!))
-                                                  ((resolve 'nido.platform.project/add!) "nido" ~dir)))
-                                   nil))
-                (when-not (false? (:install opts)) (install-services! c dir))))
-            (println "adopt ok"))))
-      (catch clojure.lang.ExceptionInfo e
-        (if (:refused (ex-data e))
-          (do (println (str "adopt REFUSED · " (ex-message e))) (exit! 1))
-          (throw e))))))
+    (binding [launch/*bootstrapping* (unset-up?)]
+      (try
+        (let [m      (machine)
+              band   (or (:band opts) default-mothership-band)
+              home   (clutch/home-of m "mothership")
+              legacy (and (fs/exists? m) m)]
+          (if (and (:secrets opts) (fs/exists? (clutch/clutches-file m)))
+            ;; the one step of an adoption that may be run again: the credential move it left undone
+            (let [c {:name "mothership" :home home :machine m :mothership? true}]
+              (when-let [why (adopt-secrets! c)]
+                (refuse! (str why " — run bb nido:clutch:adopt :secrets true again")))
+              (println "adopt ok · the legacy credentials moved"))
+            (do
+              (when (fs/exists? (clutch/clutches-file m))
+                (refuse! (str (clutch/clutches-file m) " exists: this machine is already adopted")))
+              (let [[_ cur] (clutch/current)]
+                (when (not= (str (fs/canonicalize cur)) (str (fs/canonicalize m)))
+                  (refuse! (str "NIDO_HOME names " cur ", not the machine directory " m
+                                " — adopt moves the machine directory's home; run it without NIDO_HOME"))))
+              (when (fs/exists? home) (refuse! (str home " already exists — move it aside first")))
+              (if legacy
+                (let [registry (project/list-projects)
+                      srcs     (:sources (sources-and-secrets (keys registry) true))]
+                  (when-not (contains? registry "nido")
+                    (refuse! (str "the legacy home's registry lacks the nido project — bb nido:project:add nido <checkout> first")))
+                  (when-let [why (adopt-checks legacy)] (refuse! why))
+                  (when-let [why (legacy-refusal (or (with-store-read legacy #(legacy-first-turns legacy (keys registry))) []))]
+                    (refuse! why))
+                  ;; what register! would refuse, refused before anything is undone
+                  (clutch/check-registration! {:name "mothership" :band band :sources srcs} m)
+                  (units! "removing today's units" sup/uninstall!)
+                  (println "adopt · today's units removed")
+                  ;; uninstall! stops only supervised units: a service run in the foreground still
+                  ;; acts on the legacy home, and must not have it moved under it
+                  (when-let [running (seq (services-running))]
+                    (refuse! (str "services still run on the legacy home outside the supervisor: "
+                                  (str/join ", " (map name running))
+                                  " — stop them, then run bb nido:clutch:adopt again")))
+                  ;; what runs out of the home, read from the processes its records name — after the
+                  ;; units are gone, so the home's own services' records name none
+                  (when-let [running (seq (running-in legacy [legacy]))]
+                    (refuse! (str "processes run out of " (str/join ", " running)
+                                  " — bring their sessions down, let their turns end and stop their clusters, then run bb nido:clutch:adopt again")))
+                  (remove-runtime-checkouts! legacy)
+                  (remove-session-homes! legacy nil)
+                  (move-home! legacy home (set (keys registry)))
+                  (println "adopt · the legacy home moved to" home)
+                  (let [c (clutch/register! {:name "mothership" :band band :sources srcs} m)]
+                    (println "adopt · registered the mothership, band" (pr-str band))
+                    (let [why (adopt-secrets! c)]
+                      (when-not (false? (:install opts)) (install-services! c (install-dir registry)))
+                      (when why
+                        (refuse! (str why " — everything else is adopted; run bb nido:clutch:adopt :secrets true to move them again"))))))
+                (let [dir (str (fs/canonicalize (System/getProperty "user.dir")))
+                      _   (clutch/check-registration! {:name "mothership" :band band :sources #{}} m)
+                      c   (do (fs/create-dirs home)
+                              (clutch/register! {:name "mothership" :band band :sources #{}} m))]
+                  (println "adopt · a fresh mothership at" home)
+                  (print (run-child! c (pr-str `(do (require 'nido.platform.core 'nido.platform.project)
+                                                    ((resolve 'nido.platform.core/ensure-nido-home!))
+                                                    ((resolve 'nido.platform.project/add!) "nido" ~dir)))
+                                     nil))
+                  (when-not (false? (:install opts)) (install-services! c dir))))
+              (println "adopt ok"))))
+        (catch clojure.lang.ExceptionInfo e
+          (if (:refused (ex-data e))
+            (do (println (str "adopt REFUSED · " (ex-message e))) (exit! 1))
+            (throw e)))))))
 
 ;; ── split ────────────────────────────────────────────────────────────────────
 
@@ -1423,59 +1435,61 @@
    source by, an imported mothership lists the source machine as one whose clutches phone it home.
    Refused on a machine whose directory still holds a home not yet adopted, where the home or the
    name exists, for a band register! would refuse and for a checkout that does not exist here.
-   Exits 1 on a refusal."
+   While the store of the home it acts for records no operator, its bounded calls run in its
+   operator Enclosure unconfirmed (`unset-up?`). Exits 1 on a refusal."
   [& args]
   (let [[_ opts] (task-args/split-args args)]
-    (try
-      (let [from (some-> (:from opts) str fs/absolutize str)
-            _    (when-not (and from (fs/exists? (fs/path from "manifest.edn")) (fs/directory? (fs/path from "home")))
-                   (refuse! (str "name an export: :from <dir> holding manifest.edn and home/ (bb nido:clutch:export)")))
-            man  (edn/read-string (slurp (str (fs/path from "manifest.edn"))))
-            m    (machine)
-            nm   (or (some-> (:name opts) name) (:clutch man))
-            band (or (:band opts) (:band man))
-            home (clutch/home-of m nm)
-            adopted? (fs/exists? (clutch/clutches-file m))
-            given (into {} (map (fn [[k v]] [(name k) (str v)])) (:projects opts))
-            dirs  (into (sorted-map) (for [[pn {:keys [directory]}] (:projects man)]
-                                       [pn (or (get given pn) (rebased-dir (get-in man [:source :user-home]) directory))]))]
-        (when (and (not adopted?) (fs/exists? m) (seq (remove #(= "homes" (str (fs/file-name %))) (fs/list-dir m))))
-          (refuse! (str m " holds a home not yet adopted — adopt it (bb nido:clutch:adopt), or move it aside, first")))
-        (when (fs/exists? home) (refuse! (str home " exists")))
-        (when-let [missing (seq (for [[pn d] dirs :when (not (fs/directory? d))] (str pn " (" d ")")))]
-          (refuse! (str "no checkout here for " (str/join ", " missing) " — clone it, or name it with :projects {<p> <dir>}")))
-        (when (and (:mothership? man) adopted? (clutch/mothership))
-          (refuse! (str "this machine already has a mothership (" (pr-str (clutch/mothership)) ")")))
-        (clutch/check-registration! {:name nm :band band :sources (set (:sources man))} m)
-        (let [moves (moves-for man home dirs)]
-          (fs/create-dirs (fs/parent home))
-          (fs/move (fs/path from "home") home)
-          (println "import ·" (:clutch man) "moved to" home)
-          (println "import · relocated" (relocate-files! home moves) "file(s)")
-          (when (fs/exists? (fs/path home "core" "core.db"))
-            (println "import · relocated store rows" (pr-str (relocate-store! home moves))))
-          (let [c (clutch/register! {:name nm :band band :sources (set (:sources man))} m)]
-            (println "import · registered" nm "band" (pr-str band) (if (:mothership? c) "as the mothership" ""))
-            (when (and (:mothership? man) (not (:mothership? c)))
-              (println "import · NOTE" nm "was the mothership where it came from, and is not one here"))
-            (let [creds (into {} (for [svc (:secrets man)
-                                       :let [f (fs/path from "secrets" svc)] :when (fs/exists? f)]
-                                   [svc (str/trim (slurp (str f)))]))]
-              (when (seq creds)
-                (print (run-child! c "(require 'tasks.nido-clutch) (#'tasks.nido-clutch/store-secrets-child!)" (pr-str creds)))
-                (fs/delete-tree (fs/path from "secrets"))))
-            (when-let [host (some-> (:remote-host opts) str)]
-              (if (:mothership? c)
-                (do (clutch/add-remote! {:host host :machine (get-in man [:source :machine])} m)
-                    (println "import · the clutches of" host (str "(" (get-in man [:source :machine]) ")") "phone this mothership"))
-                (println "import · :remote-host ignored —" nm "is not this machine's mothership")))
-            (when-not (false? (:install opts))
-              (install-services! c (or (get dirs "nido") (core/nido-source-dir))))
-            (println "import ok ·" nm "at" home))))
-      (catch clojure.lang.ExceptionInfo e
-        (if (:refused (ex-data e))
-          (do (println (str "import REFUSED · " (ex-message e))) (exit! 1))
-          (throw e))))))
+    (binding [launch/*bootstrapping* (unset-up?)]
+      (try
+        (let [from (some-> (:from opts) str fs/absolutize str)
+              _    (when-not (and from (fs/exists? (fs/path from "manifest.edn")) (fs/directory? (fs/path from "home")))
+                     (refuse! (str "name an export: :from <dir> holding manifest.edn and home/ (bb nido:clutch:export)")))
+              man  (edn/read-string (slurp (str (fs/path from "manifest.edn"))))
+              m    (machine)
+              nm   (or (some-> (:name opts) name) (:clutch man))
+              band (or (:band opts) (:band man))
+              home (clutch/home-of m nm)
+              adopted? (fs/exists? (clutch/clutches-file m))
+              given (into {} (map (fn [[k v]] [(name k) (str v)])) (:projects opts))
+              dirs  (into (sorted-map) (for [[pn {:keys [directory]}] (:projects man)]
+                                         [pn (or (get given pn) (rebased-dir (get-in man [:source :user-home]) directory))]))]
+          (when (and (not adopted?) (fs/exists? m) (seq (remove #(= "homes" (str (fs/file-name %))) (fs/list-dir m))))
+            (refuse! (str m " holds a home not yet adopted — adopt it (bb nido:clutch:adopt), or move it aside, first")))
+          (when (fs/exists? home) (refuse! (str home " exists")))
+          (when-let [missing (seq (for [[pn d] dirs :when (not (fs/directory? d))] (str pn " (" d ")")))]
+            (refuse! (str "no checkout here for " (str/join ", " missing) " — clone it, or name it with :projects {<p> <dir>}")))
+          (when (and (:mothership? man) adopted? (clutch/mothership))
+            (refuse! (str "this machine already has a mothership (" (pr-str (clutch/mothership)) ")")))
+          (clutch/check-registration! {:name nm :band band :sources (set (:sources man))} m)
+          (let [moves (moves-for man home dirs)]
+            (fs/create-dirs (fs/parent home))
+            (fs/move (fs/path from "home") home)
+            (println "import ·" (:clutch man) "moved to" home)
+            (println "import · relocated" (relocate-files! home moves) "file(s)")
+            (when (fs/exists? (fs/path home "core" "core.db"))
+              (println "import · relocated store rows" (pr-str (relocate-store! home moves))))
+            (let [c (clutch/register! {:name nm :band band :sources (set (:sources man))} m)]
+              (println "import · registered" nm "band" (pr-str band) (if (:mothership? c) "as the mothership" ""))
+              (when (and (:mothership? man) (not (:mothership? c)))
+                (println "import · NOTE" nm "was the mothership where it came from, and is not one here"))
+              (let [creds (into {} (for [svc (:secrets man)
+                                         :let [f (fs/path from "secrets" svc)] :when (fs/exists? f)]
+                                     [svc (str/trim (slurp (str f)))]))]
+                (when (seq creds)
+                  (print (run-child! c "(require 'tasks.nido-clutch) (#'tasks.nido-clutch/store-secrets-child!)" (pr-str creds)))
+                  (fs/delete-tree (fs/path from "secrets"))))
+              (when-let [host (some-> (:remote-host opts) str)]
+                (if (:mothership? c)
+                  (do (clutch/add-remote! {:host host :machine (get-in man [:source :machine])} m)
+                      (println "import · the clutches of" host (str "(" (get-in man [:source :machine]) ")") "phone this mothership"))
+                  (println "import · :remote-host ignored —" nm "is not this machine's mothership")))
+              (when-not (false? (:install opts))
+                (install-services! c (or (get dirs "nido") (core/nido-source-dir))))
+              (println "import ok ·" nm "at" home))))
+        (catch clojure.lang.ExceptionInfo e
+          (if (:refused (ex-data e))
+            (do (println (str "import REFUSED · " (ex-message e))) (exit! 1))
+            (throw e)))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   moved-away-cmd

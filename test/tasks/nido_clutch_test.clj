@@ -386,6 +386,29 @@
           (is (str/includes? (second (first @children)) "nido.platform.project/add!")
               "the nido project is registered by a child acting for the new home"))))))
 
+(deftest a-setup-verb-calls-unconfirmed-only-while-its-store-records-no-operator
+  ;; [owned-before-it-exists]: adopt's and import's bounded calls — the children they start among
+  ;; them, which inherit the Enclosure those calls run in — run before any core records the
+  ;; operator they would be confirmed by.
+  (with-parent
+    (fn [parent]
+      (let [m (str parent "/.nido") seen (atom [])]
+        (with-redefs [nc/machine      (constantly m)
+                      clutch/current  (constantly [:legacy m])
+                      nc/run-child!   (fn [_ _ _] (swap! seen conj nido.platform.launch/*bootstrapping*) "")
+                      nc/install-services! (fn [_ _] (swap! seen conj nido.platform.launch/*bootstrapping*))
+                      nc/exit!        (fn [c] (throw (ex-info "exited" {:code c})))]
+          (with-out-str (nc/adopt))
+          (is (= [true true] @seen) "a fresh machine's adopt runs its child and its install unconfirmed")
+          (is (false? nido.platform.launch/*bootstrapping*) "and no longer once it is done"))
+        (testing "a home whose store records its operator is asked as any other"
+          (put-file! m "core" "operator.edn" (pr-str {:id "operator:clutch" :at 1}))
+          (with-redefs [clutch/current (constantly [:legacy m])]
+            (is (false? (#'nc/unset-up?))))
+          (fs/delete (fs/path m "core" "operator.edn"))
+          (with-redefs [clutch/current (constantly [:legacy m])]
+            (is (true? (#'nc/unset-up?)))))))))
+
 (deftest adopt-refuses-a-band-register-would-refuse-before-it-changes-anything
   (with-parent
     (fn [parent]

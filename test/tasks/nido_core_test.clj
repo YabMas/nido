@@ -8,6 +8,7 @@
    [nido.coordinator.control.release]
    [nido.core.release :as release]
    [nido.platform.clutch :as clutch]
+   [nido.platform.enclosure]
    [nido.platform.launch]
    [nido.platform.process]
    [tasks.nido-core :as nido-core]))
@@ -413,3 +414,40 @@
       (let [why (let [r (atom nil)] (with-out-str (reset! r (#'nido-core/restore-others! {:intake nil :dashboard nil}))) @r)]
         (is (= [:intake :dashboard] @ran) "the dashboard is put back after the intake host threw")
         (is (str/includes? (str why) "plist not writable") (pr-str why))))))
+
+(deftest install-on-a-clutch-whose-store-records-no-operator-calls-in-its-operator-enclosure
+  ;; [owned-before-it-exists]: the core install starts is what records its clutch's operator, so
+  ;; on a fresh clutch install's own bounded calls cannot wait for that Owner's confirmation — they
+  ;; run inside the operator Enclosure all the same. Once the store records the operator, an Owner
+  ;; no one confirms is refused as before.
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "install-"}))
+        enc  (nido.platform.enclosure/make {:kind :operator :id "operator:clutch"} :operator {})
+        install! (fn []
+                   (let [calls (atom [])]
+                     (with-redefs [release/paths              (constantly {:home root :core (str root "/core")
+                                                                           :current (str root "/core/current")
+                                                                           :socket (str root "/core/core.sock")
+                                                                           :operator-file (str root "/core/operator.edn")})
+                                   nido-core/release-name     (constantly "r1")
+                                   nido-core/checkout-base    (constantly nil)
+                                   release/install-release!   (fn [& _] (str (babashka.fs/create-dirs (str root "/rel"))))
+                                   nido-core/service!         (fn [_] (swap! calls conj (nido.platform.launch/call! ["sh" "-c" "echo $NIDO_ENCLOSURE"]
+                                                                                                                  {:timeout-ms 5000}))
+                                                                {:ok? true})
+                                   release/serving?           (constantly true)
+                                   nido-core/start-others!    (constantly nil)
+                                   nido.platform.launch/inherited-enclosure (constantly nil)]
+                       (binding [nido.platform.launch/*enclosure* (delay enc)
+                                 nido.platform.launch/*recorder* {:owner (fn [_] {:recorded :unreachable :cause "no core"})}]
+                         (with-out-str (nido-core/install))))
+                     (first @calls)))]
+    (try
+      (testing "a store that records no operator"
+        (is (= (str (:id enc) "\n") (:out (install!))) "the call runs, inside the operator Enclosure"))
+      (testing "a store that records its operator"
+        (babashka.fs/create-dirs (str root "/core"))
+        (spit (str root "/core/operator.edn") (pr-str {:id "operator:clutch" :at 1}))
+        (let [r (install!)]
+          (is (:not-started r) "an Owner no recorder confirms is refused")
+          (is (str/includes? (str (:message r)) "not confirmed durable"))))
+      (finally (babashka.fs/delete-tree root)))))
