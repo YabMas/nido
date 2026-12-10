@@ -254,7 +254,11 @@
    Above the longest silence an answering judge keeps: across 242 codex judges that answered, the
    gap from their last command to their written answer was at most ~13.5 minutes (p95 ~8). A
    judge that went silent and never answered stayed so until its budget killed it, 20 to 28
-   minutes on."
+   minutes on.
+
+   It does not hold once the judge has said what it found: codex writes a long schema's answer
+   after its concluding message without streaming it, so that silence is left to the launch's
+   budget (`agent/launch!`'s :idle)."
   "15m")
 
 (defn- run-one!

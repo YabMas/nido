@@ -30,4 +30,9 @@
                  [:=> [:catn [:log-path :string] [:from :int]] :map]]})
   (Operation degenerate
     "Why a line of a running call's stream shows it degenerate, or nil."
-    {:signature [:=> [:catn [:line :string]] [:maybe :keyword]]}))
+    {:signature [:=> [:catn [:line :string]] [:maybe :keyword]]})
+  (Operation concluded?
+    "Whether a running call's stream ends in codex's own message rather than a command: it has said
+     what it found and is writing its answer, which it does not stream, so a silence there is no
+     stall."
+    {:signature [:=> [:catn [:log-path :string]] :boolean]}))

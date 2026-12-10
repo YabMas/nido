@@ -212,6 +212,29 @@
   [log]
   (some->> (re-find #"(?m)^session id:\s*(\S+)" (str log)) second))
 
+(def ^:private block-header
+  "A line by which codex's stream opens one of its blocks: its own message (`codex`), a command
+   (`exec`, stamped or not), the prompt (`user`), its reasoning (`thinking`) or the token footer."
+  #"(?m)^(codex|exec(?: \S+)?|user|thinking|tokens used)$")
+
+(def ^:private concluded-window
+  "How much of the end of a log `concluded?` reads for the last block header: well past any prose
+   message codex closes a reading with, which runs to a paragraph."
+  65536)
+
+(defn ^{:malli/schema [:=> [:cat :string] :boolean]} concluded?
+  "Whether the stream at `log-path` ends in codex's own message — it has finished reading and
+   said what it found — rather than in a command or nothing at all. A codex that has said so and
+   then writes nothing is generating its structured answer, which it does not stream: a long
+   schema's answer takes longer than any silence a hung stream is told apart by."
+  [log-path]
+  (let [size              (.length (io/file (str log-path)))
+        tail              (or (log-text log-path (max 0 (- size concluded-window))) "")
+        m                 (re-matcher block-header tail)
+        [header body-from] (loop [found nil] (if (.find m) (recur [(.group m 1) (.end m)]) found))]
+    (boolean (and (= "codex" header)
+                  (not (str/blank? (subs tail body-from)))))))
+
 (defn ^{:malli/schema [:function [:=> [:cat :string] :map] [:=> [:cat :string :int] :map]]} read-call
   "The log a call left at `log-path`, with the answer file beside it, read as the call's
    provider-neutral report — what the log alone says; launch! adds the process's exit and budget:

@@ -24,7 +24,7 @@
             :executes? false
             :probe     ["claude" "--version"]}
    :codex  {:caller    {:call-argv codex/call-argv :read-call codex/read-call
-                        :degenerate codex/degenerate}
+                        :degenerate codex/degenerate :concluded? codex/concluded?}
             :executes? true
             :probe     ["codex" "--version"]}})
 
@@ -86,7 +86,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :keyword] [:maybe :map]]}
   caller
-  "The one-shot side of `agent`'s adapter — {:call-argv :read-call :degenerate} — or nil when no
-   such agent is installed."
+  "The one-shot side of `agent`'s adapter — {:call-argv :read-call :degenerate :concluded?} — or
+   nil when no such agent is installed."
   [agent]
   (get-in installed [agent :caller]))

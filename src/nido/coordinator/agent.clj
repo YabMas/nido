@@ -173,17 +173,23 @@
 
 (defn- silent-for?
   "Block until `proc` exits — nil — or the file at `log-path` has not grown for `idle-ms` while
-   it runs — true. Polled, so a silence is caught up to a tenth of `idle-ms` (at most 30s) late."
-  [^Process proc log-path idle-ms]
+   it runs — true. Polled, so a silence is caught up to a tenth of `idle-ms` (at most 30s) late.
+
+   A silence after the log has come to its agent's concluding message — `concluded?`, asked once
+   per silence — is no stall: the agent is composing its answer, and only its budget ends that.
+   Should the log grow again, the next silence is judged afresh."
+  [^Process proc log-path idle-ms concluded?]
   (let [poll-ms (min 30000 (max 100 (quot idle-ms 10)))
         size    #(if (fs/exists? log-path) (fs/size log-path) -1)]
-    (loop [seen (size) since (System/currentTimeMillis)]
+    (loop [seen (size) since (System/currentTimeMillis) excused? false]
       (Thread/sleep poll-ms)
       (when (.isAlive proc)
         (let [now (System/currentTimeMillis) s (size)]
-          (cond (not= s seen)                (recur s now)
-                (>= (- now since) idle-ms)   (.isAlive proc)
-                :else                        (recur seen since)))))))
+          (cond (not= s seen)                                (recur s now false)
+                excused?                                     (recur seen since true)
+                (< (- now since) idle-ms)                    (recur seen since false)
+                (and concluded? (concluded? (str log-path))) (recur seen since true)
+                :else                                        (.isAlive proc)))))))
 
 (def ^:dynamic *drain-ms*
   "How long the call's stream may stay open once its process has exited. A test seam: only a test
@@ -355,7 +361,7 @@
                               (reset! timed-out true)
                               (kill!)))
                 watch     (when idle-ms
-                            (future (when (silent-for? jproc log-path idle-ms)
+                            (future (when (silent-for? jproc log-path idle-ms (:concluded? caller))
                                       (reset! stalled idle)
                                       (kill!))))]
             (nprocess/with-child-registered
@@ -468,7 +474,10 @@
                      spawned, cut to what `*deadline-ms*` leaves
      :idle           optional, \"15m\": the call is stopped once its log has not grown for this
                      long, and answers :unavailable with signal :stalled — a stream that went
-                     silent, told apart from a call still working when its budget ran out
+                     silent, told apart from a call still working when its budget ran out. A log
+                     its adapter reads as ending in the agent's concluding message (its caller's
+                     :concluded?) is never stalled: the agent is writing its answer, and its
+                     budget alone ends it
      :out-file       the log this call's stream goes to, instead of the run's shared agent.log
      :fresh-log?     start the log empty rather than appending to what earlier calls wrote
      :err-file       where stderr goes; absent, it is merged into the log

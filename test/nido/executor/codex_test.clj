@@ -52,6 +52,21 @@
       "a line no request could carry back is degenerate, whatever it holds")
   (is (nil? (codex/degenerate "src/a.clj:1:  (x)")) "an ordinary line is not"))
 
+(deftest a-stream-ending-in-its-own-message-has-concluded
+  (let [concluded? (fn [log] (let [f (str (fs/path (fs/create-temp-dir) "l.log"))]
+                               (spit f log)
+                               (codex/concluded? f)))]
+    ;; Watched twice on one workstream: codex said what it found, then wrote nothing for 15m while
+    ;; it produced a ~100-claim answer.
+    (is (concluded? (str "user\np\nexec 2026-12-09T00:40:00Z\nrg x in /w\n succeeded in 1ms:\nhit\n\n"
+                         "codex\nThe premises hold. Execution is blocked by repairable gaps.\n")))
+    (is (not (concluded? (str "codex\nI'll read the writer first.\n"
+                              "exec 2026-12-09T00:40:00Z\nrg x in /w\n")))
+        "a message the stream has gone on past is not where it ends")
+    (is (not (concluded? "codex\n\n")) "a message with nothing said yet")
+    (is (not (concluded? "")) "an empty log")
+    (is (not (codex/concluded? (str (fs/path (fs/create-temp-dir) "absent.log")))) "no log at all")))
+
 ;; ── its log, read ───────────────────────────────────────────────────────────
 
 (defn- read-log

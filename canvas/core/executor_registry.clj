@@ -36,5 +36,6 @@
     "Whether an agent runs commands of its own choosing."
     {:signature [:=> [:catn [:agent :any]] :boolean]})
   (Operation caller
-    "The one-shot side of an agent's adapter — its call-argv, read-call and degenerate watch."
+    "The one-shot side of an agent's adapter — its call-argv, read-call, degenerate watch and
+     concluded? reading."
     {:signature [:=> [:catn [:agent :keyword]] [:maybe :map]]}))
