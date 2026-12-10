@@ -85,6 +85,20 @@
         "a base relation is no tier")
     (is (:ok (vocab/vocabulary (with standing))))))
 
+(deftest a-read-naming-an-on-attribute-twice-is-refused
+  (testing "a user's read, which would route a row by one :by partner while its slice demands both"
+    (is (= {:refused :repeated-on :rel :g}
+           (refusal {:base base
+                     :derived {:g {:group [:s] :key [:s] :reads {:a {:rel :ask :by [:s :id] :on [:s :s]}}
+                                   :fold {:init {} :add `fns/asks-add :retract `fns/asks-retract
+                                          :extract `fns/count-extract}}}}))))
+  (testing "an operator's: a join :on two pairs sharing a left attribute"
+    (is (= {:refused :repeated-on :rel :j}
+           (refusal {:base base
+                     :derived {:j {:join {:left :ask :right :unit :on [[:s :s] [:s :project]]
+                                          :bounded {:left 1 :right 1}}
+                                   :key [:s :id]}}})))))
+
 (deftest other-definition-time-refusals
   (is (= {:refused :anonymous-fn :rel :f}
          (refusal {:base base :derived {:f {:group [:s] :key [:s] :fn (fn [_ _] []) :reads {:u {:rel :unit :bounded 1}}}}})))

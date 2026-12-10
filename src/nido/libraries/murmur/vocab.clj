@@ -18,9 +18,9 @@
                        :select {…} | :union […] | :join {…} | :group-by {…}}}}
 
    A read hands a group the rows of relation r whose :by attributes equal the group's :on
-   attributes (both default to the group's). A keyed read is :on the whole group key; a :broadcast
-   read is :on part of it and is withheld from a group the relation's :tier reads as cold — a
-   group is cold exactly when its tier relation holds a row in it.
+   attributes (both default to the group's), each :on attribute named once. A keyed read is :on the
+   whole group key; a :broadcast read is :on part of it and is withheld from a group the relation's
+   :tier reads as cold — a group is cold exactly when its tier relation holds a row in it.
 
    A fold's output is answered by key: (:extract acc k) is the group's row at the output key k, or
    nil, and (:touches row) the output keys a row's arrival or departure can change. A fold keyed
@@ -175,6 +175,12 @@
 (defn- append-only-base? [decl rel] (true? (get-in decl [:base rel :append-only])))
 
 (defn- check-plan! [decl plans rel {:keys [kind group key reads tier fold operator]}]
+  ;; A row is routed to its group by reading each :on attribute off its :by partner, so an :on
+  ;; attribute named twice would route a row by one partner while the slice demands both — a
+  ;; user's read or an operator's (a join :on two pairs sharing a left attribute) alike.
+  (doseq [[n {:keys [on]}] reads]
+    (when-not (= (count on) (count (set on)))
+      (refuse :repeated-on rel (str rel "'s read " n " names an :on attribute more than once: " on))))
   (when-not (and (attrs? key) (seq key))
     (refuse :shape rel (str rel "'s :key is a non-empty vector of attributes")))
   (when-not (every? (set key) group)
