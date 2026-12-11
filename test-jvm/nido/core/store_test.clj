@@ -232,3 +232,52 @@
     (let [s (store/open db)]
       (try (is (= 2 (count (:units (store/state s "p/w")))) "and the log is as the core left it")
            (finally (store/close s))))))
+
+(deftest what-the-old-store-answered-without-a-transaction-is-answered-again-after-the-migration
+  (let [home (temp-home)
+        db (db-of home)
+        old (legacy/open db)
+        put! (fn [ws key command]
+               (let [before (legacy/state old ws)
+                     [st evs refused] (d/step before (assoc command :now 1 :stream ws))]
+                 (legacy/commit! old [{:key key :ws ws :events (or evs []) :state st
+                                       :outcome (if refused {:refused refused} {:events evs})}])))]
+    (try
+      (put! "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
+      (put! "p/w" "k2" {:command :open-unit :unit "u" :project "p" :goal "g"})
+      (put! "p/w" "k3" {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
+      (finally (legacy/close old)))
+    (let [r (legacy/open-reader db)
+          answers (try (mapv #(legacy/command-outcome r %) ["k2" "k3"]) (finally (legacy/close r)))]
+      (migrate/migrate! {:from db :to (str home "/core")})
+      (let [s (store/open db)]
+        (try (is (= answers (mapv #(store/command-outcome s %) ["k2" "k3"])))
+             (is (:refused (store/command-outcome s "k2")))
+             (finally (store/close s)))))))
+
+(deftest answers-written-after-the-cutover-never-shadow-what-the-log-committed
+  (let [home (temp-home)
+        db (db-of home)
+        old (legacy/open db)
+        put! (fn [ws key command]
+               (let [before (legacy/state old ws)
+                     [st evs refused] (d/step before (assoc command :now 1 :stream ws))]
+                 (legacy/commit! old [{:key key :ws ws :events (or evs []) :state st
+                                       :outcome (if refused {:refused refused} {:events evs})}])))]
+    (try
+      (put! "p/w" "k1" {:command :open-unit :unit "v" :project "p" :goal "g"})
+      ;; refused by the old store: no such unit yet
+      (put! "p/w" "k2" {:command :hold-unit :unit "u"})
+      (put! "p/w" "k3" {:command :hold-unit :unit "v"})
+      (finally (legacy/close old)))
+    (migrate/migrate! {:from db :to (str home "/core")})
+    ;; as a store cut over before migrations carried answers: none taken yet
+    (.delete (io/file home "core" "answers.edn"))
+    (let [s (store/open db)]
+      (try (commit! s "p/w" "k4" {:command :open-unit :unit "u" :project "p" :goal "g"})
+           (finally (store/close s))))
+    (migrate/write-answers! {:from db :to (str home "/core")})
+    (let [s (store/open db)]
+      (try (is (:refused (store/command-outcome s "k2")) "the old refusal is answered again")
+           (is (:events (store/command-outcome s "k4")) "and what the log committed is answered from the log")
+           (finally (store/close s))))))

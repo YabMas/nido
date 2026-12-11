@@ -1012,6 +1012,18 @@
                            {:builder-fn rs/as-unqualified-lower-maps}))
       [])))
 
+(defn ^{:malli/schema [:=> [:cat :map [:fn ifn?]] [:vector :map]]} kept-answers
+  "Every command the store answered whose key `written?` does not hold — refused, or answered with
+   events the log keeps nothing of — as {:key :ws :outcome}, its stream's key in today's form and
+   its outcome as `command-outcome` reads it: what the migration carries into control."
+  [store written?]
+  (into []
+        (comp (remove #(written? (:key %)))
+              (map (fn [{:keys [key ws outcome]}]
+                     {:key key :ws (current-key ws)
+                      :outcome (upcast-outcome (dec* (:home store) outcome))})))
+        (jdbc/plan (:conn store) ["SELECT key, ws, outcome FROM commands"])))
+
 (defn ^{:malli/schema [:=> [:cat :map :int :int [:? [:maybe :string]]] [:vector :map]]} accounting
   "Every AccountingRow the core folded whose Job or Session ended in [from, to) — of streams whose
    key starts with `prefix` where one is given — oldest first, each the row with :ws, its stream's

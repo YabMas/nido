@@ -69,7 +69,8 @@
   ;; in the order removed: the run file first, and the log's WAL before the log, so a WAL never
   ;; outlives the database it belongs to
   ["migrate.edn" ".migrate.edn.tmp" "murmur.db-wal" "murmur.db-shm" "murmur.db" "blobs" "control.edn"
-   ".control.edn.tmp" "accounting.edn" ".accounting.edn.tmp" "migrate-report.edn"])
+   ".control.edn.tmp" "accounting.edn" ".accounting.edn.tmp" "answers.edn" ".answers.edn.tmp"
+   "migrate-report.edn"])
 
 (defn- run-file ^java.io.File [to] (io/file to "migrate.edn"))
 
@@ -183,6 +184,8 @@
         src (store/open-reader (str from))
         t0 (System/currentTimeMillis)
         seen (java.util.HashSet.)
+        ;; every command a transaction carries: the rest are answered by control
+        written (java.util.HashSet.)
         report (volatile! {:commands 0 :written 0 :empty 0 :rows {} :dropped {} :blobs 0 :blob-bytes 0})
         state (volatile! {:ctx {} :tx 0 :pending nil :last-cmd nil :checked? (nil? done) :scanned 0})
         ;; Replaying, a command's rows are only counted: what a value's blob would be is not asked.
@@ -216,6 +219,7 @@
                        (do (vswap! state assoc :ctx ctx' :pending nil)
                            (when write? (vswap! report update :empty inc)))
                        (do
+                         (.add written cmd)
                          (when write?
                            (let [at (some->> events (keep (comp :at :event)) (filter int?) seq (apply max))
                                  changes (conj (vec (map-indexed (fn [i [rel row]]
@@ -261,6 +265,13 @@
           (spit-durably! (io/file to "accounting.edn")
                          (binding [*print-length* nil *print-level* nil *print-namespace-maps* false] (pr-str rows)))
           (vswap! report assoc :accounting-rows (count rows)))
+        ;; Every command answered without a transaction of the log — a refusal, or events the log
+        ;; keeps nothing of — answered by control as the old store answered it, so a key sent
+        ;; again is never decided again.
+        (let [answers (store/kept-answers src #(.contains written %))]
+          (spit-durably! (io/file to "answers.edn")
+                         (binding [*print-length* nil *print-level* nil *print-namespace-maps* false] (pr-str answers)))
+          (vswap! report assoc :answers (count answers)))
         (vswap! report assoc :claims-held (count claims)))
       ;; The blobs and the log were written without forcing each to disk; the blobs are made
       ;; durable before the log is closed, so no transaction is kept naming a blob that was not.
@@ -279,6 +290,23 @@
           (mlog/close! log)
           ;; only once the log is closed is it durable whole
           (finish! to t home (:scanned @state)))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :int]} write-answers!
+  "Write `answers.edn` into `to` — the core's directory, its log already the store — from the
+   store at `from`: every command the old store answered that no transaction of the log carries,
+   which the store takes into control once, when it next opens for writing. For a store cut over
+   before migrations carried them. Answers how many it wrote."
+  [{:keys [from to]}]
+  (let [to (.getCanonicalFile (io/file to))
+        lg (mlog/open (str to "/murmur.db") (vocabulary) {:read-only true})
+        cmds (try (into #{} (keep (fn [{:keys [changes]}] (some #(when (= :tx-meta (:rel %)) (get-in % [:row :cmd])) changes)))
+                        (mlog/read-from lg 0))
+                  (finally (mlog/close! lg)))
+        src (store/open-reader (str from))
+        answers (try (store/kept-answers src cmds) (finally (store/close src)))]
+    (spit-durably! (io/file to "answers.edn")
+                   (binding [*print-length* nil *print-level* nil *print-namespace-maps* false] (pr-str answers)))
+    (count answers)))
 
 (defn- parse-args [args]
   (into {} (for [[k v] (partition 2 args)] [(keyword (str/replace k #"^:" "")) v])))
@@ -386,6 +414,9 @@
               (spit (io/file to "migrate-report.edn") (with-out-str (pprint/pprint r)))
               (pprint/pprint r)
               (shutdown-agents)))
+    "answers" (let [{:keys [from to]} (parse-args args)]
+                (println "answers ·" (write-answers! {:from from :to to}) "written")
+                (shutdown-agents))
     "verify" (let [{:keys [from to]} (parse-args args)
                    {:keys [streams differ opened]} (verify {:from from :to to})]
                (doseq [[ws d] differ] (println ws) (pprint/pprint d))

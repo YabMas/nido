@@ -103,7 +103,23 @@
    ;; every command answered without a transaction of the log: refused (no position), yielding
    ;; nothing, or changing only what control keeps
    "CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, ws TEXT NOT NULL, outcome TEXT NOT NULL, pos INTEGER)"
-   "CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY CHECK (id = 1), last INTEGER NOT NULL)"])
+   "CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY CHECK (id = 1), last INTEGER NOT NULL)"
+   ;; what control took from the migration's files, once each
+   "CREATE TABLE IF NOT EXISTS seeded(what TEXT PRIMARY KEY)"])
+
+(defn- seed-answers!
+  "Take into control, once for each file the migration writes, the answers it carried (`answers.edn`): each command the
+   old store answered without a transaction the log keeps, kept where neither the log
+   (`committed?`) nor control holds an answer of its own for its key."
+  [^Connection c ^java.io.File dir committed?]
+  (let [f (io/file dir "answers.edn")
+        ;; each file the migration writes is taken once: a later run writes another
+        what (str "answers:" (.lastModified f) ":" (.length f))]
+    (when (and (.exists f) (not (jdbc/execute-one! c ["SELECT 1 FROM seeded WHERE what = ?" what])))
+      (jdbc/with-transaction [t c]
+        (doseq [{:keys [key ws outcome]} (edn/read-string (slurp f)) :when (not (committed? key))]
+          (jdbc/execute! t ["INSERT OR IGNORE INTO answers(key, ws, outcome, pos) VALUES (?,?,?,NULL)" key ws (pr-str outcome)]))
+        (jdbc/execute! t ["INSERT INTO seeded(what) VALUES (?)" what])))))
 
 (defn- last-given
   "The last position a commit was given, as control keeps it; 0 with none kept."
@@ -273,6 +289,7 @@
             ;; after every position given before, by the clock or, opened again within a moment,
             ;; by what control kept
             p (max (now-pos) (inc (last-given conn)))]
+        (when-not read-only? (seed-answers! conn dir #(contains? (:cmds db) %)))
         (when (and (empty? stored) (seq ovs) (not read-only?))
           (doseq [[ws ov] ovs]
             (jdbc/execute! conn ["INSERT OR REPLACE INTO overlay(ws, data) VALUES (?,?)" ws (pr-str ov)])))
