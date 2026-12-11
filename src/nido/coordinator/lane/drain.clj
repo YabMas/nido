@@ -136,12 +136,24 @@
        "Ready gates — every one passes before you hand back ready:\n" (bullet-list ready-gates) "\n\n"
        "Standing orders:\n" (if (seq standing-orders) (bullet-list standing-orders) "- none")))
 
+(defn- moved-destination
+  "Where an instance moved off a batch went, as the slice brief names it beside the instance:
+   `dest` is its newest destination as `drain/moved-to` reads it — a plan ({:plan n}), :closing or
+   :out — and nil names nothing."
+  [dest]
+  (cond
+    (map? dest)        (str " (to plan " (:plan dest) ")")
+    (= :closing dest)  " (to the closing batch)"
+    (= :out dest)      " (out of every batch)"
+    :else              ""))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   slice-brief!
   "Slice `slice-id`'s brief, composed from its drain's current recipe — steps, ready gates and
    standing orders verbatim — and the batch it holds (`drain/batch-held`): exactly its instances,
    each with its generic's statement and its element, and those moved off it named as not the
-   slice's. The slice is moved to that recipe
+   slice's, each with its newest destination as `drain/moved-to` reads it. With none moved off the
+   brief names no destination. The slice is moved to that recipe
    first (`drain/rebase-slice!`, a :slice-rebased when it ran an older version), and the brief is
    composed from the version the move answers: every brief a slice session is given — at its
    start, a reseat, a recovery or an instruction — is of the version its ledger records."
@@ -165,8 +177,10 @@
                         (str i (when e (str " — element " e)) (when-let [doc (get gens g)] (str ": " doc)))))
          "\n"
          (when (seq off)
-           (str "- moved off this batch by the drain's coordinator: " (str/join ", " off)
-                " — not yours\n"))
+           (let [to (drain/moved-to dw)]
+             (str "- moved off this batch by the drain's coordinator: "
+                  (str/join ", " (map #(str % (moved-destination (to %))) off))
+                  " — not yours\n")))
          (when (seq (:rests-on plan))
            (str "- rests on plans " (str/join ", " (:rests-on plan)) " (" (name (:start plan)) ")\n"))
          (when (:note plan) (str "- note: " (:note plan) "\n"))

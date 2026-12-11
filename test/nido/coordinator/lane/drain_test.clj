@@ -920,7 +920,72 @@
           (let [b (lane/slice-brief! p s)]
             (is (str/includes? b "- g@a — element a\n- g@b — element b\n"))
             (is (not (str/includes? b "- g@c — element c")))
-            (is (str/includes? b "moved off this batch by the drain's coordinator: g@c")))))
+            (is (str/includes? b "moved off this batch by the drain's coordinator: g@c (to the closing batch) — not yours")))))
+      (finally (fs/delete-tree tmp)))))
+
+(defn- briefed-slice!
+  "A drain with an approved recipe and a census, and a slice started on a plan of `instances`:
+   `[drain census slice plan-seq]`."
+  [instances]
+  (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
+        v (drain/approve-recipe!
+           p d (drain/propose-recipe!
+                p d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"] :standing-orders ["o"]
+                                          :counter {:command "bb countdown"}}}))
+        c (drain/record-census! p d {:recipe v :remaining 3 :due due-all})
+        n (drain/plan-slice! p d {:instances instances :rests-on [] :census c})
+        s (drain/start-slice! p d n :nido)]
+    [d c s n]))
+
+(deftest a-slice-brief-names-where-a-moved-instance-went
+  ;; [a-slice-brief-names-where-a-moved-instance-went]
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (let [[d c s n] (briefed-slice! ["g@a" "g@b" "g@c" "g@x"])
+              other    (drain/plan-slice! p d {:instances ["g@b"] :rests-on [] :census c})]
+          (drain/move-instance! p d {:instance "g@b" :from n :to {:plan other}})
+          (drain/move-instance! p d {:instance "g@c" :from n :to :closing})
+          (drain/move-instance! p d {:instance "g@x" :from n :to :out})
+          (is (str/includes? (lane/slice-brief! p s)
+                             (str "- moved off this batch by the drain's coordinator: "
+                                  "g@b (to plan " other "), g@c (to the closing batch), g@x (out of every batch)"
+                                  " — not yours\n"))
+              "each moved instance is named with its destination, in the plan's order")
+          (testing "the newest destination is the one named"
+            (drain/move-instance! p d {:instance "g@b" :from other :to :out})
+            (is (str/includes? (lane/slice-brief! p s) "g@b (out of every batch), g@c")))
+          (testing "an instance moved back onto the batch is held again, and named as moved off no more"
+            (drain/move-instance! p d {:instance "g@c" :to {:plan n}})
+            (let [b (lane/slice-brief! p s)]
+              (is (str/includes? b "- g@c — element c"))
+              (is (str/includes? b "coordinator: g@b (out of every batch), g@x (out of every batch) — not yours\n"))))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-slice-brief-is-unchanged-with-nothing-moved
+  ;; [a-slice-brief-is-unchanged-with-nothing-moved]: the brief main rendered, byte for byte.
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (let [[d _ s n] (briefed-slice! ["g@a" "g@b"])
+              v         (drain/version (ws/read-ws p d))]
+          (is (= (str "You are slice " s " of drain " d ", under its recipe version " v ". "
+                      "The drain's claim is established; your job is to make each instance of your batch hold, "
+                      "following its recipe — no more — and to write no design of your own. Your review holds "
+                      "you to exactly these instances.\n\n"
+                      "Your batch (plan " n " on the drain) — each instance is its generic's claim of "
+                      "one element, `<generic>@<element>`:\n"
+                      "- g@a — element a\n- g@b — element b\n"
+                      "\n"
+                      "Steps:\n- s\n\n"
+                      "Ready gates — every one passes before you hand back ready:\n- g\n\n"
+                      "Standing orders:\n- o\n\n"
+                      "When an instance does not fit the recipe, record it — `bb nido:drain:misfit :instance \"…\" :note \"…\"` "
+                      "from this session — and end your turn: the drain's coordinator answers it. When every ready "
+                      "gate passes, end your turn saying the slice is ready. Landing is never yours to start: it is "
+                      "granted on this slice — by the person, or by nido on an autonomous drain — and then your "
+                      "conductor directs it.")
+                 (lane/slice-brief! p s)))))
       (finally (fs/delete-tree tmp)))))
 
 ;; ── the drain's claim ───────────────────────────────────────────────────────
