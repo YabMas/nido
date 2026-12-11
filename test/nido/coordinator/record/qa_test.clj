@@ -433,7 +433,11 @@
       (is (= :qa-unplanned (place (assoc base :qa-state :owed :qa-product? false)))))
     (testing "failed: back to the build, whatever the review says"
       (is (= :qa-failed (place (assoc base :qa-state :failed))))
-      (is (= :qa-failed (place (assoc base :qa-state :failed :review-passed? false)))))
+      (is (= :qa-failed (place (assoc base :qa-state :failed :review-passed? false))))
+      (is (= :qa-failed (place (assoc base :qa-state :failed :review-passed? false :review-owes-agent? true)))
+          "a failed walk owes a build, not a landing, ahead of a review owing the agent")
+      (is (= :review-owed (place (assoc base :qa-state :owed :review-passed? false :review-owes-agent? true)))
+          "owed QA waits on the review the agent owes, ahead of any landing"))
     (testing "a merge grant does not place a held workstream at :land-granted"
       (is (= :qa-owed (place (assoc base :qa-state :owed :qa-product? true :merge-granted? true))))
       (is (= :qa-failed (place (assoc base :qa-state :failed :merge-granted? true)))))

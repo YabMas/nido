@@ -68,6 +68,7 @@
    :qa-owed           "QA walk owed"
    :qa-unplanned      "QA plan owed"
    :qa-failed         "QA failed"
+   :review-owed       "Review owes the agent"
    :unplaceable       "Cannot place"
    :core-asking       "Asking you"
    :core-under-way    "Under way"})

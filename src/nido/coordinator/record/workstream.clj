@@ -2176,6 +2176,32 @@
                                           {:project project :ws-id ws-id})))
                       entry content))))
 
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string :map :string] [:or :int :map]]}
+  append-entry-holding-claim!
+  "Append as `append-entry!` does, only while the review run `run-id` holds the workstream's review
+   claim: the core decides the claim and the write in one step (`:append-entry` with `:holding`),
+   so no other review can take the claim between the check and the write. Returns the seq the
+   core committed it at, or {:refused :claim-not-held :holder <the loop holding it, or nil>}
+   having written nothing.
+
+   The claim is the fence, not the run's own clock: a run paused past its lease, whose claim the
+   core lapsed and another run took meanwhile, is refused here — so a newer review's entry can
+   never be followed by an older one's."
+  [project ws-id run-id entry content]
+  (refuse-unguarded-gate! (:kind entry))
+  (locked project ws-id
+    (fn []
+      (try
+        (append-locked! project ws-id
+                        (or (read-ws project ws-id)
+                            (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))
+                        entry content {:holding run-id})
+        (catch clojure.lang.ExceptionInfo e
+          (let [refused (:refused (:outcome (ex-data e)))]
+            (if (= :claim-not-held (:reason refused))
+              {:refused :claim-not-held :holder (:loop (:holder refused))}
+              (throw e))))))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int :map :string] [:or :int :map]]}
   append-entry-at!
   "Append only if `expected-seq` is still the ledger's latest entry. Returns the

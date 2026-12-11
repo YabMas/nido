@@ -873,11 +873,10 @@
    :task (apply nido-workstream/qa-notion *command-line-args*)}
 
   nido:review:loop
-  {:requires ([tasks.nido-review :as nido-review])
-   :doc "Run the review loop on the session's branch diff. Runs until it converges/stops progressing unless capped. The reviewer is codex unless :reviewer or the project's :reviewer in projects.edn names claude; a codex out of quota hands its reviews to claude opus. [:base main] [:max-iters <n>] [:cwd <dir>] [:dry-run? false] [:fixer-model sonnet|opus|<full name>] [:reviewer codex|claude] [:ignore-unavailable? true] — refused for five minutes after a run on the same reviewer ended reviewer-unavailable, unless :ignore-unavailable?"
+  {:requires ([tasks.nido-review :as nido-review] [tasks.nido-envision :as nido-envision])
+   :doc "Review the change in this worktree on the fabric: read the design at the change's base and tip, judge every claim the change put at stake (its code or text moved), let a lens look for defects — each must name the claim it breaks or the claim the design is missing — have a fixer repair what the judge finds broken, and read again. Records the :review on the workstream. Exits 0 when the change is clear, 2 when the workstream's agent owes the items it names (design gaps, unaccounted public functions, disputed claims), 3 when only the person's assumptions are owed, 1 otherwise. [:cwd <dir>] [:budget 30m] [:max-rounds <n>] [:reviewer codex|claude] [:fixer-model sonnet|opus|<full name>]"
    :task (nido-review/as-review-job "nido:review:loop" *command-line-args*
-                                    (fn [] (System/exit (nido-review/exit-code
-                                                         (apply nido-review/loop-cmd *command-line-args*)))))}
+                                    (fn [] (apply nido-envision/review-cmd *command-line-args*)))}
 
   nido:review:trend
   {:requires ([tasks.nido-trend :as nido-trend])

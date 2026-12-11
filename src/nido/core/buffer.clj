@@ -744,8 +744,12 @@
 
        (= :review-implementation stage)
        (str "  Owed now: the implementation review — at " at ". Direct the unit holding the change to run `"
-            nido-verb " nido:review:loop` in its working copy and to report the status it ends at; the loop "
-            "records the :review and fixes what it finds. Once it converges, the workstream is a release candidate "
+            nido-verb " nido:review:loop` in its working copy and to report the status it ends at. The review judges "
+            "on the fabric every design claim the change put at stake, fixes what the judge finds broken, and records "
+            "the :review; it exits 2 naming what the unit owes the design — a claim the design is missing, a public "
+            "function nothing in the design accounts for, a claim the fixer disputes — which the unit adds to the "
+            "design (canvas/ or its :design delta) before running it again, and 3 naming assumptions only the person "
+            "can accept. Once it is clear, the workstream is a release candidate "
             "if its QA passes or does not apply; where its project declares QA, the QA plan and its walk come first.")
 
        (= :plan-qa stage)
@@ -785,9 +789,20 @@
             "and record the build (:layer-completed or :implementation-completed); the implementation review and a "
             "new walk are owed after. It is no release candidate; direct no landing.")
 
+       ;; One stage, two positions, two directions: what each owes is settled by a different record.
+       (and (= :address-findings stage) (= "review-owed" at))
+       (str "  Owed now: what the implementation review left owed — at " at ". Direct the unit holding the change to "
+            "settle what its :review names — add each missing claim to the design, account for or privatize each "
+            "public function, amend or argue each disputed claim — then to run `" nido-verb " nido:review:loop` again. "
+            "It is no release candidate; direct no landing.")
+
        (= :address-findings stage)
-       (str "  Owed now: the findings the review left open — at " at ". Direct the unit holding the change to "
-            "address them, then to run `" nido-verb " nido:review:loop` again.")
+       (str "  Owed now: the findings left open — at " at ". Direct the unit holding the change to fix each open "
+            ":findings item and, for the items fixed, to record their resolution — a :findings-resolved naming the "
+            "round, the item ids and what resolved them ({:format :findings-resolved :round N :items [..] :by \"..\"}), "
+            "with `" nido-verb " nido:workstream:entry:add :project " (some-> project name) " :ws-id " ws-id
+            " :kind :findings-resolved :file <edn>`. The workstream stays held until every item of the round is "
+            "resolved; the implementation review is owed after.")
 
        (= :publish-draft-pr stage)
        (str "  Owed now: the draft PR — at " at ". Direct the unit holding the change to open it with "

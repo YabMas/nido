@@ -161,6 +161,30 @@
           "only the index row the loop stamped names its amender")
       (is (= #{} (ws/amended-seqs :brian "ws-absent"))))))
 
+(deftest an-entry-under-a-claim-is-written-only-while-the-core-holds-it
+  ;; A review paused past its lease works on until the core's refusal reaches it: the fence is
+  ;; the core's claim read at the append, never the run's own view of it.
+  (with-tmp
+    (fn [_]
+      (history/write! example-ws)
+      (let [id   (:id example-ws)
+            k    (client/ws-key :brian id)
+            now  (System/currentTimeMillis)
+            take (fn [run] (client/command! k (str "take/" run)
+                                            {:command :take-review-claim :loop run :kind :diff-review
+                                             :now now :lease-ms 60000}))]
+        (is (= {:refused :claim-not-held :holder nil}
+               (ws/append-entry-holding-claim! :brian id "review-old" {:kind :note} "unclaimed")))
+        (take "review-old")
+        (is (int? (ws/append-entry-holding-claim! :brian id "review-old" {:kind :note} "held")))
+        ;; its claim lapses and a newer review takes it
+        (client/command! k "release/review-old" {:command :release-review-claim :loop "review-old"})
+        (take "review-new")
+        (is (= {:refused :claim-not-held :holder "review-new"}
+               (ws/append-entry-holding-claim! :brian id "review-old" {:kind :note} "stale")))
+        (is (= 1 (count (filter #(= :note (:kind %)) (:entries (ws/read-ws :brian id)))))
+            "the refused entries wrote nothing")))))
+
 (deftest append-entry-increments-seq
   (let [tmp (fs/create-temp-dir)]
     (try

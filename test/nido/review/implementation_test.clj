@@ -1,0 +1,298 @@
+(ns nido.review.implementation-test
+  "Implementation review on the fabric: what a change put at stake, who each item is routed to, and
+   what the lens's defects become."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [nido.coordinator.record.activity :as activity]
+            [nido.coordinator.record.records :as records]
+            [nido.review.implementation :as impl]))
+
+(defn- claim [id status & {:as more}]
+  (merge {:node id :kind :claim :status status :root-cause true
+          :why (when (= :due status) [{:because :no-valid-evidence}])}
+         more))
+
+(defn- reading [digests & rows]
+  {:status :read :nodes (vec rows) :digests digests
+   :flags {:compound [] :unaccounted [] :unformed [] :unresolved []}})
+
+(deftest a-claim-is-at-stake-when-the-change-moved-it-or-what-it-reads
+  (let [base (reading {"c-body" "1" "c-doc" "1" "c-other" "1" "a/f" "x" "a/g" "y" "b/h" "z"}
+                      (claim "c-body" :due :footprint ["a/f"])
+                      (claim "c-doc" :due :footprint ["b/h"])
+                      (claim "c-other" :live :footprint ["b/h"]))
+        tip  (-> (reading {"c-body" "1" "c-doc" "2" "c-other" "1" "c-new" "1" "a/f" "x2" "a/g" "y" "b/h" "z"
+                           "c-moot" "1"}
+                          (claim "c-body" :due :footprint ["a/f"])
+                          (claim "c-doc" :due :footprint ["b/h"])
+                          (claim "c-other" :live :footprint ["b/h"])
+                          (claim "c-new" :due :footprint ["a/g"])
+                          (claim "c-moot" :moot :footprint ["a/f"]))
+                 (assoc-in [:flags :unaccounted] ["a/new-fn" "a/old" "c/elsewhere"]))
+        base (assoc-in base [:flags :unaccounted] ["a/old"])
+        ag   (impl/agenda base tip ["a" "b"] #{"a" "b" "z"})]
+    (is (= ["c-body" "c-doc" "c-moot" "c-new"] (:claims ag))
+        "its code moved, its own text moved, it is new — wanted by nobody yet or not; one whose
+         footprint did not move is not asked")
+    (is (= ["c-doc" "c-moot" "c-new"] (:redefined ag))
+        "its own text moved, or it is new: what the base found of it was found of another claim")
+    (is (= ["a/new-fn"] (:unaccounted ag))
+        "a public function newly unaccounted for, in a namespace the change touched"))
+  (testing "the base reads only the change's files: code it does not hold moved only in a namespace
+            the change touched"
+    (let [base (reading {"c" "1" "a/f" "x"} (claim "c" :due :footprint ["a/f"]))
+          tip  (reading {"c" "1" "a/f" "x" "z/untouched" "u" "z" "zns" "a/added" "n" "canvas.k/new-el" "e"}
+                        (claim "c" :due :footprint ["a/f" "z/untouched" "z"])
+                        (claim "d" :due :footprint ["a/added"])
+                        (claim "e" :due :footprint ["canvas.k/new-el"]))]
+      (is (= ["d" "e"] (:claims (impl/agenda base tip ["a"] #{"a" "z"})))
+          "c's footprint reaches code — a function and its namespace — the base never read, in a
+           namespace untouched: not moved; a new function in a touched one, or a new canvas element,
+           is"))))
+
+(deftest each-item-goes-to-the-one-actor-who-must-act
+  (let [rows [(claim "judge-me" :due)
+              (claim "raised" :due :why [{:because :rebutted :by ["rb-1"]}])
+              (claim "broken" :due :why [{:because :failed} {:because :rebutted :by ["rb-2"]}])
+              (claim "argued-with" :due :why [{:because :failed} {:because :rebutted :by ["rb-3"]}])
+              (claim "fine" :live)
+              (claim "assumed" :due :assumption true :why [{:because :unaccepted}])
+              (claim "waits" :due :root-cause false
+                     :why [{:because :premise-not-met :justification "j" :premises ["p"]}])]
+        r    (impl/route (apply reading {} rows)
+                         {:claims ["judge-me" "broken" "argued-with" "fine" "assumed" "waits"]
+                          :unaccounted ["a/new-fn"]}
+                         {:raised ["raised"] :gaps [{:id "gap: x" :statement "x"}]
+                          :disputed {"argued-with" "the claim asks for the old order"}
+                          :records [{:id "rb-2" :aim "broken" :text "drops archived runs"}]})]
+    (is (= ["judge-me" "raised"] (:judge r)) "unjudged, and raised by the lens with nothing failing beside it")
+    (is (= [{:id "broken" :found ["drops archived runs"]}] (:fixer r)) "found broken, with what was found")
+    (is (= #{["argued-with" :disputed] ["waits" :waiting] ["a/new-fn" :unaccounted] ["gap: x" :gap]}
+           (set (map (juxt :id :why) (:agent r)))))
+    (is (= ["assumed"] (:person r)))
+    (is (= ["fine"] (:live r)))
+    (is (false? (:clear? r))))
+  (testing "a change whose every at-stake claim is live is clear; an unaccepted assumption is the person's to
+            answer and does not hold it back"
+    (let [r (impl/route (reading {} (claim "fine" :live)
+                                 (claim "assumed" :due :assumption true :why [{:because :unaccepted}]))
+                        {:claims ["fine" "assumed"] :unaccounted []} {})]
+      (is (true? (:clear? r))))))
+
+(deftest a-tip-the-fabric-could-not-read-is-the-readings-error-never-a-clear-change
+  ;; the agenda's readings answered; the last, over the whole code, did not
+  (let [wt (str (babashka.fs/create-temp-dir {:prefix "nido-impl-read"}))]
+    (try
+      (babashka.fs/create-dirs (babashka.fs/path wt "src" "a"))
+      (spit (str (babashka.fs/path wt "src" "a" "b.clj")) "(ns a.b)\n")
+      (with-redefs [impl/change (constantly {:base "base" :files ["src/a/b.clj"]})
+                    nido.review.envision/home (constantly :canvas)
+                    nido.design.check/reading-src (fn [_ _] ["src/a/b.clj"])
+                    nido.design.check/spec-dirs (constantly ["canvas"])
+                    nido.platform.jj/materialize-files! (fn [& _] (str (babashka.fs/create-temp-dir)))
+                    nido.coordinator.record.fabric/project-ledger-files (constantly [])
+                    nido.coordinator.record.fabric/write-project-facts! (fn [& _] "/dev/null")
+                    nido.design.check/liveness
+                    (fn [_ dir {:keys [src]}]
+                      (if (= ["src"] src)
+                        {:status :undecidable :error "the liveness reading did not finish within 300s"}
+                        {:status :read :nodes [{:node "c" :kind :claim :status :due :footprint ["a.b"]}]
+                         :digests {"c" (str dir)} :flags {}}))]
+        (let [r (impl/read-change! {:project "p" :worktree wt})]
+          (is (= "the liveness reading did not finish within 300s" (:error r))
+              "never a tip with no nodes, which would route nothing and read as clear")))
+      (finally (babashka.fs/delete-tree wt)))))
+
+(deftest a-claim-wanted-of-the-change-is-never-excused-by-the-base
+  (let [rows [(claim "site" :due :why [{:because :failed} {:because :rebutted :by ["rb"]}])
+              (claim "old" :due :why [{:because :failed} {:because :rebutted :by ["rb2"]}])]
+        r    (impl/route (apply reading {} rows) {:claims ["old"] :unaccounted []}
+                         {:pre ["site" "old"] :must-hold ["site"] :records [{:id "rb" :aim "site" :text "unmigrated"}]})]
+    (is (= ["old"] (:pre-existing r)) "a claim that failed on main already is main's")
+    (is (= [{:id "site" :found ["unmigrated"]}] (:fixer r))
+        "but one the change is wanted to make hold must hold at its tip, whatever the base says")
+    (is (some #{"site"} (:at-stake r)) "and is on the agenda whether or not the change moved it")
+    (is (false? (:clear? r)))))
+
+(deftest a-defect-names-a-broken-claim-or-a-missing-one-or-is-out-of-scope
+  (let [tip (reading {} (claim "board-lists" :live))
+        lf  (impl/lens-findings tip [{:where "src/a.clj:3" :why "skips archived runs" :breaks "board-lists" :missing nil}
+                                     {:where "src/a.clj:9" :why "sorts by name" :breaks nil
+                                      :missing {:statement "The board sorts runs by age." :owner "board" :reads ["board"]}}
+                                     {:where "src/a.clj:1" :why "ugly name" :breaks nil :missing nil}
+                                     {:where "src/a.clj:2" :why "?" :breaks "no-such-claim" :missing nil}]
+                                (java.util.Date. 5) "t0")]
+    (is (= [{:aim "board-lists" :against :truth :by "reviewer" :text "src/a.clj:3: skips archived runs"}]
+           (map #(select-keys % [:aim :against :by :text]) (:records lf)))
+        "a broken claim is a finding raised against it in the fabric")
+    (is (= ["board-lists"] (:raised lf)))
+    (is (= ["The board sorts runs by age."] (map :statement (:gaps lf))) "a missing claim is a gap")
+    (is (= 2 (:dropped lf)) "neither, or a claim the design does not hold: out of scope, counted")))
+
+(deftest a-source-file-names-its-namespace
+  (is (= "nido.review.implementation" (impl/path-ns "src/nido/review/implementation.clj")))
+  (is (= "sim.board-view" (impl/path-ns "src/sim/board_view.cljc")))
+  (is (nil? (impl/path-ns "canvas/claims.clj"))))
+
+(deftest a-source-file-names-its-namespace-under-the-projects-own-paths
+  (let [wt (str (fs/create-temp-dir {:prefix "nido-impl-roots-"}))]
+    (try
+      (spit (str (fs/path wt "deps.edn")) (pr-str {:paths ["backend" "resources"]}))
+      (fs/create-dirs (fs/path wt "backend"))
+      (spit (str (fs/path wt "backend" "foo.clj")) "(ns foo)")
+      (let [roots (impl/source-roots wt)]
+        (is (= "foo" (impl/path-ns roots "backend/foo.clj"))
+            "a file under a root deps.edn declares names its namespace from that root")
+        (is (= "foo" (impl/file-ns roots "backend/foo.clj")))
+        (is (nil? (impl/path-ns roots "src/foo.clj")) "a root the project does not declare is none")
+        (is (= ["backend"] (impl/tip-src wt)) "a declared root holding no Clojure source is not read"))
+      (finally (fs/delete-tree wt)))))
+
+(defn- sh! [dir & args]
+  (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true
+                                               :extra-env {"JJ_USER" "t" "JJ_EMAIL" "t@t"}} args)]
+    (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))
+    (str/trim out)))
+
+(deftest a-change-leaves-main-where-origin-holds-it-when-the-local-bookmark-lags
+  (let [tmp    (str (fs/create-temp-dir {:prefix "nido-impl-base-"}))
+        origin (str (fs/path tmp "origin.git"))
+        wt     (str (fs/path tmp "wt"))
+        commit (fn [file msg]
+                 (spit (str (fs/path wt file)) msg)
+                 (sh! wt "jj" "commit" "-m" msg)
+                 (sh! wt "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id"))]
+    (try
+      (sh! tmp "git" "init" "--bare" "-q" origin)
+      (fs/create-dirs wt)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "git" "remote" "add" "origin" origin)
+      (let [a (commit "a.txt" "a")]
+        (sh! wt "jj" "bookmark" "set" "main" "-r" a)
+        (sh! wt "jj" "bookmark" "track" "main" "--remote=origin")
+        (sh! wt "jj" "git" "push" "-b" "main")
+        (let [b (commit "b.txt" "landed")]
+          (sh! wt "jj" "bookmark" "set" "main" "-r" b)
+          (sh! wt "jj" "git" "push" "-b" "main")
+          (sh! wt "jj" "bookmark" "set" "main" "-r" a "--allow-backwards")
+          (spit (str (fs/path wt "c.txt")) "the change")
+          (let [{:keys [base files]} (impl/change wt)]
+            (is (= b base) "the base is origin's main the change sits on, not the lagging local one")
+            (is (= ["c.txt"] files) "work origin already landed is not the change's own"))))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-gap-the-lens-found-stands-when-a-later-reading-fails
+  ;; round 1 reads, the lens finds a missing claim and the judge writes evidence; round 2's reading
+  ;; fails — the outcome the landing reads must still name the gap
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-gap"}))
+        wt    (str (fs/create-dirs (fs/path home "wt")))
+        reads (atom 0)
+        tip   (reading {"c" "1"} (claim "c" :due :footprint []))]
+    (try
+      (with-redefs [nido.coordinator.record.fabric/project-fabric-dir (constantly (str (fs/path home "fabric")))
+                    nido.coordinator.record.fabric/read-project-records (constantly [])
+                    nido.coordinator.record.fabric/write-project-records! (fn [_ _ rs] rs)
+                    impl/read-change! (fn [_]
+                                        (if (= 1 (swap! reads inc))
+                                          {:tip tip :change {:base "b" :files []} :agenda {:claims ["c"] :unaccounted []}}
+                                          {:tip {:status :undecidable} :change {:base "b" :files []}
+                                           :error "the reading did not finish"}))
+                    impl/lens-findings (fn [& _] {:records [{:id "x"}] :raised []
+                                                  :gaps [{:id "gap: x" :statement "x"}] :dropped 0})
+                    nido.review.envision/records (fn [& _] [{:id "e" :subject "c"}])]
+        (let [r (impl/review! {:project "p" :worktree wt :max-rounds 4
+                               :judge (fn [& _] [{:id "c" :verdict :holds}])
+                               :lens (fn [& _] [])
+                               :fix (fn [& _] nil)})
+              o (impl/outcome-of "p" (impl/change-key wt {:files []}))]
+          (is (= :undecidable (:status r)))
+          (is (= :answered (:lens o)))
+          (is (= ["x"] (map :statement (:gaps o))) "the gap the earlier round found still stands")))
+      (finally (fs/delete-tree home)))))
+
+(deftest an-emptied-file-and-a-deleted-one-are-different-changes
+  (let [wt (str (fs/create-temp-dir {:prefix "nido-key-"}))]
+    (try
+      (spit (str (fs/path wt "r.txt")) "")
+      (let [emptied (impl/change-key wt {:files ["r.txt"]})]
+        (fs/delete (fs/path wt "r.txt"))
+        (is (not= emptied (impl/change-key wt {:files ["r.txt"]}))))
+      (finally (fs/delete-tree wt)))))
+
+(deftest a-mode-change-or-a-link-swap-is-a-different-change
+  (let [wt (str (fs/create-temp-dir {:prefix "nido-key-"}))
+        f  (fs/path wt "run.sh")]
+    (try
+      (spit (str f) "echo hi\n")
+      (spit (str (fs/path wt "target")) "echo hi\n")
+      (let [plain (impl/change-key wt {:files ["run.sh"]})]
+        (fs/set-posix-file-permissions f "rwxr-xr-x")
+        (let [exec (impl/change-key wt {:files ["run.sh"]})]
+          (is (not= plain exec) "the executable bit counts")
+          (fs/delete f)
+          (fs/create-sym-link f "target")
+          (is (not= plain (impl/change-key wt {:files ["run.sh"]})) "a link is not the file it points at")))
+      (finally (fs/delete-tree wt)))))
+
+(deftest an-unreadable-newer-outcome-is-never-skipped-for-an-older-one
+  (let [home (str (fs/create-temp-dir {:prefix "nido-impl-outcome"}))
+        dir  (fs/path home "fabric" "review")]
+    (try
+      (with-redefs [nido.coordinator.record.fabric/project-fabric-dir (constantly (str (fs/path home "fabric")))]
+        (fs/create-dirs (fs/path dir "old"))
+        (spit (str (fs/path dir "old" "outcome.edn")) (pr-str {:key "k" :lens :answered :gaps [] :at 1}))
+        (is (= :answered (:lens (impl/outcome-of "p" "k"))))
+        (fs/create-dirs (fs/path dir "new"))
+        (spit (str (fs/path dir "new" "outcome.edn")) "{:key \"k\" :lens :answered :gaps [{:statement")
+        (let [o (impl/outcome-of "p" "k")]
+          (is (= :unreadable (:status o)))
+          (is (nil? (:lens o))))
+        (spit (str (fs/path dir "old" "outcome.edn"))
+              (pr-str {:key "k" :lens :answered :gaps [] :at (+ 60000 (System/currentTimeMillis))}))
+        (is (= :answered (:lens (impl/outcome-of "p" "k"))) "a review written since settles it"))
+      (finally (fs/delete-tree home)))))
+
+(deftest a-loop-no-claim-names-is-ended-as-abandoned
+  (let [ended (atom [])]
+    (with-redefs [records/all-loops     (constantly {"loop:p/a" {:loop {:id "a"}}
+                                                     "loop:p/b" {:loop {:id "b"}}
+                                                     "loop:p/c" {:loop {:id "c"} :closed? true}})
+                  activity/live-run-ids (constantly #{"b"})
+                  records/end-loop!     (fn [k status & _] (swap! ended conj [k status]))]
+      (is (= ["a"] (impl/end-dead-loops!)))
+      (is (= [["loop:p/a" :abandoned]] @ended)
+          "only the unended stream no claim names: a live review's is left, an ended one too"))
+    (testing "nothing is ended while the core cannot say which claims hold"
+      (reset! ended [])
+      (with-redefs [records/all-loops     (constantly {"loop:p/a" {:loop {:id "a"}}})
+                    activity/live-run-ids #(throw (ex-info "unreachable" {}))
+                    records/end-loop!     (fn [k status & _] (swap! ended conj [k status]))]
+        (with-out-str (is (= [] (impl/end-dead-loops!))))
+        (is (= [] @ended))))))
+
+(deftest a-forks-inherited-delta-is-on-the-tip-it-reviews
+  ;; a forked workstream's design lays its own delta over its parent's unlanded one: the tip is read
+  ;; over both, or an inherited claim whose code the change moves falls off the agenda
+  (let [wt       (str (babashka.fs/create-temp-dir {:prefix "nido-impl-fork"}))
+        laid     (atom [])
+        composed {:claims {"inherited" {:doc "the parent's" :owner "x" :reads ["x"]}}}]
+    (try
+      (with-redefs [impl/change (constantly {:base "base" :files []})
+                    nido.review.envision/home (constantly :facts)
+                    nido.coordinator.record.fabric/read-design (constantly {:elements {} :claims {}})
+                    nido.review.envision/design-delta (fn [p ws d] (swap! laid conj [:composed p ws (:seq d)]) composed)
+                    nido.coordinator.record.fabric/overlay (fn [held delta] (swap! laid conj [:overlay delta]) held)
+                    nido.design.check/reading-src (fn [_ _] [])
+                    nido.design.check/spec-dirs (constantly ["canvas"])
+                    nido.platform.jj/materialize-files! (fn [& _] (str (babashka.fs/create-temp-dir)))
+                    nido.coordinator.record.fabric/project-ledger-files (constantly [])
+                    nido.coordinator.record.fabric/touch-ledger! (fn [& _] "/dev/null")
+                    nido.coordinator.record.fabric/write-project-facts! (fn [& _] "/dev/null")
+                    nido.design.check/liveness (fn [& _] {:status :undecidable :error "stop here"})]
+        (impl/read-change! {:project "p" :ws-id "ws-child" :worktree wt
+                            :design {:seq 4 :design {:claims {"own" {:doc "the child's"}}}}})
+        (is (= [[:composed "p" "ws-child" 4] [:overlay composed]] (take 2 @laid))
+            "the delta laid over the held design is the composed one, the fork's inheritance first"))
+      (finally (babashka.fs/delete-tree wt)))))

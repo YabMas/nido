@@ -268,6 +268,31 @@
    none. A launch site hands `agent/launch!` (or `run-reviewer!`) this with its own role."
   nil)
 
+(def ^:dynamic *refused*
+  "An atom a run binds to hear of each launch the core never ran — the core unreachable, its Job
+   or budget refused, its Attempt never started: `{:agent :refusal :why}` is conj'd onto it. Such a
+   launch says nothing about what it was asked, and a run that counted it as an answer would
+   report the work it never did. nil, the default, hears nothing."
+  nil)
+
+(def ^:private refusals
+  "The JobAnswers that mean a launch never ran, for a reason outside the agent."
+  #{:unreachable :core-refused :budget-refused :not-started})
+
+(defn ^{:malli/schema [:=> [:cat :keyword :map] :nil]}
+  note-refusal!
+  "Tell `*refused*`, when bound, that `who`'s launch answered `answer` — if that answer is a
+   refusal (`refusals`), never otherwise."
+  [who answer]
+  (when (and *refused* (refusals (:answer answer)))
+    (swap! *refused* conj {:agent who :refusal (:answer answer)
+                           :why (case (:answer answer)
+                                  :unreachable    (str "the core could not be reached: " (:cause answer))
+                                  :core-refused   (str "the core refused its Job: " (some-> (:reason answer) name))
+                                  :budget-refused (str "its budget was refused: " (some-> (:refused answer) name))
+                                  :not-started    (str "it did not start: " (:because answer)))}))
+  nil)
+
 (defn- attempt
   "`opts`'s loop launch as the attempt `a`, or nil when it was handed none."
   [opts a]
@@ -369,8 +394,13 @@
                   :idle judge-idle
                   :out-file log-path
                   :fresh-log? true
+                  ;; a person's verb run in no Job — a review of a worktree no workstream owns —
+                  ;; opens its judges under its clutch's operator, as every person's verb does
+                  :or-operator? true
                   :loop-launch (attempt opts a)}]
-        (answer-report (agent/launch! call) call)))))
+        (let [answer (agent/launch! call)]
+          (note-refusal! reviewer answer)
+          (answer-report answer call))))))
 
 (defn- ran
   "What `run-reviewer!` answers of one launch's `report`."
@@ -382,7 +412,9 @@
     (= :unavailable (:status report)) (assoc :unavailable (:unavailable report))
     (:usage-limit report)             (assoc :usage-limit (:usage-limit report)
                                              :result-text (:result-text report))
-    (:usage report)                   (assoc :usage (:usage report))))
+    (:usage report)                   (assoc :usage (:usage report))
+    ;; why a launch that ran nothing ran nothing — the one line a reader of a silent judge needs
+    (:why report)                     (assoc :why (:why report))))
 
 (defn- room?
   "Whether the caller's deadline leaves any of `budget-ms` for another launch."

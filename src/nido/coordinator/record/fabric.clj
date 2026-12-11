@@ -10,6 +10,27 @@
    - `<plane>.facts.edn` — the FACTS nido puts on a plane (`fukan.fabric.facts`): one EDN vector,
      rewritten whole, since it describes what the workstream's records say now.
 
+   Per project, under `<home>/projects/<p>/fabric/`: `ledger/`, the PROJECT's fabric ledger, one
+   file per write — a judgement of a claim's truth, traced at the digests it read, holds for every
+   reader that sees those digests, whichever workstream or none asked for it; so the implementation
+   review writes its judgements and findings there — one file per review run — and every reading
+   reads it beside the workstream's own. And `<label>.<plane>.facts.edn`, the facts a reading no workstream owns puts on
+   a plane.
+
+   THE PROJECT LEDGER IS NOT COORDINATION STATE. It decides nothing about who does what — the
+   core's records do, the :review entry among them. It is a store of facts keyed by digest: each
+   record says what someone found at the digests it names, and a reader takes the latest valid one.
+   Losing a record costs a judgement asked again; a duplicate judgement (two runs judging the same
+   claim at the same digests) is harmless, the later one deciding as it would alone. So it is not
+   the core's to write, and its writers — several workstreams' reviews, a landing, a landing with no
+   workstream, in different processes at once — are not serialized: each review RUN writes a file
+   of its own, rewritten whole to a temporary name and renamed into `ledger/` (atomic on one
+   filesystem) as it appends, so no two writers ever share a file and a reader never sees half of
+   one. A reader reads the union.
+   The one thing two writers could break is an id both use, which fukan refuses across the files
+   it reads: a writer's ids carry a token of its own (`write-project-records!` callers mint them
+   so).
+
    Per project, for a project whose design is not declared in a canvas of its own: `design.edn`,
    the DESIGN nido holds for it — its elements, their claims and the code realizing each, in the
    shape a :design record's `:design` delta writes (`DesignStore`). It starts empty and grows as
@@ -40,6 +61,19 @@
   "The facts nido puts on `plane` for the workstream — what `liveness` reads as `--facts`."
   [project ws-id plane]
   (str (fs/path (fabric-dir project ws-id) (str plane ".facts.edn"))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
+  project-fabric-dir
+  "Where the project's own fabric records live."
+  [project]
+  (str (fs/path (state/nido-root) "projects" (name project) "fabric")))
+
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
+  project-ledger-dir
+  "The project's fabric ledger — judgements and findings no one workstream owns — one file per
+   write."
+  [project]
+  (str (fs/path (project-fabric-dir project) "ledger")))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   design-store-path
@@ -93,22 +127,69 @@
   [project ws-id]
   (read-lines (ledger-path project ws-id)))
 
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :string]]}
+  project-ledger-files
+  "Every file of the project's fabric ledger, in the order written — what a reading names as
+   `--ledger` beside a workstream's. Empty when nothing was written."
+  [project]
+  (let [d (project-ledger-dir project)]
+    (if (fs/directory? d)
+      (vec (sort (map str (fs/glob d "*.edn"))))
+      [])))
+
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
+  read-project-records
+  "The project's fabric ledger, every file of it, in the order written."
+  [project]
+  (into [] (mapcat read-lines) (project-ledger-files project)))
+
+(defn- append-records!
+  "Append `records` to the ledger at `p`, each unless a record with its id is already there, and
+   return those written. A record not in fukan's format throws, naming why, before any of them is
+   written."
+  [p records]
+  (doseq [r records]
+    (when-let [why (record-problem r)]
+      (throw (ex-info (str "not a fabric ledger record — " why) {:record r}))))
+  (locking append-records!
+    (let [have (into #{} (map :id) (read-lines p))
+          new  (into [] (comp (remove (comp have :id)) (distinct)) records)]
+      (fs/create-dirs (fs/parent p))
+      (when (seq new)
+        (spit p (str/join (map #(str (pr-str %) "\n") new)) :append true))
+      new)))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:sequential :map]] [:vector :map]]}
   write-records!
   "Append `records` to the workstream's fabric ledger, each unless a record with its id is already
    there, and return those written. A record not in fukan's format throws, naming why, before any
    of them is written."
   [project ws-id records]
+  (append-records! (ledger-path project ws-id) records))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:sequential :map]] [:vector :map]]}
+  write-project-records!
+  "Append `records` to `writer`'s file of the project's fabric ledger — each unless a record with
+   its id is already in the ledger — and return those written. A writer is one review run: its
+   file is `<writer>.edn`, which it alone writes, rewritten whole under a temporary name and renamed
+   into place as the run appends, so a concurrent reader or writer, in this process or another,
+   never sees part of it and never shares it. A record not in fukan's format throws, naming why,
+   before anything is written."
+  [project writer records]
   (doseq [r records]
     (when-let [why (record-problem r)]
       (throw (ex-info (str "not a fabric ledger record — " why) {:record r}))))
-  (locking write-records!
-    (let [p    (ledger-path project ws-id)
-          have (into #{} (map :id) (read-lines p))
+  (locking write-project-records!
+    (let [have (into #{} (map :id) (read-project-records project))
           new  (into [] (comp (remove (comp have :id)) (distinct)) records)]
-      (fs/create-dirs (fs/parent p))
       (when (seq new)
-        (spit p (str/join (map #(str (pr-str %) "\n") new)) :append true))
+        (let [d   (project-ledger-dir project)
+              p   (fs/path d (str writer ".edn"))
+              tmp (fs/path d (str "." writer "." (random-uuid) ".tmp"))]
+          (fs/create-dirs d)
+          (spit (str tmp) (str (when (fs/exists? p) (slurp (str p)))
+                               (str/join (map #(str (pr-str %) "\n") new))))
+          (fs/move tmp p {:replace-existing true :atomic-move true})))
       new)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Path]}
@@ -120,6 +201,19 @@
     (fs/create-dirs (fs/parent p))
     (when-not (fs/exists? p) (spit p ""))
     p))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:vector :map]] :Path]}
+  write-project-facts!
+  "Write `nodes` as facts on a plane for a reading no workstream owns — named by `label`, so a
+   reading of the base and one of the tip, or of two worktrees, keep apart — whole, under a
+   temporary name renamed into place, so a reader never reads half of it; the path written."
+  [project label nodes]
+  (let [p   (fs/path (project-fabric-dir project) (str label ".facts.edn"))
+        tmp (fs/path (project-fabric-dir project) (str "." label "." (random-uuid) ".tmp"))]
+    (fs/create-dirs (fs/parent p))
+    (spit (str tmp) (pr-str nodes))
+    (fs/move tmp p {:replace-existing true :atomic-move true})
+    (str p)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:vector :map]] :Path]}
   write-facts!

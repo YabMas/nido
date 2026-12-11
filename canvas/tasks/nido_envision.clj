@@ -1,0 +1,29 @@
+(ns canvas.tasks.nido-envision
+  "Self-spec: `tasks.nido-envision` — the bb task entry points of the fabric's design and
+   implementation stages.
+
+   A COMPOSITION ROOT for its CLI verbs: resolve the project and workstream from the cwd, call the
+   review and design machinery, print, exit."
+  (:require [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [fukan.common.typing.malli]))
+
+(Module nido-envision
+  "The verbs a session runs to take its change through the fabric: affirm what the design says
+   about an area, converge the design and clear it, accept an assumption, and review the change's
+   implementation — each answering in its exit code what the pipeline reads."
+  (Operation affirm-cmd
+    "Print what the design already says about `:scope`: for each namespace, the elements its code
+     realizes, and the claims whose footprint reaches its code."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation converge-cmd
+    "Converge the workstream's governing design, and clear it when it converges."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation accept-cmd
+    "Record the person's acceptance of the assumption `:claim`, and of every finding open against
+     it, as residual risk, at the digest the design reads now."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation review-cmd
+    "Review the change at the cwd on the fabric, record its :review on the workstream when there is
+     one, print what is owed, and exit 0 clear, 2 the agent owes, 3 the person does, 1 otherwise."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]}))

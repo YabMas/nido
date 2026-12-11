@@ -40,6 +40,7 @@
             [canvas.coordinator.record.session :as coordinator-record-session]
             [canvas.coordinator.record.standing :as coordinator-record-standing]
             [canvas.coordinator.record.tickets :as coordinator-record-tickets]
+            [canvas.coordinator.record.trend :as coordinator-record-trend]
             [canvas.coordinator.record.turns :as coordinator-record-turns]
             [canvas.coordinator.record.workstream :as coordinator-record-workstream]
             [canvas.coordinator.report :as coordinator-report]
@@ -141,6 +142,7 @@
             [canvas.tasks.nido-coordinator :as tasks-nido-coordinator]
             [canvas.tasks.nido-core :as tasks-nido-core]
             [canvas.tasks.nido-design :as tasks-nido-design]
+            [canvas.tasks.nido-envision :as tasks-nido-envision]
             [canvas.tasks.nido-land :as tasks-nido-land]
             [canvas.tasks.nido-machine-cmd :as tasks-nido-machine-cmd]
             [canvas.tasks.nido-metrology-cmd :as tasks-nido-metrology-cmd]
@@ -198,6 +200,7 @@
             coordinator-record-session/record-session
             coordinator-record-standing/record-standing
             coordinator-record-tickets/record-tickets
+            coordinator-record-trend/record-trend
             coordinator-record-turns/record-turns
             coordinator-record-workstream/record-workstream
             coordinator-report/coordinator-report
@@ -299,6 +302,7 @@
             tasks-nido-coordinator/nido-coordinator
             tasks-nido-core/nido-core
             tasks-nido-design/nido-design
+            tasks-nido-envision/nido-envision
             tasks-nido-land/nido-land
             tasks-nido-machine-cmd/nido-machine-cmd
             tasks-nido-metrology-cmd/nido-metrology-cmd

@@ -1673,6 +1673,7 @@
      :design-decision          (design-decision-card report)
      :design-verdict           (design-verdict-card report)
      :review-report            (review-card report pos)
+     :fabric-review            (md/render (report/report->markdown report))
      :findings                 (md/render (report/report->markdown report))
      :phase-gate               (md/render (report/report->markdown report))
      :proposed-ticket          (md/render (report/report->markdown report))

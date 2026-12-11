@@ -2852,10 +2852,55 @@
                  [:commit {:optional true} [:maybe string?]]
                  [:handed [:sequential string?]]]]]]])))
 
+(def FabricReview
+  "An implementation review on the fabric (`nido.review.implementation`): what the change put at
+   stake in the design, judged into the fabric, and who owes what after it. The judgements
+   themselves live in the fabric ledger, traced at what they read; this is the review's outcome,
+   which places the workstream. `:at` is stamped by the ledger.
+
+   `:status`: `:clean` (nothing at stake was due), `:converged` (every at-stake claim is live now),
+   `:agent` (the workstream's agent owes `:agent`), `:person` (only the person's answers are owed),
+   `:stalled`, `:undecidable`."
+  [:map {:closed true}
+   [:format    [:= :fabric-review]]
+   [:status    [:enum :clean :converged :agent :person :stalled :timed-out :undecidable]]
+   [:base      string?]
+   [:rounds    int?]
+   [:run-id    {:optional true} string?]
+   [:at-stake  [:vector string?]]
+   [:live      [:vector string?]]
+   [:unaccounted [:vector string?]]
+   [:agent     [:vector [:map
+                         [:id string?]
+                         [:why [:enum :disputed :compound :unanswered :waiting :unaccounted :gap]]
+                         [:because {:optional true} [:maybe string?]]
+                         [:statement {:optional true} string?]
+                         [:owner {:optional true} string?]
+                         [:reads {:optional true} [:vector string?]]
+                         [:where {:optional true} string?]]]]
+   [:fixer     [:vector string?]]
+   [:person    [:vector string?]]
+   [:judged    int?]
+   [:dropped   int?]
+   ;; claims at stake that fail at the change's base too — main's, owed by nobody here — and where
+   ;; the run lists them with what was found
+   [:pre-existing {:optional true} int?]
+   ;; standing checks the review ran beside the agenda — a drain slice's recipe items, until drains
+   ;; are claims — and whether each held
+   [:checks {:optional true} [:vector [:map {:closed true} [:id string?] [:holds? boolean?] [:reason string?]]]]
+   [:pre-existing-at {:optional true} string?]
+   [:error     {:optional true} string?]
+   [:fukan     {:optional true} any?]
+   [:design    {:optional true} [:map {:closed true} [:seq int?]]]
+   [:recipe    {:optional true} [:map {:closed true} [:seq int?]]]])
+
 (def ReviewReportAny
-  "The READ contract for :review — dispatched on the count key that was renamed,
-   which is what the era changed."
-  [:multi {:dispatch (fn [r] (if (contains? r :fix-attempts) :current :pre-settled))}
+  "The READ contract for :review — an implementation review on the fabric, or a run of the review
+   loop before it, dispatched on the count key that was renamed, which is what that era changed."
+  [:multi {:dispatch (fn [r] (cond (= :fabric-review (:format r)) :fabric
+                                   (contains? r :fix-attempts)     :current
+                                   :else                           :pre-settled))}
+   [:fabric      FabricReview]
    [:current     ReviewReport]
    [:pre-settled ReviewReportPreSettled]])
 
@@ -5153,7 +5198,7 @@
    :phase-gate               PhaseGate
    :sent-back                SentBack
    :ship-submitted           ShipSubmitted
-   :review                   ReviewReport
+   :review                   [:multi {:dispatch :format} [:fabric-review FabricReview] [:review-report ReviewReport]]
    :review-settled           ReviewSettled
    :baseline-review          (retired-write :baseline-review)
    :design-decision          (retired-write :design-decision)
@@ -6297,6 +6342,45 @@
                     (some->> report-path str (re-find #"/runs/([^/]+)/report\.json$") second))]
     (str "bb nido:runs:show " id " :json true")))
 
+(defn- fabric-review->markdown
+  [{:keys [status base rounds at-stake live unaccounted agent fixer person judged dropped error run-id
+           pre-existing pre-existing-at checks]}]
+  (str/join "\n"
+    (remove nil?
+      [(str "# Implementation review: " (name status))
+       (str "Against `" (subs base 0 (min 12 (count base))) "`, " rounds " reading" (when (not= 1 rounds) "s")
+            ": " (count at-stake) " claim" (when (not= 1 (count at-stake)) "s") " at stake, "
+            (count live) " live, " judged " judgement" (when (not= 1 judged) "s") " recorded"
+            (when (pos? dropped) (str ", " dropped " defect" (when (not= 1 dropped) "s")
+                                      " out of the design's scope")) ".")
+       (when error (str "\n" error))
+       (when (seq checks)
+         (str "\n## Standing checks\n"
+              (str/join "\n" (for [{:keys [id holds? reason]} checks]
+                               (str "- " (if holds? "holds" "**fails**") " — " id
+                                    (when-not holds? (str "\n  - " reason)))))))
+       (when pre-existing
+         (str "\n" pre-existing " claim" (when (not= 1 pre-existing) "s")
+              " at stake fail on main too — main's, owed by nobody here: `" pre-existing-at "`"))
+       (when (seq fixer) (str "\n## Broken, for the fixer\n" (str/join "\n" (map #(str "- `" % "`") fixer))))
+       (when (seq agent)
+         (str "\n## Owed by the workstream's agent\n"
+              (str/join "\n" (for [{:keys [id why because statement where]} agent]
+                               (str "- **" (name why) "** `" id "`"
+                                    (when statement (str " — " statement))
+                                    (when where (str "  `" where "`"))
+                                    (when because (str "\n  - " because)))))))
+       (when (seq unaccounted)
+         (str "\n## Public functions the design does not account for\n"
+              (str/join "\n" (map #(str "- `" % "`") unaccounted))))
+       (when (seq person)
+         (str "\n## Assumptions for the person to accept or reject\n"
+              (str/join "\n" (map #(str "- `" % "`") person))))
+       (when (seq at-stake)
+         (str "\n## At stake\n" (str/join "\n" (for [c at-stake]
+                                                  (str "- `" c "`" (when (some #{c} live) " — live"))))))
+       (when run-id (str "\nRun `" run-id "`."))])))
+
 (defn- review->markdown [{:keys [status base base-rev rounds findings-fixed
                                  fix-attempts defects-settled defects-introduced
                                  findings-remaining findings-kept remaining-handed
@@ -7047,6 +7131,7 @@
     :sent-back                (sent-back->markdown report)
     :ship-submitted           (ship-submitted->markdown report)
     :review-report            (review->markdown report)
+    :fabric-review            (fabric-review->markdown report)
     :baseline-review          (baseline-review->markdown report)
     :design-decision          (design-decision->markdown report)
     :design-verdict           (design-verdict->markdown report)
@@ -7175,6 +7260,7 @@
                                   :else                 (str "Accepted: " (count chosen) " of "
                                                              (count answers) " questions answered")))
     :review-report            (str "Review: " (name (:status report)))
+    :fabric-review            (str "Implementation review: " (name (:status report)))
     :baseline-review          (str "Baseline review: " (name (:verdict report))
                                    (when (held-once? report) held-once-words)
                                    (unruled-words report) (refused-words report))

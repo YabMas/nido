@@ -18,6 +18,20 @@
   (is (= :handed (#'trend/outcome "timed-out")) "a run out of its wall clock leaves its record to a person")
   (is (= :failed (#'trend/outcome "interrupted"))))
 
+(deftest an-implementation-review-on-the-fabric-is-a-diff-run
+  (is (= {:run-id "fabric-review-1" :kind :diff :day "2026-12-13" :status "agent"
+          :outcome :handed :rounds 5 :minutes 30.0}
+         (trend/figures {:loop {:id "fabric-review-1" :started-at "2026-12-13T10:00:00Z"}
+                         :status :agent :ended-at "2026-12-13T10:30:00Z" :rounds 5})))
+  (let [fabric #(:outcome (trend/figures {:loop {:id "fabric-review-1" :started-at "2026-12-13T10:00:00Z"}
+                                          :status % :ended-at "2026-12-13T10:30:00Z"}))]
+    (is (= :handed (fabric :person)))
+    (is (= :converged (fabric :clean)))
+    (is (= :converged (fabric :converged)))
+    (is (= :failed (fabric :undecidable)) "a review that could not read or launch says nothing of convergence")
+    (is (= :failed (fabric :stalled)) "a fabric review's other statuses are failed, not handed")
+    (is (= :failed (fabric :timed-out)))))
+
 (deftest a-report-names-its-loop-by-its-run-id
   (is (= {:run-id "design-loop-1" :kind :design :day "2026-10-21" :status "asked"
           :outcome :handed :rounds 2 :minutes 30.0}

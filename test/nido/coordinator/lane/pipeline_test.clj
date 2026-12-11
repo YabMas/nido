@@ -1624,6 +1624,20 @@
             (is (= {:stage :land :mode :working-copy} (:next granted))
                 "the seat runs the declared procedure through pr:land, and no person is asked")))))))
 
+(deftest a-review-owing-the-agent-is-the-agents-before-any-landing
+  ;; an :agent review found what the design is missing: the agent settles it and reviews again,
+  ;; and no landing is offered meanwhile, whatever the landing declaration or a grant say
+  (with-tmp
+    (fn [_]
+      (doseq [landing [:push-main :pr-auto]]
+        (testing (str landing " after an :agent review")
+          (let [[r granted rv] (placed-after-review landing :agent)]
+            (is (= :review-owed (:at r)))
+            (is (= {:stage :address-findings :mode :working-copy} (:next r)))
+            (is (nil? (:placed-by r)) "the move is the agent's, not a person's")
+            (is (some? rv))
+            (is (= :review-owed (:at granted)) "a grant lands nothing the review owes")))))))
+
 (deftest a-pr-landing-workstream-is-placed-as-before
   (with-tmp
     (fn [_]
@@ -1662,8 +1676,8 @@
         (add! :review (assoc (a-review :converged) :design {:seq d1}))
         (with-redefs [project/qa (constantly :browser)]
           (let [r (p/of :brian id)]
-            (is (= :implemented (:at r)))
-            (is (= :review-implementation (:stage (:next r))))))))))
+            (is (= :review-owed (:at r)) "the standing review is D2's, and it owes the agent")
+            (is (= :address-findings (:stage (:next r))))))))))
 
 (deftest only-the-newest-review-over-the-built-change-passes-it
   (with-tmp

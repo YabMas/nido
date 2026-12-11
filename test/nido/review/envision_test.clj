@@ -79,6 +79,17 @@
                       ws intent design)]
       (is (= ["design:board-lists"] (:judge-truth r)))
       (is (not-any? #(= "design:board-lists" (:id %)) (:designer r)))))
+  (testing "a refuted argument is the designer's; one whose refutation no longer holds is the judge's"
+    (let [refuted (ev/route (reading claim (assoc argument :status :rebutted :failed true :rebutted-by ["rb-9"])
+                                     (obligation :due))
+                            ws intent design)
+          moved   (ev/route (reading claim (assoc argument :status :rebutted :rebutted-by ["rb-9"])
+                                     (obligation :due))
+                            ws intent design)]
+      (is (some #(= {:id "ws-1:fulfils:board:1" :why :refuted} %) (:designer refuted)))
+      (is (empty? (:judge-just refuted)))
+      (is (= ["ws-1:fulfils:board:1"] (:judge-just moved)))
+      (is (not-any? #(= "ws-1:fulfils:board:1" (:id %)) (:designer moved)))))
   (testing "a claim waiting on a premise is nobody's, even with a finding open against it"
     (let [r (ev/route (reading (assoc claim :root-cause false
                                       :why [{:because :rebutted :by ["rb-1"]}

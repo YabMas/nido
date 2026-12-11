@@ -1357,6 +1357,27 @@
     (is (= :open-generation-appends-a-generation
            (refusal (claimable) (assoc (open 1) :row {:kind :note :at "a" :ext "md"}))))))
 
+(deftest an-append-under-a-claim-is-taken-only-from-its-holder
+  ;; the fence and the write are one step: a review whose claim lapsed and was taken by another is
+  ;; refused, so an older review's entry never lands after a newer one's
+  (let [row    {:kind :note :at "a" :ext "md"}
+        append (fn [holding] {:command :append-entry :after 0 :row row :content "x" :holding holding})
+        [s]    (d/step (claimable) {:command :take-review-claim :loop "r1" :kind :diff-review
+                                    :target {:base "b"} :now 1000 :lease-ms 100})]
+    (is (= [:entry-appended] (map :event (second (d/step s (append "r1"))))) "its holder appends")
+    (is (= :claim-not-held (refusal s (append "r0"))) "a run that does not hold it is refused")
+    (is (= :claim-not-held (refusal (claimable) (append "r1"))) "and so is any run while no claim holds")
+    (let [[lapsed] (d/step s {:command :lapse-review-claim :loop "r1" :until 1100 :lease {:loop "r1" :until 1100}
+                              :now 1200})
+          [taken]  (d/step lapsed {:command :take-review-claim :loop "r2" :kind :diff-review
+                                   :target {:base "b"} :now 1200 :lease-ms 100})]
+      (is (= {:reason :claim-not-held :holder {:loop "r2" :kind :diff-review :target {:base "b"} :lease-until 1300}}
+             (nth (d/step taken (append "r1")) 2))
+          "a stale holder, its claim lapsed and taken by another, is refused, naming the holder")
+      (is (= [:entry-appended] (map :event (second (d/step taken (append "r2")))))))
+    (is (= [:entry-appended] (map :event (second (d/step s (dissoc (append "r1") :holding)))))
+        "an append that names no claim is decided as before")))
+
 ;; ── client Jobs: opened under an Owner, ended with it ───────────────────────
 
 (defn- open-job [id owner & {:as more}]

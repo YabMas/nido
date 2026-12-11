@@ -96,7 +96,12 @@
      its Attempt ended with; and, for a call that ran nothing, why — so a review reads every
      launch's report in one shape whatever became of its Job."
     {:signature [:=> [:catn [:answer :map] [:call :map]] :map]
-     :delegates [agent/read-log]}))
+     :delegates [agent/read-log]})
+  (Operation note-refusal!
+    "Tell the run listening (`*refused*`) that a launch the core never ran — unreachable, its Job or
+     budget refused, its Attempt never started — was refused, and why; any other answer is no
+     refusal. A run that heard one has no answer from that launch, whatever it reads after."
+    {:signature [:=> [:catn [:who :keyword] [:answer :map]] :nil]}))
 
 (Module review-pass
   "The diff review pass: one revision range reviewed against the design, and what the reviewer

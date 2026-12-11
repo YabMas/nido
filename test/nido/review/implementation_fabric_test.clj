@@ -1,0 +1,341 @@
+(ns nido.review.implementation-fabric-test
+  "Implementation review end to end, on fukan itself and a real jj repo: a project whose design nido
+   holds, a change that moves a claim's code, a judge that confirms it, and the readings after it.
+   The judge, the lens and the fixer are scripted; fukan is real — the one the nido project's
+   registry entry runs."
+  (:require [babashka.fs :as fs]
+            [babashka.process :as p]
+            [clojure.string :as str]
+            [clojure.test :refer [deftest is testing]]
+            [nido.coordinator.record.fabric :as rf]
+            [nido.coordinator.record.state :as state]
+            [nido.design.check :as design]
+            [nido.platform.project :as project]
+            [nido.review.implementation :as impl]
+            [nido.review.launch :as launch]))
+
+(defn- fukan-cmd []
+  (or (get-in (project/get-project "nido") [:design :cmd]) (:cmd design/default-design)))
+
+(defn- run [argv {:keys [dir timeout-ms]}]
+  (let [r (deref (p/process argv {:dir dir :out :string :err :string}) (or timeout-ms 300000) ::timeout)]
+    (if (= ::timeout r) {:timed-out true} (select-keys r [:exit :out :err]))))
+
+(defn- sh! [dir & args]
+  (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true
+                                               :extra-env {"JJ_USER" "t" "JJ_EMAIL" "t@t"}} args)]
+    (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))
+    (str/trim out)))
+
+(def ^:private board-v1
+  "(ns sim.board \"The board.\")\n(defn- label [r] (str (:id r)))\n(defn render \"Every run, labelled.\" [runs] (map label runs))\n")
+
+(def ^:private other-v1 "(ns sim.other \"Elsewhere.\")\n(defn- x [] 1)\n")
+
+(def ^:private store
+  {:elements {"board" {:doc "The board: renders the runs it is given." :code "sim.board"}}
+   :claims   {"board-lists" {:doc "The board renders one entry per run it is given."
+                             :owner "board" :reads ["board"]}}})
+
+(defn- judge
+  "A scripted judge: `@verdict` of the worktree `wt` it reviews; of any other tree — the change's
+   base, checked out apart — the claim held."
+  [asked verdict wt & [base]]
+  (fn [ctx _reading routed]
+    (let [here? (= (str wt) (str (:worktree ctx)))]
+      (when here? (swap! asked conj (vec (sort (:judge-truth routed)))))
+      (vec (for [id (:judge-truth routed)]
+             {:id id :aspect "truth" :verdict (if here? @verdict (if base @base "holds")) :reason "read it"})))))
+
+(deftest a-change-is-reviewed-on-what-it-moved-and-judged-once
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-wt"}))
+        asked (atom [])
+        verdict (atom "holds")
+        base    (atom "holds")
+        lensed (atom 0)
+        fixes  (atom [])]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (spit (str (fs/path wt "src" "sim" "other.clj")) other-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (fs/create-dirs (fs/parent (rf/design-store-path "p")))
+        (spit (rf/design-store-path "p") (pr-str store))
+        (binding [design/*runner* run]
+          (let [ctx {:project "p" :worktree wt :dir (str (fs/path home "run")) :max-rounds 4
+                     :judge (judge asked verdict wt base)
+                     :lens  (fn [_ _ _] (swap! lensed inc) [])
+                     :fix   (fn [_ _ items] (swap! fixes conj (mapv :id items))
+                              (reset! verdict "holds")
+                              (spit (str (fs/path wt "src" "sim" "board.clj"))
+                                    (str/replace (slurp (str (fs/path wt "src" "sim" "board.clj"))) "(str \"run \"" "(str \"run: \""))
+                              {:fixed (mapv :id items) :disputed {} :files ["src/sim/board.clj"]})}]
+            (testing "a change that moves nothing a claim reads asks nothing"
+              (spit (str (fs/path wt "src" "sim" "other.clj")) (str/replace other-v1 "1)" "2)"))
+              (let [r (impl/review! ctx)]
+                (is (= :clean (:status r)) (pr-str (dissoc r :change)))
+                (is (= [] (:at-stake r)))
+                (is (= [] @asked))))
+            (testing "a body edit puts the claim reading that code at stake; the judge confirms it"
+              (spit (str (fs/path wt "src" "sim" "board.clj"))
+                    (str/replace board-v1 "(str (:id r))" "(str \"run \" (:id r))"))
+              (let [r (impl/review! ctx)]
+                (is (= :converged (:status r)) (pr-str (dissoc r :change)))
+                (is (= ["design:board-lists"] (:at-stake r)))
+                (is (= [["design:board-lists"]] @asked))
+                (is (= 2 @lensed) "the lens looked once a run, whatever was at stake")))
+            (testing "reviewed again on the same tree, its judgement holds and nothing is asked"
+              (reset! asked [])
+              (let [r (impl/review! ctx)]
+                (is (= :clean (:status r)))
+                (is (= ["design:board-lists"] (:live r)))
+                (is (= [] @asked))))
+            (testing "a claim the judge finds broken goes to the fixer, and is judged again once fixed"
+              (reset! asked [])
+              (reset! verdict "fails")
+              (spit (str (fs/path wt "src" "sim" "board.clj"))
+                    (str/replace (slurp (str (fs/path wt "src" "sim" "board.clj"))) "(map label runs)" "(map label (rest runs))"))
+              (let [r (impl/review! ctx)]
+                (is (= :converged (:status r)) (pr-str (dissoc r :change)))
+                (is (= [["design:board-lists"]] @fixes))
+                (is (= [["design:board-lists"] ["design:board-lists"]] @asked)
+                    "once to find it broken, once again after the fix moved its code")))
+            (testing "a claim failing at the base too is main's, not this change's: never the fixer's, never owed"
+              (reset! asked []) (reset! fixes [])
+              (reset! verdict "fails") (reset! base "fails")
+              (spit (str (fs/path wt "src" "sim" "board.clj"))
+                    (str/replace (slurp (str (fs/path wt "src" "sim" "board.clj"))) "(map label" "(mapv label"))
+              (let [r (impl/review! ctx)]
+                (is (= :converged (:status r)) (pr-str (dissoc r :change)))
+                (is (= ["design:board-lists"] (keys (:pre-existing r))) (pr-str (dissoc r :change :agenda)))
+                (is (= [] @fixes) "the fixer is never asked about it")
+                (is (empty? (:agent r)) "and nobody owes it")
+                (is (seq (fs/glob (fs/path home "projects" "p" "fabric" "review") "*/pre-existing.edn"))
+                    "it is written beside the run"))))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-standing-check-that-fails-goes-to-the-fixer-and-holds-the-change-until-it-holds
+  (let [home (str (fs/create-temp-dir {:prefix "nido-impl-check-home"}))
+        wt   (str (fs/create-temp-dir {:prefix "nido-impl-check-wt"}))
+        done (atom false)
+        asked (atom [])
+        fixes (atom [])]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "other.clj")) other-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (spit (str (fs/path wt "src" "sim" "other.clj")) (str/replace other-v1 "1)" "2)"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (let [r (impl/review! {:project "p" :worktree wt :dir (str (fs/path home "run")) :max-rounds 4
+                                 :judge (fn [_ _ _] [])
+                                 :lens  (fn [_ _ _] [])
+                                 :check (fn [_] (swap! asked conj @done)
+                                          [{:id "Step: move it" :holds? @done
+                                            :reason (if @done "moved" "still in place")}])
+                                 :fix   (fn [_ _ items]
+                                          (swap! fixes conj items)
+                                          (reset! done true)
+                                          (spit (str (fs/path wt "src" "sim" "other.clj")) (str/replace other-v1 "1)" "3)"))
+                                          {:fixed [] :disputed {} :files ["src/sim/other.clj"]})})]
+            (is (= :converged (:status r)) (pr-str (dissoc r :change)))
+            (is (= [[{:id "Step: move it" :statement "Step: move it" :found ["still in place"]}]] @fixes)
+                "the failing item went to the fixer, with what was found")
+            (is (= [false true] @asked) "and was judged again once the fixer moved the change")
+            (is (= [{:id "Step: move it" :holds? true :reason "moved"}] (:checks r))))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-claim-the-fixer-finds-already-holding-goes-back-to-the-judge
+  ;; valid failing evidence traced at a footprint the repair lies outside: the fixer writes nothing,
+  ;; and only a fresh verdict can say the claim holds now
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-rejudge-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-rejudge-wt"}))
+        calls (atom 0)
+        fixes (atom 0)]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (spit (str (fs/path wt "src" "sim" "board.clj")) (str/replace board-v1 "(str (:id r))" "(str \"run \" (:id r))"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (fs/create-dirs (fs/parent (rf/design-store-path "p")))
+        (spit (rf/design-store-path "p") (pr-str store))
+        (binding [design/*runner* run]
+          (let [r (impl/review! {:project "p" :worktree wt :dir (str (fs/path home "run")) :max-rounds 4
+                                 :judge (fn [ctx _ routed]
+                                          (let [here? (= wt (:worktree ctx))
+                                                n     (when here? (swap! calls inc))]
+                                            (vec (for [id (:judge-truth routed)]
+                                                   {:id id :aspect "truth" :reason "read it"
+                                                    :verdict (if (and here? (= 1 n)) "fails" "holds")}))))
+                                 :lens  (fn [_ _ _] [])
+                                 :fix   (fn [_ _ items]
+                                          (swap! fixes inc)
+                                          {:fixed (mapv #(str (:id %) " — already holds, no edit") items)
+                                           :disputed {} :files []})})]
+            (is (= :converged (:status r)) (pr-str (dissoc r :change)))
+            (is (= 1 @fixes) "the fixer is asked once")
+            (is (= 2 @calls) "then the judge again, whose verdict decides"))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest the-fixer-keeps-its-repair-as-a-commit-of-its-own-in-the-changes-files
+  (let [wt (str (fs/create-temp-dir {:prefix "nido-fix-wt"}))
+        dir (str (fs/create-temp-dir {:prefix "nido-fix-run"}))]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (spit (str (fs/path wt "src" "sim" "other.clj")) other-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (spit (str (fs/path wt "src" "sim" "board.clj")) (str/replace board-v1 "(str (:id r))" "(str \"run \" (:id r))"))
+      (sh! wt "jj" "commit" "-m" "the change")
+      (is (= "true" (sh! wt "jj" "log" "--no-graph" "-r" "@" "-T" "empty && description == \"\""))
+          "the working copy is a blank commit, which jj abandons once the working copy leaves it")
+      (let [r (impl/fix! {:worktree wt :dir dir :change {:files ["src/sim/board.clj"]}
+                          :launch (fn [_]
+                                    (spit (str (fs/path wt "src" "sim" "board.clj"))
+                                          (str/replace (slurp (str (fs/path wt "src" "sim" "board.clj"))) "\"run \"" "\"run: \""))
+                                    (spit (str (fs/path wt "src" "sim" "other.clj")) "(ns sim.other)\n(defn- x [] 99)\n")
+                                    {:exit-code 0})}
+                         {:nodes []} [{:id "design:board-lists" :found ["drops the colon"]}])]
+        (is (= ["src/sim/board.clj"] (:files r)))
+        (is (= ["src/sim/other.clj"] (:reverted r)) "an edit outside the change's files is undone")
+        (is (= other-v1 (slurp (str (fs/path wt "src" "sim" "other.clj")))))
+        (is (str/includes? (sh! wt "jj" "file" "show" "-r" "@-" "src/sim/board.clj") "\"run: \"")
+            "the repair is kept in a commit of its own on top of the stack")
+        (is (str/starts-with? (sh! wt "jj" "log" "--no-graph" "-r" "@-" "-T" "description") "Review repairs")
+            "described as the review's repairs, for the author to fold")
+        (is (not (str/includes? (sh! wt "jj" "file" "show" "-r" "@--" "src/sim/board.clj") "\"run: \""))
+            "and never absorbed into the layer below it")
+        (is (= (:commit r) (sh! wt "jj" "log" "--no-graph" "-r" "@-" "-T" "change_id")))
+        (is (str/blank? (sh! wt "jj" "diff" "--name-only" "-r" "@")) "and the working copy is blank again"))
+      (finally (fs/delete-tree wt) (fs/delete-tree dir)))))
+
+(deftest a-claim-the-base-does-not-declare-is-the-changes-own
+  ;; a claim the change brought fails at the tip: main cannot have got it wrong, so it is the
+  ;; change's to repair, and no judge is asked about it in a tree that does not declare it
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-newclaim-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-newclaim-wt"}))
+        asked (atom [])]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "other.clj")) other-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})
+                    design/liveness     (fn [& _] {:status :read
+                                                   :nodes  [{:kind :claim :node "design:old" :status :live}]})]
+        (let [r (impl/base-verdicts! {:project "p" :worktree wt :change {:base "main"} :run "r" :token "t"}
+                                     ["design:new" "design:old"]
+                                     (fn [_ _ ids] (swap! asked conj ids) []))]
+          (is (= #{"design:new" "design:old"} (:regress r)) (pr-str r))
+          (is (= {} (:pre r)))
+          (is (empty? (:unknown r)))
+          (is (= [] @asked) "the judge is asked nothing")))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-claim-the-change-rewrote-is-the-changes-own-whatever-the-base-found
+  ;; the base's failing evidence is of the claim as it read there: a change that rewrote the claim's
+  ;; statement or subjects brought another guarantee, which never failed on main
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-rewrote-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-rewrote-wt"}))]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "other.clj")) other-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})
+                    design/liveness     (fn [& _] {:status :read
+                                                   :nodes  [{:kind :claim :node "design:same" :status :failing
+                                                             :why [{:because :failed}]}
+                                                            {:kind :claim :node "design:rewritten" :status :failing
+                                                             :why [{:because :failed}]}]})]
+        (let [r (impl/base-verdicts! {:project "p" :worktree wt :change {:base "main"} :run "r" :token "t"
+                                      :redefined ["design:rewritten"]}
+                                     ["design:same" "design:rewritten"] nil)]
+          (is (= #{"design:rewritten"} (:regress r)) (pr-str r))
+          (is (= #{"design:same"} (set (keys (:pre r)))))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-run-whose-launches-the-core-refused-is-an-error-that-routes-nothing
+  ;; the core unreachable: the judge's launch never ran. What the round would route is evidence
+  ;; nobody looked at again, so the run names the outage and lists nothing as broken
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-outage-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-outage-wt"}))
+        fixes (atom 0)]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (spit (str (fs/path wt "src" "sim" "board.clj")) (str/replace board-v1 "(str (:id r))" "(str \"run \" (:id r))"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (fs/create-dirs (fs/parent (rf/design-store-path "p")))
+        (spit (rf/design-store-path "p") (pr-str store))
+        (binding [design/*runner* run]
+          (let [r (impl/review! {:project "p" :worktree wt :dir (str (fs/path home "run")) :max-rounds 4
+                                 :judge (fn [_ _ _]
+                                          (launch/note-refusal! :codex {:answer :unreachable
+                                                                        :cause  "the core daemon is not running"})
+                                          [])
+                                 :lens  (fn [_ _ _] [])
+                                 :fix   (fn [_ _ _] (swap! fixes inc) {:fixed [] :disputed {} :files []})})]
+            (is (= :undecidable (:status r)) (pr-str (dissoc r :change)))
+            (is (str/includes? (str (:error r)) "the core could not be reached") "it names the outage")
+            (is (empty? (:fixer r)) "nothing is listed as broken")
+            (is (empty? (:agent r)) "and nothing is owed")
+            (is (= 0 @fixes) "the fixer is never launched on what nobody judged"))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-claim-the-base-cannot-classify-is-nobodys-to-repair
+  ;; the claim fails at the tip, and the base's judge answers nothing: whether the change broke it
+  ;; is unknown, so the fixer is never told it held before the change
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-impl-unbased-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-impl-unbased-wt"}))
+        fixes (atom 0)]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (sh! wt "jj" "git" "init")
+      (sh! wt "jj" "commit" "-m" "base")
+      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
+      (spit (str (fs/path wt "src" "sim" "board.clj")) (str/replace board-v1 "(str (:id r))" "(str \"run \" (:id r))"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (fs/create-dirs (fs/parent (rf/design-store-path "p")))
+        (spit (rf/design-store-path "p") (pr-str store))
+        (binding [design/*runner* run]
+          (doseq [cap [4 1]
+                  :let [_ (reset! fixes 0)
+                        r (impl/review! {:project "p" :worktree wt :dir (str (fs/path home "run" (str cap))) :max-rounds cap
+                                 :judge (fn [ctx _ routed]
+                                          (if (= wt (:worktree ctx))
+                                            (vec (for [id (:judge-truth routed)]
+                                                   {:id id :aspect "truth" :verdict "fails" :reason "read it"}))
+                                            []))
+                                 :lens  (fn [_ _ _] [])
+                                 :fix   (fn [_ _ _] (swap! fixes inc) {:fixed [] :disputed {} :files []})})]]
+            ;; at the round cap too: a review that can do no more while the base is unanswered
+            ;; ends :stalled naming the claim, never owed by the agent or the person
+            (is (= :stalled (:status r)) (pr-str cap (dissoc r :change)))
+            (is (str/includes? (str (:error r)) "the base could not say") "it says why nothing was repaired")
+            (is (= 0 @fixes) "the fixer is never told a claim held before the change on no evidence")
+            (is (empty? (:pre-existing r)) "nor is it main's"))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))

@@ -8,13 +8,27 @@
                                            or the verb names who owes what
      bb nido:design:accept :claim <id>     the person accepts an assumption the design rests on
 
+     bb nido:review:loop                   review the change on the fabric: what it put at stake
+                                           in the design is judged, what is broken repaired, and
+                                           what is owed named (`nido.review.implementation`)
+
    `nido:review:design` exits 0 when the design cleared, 2 when the workstream's agent owes the
    items it names, 3 when only the person's answers are owed, 1 when the reading could not be had
-   or the judge answered nothing it was asked."
-  (:require [clojure.string :as str]
+   or the judge answered nothing it was asked. `nido:review:loop` answers the same way: 0 when the
+   change is clear, 2 when the agent owes, 3 when only the person does, 1 otherwise."
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
+            [nido.coordinator.record.activity :as activity]
             [nido.coordinator.record.fabric :as rf]
+            [nido.coordinator.record.records :as records]
+            [nido.core.client :as client]
+            [nido.review.implementation :as impl]
+            [nido.review.launch :as launch]
+            [nido.review.slice :as slice]
+            [tasks.nido-design :as nido-design]
             [nido.coordinator.record.standing :as standing]
             [nido.coordinator.record.workstream :as ws]
+            [nido.platform.project :as nido-project]
             [nido.platform.task-args :as task-args]
             [nido.review.envision :as ev]
             [nido.review.stages :as stages]
@@ -173,3 +187,242 @@
       :else (println (str "accepted " claim ": "
                           (count (ev/accept! project ws-id reading (str claim))) " record(s) written")))))
 
+
+(def ^:private run-wall-clock
+  "The wall clock a review verb runs under when its caller names none (`:wall-clock`)."
+  "2h")
+
+;; ── implementation review ────────────────────────────────────────────────────
+
+(defn- review-entry
+  "The :review entry a finished review `r` writes, citing the design it was judged under — or, for
+   a drain slice, the recipe version it applies."
+  [r run-id design recipe]
+  (cond-> {:format      :fabric-review
+           :status      (:status r)
+           :base        (str (get-in r [:change :base]))
+           :rounds      (long (:rounds r))
+           :run-id      run-id
+           :at-stake    (vec (:at-stake r))
+           :live        (vec (:live r))
+           :unaccounted (vec (get-in r [:agenda :unaccounted]))
+           :agent       (mapv #(select-keys % [:id :why :because :statement :owner :reads :where]) (:agent r))
+           :fixer       (mapv :id (:fixer r))
+           :person      (vec (:person r))
+           :judged      (long (:judged r 0))
+           :dropped     (long (:dropped r 0))}
+    (seq (:checks r))          (assoc :checks (mapv #(select-keys % [:id :holds? :reason]) (:checks r)))
+    (seq (:pre-existing r))    (assoc :pre-existing (count (:pre-existing r))
+                                      :pre-existing-at (impl/pre-existing-path (:project r) run-id))
+    (:error r)                 (assoc :error (str (:error r)))
+    (:fukan r)                 (assoc :fukan (:fukan r))
+    recipe                     (assoc :recipe {:seq recipe})
+    (and (not recipe) design)  (assoc :design {:seq (:seq design)})))
+
+(def ^:private owed-line
+  {:disputed    "the fixer disputes it: amend the design, or say why the code is wrong"
+   :compound    "split it: it says more than one checkable thing"
+   :unanswered  "its rule gave no answer"
+   :waiting     "it waits on a premise that is not met"
+   :unaccounted "declare it in the design, or make it private"
+   :gap         "the design is missing this claim: add it, then review again"})
+
+(defn- print-review! [r]
+  (println (str "implementation review: " (name (:status r)) " after " (:rounds r) " reading(s) — "
+                (count (:at-stake r)) " claim(s) at stake, " (count (:live r)) " live, "
+                (:judged r 0) " judgement(s) recorded"
+                (when (pos? (:dropped r 0)) (str ", " (:dropped r) " defect(s) out of the design's scope"))))
+  (when-let [e (:error r)] (println (str "  " e)))
+  (when (seq (:pre-existing r))
+    (println (str "  " (count (:pre-existing r)) " claim(s) at stake fail on main too — main's, not this change's,"
+                  " and owed by nobody here: " (impl/pre-existing-path (:project r) (:run r)))))
+  (when (seq (:agent r))
+    (println "owed by this workstream's agent:")
+    (doseq [{:keys [id why because statement where]} (:agent r)]
+      (println (str "  " (if statement (str statement " (" where ")") id)
+                    "\n      → " (owed-line why (name why))
+                    (when because (str "\n      " because))))))
+  (when (seq (:fixer r))
+    (println "still broken after the fixer's rounds:")
+    (doseq [id (:fixer r)] (println (str "  " id))))
+  (when (seq (:person r))
+    (println "owed by the person — accept (bb nido:design:accept :claim <id>) or reject each assumption:")
+    (doseq [id (:person r)] (println (str "  " id)))))
+
+(def ^:dynamic *end-retry-sleep-ms*
+  "How long a review waits between attempts to end its stream. Bound shorter by tests only."
+  2000)
+
+(def ^:dynamic *end-retry-ms*
+  "How long a review keeps trying to end its stream before it leaves it to intake's sweep. Bound
+   shorter by tests only."
+  (* 3 60 1000))
+
+(defn- attempt-within
+  "Call `f` on a daemon thread and answer nil when it returns, the exception when it throws, or a
+   timeout exception when it has done neither within `ms` — a core that took the connection and
+   never answers is waited on no longer than that. The thread left waiting is a daemon, so it
+   never keeps the process alive."
+  [f ms]
+  (let [p (promise)
+        t (doto (Thread. ^Runnable (bound-fn [] (deliver p (try (f) nil (catch Throwable e e)))))
+            (.setDaemon true)
+            (.start))
+        r (deref p (max 0 (long ms)) ::timeout)]
+    (if (= ::timeout r)
+      (do (.interrupt t) (ex-info "the core did not answer the end in time" {:timeout-ms ms}))
+      r)))
+
+(defn- end-stream!
+  "End loop stream `k` with terminal `status`, its queued records flushed first when they can be:
+   a flush that throws or times out never skips the end. An end the core cannot take — a restart,
+   an error, no answer at all — is tried again under the one command key `end-loop!` sends, so a
+   retry whose first attempt landed is answered, not made twice, for up to `*end-retry-ms*`, every
+   attempt waited on no longer than what remains of it. Past that it says so on stderr and gives
+   up: a review never hangs on a core it cannot reach, and the stream, under a claim no longer
+   renewed, is ended :abandoned by intake's sweep (`review-impl/end-dead-loops!`).
+   Answers whether the stream was ended."
+  [k flush! status rounds]
+  (try (flush! 30000) (catch Exception _ nil))
+  (let [at    (str (java.time.Instant/now))
+        start (System/currentTimeMillis)]
+    (loop []
+      (let [left (- *end-retry-ms* (- (System/currentTimeMillis) start))
+            e    (attempt-within #(records/end-loop! k status at rounds) (max left 1000))]
+        (cond
+          (nil? e) true
+          (>= (- (System/currentTimeMillis) start) *end-retry-ms*)
+          (do (binding [*out* *err*]
+                (println (str "nido: the review could not end its loop stream " k " " (name status)
+                              " (" (ex-message e) ") — intake's sweep will end it")))
+              false)
+          :else (do (Thread/sleep (long *end-retry-sleep-ms*)) (recur)))))))
+
+(def ^:dynamic *release-wait-ms*
+  "How long a review whose work is done waits for its claim's release before it goes on without
+   it. Bound shorter by tests only."
+  60000)
+
+(defn- letting-go
+  "Call `(claim body)` — `claim` holding a claim around `body` and releasing it after — on a daemon
+   thread, and answer what it answers, rethrowing what it throws. Once `body` has finished, the
+   release is waited on no longer than `*release-wait-ms*`: a core that took the connection and
+   never answers cannot hold the review after its work is done. Past that it says so on stderr and
+   answers what `body` did; the claim, no longer renewed, lapses at its lease."
+  [claim body]
+  (let [ran   (promise)
+        outer (promise)
+        outcome (fn [f] (try [:ok (f)] (catch Throwable t [:threw t])))
+        unwrap  (fn [[tag v]] (if (= :threw tag) (throw v) v))
+        inner   (fn [] (let [o (outcome body)] (deliver ran o) (unwrap o)))]
+    (doto (Thread. ^Runnable (bound-fn [] (deliver outer (outcome #(claim inner)))))
+      (.setDaemon true)
+      (.start))
+    (loop []
+      (let [o (deref outer 250 ::pending)]
+        (cond
+          (not= ::pending o) (unwrap o)
+          (realized? ran)
+          (let [o (deref outer (long *release-wait-ms*) ::pending)]
+            (if (not= ::pending o)
+              (unwrap o)
+              (do (binding [*out* *err*]
+                    (println "nido: the core did not answer the review claim's release — it lapses at its lease"))
+                  (unwrap @ran))))
+          :else (recur))))))
+
+(defn- under-claim
+  "Run `f` with a progress function, holding the workstream's review claim and its loop stream —
+   so the board says which round the review is in — when there is a workstream; plainly otherwise.
+   Answers `f`'s value, or :refused when another holds the claim. A release the core never answers
+   is waited on no longer than `*release-wait-ms*` (`letting-go`)."
+  [project ws-id run-id target f]
+  (if-not ws-id
+    (f (fn [_]))
+    (let [res (letting-go
+                #(activity/with-claim project ws-id {:kind :diff-review :target target :run-id run-id} %)
+                (fn []
+                  (let [k (records/open-loop! project run-id {:ws (client/ws-key project ws-id) :kind :diff-review
+                                                              :target target :started-at (str (java.time.Instant/now))
+                                                              :pid (.pid (java.lang.ProcessHandle/current))})
+                        {:keys [append! flush! close!]} (records/loop-appender k)
+                        rounds (atom 0)]
+                    (try
+                      (let [r (try
+                                (binding [launch/*loop-launch* {:project project :loop run-id}]
+                                  ;; every launch the review makes keeps its record on this stream
+                                  (f (fn [{:keys [round] :as p}]
+                                       (reset! rounds round)
+                                       (append! {:kind :progress :progress p}))))
+                                (catch Throwable t
+                                  ;; a review that throws still ends its stream, terminal, before
+                                  ;; its claim goes: a stream left :running reads as a live review
+                                  (try (end-stream! k flush! :failed @rounds)
+                                       (catch Exception e (.addSuppressed t e)))
+                                  (throw t)))]
+                        ;; ended before the claim goes, or thrown: never a pass over a stream
+                        ;; still :running
+                        (end-stream! k flush! (:status r) @rounds)
+                        r)
+                      (finally (close!))))))]
+      (if (activity/refused? res) :refused res))))
+
+(defn- ws-of
+  "The workstream of the session `worktree` is, or nil."
+  [worktree]
+  (second (stages/project+ws-from-cwd worktree)))
+
+(defn- review-cmd*
+  "Review the change at `:cwd` (the working directory) on the fabric, record its :review on the
+   workstream when there is one, print what is owed, and answer the exit code: 0 clear, 2 the agent owes, 3 the
+   person does, 1 otherwise — and 1 whenever the workstream refused its :review entry, which is
+   what the pipeline reads. Its reviewer is `launch/reviewer-for`'s: `:reviewer` on the command
+   line, else the project's configured `:reviewer`, else the registry's default."
+  [{:keys [cwd budget max-rounds reviewer fixer-model wall-clock]}]
+  (let [given (or (some-> cwd str) (System/getProperty "user.dir"))
+        [project worktree] (or (nido-design/coords (or (lifecycle/worktree-from-cwd given) given))
+                               (fail! 2 "review: this directory belongs to no project nido knows"))
+        ws-id   (ws-of worktree)
+        design  (when ws-id (standing/governing-design project ws-id))
+        ;; a drain slice is reviewed against its recipe too, until drains are claims (`slice`)
+        sl      (when ws-id (slice/checks project ws-id))
+        recipe  (get-in sl [:yardstick :recipe :seq])
+        run-id  (str "fabric-review-" (System/currentTimeMillis))
+        dir     (str (fs/path (rf/project-fabric-dir project) "review" run-id))
+        chg     (impl/change (str worktree))
+        ;; the :review entry is appended while the claim is still held: released first, a review
+        ;; that started after this one could record its finding, and this older one land on top of it.
+        ;; Held is asked of the core at the append, under its lock: a run paused past its lease
+        ;; keeps running until the core's refusal reaches it, so its own view cannot fence it
+        record! (fn [r]
+                  (or (nil? ws-id)
+                      (try
+                        (let [res (ws/append-entry-holding-claim! project ws-id run-id {:kind :review}
+                                                                  (pr-str (review-entry r run-id design recipe)))]
+                          (if (:refused res)
+                            (do (println (str "review: the :review entry was refused — " (pr-str res))) false)
+                            true))
+                        (catch Exception e
+                          (println (str "review: the :review entry was refused — " (ex-message e)))
+                          false))))
+        held    (under-claim project ws-id run-id {:base (:base chg)}
+                  (fn [progress]
+                    (let [r (impl/review! {:project project :ws-id ws-id :worktree (str worktree) :design design
+                                           :run run-id :dir dir :check (:check sl) :budget budget :progress progress
+                                           :reviewer (launch/reviewer-for reviewer (:reviewer (nido-project/get-project (name project))))
+                                           :fixer-model fixer-model
+                                           :max-rounds (some-> max-rounds long)
+                                           :wall-clock-ms (launch/budget-ms! (or (some-> wall-clock str) run-wall-clock))})]
+                      (assoc r ::recorded? (record! r)))))]
+    (when (= :refused held)
+      (fail! 1 "review: another review of this workstream is running — follow it on the board"))
+    (print-review! held)
+    ;; a passing review the workstream did not record passes nothing: the pipeline reads the entry
+    (let [r held recorded? (::recorded? held)]
+      (if recorded? (case (:status r) (:clean :converged) 0 :agent 2 :person 3 1) 1))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  review-cmd
+  "The `nido:review:loop` entry point: `review-cmd*` over the command line, exiting with its code."
+  [& args]
+  (System/exit (review-cmd* (opts-of args))))

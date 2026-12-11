@@ -381,6 +381,15 @@
      a record before handing it over, never a guard in place of the append's own."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:entry :map] [:content :string]] :nil]
      :delegates [read-ws report/entry-payload]})
+  (Operation append-entry-holding-claim!
+    "Append only while the review run named still holds the workstream's review claim: the core
+     decides the claim and the write in one step, so a run whose claim lapsed and was taken by
+     another writes nothing, and a newer review's entry is never followed by an older one's.
+     Answers the seq committed, or a refusal naming the loop that holds the claim."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:run-id :string] [:entry :map] [:content :string]] [:or :int :map]]
+     :delegates [append-lock-path read-ws client/command! report/entry-payload
+                 generation/opened-by generation/current generation/generation-of
+                 generation/closed-design generation/fixed-ids generation/defining-ids]})
   (Operation append-entry-at!
     "Append only if the ledger's latest entry is still the one the caller read. The optimistic
      lock that stops two people deciding the same thing from both writing the decision. Answers

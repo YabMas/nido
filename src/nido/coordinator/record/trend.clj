@@ -44,6 +44,17 @@
         (handed status)    :handed
         :else              :failed))
 
+(defn- ^{:malli/schema [:=> [:cat [:maybe :string]] :keyword]}
+  fabric-outcome
+  "An implementation review on the fabric's status's class. Its statuses are its own: what it
+   leaves the agent or the person is :handed, a clean or converged review is :converged, and
+   anything else — :undecidable, a stall, a timeout — is :failed."
+  [status]
+  (case status
+    ("clean" "converged") :converged
+    ("agent" "person")    :handed
+    :failed))
+
 (defn- ^{:malli/schema [:=> [:cat :string] [:maybe :keyword]]}
   kind-of
   "Which loop a run id belongs to, or nil for a run that is not a review loop."
@@ -52,6 +63,8 @@
     "design-loop-"   :design
     "baseline-loop-" :baseline
     "review-"        :diff
+    ;; the implementation review on the fabric (`tasks.nido-envision/review-cmd`)
+    "fabric-review-" :diff
     nil))
 
 (defn- minutes [from to]
@@ -72,7 +85,9 @@
        :kind    kind
        :day     (subs start 0 10)
        :status  status
-       :outcome (outcome status)
+       :outcome (if (str/starts-with? run-id "fabric-review-")
+                  (fabric-outcome status)
+                  (outcome status))
        :rounds  (or rounds 0)
        :minutes (some->> ended-at (minutes start))})))
 

@@ -246,8 +246,8 @@
         planes  (cond-> (workstream-facts ws-id intent design h)
                   store (assoc "design" (design-facts store)))
         facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))
-        ledger  (rf/touch-ledger! project ws-id)]
-    (assoc (design/liveness project worktree {:ledger [ledger] :facts facts
+        ledger  (into [(rf/touch-ledger! project ws-id)] (rf/project-ledger-files project))]
+    (assoc (design/liveness project worktree {:ledger ledger :facts facts
                                               :src (code-paths worktree h design store)})
            :home h)))
 
@@ -267,6 +267,34 @@
 ;; ── routing: who must act ────────────────────────────────────────────────────
 
 (defn- becauses [row] (set (map :because (:why row))))
+
+(defn ^{:malli/schema [:=> [:cat :map :boolean] [:maybe [:enum :judge :refuted :unanswered :compound :person]]]}
+  claim-actor
+  "Who must act on the claim a reading's `row` describes, by why it is due — the one rule the
+   Design stage and the implementation review share — or nil when nobody must: it is not due, or
+   it waits on another's premise. `compound?` says a form judgement found it bundles several.
+
+   - `:compound` — split it.
+   - `:person` — an assumption nobody accepted, or one a finding stands against.
+   - `:refuted` — valid evidence says it fails (`:failed`), or its rule fails: the claim or what
+     it reads must change.
+   - `:unanswered` — a computed claim no rule answers.
+   - `:judge` — a guarantee at its root nothing valid answers for: never judged, its evidence
+     moved under it, or a finding open against it with no failing evidence beside it — raised by a
+     reviewer, or left by a refutation whose code or text has since moved. The judge's :holds is
+     what clears the finding; its :fails is a refutation, and is acted on."
+  [row compound?]
+  (let [b (becauses row)]
+    (cond
+      (not= :due (:status row))                 nil
+      compound?                                 :compound
+      (:assumption row)                         (when (some b [:unaccepted :rebutted]) :person)
+      (b :unanswered)                           :unanswered
+      (or (b :failed) (and (:computed row) (:root-cause row))) :refuted
+      (and (:root-cause row) (not (:computed row))
+           (not-any? b [:compound :premise-not-met])
+           (some b [:no-valid-evidence :rebutted])) :judge
+      :else                                     nil)))
 
 (defn ^{:malli/schema [:=> [:cat :map :string :map [:maybe :map]] :map]}
   route
@@ -289,37 +317,30 @@
         due?      #(= :due (:status %))
         guar      (remove :assumption claims)
         assum     (filter :assumption claims)
-        ;; the judge rules on a guarantee nothing valid answers for: never judged, its evidence
-        ;; moved under it, or a finding open against it with no failing evidence beside it —
-        ;; raised by a reviewer, or left by a refutation whose code or text has since moved. Its
-        ;; :holds is what clears the finding; its :fails is a refutation, and is acted on.
-        judge-truth (for [r guar
-                          :let [b (becauses r)]
-                          :when (and (due? r) (:root-cause r) (not (:computed r))
-                                     (not-any? b [:failed :unanswered :compound :premise-not-met])
-                                     (some b [:no-valid-evidence :rebutted]))]
-                      (:node r))
+        actor       #(claim-actor % (contains? compound (:node %)))
+        judge-truth (for [r guar :when (= :judge (actor r))] (:node r))
         judge-form  (for [r claims :when (and (unformed (:node r)) (not (compound (:node r))))] (:node r))
-        judge-just  (for [j justs :when (= :unjudged (:status j))] (:node j))
+        ;; an argument never judged, or one a finding stands against with no valid failing evidence
+        ;; beside it (fukan marks a refuted one :failed) — an amended refutation, as for claims
+        judge-just  (for [j justs :when (or (= :unjudged (:status j))
+                                            (and (= :rebutted (:status j)) (not (:failed j))))]
+                      (:node j))
         scope       (set (:scope design))
         unserved    (let [served (set (mapcat val (:serves design)))]
                       (for [i (range 1 (inc (count (:done-when intent)))) :when (not (served i))]
                         {:id (part-id ws-id i) :why :unserved}))
         designer  (concat
                    (for [r claims :when (compound (:node r))] {:id (:node r) :why :compound})
-                   (for [r guar
-                         :when (and (due? r) (not (compound (:node r)))
-                                    (or (some (becauses r) [:failed :unanswered])
-                                        (and (:computed r) (:root-cause r))))]
-                     {:id (:node r) :why (if ((becauses r) :unanswered) :unanswered :refuted)})
-                   (for [j justs :when (= :rebutted (:status j))] {:id (:node j) :why :refuted})
+                   (for [r guar :let [a (actor r)] :when (#{:refuted :unanswered} a)]
+                     {:id (:node r) :why a})
+                   (for [j justs :when (and (= :rebutted (:status j)) (:failed j))] {:id (:node j) :why :refuted})
                    (for [[o s] ws-obs :when (and (= :due s) (not (argued o)))] {:id o :why :unargued})
                    unserved
                    (for [f (get-in reading [:flags :unaccounted])
                          :when (scope (first (str/split f #"/")))]
                      {:id f :why :unaccounted})
                    (for [x (get-in reading [:flags :unresolved])] {:id x :why :unresolved}))
-        person    (for [r assum :when (and (due? r) (some (becauses r) [:unaccepted :rebutted]))] (:node r))
+        person    (for [r assum :when (= :person (actor r))] (:node r))
         routed    (set (concat judge-truth judge-form judge-just (map :id designer) person))
         waiting   (for [r claims :when (and (due? r) (not (routed (:node r))))] (:node r))
         sorted    #(vec (sort (distinct %)))]
@@ -350,6 +371,16 @@
                                                 :reason  {:type "string"}}}}}})
 
 (defn- by-node [reading] (into {} (map (juxt :node identity)) (:nodes reading)))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string]] :string]}
+  reads-line
+  "What a claim's footprint `fp` holds, for a prompt: its first dozen members and how many more —
+   a judge reads the code itself, and a footprint listed whole runs to megabytes over a large
+   change."
+  [fp]
+  (let [n 12]
+    (str (str/join ", " (take n fp))
+         (when (> (count fp) n) (str ", … and " (- (count fp) n) " more")))))
 
 (defn- open-findings
   "`{claim-id [text …]}`: what stands open against each claim routed for its truth — the rebuttals
@@ -388,7 +419,7 @@
             (str/join "\n" (for [id (:judge-truth routed)
                                  :let [fp (:footprint (n id))]]
                              (str (line id)
-                                  (when (seq fp) (str "\n    reads: " (str/join ", " fp)))
+                                  (when (seq fp) (str "\n    reads: " (reads-line fp)))
                                   (apply str (for [t (get open id)]
                                                (str "\n    raised against it: " (str/trim (str t))))))))
             "\n\n"))
@@ -458,16 +489,22 @@
    `(:dir ctx)`."
   [{:keys [project ws-id worktree dir budget reviewer]} reading routed]
   (fs/create-dirs dir)
-  (let [stamp  (str (System/currentTimeMillis))
+  (let [stamp  (str (System/currentTimeMillis) "-" (subs (str (random-uuid)) 0 6))
         schema (str (fs/path dir (str "judge-" stamp "-schema.json")))
         out    (str (fs/path dir (str "judge-" stamp "-out.json")))
         log    (str (fs/path dir (str "judge-" stamp ".log")))
-        prompt (judge-prompt reading routed (open-findings reading routed (rf/read-records project ws-id)))]
+        prompt (judge-prompt reading routed
+                             (open-findings reading routed (concat (when ws-id (rf/read-records project ws-id))
+                                                                   (rf/read-project-records project))))]
     (spit schema (json/generate-string verdict-schema))
     (spit (str (fs/path dir (str "judge-" stamp "-prompt.txt"))) prompt)
-    (launch/run-reviewer! (cond-> {:cwd worktree :prompt prompt :schema-path schema
-                                   :out-path out :log-path log :budget (or budget "30m")}
-                            reviewer (assoc :reviewer reviewer)))
+    (let [r (launch/run-reviewer! (cond-> {:cwd worktree :prompt prompt :schema-path schema
+                                           :out-path out :log-path log :budget (or budget "30m")}
+                                    reviewer (assoc :reviewer reviewer)
+                                    launch/*loop-launch* (assoc :loop-launch (assoc launch/*loop-launch* :role :review-judge))))]
+      ;; how the launch ended, beside its prompt: a judge that answered nothing says why here
+      (spit (str (fs/path dir (str "judge-" stamp "-launch.edn")))
+            (pr-str (select-keys r [:exit :timed-out :killed-on :stalled :unavailable :judged-by :lapsed :why :usage]))))
     (if (fs/exists? out)
       (vec (:verdicts (json/parse-string (slurp out) true)))
       [])))

@@ -1,0 +1,1008 @@
+(ns nido.review.implementation
+  "Implementation review on fukan's fabric: what a change put at stake in the design, judged into
+   the fabric, and each item routed to the one actor who must act — the same reading, judge and
+   rule the Design stage converges on (`nido.review.envision`).
+
+   THE AGENDA is read off two readings, one of the change's BASE and one of its TIP, each over the
+   same files: a claim is AT STAKE when the digest of the claim, or of anything its footprint holds
+   (the elements it reads, the code realizing them and the private functions that code calls), is
+   not the same in both — the change moved what the claim is about, or the claim itself. With it,
+   a public function the tip leaves unaccounted for that the base did not, in a namespace the
+   change touched. Nothing else is asked: a claim the change did not move was settled wherever it
+   was settled, and is nobody's here.
+
+   THE ACTORS (`route`, by `envision/claim-actor`):
+
+   - the JUDGE: an at-stake guarantee nothing valid answers for — never judged at these digests,
+     or with a finding open against it and no failing evidence beside it. Its verdict is recorded
+     as the Design stage records one, traced at the tip's digests, in the project's fabric ledger,
+     so a reading of the same tree — the landing's — finds it live and asks nothing again.
+   - the FIXER: an at-stake guarantee valid evidence says fails, with what was found. It repairs
+     the code in a change of its own, which `jj absorb` folds into the layers that last touched
+     each line; or it disputes the claim, which hands it to the workstream's agent.
+   - the workstream's AGENT: a public function nothing in the design accounts for (declare it, or
+     make it private), a design GAP the lens found (a claim the design is missing), a claim the
+     fixer disputes, a computed claim no rule answers, a compound claim, and a claim waiting on a
+     premise not met.
+   - the PERSON: an at-stake assumption nobody accepted, or one a finding stands against.
+
+   THE LENS replaces the old reviewers: one read-only agent per run, beside the first round's
+   judge, hunting defects in the change. A defect it reports must name the claim it BREAKS — then
+   it is a finding against that claim, raised in the fabric for the judge to rule on — or the claim
+   the design is MISSING, which is the agent's to add. A defect that can do neither is out of
+   review's scope: the design is to cover everything, and what it does not cover is not judged
+   here. Those are counted, never routed.
+
+   A change is CLEAR when every at-stake claim is live or failed at the change's base already, no
+   assumption it rests on is rebutted, and nothing is owed to the judge, the fixer or the agent. An
+   assumption the person has not yet accepted is theirs to answer and does not hold the change, as
+   in the Design stage."
+  (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
+            [clojure.edn :as edn]
+            [clojure.string :as str]
+            [nido.coordinator.agent :as agent]
+            [nido.coordinator.record.activity :as activity]
+            [nido.coordinator.record.fabric :as rf]
+            [nido.coordinator.record.records :as records]
+            [nido.design.check :as design]
+            [nido.platform.jj :as jj]
+            [nido.review.envision :as ev]
+            [nido.review.launch :as launch]))
+
+;; ── the change ───────────────────────────────────────────────────────────────
+
+(def base-revision
+  "Where a change left main: the revision its base reading is read at — the newest commit of main,
+   local or as origin holds it (`jj/base-revset`), that the working copy descends from. Local main
+   alone would lag a workstream rebased onto origin, reading work already landed as the change's
+   own and judging what failed at the base against the wrong commit."
+  (str "latest(heads(::@ & ::" (jj/base-revset "main") "))"))
+
+(defn- jj-out [dir & args]
+  (let [{:keys [exit out err]} (apply jj/jj! dir args)]
+    (when-not (zero? (long exit))
+      (throw (ex-info (str "jj " (str/join " " args) ": " err) {:dir dir})))
+    out))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:map [:base :string] [:files [:vector :string]]]]}
+  change
+  "The change `worktree` holds: `:base`, the commit it left main at, and `:files`, every path it
+   touches between there and its working copy, relative to the worktree — deleted ones included."
+  [worktree]
+  (let [base (jj-out worktree "log" "--no-graph" "-r" base-revision "-T" "commit_id")]
+    {:base  base
+     :files (vec (sort (remove str/blank? (map str/trim (str/split-lines
+                                                         (jj-out worktree "diff" "--name-only"
+                                                                 "--from" base "--to" "@"))))))}))
+
+(def ^:private default-roots
+  "Where a project with no `deps.edn` `:paths` keeps its namespaces."
+  ["src/main" "src/clj" "src" "dev"])
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :string]]}
+  source-roots
+  "Where `worktree`'s Clojure namespaces live, relative to it: the `:paths` its `deps.edn`
+   declares, else `default-roots` (also when `worktree` is nil). Deepest first, so a file under a
+   nested root names its namespace from the nearest one."
+  [worktree]
+  (let [declared (when worktree
+                   (let [f (fs/path worktree "deps.edn")]
+                     (when (fs/regular-file? f)
+                       (try (seq (filter string? (:paths (edn/read-string (slurp (fs/file f))))))
+                            (catch Exception _ nil)))))]
+    (->> (or declared default-roots)
+         (map #(str/replace % #"/+$" ""))
+         (remove #(contains? #{"" "."} %))
+         distinct
+         (sort-by (comp - count))
+         vec)))
+
+(defn ^{:malli/schema [:function [:=> [:cat :string] [:maybe :string]]
+                       [:=> [:cat [:sequential :string] :string] [:maybe :string]]]}
+  path-ns
+  "The namespace a Clojure source file at `path` (relative to its worktree) declares by its place
+   under one of `roots` (the worktree's `source-roots`; `default-roots` when not given), or nil
+   when it is not one."
+  ([path] (path-ns (source-roots nil) path))
+  ([roots path]
+   (when-let [[_ rel] (some (fn [root]
+                              (re-matches (re-pattern (str "\\Q" root "/\\E(.+)\\.clj[cs]?")) path))
+                            roots)]
+     (-> rel (str/replace "/" ".") (str/replace "_" "-")))))
+
+(defn ^{:malli/schema [:function [:=> [:cat :string] [:maybe :string]]
+                       [:=> [:cat [:sequential :string] :string] [:maybe :string]]]}
+  file-ns
+  "The namespace a Clojure file at `path` (relative to its worktree) declares by its place — under
+   one of `roots` (`path-ns`), or, for a file outside every one (a spec dir's, which is on the
+   classpath from the worktree itself), from its whole path — or nil when it is no Clojure file."
+  ([path] (file-ns (source-roots nil) path))
+  ([roots path]
+   (or (path-ns roots path)
+       (when-let [[_ rel] (re-matches #"(.+)\.clj[cs]?" path)]
+         (-> rel (str/replace "/" ".") (str/replace "_" "-"))))))
+
+(defn- code-nss
+  "Every namespace the source files under `roots` of `worktree` declare by their place."
+  [worktree roots]
+  (let [all (source-roots worktree)]
+    (into #{} (comp (mapcat #(when (fs/directory? (fs/path worktree %))
+                               (fs/glob (fs/path worktree %) "**.{clj,cljc,cljs}")))
+                    (keep #(path-ns all (str (fs/relativize worktree %)))))
+          roots)))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
+  tip-src
+  "The `--src` a reading of the tip names: every source root `worktree` holds (`source-roots`)
+   that holds Clojure source, the whole code."
+  [worktree]
+  (let [roots (filterv #(and (fs/directory? (fs/path worktree %))
+                             (seq (fs/glob (fs/path worktree %) "**.{clj,cljc,cljs}")))
+                       (source-roots worktree))]
+    (vec (remove (fn [r] (some #(and (not= % r) (str/starts-with? r (str % "/"))) roots)) roots))))
+
+;; ── the readings ─────────────────────────────────────────────────────────────
+
+(defn- held-code [store]
+  (keep (fn [[_ {:keys [code]}]] (some-> code (str/split #"/") first)) (:elements store)))
+
+(defn- claims-by-node [reading]
+  (into {} (comp (filter #(= :claim (:kind %))) (map (juxt :node identity))) (:nodes reading)))
+
+(defn ^{:malli/schema [:=> [:cat :string] :string]}
+  goal-id
+  "The change's goal on the intent plane, for the worktree that holds it: that what the change
+   touched is kept true."
+  [worktree]
+  (str "change:" (Integer/toHexString (hash (str worktree))) ":keeps"))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:map-of :string [:vector :map]]]}
+  change-facts
+  "The facts that make the claims `keeps` WANTED for the change at `worktree`: a goal at the top
+   — that the change keeps true what it touched — and a link from each of those claims up to it.
+   A claim is otherwise wanted only when something wanted owns it, and a design nobody's intent
+   currently reaches wants nothing; the change's goal is the intent that wants what it moved. The
+   links are not formal: they lay no obligation, they only say what the change needs to hold."
+  [worktree keeps]
+  (let [g (goal-id worktree)]
+    {"intent" [{:sort :fukan.common.vocab.grouping/Grouping :id g
+                :doc "The change keeps true every claim whose code or text it moved."}]
+     "change" (vec (for [c (sort (distinct keeps))]
+                     {:sort :fukan.fabric.realizes/Realizes :id (str g ":" c)
+                      :slots {:lower c :upper g}}))}))
+
+(defn- write-facts!
+  "Write `planes` for a reading labelled `label`, and answer them as `--facts` names them."
+  [project label planes]
+  (into {} (for [[plane nodes] planes]
+             [plane [(rf/write-project-facts! project (str label "." plane) nodes)]])))
+
+(defn ^{:malli/schema [:=> [:cat :map :map [:sequential :string] [:set :string]] [:map [:claims [:vector :string]] [:unaccounted [:vector :string]]]]}
+  agenda
+  "What the change put at stake, from its `base` and `tip` readings: `:claims`, every claim the tip
+   holds whose own digest or a footprint member's differs between the two, and `:unaccounted`, the
+   public functions of the namespaces in `changed-nss` the tip leaves unaccounted for and the base
+   did not, and `:redefined`, every claim the tip holds whose own digest differs from the base's
+   (or that the base does not hold): its statement or subjects are the change's.
+
+   The tip reads the whole code and the base only the change's files: a member the base does not
+   hold, of a code namespace (`code-nss`, the tip's — a function, or the namespace itself) the
+   change did not touch, is the same at both ends by construction. Any other member the base does
+   not hold is new — a function in a file the change touched, a new canvas element or fact — and
+   moved."
+  [base tip changed-nss code-nss]
+  (let [bd     (:digests base)
+        td     (:digests tip)
+        bc     (claims-by-node base)
+        nss    (set changed-nss)
+        ns-of  (fn [id] (first (str/split id #"/")))
+        unread? (fn [id] (let [n (ns-of id)] (and (contains? code-nss n) (not (nss n)))))
+        moved? (fn [id] (if (contains? bd id)
+                          (not= (get bd id) (get td id))
+                          (not (unread? id))))
+        was    (set (get-in base [:flags :unaccounted]))]
+    {:claims      (vec (sort (for [[id row] (claims-by-node tip)
+                                   :when (some moved? (concat [id] (:footprint row) (:footprint (bc id))))]
+                               id)))
+     ;; the claims whose OWN digest moved — the change rewrote what they say or what they are
+     ;; about, or brought them: what the base found of them was found of another guarantee
+     :redefined   (vec (sort (for [[id _] (claims-by-node tip) :when (not= (get bd id) (get td id))] id)))
+     :unaccounted (vec (sort (for [f (get-in tip [:flags :unaccounted])
+                                   :when (and (nss (ns-of f)) (not (was f)))]
+                               f)))}))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  read-change!
+  "The change at `:worktree` for `project`, read on the fabric: `{:base :tip :agenda :change :src
+   :home}`.
+
+   Both ends are read over the project's own design — its canvas, or the design nido holds (with,
+   at the tip, the workstream's delta over it) — and over the same code: the change's files
+   (`nido.design.check/reading-src`), at the base as they were where the change left main (with no
+   ledger, since only its digests are read). A node's digest counts its outgoing relations, so two
+   readings over different code would disagree about code neither changed; over the same files
+   they disagree only where the change moved something. The `agenda` (`agenda`) is read off the
+   two. The tip is then read again over the WHOLE code (`tip-src`), with the change's goal wanting
+   what is at stake — and the claims `:raised` names besides — over the project's fabric ledger
+   and, given `:ws-id`, the workstream's: that reading's statuses are the ones routed, and every
+   judgement is traced at its digests, over every footprint whole.
+
+   `ctx`: `:project :worktree`, optional `:ws-id`, `:design` (the workstream's governing design
+   record), `:raised`, `:change` when the caller has read it already, and `:bases`, an atom of
+   base readings by what they read, so a run whose files did not change reads its base once."
+  [{:keys [project ws-id worktree design bases raised] :as ctx}]
+  (let [chg    (or (:change ctx) (change worktree))
+        home   (ev/home project worktree)
+        held   (when (= :facts home) (rf/read-design project))
+        ;; the delta the workstream lays over the held design: its own, over what a fork inherited
+        ;; from its parent's unlanded work — never its own alone, or an inherited claim whose code
+        ;; the change moves would fall off the agenda and the landing
+        tip-st (when held (rf/overlay held (if ws-id (ev/design-delta project ws-id design) (:design design))))
+        src    (tip-src worktree)
+        roots  (source-roots worktree)
+        ;; the change's files the base reads: those the tip holds, and those the change deleted —
+        ;; a function it removed is a member the base has and the tip has not, which moved
+        bsrc   (vec (distinct (concat (design/reading-src worktree {:changed (:files chg) :scope []
+                                                                    :held (distinct (concat (held-code held) (held-code tip-st)))})
+                                      (filter #(and (path-ns roots %) (not (fs/exists? (fs/path worktree %)))) (:files chg)))))
+        label  (subs (goal-id worktree) 7)
+        design-of (fn [store] (when store {"design" (ev/design-facts store)}))
+        none   (str (fs/create-temp-file {:prefix "nido-tip-ledger-" :suffix ".edn"}))
+        ledger (cond-> (conj (rf/project-ledger-files project) none) ws-id (conj (rf/touch-ledger! project ws-id)))
+        read-tip (fn [src keeps]
+                   (design/liveness project worktree
+                                    {:ledger ledger :src src
+                                     :facts (write-facts! project (str label ".tip")
+                                                          (merge (design-of tip-st)
+                                                                 (when (seq keeps) (change-facts worktree keeps))))}))
+        k      [(:base chg) bsrc]
+        base   (or (get (some-> bases deref) k)
+                   (let [dir   (jj/materialize-files! worktree (:base chg) (design/spec-dirs project) bsrc)
+                         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
+                     (try
+                       (let [r (if dir
+                                 (design/liveness project dir
+                                                  {:ledger [empty]
+                                                   :src (filterv #(fs/exists? (fs/path dir %)) bsrc)
+                                                   :facts (write-facts! project (str label ".base") (design-of held))})
+                                 {:status :undecidable :error (str "the base " (:base chg) " could not be read")})]
+                         (when (and bases (= :read (:status r))) (swap! bases assoc k r))
+                         r)
+                       (finally
+                         (when dir (fs/delete-tree dir))
+                         (fs/delete-if-exists empty)))))
+        plain  (try (read-tip (filterv #(fs/exists? (fs/path worktree %)) bsrc) nil)
+                    (catch Exception e (fs/delete-if-exists none) (throw e)))
+        out    {:base base :change chg :src src :home home}]
+    (if-let [bad (some #(when (not= :read (:status %)) %) [plain base])]
+      (assoc out :tip bad :error (:error bad))
+      (let [ag    (agenda base plain (keep #(file-ns roots %) (:files chg)) (code-nss worktree src))
+            keeps (concat (:claims ag) raised)]
+        (try
+          (let [tip (if (seq keeps) (read-tip src keeps) plain)]
+            ;; a tip the fabric could not read routes nothing — every claim at stake would drop out
+            ;; and the change read as clear — so it is this reading's error, never a reading
+            (cond-> (assoc out :agenda ag :tip tip)
+              (not= :read (:status tip)) (assoc :error (or (:error tip) "the tip could not be read"))))
+          (finally (fs/delete-if-exists none)))))))
+
+;; ── routing ──────────────────────────────────────────────────────────────────
+
+(defn- open-texts
+  "`{claim-id [text …]}` of the findings each claim row names as open against it, from `records`."
+  [rows records]
+  (let [text (into {} (keep (fn [r] (when (:aim r) [(:id r) (:text r)]))) records)]
+    (into {} (for [r rows
+                   :let [ts (vec (keep text (mapcat :by (filter #(= :rebutted (:because %)) (:why r)))))]
+                   :when (seq ts)]
+               [(:node r) ts]))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :map] :map]}
+  route
+  "Who must act on the change, read off the tip `reading`: `{:judge [id] :fixer [{:id :found}]
+   :agent [{:id :why …}] :person [id] :live [id] :at-stake [id] :clear?}`.
+
+   `agenda` is what the change put at stake (`agenda`). `run` is what this run learned beside the
+   reading: `:raised` (claims the lens found broken — at stake too, whatever moved), `:gaps`
+   (claims the lens found missing), `:disputed` (`{claim-id why}` the fixer gave back), `:pre`
+   (claims found failing at the change's base too — what main already got wrong, not this change:
+   never the fixer's, never owed, and no hold on the change being clear; answered as
+   `:pre-existing`), `:must-hold` (claims WANTED of this change — they must hold at its tip, so
+   failing at the base too never excuses them: never pre-existing, always on the agenda) and
+   `:records` (the fabric records findings are read from)."
+  [reading agenda {:keys [raised gaps disputed pre must-hold records]}]
+  (let [rows     (claims-by-node reading)
+        compound (set (map :claim (get-in reading [:flags :compound])))
+        must     (set must-hold)
+        ids      (vec (sort (distinct (filter rows (concat (:claims agenda) raised must)))))
+        at       (map rows ids)
+        actor    #(ev/claim-actor % (contains? compound (:node %)))
+        texts    (open-texts at records)
+        of       (fn [a] (filter #(= a (actor %)) at))
+        pre      (into #{} (remove must) pre)
+        fixer    (for [r (of :refuted) :when (not (or (contains? disputed (:node r)) (pre (:node r))))]
+                   {:id (:node r) :found (get texts (:node r) [])})
+        agent    (concat
+                  (for [r (of :refuted) :when (and (contains? disputed (:node r)) (not (pre (:node r))))]
+                    {:id (:node r) :why :disputed :because (get disputed (:node r))})
+                  (for [r (of :compound)] {:id (:node r) :why :compound})
+                  (for [r (of :unanswered)] {:id (:node r) :why :unanswered})
+                  (for [r at :when (and (= :due (:status r)) (nil? (actor r)))]
+                    {:id (:node r) :why :waiting})
+                  (for [f (:unaccounted agenda)] {:id f :why :unaccounted})
+                  (for [g gaps] (assoc g :why :gap)))
+        judge    (map :node (of :judge))
+        person   (map :node (of :person))]
+    {:judge    (vec judge)
+     :fixer    (vec fixer)
+     :agent    (vec agent)
+     :person   (vec person)
+     :live     (vec (keep #(when (= :live (:status %)) (:node %)) at))
+     :pre-existing (vec (filter pre ids))
+     :at-stake ids
+     :clear?   (boolean (and (empty? judge) (empty? fixer) (empty? agent)
+                             (every? #(or (= :live (:status %))
+                                          (pre (:node %))
+                                          (and (:assumption %) (= :person (actor %))
+                                               (not-any? (comp #{:rebutted} :because) (:why %))))
+                                     at)))}))
+
+;; ── the lens ─────────────────────────────────────────────────────────────────
+
+(def lens-schema
+  "What the lens answers: each defect it found, as a broken claim or a missing one."
+  {:type "object" :additionalProperties false :required ["defects"]
+   :properties
+   {:defects
+    {:type "array"
+     :items {:type "object" :additionalProperties false
+             :required ["where" "why" "breaks" "missing"]
+             :properties {:where   {:type "string"}
+                          :why     {:type "string"}
+                          :breaks  {:type ["string" "null"]}
+                          :missing {:anyOf [{:type "null"}
+                                            {:type "object" :additionalProperties false
+                                             :required ["statement" "owner" "reads"]
+                                             :properties {:statement {:type "string"}
+                                                          :owner     {:type "string"}
+                                                          :reads     {:type "array" :items {:type "string"}}}}]}}}}}})
+
+(defn ^{:malli/schema [:=> [:cat :map :map :string] :string]}
+  lens-prompt
+  "What the lens is asked about the change from `base` to the working copy, given the tip
+   `reading` and the change's `agenda`."
+  [reading agenda base]
+  (let [rows (claims-by-node reading)]
+    (str
+     "You review a code change for DEFECTS, against the design it must meet. The change is\n"
+     "everything between revision " base " and this working copy (`jj diff --from " base "`).\n"
+     "Read the diff and the code around it. You may not edit anything.\n\n"
+     "The design is a set of claims, each a checkable statement about named design elements and\n"
+     "the code realizing them. The design is meant to cover everything the code does, so every\n"
+     "defect you report must be one of two kinds:\n\n"
+     "- it BREAKS a claim: `breaks` is that claim's id, exactly as listed below or as the design\n"
+     "  declares it, and `why` says how the code now contradicts it; `missing` is null.\n"
+     "- it shows a claim the design is MISSING: the behaviour is wrong, and no claim says what is\n"
+     "  right. `missing` states that claim — one checkable statement, the design element that\n"
+     "  answers for it (`owner`), and the elements it reads (`reads`) — and `breaks` is null.\n\n"
+     "A defect that is neither — style, naming, taste, something no claim could check — is out of\n"
+     "this review's scope: leave it out. Report nothing you have not read in the code. An empty\n"
+     "list is a fine answer.\n\n"
+     "## Claims the change put at stake\n\n"
+     (if (seq (:claims agenda))
+       (str/join "\n" (for [id (:claims agenda) :let [r (rows id)]]
+                        (str "- `" id "`: " (str/trim (str (:doc r)))
+                             (when (seq (:footprint r)) (str "\n    reads: " (ev/reads-line (:footprint r)))))))
+       "(none: the change moved no claim's footprint)")
+     "\n\n"
+     (when (seq (:unaccounted agenda))
+       (str "## Public functions the change added that the design does not account for\n\n"
+            (str/join "\n" (map #(str "- " %) (:unaccounted agenda))) "\n\n"))
+     "`where` is a file and line. Answer in the schema given.\n")))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :map] :any :string] :map]}
+  lens-findings
+  "The lens's `defects` read against the tip `reading`: `{:records :raised :gaps :dropped}` — a
+   rebuttal for each that names a claim the reading holds (raised by the reviewer, at `at`, its id
+   carrying the run's `token`), each missing claim as a gap, and how many named neither."
+  [reading defects at token]
+  (let [rows  (claims-by-node reading)
+        stamp (.getTime ^java.util.Date at)
+        k     (atom 0)
+        sorted (group-by (fn [{:keys [breaks missing]}]
+                           (cond (and (string? breaks) (rows breaks)) :breaks
+                                 (and (map? missing) (not (str/blank? (str (:statement missing))))) :missing
+                                 :else :dropped))
+                         defects)]
+    {:records (vec (for [{:keys [breaks where why]} (:breaks sorted)]
+                     {:id (str "impl-" token "-rb-" stamp "-" (swap! k inc)) :aim breaks :against :truth
+                      :by "reviewer" :at at :text (str (str/trim (str where)) ": " (str/trim (str why)))}))
+     :raised  (vec (distinct (map :breaks (:breaks sorted))))
+     :gaps    (vec (for [{:keys [missing where why]} (:missing sorted)]
+                     {:id (str "gap: " (str/trim (str (:statement missing))))
+                      :statement (str/trim (str (:statement missing)))
+                      :owner (str (:owner missing)) :reads (mapv str (:reads missing))
+                      :where (str where) :because (str why)}))
+     :dropped (count (:dropped sorted))}))
+
+(defn- ask!
+  "Run an agent read-only over `prompt` with the answer `schema` in `(:worktree ctx)`, keeping its
+   prompt, schema, answer and log under `(:dir ctx)` named `label`; its parsed answer, or nil."
+  [{:keys [worktree dir budget reviewer]} label prompt schema]
+  (fs/create-dirs dir)
+  (let [stamp (str (System/currentTimeMillis) "-" (subs (str (random-uuid)) 0 6))
+        f     #(str (fs/path dir (str label "-" stamp %)))]
+    (spit (f "-schema.json") (json/generate-string schema))
+    (spit (f "-prompt.txt") prompt)
+    (let [r (launch/run-reviewer! (cond-> {:cwd worktree :prompt prompt :schema-path (f "-schema.json")
+                                           :out-path (f "-out.json") :log-path (f ".log") :budget (or budget "30m")}
+                                    reviewer (assoc :reviewer reviewer)
+                                    launch/*loop-launch* (assoc :loop-launch (assoc launch/*loop-launch* :role :review-judge))))]
+      (spit (f "-launch.edn")
+            (pr-str (select-keys r [:exit :timed-out :killed-on :stalled :unavailable :judged-by :lapsed :why :usage]))))
+    (when (fs/exists? (f "-out.json"))
+      (json/parse-string (slurp (f "-out.json")) true))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :map] [:vector :map]]}
+  lens!
+  "Ask the lens about the change at `reading` and `agenda`: its defects — or nil when it answered
+   nothing, which is never the same as finding nothing."
+  [ctx reading agenda]
+  (some-> (ask! ctx "lens" (lens-prompt reading agenda (get-in ctx [:change :base])) lens-schema)
+          :defects vec))
+
+;; ── the fixer ────────────────────────────────────────────────────────────────
+
+(def fix-schema
+  "What the fixer answers: the claims it repaired, and those it disputes."
+  {:type "object" :additionalProperties false :required ["fixed" "disputed"]
+   :properties {:fixed    {:type "array" :items {:type "string"}}
+                :disputed {:type "array"
+                           :items {:type "object" :additionalProperties false :required ["claim" "why"]
+                                   :properties {:claim {:type "string"} :why {:type "string"}}}}}})
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :map] [:sequential :string]] :string]}
+  fix-prompt
+  "What the fixer is asked to repair: each claim in `items` (`{:id :found}`) at `reading`, in the
+   files `allowed` — the change's own — alone."
+  [reading items allowed]
+  (let [rows (claims-by-node reading)]
+    (str
+     "The change in this working copy breaks the design claims below: each held before it, and a\n"
+     "judge read the code and found it does not hold now, for the reasons given. Repair the CODE so\n"
+     "each holds. Edit ONLY these files, the change's own — an edit to any other file is undone:\n"
+     (str/join "\n" (map #(str "  " %) allowed)) "\n"
+     "Do not edit the design (canvas/, or any claim's text) to make a claim hold, and change nothing\n"
+     "the claims do not need. Do not run jj or git. Run the tests that cover what you change.\n\n"
+     "If you find a claim is wrong rather than the code — it asks for something the change rightly\n"
+     "does differently — do not repair it: report it under `disputed` with why, and the workstream\n"
+     "will amend its design. Report under `fixed` the claims you repaired.\n\n"
+     (str/join "\n\n"
+               (for [{:keys [id found statement]} items :let [r (rows id)]]
+                 (str "- `" id "`: " (str/trim (str (or statement (:doc r))))
+                      (when (seq (:footprint r)) (str "\n    reads: " (ev/reads-line (:footprint r))))
+                      (apply str (for [t found] (str "\n    found: " (str/trim (str t))))))))
+     "\n")))
+
+(defn- change-id [dir] (jj-out dir "log" "--no-graph" "-r" "@" "-T" "change_id"))
+
+(defn- blank-copy?
+  "Whether `dir`'s working-copy commit holds nothing and says nothing — the commit jj abandons the
+   moment the working copy moves off it."
+  [dir]
+  (= "true" (str/trim (jj-out dir "log" "--no-graph" "-r" "@" "-T" "empty && description == \"\""))))
+
+(defn- touched
+  "The paths the working-copy commit of `dir` changes."
+  [dir]
+  (vec (remove str/blank? (map str/trim (str/split-lines (jj-out dir "diff" "--name-only" "-r" "@"))))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map [:sequential :map]] :map]}
+  fix!
+  "Have the fixer repair `items` — regressions this change made — at `reading`, in the change's own
+   files alone (`(:files (:change ctx))`). What it writes is kept as ONE commit of its own on top
+   of the stack, described as the review's repairs and naming the claims it repaired, with a blank
+   working copy over it: folding a repair into the layers it belongs to is the author's step, never
+   the review's (an absorb across layers that later layers rewrite left them conflicted). An edit
+   to any other file is undone, and answered under `:reverted`; a fixer that wrote nothing leaves
+   no commit.
+
+   The fixer works in a commit of its own over the working copy, unless the working copy is a blank
+   commit (empty, undescribed), which it then works in: moving off a blank commit abandons it, and
+   the working copy would have nowhere to come back to. Answers `{:fixed [id] :disputed {id why}
+   :files [path] :reverted [path] :commit change-id}`. `(:launch ctx)` stands in for
+   `agent/launch!`."
+  [{:keys [worktree dir budget fixer-model change] :as ctx} reading items]
+  (fs/create-dirs dir)
+  (let [launch  (or (:launch ctx) agent/launch!)
+        allowed (set (:files change))
+        own?    (not (blank-copy? worktree))
+        orig    (when own? (change-id worktree))
+        _       (when own? (jj-out worktree "new" "-m" ""))
+        stamp   (str (System/currentTimeMillis))
+        f       #(str (fs/path dir (str "fix-" stamp %)))
+        _       (spit (f "-schema.json") (json/generate-string fix-schema))
+        res     (try
+                  (launch (cond-> {:cwd worktree :first-message (fix-prompt reading items (sort allowed))
+                                   :schema (json/generate-string fix-schema) :out-path (f "-out.json")
+                                   :out-file (f ".log") :tools :full
+                                   :budget (str (max 1 (quot (+ (launch/budget-left-ms (launch/budget-ms! (or budget "30m"))) 999) 1000)) "s")
+                                   :or-operator? true}
+                            fixer-model (assoc :model fixer-model)
+                            launch/*loop-launch* (assoc :loop-launch (assoc launch/*loop-launch* :role :review-fixer :attempt :first))))
+                  (catch Exception e {:error (ex-message e)}))
+        _       (launch/note-refusal! :fixer res)
+        wrote   (touched worktree)
+        outside (vec (remove allowed wrote))
+        _       (when (seq outside) (apply jj-out worktree "restore" outside))
+        files   (vec (filter allowed wrote))
+        out     (when (fs/exists? (f "-out.json")) (json/parse-string (slurp (f "-out.json")) true))
+        commit  (if (seq files)
+                  (let [id (change-id worktree)]
+                    (jj-out worktree "describe" "-m"
+                            (str "Review repairs: what the implementation review found this change broke\n\n"
+                                 "Repaired by the review's fixer, to be folded into the layers they belong to.\n"
+                                 (str/join "\n" (map #(str "- " %) (or (seq (:fixed out)) (map :id items))))))
+                    (jj-out worktree "new" "-m" "")
+                    id)
+                  (do (when own?
+                        ;; nothing written: the fixer's own commit goes, and the working copy is put back
+                        (jj-out worktree "edit" orig))
+                      nil))]
+    (spit (f "-launch.edn") (pr-str (assoc (select-keys res [:exit-code :timed-out? :error :usage])
+                                           :reverted outside)))
+    {:fixed    (vec (:fixed out))
+     :disputed (into {} (for [{:keys [claim why]} (:disputed out)] [claim why]))
+     :files    files
+     :reverted outside
+     :commit   commit}))
+
+;; ── judging ───────────────────────────────────────────────────────────────────
+
+(def ^:private judge-batch
+  "How many claims one judge launch is asked about: enough that a batch shares what it reads, few
+   enough that it reads the code of each within its budget."
+  20)
+
+(def ^:private judge-parallel
+  "How many judge launches run at once."
+  4)
+
+(defn- judge-all
+  "`judge`'s verdicts on the claims `ids` at `reading`, asked in batches of `judge-batch` — the
+   claims of one owner together, as far as the batches allow — at most `judge-parallel` at once."
+  [judge ctx reading ids]
+  (when (seq ids)
+    (let [owner   (into {} (map (juxt :node #(or (first (:footprint %)) (:node %)))) (:nodes reading))
+          batches (partition-all judge-batch (sort-by (juxt #(get owner % %) identity) ids))
+          sem     (java.util.concurrent.Semaphore. judge-parallel)]
+      (->> batches
+           (mapv (fn [b] (future (.acquire sem)
+                                 (try (judge ctx reading {:judge-truth (vec b) :judge-form [] :judge-just []})
+                                      (catch Exception _ [])
+                                      (finally (.release sem))))))
+           (into [] (mapcat deref))))))
+
+(defn- now [] (java.util.Date.))
+
+(defn- impl-ids
+  "`records` with every id prefixed by `token`, the run's own: the project's ledger is written by
+   many runs at once, in different processes, and an id two of them gave would be refused by every
+   reading that reads both."
+  [token records]
+  (mapv #(update % :id (fn [i] (str "impl-" token "-" i))) records))
+
+;; ── at the base: what main already got wrong ──────────────────────────────────
+
+(defn- with-base-tree!
+  "Call `(f dir)` with the whole tree at revision `rev` of `worktree`'s repo checked out at `dir`, a
+   jj workspace of its own made for the call and forgotten after it."
+  [project worktree rev f]
+  (let [nm  (str "nido-base-" (subs (str (random-uuid)) 0 8))
+        dir (str (fs/path (rf/project-fabric-dir project) "base-trees" nm))]
+    (fs/create-dirs (fs/parent dir))
+    (try
+      (jj-out worktree "workspace" "add" "--name" nm "-r" rev dir)
+      (f dir)
+      (finally
+        (try (jj/jj! worktree "workspace" "forget" nm) (catch Exception _ nil))
+        (fs/delete-tree dir)))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :string] [:maybe fn?]] :map]}
+  base-verdicts!
+  "Whether each claim of `ids` — claims found failing at the tip — held where the change left main:
+   `{:pre {id reason} :regress #{id} :unknown #{id}}`. Read on the fabric over the whole tree at the
+   change's base, with the ledgers: a claim whose latest valid evidence there fails is PRE-EXISTING
+   (main already got it wrong; `reason` is what was found at the tip, from `:found`); one live there,
+   one the base does not declare at all (the change brought it), or one of `:redefined` — a claim
+   the change rewrote, whose failure at the base was another guarantee's — is a REGRESSION — this
+   change's to repair. One nothing valid answers for at the base is asked of
+   `judge` (when given) in the base tree, its verdict recorded as evidence alone — traced at the
+   base's digests, so the next review whose base has them reads it and asks nothing — else left
+   `:unknown`.
+
+   `ctx`: `:project :worktree :change` (its `:base`), optional `:ws-id` `:design` `:found`
+   (`{id [text]}`) `:redefined` (the agenda's) `:run` `:token`, and the judge's own keys."
+  [{:keys [project ws-id worktree design change found] :as ctx} ids judge]
+  (if (empty? ids)
+    {:pre {} :regress #{} :unknown #{}}
+    (with-base-tree! project worktree (:base change)
+      (fn [dir]
+        (let [home   (ev/home project dir)
+              held   (when (= :facts home) (rf/read-design project))
+              none   (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))
+              read!  #(design/liveness project dir
+                                       {:ledger (cond-> (conj (rf/project-ledger-files project) none)
+                                                  ws-id (conj (rf/touch-ledger! project ws-id)))
+                                        :src    (tip-src dir)
+                                        :facts  (write-facts! project (str (subs (goal-id worktree) 7) ".at-base")
+                                                              (merge (when held {"design" (ev/design-facts held)})
+                                                                     (change-facts worktree ids)))})
+              sort-out (fn [reading]
+                         (let [rows (claims-by-node reading)]
+                           (group-by (fn [id]
+                                       (let [r (rows id) b (set (map :because (:why r)))]
+                                         ;; a claim the base does not declare is the change's own:
+                                         ;; main cannot have got it wrong, and there is nothing to ask
+                                         (cond (nil? r)              :regress
+                                               (contains? (set (:redefined ctx)) id) :regress
+                                               (= :live (:status r)) :regress
+                                               (b :failed)           :pre
+                                               :else                 :unknown)))
+                                     ids)))
+              reason #(str/join " · " (get found % []))]
+          (try
+            (let [reading (read!)]
+              (if (not= :read (:status reading))
+                {:pre {} :regress #{} :unknown (set ids) :error (:error reading)}
+                (let [{:keys [pre regress unknown]} (sort-out reading)
+                      asked    (when (and judge (seq unknown))
+                                 (judge-all judge (assoc ctx :worktree dir) reading unknown))
+                      evidence (filter #(contains? (set unknown) (:subject %))
+                                       (ev/records reading {:judge-truth unknown} (or asked []) (now) "judge"))
+                      _        (when (seq evidence)
+                                 (rf/write-project-records! project (:run ctx) (impl-ids (str (:token ctx) "-base") evidence)))
+                      by       (into {} (map (juxt :subject :verdict)) evidence)]
+                  {:pre     (into {} (for [id (concat pre (filter #(= :fails (by %)) unknown))] [id (reason id)]))
+                   :regress (into (set regress) (filter #(= :holds (by %)) unknown))
+                   :unknown (set (remove by unknown))})))
+            (finally (fs/delete-if-exists none))))))))
+
+;; ── the review ───────────────────────────────────────────────────────────────
+
+(defn- outcome-path [project run] (str (fs/path (rf/project-fabric-dir project) "review" run "outcome.edn")))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :string]}
+  pre-existing-path
+  "Where review `run` lists the claims it found failing on main too, each with what was found."
+  [project run]
+  (str (fs/path (rf/project-fabric-dir project) "review" run "pre-existing.edn")))
+
+(defn ^{:malli/schema [:=> [:cat :string :map] :string]}
+  change-key
+  "What identifies the change `chg` at `worktree` whatever main it sits on: the digest of its files'
+   paths and contents. A rebase that leaves its files as they were leaves it; any edit to them moves
+   it. A file's presence counts as well as its bytes, so an emptied file and a deleted one differ;
+   and so does what kind of entry it is — a symlink by its target, never what it points at, and a
+   file by whether it is executable — so a mode change or a file swapped for a link moves it too."
+  [worktree chg]
+  (let [md  (java.security.MessageDigest/getInstance "SHA-256")
+        put #(.update md (.getBytes (str %) "UTF-8"))]
+    (doseq [p (sort (:files chg))]
+      (put (str p "\u0000"))
+      (let [f (fs/path worktree p)]
+        (cond
+          (fs/sym-link? f)
+          (put (str "L" (fs/read-link f) "\u0000"))
+
+          (fs/regular-file? f {:nofollow-links true})
+          (do (put (if (fs/executable? f) "x" "+"))
+              (put (str (fs/size f) "\u0000"))
+              (.update md (fs/read-all-bytes f)))
+
+          :else
+          (put "-"))))
+    (.formatHex (java.util.HexFormat/of) (.digest md))))
+
+(defn- write-atomically!
+  "Write `s` to `path` so a reader sees the old content or all of the new, never a part of it."
+  [path s]
+  (let [tmp (fs/create-temp-file {:dir (fs/parent path) :prefix ".outcome-" :suffix ".tmp"})]
+    (try (spit (str tmp) s)
+         (fs/move tmp path {:replace-existing true :atomic-move true})
+         (finally (fs/delete-if-exists tmp)))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string] [:maybe :map]]}
+  outcome-of
+  "The newest review outcome recorded for the change whose `change-key` is `k` — `{:key :status
+   :gaps :raised :lens :at :run}` — or nil when no review saw the change as it is.
+
+   An outcome that cannot be read may be a newer review of this very change, so it is never
+   skipped for an older one: when one was written later than the newest readable outcome for `k`
+   (or there is none), the answer is `{:key k :status :unreadable :unreadable [path …]}` — no lens,
+   no verdict — which the landing refuses. A review run since writes a newer outcome and settles it."
+  [project k]
+  (let [d (fs/path (rf/project-fabric-dir project) "review")]
+    (when (fs/directory? d)
+      (let [read  (for [p (fs/glob d "*/outcome.edn")]
+                    (let [o (try (edn/read-string (slurp (str p))) (catch Exception _ ::bad))]
+                      {:path (str p) :o (when (map? o) o)
+                       :mtime (.toMillis (fs/last-modified-time p))}))
+            best  (->> (keep :o read) (filter #(= k (:key %))) (sort-by :at) last)
+            since (if best (:at best) Long/MIN_VALUE)
+            bad   (vec (sort (for [{:keys [path o mtime]} read
+                                   :when (and (nil? o) (>= mtime since))]
+                               path)))]
+        (if (seq bad)
+          {:key k :status :unreadable :unreadable bad :lens nil :gaps [] :raised []}
+          best)))))
+
+(defn- outage
+  "What a run whose launches the core refused says: the refusal, how many, and that nothing was
+   judged or found."
+  [refused]
+  (str (count refused) " launch(es) were never run — " (:why (first refused))
+       " — so nothing was judged and nothing is reported broken; review again once the core serves"))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  review!
+  "Review the change at `(:worktree ctx)` on the fabric until it is clear or nothing more can be
+   done here — read, route, let the judge answer what is routed to it (and, in the first round, the
+   lens look for defects beside it), tell a claim the change broke from one main already got wrong
+   (`base-verdicts!`), have the fixer repair what the change broke, and read again — at most
+   `:max-rounds` (4) times, within `:wall-clock-ms`. Returns the last routing with `:status`:
+
+     :clean       nothing at stake was due on the first reading, and the lens found nothing
+     :converged   every at-stake claim is live now, or failed at the base already
+     :agent       the workstream's agent owes the `:agent` items
+     :person      only the person's answers are owed
+     :stalled     the judge, the lens or the fixer answered nothing they were asked
+     :timed-out   the wall clock ran out before the change was clear
+     :undecidable a reading could not be had, or the core never ran a launch the round made (its
+                 `:error` names the refusal; nothing is routed)
+
+   with `:rounds`, `:agenda`, `:change`, `:dropped` (the lens's out-of-scope defects), `:judged`
+   (how many verdicts were recorded), `:pre-existing` (claims failing at the base too, `{id
+   reason}`, never owed — written beside the run as `pre-existing.edn`) and `:fukan`. The outcome
+   — its status, the gaps it owes and whether the lens answered — is kept under the change's
+   `change-key` (`outcome-of`), which the landing reads.
+
+   `ctx`: `:project :worktree`, optional `:ws-id` and `:design`, `:run` (the run's name, its file in
+   the project's fabric ledger), the agents' `:dir`, `:budget`, `:reviewer`, `:fixer-model`,
+   `:max-rounds`, `:wall-clock-ms`, `:must-hold` (claims wanted of the change, which must hold at
+   its tip whatever the base says — `route`), `:check` (standing checks beside the agenda: a
+   function of `ctx` to `[{:id :holds? :reason}]`, judged again when the change moves — an item
+   that fails goes to the fixer, and the change is not clear until every one holds); `:judge` `:lens` `:fix` `:base` stand in for `ev/judge!`,
+   `lens!`, `fix!` and `base-verdicts!`; `:progress` is called with `{:round :phase :findings}` as
+   the run moves."
+  [{:keys [project max-rounds progress wall-clock-ms] :as ctx}]
+  (let [token    (subs (str (random-uuid)) 0 8)
+        ctx      (assoc ctx :bases (atom {}) :token token
+                        :run (or (:run ctx) (str "review-" (System/currentTimeMillis) "-" token)))
+        deadline (+ (System/currentTimeMillis) (or wall-clock-ms (* 2 60 60 1000)))
+        judge    (or (:judge ctx) ev/judge!)
+        lens     (or (:lens ctx) lens!)
+        fix      (or (:fix ctx) fix!)
+        based    (or (:base ctx) base-verdicts!)
+        tell     (fn [m] (when progress (progress m)))
+        cap      (or max-rounds 4)
+        records  #(concat (when (:ws-id ctx) (rf/read-records project (:ws-id ctx)))
+                          (rf/read-project-records project))
+        keep!    (fn [r chg found-gaps]
+                   (when chg
+                     (let [p (outcome-path project (:run ctx))]
+                       (fs/create-dirs (fs/parent p))
+                       (write-atomically! p (pr-str (let [k (change-key (:worktree ctx) chg)]
+                                         {:key k :run (:run ctx) :status (:status r)
+                                          ;; a lens that read an earlier state of the change searched
+                                          ;; a change that is no longer this one
+                                          :lens (when (= k (:lens-key r)) (:lens r))
+                                          ;; every gap the run's lens found, routed or not: a
+                                          ;; round whose reading failed routes nothing, and the
+                                          ;; gaps it found earlier still stand against the change
+                                          :gaps (vec (distinct (concat (filter #(= :gap (:why %)) (:agent r))
+                                                                       (map #(assoc % :why :gap) found-gaps))))
+                                          ;; the claims the lens found broken: at stake too, so the
+                                          ;; landing routes them as the review did
+                                          :raised (vec (:raised r))
+                                          :at (System/currentTimeMillis)})))
+                       (when (seq (:pre-existing r))
+                         (spit (pre-existing-path project (:run ctx))
+                               (pr-str {:base (:base chg)
+                                        :claims (vec (for [[id why] (sort (:pre-existing r))]
+                                                       {:claim id :reason why}))})))))
+                   r)]
+    (binding [launch/*deadline-ms* deadline
+              launch/*refused*     (atom [])]
+      (loop [round 1 run {:raised [] :gaps [] :disputed {} :pre {} :regress #{} :dropped 0 :judged 0
+                          :lens nil :lens-key nil}]
+        (tell {:round round :phase :reading})
+        (let [{:keys [tip change agenda error]} (read-change! (-> ctx (dissoc :change) (assoc :raised (:raised run))))
+              done (fn [r status & [rn]]
+                     (let [rn (or rn run)]
+                       (keep! (assoc r :status status :rounds round :change change :fukan (:fukan tip)
+                                     :project project :run (:run ctx)
+                                     :dropped (:dropped rn) :judged (:judged rn) :raised (:raised rn)
+                                     :pre-existing (:pre rn) :lens (:lens rn) :lens-key (:lens-key rn)
+                                     :checks (:checks rn))
+                              change (:gaps rn))))
+              owed (fn [routed] (cond (seq (:agent routed))  :agent
+                                      (seq (:person routed)) :person
+                                      :else                  :stalled))
+              ;; claims the base never classified, still failing at the tip, when the review can do
+              ;; no more: the review ends :stalled naming them, never as owed by anyone
+              unclassified (fn [ids routed bv]
+                             (let [ids (vec (sort (filter (set (map :id (:fixer routed))) ids)))]
+                               (when (seq ids)
+                                 (str "the base could not say whether " (count ids)
+                                      " claim(s) held before the change, so none was repaired: "
+                                      (str/join ", " ids)
+                                      (when-let [e (:error bv)] (str " — " e))))))
+              res  (cond
+            error
+            (done {:error error :agenda nil} :undecidable)
+
+            (> (System/currentTimeMillis) deadline)
+            (let [routed (route tip agenda (assoc run :pre (keys (:pre run)) :must-hold (:must-hold ctx) :records (records)))
+                  unknown (unclassified (:unknown run) routed nil)]
+              (if unknown
+                (done (assoc routed :agenda agenda :clear? false
+                             :fixer (vec (remove (comp (set (:unknown run)) :id) (:fixer routed)))
+                             :error (str unknown " — and the review's wall clock ran out"))
+                      :stalled)
+                (done (assoc routed :agenda agenda :error "the review's wall clock ran out")
+                      :timed-out)))
+
+            :else
+            (binding [launch/*loop-launch* (some-> launch/*loop-launch* (assoc :stage :review :round round))]
+              (let [ctx     (assoc ctx :change change)
+                    routed0 (route tip agenda (assoc run :pre (keys (:pre run)) :must-hold (:must-hold ctx) :records (records)))
+                    ;; a claim found failing is the change's only if it held at the base: asked once
+                    ;; per claim a run, and over the base's evidence, so the backlog is judged once
+                    fresh   (remove #(or (contains? (:pre run) %) (contains? (:regress run) %)
+                                         (contains? (set (:must-hold ctx)) %))
+                                    (map :id (:fixer routed0)))
+                    _       (when (seq fresh) (tell {:round round :phase :base :findings (count fresh)}))
+                    bv      (when (seq fresh)
+                              (based (assoc ctx :found (into {} (map (juxt :id :found)) (:fixer routed0))
+                                            :redefined (:redefined agenda))
+                                     (vec fresh) judge))
+                    run     (-> run (update :pre merge (:pre bv)) (update :regress into (:regress bv))
+                                (assoc :unknown (vec (:unknown bv))))
+                    ;; a claim the base could not classify — its reading failed, or its judge did not
+                    ;; answer — is nobody's to repair: the fixer would be told it held before the change
+                    ;; on no evidence. It is asked of the base again next round.
+                    unanswered (vec (sort (:unknown bv)))
+                    routedr (assoc (route tip agenda (assoc run :pre (keys (:pre run)) :must-hold (:must-hold ctx) :records (records))) :agenda agenda)
+                    routedr (cond-> routedr
+                              (seq unanswered) (-> (update :fixer (fn [xs] (vec (remove (comp (set unanswered) :id) xs))))
+                                                   (assoc :clear? false)))
+                    rejudge (set (:rejudge run))
+                    routed1 (cond-> routedr
+                              (seq rejudge) (-> (update :fixer (fn [xs] (vec (remove (comp rejudge :id) xs))))
+                                                (update :judge into (filter rejudge (map :id (:fixer routedr))))))
+                    ;; standing checks a caller adds beside the fabric's agenda (`:check`), judged
+                    ;; again only when the change has moved since they last were
+                    lens-k  (change-key (:worktree ctx) change)
+                    checked (cond
+                              (nil? (:check ctx))               nil
+                              (= lens-k (:checks-key run))      (:checks run)
+                              :else                             (do (tell {:round round :phase :judge})
+                                                                    ((:check ctx) ctx)))
+                    run     (cond-> run checked (assoc :checks checked :checks-key lens-k))
+                    failing (remove :holds? checked)
+                    routed  (cond-> (assoc routed1 :checks (vec checked))
+                              (seq failing) (-> (update :fixer into (for [{:keys [id reason]} failing]
+                                                                      {:id id :statement id :found [reason]}))
+                                                (assoc :clear? false)))
+                    found   (+ (count (:judge routed)) (count (:fixer routed)) (count (:agent routed)))
+                    ;; the lens looks at the change as it is, whatever is at stake — a defect in code no
+                    ;; claim reads is the gap it is there to find: at the first reading, and again
+                    ;; whenever the fixer has moved the change since it last looked
+                    seen?   (= lens-k (:lens-key run))
+                    lensed  (when (and (not seen?) (<= round cap))
+                              (future (try (lens ctx tip agenda) (catch Exception _ nil))))]
+                (cond
+                  (and (> round 1) (:clear? routed) seen?)
+                  (done routed :converged run)
+
+                  (> round cap)
+                  (if-let [unknown (unclassified unanswered routed0 bv)]
+                    (done (assoc routed :error unknown) :stalled run)
+                    (done routed (owed routed) run))
+
+                  :else
+                  (let [_        (tell {:round round :phase :judge :findings found})
+                        verdicts (judge-all judge ctx tip (:judge routed))
+                        written  (rf/write-project-records!
+                                  project (:run ctx) (impl-ids token (ev/records tip {:judge-truth (:judge routed)} (or verdicts [])
+                                                                (now) "judge")))
+                        answer   (when lensed @lensed)
+                        lf       (when lensed (lens-findings tip (or answer []) (now) token))
+                        _        (when (seq (:records lf)) (rf/write-project-records! project (:run ctx) (:records lf)))
+                        _        (tell {:round round :phase :fix :findings found})
+                        fixed    (when (and (empty? @launch/*refused*) (seq (:fixer routed))
+                                        (pos? (launch/budget-left-ms 1)))
+                                   (fix ctx tip (:fixer routed)))
+                        ;; a claim the fixer says holds without writing anything for it — valid
+                        ;; failing evidence traced at a footprint the repair lies outside — goes back
+                        ;; to the judge for a fresh verdict, once
+                        unmoved  (when (and fixed (empty? (:files fixed)))
+                                   (vec (remove (set (:rejudged run))
+                                                (filter (set (map :id (:fixer routed)))
+                                                        (map #(first (str/split (str %) #"\s")) (:fixed fixed))))))
+                        run'     (-> run
+                                     (update :raised #(vec (distinct (concat % (:raised lf)))))
+                                     (update :gaps into (:gaps lf))
+                                     (update :dropped + (:dropped lf 0))
+                                     (update :judged + (count written))
+                                     (update :disputed merge (:disputed fixed))
+                                     (assoc :rejudge unmoved)
+                                     (update :rejudged (fnil into #{}) unmoved)
+                                     (cond-> lensed (assoc :lens (if (some? answer) :answered :silent)
+                                                           :lens-key lens-k)))
+                        moved?   (or (seq written) (seq (:records lf)) (seq (:files fixed)) (seq (:disputed fixed))
+                                     (seq unmoved))
+                        silent   (cond (seq unanswered)
+                                       (unclassified unanswered routed0 bv)
+                                       (and (seq (:judge routed)) (empty? written))
+                                       (str "the judge answered none of the " (count (:judge routed))
+                                            " claims it was asked — its launches are kept under " (:dir ctx))
+                                       (and lensed (nil? answer))
+                                       (str "the lens answered nothing — no defect search was made; its launch is kept under "
+                                            (:dir ctx)))]
+                    (cond
+                      ;; a launch the core never ran answered nothing: what the round would route
+                      ;; is stale evidence nobody looked at again, never a finding
+                      (seq @launch/*refused*)
+                      (done {:error (outage @launch/*refused*) :agenda nil} :undecidable run')
+
+                      (and (:clear? routed) (empty? (:gaps lf)) (not moved?) (not silent))
+                      (done routed (if (= 1 round) :clean :converged) run')
+
+                      (and moved? (not (and lensed (nil? answer))))
+                      {::next run'}
+
+                      :else
+                      (let [routed (cond-> (update routed :agent into (map #(assoc % :why :gap) (:gaps lf)))
+                                     silent (assoc :error silent))]
+                        (done routed (if silent :stalled (owed routed)) run'))))))))]
+          (if-let [n (::next res)] (recur (inc round) n) res))))))
+
+;; ── loops a review left behind ───────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :string]]}
+  end-dead-loops!
+  "End, :abandoned, every loop stream the core holds unended whose run no unexpired review claim
+   names, answering the run ids ended. A live review holds its workstream's claim from before its
+   stream opens until after it ends, renewing the lease while it runs, so a stream unended under no
+   claim was left by a process that is gone — killed, or dead with its host — and would read as a
+   review still running for ever. Nothing is ended while the core cannot say which claims hold:
+   [] then. A stream that could not be ended is printed with why, and the next sweep tries it
+   again."
+  []
+  ;; The streams before the claims: a review that takes its claim and opens its stream between the
+  ;; two reads is then seen under its claim, where read the other way round its stream would be
+  ;; seen without it, and ended while it runs.
+  (let [loops (try (records/all-loops)
+                   (catch Exception e
+                     (println "nido intake: ended no dead loop — the core could not list the loops:" (str e))
+                     nil))
+        live  (when loops
+                (try (activity/live-run-ids)
+                     (catch Exception e
+                       (println "nido intake: ended no dead loop — the core could not say which claims hold:" (str e))
+                       nil)))]
+    (if (nil? live)
+      []
+      (into []
+            (keep (fn [[k sm]]
+                    (let [id (get-in sm [:loop :id])]
+                      (when (and (not (:closed? sm)) (not (live id)))
+                        (try (records/end-loop! k :abandoned (str (java.time.Instant/now)))
+                             id
+                             (catch Exception e
+                               (println "nido intake: could not end dead loop" k "—" (str e))
+                               nil))))))
+            loops))))

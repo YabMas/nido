@@ -663,3 +663,15 @@
   (let [cmd (:command (get @#'b/tools "start_unit_job"))]
     (is (true? (:rebase? (cmd {:unit "u1" :instructions "i" :rebase true}))))
     (is (false? (:rebase? (cmd {:unit "u1" :instructions "i"}))))))
+
+(deftest each-position-owing-address-findings-is-told-its-own-record
+  ;; :findings-open and :review-owed share the stage, but what settles each is a different record
+  (let [told (fn [at] (#'b/owed-direction {:at at :stage :address-findings :mode :working-copy
+                                           :project :nido :ws-id "ws-1"}))
+        findings (told :findings-open)
+        review   (told :review-owed)]
+    (is (str/includes? findings ":findings-resolved") "open findings are settled by recording their resolution")
+    (is (not (str/includes? findings "missing claim")) "and are never told the review's gaps")
+    (is (str/includes? review "nido:review:loop") "a review that owes the agent is settled, then run again")
+    (is (str/includes? review "missing claim"))
+    (is (not (str/includes? review ":findings-resolved")))))

@@ -79,6 +79,9 @@
    ;; plan citing the governing design is no :product plan, because none is recorded — written.
    :qa-owed
    :qa-unplanned
+   ;; The newest implementation review, standing and judging the change as built, ended :agent:
+   ;; what it found is the workstream's agent's to settle before any landing is offered.
+   :review-owed
    ;; The workstream's current landing was refused, and nothing since — another attempt, a grant
    ;; the ledger records — has unseated the refusal. Where it would otherwise be granted, a
    ;; candidate or published: the way back is another attempt, which a unit clears the refusal for.
@@ -634,6 +637,20 @@
                   (or (nil? built) (> (:seq review) (:seq built)))
                   (#{:clean :converged} (:status (entry/parsed w (:seq review)))))))))
 
+(defn- implementation-review-owes-agent?
+  "Whether `w`'s newest :review over the implementation among `reviews`, written after its newest
+   restart and judging the change as it stands (no build recorded after it), ended :agent — it
+   found something the design is missing, an unaccounted function, a disputed claim — so the
+   workstream's agent owes that before anything is landed. Read as `implementation-review-passed?`
+   reads its review."
+  [w reviews]
+  (let [since  (or (reentry/restart w) 0)
+        review (last (filter #(and (= :review (:kind %)) (> (:seq %) since)) reviews))
+        built  (standing/newest-build w)]
+    (boolean (and review
+                  (or (nil? built) (> (:seq review) (:seq built)))
+                  (= :agent (:status (entry/parsed w (:seq review))))))))
+
 (defn- qa-declared?
   "Whether `project` takes on the QA stage — its registry entry declares :qa. A declaration
    `project/qa` refuses reads as declared: QA is then owed, and nothing lands on a misspelling
@@ -663,7 +680,7 @@
    a position is always answerable by pointing at an entry."
   [{:keys [closed? closed-outcome findings-open? blocker-seq retraction ks design-envisioned? approved?
            cleared? re-entry trail-records layers triage-unaccepted? class-position
-           merge-granted? review-passed? lands-pr? qa-state qa-product? establish-position
+           merge-granted? review-passed? review-owes-agent? lands-pr? qa-state qa-product? establish-position
            refusal]}]
   ;; THE CLAMP. The four trail clauses below place a stage by whether a kind is
   ;; present in the index, and an index is append-only — so each of them, once
@@ -755,6 +772,13 @@
     ;; Owed with a review in the trail that no longer passes — a build was recorded since, as
     ;; after a failed walk's fix — the review is owed again.
     (= :failed qa-state)                 :qa-failed
+    ;; THE REVIEW OWES THE AGENT: the newest implementation review standing in the trail ended :agent
+    ;; — a claim the design is missing, a public function nothing accounts for, a claim disputed —
+    ;; and no build since. The agent settles it and reviews again; until then it is placed here,
+    ;; above QA owed and every position whose next action is a landing, whatever the grants or the
+    ;; landing declaration say. Below a failed walk only: that owes a build, not a landing, and the
+    ;; build recorded after the review leaves it owed again, so its gaps are found once more.
+    (and review-owes-agent? (contains? trail-ks :review)) :review-owed
     (and (= :owed qa-state) review-stands?) (if qa-product? :qa-owed :qa-unplanned)
     (and qa-holds? (contains? trail-ks :review)) :implemented
 
@@ -888,6 +912,8 @@
    :qa-owed           {:stage :walk-qa               :mode :authoring}
    :qa-unplanned      {:stage :plan-qa               :mode :authoring}
    :qa-failed         {:stage :address-qa            :mode :working-copy}
+   ;; What the implementation review left owed: settled in the working copy, then reviewed again.
+   :review-owed       {:stage :address-findings      :mode :working-copy}
    ;; What a survey record used to be owed for — a retracted premise, an amended goal, the
    ;; workstream's own merge after the design was written — is answered by envisioning the design
    ;; again: the stage reads the design as it is now, so no survey record precedes it.
@@ -1052,6 +1078,8 @@
    :round-crashed        :retry
    :unusable-answer      :retry
    :review-failed        :retry
+   ;; the implementation review: fukan answered no reading
+   :undecidable          :retry
    ;; The tree changed while a design round's judge read it, with claims outside
    ;; its checks: nothing was appended, and the same round on a tree that holds
    ;; still is the whole of the remedy.
@@ -1091,6 +1119,10 @@
    ;; design is in question rather than its execution. That derivation was being
    ;; made every round already and consumed by nothing — this is the wire.
    :escalated            :route-back
+   ;; The implementation review on the fabric: what the change needs of the design is missing
+   ;; from it — a claim, an account of a public function, a disputed claim's amendment. The
+   ;; workstream's agent adds it to the design and reviews again.
+   :agent                :route-back
    ;; A design run stopped by a finding that invalidates the design, every question of which the
    ;; person's own entries already settled or ordered: nothing is asked of them, and the design
    ;; is what is wrong. Not :escalate — there is no question to put.
@@ -1102,6 +1134,7 @@
    ;; A decision round's stop for a person. The driver parks it as a blocker, and the next round
    ;; reads the answer — answering never lets the design proceed by itself.
    :asked                :escalate
+   :person               :escalate  ; the implementation review rests on assumptions only a person accepts
    :disputed             :escalate  ; judge and amender deadlocked
    ;; A record round that would have held, asked twice, and left checks without a ruling both
    ;; times. The record does not hold over them, and another round re-reads the same judge.
@@ -1130,7 +1163,8 @@
    :declaration-unreadable :escalate
    :unfixable            :escalate  ; raised every round and never moved
    :no-progress          :escalate
-   ;; Quiet rounds circling over what they leave open: what is open is a person's to decide.
+   ;; Quiet rounds circling over what they leave open, or an implementation review whose judge or
+   ;; fixer answered nothing it was asked: what is open is a person's to decide.
    :stalled              :escalate
    :unresolved           :escalate  ; the run ended still holding findings
    :retreated            :escalate  ; the record shrank below its own worth
@@ -1487,6 +1521,9 @@
                          ;; superseded passes nothing the fold places — and it is judged after the
                          ;; same newest build `qa` reads, layer builds the trail drops included.
                          :review-passed? (implementation-review-passed? w trail)
+                         ;; The newest standing review ended owing the workstream's agent: the
+                         ;; agent addresses it before any landing is offered.
+                         :review-owes-agent? (implementation-review-owes-agent? w trail)
                          ;; A declaration `landing` refuses reads as PR-landing: nothing then becomes
                          ;; a candidate before a PR is open, and its Land refuses it by name.
                          :lands-pr?      (not (false? (landing/names-pr? project)))

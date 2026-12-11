@@ -1,0 +1,46 @@
+(ns canvas.claims.implementation-review
+  "The claims the implementation review's verb commits nido to, declared where they live on.
+
+   Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
+   it is about."
+  (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.lane.drive]
+            [canvas.core.buffer :refer [core-buffer]]
+            [canvas.coordinator.record.trend]
+            [canvas.tasks.nido-envision]))
+
+(Claim the-review-runs-the-chosen-reviewer
+  "review-cmd has the change judged and its lens run by the reviewer review-launch's reviewer-for chooses from the command line's :reviewer as the override and the project's configured :reviewer, so a project's configured reviewer runs whenever the command line names none."
+  {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
+(Claim a-passing-review-exits-clean-only-once-recorded
+  "review-cmd invoked for a workstream exits 0 only once the workstream has taken its :review entry: an append that is refused or throws ends the verb with exit 1, whatever the review found, so the pipeline never reads a pass it has no record of."
+  {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
+(Claim an-implementation-review-is-a-diff-run
+  "figures reads a finished implementation review on the fabric — a loop stream whose run id begins fabric-review- — as a :diff run, its :agent and :person statuses as handed, its :clean and :converged as converged, and anything else, :undecidable included, as failed; so every such review counts in the review trend beside the diff loops before it."
+  {:evidence "round" :owner canvas.coordinator.record.trend/figures :reads [canvas.coordinator.record.trend/figures] :kind "guarantee" :source "judged"})
+
+(Claim the-review-claim-is-held-until-its-entry-is-recorded
+  "review-cmd invoked for a workstream appends the review's :review entry while it still holds the workstream's review claim, so no review that starts after it can record its outcome before this one's lands, and the newest :review entry is always the newest review's."
+  {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
+(Claim a-review-owing-the-agent-holds-the-landing
+  "of places a standard workstream whose newest implementation review standing in its trail, written after its newest build, ended :agent at :review-owed, next :address-findings in :working-copy mode — above QA owed and every position whose next action is a landing, whatever its grants or its landing declaration say, and below a failed QA walk alone, which owes a build and leaves that review to be owed again — so no Land is offered while what the review found is the agent's to settle."
+  {:evidence "round" :owner canvas.coordinator.lane.drive/of :reads [canvas.coordinator.lane.drive/of] :kind "guarantee" :source "judged"})
+
+(Claim a-review-ends-its-stream-whether-it-returns-or-throws
+  "review-cmd ends its review's loop stream with a terminal status before it lets the review claim go, whether the review returned — with the review's status — or threw — :failed — trying an end the core refuses again for up to three minutes; past that it says so and lets the claim go, leaving the stream to intake's sweep (a-dead-reviews-stream-is-ended), so it never hangs on a core it cannot reach and no stream it opened reads as running for ever."
+  {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
+(Claim conductor-told-the-review-owed
+  "At :review-owed the conductor is told to have the unit holding the change settle what the :review names — add each missing claim to the design, account for or privatize each public function, amend or argue each disputed claim — then run nido:review:loop again, and to direct no landing; never to record a :findings-resolved."
+  {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
+
+(Claim conductor-told-the-findings-open
+  "At :findings-open the conductor is told to have the unit holding the change fix each open :findings item and record its resolution — a :findings-resolved naming the round, the items and what resolved them — the workstream held until every item of the round is resolved and the implementation review owed after; never the implementation review's gaps."
+  {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
+
+(Claim a-claim-goes-to-the-fixer-only-once-the-base-has-answered
+  "review-cmd's review sends a claim failing at the tip to the fixer only once the base has answered for it — it held at the base, or the change introduced or redefined it; a claim the base could not classify, its reading failed or its judge silent, is repaired by nobody, asked of the base again the next round, and, while still unanswered when the review can do no more, ends the review :stalled naming it — never treated as a regression, never as main's."
+  {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})

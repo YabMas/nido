@@ -2594,10 +2594,15 @@
 ;; An append names the ledger's newest seq as its author read it. The domain numbers the entry
 ;; past it, and refuses the append once anything else has been appended since: the author's
 ;; checks were made against a ledger that is no longer the one the entry would join.
-(defn- decide-append [state {:keys [after row content]}]
+(defn- decide-append [state {:keys [after row content holding]}]
   (let [latest (latest-seq state)]
     (cond
       (not (recorded? state))            (refuse :no-such-workstream)
+      ;; An append made under a review claim (`:holding`, the loop that holds it) is decided against
+      ;; the claim in the same step as the write: a run whose claim lapsed and was taken meanwhile
+      ;; is refused here, so a newer review's entry is never followed by an older one's.
+      (and (some? holding) (not= holding (get-in state [:review-claim :loop])))
+      (refuse :claim-not-held :holder (review-claim state))
       (not= after latest)                (refuse :stale :latest latest)
       (entry-malformed row content)      (refuse (entry-malformed row content))
       :else (let [n (inc latest)]
