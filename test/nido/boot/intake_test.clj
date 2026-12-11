@@ -25,10 +25,13 @@
         (cstate/ensure-dirs!)
         (fake-core/with-fake-core f))
       ;; A source's cursor write can still be renaming its .tmp into place as the home is deleted;
-      ;; a file vanishing mid-walk is that race, not a failure — walk again.
+      ;; a file vanishing mid-walk, or appearing in a directory the walk already emptied, is that
+      ;; race, not a failure — walk again.
       (finally (loop [n 5]
                  (when (try (fs/delete-tree tmp) false
                             (catch java.nio.file.NoSuchFileException e
+                              (if (pos? n) true (throw e)))
+                            (catch java.nio.file.DirectoryNotEmptyException e
                               (if (pos? n) true (throw e))))
                    (Thread/sleep 50)
                    (recur (dec n))))))))
