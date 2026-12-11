@@ -11,8 +11,10 @@
     (try (with-redefs [core/nido-root (constantly (str tmp))]
            (reset! @#'members/last-held nil)
            (reset! @#'members/refused #{})
+           (reset! @#'members/offered #{})
            (f))
-         (finally (reset! @#'members/last-held nil) (reset! @#'members/refused #{}) (fs/delete-tree tmp)))))
+         (finally (reset! @#'members/last-held nil) (reset! @#'members/refused #{}) (reset! @#'members/offered #{})
+                  (fs/delete-tree tmp)))))
 
 (defn- entry [session instance & {:as more}]
   (merge {:project-name "p" :instance-id instance :session-name session :created-at (str (java.time.Instant/now))}
@@ -72,3 +74,24 @@
           (is (= [] (members/observe!)))
           (reset! answer {:answer :recorded})
           (is (= ["a"] (map :name (members/observe!)))))))))
+
+(deftest the-liveness-oracle-reads-the-members-the-core-holds
+  (with-tmp
+    (fn []
+      (with-redefs [sstate/read-registry (constantly {"/wt/l" (entry "lite-1" "p--l")
+                                                      "/wt/s" (entry "old-jvm" "p--s" :nrepl-port 1)})
+                    nido.platform.process/tcp-open? (fn [port] (= 1 port))]
+        (members/observe!)
+        (is (= #{"lite-1" "old-jvm"} ((requiring-resolve 'nido.coordinator.work/live-session-names) "p"))
+            "a lite member, and one on a runtime from before service Jobs, probed")))))
+
+(deftest the-sessions-a-reboot-stopped-are-held-for-their-revive-once
+  (with-tmp
+    (fn []
+      (let [held (atom [])]
+        (with-redefs [sstate/read-registry (constantly {"/wt/old" (entry "old" "p--o" :nrepl-port 7009
+                                                                          :created-at "2000-01-01T00:00:00Z")})
+                      nido.session.casualties/record! (fn [es] (swap! held conj (mapv :instance-id es)) {:outcome :held})]
+          (members/observe!)
+          (members/observe!))
+        (is (= [["p--o"]] @held) "handed the casualty record once, and not made a member")))))

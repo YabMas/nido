@@ -155,6 +155,11 @@
     "The Enclosure the Session whose stream state it is runs its chat in now — the one opened after
      its latest down — or nil [session-enclosure]."
     {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
+  (Operation session-members-up
+    "The names of a Session's members that are up as the core knows it: one that runs no service
+     while it is a member, one that does while a service Job opened since the latest down has not
+     ended; a Session that never opened a Job answers its serving members by the probe it is given."
+    {:signature [:=> [:catn [:state :map] [:unknown-up? [:? ifn?]]] [:set :string]]})
   (Operation session-chat-conversations
     "The conversations the Session whose stream state it is recorded its chat running since its
      latest down: those its next down's AccountingRow carries [session-row]."

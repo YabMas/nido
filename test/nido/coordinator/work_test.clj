@@ -2146,28 +2146,6 @@
           "drop would otherwise throw Workstream-not-found")
       (is (= {:decision :no-workstream} (work/dismiss! :brian "pg-bare"))))))
 
-(deftest live-session-names-probe-ports-rather-than-trusting-the-registry
-  ;; The registry is only cleaned by a graceful down!; a reboot or a crash leaves
-  ;; an entry with its port numbers intact forever. Liveness therefore has to be
-  ;; measured, not read.
-  (with-redefs [nido.session.lifecycle/list-all-data
-                (fn [_] {:sessions (mapv (fn [n] {:name n :worktree (str "/w/" n)})
-                                         ["app-up" "repl-up" "crashed" "shared-pg" "lite" "down"])})
-                nido.session.state/read-registry
-                (constantly {"/w/app-up"    {:instance-id "i1" :app-port 3101}
-                             "/w/repl-up"   {:instance-id "i2" :nrepl-port 5601}
-                             "/w/crashed"   {:instance-id "i3" :app-port 3102 :nrepl-port 5602}
-                             "/w/shared-pg" {:instance-id "i4" :app-port 3103 :pg-port 6145}
-                             "/w/lite"      {:instance-id "i5"}})
-                nido.platform.process/tcp-open? (fn [port] (contains? #{3101 5601 6145} port))]
-    (is (= #{"app-up" "repl-up" "lite"} (work/live-session-names "p"))
-        "a session recording no app/nREPL port — a :lite one — is up while its entry stands")
-    (is (not (contains? (work/live-session-names "p") "crashed"))
-        "recorded ports that no longer answer are not liveness")
-    (is (not (contains? (work/live-session-names "p") "shared-pg"))
-        "pg is never a signal — the shared cluster answers for every session at once")
-    (is (not (contains? (work/live-session-names "p") "down"))
-        "a session the registry holds no entry for is down")))
 
 (deftest nothing-but-the-core-says-a-row-runs
   (with-tmp
@@ -2305,103 +2283,13 @@
         (with-redefs [nido.session.lifecycle/worktrees-dir (constantly (str base))
                       nido.session.state/read-registry   (constantly reg)
                       nido.session.state/read-session    (constantly {:service-states {:pg {:pg-pid 22}}})
-                      nido.platform.process/tcp-open?    (constantly true)
+                      work/live-session-names            (constantly #{"a" "b"})
                       nido.platform.process/rss-bytes    (constantly 100)]
           (let [rows (work/machine-rows "p" "/x")]
             (is (= [["a" "p--ws" 22] ["b" "p--ws" 22]] (mapv (juxt :name :runtime :pg-pid) rows))
                 "two sessions on one runtime say so, so a sum counts its RSS once"))))
       (finally (fs/delete-tree base)))))
 
-(deftest all-machine-rows-aggregates-and-sorts-live-first
-  (let [rows-fn  (fn [pname _dir]
-                   (case pname
-                     "brian" [{:name "b-down" :live? false :entry nil}
-                              {:name "b-up"   :live? true  :entry {:url "u1"}}]
-                     "foo"   [{:name "f-up"   :live? true  :entry {:url "u2"}}]))
-        projects {"brian" {:directory "/x"} "foo" {:directory "/y"}}
-        rows     (work/all-machine-rows rows-fn projects)]
-    (is (= [["brian" "b-up" true] ["foo" "f-up" true] ["brian" "b-down" false]]
-           (map (juxt :project :name :live?) rows)))))
-
-(deftest prune-dead-registry-drops-only-dead-and-old-entries
-  (let [now     1000000000000
-        recent  (java.time.Instant/ofEpochMilli (- now 60000))       ; 1 min old
-        ancient (java.time.Instant/ofEpochMilli (- now 86400000))    ; 1 day old
-        removed (atom nil)]
-    (with-redefs [nido.session.state/read-registry
-                  (constantly {"/wt/live"    {:instance-id "p--live"    :app-port 3000
-                                              :created-at (str ancient)}
-                               "/wt/dead"    {:instance-id "p--dead"    :app-port 3001
-                                              :created-at (str ancient)}
-                               "/wt/young"   {:instance-id "p--young"   :app-port 3002
-                                              :created-at (str recent)}
-                               "/wt/no-ts"   {:instance-id "p--no-ts"   :app-port 3003}
-                               ;; :lite session: :services [] means the engine never recorded a
-                               ;; port at all — never a prune candidate (prunable?), else it would
-                               ;; be pruned mid-use and reclaim would delete its state dir.
-                               "/wt/lite"    {:instance-id "p--lite"    :created-at (str ancient)}
-                               ;; dead port, but the JVM is still up — prune-veto? keeps it (a
-                               ;; false "dead" here costs a PGDATA via reclaim).
-                               "/wt/repl-up" {:instance-id "p--repl-up" :app-port 3004 :repl-pid 4242
-                                              :created-at (str ancient)}
-                               ;; boot placeholders: no port, only the pid of the background
-                               ;; boot. Kept while that boot runs; prunable once it has died.
-                               "/wt/booting" {:instance-id "p--booting" :boot-pid 5151
-                                              :created-at (str ancient)}
-                               "/wt/boot-died" {:instance-id "p--boot-died" :boot-pid 5252
-                                                :created-at (str ancient)}
-                               ;; malformed :created-at: entry-age-ms swallows the parse failure
-                               ;; and returns nil, which reads as "old enough" — pruned.
-                               "/wt/bad-ts"  {:instance-id "p--bad-ts"  :app-port 3005
-                                              :created-at "not-a-timestamp"}})
-                  nido.session.state/remove-many-from-registry!
-                  (fn [ks] (reset! removed (set ks)))
-                  nido.session.casualties/record! (constantly {:outcome :held :held []})
-                  nido.platform.process/tcp-open? (fn [port] (= 3000 port))
-                  nido.platform.process/process-alive? (fn [pid] (contains? #{4242 5151} pid))]
-      (let [pruned (work/prune-dead-registry! now)]
-        (is (= #{"/wt/dead" "/wt/no-ts" "/wt/bad-ts" "/wt/boot-died"} @removed)
-            "dead + old is pruned; no timestamp or a malformed one reads as old and is pruned")
-        (is (not (contains? @removed "/wt/live"))    "a listening session survives")
-        (is (not (contains? @removed "/wt/young"))   "inside the grace window it survives")
-        (is (not (contains? @removed "/wt/lite"))    "a lite session with no recorded port is never a prune candidate")
-        (is (not (contains? @removed "/wt/repl-up")) "a dead port but a live repl-pid vetoes the delete")
-        (is (not (contains? @removed "/wt/booting")) "a placeholder whose boot still runs survives")
-        (is (= #{"p--dead" "p--no-ts" "p--bad-ts" "p--boot-died"} (set pruned))
-            "returns instance-ids for the coordinator's log line")))))
-
-(deftest prune-holds-every-entry-before-removing-any
-  ;; A boot reads as a crash to every prune guard, so the casualty record is asked to hold the
-  ;; WHOLE registry — removable or not — before anything is removed.
-  (let [ancient "2001-09-09T01:46:40Z"
-        reg     {"/wt/dead" {:instance-id "p--dead" :app-port 3001 :created-at ancient}
-                 "/wt/live" {:instance-id "p--live" :app-port 3000 :created-at ancient}}
-        asked   (atom nil)
-        removed (atom nil)]
-    (with-redefs [nido.session.state/read-registry (constantly reg)
-                  nido.session.state/remove-many-from-registry! (fn [ks] (reset! removed (set ks)))
-                  nido.session.casualties/record! (fn [es] (reset! asked (set es)) {:outcome :held :held []})
-                  nido.platform.process/tcp-open? (fn [port] (= 3000 port))]
-      (work/prune-dead-registry! (.toEpochMilli (java.time.Instant/parse "2026-01-01T00:00:00Z")))
-      (is (= (set (vals reg)) @asked) "every entry is offered, the live one included")
-      (is (= #{"/wt/dead"} @removed)))))
-
-(deftest prune-removes-nothing-old-when-the-record-cannot-hold-it
-  ;; :failed and :no-boot both mean the boot's casualties were not held, so only an entry
-  ;; registered since this process started — which cannot have died with the host — may go.
-  (let [old     "2001-09-09T01:46:40Z"
-        fresh   (str (.plusSeconds (java.time.Instant/now) 1))
-        reg     {"/wt/old"   {:instance-id "p--old"   :app-port 3001 :created-at old}
-                 "/wt/fresh" {:instance-id "p--fresh" :app-port 3002 :created-at fresh}}
-        now-ms  (+ (System/currentTimeMillis) (* 60 60 1000))]
-    (doseq [holding [{:outcome :failed :error "disk full"} {:outcome :no-boot}]]
-      (let [removed (atom nil)]
-        (with-redefs [nido.session.state/read-registry (constantly reg)
-                      nido.session.state/remove-many-from-registry! (fn [ks] (reset! removed (set ks)))
-                      nido.session.casualties/record! (constantly holding)
-                      nido.platform.process/tcp-open? (constantly false)]
-          (work/prune-dead-registry! now-ms)
-          (is (= #{"/wt/fresh"} @removed) (str (:outcome holding) " keeps the old entry")))))))
 
 (deftest restore-clears-the-status-and-reopens-the-workstream
   (with-tmp

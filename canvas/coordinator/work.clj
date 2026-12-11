@@ -3,6 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.core.domain :as domain]
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.coordinator.lane.start :as start]
             [canvas.coordinator.lane.work :as lanes]
@@ -266,8 +267,12 @@
     {:signature [:=> [:catn [:project ProjectName] [:k :keyword]] :any]})
   (Operation facet-match? "Whether a row satisfies every active facet selection."
     {:signature [:=> [:catn [:facet-filter :map] [:row :map]] :boolean]})
-  (Operation live-session-names "The sessions of a project that are actually up."
-    {:signature [:=> [:catn [:project ProjectName]] :any] :delegates [sstate/session-live?]})
+  (Operation live-session-names
+    "The sessions of a project that are up as the core knows it: the members of its Sessions
+     domain's session-members-up reads as up, read through the replica so a render is told when one
+     moves — a runtime brought up before its services ran as Jobs probed on its ports until it is
+     brought up again."
+    {:signature [:=> [:catn [:project ProjectName]] :any] :delegates [domain/session-members-up]})
   (Operation owed-revivals
     "The unsettled casualties a person is owed a revive of, one per workstream: each whose
      workstream is open and no drain's slice and holds a session a person works in — an open unit
@@ -276,8 +281,6 @@
     {:signature [:=> [:catn] casualties/Unsettled]
      :delegates [casualties/unsettled workstream/read-ws workstream/closure workstream/units
                  workstream/sessions lifecycle/session-coords]})
-  (Operation prune-dead-registry! "Drop registry entries whose session no longer holds a port."
-    {:signature [:=> [:catn [:now-ms [:? :int]]] :any] :delegates [sstate/session-live? casualties/record!]})
   (Operation bring-down! "Down every live session of a workstream's units."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]
      :delegates [workstream/sessions lifecycle/down!]})
@@ -320,8 +323,6 @@
     {:signature [:=> [:catn [:project-name ProjectName] [:project-dir Path]] [:vector :map]]})
   (Operation machine-facts "Machine facts for named sessions, keyed by name."
     {:signature [:=> [:catn [:project ProjectName] [:names :any]] :map] :delegates [machine-rows]})
-  (Operation all-machine-rows "Machine rows across every registered project, live first."
-    {:signature [:=> [:catn [:rows-fn [:? :any]] [:projects [:? :any]]] [:vector :map]]})
   (Operation session-recovery
     "Session recovery as the Operations page shows it. The door, not the derivation: it gathers
      kept failures, the clutch's recoveries — its recovery runs, archived recovery holders and

@@ -2526,6 +2526,45 @@
       (let [fresh (if (set? fresh) fresh (fresh))]
         (into (reduce disj (or live #{}) names) (filter fresh) names)))))
 
+(declare swap-project! held-value)
+
+(defonce ^{:private true
+           :doc "Projects whose liveness a refresh is reading now, each to :again when a Session
+                 moved meanwhile."}
+  liveness-refreshes
+  (atom {}))
+
+(defn- refresh-liveness!
+  "Read again which of `project`'s sessions are up, into its held rows (the winding-down band
+   filters by them), when this process holds them: what a Session moving on the feed calls. Read
+   outside the project's lock, as a sweep reads, and installed under it; one read at a time per
+   project — a Session moving while one runs reads once more after it, however many moved."
+  [project]
+  (let [pname (name project)
+        [old _] (swap-vals! liveness-refreshes update pname #(if % :again :running))]
+    (when-not (get old pname)
+      (let [read! (fn []
+                    (when (held-value pname)
+                      (let [at   (next-read!)
+                            live (live-session-names pname)]
+                        (swap-project! pname
+                                       (fn [pr p]
+                                         (when p
+                                           (index-project pr (-> p (assoc :live live) (assoc-in [:read :live] at)))))))))]
+        (let [cleared? (volatile! false)]
+          (try
+            (loop []
+              (try (read!)
+                   (catch Exception e
+                     (binding [*out* *err*] (println "nido work: liveness of" pname "not read —" (ex-message e)))))
+              ;; read once more if a Session moved meanwhile, else clear this project's mark — in one
+              ;; swap, so a move landing now is either read again or starts a read of its own
+              (let [[old _] (swap-vals! liveness-refreshes
+                                        (fn [m] (if (= :again (get m pname)) (assoc m pname :running) (dissoc m pname))))]
+                (if (= :again (get old pname)) (recur) (vreset! cleared? true))))
+            ;; whatever escaped the read, the mark never outlives it
+            (finally (when-not @cleared? (swap! liveness-refreshes dissoc pname)))))))))
+
 (defn- refresh-one
   "`p` with the row for `ws-id` alone refreshed against its own sessions' liveness — the selection
    refresh, so a wind-down's stopped sessions leave the winding-down band — each key it re-read
@@ -2555,21 +2594,24 @@
 
 (defn- swap-project!
   "Replace `project`'s held value with `(f project old)` under the project's lock; answers the
-   new value. A no-op answering nil when this process holds nothing."
+   new value. A no-op answering nil when this process holds nothing, and one answering what is
+   held when `f` answers nil."
   [project f]
   (let [pname (name project)]
     (when @model
       (locking (project-lock pname)
         (let [p  (get-in @model [:projects pname])
-              p' (f project p)
-              ;; What `board-stamp` and every render read while holding: it moves only when
-              ;; something they show did (`shown`).
-              p' (assoc p' :version (if (and p (= (shown p) (shown p'))) (:version p 0) (inc (:version p 0))))]
-          (swap! model #(when % (assoc-in % [:projects pname] p')))
-          ;; a render that read the rows learns they moved (`held-version`)
-          (when (not= (:version p) (:version p'))
-            (replica/outside-changed! ::held-version))
-          p')))))
+              p' (f project p)]
+          (if (nil? p')
+            p
+            ;; What `board-stamp` and every render read while holding: it moves only when
+            ;; something they show did (`shown`).
+            (let [p' (assoc p' :version (if (and p (= (shown p) (shown p'))) (:version p 0) (inc (:version p 0))))]
+              (swap! model #(when % (assoc-in % [:projects pname] p')))
+              ;; a render that read the rows learns they moved (`held-version`)
+              (when (not= (:version p) (:version p'))
+                (replica/outside-changed! ::held-version))
+              p')))))))
 
 (def ^:private snapshot-schema-version 3)
 
@@ -2814,9 +2856,17 @@
      ;; Coordination arrives on the core's feed: each workstream a commit changed is refreshed as
      ;; it lands, so what is held never waits for the sweep to show an ask or a closure.
      (when (and (compare-and-set! model nil held) sweep?)
-       (wcore/follow! {:on-change    (fn [k] (when-let [[p ws] (wcore/split-key k)]
-                                               (when (some #(= p (name (key %))) (project/list-projects))
-                                                 (refresh-selected! p ws))))
+       (wcore/follow! {:on-change    (fn [k]
+                                       (cond
+                                         ;; a Session moved: which of the project's sessions are
+                                         ;; up may have, off the feed's thread
+                                         (core-client/session-key? k)
+                                         (when-let [[_ p] (re-matches #"session:([^/]+)/.*" (str k))]
+                                           (future (refresh-liveness! p)))
+                                         :else
+                                         (when-let [[p ws] (wcore/split-key k)]
+                                           (when (some #(= p (name (key %))) (project/list-projects))
+                                             (refresh-selected! p ws)))))
                        ;; A catch-up is applied whole and then refreshes once, off the feed's
                        ;; thread so live messages keep arriving: every row a build read before
                        ;; the mirror held its workstream is recomputed by its stamp.
@@ -4694,113 +4744,23 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
   live-session-names
-  "Set of session names for `project` that are actually up, as `sstate/session-live?` reads each one's
-   registry entry — a `:lite` session included. THE liveness oracle: the TUI board, the web
-   grouping, the adopter, the runtime migration and the winding-down band all read this one fn."
+  "Set of session names for `project` that are up, as the core knows it: the members of the
+   project's Sessions `domain/session-members-up` reads as up — a member that runs no service while
+   it is one, and one whose Session has a service Job running. THE liveness oracle of the surfaces: the TUI, the
+   board's held rows and winding-down band, the pane's machine facts and bring-down! read this one
+   fn; the session band's own mechanics read the registry. Read through the replica, so a render reading it is told when a Session moves.
+
+   A runtime brought up before its services ran as Jobs (2026-12-08) opened none, so the core
+   cannot say whether it runs: its serving members are probed on their ports as before, until it
+   is brought up again. Look back: none should remain past 2026-12-25."
   [project]
-  (let [registry (sstate/read-registry)]
-    (->> (lifecycle/list-all-data {:project (name project)})
-         :sessions
-         (filter #(sstate/session-live? (get registry (:worktree %))))
-         (map :name)
-         set)))
-
-(def ^:private registry-prune-grace-ms
-  "Never prune an entry younger than this. `:created-at` is restamped on every
-   `up!` (engine/start-session!), so this only ever shields a session that just
-   started — belt and braces on top of the fact that a full entry is written
-   AFTER its services are listening, and a boot placeholder is not prunable
-   while its boot runs."
-  (* 10 60 1000))
-
-(defn- entry-age-ms
-  "Milliseconds since the entry was (re)registered, or nil when it carries no
-   parseable `:created-at` — a pre-timestamp entry is by definition old."
-  [entry now-ms]
-  (when-let [ts (:created-at entry)]
-    (try (- now-ms (.toEpochMilli (java.time.Instant/parse ts)))
-         (catch Exception _ nil))))
-
-(defn- prunable?
-  "Only an entry that once recorded a probeable port is a prune candidate. An
-   entry that never had one — a `:lite` session (`:services []`, so the engine
-   records :app-port/:nrepl-port nil) — is live while its entry stands, under sstate/session-live?'s
-   definition, so judging it dead on liveness grounds is a category error: it
-   would be pruned while in active use, and reclaim/orphan-instance-dirs would
-   then delete its state dir.
-
-   A boot placeholder records no port either, but it IS a candidate once the
-   background boot it names has ended: a boot that finished replaced it, one
-   that failed removed it, so one still here belongs to a boot that was killed."
-  [entry]
-  (case (sstate/entry-phase entry)
-    :serving true
-    :booting (not (proc/process-alive? (:boot-pid entry)))
-    false))
-
-(defn- prune-veto?
-  "Keep an entry whose ports do not answer but whose JVM is still running.
-   `sstate/session-live?` ignores :repl-pid on purpose — a recycled PID would make a
-   dead session read live forever, the wrong failure for the ORACLE. Deleting is
-   the opposite trade: a false `dead` costs a PGDATA via reclaim, a recycled PID
-   costs only a delayed prune. So a live PID vetoes the DELETE without ever
-   making the oracle report `live`."
-  [entry]
-  (boolean (and (pos-int? (:repl-pid entry))
-                (proc/process-alive? (:repl-pid entry)))))
-
-(defn- registered-since-start?
-  "Whether the entry was registered after this process started — so it cannot have died with the
-   host, whatever the boot reading says."
-  [entry]
-  (boolean
-   (when-let [started (some-> (java.lang.ProcessHandle/current) .info .startInstant (.orElse nil))]
-     (when-let [at (try (java.time.Instant/parse (str (:created-at entry))) (catch Exception _ nil))]
-       (.isAfter at started)))))
-
-(defn ^{:malli/schema [:=> [:cat [:? :int]] :any]}
-  prune-dead-registry!
-  "Drop every registry entry whose session no longer holds a port, and return
-   their instance-ids. The registry is otherwise only cleaned by a graceful
-   `down!` (engine/stop-session! → state/remove-from-registry!), so a reboot, a
-   JVM crash or a `kill` leaves an entry — and its phantom Winding-down row —
-   behind forever. Entries inside the grace window are left alone.
-
-   Two extra guards keep this DELETE path safe, distinct from sstate/session-live?'s
-   ORACLE contract (a false `live` there is the expensive mistake — see
-   sstate/session-live?'s docstring):
-     prunable?    — an entry with no recorded port (a `:lite` session) is never
-                    a candidate; it is live while its entry stands, and judging
-                    it dead would be a category error, not a liveness result.
-     prune-veto?  — an entry whose :repl-pid is still running is kept even
-                    though its ports don't answer; a false `dead` here costs a
-                    PGDATA via reclaim, so the JVM's liveness (not just its
-                    ports) gets a say before deletion.
-
-   A host boot reads as a crash to every guard above, so before any entry goes, every entry
-   registered before the boot — removable or not — is held in the boot's casualty record, the one
-   account of what was up that outlives this prune. An entry the record could not take is not
-   removed: when the record cannot be written, or the host boot cannot be read, only entries
-   registered since this process started — which cannot have died with the host — are removed.
-
-   Registry-global, not per-project: one call covers every project."
-  ([] (prune-dead-registry! (System/currentTimeMillis)))
-  ([now-ms]
-   (let [registry (sstate/read-registry)
-         holding  (casualties/record! (vec (vals registry)))
-         dead (->> registry
-                   (remove (fn [[_ entry]]
-                             (or (not (prunable? entry))
-                                 (sstate/session-live? entry)
-                                 (prune-veto? entry)
-                                 (when-let [age (entry-age-ms entry now-ms)]
-                                   (< age registry-prune-grace-ms)))))
-                   (filter (fn [[_ entry]]
-                             (or (= :held (:outcome holding))
-                                 (registered-since-start? entry))))
-                   vec)]
-     (sstate/remove-many-from-registry! (map first dead))
-     (mapv (fn [[k entry]] (or (:instance-id entry) k)) dead))))
+  (let [prefix (str "session:" (name project) "/")]
+    (into #{}
+          (mapcat (fn [[_ st]]
+                    (domain/session-members-up
+                     st (fn [m] (boolean (some #(and (pos-int? %) (proc/tcp-open? %))
+                                               [(:app-port m) (:nrepl-port m)]))))))
+          (replica/derived prefix #(core-client/value! (core-client/states prefix) :states)))))
 
 (defn- person-session
   "The session of workstream `ws-id` a person works in, as the core holds its units: of the open
@@ -4867,7 +4827,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :Path] [:vector :map]]}
   machine-rows
-  "Machine facts for every worktree of one project: registry entry, liveness as `sstate/session-live?` reads it,
+  "Machine facts for every worktree of one project: registry entry, liveness as the core knows it
+   (`live-session-names`),
    RSS for the repl JVM + PG, and the configured heap ceiling. No UI-optimistic
    state — that is a surface concern injected by callers that need it.
 
@@ -4876,7 +4837,8 @@
    sum across rows counts each once."
   [project-name project-dir]
   (let [base     (lifecycle/worktrees-dir project-name project-dir)
-        registry (sstate/read-registry)]
+        registry (sstate/read-registry)
+        up       (live-session-names project-name)]
     (when (fs/exists? base)
       (->> (fs/list-dir base)
            (filter fs/directory?)
@@ -4884,7 +4846,7 @@
                   (let [nm       (str (fs/file-name d))
                         wt-path  (str d)
                         entry    (get registry wt-path)
-                        live?    (sstate/session-live? entry)
+                        live?    (contains? up nm)
                         iid      (:instance-id entry)
                         repl-rss (when (and live? (:repl-pid entry))
                                    (proc/rss-bytes (:repl-pid entry)))
@@ -4914,19 +4876,6 @@
                    :pg-port (:pg-port entry) :nrepl-port (:nrepl-port entry)
                    :app-port (:app-port entry) :runtime runtime :pg-pid pg-pid
                    :repl-rss repl-rss :pg-rss pg-rss :heap-max heap-max}]))))
-
-(defn ^{:malli/schema [:=> [:cat [:? :any] [:? :any]] [:vector :map]]}
-  all-machine-rows
-  "Machine rows across all registered projects, live-first, each tagged :project.
-   2-arity is pure (inject rows-fn + projects) for tests."
-  ([] (all-machine-rows machine-rows (project/list-projects)))
-  ([rows-fn projects]
-   (->> (for [[pname entry] projects
-              row           (or (try (rows-fn pname (:directory entry))
-                                     (catch Throwable _ nil))
-                                [])]
-          (assoc row :project pname))
-        (sort-by (juxt #(if (:live? %) 0 1) :project :name)))))
 
 (def ^:private decided-by
   "Who a decision is recorded as. Read from the environment nido runs in, never

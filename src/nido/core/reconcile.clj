@@ -69,9 +69,7 @@
               (or (nil? st) (zero? (long (or process-started 0)))
                   (< (Math/abs (- (long st) (long process-started))) 2000))))))))
 
-(def ^:private ended-statuses
-  "A Job's statuses once it has ended: nothing of it runs and nothing resumes it."
-  #{:completed :failed :cancelled})
+(def ^:private ended-statuses d/job-ended-statuses)
 
 (defn- launch-id
   "The launch id a Job's Attempt is started under — its stream and its Job, as the executor and

@@ -232,7 +232,7 @@
   "Fleet memory: what every live session costs together, and what is idle enough
    to reclaim.
 
-   Deliberately carries NO per-session memory column. `work/all-machine-rows`
+   Deliberately carries NO per-session memory column. `work/machine-facts`
    already owns that number and already renders it on the workstream pane and
    the winding-down band; a third copy here would drift from the two already on
    the board. What this card knows that the board cannot is the AGGREGATE — the

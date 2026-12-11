@@ -3,7 +3,7 @@
 
    What is pinned here is mostly what the card must NOT do: not read as an
    empty machine when its probe failed, and not grow a per-session memory
-   column that `work/all-machine-rows` already owns on two other surfaces."
+   column that `work/machine-facts` already owns on two other surfaces."
   (:require
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
@@ -69,7 +69,7 @@
     (is (not (str/includes? out "live session")))))
 
 (deftest the-card-carries-no-per-session-memory-column
-  ;; `work/all-machine-rows` owns per-session RSS and already renders it on the
+  ;; `work/machine-facts` owns per-session RSS and already renders it on the
   ;; workstream pane and the winding-down band. A third copy here would drift.
   ;; Only sessions nothing is DRIVING carry a size, and that size is the reason
   ;; they are listed at all.

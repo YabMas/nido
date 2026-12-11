@@ -15,6 +15,7 @@
    [clojure.string :as str]
    [nido.coordinator.agent :as agent]
    [nido.core.client :as client]
+   [nido.session.casualties :as casualties]
    [nido.session.state :as sstate]))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
@@ -88,6 +89,21 @@
     (assoc-in h [session name] member)
     (let [h (update h session dissoc name)] (if (empty? (get h session)) (dissoc h session) h))))
 
+(defonce ^{:private true :doc "The instances this process has handed the casualty record."}
+  offered
+  (atom #{}))
+
+(defn- hold-casualties!
+  "Hand the boot's casualty record (`casualties/record!`) every entry of `registry` it has not been
+   handed by this process: the sessions that died with the host are kept there before a revive is
+   offered — the reconciler retires them as members, and nothing else keeps the account of them."
+  [registry]
+  (let [fresh (remove #(@offered (:instance-id %)) (vals registry))]
+    (when (seq fresh)
+      (let [r (casualties/record! fresh)]
+        (when-not (= :failed (:outcome r))
+          (swap! offered into (keep :instance-id) fresh))))))
+
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
   observe!
   "Record in the core whatever the registry's membership says that the core does not hold, and
@@ -97,11 +113,15 @@
    one it did not answer is made again on the next pass; one it refused otherwise is said once and
    not made again by this process."
   []
+  ;; the boot's casualties are kept whether or not the core answers yet
+  (try (hold-casualties! (sstate/read-registry))
+       (catch Exception e (binding [*out* *err*] (println "nido session-members: casualties not held —" (ex-message e)))))
   (if-let [h (try (or @last-held (reset! last-held (held)))
                   ;; the core is away (a release swapping): looked at again on the next pass
                   (catch Exception e (when-not (= :unreachable (:core (ex-data e))) (throw e))))]
-    (let [todo    (remove @refused (changes h (wanted (sstate/read-registry))))
-          results (mapv (fn [{:keys [op session name member] :as c}]
+    (let [registry (sstate/read-registry)
+          todo     (remove @refused (changes h (wanted registry)))
+          results  (mapv (fn [{:keys [op session name member] :as c}]
                           (let [[project instance] (project-and-instance session)
                                 o (if (= :joined op)
                                     (agent/record-session-member! {:session session :project project

@@ -9,7 +9,6 @@
             [canvas.session.state :refer [upsert-registry! RegistryEntry entry-phase]]
             [canvas.session.briefing :refer [session-launcher session-briefing write-artifacts!]]
             [canvas.session.failure :refer [session-failure]]
-            [canvas.coordinator.work :refer [prune-dead-registry! live-session-names]]
             [canvas.ui.surface :refer [ui-dev dev-state-for]]))
 
 (Claim addressable-before-services
@@ -40,9 +39,6 @@
   "A background boot whose start throws keeps the failure as any start does, rolls back what it started and removes its placeholder."
   {:evidence "round" :owner session-lifecycle :reads [up!] :kind "guarantee" :source "judged"})
 
-(Claim a-failed-boot-is-kept-and-cleared-prune
-  "prune-dead-registry! prunes a boot placeholder whose boot process died without finishing."
-  {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [prune-dead-registry!] :kind "guarantee" :source "judged"})
 
 (Claim one-boot-per-session
   "A :wait false up! on a session whose placeholder names a live boot process, or whose runtime is already up — which it joins in place, as a blocking up! would — spawns no boot."

@@ -282,7 +282,11 @@
             (fn [j] (if (map? (:spec j)) (update j :spec #(apply dissoc % executor-payload)) j)))
     st))
 
-(def ^:private ended-job? #{:completed :failed :cancelled})
+(def ^{:malli/schema [:set :keyword]} job-ended-statuses
+  "A Job's statuses once it has ended: nothing of it runs and nothing resumes it."
+  #{:completed :failed :cancelled})
+
+(def ^:private ended-job? job-ended-statuses)
 
 (def conductor-recent-jobs
   "How many of each unit's ended Jobs — and of the conductor's own — `conductor-view` keeps: the
@@ -625,6 +629,38 @@
   ;; Every chat Enclosure the Session opened, kept so the reaper ends each one opened before a
   ;; down it finds committed [reap-converges].
   (update state :chat-enclosures (fnil conj []) {:enclosure enclosure :at at}))
+
+(def ^{:malli/schema [:set :string]} database-services
+  "The services a Session runs only to hold its sessions' data — the Postgres a session starts for
+   itself, which `session.services.postgresql` opens as service \"pg\". It answers whether the
+   session's own program does or not, so its Job never says a member is up."
+  #{"pg"})
+
+(defn ^{:malli/schema [:=> [:cat :map [:? ifn?]] [:set :string]]}
+  session-members-up
+  "The names of the members of the Session whose stream state is `state` that are up as the core
+   knows it [session-members]: one that runs no service while it is a member, and one that does
+   while a service Job of its Session opened since its latest down, not its database's
+   (`database-services`), has not ended — the reaper ends
+   one whose program is gone. A Session that never opened a Job cannot say whether its services run
+   (one brought up before they ran as Jobs): its serving members are up as `unknown-up?` answers of
+   each, none when it is not given."
+  ([state] (session-members-up state nil))
+  ([state unknown-up?]
+   (let [down    (or (:down-at state) 0)
+         jobs    (vals (:jobs state))
+         serving (some #(and (not (contains? job-ended-statuses (:status %)))
+                             (not (contains? database-services (str (get-in % [:spec :service]))))
+                             (> (or (get-in % [:machine :opened-at]) 0) down))
+                       jobs)]
+     (into #{}
+           (keep (fn [[n m]]
+                   (when (cond (:lite? m)   true
+                               (seq jobs)   serving
+                               unknown-up?  (unknown-up? m)
+                               :else        false)
+                     n)))
+           (:members state)))))
 
 (defmethod evolve :session-member-joined [state {:keys [name member at]}]
   (assoc-in state [:members name] (assoc member :at at)))
@@ -1999,7 +2035,7 @@
       ;; waits out the backoff for its next one [an-exhausted-conductor-backs-off].
       (and (= :failed outcome) (conductor-job? t) (exhausted? detail))
       (accept (cond-> {:event :job-exhausted :job job :detail detail} now (assoc :at now)))
-      (#{:completed :failed :cancelled} outcome)
+      (job-ended-statuses outcome)
       (let [ended (cond-> {:event :job-ended :job job :outcome outcome}
                     now              (assoc :at now)
                     detail           (assoc :detail detail)
@@ -2868,7 +2904,7 @@
      ;; refused leaves the machine where it was (`move`), and this is where that shows rather than
      ;; the two quietly disagreeing about whether the Job has ended.
      (for [t jobs :when (and (:machine t)
-                             (not= (contains? #{:completed :failed :cancelled} (:status t))
+                             (not= (contains? job-ended-statuses (:status t))
                                    (terminal-machine? t)))]
        {:violation :status-disagrees-with-machine :job (:id t)
         :status (:status t) :machine (get-in t [:machine :state])})

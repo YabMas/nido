@@ -5,12 +5,14 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
             [canvas.coordinator.agent :as agent]
+            [canvas.session.casualties :as casualties]
             [canvas.session.state :as sstate]))
 
 (Module lane-session-members
   "The registry's membership — which session, in which worktree, runs on which runtime, under
    which ports and URL — recorded on each runtime's Session in the core, by the process that
-   watches the registry: the session band that writes it reaches no core. An entry from before
+   watches the registry: the session band that writes it reaches no core. It also hands the boot's
+   casualty record every entry the reboot stopped, the first time it sees one. An entry from before
    this host boot, or a boot placeholder, is no member; whether a member's ports answer now is
    never recorded.
 
@@ -27,4 +29,4 @@
      recorded."
     {:signature [:=> [:catn] [:vector :map]]
      :delegates [wanted changes sstate/read-registry agent/record-session-member!
-                 agent/record-session-member-left!]}))
+                 agent/record-session-member-left! casualties/record!]}))

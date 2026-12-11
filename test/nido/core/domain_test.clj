@@ -1619,3 +1619,24 @@
     (is (= (d/served {:jobs {"a" {:id "a" :status :completed :started 0}}})
            (d/conductor-view {:jobs {"a" {:id "a" :status :completed :started 0}}}))
         "a state with nothing to cut is the served state, no count")))
+
+(deftest who-of-a-session-is-up-is-read-off-its-members-and-its-service-jobs
+  (let [st (fn [& {:as m}] (merge {:session-stream {:id "session:p/i"}} m))
+        up d/session-members-up]
+    (is (= #{"lite"} (up (st :members {"lite" {:lite? true}}))) "a member that runs no service, while it is one")
+    (is (= #{"s"} (up (st :members {"s" {:nrepl-port 7001}}
+                          :jobs {"j" {:status :running :machine {:opened-at 10}}})))
+        "a serving member while a service Job of its Session runs")
+    (is (= #{} (up (st :members {"s" {:nrepl-port 7001}}
+                       :jobs {"j" {:status :failed :machine {:opened-at 10}}})))
+        "and not once the reaper ended it")
+    (is (= #{} (up (st :members {"s" {:nrepl-port 7001}} :down-at 20
+                       :jobs {"j" {:status :running :machine {:opened-at 10}}})))
+        "nor on a Job opened before the latest down")
+    (is (= #{} (up (st :members {"s" {:nrepl-port 7001}}))) "a Session that never opened a Job cannot say")
+    (is (= #{"s"} (up (st :members {"s" {:nrepl-port 7001}}) (constantly true)))
+        "unless the probe it is given says so")
+    (is (= #{} (up (st :members {"s" {:nrepl-port 7001}}
+                       :jobs {"repl" {:status :failed :machine {:opened-at 10} :spec {:service "repl"}}
+                              "pg"   {:status :running :machine {:opened-at 10} :spec {:service "pg"}}})))
+        "a session's own Postgres still running never says it is up: its JVM died")))

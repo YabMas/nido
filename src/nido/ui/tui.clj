@@ -103,13 +103,11 @@
 ;; glyph + dim styling (charm wraps descriptions in :fg 240) for rhythm.
 
 (defn- project-rows []
-  (let [registry (state/read-registry)
-        ;; Up, not registered: a reboot or a crash leaves an entry behind for every session it stopped.
-        running-by-project (reduce (fn [m [_ entry]]
-                                     (cond-> m
-                                       (state/session-live? entry) (update (:project-name entry) (fnil inc 0))))
-                                   {}
-                                   registry)]
+  (let [;; Up as the core knows it (`work/live-session-names`), not registered: a reboot or a
+        ;; crash leaves an entry behind for every session it stopped.
+        running-by-project (into {} (for [[name _] (project/list-projects)]
+                                      [name (count (try (work/live-session-names name)
+                                                        (catch Exception _ #{})))]))]
     (->> (project/list-projects)
          (sort-by key)
          (mapv (fn [[name {:keys [directory]}]]
