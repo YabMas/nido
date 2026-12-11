@@ -64,6 +64,16 @@
   (Operation current-change-id
     "The change id of the working copy."
     {:signature [:=> [:catn [:dir Path]] [:maybe :string]] :delegates [jj!]})
+  (Operation materialize-files!
+    "The spec dirs, and the files named, as they stood at a revision, written into a fresh
+     directory the caller deletes — nil when the revision names nothing. Everything else the
+     worktree holds is linked in beside them, except a top-level directory holding a named file,
+     which holds only the files named; a named file the revision does not hold is left out. The
+     design seam is handed that directory, never the revision."
+    {:signature [:=> [:catn [:worktree :string] [:rev :string] [:spec-dirs [:vector :string]]
+                 [:paths [:vector :string]]]
+                 [:maybe :string]]
+     :delegates [jj!]})
   (Operation materialize-spec-dirs!
     "The spec dirs as they stood at a revision, written into a fresh directory the caller deletes —
      nil when the revision names nothing. Everything else the worktree holds is linked in beside

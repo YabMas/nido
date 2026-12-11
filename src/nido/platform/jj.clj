@@ -144,30 +144,51 @@
     (when (zero? exit) out)))
 
 (defn- materialize!
-  "Write the files under `dirs` that `keep?` admits, as they stood at `rev`, into a fresh
-   directory named with `prefix`, beside a link to every other top-level entry of `worktree`, and
-   answer it — nil when the revision names nothing. `flags` are handed to every jj call."
-  [worktree rev dirs prefix keep? flags]
+  "Write the files under `dirs` that `keep?` admits, and every file `paths` names, as they stood at
+   `rev`, into a fresh directory named with `prefix`, beside a link to every other top-level entry
+   of `worktree`, and answer it — nil when the revision names nothing. `flags` are handed to every
+   jj call. A top-level directory holding a named file is the revision's, never linked, so it holds
+   only the files named; a named file the revision does not hold is left out."
+  [worktree rev dirs prefix keep? flags paths]
   (let [{:keys [exit out]} (apply jj! worktree "file" "list" "-r" rev flags)]
     (when (zero? (long exit))
-      (let [wanted (->> (str/split-lines (str out))
+      (let [named  (set paths)
+            top    #(first (str/split % #"/"))
+            wanted (->> (str/split-lines (str out))
                         (map str/trim)
-                        (filter (fn [f] (and (keep? f)
-                                             (some #(str/starts-with? f (str % "/")) dirs)))))
+                        (filter (fn [f] (or (named f)
+                                            (and (keep? f)
+                                                 (some #(str/starts-with? f (str % "/")) dirs))))))
             dir    (fs/create-temp-dir {:prefix prefix})
-            ;; a materialized dir's root is the revision's, and a classpath cache or a VCS store is
-            ;; the worktree's own — neither is to be read, or written, through a link
-            unlinked (into #{".cpcache" ".git" ".jj"} (map #(first (str/split % #"/"))) dirs)]
+            ;; a materialized dir's root, and a root holding a named file, are the revision's; a
+            ;; classpath cache or a VCS store is the worktree's own — none is to be read, or
+            ;; written, through a link
+            unlinked (-> #{".cpcache" ".git" ".jj"}
+                         (into (map top) dirs)
+                         (into (map top) (filter #(str/includes? % "/") paths)))]
         (doseq [entry (fs/list-dir worktree)
                 :let [nm (str (fs/file-name entry))]
-                :when (not (unlinked nm))]
+                :when (not (or (unlinked nm) (named nm)))]
           (fs/create-sym-link (fs/path dir nm) (fs/absolutize entry)))
         (doseq [f wanted]
           (let [target (fs/path dir f)]
             (fs/create-dirs (fs/parent target))
-            (let [{:keys [exit out]} (apply jj! worktree "file" "show" "-r" rev f flags)]
+            ;; the bytes as they stood, untrimmed: a source file's code is read from them, and
+            ;; what a reading digests is the revision's file, not jj!'s rendering of it
+            (let [{:keys [exit out]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms}
+                                            "jj" "file" "show" "-r" rev f flags)]
               (when (zero? (long exit)) (spit (str target) out)))))
         (str dir)))))
+
+(defn ^{:malli/schema [:=> [:cat :string :string [:vector :string] [:vector :string]] [:maybe :string]]}
+  materialize-files!
+  "`materialize-spec-dirs!`, and the files `paths` names (relative to `worktree`) besides, as they
+   stood at `rev`. A top-level directory holding a named file is the revision's, not linked, so it
+   holds only the files named — a reading handed them reads nothing else from it. A named file the
+   revision does not hold is left out: at the base, a file the change adds does not exist yet. The
+   implementation review's base reading is the caller: the change's files, at its base."
+  [worktree rev spec-dirs paths]
+  (materialize! worktree rev spec-dirs "nido-design-base-" #(str/ends-with? % ".clj") [] paths))
 
 (defn ^{:malli/schema [:=> [:cat :string :string [:vector :string]] [:maybe :string]]}
   materialize-spec-dirs!
@@ -190,7 +211,7 @@
    the revision names nothing, which is the caller's cue to say so rather than to diff against
    an empty design and report the whole declaration as new."
   [worktree rev spec-dirs]
-  (materialize! worktree rev spec-dirs "nido-design-base-" #(str/ends-with? % ".clj") []))
+  (materialize! worktree rev spec-dirs "nido-design-base-" #(str/ends-with? % ".clj") [] []))
 
 (defn ^{:malli/schema [:=> [:cat :string :string [:vector :string]] [:maybe :string]]}
   materialize-tree!
@@ -204,4 +225,4 @@
    declarations. Read without snapshotting the working copy: `worktree` may be a person's
    checkout, and naming a revision must not record their edits."
   [worktree rev dirs]
-  (materialize! worktree rev dirs "nido-tree-" (constantly true) ["--ignore-working-copy"]))
+  (materialize! worktree rev dirs "nido-tree-" (constantly true) ["--ignore-working-copy"] []))

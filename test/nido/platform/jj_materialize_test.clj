@@ -51,3 +51,38 @@
   (let [{:keys [dir]} (repo!)]
     (try (is (nil? (jj/materialize-tree! dir "no-such-revision" ["src"])))
          (finally (fs/delete-tree dir)))))
+
+(defn- write! [root rel text]
+  (let [f (fs/path root rel)]
+    (fs/create-dirs (fs/parent f))
+    (spit (str f) text)))
+
+(deftest the-base-holds-the-spec-dirs-and-the-named-files-as-they-stood
+  (let [repo (str (fs/create-temp-dir {:prefix "jj-materialize"}))]
+    (sh! repo "jj" "git" "init")
+    (write! repo "canvas/a.clj" "(ns canvas.a)\n")
+    (write! repo "src/x/core.clj" "\n(ns x.core)\n(defn f [] 1)\n")
+    (write! repo "src/x/other.clj" "(ns x.other)\n")
+    (write! repo "deps.edn" "{}\n")
+    (sh! repo "jj" "commit" "-m" "base")
+    (let [base (sh! repo "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")]
+      (write! repo "canvas/a.clj" "(ns canvas.a) ; edited\n")
+      (write! repo "src/x/core.clj" "(ns x.core)\n(defn f [] 2)\n")
+      (write! repo "src/x/added.clj" "(ns x.added)\n")
+      (let [dir (jj/materialize-files! repo base ["canvas"] ["src/x/core.clj" "src/x/added.clj"])]
+        (try
+          (is (= "(ns canvas.a)\n" (slurp (str (fs/path dir "canvas/a.clj")))) "the spec dirs are the base's")
+          (is (= "\n(ns x.core)\n(defn f [] 1)\n" (slurp (str (fs/path dir "src/x/core.clj"))))
+              "a named file is the base's, byte for byte")
+          (is (not (fs/exists? (fs/path dir "src/x/added.clj"))) "a file the base did not hold is left out")
+          (is (not (fs/exists? (fs/path dir "src/x/other.clj")))
+              "a directory holding a named file holds only the files named")
+          (is (not (fs/sym-link? (fs/path dir "src"))) "and is never a link into the worktree")
+          (is (fs/sym-link? (fs/path dir "deps.edn")) "everything else is linked")
+          (is (str/includes? (slurp (str (fs/path repo "src/x/core.clj"))) "2") "the worktree is untouched")
+          (finally (fs/delete-tree dir))))
+      (testing "naming no file is materialize-spec-dirs!"
+        (let [dir (jj/materialize-spec-dirs! repo base ["canvas"])]
+          (try
+            (is (fs/sym-link? (fs/path dir "src")))
+            (finally (fs/delete-tree dir))))))))

@@ -16,6 +16,7 @@
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]
+   [nido.platform.launch :as launch]
    [nido.ui.chat-change :as chat-change]
    [tasks.nido-design :as nido-design]
    [nido.boot.jobs]
@@ -452,7 +453,12 @@
     (try
       (with-redefs [project/get-project (constantly {:design {:cmd fukan}})
                     jj/jj! (fn [_ & args]
-                             (if-let [out (get at-main (vec args))] {:exit 0 :out out} {:exit 1 :out ""}))]
+                             (if-let [out (get at-main (vec args))] {:exit 0 :out out} {:exit 1 :out ""}))
+                    launch/sh! (let [sh! launch/sh!]
+                                 (fn [opts & argv]
+                                   (if (= "jj" (first argv))
+                                     (if-let [out (get at-main (vec (rest argv)))] {:exit 0 :out out :err ""} {:exit 1 :out "" :err ""})
+                                     (apply sh! opts argv))))]
         (is (= {:status :listed :elements [row]} (#'land/base-listing :nido (str wt)))))
       (testing "and deleting what was read deletes none of the worktree it was linked from"
         (is (= ";; as-on-branch" (slurp (str (fs/path wt "canvas/claims.clj")))))
