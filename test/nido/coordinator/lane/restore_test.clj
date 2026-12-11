@@ -192,7 +192,7 @@
             w   (recovery-run! f)
             ups (atom [])]
         (with-redefs [lifecycle/up! (fn [name opts] (swap! ups conj [name opts]) :up)
-                      nido.coordinator.record.session/workstream-id-for
+                      nido.coordinator.record.workstream/of-session
                       (fn [p s] (when (= [:brian "feat"] [p s]) "ws-9"))]
           (restore/restore! :nido w))
         (is (= "ws-9" (:runtime-key (second (first @ups))))

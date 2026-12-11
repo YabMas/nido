@@ -6,7 +6,6 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
    [nido.coordinator.record.activity :as activity]
-   [nido.coordinator.record.session :as session]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as workstream]
    [nido.coordinator.work :as work]
@@ -34,10 +33,9 @@
           (finally (work/release!))))
       (finally (fs/delete-tree tmp)))))
 
-(defn- open-one! [label]
+(defn- open-one! [_label]
   (let [w (workstream/create! :p {:external-refs []})]
     (workstream/append-entry! :p (:id w) {:kind :scratch} (pr-str {:format :scratch}))
-    (session/create! :p (:id w) {:name (str label "-s") :weight :light :autonomy nil})
     (:id w)))
 
 (defn- settled-one! [label]
@@ -341,22 +339,6 @@
             (is (contains? (set (reads-of #(work/refresh-list! :p))) a)
                 "an outside input it read reads otherwise: read again")))))))
 
-(deftest a-held-row-is-read-again-when-its-sessions-move
-  ;; What a row reads outside the core is in its trace like any stream: a session written under
-  ;; the workstream.
-  (let [live (atom #{})]
-    (with-store live
-      (fn []
-        (let [a     (let [w (workstream/create! :p {:external-refs [{:adapter :notion :id "BR-1" :page-id "pg-a"}]})]
-                      (session/create! :p (:id w) {:name "a-s" :weight :light :autonomy nil})
-                      (:id w))]
-          (work/hold! {:sweep? false})
-          (work/grouped :p)
-          (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "nothing moved: kept")
-          (Thread/sleep 15)
-          (.mkdirs (java.io.File. (str (cstate/workstream-dir :p a)) "sessions/s1"))
-          (is (contains? (set (reads-of #(work/refresh-list! :p))) a) "a session written: read again")
-          (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "and kept after"))))))
 
 (deftest a-render-of-the-rows-is-touched-when-a-row-moves-and-no-row-reads-the-rows
   ;; A render reading the held rows notes their version, which every row change moves and

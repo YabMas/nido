@@ -4,7 +4,6 @@
  [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
    [nido.platform.core :as core]
-   [nido.coordinator.record.session :as session]
    [nido.coordinator.source.state]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.tickets :as tickets]
@@ -262,7 +261,6 @@
   (with-tmp
     (fn [_]
       (let [w (one-off!)]
-        (session/create! :brian (:id w) {:name "refshot" :weight :light :autonomy nil})
         (is (= :scratch (:source (wsv/workstream-row :brian (workstream/read-ws :brian (:id w))))))))))
 
 (deftest workstream-row-resolves-slack-ledger-key-and-is-not-promotable

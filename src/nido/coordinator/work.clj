@@ -26,7 +26,6 @@
    [nido.coordinator.report.ask :as ask]
    [nido.coordinator.lane.drain :as drain-lane]
    [nido.coordinator.lane.establish :as establish-lane]
-   [nido.coordinator.record.session :as csession]
    [nido.coordinator.lane.start :as start]
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.record.proposal :as proposal]
@@ -919,22 +918,6 @@
               ;; rows, not just the records: a Notion-driven row can be finished
               ;; without nido ever writing :closed (see winding-down).
               :winding-down (winding-down project live-names rows))))))
-
-(defn- dir-stamps
-  "Last-modified millis of `dir` and of each of its subdirectories, in listing
-   order; [0] when `dir` does not exist. java.io.File rather than babashka.fs:
-   a refresh reads it for every row it reaches."
-  [^java.io.File dir]
-  (into [(.lastModified dir)]
-        (keep #(when (.isDirectory ^java.io.File %) (.lastModified ^java.io.File %)))
-        (.listFiles dir)))
-
-;; What a held row reads outside the core, each by a reader any process can call again
-;; (`replica/outside!`), so a row's trace says when it moved: its sessions/ and every session's —
-;; directory mtimes stand for the files in them, which every writer creates or renames into place.
-(replica/outside! ::sessions-dir
-  (fn [project ws-id]
-    (dir-stamps (java.io.File. (str (cstate/workstream-dir project ws-id)) "sessions"))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
   board-stamp
@@ -2405,20 +2388,15 @@
   "One held row for `ws-id`, read whole from its records, or nil when it no longer exists.
    Carries what the passes answer from, and under :reads everything it was derived from
    (`replica/traced`): every stream of the core at the stamp it read it at — the workstream's own,
-   its loop's, its drain's or slices' and any other — and every input outside the core, its
-   sessions' directories among them. Nothing is listed by hand,
-   so nothing the row reads can be left out; `replica/moved?` over :reads says when it would
+   its loop's, its drain's or slices' and any other — and every input outside the core it reads.
+   Nothing is listed by hand, so nothing the row reads can be left out; `replica/moved?` over :reads says when it would
    read otherwise."
   [project ws-id]
-  (let [p (name project)
-        [e reads]
+  (let [[e reads]
         ;; a commit landing during the read moves a stamp past the one first read, and the row
         ;; is read again
         (replica/traced
-         #(when-let [w (do
-                         ;; first, so a session written during the read moves it next time
-                         (replica/observed [::sessions-dir p ws-id])
-                         (cws/read-ws project ws-id))]
+         #(when-let [w (cws/read-ws project ws-id)]
     (let [sessions  (cws/sessions project ws-id)
           row       (with-status project (wsv/workstream-row project w))
           ;; A stuck run is read apart from the engagement, which reads a closed workstream
@@ -4824,13 +4802,28 @@
      (sstate/remove-many-from-registry! (map first dead))
      (mapv (fn [[k entry]] (or (:instance-id entry) k)) dead))))
 
+(defn- person-session
+  "The session of workstream `ws-id` a person works in, as the core holds its units: of the open
+   units no trigger opened, the one holding `registered` (the session the runtime was registered
+   under), else the workstream's own (its activation's unit, named by its id), else the only one.
+   nil when none is, or when several are and none of those picks one — a revive offered is never a
+   guess."
+  [project ws-id registered]
+  (let [mine (into #{} (keep #(when (and (:open? %) (not (:trigger %))) (:id %)))
+                   (cws/units project ws-id))
+        ss   (filterv #(and (mine (:unit %)) (:name %)) (cws/sessions project ws-id))]
+    (or (some #(when (= registered (:name %)) %) ss)
+        (some #(when (= ws-id (:unit %)) %) ss)
+        (when (= 1 (count ss)) (first ss)))))
+
 (defn ^{:malli/schema [:=> [:cat] :Unsettled]}
   owed-revivals
   "The unsettled casualties a person is owed a revive of — one per workstream. A casualty whose
    runtime key names a workstream is owed while that workstream is open and holds a session a
-   person works in, and carries that session — the newest such, with its worktree — whatever
-   session the runtime was last registered under: a workstream only Runs worked is the daemon's
-   to account for, and its conductor is the conduct pass's to start. A casualty whose workstream
+   person works in (`person-session`: an open unit no trigger opened, on a workstream that is no
+   drain's slice) and carries that session, with its worktree, even when the runtime was last
+   registered under another (its conductor's): a workstream only Runs worked is the daemon's to
+   account for, a slice its drain's, and a conductor the conduct pass's to start. A casualty whose workstream
    cannot be read, or that names none, is owed nothing: every revive offered is known to be an
    open workstream holding a person's session."
   []
@@ -4841,11 +4834,10 @@
                        (cond
                          (nil? w)          nil
                          (cws/closure w)   nil
+                         (rdrain/slice? w) nil
                          :else
-                         (when-let [s (->> (try (csession/list-sessions p runtime-key) (catch Exception _ nil))
-                                           (filter csession/person?)
-                                           (sort-by #(str (:created-at %)))
-                                           last)]
+                         (when-let [s (try (person-session p runtime-key (:session c))
+                                           (catch Exception _ nil))]
                            (let [wt (try (:wt-path (lifecycle/session-coords (:name s) {:project project}))
                                          (catch Exception _ nil))]
                              (cond-> (assoc c :session (:name s))

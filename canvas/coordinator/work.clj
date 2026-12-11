@@ -6,7 +6,6 @@
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.coordinator.lane.start :as start]
             [canvas.coordinator.lane.work :as lanes]
-            [canvas.coordinator.record.session :as session :refer [Session]]
             [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.source.core :as queue]
             [canvas.coordinator.source.start-failures :as start-failures]
@@ -271,10 +270,12 @@
     {:signature [:=> [:catn [:project ProjectName]] :any] :delegates [sstate/session-live?]})
   (Operation owed-revivals
     "The unsettled casualties a person is owed a revive of, one per workstream: each whose
-     workstream is open and holds a session a person works in, carrying that session."
+     workstream is open and no drain's slice and holds a session a person works in — an open unit
+     no trigger opened: the one the runtime was registered under, else the activation's, else the
+     only one, never a guess among several — carrying that session."
     {:signature [:=> [:catn] casualties/Unsettled]
-     :delegates [casualties/unsettled workstream/read-ws workstream/closure session/list-sessions
-                 session/person? lifecycle/session-coords]})
+     :delegates [casualties/unsettled workstream/read-ws workstream/closure workstream/units
+                 workstream/sessions lifecycle/session-coords]})
   (Operation prune-dead-registry! "Drop registry entries whose session no longer holds a port."
     {:signature [:=> [:catn [:now-ms [:? :int]]] :any] :delegates [sstate/session-live? casualties/record!]})
   (Operation bring-down! "Down every live session of a workstream's units."

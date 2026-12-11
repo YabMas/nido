@@ -140,18 +140,9 @@
      queue behind each other."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]
      :delegates [workstream-dir]})
-  (Operation ws-sessions-dir
-    "The work episodes recorded against a workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]})
-  (Operation session-dir
-    "One session's directory within its workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session-name SessionName]] Path]})
   (Operation session-events-path
     "One Claude Code session's event log, keyed by its claude session id."
     {:signature [:=> [:catn [:claude-session-id :string]] Path]})
-  (Operation session-edn-path
-    "One session's record."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session-name SessionName]] Path]})
   (Operation ensure-dirs!
     "Create the coordinator and runs directories if absent. Idempotent, and called on every write
      path rather than once at boot: a coordinator whose home was cleaned out mid-run repairs

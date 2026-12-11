@@ -17,6 +17,7 @@
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.session-events :as session-events]
+   [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.source.start-failures :as start-failures]
    [nido.platform.phonehome :as phonehome]
    [nido.session.failure :as failure]
@@ -89,7 +90,7 @@
         ;; On the runtime of the workstream holding it now, else one of its own: a kept failure
         ;; carries no key, since who holds the session may have changed since it failed.
         (lifecycle/up! (:session f)
-                       (let [held-by (session/workstream-id-for (keyword (name (:project f))) (:session f))]
+                       (let [held-by (cws/of-session (keyword (name (:project f))) (:session f))]
                          (cond-> (assoc (:opts f) :project (:project f) :origin origin)
                            held-by (assoc :runtime-key held-by))))
         {:failure (:id f) :outcome :restored :continuation {:kind :none}}

@@ -5,6 +5,7 @@
             [canvas.platform.project :refer [ProjectName]]
             [canvas.platform.phonehome :as phonehome]
             [canvas.coordinator.source.start-failures :as start-failures]
+            [canvas.coordinator.record.workstream :as workstream]
             [fukan.common.typing.malli]))
 
 (Module lane-restore
@@ -32,7 +33,7 @@
      Refuses for a run that is not a recovery, or has recorded no :session-diagnosis, or whose
      cause's owed failures are all held."
     {:signature [:=> [:catn [:project ProjectName] [:run-key :string]] :map]
-     :delegates [continuation]})
+     :delegates [continuation workstream/of-session]})
   (Operation recovery-run-key
     "The core key of the run the calling turn runs in, or nothing — never a run a caller names, so
      what acts for a recovery run is that run's own turn."

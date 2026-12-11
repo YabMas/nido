@@ -132,8 +132,8 @@
   (with-tmp
     (fn [_]
       (let [w (workstream/create! :p {:external-refs []})]
-        (session/create! :p (:id w) {:name "s1" :weight :light :autonomy nil})
-        (is (= [] (work/winding-down :p #{"s1"})))))))
+        (units/open-unit! :p (:id w) "u1" {:session "s1"})
+        (is (= [] (work/winding-down :p #{"s1"})) "its session is live, but it is still open")))))
 
 (deftest winding-down-catches-a-row-notion-finished
   ;; A ticket that reached Review (or Done) projects :done with no :closed record
@@ -195,8 +195,7 @@
 (deftest list-workstreams-folds-scratch-into-in-progress
   (with-tmp
     (fn [_]
-      (let [w (one-off!)]
-        (session/create! :brian (:id w) {:name "poke" :weight :light :autonomy nil}))
+      (one-off!)
       (let [row (first (work/list-workstreams :brian))]
         (is (= :scratch (:origin row)) "origin preserved")
         (is (= :in-progress (:stage row)) "scratch enters the spine at in-progress")
@@ -206,7 +205,6 @@
   (with-tmp
     (fn [_]
       (let [w (one-off!)]
-        (session/create! :brian (:id w) {:name "poke" :weight :light :autonomy nil})
         (workstream/close! :brian (:id w) :done))
       (is (= :done (:stage (first (work/list-workstreams :brian))))
           "a closed scratch workstream is :done, not :in-progress"))))
@@ -233,8 +231,7 @@
     (fn [_]
       (let [w (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-9" :title "t"}]})]
         (tickets/open! :brian "BR-9" {:title "t"})
-        (triaged! (:id w) "BR-9" true)
-        (session/create! :brian (:id w) {:name "s" :weight :light :autonomy nil}))
+        (triaged! (:id w) "BR-9" true))
       (let [row (first (work/list-workstreams :brian))]
         (is (= :notion (:origin row)))
         (is (= :ready (:stage row)) "an accepted triage projects to :ready")))))
@@ -320,13 +317,11 @@
   (with-tmp
     (fn [_]
       ;; a scratch one-off
-      (let [s (one-off!)]
-        (session/create! :brian (:id s) {:name "poke" :weight :light :autonomy nil}))
+      (one-off!)
       ;; a triaged notion ticket → :ready, which is NOT a board band (backlog
       ;; lives in Notion) — it doesn't appear in any group.
       (let [n (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-3" :title "t"}]})]
-        (tickets/open! :brian "BR-3" {:title "t"})
-        (session/create! :brian (:id n) {:name "s" :weight :light :autonomy nil}))
+        (tickets/open! :brian "BR-3" {:title "t"}))
       (let [g (work/grouped :brian #{"poke"})]
         (is (not (contains? g :ready)) "no :ready band — backlog is Notion's")
         (is (= 1 (count (:in-progress g))) "the scratch one-off folds into :in-progress")))))
@@ -737,9 +732,6 @@
       (let [w (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-11" :title "t"}]})]
         (tickets/open! :brian "BR-11" {:title "t"})
         (tickets/complete! :brian "BR-11")   ; ticket :triaged ⇒ :ready
-        (session/create! :brian (:id w)
-                         {:name "impl" :weight :heavy
-                          :autonomy (assoc autonomy-running :phase :failed)})
         (is (nil? (work/gate :brian (:id w))) "a :ready workstream is not a gate")
         (is (= [:promote :drop] (map :id (work/gate-actions :ready false)))
             "board pane still offers promote/drop")))))
@@ -759,8 +751,7 @@
       ;; pull it off the board to promote, so it must NOT appear in the needs-you gates.
       (let [r (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-8" :title "t"}]})]
         (tickets/open! :brian "BR-8" {:title "t"})
-        (triaged! (:id r) "BR-8" true)
-        (session/create! :brian (:id r) {:name "s" :weight :light :autonomy nil}))
+        (triaged! (:id r) "BR-8" true))
       (is (empty? (work/gates :brian)) "a :ready workstream is not a gate")
       ;; …but it is still on the spine at :ready with its board actions available.
       (let [row (first (filter #(= :ready (:stage %)) (work/list-workstreams :brian)))]
@@ -779,10 +770,7 @@
   (with-tmp
     (fn [_]
       (let [w (workstream/create! :brian {:external-refs []})]
-        (triaged! (:id w) "x" false)
-        (session/create! :brian (:id w)
-                         {:name "auto" :weight :heavy
-                          :autonomy (assoc autonomy-running :phase :parked)}))
+        (triaged! (:id w) "x" false))
       (with-redefs [nido.platform.project/list-projects
                     (constantly {"brian" {:directory "/tmp/brian"}})]
         (let [reads (atom 0)
@@ -1033,8 +1021,6 @@
     (fn [_]
       (let [w (workstream/create! :brian {:external-refs [{:adapter :notion :id "BR-3" :title "t"}]})]
         (tickets/open! :brian "BR-3" {:title "t"})
-        (session/create! :brian (:id w)
-                         {:name "auto" :weight :heavy :autonomy (assoc autonomy-running :phase :parked)})
         (is (nil? (:resume-error (first (work/gates :brian)))))))))
 
 (deftest gate-actions-incoming
@@ -1060,7 +1046,6 @@
   (with-redefs [nido.coordinator.record.workstream/read-ws (fn [_ _] {:id "x"})
                 work/latest-report (fn [_ _] {:kind :triage :at "t" :title "V" :markdown "# V"})
                 ;; minimal stubs so workstream's other projections don't throw:
-                nido.coordinator.record.session/list-sessions (fn [_ _] [])
                 nido.coordinator.view.workstreams/workstream-row (fn [_ _ & _] {:ws-id "ws-1" :stage :triage :label "BR-7" :source :notion})
                 nido.coordinator.record.workstream/closure (constantly nil)
                 nido.coordinator.lane.pipeline/status (constantly {:position {:at :intake} :owed-by :agent})
@@ -1412,16 +1397,13 @@
     (is (not (contains? s :source-counts)) "source-counts is gone")
     (is (not (contains? s :facet-dims)) "facet-dims is gone")))
 
-(deftest environment-nil-when-no-heavy-session
-  (with-redefs [nido.coordinator.record.session/list-sessions
-                (fn [_ _] [{:name "triage-BR-1" :weight :light :substrate :live :created-at "2026-07-20T10:00:00Z"}])]
+(deftest environment-nil-while-no-open-unit-s-session-is-up
+  (with-redefs [nido.coordinator.record.workstream/sessions
+                (fn [_ _] [{:name "u1-s" :unit "u1" :open? true :status :starting}
+                           {:name "u0-s" :unit "u0" :open? false :status :ready}])]
     (is (nil? (work/environment :brian "ws-1"))
-        "triage-only (light) workstream has no environment")))
+        "a session still starting, or one of a closed unit, is no environment")))
 
-(deftest work-session-excludes-chat-and-conductor
-  (is (session/work-session? {:name "impl" :weight :heavy}))
-  (is (not (session/work-session? {:name "c" :conductor true})))
-  (is (not (session/work-session? {:name "ch" :chat true}))))
 
 (deftest screen-keeps-every-gate-at-scope-all
   (let [gates [{:ws-id "a" :project "brian"} {:ws-id "b" :project "brian"}]
@@ -2198,7 +2180,6 @@
           (is (= quiet (:status (row))))
           (is (= :idle (:engagement (row)))))
         (testing "a claim and a session up are processes, not what runs"
-          (session/create! :brian id {:name "human-1" :weight :light :autonomy nil})
           (with-redefs [nido.coordinator.record.activity/held?     (constantly true)
                         nido.coordinator.record.activity/read-live (constantly {:kind :diff-review})
                         work/live-session-names                    (constantly #{"human-1"})]
@@ -2213,7 +2194,6 @@
     (fn [_]
       (let [w  (workstream/create! :brian {:external-refs [] :activated? true})
             id (:id w)
-            _  (session/create! :brian id {:name "unit-1" :weight :heavy :autonomy nil})
             _  (workstream/append-entry! :brian id {:kind :blocker}
                  (pr-str {:format :blocker :summary "s" :needs "Leave the template change out?"
                           :options sample-options :after "The work resumes once you answer."}))
@@ -3067,7 +3047,7 @@
   (with-tmp
     (fn [_]
       (let [id (landed-between-phases!)]
-        (session/create! :brian id {:name "p1" :weight :light :autonomy nil})
+        (units/open-unit! :brian id "u-p1" {:session "p1"})
         (is (empty? (work/winding-down :brian #{"p1"})) "one band, not two")
         (is (= [id] (map :ws-id (:awaiting-gate (work/grouped :brian #{"p1"})))))))))
 
@@ -3290,32 +3270,47 @@
             person  (mk)
             run     (mk)
             closed  (mk)
-            human   (fn [id n] (session/create! :brian id {:name n :weight :heavy :autonomy nil}))
+            slice   (mk)
+            several (mk)
+            ;; the core's units and their sessions: a person's unit has no trigger, a Run's has one
+            units   {person  [{:id "a-merged" :open? false} {:id person :open? true}
+                              {:id "z-run" :open? true :trigger "t"}]
+                     run     [{:id "u1" :open? true :trigger "review-analysis"}]
+                     closed  [{:id "u1" :open? true}]
+                     slice   [{:id "u1" :open? true}]
+                     several [{:id "u1" :open? true} {:id "u2" :open? true}]}
+            sessions {person  [{:name "old-one" :unit "a-merged"} {:name "fix-it" :unit person}
+                               {:name "z-run-s" :unit "z-run"}]
+                      run     [{:name "review-analysis-x" :unit "u1"}]
+                      closed  [{:name "done-already" :unit "u1"}]
+                      slice   [{:name "slice-g1" :unit "u1"}]
+                      several [{:name "one" :unit "u1"} {:name "two" :unit "u2"}]}
             dead    (fn [id n] {:boot-id "b" :instance-id (str "brian--" id) :project "brian"
                                 :worktree (str "/wt/" n) :registered-at nil :runtime-key id :session n})]
-        (human person "fix-it")
-        (session/create! :brian person {:name (str person "--conductor") :weight :light :autonomy nil
-                                        :conductor true})
-        (session/create! :brian run {:name "review-analysis-x" :weight :light
-                                     :autonomy {:skill :x :first-message "x" :agent :claude
-                                                :claude-session-id nil :trigger :t
-                                                :limits {} :priority 0 :uncapped? false
-                                                :on-promote nil :phase :running
-                                                :phase-history [] :error nil}})
-        (human closed "done-already")
         (workstream/close! :brian closed :done)
         (with-redefs [nido.session.casualties/unsettled
                       (constantly {:casualties [(dead person (str person "--conductor"))
                                                 (dead run (str run "--conductor"))
                                                 (dead closed "done-already")
+                                                (dead slice "slice-g1")
+                                                (dead several (str several "--conductor"))
                                                 (dead "not-a-ws" "legacy")]
                                    :unreadable []})
+                      nido.coordinator.record.drain/slice?        (fn [w] (= slice (:id w)))
+                      nido.coordinator.record.workstream/units    (fn [_ id] (get units id []))
+                      nido.coordinator.record.workstream/sessions (fn [_ id] (get sessions id []))
                       nido.session.lifecycle/session-coords (fn [n _] {:wt-path (str "/wt/" n)})]
           (let [owed (:casualties (work/owed-revivals))]
             (is (= [[person "fix-it" "/wt/fix-it"]]
                    (map (juxt :runtime-key :session :worktree) owed))
-                "the person's session comes back, not the conductor it was registered under; a Run's
-                 workstream, a closed one and one naming no readable workstream are owed nothing")))))))
+                "the person's session comes back — its open activation unit's, not a merged unit's or a
+                 Run's beside it, nor the conductor it was registered under; a Run's workstream, a
+                 closed one, a drain's slice, one with two candidates and none to choose by, and one
+                 naming no readable workstream are owed nothing"))
+          (with-redefs [nido.session.casualties/unsettled
+                        (constantly {:casualties [(dead several "two")] :unreadable []})]
+            (is (= ["two"] (map :session (:casualties (work/owed-revivals))))
+                "of several, the one the runtime was registered under")))))))
 
 ;; ── A Slack thread's verdict: one workstream per proposed ticket ─────────────
 

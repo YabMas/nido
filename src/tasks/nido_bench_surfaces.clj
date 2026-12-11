@@ -88,29 +88,15 @@
                      snap (range n))]
     (spit (str (snapshot-path home)) (pr-str snap))))
 
-(defn- synthetic-sessions!
-  "One archived session record per synthetic workstream, as its session directory holds it."
-  [home project n id-of name-of]
-  (let [at "2026-01-01T00:00:00Z"]
-    (dotimes [i n]
-      (let [id (id-of i) sn (name-of i)
-            d  (fs/path home "projects" project "workstreams" id "sessions" sn)]
-        (fs/create-dirs d)
-        (spit (str (fs/path d "session.edn"))
-              (pr-str {:name sn :workstream-id id :project (keyword project) :weight :heavy
-                       :substrate :archived :substrate-history [{:at at :substrate :archived}]
-                       :autonomy nil :created-at at}))))))
 
 (defn- synthetic-settled!
   "Add `n` settled workstreams to `project` in the store at `home`, each closed :dropped with a
-   two-entry ledger and one archived session — the shape most of the live store's closed history
-   has."
+   two-entry ledger — the shape most of the live store's closed history has."
   [home project n]
   (let [id-of #(format "ws-29990101-%06x" %)]
     (add-synthetic! home project n id-of (constantly {:external-refs []})
                     (fn [_] [[{:kind :closed} (pr-str {:format :closed :outcome :dropped :by :bench})]
-                             [{:kind :scratch} (pr-str {:format :scratch})]]))
-    (synthetic-sessions! home project n id-of #(str "bench-synthetic-" %))))
+                             [{:kind :scratch} (pr-str {:format :scratch})]]))))
 
 (defn- load-snapshot!
   "Answer this process's core requests from the snapshot in the store NIDO_HOME names."
