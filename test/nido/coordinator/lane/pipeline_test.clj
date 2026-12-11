@@ -142,17 +142,42 @@
               "a survey owes its design: no review of it stands between")
 
           (let [d (add! :design (a-design b))]
-            (is (= :designed (:at (p/of :brian id))))
-            (is (= {:stage :decide-design :mode :mechanical} (select-keys (:next (p/of :brian id)) [:stage :mode])))
+            (is (= :design-predates-fabric (:at (p/of :brian id))))
+            (is (= {:stage :design :mode :authoring} (select-keys (:next (p/of :brian id)) [:stage :mode]))
+                "an older design nothing cleared is envisioned again: converging reads none other")
 
             (add! :design-decision (a-decision d :proceed))
-            (is (= :design-decided (:at (p/of :brian id))))
-            (is (= {:stage :clear-design :mode :mechanical} (select-keys (:next (p/of :brian id)) [:stage :mode]))
-                "what a proceeding decision owes is the clearance it implies, and no person writes it")
+            (is (= :design-predates-fabric (:at (p/of :brian id)))
+                "a decision no clearance followed lets nothing be built, and nothing now writes one")
 
             (add! :design-cleared {:format :design-cleared :design {:seq d}})
             (is (= :design-cleared (:at (p/of :brian id))))
             (is (= {:stage :implement :mode :working-copy} (select-keys (:next (p/of :brian id)) [:stage :mode])))))))))
+
+(deftest an-envisioned-design-converges-and-an-older-one-is-envisioned-again
+  ;; Converging reads only a design in the shape the Design stage writes. An older one nothing
+  ;; cleared owes that design; once it is written the arc converges it.
+  (with-tmp
+    (fn [_]
+      (let [[id add!] (ledger)
+            i (intent! add!)
+            b (add! :baseline a-baseline)
+            old (add! :design (a-design b))]
+        (is (= :design-predates-fabric (:at (p/of :brian id))))
+        (is (= {:stage :design :mode :authoring} (select-keys (:next (p/of :brian id)) [:stage :mode])))
+        (let [d (add! :design {:format :design :envisioned true :intent {:seq i}
+                               :summary "one summing path" :scope ["shop.totals"]
+                               :serves {"totals" [1]}
+                               :argue [{:element "totals" :part 1 :premises ["one-path"]
+                                        :because "one path agrees with itself"}]
+                               :supersedes {:seq old :why "envisioned on the fabric"}})]
+          (is (= :designed (:at (p/of :brian id))))
+          (is (= {:stage :decide-design :mode :mechanical}
+                 (select-keys (:next (p/of :brian id)) [:stage :mode])))
+          (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id))) {:kind :design-cleared}
+                               (pr-str {:format :design-cleared :design {:seq d}
+                                        :fabric {:fukan "pin" :records 0} :claims []}))
+          (is (= :design-cleared (:at (p/of :brian id)))))))))
 
 ;; ── clearance-needs-confirmed-premises, on the arc ─────────────────────────
 
@@ -190,7 +215,7 @@
           (add! :baseline-review {:format :baseline-review :verdict :sufficient
                                   :baseline-seq b :reason "it holds"})
           (add! :design (a-design b))
-          (is (= :designed (:at (p/of :brian id))))
+          (is (= :design-predates-fabric (:at (p/of :brian id))))
           (add! :retraction {:format :retraction :retracts {:seq b}
                              :because "a second summing path exists"
                              :evidence ["src/b.clj:9"]})
@@ -328,19 +353,6 @@
           (add! :baseline (assoc a-baseline :area "a different area"))
           (is (= :baselined (:at (p/of :brian id)))))))))
 
-(deftest only-proceed-counts-as-a-decision
-  (with-tmp
-    (fn [_]
-      (let [[id add!] (ledger)]
-        (intent! add!)
-        (let [b (add! :baseline a-baseline)
-              _ (add! :baseline-review {:format :baseline-review :verdict :sufficient
-                                        :baseline-seq b :reason "holds"})
-              d (add! :design (a-design b))]
-          (add! :design-decision (a-decision d :recut))
-          (is (= :designed (:at (p/of :brian id)))
-              "a round that sent the record back is not a decision to build it"))))))
-
 ;; ── Terminals and refusal ───────────────────────────────────────────────────
 
 (deftest terminal-positions-name-no-next-action
@@ -469,7 +481,6 @@
             (is (= :premise-retracted (:at r)))
             (is (false? (:decided? (:standing (:read r))))
                 "standing withdrew the grant; the projection did not have to know how")))))))
-
 
 (deftest stage-of-places-a-kind-or-refuses
   ;; Still load-bearing: deciding whether work moved on past a halt is asking
@@ -853,11 +864,11 @@
                                                :design {:seq d}})
             (add! :pr-opened {:format :pr-opened :url "u" :title "t" :design {:seq d}})
             (let [r (p/of :brian id)]
-              (is (= :design-decided (:at r))
+              (is (= :design-predates-fabric (:at r))
                   "a draft PR does not stand in for the clearance nobody wrote")
-              (is (= {:stage :clear-design :mode :mechanical}
+              (is (= {:stage :design :mode :authoring}
                      (select-keys (:next r) [:stage :mode]))
-                  "and what is owed is the clearance, never a person's grant"))))))))
+                  "and what is owed is the design envisioned again, never a person's grant"))))))))
 
 (deftest the-halts-and-terminals-above-the-trail-are-never-clamped
   ;; The clamp reaches the four record-trail clauses and stops. A closed
@@ -869,7 +880,7 @@
       (let [[id add!] (ledger)
             [_ _] (cleared-and-implemented! add!)]
         (add! :design (a-design 2))            ; undecided: the clamp bites
-        (is (= :designed (:at (p/of :brian id))) "clamped while open")
+        (is (= :design-predates-fabric (:at (p/of :brian id))) "clamped while open")
         (ws/close! :brian id :done)
         (is (= :shipped (:at (p/of :brian id)))
             "and closure still outranks it")))))
@@ -1042,7 +1053,7 @@
                                   :baseline-seq b :reason "holds"})
           (let [d (add! :design (a-design b))]
             (add! :design-decision (a-decision d :proceed))
-            (is (= :design-decided (:at (p/of :brian id)))
+            (is (= :design-predates-fabric (:at (p/of :brian id)))
                 "decided, and still at the gate until something clears it")
             (clear! id d)
             (let [r (p/of :brian id)]
@@ -1461,7 +1472,7 @@
             (is (= :design (:stage (:next r))))
             (is (nil? (:layers r)) "the first generation's layers are not this one's progress"))
           (let [d2 (add! :design (assoc marked :supersedes {:seq d1 :why "re-cut"}))]
-            (is (= :designed (:at (p/of :brian id))))
+            (is (= :design-predates-fabric (:at (p/of :brian id))))
             (decide-and-clear! add! d2)
             (is (= :design-cleared (:at (p/of :brian id)))
                 "and its own clearance, not the first generation's, lets it be built")))))))
@@ -1577,7 +1588,6 @@
 (defn- a-review [status]
   {:format :review-report :status status :base "main" :base-rev nil :rounds 1 :fix-attempts 0
    :defects-settled 0 :findings-remaining 0 :report-path "r.edn"})
-
 
 (defn- placed-after-review
   "Where workstream `id` of a project landing by `landing` stands after a review of `status` over

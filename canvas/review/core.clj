@@ -159,10 +159,6 @@
      change is in it. The directory is often gone after the run; the revision is what remains."
     {:signature [:=> [:catn [:report ReviewReport] [:code-cwd Path] [:tree [:maybe :map]]]
                  ReviewReport]})
-  (Operation with-working-copy
-    "The report carrying what a record run found of its judged tree's working copy as it started —
-     stale and healed, or stale and left for a person — or unchanged when it was not stale."
-    {:signature [:=> [:catn [:report ReviewReport] [:healing [:maybe :map]]] ReviewReport]})
   (Operation with-subject
     "The report naming what a record run set out to judge, and what stood beside it on the ledger
      as it began — or unchanged when the run had none to name."
@@ -408,72 +404,9 @@
     {:signature [:=> [:catn] [:vector :string]]}))
 
 (Module review-retreat
-  "What a superseding record gave up, and what it grew.
-
-   A round that replaces a record can quietly drop what the previous one claimed; naming the
-   retreat is what makes that a decision rather than an erasure."
-  (Operation baseline-retreats
-    "What a superseding baseline no longer claims. `:withdrawn` names the claims removed on purpose,
-     each with its reason; one the new record no longer makes is reported once, as a withdrawal
-     carrying that reason, and not again as the count and evidence that left with it. `:findings`
-     are the round's judge findings: a citation re-pointed onto a finding's evidence is not evidence
-     lost, and a retreat at a claim a finding named is marked as asked for and linked to it, so a
-     narrowing the judge asked for reads apart from one nobody asked for — a dropped citation only
-     when the finding's stated repair asks for less or it names the place dropped. A claim, module or shape
-     kept by id that commits to less in place is reported as narrowed; the shape under the id
-     `shape`, and asked for also by a finding at a claim its new text names as `[id]`."
-    {:signature [:=> [:catn [:prev :map] [:curr :map]
-                            [:withdrawn [:? [:maybe [:map-of :string :string]]]]
-                            [:findings [:? [:maybe [:sequential :map]]]]] :any]})
-  (Operation counterexamples
-    "A falsifier cut into the counterexamples it names — the one reading of a :falsified-by that
-     both the judge's refuted-by clauses and a narrowing's lost disjunct are counted in, so a ruling
-     and a retreat are never made on a fragment the other does not see. Cut at sentences,
-     semicolons and a comma-led `, or` that no trailing qualifier spans; never at a bare `or`."
-    {:signature [:=> [:catn [:falsified-by [:maybe :string]]] [:vector :string]]})
-  (Operation claim-ids "The ids of a baseline's claims as the retreats read them."
-    {:signature [:=> [:catn [:b :map]] [:set :string]]})
-  (Operation design-retreats
-    "What a superseding design no longer claims, including a claim, element or shape kept by id
-     that commits to less in place, and an id taken off its baseline citation's :breaks. `:findings`
-     are the decision round's: a retreat at an id one named, or on a field a broken check judges, is
-     marked as asked for; the shape is asked for under the id `shape`, and by a finding at a claim
-     its new text names as `[id]`."
-    {:signature [:=> [:catn [:prev :map] [:curr :map]
-                            [:findings [:? [:maybe [:sequential :map]]]]] :any]})
-  (Operation widened
-    "The named claims that a superseding baseline or design states more broadly, which is no
-     retreat: a spent claim given none of what its amender was offered, or a claim edited between
-     runs that no reading has tested."
-    {:signature [:=> [:catn [:kind [:enum :baseline :design]] [:prev :map] [:curr :map]
-                            [:ids [:maybe [:sequential :string]]]]
-                 [:vector :map]]})
-  (Operation growth "The prose fields, claims and elements that grew past checking since the record as authored."
-    {:signature [:=> [:catn [:as-authored :map] [:curr :map]] :any]})
-  (Operation growth-summary "The growth, in a line."
-    {:signature [:=> [:catn [:growth :any]] :string]})
-  (Operation declared
-    "The narrowings an amender stated only as a reason for a subject it put in question, whose text
-     the superseding record changed, and no retreat already reports — counted with that reason, so a
-     narrowing the text hides is not lost, and a question that names another claim's narrowing is
-     not read as one."
-    {:signature [:=> [:catn [:kind [:enum :baseline :design]] [:prev :map] [:curr :map]
-                            [:stale-because [:maybe [:map-of :string :string]]]
-                            [:retreats [:maybe [:sequential :map]]]]
-                 [:vector :map]]})
-  (Operation attributed
-    "The retreats marked asked for by the finding the amender's sweep filed their subject under —
-     amended for it, or put in question by it with a reason — and linked to that finding, so a
-     knock-on repair reads apart from a narrowing nobody asked for."
-    {:signature [:=> [:catn [:retreats [:maybe [:sequential :map]]]
-                            [:findings [:maybe [:sequential :map]]]
-                            [:swept [:maybe [:sequential :map]]]
-                            [:stale-because [:maybe [:map-of :string :string]]]]
-                 [:vector :map]]})
-  (Operation retreat-class
-    "Which of four a retreat is: relocated, requested by a finding, declared by the amender, or
-     unasked — the only one a headline calls a weakening."
-    {:signature [:=> [:catn [:r :map]] :keyword]})
+  "How the retreats a retired record round recorded on its report are read back: classed,
+   counted and shown by the run renderer and the loop analysis. Nothing measures a retreat any
+   more."
   (Operation classes "How many retreats are of each class."
     {:signature [:=> [:catn [:retreats [:maybe [:sequential :map]]]] [:map-of :keyword :int]]})
   (Operation unasked "The retreats of the unasked class."
@@ -486,9 +419,7 @@
      claims stated more broadly."
     {:signature [:=> [:catn [:by-hand :map]] :string]})
   (Operation line "One retreat as a line, marked with its class when it is not unasked."
-    {:signature [:=> [:catn [:r :map]] :string]})
-  (Operation summary "One line per retreat."
-    {:signature [:=> [:catn [:retreats :any]] :string]}))
+    {:signature [:=> [:catn [:r :map]] :string]}))
 
 (Module review-render
   "The live display and its final frame."
@@ -556,10 +487,6 @@
   (Operation read-report "The report a loop's stream in the core folds to, or nothing when it holds
     none."
     {:signature [:=> [:catn [:loop-key :string]] [:maybe :map]]})
-  (Operation run-report "The report the run a ledger entry names folds to — its own loop stream's,
-    or, for a baseline re-survey run inside a design review, its own re-survey records on that
-    review's stream, folded alone — or nothing when the core holds none."
-    {:signature [:=> [:catn [:project :any] [:ref :map]] [:maybe :map]] :delegates [read-report]})
   (Operation nested-report
     "A run nested in another review, found by its id alone: the run it ran inside and its own
     events there folded alone, or nothing when no loop holds it."
@@ -584,24 +511,6 @@
   (Operation with-live-display "Run a body under the live display, or plainly."
     {:signature [:=> [:catn [:opts :map]] :any]
      :delegates [plain? emit-fn with-live-frame recording-interruption]}))
-
-(Module review-replay
-  "Recorded record loops replayed through the engine as it stands, to see where today's stopping
-   rules would have ended them. It hides where a recorded loop's rounds are read from and how they
-   are driven back through the round loop."
-  (Operation replay-recent!
-    "The replay of every record loop run in the last `days` days."
-    {:signature [:=> [:catn [:days :int]] [:vector :map]]})
-  (Operation diverged?
-    "Whether today's engine would have ended a run before its recorded end."
-    {:signature [:=> [:catn [:r :map]] :boolean]})
-  (Operation replay
-    "Drive the round loop over one record run's recorded rounds: what was recorded beside what
-     today's engine replays, or nothing for a report with no judged round."
-    {:signature [:=> [:catn [:run :map]] [:maybe :map]]})
-  (Operation replay-line
-    "One divergence as a line."
-    {:signature [:=> [:catn [:r :map]] :string]}))
 
 (Module review-loop
   "The generic round loop: run the pipeline, judge, repeat until it converges or the cap is hit.

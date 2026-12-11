@@ -7,14 +7,11 @@
             [canvas.coordinator.lane.drive :as drive]
             [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.record.seats :as coordinator-record-seats]
-            [canvas.coordinator.record.session :as session]
             [canvas.coordinator.record.standing :as standing]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.report.model :as model]
             [canvas.review.merge :as merge]
-            [canvas.review.passes :as passes]
-            [canvas.review.record :as record]
             [canvas.session.briefing :as briefing]
             [canvas.session.lifecycle :as lifecycle]
             [canvas.session.provisioning :as provisioning]
@@ -56,10 +53,6 @@
 (Claim tension-state-derived
   "A :tension names the seat raising it, the seat or the conductor it is addressed to, and the element or claim ids at issue; to whom one is addressed, and which addressees are accepted, is [conductor-addressed-by-role]'s. It is open until an :accord from the addressee that reading gives it, or a :withdrawal from its raiser, cites it; whether it is open is derived, never stored. Who wrote a :tension, :accord or :withdrawal is stamped, not stated: they are appended only through the occupancy lane's record!, which takes the writer from the session it runs in — a seat's occupant as its seat, the conductor as the conductor — and the generic appends refuse these kinds."
   {:evidence "round" :reads [coordinator-record-seats/record-seats report/coordinator-report] :kind "guarantee" :source "judged"})
-
-(Claim undeclared-stratum-escalates
-  "In a project that declares a design, a design round over a design naming a stratum canvas does not declare escalates it as undeclared before any judge launches, whether or not any claim carries an :about."
-  {:evidence "round" :owner record/review-record :reads [record/review-record] :kind "guarantee" :source "judged"})
 
 (Claim unseated-workstreams-unchanged
   "A workstream whose ledger holds no :generation, :recut or :tension entry and whose designs mark no generation-defining element is read, checked and placed as it was before this change, except for its whole seat and conductor ([seats-of-a-generation], [resident-conductor]) and for what this design changes deliberately for every workstream: which design governs is the one record-status reading; in a project that declares a design, a design round escalates an undeclared stratum instead of dropping it; the review loop refuses a layer naming a stratum the governing design does not; and its sessions share one runtime."

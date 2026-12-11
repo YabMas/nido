@@ -5,7 +5,6 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.agent :refer [coordinator-agent]]
             [canvas.coordinator.record.activity :refer [record-activity]]
-            [canvas.coordinator.record.trend :refer [record-trend]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.view.activity :refer [view-activity]]
             [canvas.coordinator.view.runs :refer [view-runs]]
@@ -13,10 +12,9 @@
             [canvas.core.domain :refer [core-domain]]
             [canvas.core.feed :refer [core-feed]]
             [canvas.core.store :refer [core-store]]
-            [canvas.review.core :refer [review-frontend review-reconcile review-replay]]
+            [canvas.review.core :refer [review-frontend review-reconcile]]
             [canvas.review.tree :refer [review-tree]]
-            [canvas.tasks.nido-review :refer [nido-review]]
-            [canvas.tasks.nido-runs :refer [nido-runs]]))
+            [canvas.tasks.nido-review :refer [nido-review]]))
 
 (Claim review-claim-in-core
   "A workstream's review claim is a fact of its core state, decided by the core's one writer: at most one unexpired claim at a time; a taker whose kind and target equal the holder's is answered with the holder's run-id; any other taker is refused; a claim not renewed before its lease ends no longer holds. A test against a core store opened in a temporary directory has two concurrent callers take one workstream's claim and finds one granted and the other answered with its run-id or refused."
@@ -41,10 +39,6 @@
 (Claim row-label-from-core
   "A row's working label and round progress come from the workstream's review claim and its loop stream's newest progress record, and the row is recomputed when the core's position for either moves or the holding claim's lease ends; no run-directory file, and no mtime of the workstream directory, its runs/ directory or a run directory, enters it."
   {:evidence "round" :reads [view-activity coordinator-work] :kind "guarantee" :source "judged"})
-
-(Claim history-read-from-core
-  "What a loop did is read back from its loop stream in the core by every reader of it: the runs list, runs:show, trend, replay, prompt-shape's variants, the record judge's account of the earlier runs it continues, amend:append's reading of a stopped loop, the diff loop's reading of the last review's layers, the analysis hand-off's test that a loop left something to analyse, the dashboard's review detail, a joined or attaching caller's reading of the holder's terminal status, and probe's choice of a past loop's target; once the old loops are imported, nothing but that one-time import reads run.edn or report.json, and neither a harness skill nor a line nido prints points a reader at a report.json."
-  {:evidence "round" :reads [view-runs nido-runs review-frontend record-trend review-replay] :kind "guarantee" :source "judged"})
 
 (Claim old-loops-imported
   "Every loop run directory that held a report.json before the switch, whose recorded worktree belongs to a registered project, is imported once, in one commit, as an ended loop stream of that project carrying its report's kind, status, rounds and end time. It names the workstream whose ledger cites the run, and names none where no ledger does: the import is the only opener of a loop stream that names no workstream, and a new loop that resolves none is refused. Importing again adds nothing."

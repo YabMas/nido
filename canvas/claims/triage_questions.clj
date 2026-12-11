@@ -8,7 +8,6 @@
             [canvas.coordinator.report :refer [accepted-answers blocker-parts coordinator-report parse-event triage-questions validate-event]]
             [canvas.coordinator.report.ask :refer [Ask ask report-ask]]
             [canvas.coordinator.work :refer [apply! gate-actions gates resolve-gate! workstream]]
-            [canvas.tasks.nido-review :refer [parked-blocker]]
             [canvas.ui.surface :refer [needs-fragment ui-components-ask ui-server workstream-pane]]))
 
 (Claim questions-write-shape

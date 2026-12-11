@@ -44,7 +44,7 @@
    :intent-stated     "Intent stated"
    :baselined          "Baseline written"
    :designed          "Design written"
-   :design-decided    "Decision made"
+   :design-predates-fabric "Design to envision again"
    :design-cleared    "Cleared"
    :design-approved   "Approved"
    :implemented       "Implemented"

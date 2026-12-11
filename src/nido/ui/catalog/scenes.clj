@@ -82,7 +82,7 @@
 (def ^:private positions
   "Every position the pipeline can place a workstream at, in pipeline order. The scene over this
    is the one a person reads when they are judging the WORDS rather than the layout."
-  [:intake :intent-stated :baselined :designed :design-decided :design-cleared
+  [:intake :intent-stated :baselined :designed :design-predates-fabric :design-cleared
    :design-approved :implementing :implemented :reviewed :triage-awaiting :awaiting-gate
    :published :shipped :findings-open :blocked :premise-retracted :design-retracted
    :intent-retracted :design-invalidated :goal-superseded :survey-predates-merge :unplaceable])

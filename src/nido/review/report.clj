@@ -65,16 +65,6 @@
     (seq tree) (assoc-in [:target :tree] tree)))
 
 (defn ^{:malli/schema [:=> [:cat :ReviewReport [:maybe :map]] :ReviewReport]}
-  with-working-copy
-  "`report` carrying what a record run found of its judged tree's working copy as it started —
-   `nido.review.tree/heal-stale!`'s answer, under `[:target :stale-working-copy]` — or unchanged
-   when it was not stale. A stale copy left unhealed is why every round after it banks nothing, and
-   the report is where the run's analysis reads that."
-  [report healing]
-  (cond-> report
-    healing (assoc-in [:target :stale-working-copy] healing)))
-
-(defn ^{:malli/schema [:=> [:cat :ReviewReport [:maybe :map]] :ReviewReport]}
   with-subject
   "`report` naming what a record run set out to judge, under `[:target :subject]` —
    `nido.review.record/subject-at-start`'s answer — or unchanged when the run had none to name.
@@ -1926,7 +1916,6 @@
            usage-limit (assoc :usage-limit usage-limit)
            verdict     (assoc :verdict verdict))))
 
-
 (defn- first-sentence
   "`text`'s first sentence, trimmed, at most 240 characters — the whole text when it has no sentence
    break."
@@ -2057,5 +2046,4 @@
     (assoc report :deviations
            (cond-> {:owed (vec owed) :stamped (vec stamped)}
              because (assoc :because because)))))
-
 

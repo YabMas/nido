@@ -7,7 +7,6 @@
             [canvas.coordinator.lane.drive :refer [intake-kind lane-pipeline of status]]
             [canvas.coordinator.lane.github-issue-intake :refer [on-assignment!]]
             [canvas.coordinator.lane.notion-sync :refer [lane-notion-sync]]
-            [canvas.coordinator.record.activity :refer [read-live]]
             [canvas.coordinator.record.records :refer [record-records]]
             [canvas.coordinator.record.session :refer [record-session]]
             [canvas.coordinator.record.standing :refer [open-findings]]

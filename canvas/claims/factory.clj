@@ -14,9 +14,6 @@
             [canvas.core.job :as job]
             [canvas.platform.launch :as launch]
             [canvas.coordinator.view.machine :as machine]
-            [canvas.review.passes :as passes]
-            [canvas.review.record :as review-record]
-            [canvas.tasks.nido-review :as nido-review]
             [canvas.core.reconcile :as reconcile]
             [canvas.core.turn :as turn]
             [canvas.metrology.sample :as sample]
@@ -79,10 +76,6 @@
 (Claim max-in-flight-at-dispatch
   "A trigger's :max-in-flight is the capacity of that trigger's in-flight resource, a unit of which the UnitOfWork a fire opens holds from its first Job's admission until that UnitOfWork ends, except while its active Job is Held, when the unit is released and taken again as that Job resumes, Starved where none is free; so for every trigger a fire past the cap is Starved at dispatch and kept waiting, never turned away, and the trigger's waiting fires are admitted without being fired again, in the order they arrived, as units of its in-flight resource free."
   {:evidence "round" :reads [triggers/record-triggers buffer/core-buffer] :kind "guarantee" :source "judged"})
-
-(Claim judges-are-child-jobs
-  "A review loop runs as a Job — the Job that started it, or, for a review a person runs by hand in no Job, a review Job its verb opens through job-client under the Owner it names and runs the loop as that Job's Attempt — and its judges, wardens, fixers and amenders are Jobs owned by that review's own Job, so the core admits, counts, accounts for and reaps them like any other Job."
-  {:evidence "round" :reads [passes/review-launch passes/review-stages review-record/review-record passes/review-verdict nido-review/nido-review agent/coordinator-agent] :kind "guarantee" :source "judged"})
 
 (Claim host-protections-kept
   "The host protections the landed claims in canvas/claims/core_oom.clj and canvas/claims/run_scopes.clj state hold over the Enclosure and its drivers rather than over a core run and platform-process placement, kernel-enforced only where the systemd driver encloses [darwin-is-honest]; of them, a run's owner read back from its scope's name and a detached service outliving its run's cancel are retired. A Job's Attempt is an allocation of its own in an Enclosure of its own, even when the Job is opened from inside another Job's allocation, and a helper process it starts runs in that Enclosure [nested-work-runs-on-its-allocation]."
@@ -183,7 +176,6 @@
 (Claim operator-enclosure
   "On a machine that holds a clutch, what the factory starts or calls outside any Job's or Session's Enclosure — a bounded call the core, intake, dashboard or a person's verb makes (the desk among them), a process one of them starts through start-owned!, an upgrade's rebuild or decode, a project-wide Postgres cluster Sessions share — runs in one Enclosure owned by the :operator Owner its clutch's core store records when it is first opened, its clutch's operator Enclosure or, for a project-wide cluster, a :session Enclosure of its own [service-jobs]. The composition-root processes themselves — the core, intake and dashboard services and a verb's own process — are the factory's own and are not placed in it: each stays in the unit its service manager runs it in [core-stop-takes-its-leftovers] [ranks-order-the-host-oom], and what is measured and controlled is what flows through and is driven by them. The verb a person types to set up a clutch is exempt from that Owner and may run before that store exists: while no operator is recorded its calls, and the store-opening process it starts, run in the operator Enclosure it names before that Owner is recorded, and once the store has recorded it, every later call and start is owned as above. On a machine that holds no clutch the desk runs in no Enclosure [desk-owned-by-its-lifetime]."
   {:evidence "round" :reads [enclosure/platform-enclosure job/Owner launch/platform-launch] :kind "guarantee" :source "judged"})
-
 
 (Claim budget-counts-admitted-time
   "A Job's :budget runs only while the Job is admitted — from the commit time of each event admitting it to that of the event that Holds or ends it, summed — so time it spends Pending, Starved or Held spends none of it; that wait is bounded only by a schedule-to-start its JobType declares, and is recorded as queue-ms, starved-ms and held-ms on its AccountingRow. A Job is admitted only after the event opening it under its Owner is committed, and an Attempt's start-to-close counts from the Attempt's start, committed through the recorder port before its process begins; a core or launcher that restarts arms each clock again from those committed times, and no clock is counted from a launcher's own reading of the time or from a process's first output."

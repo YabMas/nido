@@ -92,12 +92,6 @@
   (str (fs/path (nido-root) "review-trees")))
 
 (defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
-  run-trees-dir
-  "One review run's reading trees: its own at `tree`, and those of the re-surveys run inside it."
-  [run-id]
-  (str (fs/path (review-trees-dir) run-id)))
-
-(defn ^{:malli/schema [:=> [:cat :RunId] :Path]}
   run-status-path [run-id]
   (str (fs/path (run-dir run-id) "_run-status.edn")))
 

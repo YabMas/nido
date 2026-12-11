@@ -47,16 +47,6 @@
      since — standing's answer, read by the surface; nothing on the arc routes on it."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]
      :delegates [workstream/latest-entry standing/of-baseline]})
-  (Operation design-decided?
-    "Whether a decision round let the governing design PROCEED — the current span's, never an
-     earlier generation's.
-
-     Standing's answer, `standing/proceeding?`, never re-derived: a round that answered
-     `:recut` or `:amend` over any check but the advisory one judged the record rather than
-     whether to build it. Public because the gate asks it too: a grant offered on any decision
-     at all is a one-click approval of the design its own round sent back."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]
-     :delegates [standing/governing-design standing/proceeding?]})
   (Operation implementation-review-passed?
     "Whether the newest review over the implementation written after the newest restart passed,
      with nothing built since — what makes a workstream a release candidate once its QA passes or

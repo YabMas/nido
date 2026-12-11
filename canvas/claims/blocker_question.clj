@@ -4,12 +4,10 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :as drive]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.report.ask :as ask]
             [canvas.coordinator.work :as work]
-            [canvas.ui.surface :as surface]
-            [canvas.tasks.nido-workstream :as nido-workstream]))
+            [canvas.ui.surface :as surface]))
 
 (Claim one-question-per-blocker
   "A :blocker asks either one question, in :needs with its top-level :options, or two or more, in :questions — each {:id \"qN\" :question :context? :recommendation? :options?}, ids q1, q2… in order — and never both. validate-event holds every question on write to one trimmed line of at most 240 characters ending in '?', refusing the blocker with the first question that fails named, and holds each question's :options to 2..cap branches, none of them approving a design (:approves-design)."

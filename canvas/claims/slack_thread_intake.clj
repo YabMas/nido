@@ -4,14 +4,10 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.source.core :as source]
             [canvas.coordinator.source.slack-events :as events]
             [canvas.integration.slack :as slack]
-            [canvas.coordinator.lane.drive :as drive]
             [canvas.coordinator.work :as work]
-            [canvas.coordinator.report :as report]
-            [canvas.coordinator.lane.work :as lane]
-            ))
+            [canvas.coordinator.report :as report]))
 
 (Claim owl-anywhere-the-bot-is
   "The :slack-events source's config names no channel: it emits for a reaction of its :emoji on any message — top-level or reply — in any conversation whose events reach the bot, and it never joins a conversation or invites itself."

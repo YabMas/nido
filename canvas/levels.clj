@@ -77,7 +77,6 @@
             [canvas.platform.test-slot :as platform-test-slot]
             [canvas.review.core :as review-core]
             [canvas.review.passes :as review-passes]
-            [canvas.review.record :as review-record]
             [canvas.review.tree :as review-tree]
             [canvas.session.briefing :as session-briefing]
             [canvas.session.chat :as session-chat]
@@ -184,8 +183,7 @@
             platform-test-slot/platform-test-slot
             review-core/payload review-core/review-prompts review-core/review-report
             review-passes/build-prompt review-passes/read-stance
-            review-record/answered review-record/design-decision! review-record/design-prompt review-record/reconcile-asks review-record/review-record review-record/run-figures
-            review-tree/reap-ended! review-tree/with-reading!
+            review-tree/reap-ended!
             session-briefing/session-launcher
             session-chat/publish! session-chat/reset! session-chat/session-chat
             session-commit-gate/commit-msg-hook session-commit-gate/session-commit-gate

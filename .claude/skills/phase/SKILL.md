@@ -339,8 +339,9 @@ holds it. Two things make that survivable, and both are cheap:
 
 ### Starting a phased change
 
-1. `/design` §4 — the `:baseline`, before you decide anything.
-2. The `:design` record, with `:phases`, `:holds` on every invariant, and every
+1. `/design` §2 — affirm what the design already says about your scope, before
+   you decide anything.
+2. The `:design` record (`/design` §4), with `:phases`, `:holds` on every invariant, and every
    seam naming its closure. The append validates and rejects a malformed record
    with an explain dump; it also refuses a seam naming a phase that is not in
    the plan.

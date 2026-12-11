@@ -1840,7 +1840,6 @@
    [:pre-intent DesignVisionRead]
    [:legacy     DesignVisionLegacy]])
 
-
 (def ImplementationPlan
   "LEGACY — superseded by DesignVision (:design). Kept registered so ledgers
    written before the cutover still read + render as typed events; nothing emits
@@ -3203,16 +3202,6 @@
   [record]
   (if (contains? record :strata) strata-derivations derivations))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:vector :keyword]]}
-  design-checks
-  "The checks a design decision rules on: its era's `derivations-of`, and `:data-shaped`.
-
-   :data-shaped is a design's alone. A baseline is sufficient when the derivations can be made
-   against it, and asking it to record the area's data shape as well would reopen every baseline
-   to land a check that judges what only a design introduces."
-  [design]
-  (conj (derivations-of design) :data-shaped))
-
 (def BlockedFinding
   "A gap in a baseline, named by the derivation it blocks.
 
@@ -3742,7 +3731,7 @@
                 ;; it re-poses, so the next reading is held to each one (`questions-carried`).
                 ;; :repeats names the question of an earlier ask, by its entry and id, that a person
                 ;; has already granted or answered and this one asks again.
-                ;; A question a design judge posed (`posed-question-problems`) is :text one sentence
+                ;; A question a design judge posed (in the retired design rounds) is :text one sentence
                 ;; stating the decision, :context what answering it needs, and :options its branches,
                 ;; the one its derivation supports marked; :posed says a judge posed it under that
                 ;; rule, which a question carried from anywhere else — an amend stage's line, a held
@@ -4384,7 +4373,6 @@
    [:recovery string?]
    [:by       [:enum :person]]
    [:note     {:optional true} string?]])
-
 
 ;; ── Status changes a person or nido decides, recorded where status reads them ──
 ;;
@@ -5124,7 +5112,6 @@
     :slice-rebased :misfit :misfit-answered :slice-cleared :residue :residue-disposed
     :exit-observed :start-refused :autonomy-granted :autonomy-revoked :landing-granted})
 
-
 (def Generation
   "A person opening a new generation of the workstream's design from a :recut.
 
@@ -5392,8 +5379,7 @@
   prose-choice?
   "Whether `question`, asked with the branches `options`, is a choice written as prose: it offers no
    branch, yet its words enumerate two or more (`prose-option-markers`). The one rule
-   `enforce-blocker-options` holds a blocker's question to on write, and `posed-question-problems`
-   a design judge's posed question."
+   `enforce-blocker-options` holds a blocker's question to on write."
   [question options]
   (and (empty? options) (>= (count (prose-option-markers question)) 2)))
 
@@ -5456,85 +5442,6 @@
   [q]
   (let [t (str/trim (str q))]
     (and (not (str/includes? t "\n")) (<= (count t) needs-max) (str/ends-with? t "?"))))
-
-(def ^:private ledger-coordinates
-  "Each way words can cite the ledger by coordinate rather than say what they mean, as
-   [pattern what-it-names]: an entry or seq by number, a question by its chain id (q1, 31.q2), a
-   review run by its id, a round by number. A person reads none of these: what they name is on
-   the record for tooling (a blocker's :design-ask), and the person knows the work, not the
-   ledger's numbering."
-  [[#"(?i)\b(?:entry|entries|seq)\s*#?\d+" "a ledger entry"]
-   [#"(?i)(?<![\w-])(?:\d+\.)?q\d+\b" "a question id"]
-   [#"(?i)\b[a-z]+-loop-[0-9a-f]{6,}" "a review run"]
-   [#"(?i)\bround\s+\d+" "a round"]])
-
-(def ^:private shown-words-repair
-  "What a part citing the ledger by coordinate is turned back to say instead — the one repair, in
-   `posed-question-problems`' instruction and in `shown-words-rule` alike."
-  "say what it refers to in the work's own terms — quote what a person wrote, name what a claim commits to")
-
-(def shown-words-rule
-  "THE one instruction on how a judge words what a person is shown, read off the rule
-   `shown-problems` enforces (`ledger-coordinates`) so it cannot ask for what that rule refuses.
-   Every prompt builder and output schema that tells a judge how to word a question, its context,
-   its branches or a summary says it in these words and no others of its own: three rounds of one
-   review each found another hand-written sentence asking a judge to name an entry the parse then
-   turned back."
-  (let [names (map #(str/replace-first (second %) #"^an? " "") ledger-coordinates)]
-    (str "No part of what a person is shown may cite the ledger by coordinate — no "
-         (str/join ", " (butlast names)) " or " (last names)
-         " by its number or id: " shown-words-repair
-         ". The person reads the work, not the ledger's numbering.")))
-
-(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
-  shown-problems
-  "What in `text`, words a person is shown, cites the ledger by coordinate (`ledger-coordinates`)
-   — each as what it names and the words that name it. Empty when it cites none. The one rule
-   for what shown words may not carry, applied wherever they are posed: a design judge's
-   question, its context and its branches (`posed-question-problems`), and a design's :summary a
-   stop shows."
-  [text]
-  (into [] (mapcat (fn [[pat what]]
-                     (map #(str what " (\"" (if (string? %) % (first %)) "\")")
-                          (distinct (re-seq pat (str text))))))
-        ledger-coordinates))
-
-(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
-  posed-question-problems
-  "What is wrong with a posed question `q` — {:text :context? :options?}, the parts a design judge
-   poses a question in — each as the instruction that fixes it: every rule a blocker's question is
-   held to on write (`validate-event` :blocker) — a :text that is not one question
-   (`one-question?`), branches that are not 2 to `authoring-branch-cap` of them or not each a
-   `BlockerOption`, and a choice enumerated in prose with no branches (`prose-choice?`) — plus a
-   branch with no label or summary, and any part citing the ledger by coordinate
-   (`shown-problems`). Empty when a stop may ask it as posed."
-  [{:keys [text context options]}]
-  (let [n      (count options)
-        parts  (concat [["the question" text] ["its context" context]]
-                       (mapcat (fn [{:keys [label summary consequence]}]
-                                 [["a branch's label" label] ["a branch's summary" summary]
-                                  ["a branch's consequence" consequence]])
-                               options))]
-    (cond-> []
-      (not (one-question? text))
-      (conj (str "the question is not one question — one sentence of at most " needs-max
-                 " characters ending in '?', stating the decision; move what supports it to its context"))
-      (and (pos? n) (not (<= 2 n authoring-branch-cap)))
-      (conj (str "it offers " n " branch(es) — a question with branches offers 2 to " authoring-branch-cap
-                 ", and one with genuinely open answers offers none"))
-      (some #(or (str/blank? (str (:label %))) (str/blank? (str (:summary %)))) options)
-      (conj "a branch has no label or no summary — the label is the answer in a few words, the summary what taking it means")
-      (not-every? #(m/validate BlockerOption %) options)
-      (conj "a branch is not a branch — each is {label, summary, consequence?, recommended?}, every part a string but recommended")
-      (prose-choice? text options)
-      (conj (str "the question enumerates its branches in prose — put each in options (2 to "
-                 authoring-branch-cap "), each a label, a summary and its consequence, and leave the question itself"))
-      :always
-      (into (keep (fn [[part words]]
-                    (when-let [ps (seq (shown-problems words))]
-                      (str part " cites the ledger by coordinate — " (str/join ", " ps)
-                           " — " shown-words-repair " instead"))))
-            parts))))
 
 (defn- questions-problems
   "What is wrong with a body's :questions, each as the instruction that fixes it: ids out of

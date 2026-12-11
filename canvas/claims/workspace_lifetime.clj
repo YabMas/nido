@@ -5,7 +5,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.review.tree :refer [reap-ended!]]
-            [canvas.session.misc :refer [forget-dangling-everywhere! forget-dangling-workspaces!]]))
+            [canvas.session.misc :refer [forget-dangling-workspaces!]]))
 
 (Claim live-run-tree-is-kept
   "reap-ended! leaves the tree of a run whose report says running, or that has no readable report, registered and on disk."

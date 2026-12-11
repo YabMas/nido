@@ -23,7 +23,7 @@ jq '{status, rounds: .summary.rounds, target, machinery}' artifacts/loop-report.
 bb nido:workstream:show :project <reviewed-project> :ws-id <reviewed-ws-id>
 ```
 
-The report holds every round's phases. A **diff run** has `review` (per-layer findings), `warden` (`:decision`, per-finding `:rulings` with `:handle` — the cross-round identity), and `fix` (`:fixes`, plus `:declined`, `:rolled-back`, `:launch-failed`, `:unattempted`). A **record run** (`baseline-loop-…`/`design-loop-…`) has `judge` and `amend`; its report lists only the broken checks, so count from `bb nido:review:figures :project <p> :run-id <run-id>` and quote it. Stderr is in `*-round-N.err.log` (the whole story of a `:review-failed`); each agent's transcript is in its own `*.log`.
+The report holds every round's phases. A **diff run** has `review` (per-layer findings), `warden` (`:decision`, per-finding `:rulings` with `:handle` — the cross-round identity), and `fix` (`:fixes`, plus `:declined`, `:rolled-back`, `:launch-failed`, `:unattempted`). Stderr is in `*-round-N.err.log` (the whole story of a `:review-failed`); each agent's transcript is in its own `*.log`.
 
 ## 2. Build the arc
 
@@ -32,7 +32,6 @@ One table: **every finding (or check/claim) against every round** — reported w
 - **Shape.** Converging (each round less), flat (running without closing), or rising (fixes creating work).
 - **Routing.** reported on X → attributed to Y → fixed on Y → re-reviewed → answered. A finding that keeps travelling is circling.
 - **Termination.** Was the status the right one? A `:converged` because the judge went quiet, or a `:stalled`/`:no-progress` while real work remained, is the loop stopping on the wrong signal. Past ~5 rounds, say what kept it going.
-- **Record runs.** A claim refuted again after every rewording, by new counterexamples each time, is one no wording settles. A weakening (`:retreats`) without a reason the judge gave is a retreat, even on a run that cleared.
 
 ## 3. Read the machinery at the revision that ran
 
@@ -55,7 +54,7 @@ The files: `loop.clj` (termination), `stages.clj` (diff stages, `apply-rulings`,
 
 ## 5. Propose only what the evidence carries
 
-Before proposing, check whether this run is the pattern: `bb nido:review:figures :project <p>` (no run id) and `bb nido:review:trend`. A `:proposal`:
+Before proposing, check whether this run is the pattern: `bb nido:review:trend`. A `:proposal`:
 
 - names the **class** of defect and the **rule, branch or prompt section it removes or subsumes** — not only what it adds;
 - says how often the behaviour is seen across runs (once is a hypothesis: observe it, propose nothing);

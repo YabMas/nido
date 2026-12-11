@@ -63,7 +63,7 @@ from the interfaces of the layers below it — not by the size of the pieces.
 cost: §3's collapse means no layer survives in the merged history. The levels
 survive, because they are in the code, and the code lands whole whichever way it
 was cut — so a cut that misreads them costs only the reading it was drawn for,
-and a concern about the cut alone never blocks a design round or a review. The
+and a concern about the cut alone never blocks the Design stage or a review. The
 shipping doctrine's *The words, and which boundaries survive a landing* is where
 that rule and the four boundary words are stated; this section is it applied to
 the vertical cut.

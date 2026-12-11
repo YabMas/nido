@@ -10,14 +10,11 @@
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
-   [nido.coordinator.record.state :as cstate]
    [nido.coordinator.view.activity :as act]
    [nido.test.claims :as claims]
    [nido.platform.core :as core]
    [nido.review.frontend :as frontend]
-   [nido.review.record :as record]
    [nido.review.stages :as stages]
-   [nido.review.tree :as tree]
    [tasks.nido-review :as review]))
 
 (use-fixtures :each
@@ -37,53 +34,12 @@
 (def their {:kind :diff-review :run-id "review-7" :pid 4242
             :started-at "2026-09-03T10:00:00Z"})
 
-(deftest a-refusal-says-what-is-running-not-that-something-is
-  (let [msg (review/refusal-lines {:kind :design-round} their nil)]
-    (testing "names the activity in words rather than printing a keyword"
-      (is (str/includes? msg "a branch review"))
-      (is (str/includes? msg "a design round"))
-      (is (not (str/includes? msg ":diff-review"))))
-    (testing "carries what the reader needs next: the report, and the pid they
-              would have to end — ending a run is theirs to decide"
-      (is (str/includes? msg "bb nido:runs:show review-7 :json true"))
-      (is (str/includes? msg "4242"))
-      (is (str/includes? msg "kill 4242")))
-    (testing "says WHY, so the refusal is not just a locked door"
-      (is (str/includes? msg "same tree")))))
-
 (deftest an-unknown-kind-still-produces-a-usable-refusal
   (testing "a claim written by a newer nido must not make an older one print
             nothing useful"
     (let [msg (review/refusal-lines {:kind :diff-review}
                                     (assoc their :kind :some-new-round) nil)]
       (is (str/includes? msg "some-new-round")))))
-
-(deftest a-refusal-does-not-tell-anyone-to-kill-the-coordinator
-  (testing "a mechanical round runs INSIDE the daemon, which hosts every other
-            workstream it drives — `kill` there ends all of them, so the pid
-            stays display and the instruction goes"
-    (let [msg (review/refusal-lines {:kind :diff-review}
-                                    (assoc their :kind :baseline-round) 4242)]
-      (is (not (str/includes? msg "kill")))
-      (is (str/includes? msg "coordinator daemon"))
-      (is (str/includes? msg "wait for this one to finish"))
-      (is (str/includes? msg "4242") "the pid is still shown; it is what it names that changed"))
-    (testing "and the same round run by hand is an ordinary process to end"
-      (is (str/includes? (review/refusal-lines {:kind :diff-review}
-                                               (assoc their :kind :baseline-round) 9999)
-                         "kill 4242")))))
-
-(deftest the-same-round-of-a-different-record-is-refused-not-joined
-  (testing "a baseline round names WHICH baseline. Joining one that is verifying
-            another entry watches it finish and reports a verification of the
-            entry nobody verified"
-    (let [msg (review/refusal-lines {:kind :baseline-round :target {:seq 7 :code-cwd nil}}
-                                    (assoc their :kind :baseline-round
-                                           :target {:seq 4 :code-cwd nil})
-                                    nil)]
-      (is (str/includes? msg "seq 4"))
-      (is (str/includes? msg "seq 7"))
-      (is (str/includes? msg "one tree cannot answer both")))))
 
 (deftest claiming-runs-the-body-when-nothing-holds-it
   (let [ran (atom false)]
@@ -150,37 +106,10 @@
           "written when the progress moves, not on every event"))
     (is (nil? (act/observe :nido "ws-1")) "and once the claim is let go no row says it runs")))
 
-(deftest the-claim-vocabulary-covers-every-record-loop
-  (testing "a loop whose claim nobody enumerated must fail loudly rather than
-            write a kind no surface can render"
-    (is (every? activity/kinds (vals @#'review/record-loop-kinds)))
-    (is (= #{"baseline" "design"} (set (keys @#'review/record-loop-kinds))))))
-
 (deftest every-claim-kind-has-a-label
   (testing "a kind with no label would print as a raw keyword at the one moment
             a person is being told why their command did not run"
     (is (= activity/kinds (set (keys @#'review/kind-labels))))))
-
-(deftest a-join-paints-the-frame-the-holder-is-painting
-  (testing "a record round is painted by the record frame, and a join happens
-            only when the two kinds agree — so the frame the caller would have
-            drawn for itself is the holder's own. Through the diff review's
-            frame a baseline round is headed `base nil` and says nothing about
-            its verdict."
-    (let [captured (atom nil)
-          joined   (atom nil)
-          mine     (fn [_report _now] "the record frame")]
-      (with-redefs [frontend/follow! (fn [opts] (reset! captured opts) :detached)]
-        (with-out-str
-          (reset! joined (review/join-or-refuse! {:kind :baseline-round :render-fn mine}
-                                                 (assoc their :kind :baseline-round)
-                                                 :nido "ws-1")))
-        (is (= :detached @joined))
-        (is (= "the record frame" ((:render-fn @captured) {} nil))))
-      (testing "and a caller with no frame of its own leaves follow! its default"
-        (with-redefs [frontend/follow! (fn [opts] (reset! captured opts) :detached)]
-          (with-out-str (review/join-or-refuse! {:kind :diff-review} their :nido "ws-1")))
-        (is (not (contains? @captured :render-fn)))))))
 
 (deftest a-joiner-follows-the-holders-stream-until-it-ends
   (testing "a holder that dies leaves its stream unended and its claim to lapse; the joiner
@@ -269,30 +198,6 @@
                                         :nido "ws-1")))
           (is (= :detached @joined)))))))
 
-(deftest a-round-of-a-different-record-is-refused-rather-than-followed
-  (testing "kind alone is not the same work: a baseline round verifying entry 4
-            is not the round somebody asked for on entry 7"
-    (let [followed (atom false)
-          err      (java.io.StringWriter.)
-          res      (with-redefs [frontend/follow! (fn [_] (reset! followed true) :detached)]
-                     (binding [*err* err]
-                       (review/join-or-refuse!
-                        {:kind :baseline-round :target {:seq 7 :code-cwd nil}}
-                        (assoc their :kind :baseline-round :target {:seq 4 :code-cwd nil})
-                        :nido "ws-1")))]
-      (is (= :refused res))
-      (is (false? @followed) "nothing was joined")
-      (is (str/includes? (str err) "seq 4")))
-    (testing "and the same target IS joined"
-      (with-redefs [frontend/follow! (constantly :detached)]
-        (let [joined (atom nil)]
-          (with-out-str
-            (reset! joined (review/join-or-refuse!
-                            {:kind :baseline-round :target {:seq 7 :code-cwd nil}}
-                            (assoc their :kind :baseline-round :target {:seq 7 :code-cwd nil})
-                            :nido "ws-1")))
-          (is (= :detached @joined) "followed; its report says nothing else"))))))
-
 (deftest a-finished-runs-status-never-becomes-this-invocations-answer
   (testing "the holder is the one the core named when it refused this take, so its verdict is
             this invocation's answer even when another run holds the claim once following stops"
@@ -320,117 +225,7 @@
                                               mine :nido "ws-8"))))
       (is (= :converged @res)))))
 
-(deftest a-record-round-publishes-the-tree-it-actually-judges
-  (testing "a round given its own worktree and one reading the worktree in place do
-            identical work, so they publish one target and the second joins"
-    (let [captured (atom [])]
-      (with-redefs [review/claiming (fn [opts _f] (swap! captured conj (:target opts)) :stopped)
-                    tree/reading    (fn [_ _ wt _] {:dir wt})]
-        (#'review/record-loop-cmd*
-         {:kind "baseline" :pipeline [] :finding-key identity}
-         {:cwd "/wt" :code-cwd nil})
-        (#'review/record-loop-cmd*
-         {:kind "baseline" :pipeline [] :finding-key identity}
-         {:cwd "/wt" :code-cwd "/wt"}))
-      (is (= 2 (count @captured)))
-      (is (apply = @captured) "identical work must publish an identical target")))
-  (testing "a produced tree is published as its reading, never as the fresh directory
-            each run produces it in"
-    (let [captured (atom nil)]
-      (with-redefs [review/claiming (fn [opts _f] (reset! captured (:target opts)) :stopped)
-                    tree/reading    (fn [_ _ _ _] {:rev "abc" :overlay [] :ahead 3})]
-        (with-out-str
-          (#'review/record-loop-cmd*
-           {:kind "baseline" :pipeline [] :finding-key identity}
-           {:cwd "/wt" :seq 4})))
-      (is (= {:seq 4 :tree {:rev "abc" :overlay []}} @captured)))))
-
-(deftest a-round-given-no-tree-reads-the-one-its-kind-asks-for
-  ;; The whole point of the default: what the pipeline is handed is the reading's
-  ;; directory, the kind decides the reading, and a tree the caller names goes
-  ;; through untouched — re-survey included, which is why it travels separately.
-  (let [asked (atom []) handed (atom [])]
-    (with-redefs [review/claiming    (fn [_ f] (f))
-                  tree/reading       (fn [kind _ _ _] (swap! asked conj kind) {:rev "abc" :overlay []})
-                  tree/with-reading! (fn [_ reading _ _ f] (f (or (:dir reading) "/produced")))
-                  review/record-loop-body (fn [opts] (swap! handed conj (select-keys opts [:code-cwd :survey-cwd])) :ok)]
-      (with-out-str
-        (#'review/record-loop-cmd* {:kind "design" :pipeline [] :finding-key identity} {:cwd "/wt"})
-        (#'review/record-loop-cmd* {:kind "baseline" :pipeline [] :finding-key identity} {:cwd "/wt"})
-        (#'review/record-loop-cmd* {:kind "design" :pipeline [] :finding-key identity}
-                                   {:cwd "/wt" :code-cwd "/named"})))
-    (is (= [:design :baseline] @asked) "a named tree asks for no reading")
-    (is (= [{:code-cwd "/produced" :survey-cwd nil}
-            {:code-cwd "/produced" :survey-cwd nil}
-            {:code-cwd "/named" :survey-cwd "/named"}]
-           @handed))))
-
-(deftest a-record-judge-reads-a-tree-whose-parent-holds-no-earlier-round
-  ;; The judge's cwd is the produced tree, and its parent is the first directory it lists: were the
-  ;; tree inside the run directory, every earlier round's prompt and answer would sit beside it,
-  ;; and a second judge reading its peer's verdict is no independent reading.
-  (let [dir (atom nil) run-id (atom nil)]
-    (with-redefs [review/claiming    (fn [_ f] (f))
-                  tree/reading       (fn [_ _ _ _] {:rev "abc" :overlay []})
-                  tree/with-reading! (fn [_ _ id d _] (reset! run-id id) (reset! dir d) :ok)]
-      (with-out-str
-        (#'review/record-loop-cmd* {:kind "design" :pipeline [] :finding-key identity} {:cwd "/wt"})))
-    (let [run    (str (cstate/run-dir @run-id))
-          parent (str (fs/parent @dir))]
-      (is (some? @dir))
-      (is (not (str/starts-with? (str @dir) (str run "/"))) "the tree is not inside the run directory")
-      (is (not (str/starts-with? (str run "/") (str parent "/")))
-          "nor is its parent the run directory or any directory holding it"))))
-
-(deftest a-round-whose-record-names-a-revision-jj-cannot-produce-launches-nothing
-  ;; The record's revision is what the round reads, so one jj cannot produce is a refusal: no
-  ;; claim, no tree, no judge — and never the fork point in its place.
-  (let [read-at (atom nil) claimed (atom false) body (atom false)]
-    (with-redefs [record/surveyed-revision (fn [_ kind _] (when (= :baseline kind) "0123456789abcdef"))
-                  tree/reading (fn [kind p wt rev]
-                                 (reset! read-at rev)
-                                 {:refused (str "the record's surveyed revision " rev " cannot be read"
-                                                " — pass :code-cwd to judge a named directory")})
-                  review/claiming (fn [_ f] (reset! claimed true) (f))
-                  review/record-loop-body (fn [_] (reset! body true) :ok)]
-      (let [out (with-out-str
-                  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"refused: the record's surveyed revision"
-                                        (#'review/record-loop-cmd* {:kind "baseline" :pipeline [] :finding-key identity}
-                                                                   {:cwd "/wt"}))))]
-        (is (str/includes? out ":code-cwd") "the round says how to judge a named directory instead"))
-      (is (= "0123456789abcdef" @read-at) "the reading was asked for the record's own revision")
-      (is (false? @claimed) "no claim is taken")
-      (is (false? @body) "and no round runs"))))
-
 ;; ── A verb that runs a stage the ledger did not choose ──────────────────────
-
-(deftest a-verb-that-agrees-with-the-position-says-nothing
-  (with-redefs [stages/project+ws-from-cwd (constantly [:brian "ws-1"])
-                pipeline/of (constantly {:at :designed
-                                         :next {:stage :decide-design
-                                                :mode :mechanical}})]
-    (is (nil? (review/off-position-line "/w" :design-round)))))
-
-(deftest a-baseline-round-is-no-stage-so-it-disagrees-with-nothing
-  (with-redefs [stages/project+ws-from-cwd (constantly [:brian "ws-1"])
-                pipeline/of (constantly {:at :design-decided
-                                         :next {:stage :approve-design :mode :human}})]
-    (is (nil? (review/off-position-line "/w" :baseline-round))
-        "a survey is checked on demand; no position ever owes one")))
-
-(deftest a-verb-that-disagrees-names-both-stages-and-runs-anyway
-  ;; A line, never a refusal: every legitimate use of these verbs is a person
-  ;; who knows the position and means something else — an older :seq, another
-  ;; :code-cwd. Refusing would take the override away where it is most wanted.
-  (with-redefs [stages/project+ws-from-cwd (constantly [:brian "ws-1"])
-                pipeline/of (constantly {:at :design-decided
-                                         :next {:stage :approve-design
-                                                :mode :human}})]
-    (let [line (review/off-position-line "/w" :design-round)]
-      (is (some? line))
-      (is (str/includes? line "approve-design") "what is owed")
-      (is (str/includes? line "decide-design") "and what was asked for")
-      (is (str/includes? line "bb nido:attach") "and the door that would not have guessed"))))
 
 (deftest a-run-outside-a-workstream-has-nothing-to-disagree-with
   (with-redefs [stages/project+ws-from-cwd (constantly nil)]
@@ -440,16 +235,6 @@
   (with-redefs [stages/project+ws-from-cwd (constantly [:brian "ws-1"])
                 pipeline/of (constantly {:at :shipped :next nil})]
     (is (nil? (review/off-position-line "/w" :diff-review)))))
-
-(deftest a-joiner-answers-the-holders-status-from-its-stream
-  (let [k (records/open-loop! :nido "holder-run" {:ws "nido/ws-1" :kind :design-round :target {:seq 3}})]
-    (records/end-loop! k :sufficient "t1")
-    (let [out (with-out-str
-                (is (= :sufficient
-                       (review/join-or-refuse! {:kind :design-round :target {:seq 3}}
-                                               {:run-id "holder-run" :kind :design-round :target {:seq 3}}
-                                               :nido "ws-1"))))]
-      (is (str/includes? out "ended sufficient")))))
 
 (deftest a-loop-that-threw-before-finishing-leaves-its-stream-for-settlement
   (let [ra (frontend/report-atom {:run-id "review-threw" :status "running" :rounds []})]

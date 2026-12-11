@@ -138,10 +138,6 @@
     "The derivations a baseline or design is judged by, read off the record: `stratified` in place
      of `decomposable` for one that names its strata, and the set it was written under otherwise."
     {:signature [:=> [:catn [:record [:maybe :map]]] [:vector :keyword]]})
-  (Operation design-checks
-    "The checks a design decision rules on: its era's derivations, and the data-shaped check —
-     a design's alone, never a baseline's, and advisory while it is new."
-    {:signature [:=> [:catn [:design [:maybe :map]]] [:vector :keyword]]})
   (Operation entry-payload
     "For a ledger append: given an entry `kind` and raw `content`, the [extension payload] pair
      to write. A registered kind parses and validates; an unregistered one is markdown."
@@ -202,22 +198,10 @@
      what a blocker's :needs and each of its :questions is held to on write, and what a design
      run's stop holds each question it would put to the person to."
     {:signature [:=> [:catn [:q :any]] :boolean]})
-  (Operation shown-problems
-    "What in `text`, words a person is shown, cites the ledger by coordinate — an entry, a question
-     id, a review run, a round — each as what it names and the words naming it. The one rule for
-     what shown words may not carry, applied wherever they are posed."
-    {:signature [:=> [:catn [:text :any]] [:vector :string]]})
-  (Operation posed-question-problems
-    "What is wrong with a question a design judge posed in its parts — {:text :context? :options?}
-     — each as the instruction that fixes it: a question a blocker would refuse, branches outside
-     two to the authoring cap, and any part citing the ledger by coordinate. Empty when a stop may
-     ask it as posed."
-    {:signature [:=> [:catn [:q :any]] [:vector :string]]
-     :delegates [one-question? shown-problems prose-choice?]})
   (Operation prose-choice?
     "Whether a question, asked with the branches it offers, is a choice written as prose: it offers
      no branch, yet its words enumerate two or more ('Option A … Option B', '(a) … (b)'). The one
-     rule a blocker's question is held to on write and a design judge's posed question at parse."
+     rule a blocker's question is held to on write."
     {:signature [:=> [:catn [:question :any] [:options [:maybe [:sequential :map]]]] :boolean]})
   (Operation writer->text
     "Who wrote an entry, a Writer, in words: its seat, the conductor, a session, or a person."

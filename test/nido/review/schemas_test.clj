@@ -10,9 +10,7 @@
    [clojure.test :refer [deftest is testing]]))
 
 (def ^:private schemas
-  ["review/findings_schema.json"
-   "review/baseline_review_schema.json"
-   "review/design_decision_schema.json"])
+  ["review/findings_schema.json"])
 
 (defn- object-nodes
   "Every object node in the schema tree that declares :properties."

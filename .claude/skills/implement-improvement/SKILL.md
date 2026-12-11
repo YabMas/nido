@@ -43,7 +43,7 @@ bb nido:test
 bb nido:land:check
 ```
 
-**A change to when a loop stops** — `nido.review.loop`, or a branch setting `:control :stop`/`:escalate` or a terminal `:status` in `nido.review.record`/`stages` — runs `bb nido:review:replay` at main and at your tip; quote both. A run your tip cuts short that converged as recorded needs a sentence on why it should have stopped.
+**A change to when a loop stops** — `nido.review.loop`, or a branch setting `:control :stop`/`:escalate` or a terminal `:status` in `stages` — says which recorded runs your tip would have ended sooner. A run your tip cuts short that converged as recorded needs a sentence on why it should have stopped.
 
 Red because of you: fix and re-run. Red on main already (check with `jj new main`): halt —
 

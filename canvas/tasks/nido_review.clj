@@ -15,7 +15,7 @@
             [fukan.common.typing.malli]))
 
 (Module nido-review
-  "bb-task entrypoints for the three judgment loops — over a baseline record,"
+  "bb-task entrypoints for the diff review loop, and for what reads review loops afterwards."
   (Operation exit-code
     "CLI exit code for a terminal review status. review-failed is the only"
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
@@ -40,10 +40,6 @@
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
   (Operation queue-analysis!
     "Queue this run for nido-side analysis. Best-effort, for the same reason"
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
-  (Operation queue-record-analysis!
-    "Queue a finished baseline or design run for analysis through the gate a diff run passes, with
-     how many of its rounds launched a judge and what it amended, gave up and argued."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
   (Operation analysis-backfill*
     "Offer for analysis, again, every loop that terminated since an instant and is held analysed
@@ -161,51 +157,6 @@
      called inside a Job, or for a dry run."
     {:signature [:=> [:catn [:task :string] [:args [:sequential :any]] [:run fn?]] :any]
      :delegates [agent/launch!]})
-  (Operation baseline-cmd*
-    "Verify a baseline against the code, and keep correcting it until the code stops refuting it.
-     `:seq` names WHICH baseline; the newest by default."
-    {:signature [:=> [:catn [:opts :map]] :any]})
-  (Operation design-cmd*
-    "Decide, against the latest design record, whether this should be executed —"
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
-  (Operation clear-cmd*
-    "Write the clearance a proceeding decision already on the ledger implies — the clear-design
-     stage, which re-runs no round."
-    {:signature [:=> [:catn [:opts :map]] :keyword]})
-  (Operation baseline-cmd
-    "The `baseline-cmd` entry point."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation design-cmd
-    "The `design-cmd` entry point."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation figures-cmd*
-    "Print what record runs' rounds did, derived from the ledger: one run's figures, or every
-     attributable run's summed per check and per derivation."
-    {:signature [:=> [:catn [:opts :map]] :any]})
-  (Operation figures-cmd
-    "The `figures-cmd` entry point."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation hot-areas-cmd*
-    "Print the hot areas of a workstream's newest design, each with its heat, its claims, how many
-     decisions refuted it in all and since its reset, and the step-backs carried out on it."
-    {:signature [:=> [:catn [:opts :map]] :any]})
-  (Operation hot-areas-cmd
-    "The `hot-areas-cmd` entry point."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation amend-check*
-    "Dry-run a record amender's answer file against the ledger: 0 when the append would take its
-     record, 1 with the refusal when it would not, 2 when there is no record to check."
-    {:signature [:=> [:catn [:opts :map]] :int]})
-  (Operation amend-check-cmd
-    "The `amend-check` entry point."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation amend-append-cmd*
-    "Append the answer an amend-touched-code stop set aside, verbatim, and run the round again from
-     it; refused when the ledger already holds a newer record of the kind."
-    {:signature [:=> [:catn [:opts :map]] :any]})
-  (Operation amend-append-cmd
-    "The `amend:append` entry point."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation run-context
     "What this run can and cannot reach, as {:has [..] :missing [..]}. A run outside a session
      silently loses the cache and the ledger; this is what says so before it starts."

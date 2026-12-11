@@ -1,8 +1,8 @@
 (ns nido.review.analysis-firing-test
   "From a review loop's termination to its analysis run's :review-analysis record, end to end.
 
-   Each of the three places that offer a terminated run — the diff loop's exit, a record loop's
-   exit, and the reconciler settling an orphan — is driven through its own command, with only the
+   Each of the places that offer a terminated run — the diff loop's exit and the reconciler
+   settling an orphan — is driven through its own command, with only the
    review engine stubbed. What they queue is claimed and dispatched by the intake host's own
    dispatch pass into the in-process core the suite runs against, each analysis run that opens
    records as its turn would (`run-record*`), and every terminated run must end up held analysed.
@@ -22,7 +22,6 @@
    [nido.review.loop :as rloop]
    [nido.review.reconcile :as reconcile]
    [nido.review.report :as report]
-   [nido.review.tree :as tree]
    [nido.session.lifecycle :as lifecycle]
    [nido.test.claims :as claims]
    [tasks.nido-review :as t]
@@ -45,7 +44,6 @@
       (with-redefs [core/nido-root          (constantly (str tmp))
                     t/no-yardstick          (constantly nil)
                     t/claimed-workstream    (constantly [:nido "ws-1"])
-                    tree/reading            (fn [_ _ cwd _] {:dir cwd})
                     lifecycle/session-from-cwd (constantly {:project :brian :session "fix-thing"})
                     ws/of-session           (constantly "ws-1")]
         (cstate/ensure-dirs!)
@@ -53,7 +51,7 @@
         (f))
       (finally (fs/delete-tree tmp)))))
 
-;; ── the three offering sites, each driven through its command ───────────────
+;; ── the offering sites, each driven through its command ───────────────
 
 (defn- end-a-diff-loop!
   "A diff loop run through `loop-cmd`, its engine ending :converged. Answers its run id."
@@ -61,23 +59,6 @@
   (let [id (atom nil)]
     (with-redefs [rloop/run-loop (fn [cfg] (reset! id (:run-id cfg)) {:status :converged :history []})]
       (with-out-str (t/loop-cmd ":cwd" "/w")))
-    @id))
-
-(defn- end-a-record-loop!
-  "A baseline loop run through `baseline-cmd`, its engine emitting one round whose judge was
-   launched and ending :sufficient. Answers its run id."
-  []
-  (let [id (atom nil)]
-    (with-redefs [rloop/run-loop
-                  (fn [{:keys [emit run-id cwd]}]
-                    (reset! id run-id)
-                    (emit {:event :run-started :run-id run-id :cwd cwd :at "2026-01-01T00:00:00Z"})
-                    (emit {:event :phase-started :iter 1 :phase :judge :at "2026-01-01T00:00:01Z"})
-                    (emit {:event :phase-finished :iter 1 :phase :judge :at "2026-01-01T00:00:02Z"
-                           :ctx {:record {:verdict :sufficient} :findings []}})
-                    (emit {:event :run-finalized :status :sufficient :ctx {} :at "2026-01-01T00:00:03Z"})
-                    {:status :sufficient})]
-      (with-out-str (t/baseline-cmd ":cwd" "/w")))
     @id))
 
 (defn- settle-an-orphan!
@@ -129,14 +110,14 @@
   (filter #(re-find #"^[^.].*\.edn$" (str (fs/file-name %))) (fs/list-dir (cstate/queue-dir))))
 
 (defn- terminate-all! []
-  [(end-a-diff-loop!) (end-a-record-loop!) (settle-an-orphan!)])
+  [(end-a-diff-loop!) (settle-an-orphan!)])
 
 (deftest every-terminated-loop-ends-held-analysed
   (in-tmp-home
    (fn []
      (let [ids (terminate-all!)]
        (is (every? some? ids))
-       (is (= 3 (count (pending-envelopes))) "each terminated run offered once")
+       (is (= 2 (count (pending-envelopes))) "each terminated run offered once")
        (dispatch-pass!)
        (is (empty? (pending-envelopes)))
        (is (empty? (queue/claimed)) "every envelope retired once its dispatch returned")
@@ -154,12 +135,12 @@
            (dispatch-pass!))
          (is (empty? (analysis-runs)))
          (is (empty? (pending-envelopes)))
-         (is (= 3 (count (queue/claimed))) "every fire stays claimed, none retired or dropped"))
+         (is (= 2 (count (queue/claimed))) "every fire stays claimed, none retired or dropped"))
        (testing "a later pass reaches it, and dispatches each claimed fire once more"
          (dispatch-pass!)
          (is (empty? (queue/claimed)))
-         (is (= 3 (count (analysis-runs))) "one analysis run per fire, none started twice")
+         (is (= 2 (count (analysis-runs))) "one analysis run per fire, none started twice")
          (dispatch-pass!)
-         (is (= 3 (count (analysis-runs))))
+         (is (= 2 (count (analysis-runs))))
          (record-each-analysis!)
          (is (= (set ids) (held-analysed))))))))

@@ -1,29 +1,11 @@
 ;; src/nido/review/tree.clj
 (ns nido.review.tree
-  "Which tree a record round reads when its caller names none, and producing it.
+  "The revision a survey describes, and the trees review runs read in jj workspaces of their own.
 
-   A record is ABOUT a revision, and the session worktree is not one. A baseline names the commit
-   it was surveyed at (`:surveyed-at`, stamped as it is appended — `surveyed-at` reads it), so its
-   round reads that commit: the area before the change for a first survey, the workstream's own
-   build for a survey written after it. A design adds its declaration to the tree its cited
-   baseline describes and no code, so it is read at that commit with the worktree's spec dirs laid
-   over it — the bare commit would not declare its subjects, and the worktree would show code the
-   design has not yet been decided on. A record naming no commit (written before records named
-   one, or derived at a fork) is read at the fork point of the worktree's @ with main, the same
-   commit a diff review measures the branch from, and the round warns that it is. A commit jj
-   cannot produce — the record's, or a fork point it cannot read — is refused: no other tree stands
-   in for it.
-
-   A baseline reads its commit from a jj workspace added for the length of the round and removed
-   after it, even when the worktree holds that very tree: the worktree is live, and a session
-   writing its fix there while the round reads would move the tree the round's identity is taken
-   over, unbanking confirmations of a revision that never moved. A design whose worktree differs
-   from its reading only in what it declares reads the worktree in place, because its amender
-   writes the declaration there and the next round must read that edit; otherwise it too reads a
-   produced workspace, and the declaration its kept amendments edit there is carried back to the
-   worktree (`nido.review.record`). It reads in place only while that holds: a round that finds
-   code there beside the declaration ends the run, and the run started again reads the produced
-   workspace (`nido.review.record`'s `:worktree-outgrew`)."
+   A baseline names the commit it was surveyed at (`:surveyed-at`, stamped as it is appended —
+   `surveyed-at` reads it). A tree a run produced as a jj workspace is removed once its run has
+   ended (`reap-ended!`), or by hand (`remove-reading!`); `heal-stale!` heals a working copy jj
+   refuses as stale when healing changes nothing."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
@@ -31,118 +13,11 @@
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.standing :as standing]
-   [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
-   [nido.design.check :as design]
    [nido.review.layers :as layers]
-   [nido.review.pass :as pass]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]
    [nido.platform.launch :as launch]))
-
-(def ^:private base
-  "What the fork point is taken with — the diff review's default base, so the tree a baseline
-   is judged against is the one the branch's review diffs from."
-  "main")
-
-(defn- changed-paths
-  "The paths @ changes relative to `rev` in `worktree`, or nil when jj will not say."
-  [worktree rev]
-  (let [{:keys [exit out]} (try (jj/jj! worktree "diff" "--name-only" "--from" rev "--to" "@")
-                                (catch Exception _ {:exit 1}))]
-    (when (zero? (long exit))
-      (vec (remove str/blank? (str/split-lines out))))))
-
-(defn- inside?
-  "Whether `path` lies under one of `dirs`, each relative to the worktree root."
-  [dirs path]
-  (some #(str/starts-with? path (str % "/")) dirs))
-
-(defn- unknown-rev
-  "Why jj in `worktree` cannot name commit `rev`, or nil when it can."
-  [worktree rev]
-  (let [{:keys [exit err]} (try (jj/jj! worktree "log" "-r" rev "--no-graph" "-T" "commit_id")
-                                (catch Exception e {:exit 1 :err (ex-message e)}))]
-    (when-not (zero? (long exit))
-      (let [err (str/trim (str err))]
-        (if (str/blank? err) "jj will not name it" err)))))
-
-(def ^:private refusal-remedy
-  " — jj cannot produce the tree this record describes; pass :code-cwd to judge a named directory")
-
-(defn ^{:malli/schema [:=> [:cat [:enum :baseline :design] [:maybe :ProjectName] :Path [:maybe :string]] :map]}
-  reading
-  "Where a `kind` round in `worktree` reads when it is given no tree. `surveyed-at` is the revision
-   the round's record describes — a baseline's, or a design's cited baseline's — or nil when it
-   names none, and then the fork point of the worktree's @ with main stands in for it:
-
-     {:dir <worktree>}                            a design whose worktree is already that tree
-     {:rev <commit> :overlay [dir …] :ahead n}     that revision, with those of the worktree's
-                                                   spec dirs laid over it; n paths of the
-                                                   worktree differ from what the round reads, or
-                                                   :unknown when jj would not diff them — a
-                                                   baseline's is produced even at n = 0
-     {:refused <why>}                              the record's revision jj cannot name, or —
-                                                   naming none — no fork point jj can read (a
-                                                   plain git checkout among them); no tree is
-                                                   read in its place
-
-   Either of the first two carries `:unrecorded true` when the record named no revision, so the
-   round can warn that the fork point is standing in for one. `:overlay` is empty for a baseline,
-   and the project's configured spec dirs for a design — whether or not the worktree's still hold
-   a declaration, since emptying them is a change the design round must read — and empty with no
-   project to ask. Reads jj, writes nothing, never throws."
-  [kind project worktree surveyed-at]
-  (let [rev (if surveyed-at
-              (if-let [why (unknown-rev worktree surveyed-at)]
-                (ex-info (str "the record's surveyed revision " surveyed-at " cannot be read (" why ")") {})
-                surveyed-at)
-              (try (pass/merge-base worktree base)
-                   (catch Exception e
-                     (ex-info (str "the record names no surveyed revision, and its fork point with "
-                                   base " could not be read (" (ex-message e) ")")
-                              {}))))]
-    (if (instance? Exception rev)
-      {:refused (str (ex-message rev) refusal-remedy)}
-      (let [overlay (if (and (= :design kind) project)
-                      (design/spec-dirs project)
-                      [])
-            ahead   (some->> (changed-paths worktree rev) (remove #(inside? overlay %)) count)]
-        (cond-> (cond
-                  ;; The revision is known, so a diff jj refuses cannot pick another tree: read
-                  ;; the revision, as a worktree that differs from it would be.
-                  (nil? ahead)                         {:rev rev :overlay overlay :ahead :unknown}
-                  (and (zero? ahead) (= :design kind)) {:dir worktree}
-                  :else                                {:rev rev :overlay overlay :ahead ahead})
-          (nil? surveyed-at) (assoc :unrecorded true))))))
-
-(def ^:private unrecorded-warning
-  (str "⚠ warning: the record names no surveyed revision, so it is judged at " base
-       "'s fork point — re-survey it if it describes another tree"))
-
-(defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
-  line
-  "What a round reading `plan` says about its tree before it launches anything, or nil when it
-   reads the worktree as it is and its record names its revision."
-  [{:keys [rev overlay ahead refused unrecorded]}]
-  (cond
-    refused
-    (str "refused: " refused)
-
-    rev
-    (str (when unrecorded (str unrecorded-warning "\n"))
-         "judging " (subs rev 0 (min 12 (count rev)))
-         (if unrecorded
-           (str ", this worktree's fork point with " base)
-           ", the revision the record was surveyed at")
-         (when (seq overlay) (str ", with the worktree's " (str/join ", " overlay) "/"))
-         " — " (if (= :unknown ahead)
-                 "jj would not say which paths here differ from it"
-                 (str ahead " path(s) here differ from it"))
-         ". Name :code-cwd to judge another tree.")
-
-    unrecorded
-    unrecorded-warning))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
   surveyed-at
@@ -209,23 +84,6 @@
                                " — append it from the session worktree it surveys, or write"
                                " :surveyed-at <commit> into the record")
                           {:refused :surveyed-at :cwd cwd :worktree worktree})))))))
-
-(defn ^{:malli/schema [:=> [:cat :map :Path] :map]}
-  stamp
-  "Which revision a round reading `plan` in `dir` judges, as `nido.coordinator.report/JudgedTree`
-   records it: the revision with its overlay and how far the worktree is ahead of it, or — when
-   the round reads a tree as it stands — the commit `dir`'s working copy is at, with why no fork
-   point could be read when that is why. Reads jj, or git, and never throws; a revision nothing
-   would name is left out rather than guessed."
-  [{:keys [rev overlay ahead unresolved]} dir]
-  (if rev
-    (cond-> {:rev rev}
-      (seq overlay) (assoc :overlay (vec overlay))
-      (some? ahead) (assoc :ahead ahead))
-    (let [at (surveyed-at dir)]
-      (cond-> {}
-        at         (assoc :rev at)
-        unresolved (assoc :unresolved unresolved)))))
 
 (defn- disk-against
   "How many files on disk in `dir` differ from commit `rev`'s tree, read without snapshotting (a
@@ -362,71 +220,6 @@
     (when (zero? (long exit))
       (boolean (some #{ws-name} (str/split-lines out))))))
 
-(defn- undo-failed-add!
-  "Clear what a `jj workspace add` that failed left behind. It can fail after registering the
-   workspace, and deleting the directory alone would leave the repo listing a workspace with no
-   directory — so a registered one is removed as a round's is. Where jj will not say whether it
-   was registered, or will not remove it, the directory stays for the same reason
-   `remove-workspace!` keeps it; the second case throws."
-  [worktree ws-name dir]
-  (case (registered? worktree ws-name)
-    true  (remove-workspace! worktree ws-name dir)
-    false (fs/delete-tree dir)
-    nil))
-
-(defn ^{:malli/schema [:=> [:cat :Path :map :string :Path [:=> [:cat :Path] :any]
-                            [:? [:map [:remove? {:optional true} :boolean]]]] :any]}
-  with-reading!
-  "Call `f` with the directory `plan` names, and answer what it answers.
-
-   A plan naming a directory is handed through. A plan naming a revision is produced first — a
-   jj workspace named `ws-name` at `dir`, checked out at the revision, with the worktree's
-   overlay dirs copied over the revision's. `dir` must not exist; its parent is created when
-   missing, because jj adds no workspace under a parent that does not exist and a round's tree
-   sits in a directory nothing has written yet. Throws when the workspace cannot be added,
-   before `f` is called: a round has no tree to fall back to that would not be the wrong one. A
-   plan that `reading` refused throws before `f` is called, naming why: no other tree stands in.
-
-   A loop's tree is left where it is when `f` returns or throws: it is read for the loop's run,
-   and goes only once that run's loop stream has ended and no claim names it (`reap-ended!`) —
-   the loop may still be inside its run, and a stopped one never gets back here. A caller that is
-   no loop's run, and so has no stream to be reaped by, passes `{:remove? true}`: the workspace
-   is then removed when `f` returns or throws, so the repo lists none of its after it, and a
-   removal that fails throws rather than answer as though it were gone — when `f` threw as well,
-   that failure rides on f's throw."
-  [worktree {:keys [rev overlay refused] :as plan} ws-name dir f & [{:keys [remove?]}]]
-  (cond
-    refused
-    (throw (ex-info (str "refused: " refused) {:refused refused}))
-
-    (not rev)
-    (f (:dir plan))
-
-    :else
-    (let [_ (fs/create-dirs (fs/parent (fs/absolutize dir)))
-          {:keys [exit err]} (jj/jj! worktree "workspace" "add" "--name" ws-name
-                                     "--revision" rev (str dir))]
-      (when-not (zero? (long exit))
-        (let [failure (ex-info (str "could not check out " rev " to judge against: " err)
-                               {:rev rev :dir (str dir) :err err})]
-          (try (undo-failed-add! worktree ws-name dir)
-               (catch Throwable removal (.addSuppressed failure removal)))
-          (throw failure)))
-      (let [answer (try
-                     (doseq [d overlay]
-                       (fs/delete-tree (fs/path dir d))
-                       (when (fs/directory? (fs/path worktree d))
-                         (fs/copy-tree (fs/path worktree d) (fs/path dir d))))
-                     (f (str dir))
-                     (catch Throwable t
-                       ;; A removal that fails too is carried on f's throw, not put in its place.
-                       (when remove?
-                         (try (remove-workspace! worktree ws-name dir)
-                              (catch Throwable removal (.addSuppressed t removal))))
-                       (throw t)))]
-        (when remove? (remove-workspace! worktree ws-name dir))
-        answer))))
-
 (defn- held-claims
   "The run ids of every review claim the core holds unexpired now, in any project's workstreams,
    and whether the claim set could not be read. A claim names its run whether or not its session
@@ -447,7 +240,7 @@
 (defn- claim-held?
   "Whether a run still holds a workstream's review claim: a held claim names `run-id`, or the
    claims could not be read, which fails safe as this run's. A record round holds the
-   claim around its `with-reading!`, so a run whose report is sealed can still be inside its
+   claim around its reading, so a run whose report is sealed can still be inside its
    function while the claim stands."
   [{:keys [run-ids unread?]} run-id]
   (or unread? (contains? run-ids run-id)))
@@ -456,16 +249,6 @@
   "The directory, in a design review's trees directory, holding the reading trees of the baseline
    re-surveys run inside it."
   "resurvey-trees")
-
-(defn ^{:malli/schema [:=> [:cat :Path :string] :Path]}
-  resurvey-tree
-  "Where re-survey `nested-id`, run inside the design review whose trees directory is `trees`,
-   has its reading tree produced: beside that review's own tree, since it reads for that run, so
-   the tree is reaped once that review's loop stream has ended and no claim names it
-   (`reap-ended!`). The workspace keeps the re-survey's own name, so it never collides with the
-   review's own tree."
-  [trees nested-id]
-  (fs/path trees resurvey-trees nested-id))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:map [:reaped [:sequential :string]]
                                          [:failed [:sequential [:tuple :string :string]]]]]}
@@ -476,7 +259,7 @@
    names reaped (a run's own tree is named for its run) and, for each one jj would not remove,
    why.
 
-   This is the one removal a loop's reading tree has: `with-reading!` leaves it in place, since
+   This is the one removal a loop's reading tree has: a run leaves it in place, since
    the loop may still be inside its run, and a stopped round never gets back there. Until it
    runs the tree stays on disk and stays registered, and every later jj operation in the repo
    carries it.
@@ -510,7 +293,7 @@
              (update acc :failed conj [ws-name (ex-message e)])))))
      {:reaped [] :failed []}
      ;; Each tree with the run it was read for, which is what decides whether it may go: a run's
-     ;; own, and each re-survey's inside it (`resurvey-tree`) — whose workspace is named for the
+     ;; own, and each re-survey's inside it, left by a retired design round — whose workspace is named for the
      ;; re-survey, and whose run is the design review's.
      (for [run  (sort runs)
            :let [run-id (str (fs/file-name run))

@@ -99,10 +99,12 @@
    ;; A person granted it, on a ledger from before every design was cleared by its own round:
    ;; nothing writes a grant now, and this position only reads the ones already written.
    :design-approved
-   ;; A round decided it and wrote the clearance it implies. ABOVE :design-decided because a
-   ;; decided design whose clearance is still unwritten has a write owed before it is built.
+   ;; A round decided it and wrote the clearance it implies.
    :design-cleared
-   :design-decided
+   ;; The governing design was written before designs were envisioned on the fabric and nothing
+   ;; cleared or granted it: nothing converges it now, so the workstream owes a fresh, envisioned
+   ;; :design superseding it. ABOVE :designed, which an older design would otherwise reach.
+   :design-predates-fabric
    :designed
    :baselined
    :intent-stated
@@ -346,7 +348,6 @@
    :rebaseline               :design
    :design                   :design
    :decide-design            :design
-   :clear-design             :design
    :implement                :implementation
    :review-implementation    :implementation
    :address-findings         :implementation
@@ -609,22 +610,6 @@
   (boolean (when-let [b (ws/latest-entry project ws-id :baseline)]
              (:verified? (standing/of-baseline project ws-id b)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
-  design-decided?
-  "True when a decision round let the governing design proceed.
-
-   Only a decision `standing/proceeding?` counts: :proceed, or one whose only broken
-   check is the advisory one, which the round itself treats as proceeding. A
-   round that answered :recut or :amend over any other check reached a judgement
-   about the record, not about whether to build it, and treating one as a
-   decision would advance a design its own round sent back.
-
-   PUBLIC because the surfaces ask it beside this module's placing of the arc, and
-   a second implementation would eventually answer differently."
-  [project ws-id]
-  (when-let [d (standing/governing-design project ws-id)]
-    (standing/proceeding? project ws-id (:seq d))))
-
 ;; ── The fold ────────────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:function [:=> [:cat :any] :boolean] [:=> [:cat :any :any] :boolean]]}
@@ -676,7 +661,7 @@
    record trail underneath them; then implementation backwards from published;
    then the record arc. Each clause names a fact that is true of the ledger, so
    a position is always answerable by pointing at an entry."
-  [{:keys [closed? closed-outcome findings-open? blocker-seq retraction ks decided? approved?
+  [{:keys [closed? closed-outcome findings-open? blocker-seq retraction ks design-envisioned? approved?
            cleared? re-entry trail-records layers triage-unaccepted? class-position
            merge-granted? review-passed? lands-pr? qa-state qa-product? establish-position
            refusal]}]
@@ -803,7 +788,9 @@
     ;; that cleared D1 and then appended a :challenges D2 straight to :implement
     ;; on a clearance that names neither it nor anything it stands on.
     cleared?                       :design-cleared
-    (and design-stands? decided?)  :design-decided
+    ;; An older design nothing cleared: converging reads only an envisioned one, so it is owed
+    ;; again in the shape the Design stage writes. A cleared or granted one is built as it stands.
+    (and design-stands? (contains? ks :design) (not design-envisioned?)) :design-predates-fabric
     (and design-stands? (contains? ks :design)) :designed
     ;; A survey written owes its design. No review of it stands between: the design round
     ;; checks the survey's claims the design rests on.
@@ -889,9 +876,8 @@
    :triage-awaiting   {:stage :accept-triage         :mode :human}
    :baselined         {:stage :design                :mode :authoring}
    :designed          {:stage :decide-design         :mode :mechanical}
-   ;; The decision proceeds and its clearance is still unwritten: a write owed, never a
-   ;; person's move. `of` re-runs the decision instead on a design no longer decidable.
-   :design-decided    {:stage :clear-design          :mode :mechanical}
+   ;; An older design nothing cleared: envisioned again, superseding it (`place`).
+   :design-predates-fabric {:stage :design           :mode :authoring}
    :design-approved   {:stage :implement             :mode :working-copy}
    :design-cleared    {:stage :implement             :mode :working-copy}
    :implementing      {:stage :implement             :mode :working-copy}
@@ -1027,15 +1013,6 @@
    stage — :premise-retracted a :rebaseline, :design-retracted a :design — and the action it
    chose is the retraction's, so it is not here."
   #{:goal-superseded :baselined :designed})
-
-(def ^:private redecide
-  "The next action at :design-decided for a design that no longer stands: the
-   decision round again, which reports what stops it and routes back there.
-
-   Not the clearance stage, :design-decided's own next action: a design that does
-   not stand owes no clearance, and a stage fired on one would find nothing to
-   write, every tick."
-  {:stage :decide-design :mode :mechanical})
 
 ;; ── What a finished stage means ─────────────────────────────────────────────
 
@@ -1498,8 +1475,9 @@
                          ;; as before, and only the landing (land:check) and a
                          ;; review's :already-cleared wait on confirmed premises.
                          :cleared?       (boolean (:buildable? st))
-                         ;; `design-decided?`'s answer, from the decision read above.
-                         :decided?       (some? decision)
+                         ;; Whether the governing design is in the shape the Design stage
+                         ;; writes, which is the only shape converging reads.
+                         :design-envisioned? (boolean (:envisioned design))
                          ;; Read only where something is landable: the grant matters nowhere else.
                          :merge-granted? (boolean (and (or (contains? ks :pr-opened) (contains? ks :review))
                                                        (some #(= :merge (:kind %))
@@ -1524,8 +1502,6 @@
           kind   (intake-kind whole (kinds whole))
           next-of (fn [p]
                     (cond
-                      ;; Not the clearance stage on a design that no longer stands.
-                      (and (= :design-decided p) (not (:decidable? st))) redecide
                       (= :landing-refused p) (refusal-next (:refusal facts))
                       :else (next-action p kind)))
           ;; What an amendment of the newest survey's goal still owes, carried beside the

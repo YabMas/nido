@@ -128,8 +128,8 @@ for the design — one bit, and it routes everything downstream:
 > is wrong?
 
 **This reading is provisional, and downstream knows it.** The impl session
-surveys the area properly and files a `:baseline` before it commits to anything
-(`/design` §4); its relation to that baseline is what settles the question. Your
+affirms what the design says about the area before it commits to anything
+(`/design` §2); what that design says is what settles the question. Your
 job is to give that survey a head start — the `:trail` and `:violated` that say
 where to look — not to pre-empt it. Being overturned is a normal outcome, and a
 frame confidently wrong is worse than `:unknown`.

@@ -20,8 +20,6 @@
             [canvas.review.merge :refer [review-merge]]
             [canvas.review.passes :refer [review-launch review-layers review-pass
                                           review-stages review-verdict]]
-            [canvas.review.record :refer [review-record]]
-            [canvas.review.settled :refer [review-settled]]
             [canvas.review.tree :refer [review-tree]]
             [canvas.core.domain :refer [core-domain]]
             [canvas.core.store :refer [core-store]]
@@ -116,28 +114,27 @@
    that stands in for it — with why none could be run.
 
    Two primitives side by side, neither written in the other, and one level because the programs
-   are written in both: a record round runs its rounds on the engine and judges through the
-   launch, and the diff review is run by the engine and judges through the launch."
+   are written in both: the diff review is run by the engine and judges through the launch, and
+   the design's converge verb judges through the launch."
   ;; job-client: the launch opens its reviewer as a Job owned by the review's Job and awaits it,
   ;; which job-launch alone cannot express — it starts Attempts already owned and admitted.
   {:provided-by [review-loop review-launch]
    :rests-on    [job-client job-launch]})
 
 (Stratum review-programs
-  "The review programs a task or the daemon runs: the diff review over a stack, the baseline and
-   design rounds, a forked unit's design merged back into its parent's, and a finished or orphaned
-   run settled. Nothing else in the review machinery is written in them."
+  "The review programs a task or the daemon runs: the diff review over a stack, a forked unit's
+   design merged back into its parent's, and a finished or orphaned run settled. Nothing else in the review machinery is written in them."
   {:provided-by [review-stages review-layers review-cache review-conformance review-prompts
-                 review-pass review-verdict review-record review-settled review-retreat
+                 review-pass review-verdict review-retreat
                  review-merge review-analysis review-reconcile review-tree]
    ;; job-client directly: the programs open their own agents — the warden, the fixer, the
    ;; amender and the verdict judge — as child Jobs of the review's Job, read a finished call's
-   ;; log and state their budgets in its vocabulary (stages.clj:4618,6796, record.clj:7577,
+   ;; log and state their budgets in its vocabulary (stages.clj:4618,6796,
    ;; verdict.clj:2027). None of those is what review-language offers, which is a reviewer over a
    ;; prompt and an answer schema; a fixer and an amender write, so neither is one.
    ;; job-launch directly: the programs read the tree they review — a stack's layers, a produced
    ;; tree, a settled run's revisions — through jj and git, each a bounded call in the program's
-   ;; own Enclosure (layers.clj, tree.clj, settled.clj). A bounded call is no Job, so job-client
+   ;; own Enclosure (layers.clj, tree.clj). A bounded call is no Job, so job-client
    ;; does not offer it; before the launcher took every start they made those calls themselves.
    :rests-on    [review-language job-client job-launch record-status ledger record-model record-vocabulary]})
 

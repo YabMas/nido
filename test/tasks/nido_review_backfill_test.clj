@@ -63,12 +63,7 @@
     (is (= {:state :skipped :reason [:gate :dry-run]}
            (select-keys (first (plan {:loops {run-a {:ended-ms 1 :report (assoc converged :status "dry-run")}}}))
                         [:state :reason]))
-        "a diff loop's report from before it recorded :launch says it was dry only by its status")
-    (is (= [:gate :no-judge-launched]
-           (:reason (first (plan {:loops {"baseline-loop-1" {:ended-ms 1
-                                                              :report {:status "sufficient" :ended-at "x"
-                                                                       :rounds [{:phases [{:phase "judge" :carried-from 3}]}]}}}}))))
-        "a record run that only carried an earlier verdict launched no judge")))
+        "a diff loop's report from before it recorded :launch says it was dry only by its status")))
 
 (deftest a-live-analysis-that-ended-unrecorded-is-backfilled-afresh
   (let [[d] (plan {:loops (loops run-a)
@@ -290,8 +285,8 @@
                                             {})})
                        client/entry-contents (fn [_ seqs] {:entries (select-keys texts seqs)})]
            (let [out (backfill!)]
-             (is (str/includes? (line-of out named) "the core holds no report of it")
-                 "named by a :design-decision entry alone, no stream of it: considered, and skipped")
+             (is (nil? (line-of out named))
+                 "a retired design round's run is not considered, whatever names it")
              (is (str/includes? (line-of out settled) "the core holds no report of it")
                  "an orphan the reconciler settled is named by its :review-settled entry")
              (is (str/includes? (line-of out old) "held by ledger gone/ws-1 entry 2")

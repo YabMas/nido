@@ -111,9 +111,6 @@
   (Operation review-trees-dir
     "Where every review run's reading trees live, outside every run's directory."
     {:signature [:=> [:catn ] Path]})
-  (Operation run-trees-dir
-    "One review run's reading trees."
-    {:signature [:=> [:catn [:run-id RunId]] Path]})
   (Operation run-status-path
     "The status file a skill writes inside a run, reporting its own phase."
     {:signature [:=> [:catn [:run-id RunId]] Path]})
