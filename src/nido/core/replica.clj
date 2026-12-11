@@ -251,6 +251,23 @@
     (traced! [:outside k] v)
     v))
 
+(defn ^{:malli/schema [:=> [:cat [:vector :any] :any] :any]} saw!
+  "Note in the trace that a `traced` call was handed `v` as the outside input `[kind & args]`,
+   rather than reading it there: `moved?` reads it again by its kind's reader and compares. For a
+   value a caller read once for many calls. Answers `v`; throws on a kind no reader was named for."
+  [[kind :as k] v]
+  (when-not (get @outside-readers kind)
+    (throw (ex-info "no reader is named for this outside input" {:kind kind})))
+  (traced! [:outside k] v)
+  v)
+
+(defn ^{:malli/schema [:=> [:cat :any fn?] :any]} once
+  "`(f)`, read once per view under `k` and answered as first read for the rest of it; outside a
+   view, read each time. Traces nothing: for an outside input many readers share, such as a
+   project's page facts, read by each one's reader."
+  [k f]
+  (read-outside [::once k] f))
+
 (defn ^{:malli/schema [:=> [:cat fn?] [:tuple :any :map]]} traced
   "[(f) reads]: what `f` answered, and what it read through the copy to answer it — every stream's
    key with the stamp it was read at (nil for one the core holds none of), every project read

@@ -551,7 +551,7 @@
   [f]
   (records/with-request-read f))
 
-(declare live-session-names replyable? held-project held-value winding-down* gates* board-stamp*)
+(declare live-session-names replyable? held-project held-value winding-down* gates*)
 
 (defn- band-of
   "The board band of an OPEN workstream, read off its ledger: :drained for a drain or a slice,
@@ -946,75 +946,36 @@
 (defn- dir-stamps
   "Last-modified millis of `dir` and of each of its subdirectories, in listing
    order; [0] when `dir` does not exist. java.io.File rather than babashka.fs:
-   this runs on every board tick, and per-entry Path wrapping was most of its
-   cost."
+   a refresh reads it for every row it reaches."
   [^java.io.File dir]
   (into [(.lastModified dir)]
         (keep #(when (.isDirectory ^java.io.File %) (.lastModified ^java.io.File %)))
         (.listFiles dir)))
 
-(defn- ws-files-stamp
-  "The workstream's own records, as `board-stamp` reads them: its ledger and identity as the
-   core holds them (`cws/ledger-stamp`), and its sessions/ and every session's. Directory mtimes
-   stand for the files in them, which every writer creates or renames into place. What runs
-   against it is the core's, never a file: its claim is in the ledger stamp's summary, and its
-   loop's position is `loop-stamps`'."
-  ([project ^java.io.File wd] (ws-files-stamp project wd (cws/ledger-stamp project (.getName wd))))
-  ([_project ^java.io.File wd ledger]
-   [ledger (dir-stamps (java.io.File. wd "sessions"))]))
+;; What a held row reads outside the core, each by a reader any process can call again
+;; (`replica/outside!`), so a row's trace says when it moved: its sessions/ and every session's —
+;; directory mtimes stand for the files in them, which every writer creates or renames into place —
+;; and its own page's Notion facts.
+(replica/outside! ::sessions-dir
+  (fn [project ws-id]
+    (dir-stamps (java.io.File. (str (cstate/workstream-dir project ws-id)) "sessions"))))
 
-(defn- loop-stamps
-  "Where every review loop of `project` that has not ended has got — its run id and record count —
-   and every claim the core holds there: what moves a row's working label and progress. A claim
-   ends by a commit, its release or its lapse. Nil when the core cannot answer, which the ledger
-   stamps beside it already say."
-  [project]
-  (try
-    (do
-      [(->> (records/loops project)
-            (remove (comp :closed? val))
-            (map (fn [[id sm]] [id (:record-count sm)]))
-            sort vec)
-       (->> (core-client/value! (core-client/summaries project) :summaries)
-            ;; a claim the core holds holds until it is released or lapses
-            (keep (fn [[k sm]] (when (:review-claim sm) [k true])))
-            sort vec)])
-    (catch Exception _ nil)))
+(replica/outside! ::page-facts
+  (fn [project page-id]
+    (get (replica/once [::project-page-facts project] #(notion-cache/project-page-facts project))
+         page-id)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
   board-stamp
-  "A value that changes whenever what `grouped` answers for `project` may have changed,
-   cheap enough to take on every board tick — so a board can skip a rebuild while it is equal.
-
-   While this process holds its rows (`hold!`) it is their version, which moves only when a
-   refresh changed a row: it reads no file, and a caller wanting the rows current makes the
-   refresh first (`refresh-list!`).
-
-   Otherwise it is read off the core and the disk: each workstream's ledger as the core holds
-   it, with its sessions' directory mtimes (`ws-files-stamp`), where each loop running there has
-   got and whether each claim's lease holds (`loop-stamps`), and
-   the session registry and the Notion page facts are compared as values, because their files
-   are rewritten on every poll whether or not anything changed. NOT covered, by construction: a
-   session port that stops answering, which the winding-down band reads; it touches no disk, so
-   a caller that must show it has to rebuild on a clock as well."
+  "A value that changes whenever what `grouped` answers for `project` may have changed, cheap
+   enough to take on every board tick — so a board can skip a rebuild while it is equal: the held
+   rows' version (`hold!`), which moves only when a refresh changed a row. It reads nothing; a
+   caller wanting the rows current makes the refresh first (`refresh-list!`). A process that holds
+   no rows gets a value equal to no other, and so rebuilds every time."
   [project]
   (if-let [p (held-project project)]
-    ;; Holding, the rows are what the board reads and only a refresh moves them, so their
-    ;; version is the stamp; no settled workstream is statted for it.
     [:held (:version p)]
-    (board-stamp* project)))
-
-(defn- board-stamp*
-  [project]
-  (let [ws-root (java.io.File. (str (cstate/workstreams-dir project)))]
-    ;; Membership is the core's, and so is each ledger's stamp: one request for every
-    ;; workstream's summary, whose newest seq stands for its ledger — so one the core holds with
-    ;; no directory is stamped too.
-    [(mapv (fn [[id ledger]] (ws-files-stamp project (java.io.File. ws-root ^String id) ledger))
-           (cws/ledger-stamps project))
-     (loop-stamps project)
-     (sstate/read-registry)
-     (notion-cache/project-page-facts project)]))
+    [:unheld (Object.)]))
 
 (defn- session-facet
   "One of the workstream's sessions (`cws/sessions`) as the pane lists it: the core's turns drive
@@ -2511,24 +2472,6 @@
 (declare owed-revivals)
 
 
-(defn- entry-stamp
-  "Everything a held row is derived from, as a value: the workstream's own files, the event logs
-   of the sessions nido drives under it (`files`, taken before the row was read, so a write
-   landing during the read moves it next time), the Notion facts of its own page, and `reads`:
-   what computing the row read (`replica/traced`) — every stream of the core at the stamp it read
-   it at, the workstream's own, its loop's, its drain's or slices' and any other, and every input
-   outside the core it read through `replica/observed`. Nothing is listed by hand, so nothing the
-   row reads can be left out of it."
-  [files {:keys [page-id]} facts reads]
-  [files (get facts page-id) reads])
-
-(defn- stamp-moved?
-  "Whether the row held as `e` would read otherwise now: its files or page facts differ from
-   `files` and `facts`, or something it read has moved (`replica/moved?`)."
-  [files e facts]
-  (let [[files' page reads] (:stamp e)]
-    (or (not= files' files) (not= page (get facts (:page-id e))) (replica/moved? reads))))
-
 (defn- owes-card?
   "Whether spine row `row`, `settled?` as its engagement reads it, gets a Needs you card — the
    rule gates* applies, and the one the held rows and `gate`'s fresh reading share: not
@@ -2543,19 +2486,30 @@
 
 (defn- compute-entry
   "One held row for `ws-id`, read whole from its records, or nil when it no longer exists.
-   Carries what the refreshes compare it by and what the passes answer from."
-  [project ws-id files facts]
-  (let [[e reads]
-        ;; everything the row reads — its record included — is traced, at the stamp it read it at:
-        ;; a commit landing during the read moves a stamp past it, and the row is read again
+   Carries what the passes answer from, and under :reads everything it was derived from
+   (`replica/traced`): every stream of the core at the stamp it read it at — the workstream's own,
+   its loop's, its drain's or slices' and any other — and every input outside the core, its
+   sessions' directories and its own page's Notion facts among them. Nothing is listed by hand,
+   so nothing the row reads can be left out; `replica/moved?` over :reads says when it would
+   read otherwise."
+  [project ws-id facts]
+  (let [p (name project)
+        [e reads]
+        ;; a commit landing during the read moves a stamp past the one first read, and the row
+        ;; is read again
         (replica/traced
-         #(when-let [w (cws/read-ws project ws-id)]
+         #(when-let [w (do
+                         ;; first, so a session written during the read moves it next time
+                         (replica/observed [::sessions-dir p ws-id])
+                         (cws/read-ws project ws-id))]
     (let [sessions  (cws/sessions project ws-id)
           row       (with-status project (wsv/workstream-row project w facts))
           ;; A stuck run is read apart from the engagement, which reads a closed workstream
           ;; :settled whatever runs on it; a row whose process will not exit is never at rest.
           settled?  (and (= :settled (:engagement row)) (not (get-in row [:status :stuck])))
           page-id   (:page-id (wsv/notion-ref w))
+          ;; the facts it was handed for its own page, read again by `moved?`
+          _         (replica/saw! [::page-facts p page-id] (get facts page-id))
           gate?     (owes-card? row settled?)
           closed    (cws/closure w)
           ;; Not finished while stuck: a listing refresh reaches the row, so its exit is seen.
@@ -2581,20 +2535,16 @@
                                    :outcome (or (:outcome closed) :done)
                                    :workers (mapv :name (remove :conductor sessions))})}]
       e)))]
-    (some-> e (assoc :stamp (entry-stamp files e facts reads)))))
+    (some-> e (assoc :reads reads))))
 
 (defn- refresh-entry
-  "`e`, the held row for `ws-id`, as a refresh that reaches it leaves it: recomputed when its
-   stamp moved, kept otherwise. Everything a row is derived from is in its stamp, so a kept row
-   is what recomputing it would answer. nil when the workstream is gone: the core no longer
-   holds it."
+  "`e`, the held row for `ws-id`, as a refresh that reaches it leaves it: recomputed when
+   anything it read moved (`replica/moved?`), kept otherwise — so a kept row is what recomputing
+   it would answer. nil when the workstream is gone: the core no longer holds it."
   [project ws-id e facts]
-  (let [wd    (java.io.File. (str (cstate/workstream-dir project ws-id)))
-        files (ws-files-stamp project wd)]
-    (if (and e (some? (second files)) (not (stamp-moved? files e facts)))
-      e
-      (when (some? (second files))
-        (compute-entry project ws-id files facts)))))
+  (if (and e (not (replica/moved? (:reads e))))
+    e
+    (compute-entry project ws-id facts)))
 
 (defn- index-project
   "The selections the passes answer from, over `p`'s entries and the bare rows its page facts
@@ -2665,7 +2615,9 @@
 
 (defn- refresh-project*
   [project p mode order at]
-  (let [facts      (notion-cache/project-page-facts project)
+  (let [;; one read per refresh, shared with every row's page-facts reader (`::page-facts`)
+        facts      (replica/once [::project-page-facts (name project)]
+                                 #(notion-cache/project-page-facts project))
         live       (live-session-names project)
         old-facts  (:facts p)
         reach?     (fn [e]
@@ -2705,7 +2657,8 @@
    now, held or new, so an act that minted or settled it is drawn on it."
   [project p ws-id]
   (let [at    (next-read!)
-        facts (notion-cache/project-page-facts project)
+        facts (replica/once [::project-page-facts (name project)]
+                            #(notion-cache/project-page-facts project))
         e     (get (:entries p) ws-id)
         page! (fn [p pid]
                 (-> (if-let [[_ f] (find facts pid)] (assoc-in p [:facts pid] f) (update p :facts dissoc pid))
@@ -2747,7 +2700,7 @@
           (swap! model #(when % (assoc-in % [:projects pname] p')))
           p')))))
 
-(def ^:private snapshot-schema-version 1)
+(def ^:private snapshot-schema-version 2)
 
 (def HeldEntry
   "One held row as the snapshot carries it: the row the board draws, what a refresh compares
@@ -2761,7 +2714,7 @@
    [:at-rest? :boolean]
    [:gate [:maybe :map]]
    [:wind [:maybe :map]]
-   [:stamp [:vector :any]]])
+   [:reads :map]])
 
 (def HeldSnapshot
   "A project's held rows as `write-snapshot!` writes them. Nothing in it is a record: every part
@@ -2822,7 +2775,7 @@
   "`project`'s held value seeded from its snapshot, or nil when there is none usable: one
    that does not parse, does not conform to `HeldSnapshot`, or was written by another nido
    source revision is discarded whole. A seeded row is kept until a refresh that reaches it
-   finds its stamp moved."
+   finds something it read moved."
   [project]
   (let [path (snapshot-path project)]
     (when (fs/exists? path)
@@ -2871,7 +2824,7 @@
   "The list refresh, for `project` or every registered project: what the feed makes after a
    catch-up and the TUI board makes before it renders; no dashboard render makes it. Reaches
    every workstream not at rest, the rows whose own page's Notion facts moved and any workstream
-   new to the core, and recomputes the ones whose stamp moved. At rest is settled history and finished review-loop
+   new to the core, and recomputes the ones where something they read moved. At rest is settled history and finished review-loop
    analyses; only the sweep reaches those. A no-op when this process does not hold `project`'s
    rows yet: their first build is the sweep's, and it reads every workstream as it is then.
 

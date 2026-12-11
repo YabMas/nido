@@ -49,6 +49,12 @@
   (Operation outside!
     "Name the reader of a kind of outside input, so any process can read one again."
     {:signature [:=> [:catn [:kind :keyword] [:read fn?]] :keyword]})
+  (Operation saw!
+    "Note in a trace an outside input a call was handed rather than read, so moved? reads it again."
+    {:signature [:=> [:catn [:k [:vector :any]] [:v :any]] :any]})
+  (Operation once
+    "Read a value once per view, untraced: an outside input many readers share."
+    {:signature [:=> [:catn [:k :any] [:f fn?]] :any]})
   (Operation observed
     "Read an outside input by its named reader, for a trace: once per view."
     {:signature [:=> [:catn [:k [:vector :any]]] :any]})

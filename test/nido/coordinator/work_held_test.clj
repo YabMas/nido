@@ -343,3 +343,26 @@
             (reset! probe :after)
             (is (contains? (set (reads-of #(work/refresh-list! :p))) a)
                 "an outside input it read reads otherwise: read again")))))))
+
+(deftest a-held-row-is-read-again-when-its-sessions-or-its-page-facts-move
+  ;; What a row reads outside the core is in its trace like any stream: a session written under
+  ;; the workstream, and its own page's Notion facts.
+  (let [live (atom #{})]
+    (with-store live
+      (fn []
+        (let [a     (let [w (workstream/create! :p {:external-refs [{:adapter :notion :id "BR-1" :page-id "pg-a"}]})]
+                      (session/create! :p (:id w) {:name "a-s" :weight :light :autonomy nil})
+                      (:id w))
+              facts (atom {})]
+          (with-redefs [notion-cache/project-page-facts (fn [_] @facts)]
+            (work/hold! {:sweep? false})
+            (work/grouped :p)
+            (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "nothing moved: kept")
+            (Thread/sleep 15)
+            (.mkdirs (java.io.File. (str (cstate/workstream-dir :p a)) "sessions/s1"))
+            (is (contains? (set (reads-of #(work/refresh-list! :p))) a) "a session written: read again")
+            (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "and kept after")
+            (is (= "pg-a" (:page-id (held-entry a))))
+            (swap! facts assoc "pg-a" {:status "In progress" :title "t"})
+            (is (contains? (set (reads-of #(work/refresh-list! :p))) a) "its page's facts moved: read again")
+            (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "and kept after")))))))

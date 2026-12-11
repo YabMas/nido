@@ -3465,40 +3465,6 @@
             row  #(#'work/with-status :brian (wsv/workstream-row :brian (workstream/read-ws :brian (:id w))))]
         (is (nil? (:status (row))) "settled: nothing reads its status")))))
 
-;; The TUI skips a board rebuild while this holds, so a write it misses is a
-;; board that never shows the write. Sleeps keep the writes in distinct mtime
-;; milliseconds.
-
-(deftest board-stamp-holds-while-nothing-is-written
-  (with-tmp
-    (fn [_]
-      (let [w (workstream/create! :brian {:external-refs []})]
-        (session/create! :brian (:id w) {:name "s1" :weight :light :autonomy nil})
-        (is (= (work/board-stamp :brian) (work/board-stamp :brian)))))))
-
-(deftest board-stamp-moves-with-the-ledger-sessions-and-loops
-  (with-tmp
-    (fn [_]
-      (let [w      (workstream/create! :brian {:external-refs []})
-            moved? (fn [write!]
-                     (let [before (work/board-stamp :brian)]
-                       (Thread/sleep 15)
-                       (write!)
-                       (not= before (work/board-stamp :brian))))]
-        (is (moved? #(workstream/append-entry! :brian (:id w) {:kind :scratch}
-                                               (pr-str {:format :scratch})))
-            "a ledger append")
-        (is (moved? #(session/create! :brian (:id w) {:name "s1" :weight :light :autonomy nil}))
-            "a new session")
-        (is (moved? #(records/open-loop! :brian "review-1" {:ws (client/ws-key :brian (:id w))
-                                                            :kind :diff-review}))
-            "a loop opened")
-        (is (moved? #(records/append-loop! (records/loop-key :brian "review-1")
-                                           [{:kind :progress :progress {:round 1}}]))
-            "a loop appending, which moves no workstream state")
-        (is (moved? #(workstream/create! :brian {:external-refs []}))
-            "a new workstream")))))
-
 (deftest a-revive-is-owed-to-a-workstream-a-person-works-in
   (with-tmp
     (fn [_]
