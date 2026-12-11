@@ -26,12 +26,15 @@
 
    CONVERGENCE (`route`): a reading's every due item goes to exactly one actor, or waits.
 
-   - the JUDGE: a serving guarantee due at its root for want of valid evidence (its truth), a
-     serving claim never judged well-formed (its form), an argument never judged (its validity).
-     Each judgement is traced at what it read — the claim, the elements it reads and the code
-     realizing them (`:footprint`) — so an edit to any of it, and nothing else, asks again.
-   - the DESIGNER (the workstream's own agent): a compound claim to split, a refuted claim or
-     argument to amend, a computed claim whose rule fails, an obligation nobody argued, a part
+   - the JUDGE: a serving guarantee due at its root for want of valid evidence (its truth) — or
+     with a finding open against it and no valid evidence that it fails, which is how an amended
+     refutation, or a reviewer's finding, is ruled on; a serving claim never judged well-formed
+     (its form); an argument never judged (its validity). Each judgement is traced at what it read
+     — the claim, the elements it reads and the code realizing them (`:footprint`) — so an edit to
+     any of it, and nothing else, asks again.
+   - the DESIGNER (the workstream's own agent): a compound claim to split, a claim the judge found
+     fails (while that finding still reads true), a refuted argument to amend, a computed claim
+     whose rule fails, an obligation nobody argued, a part
      nothing serves, a public function in scope the design does not account for.
    - the PERSON: an assumption the design rests on, to accept or reject.
    - nobody: what waits on another's premises, and what does not serve this change. Breakage this
@@ -278,9 +281,15 @@
         due?      #(= :due (:status %))
         guar      (remove :assumption claims)
         assum     (filter :assumption claims)
+        ;; the judge rules on a guarantee nothing valid answers for: never judged, its evidence
+        ;; moved under it, or a finding open against it with no failing evidence beside it —
+        ;; raised by a reviewer, or left by a refutation whose code or text has since moved. Its
+        ;; :holds is what clears the finding; its :fails is a refutation, and is acted on.
         judge-truth (for [r guar
+                          :let [b (becauses r)]
                           :when (and (due? r) (:root-cause r) (not (:computed r))
-                                     (= #{:no-valid-evidence} (becauses r)))]
+                                     (not-any? b [:failed :unanswered :compound :premise-not-met])
+                                     (some b [:no-valid-evidence :rebutted]))]
                       (:node r))
         judge-form  (for [r claims :when (and (unformed (:node r)) (not (compound (:node r))))] (:node r))
         judge-just  (for [j justs :when (= :unjudged (:status j))] (:node j))
@@ -292,7 +301,7 @@
                    (for [r claims :when (compound (:node r))] {:id (:node r) :why :compound})
                    (for [r guar
                          :when (and (due? r) (not (compound (:node r)))
-                                    (or (some (becauses r) [:failed :rebutted :unanswered])
+                                    (or (some (becauses r) [:failed :unanswered])
                                         (and (:computed r) (:root-cause r))))]
                      {:id (:node r) :why (if ((becauses r) :unanswered) :unanswered :refuted)})
                    (for [j justs :when (= :rebutted (:status j))] {:id (:node j) :why :refuted})
@@ -334,10 +343,24 @@
 
 (defn- by-node [reading] (into {} (map (juxt :node identity)) (:nodes reading)))
 
-(defn ^{:malli/schema [:=> [:cat :map :map] :string]}
+(defn- open-findings
+  "`{claim-id [text …]}`: what stands open against each claim routed for its truth — the rebuttals
+   the reading names, with the texts `records` (the workstream's fabric ledger) carry."
+  [reading routed records]
+  (let [n    (by-node reading)
+        text (into {} (keep (fn [r] (when (:aim r) [(:id r) (:text r)]))) records)]
+    (into {}
+          (for [id (:judge-truth routed)
+                :let [ts (vec (keep text (mapcat :by (filter #(= :rebutted (:because %)) (:why (n id))))))]
+                :when (seq ts)]
+            [id ts]))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map [:? [:map-of :string [:vector :string]]]] :string]}
   judge-prompt
-  "What the judge is asked about the items `routed` names, at `reading`."
-  [reading routed]
+  "What the judge is asked about the items `routed` names, at `reading` — and, for a claim a
+   finding stands open against, what the finding says (`open`, `{claim-id [text …]}`)."
+  ([reading routed] (judge-prompt reading routed {}))
+  ([reading routed open]
   (let [n    (by-node reading)
         doc  #(or (:doc (n %)) "")
         line (fn [id] (str "- `" id "`: " (str/trim (doc id))))]
@@ -357,7 +380,9 @@
             (str/join "\n" (for [id (:judge-truth routed)
                                  :let [fp (:footprint (n id))]]
                              (str (line id)
-                                  (when (seq fp) (str "\n    reads: " (str/join ", " fp))))))
+                                  (when (seq fp) (str "\n    reads: " (str/join ", " fp)))
+                                  (apply str (for [t (get open id)]
+                                               (str "\n    raised against it: " (str/trim (str t))))))))
             "\n\n"))
      (when (seq (:judge-just routed))
        (str "## ARGUMENTS — does the design meet each part of what the change is for?\n"
@@ -373,7 +398,10 @@
                                   "\n    resting on: "
                                   (str/join "; " (for [p premises] (str "`" p "` " (str/trim (doc p))))))))
             "\n\n"))
-     "Answer every item listed, once per aspect asked, with the item's id exactly as given.\n")))
+     (when (seq open)
+       (str "A claim something was raised against holds only if what was raised is not true of the\n"
+            "code as it is now; say which in your reason.\n"))
+     "Answer every item listed, once per aspect asked, with the item's id exactly as given.\n"))))
 
 (defn- now [] (java.util.Date.))
 
@@ -420,13 +448,13 @@
   "Ask the judge about `routed` at `reading`, read-only in `(:worktree ctx)`, and return its
    verdicts — empty when it gave none. Its prompt, schema, answer and log are kept under
    `(:dir ctx)`."
-  [{:keys [worktree dir budget reviewer]} reading routed]
+  [{:keys [project ws-id worktree dir budget reviewer]} reading routed]
   (fs/create-dirs dir)
   (let [stamp  (str (System/currentTimeMillis))
         schema (str (fs/path dir (str "judge-" stamp "-schema.json")))
         out    (str (fs/path dir (str "judge-" stamp "-out.json")))
         log    (str (fs/path dir (str "judge-" stamp ".log")))
-        prompt (judge-prompt reading routed)]
+        prompt (judge-prompt reading routed (open-findings reading routed (rf/read-records project ws-id)))]
     (spit schema (json/generate-string verdict-schema))
     (spit (str (fs/path dir (str "judge-" stamp "-prompt.txt"))) prompt)
     (launch/run-reviewer! (cond-> {:cwd worktree :prompt prompt :schema-path schema

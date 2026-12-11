@@ -73,6 +73,20 @@
                       ws intent design)]
       (is (empty? (:judge-truth r)))
       (is (some #(= {:id "design:board-lists" :why :refuted} %) (:designer r)))))
+  (testing "a finding open against a claim with no valid failing evidence is the judge's to rule on —
+            a refutation whose code or text has moved since, or a reviewer's finding"
+    (let [r (ev/route (reading (assoc claim :why [{:because :rebutted :by ["rb-1"]}]) argument (obligation :due))
+                      ws intent design)]
+      (is (= ["design:board-lists"] (:judge-truth r)))
+      (is (not-any? #(= "design:board-lists" (:id %)) (:designer r)))))
+  (testing "a claim waiting on a premise is nobody's, even with a finding open against it"
+    (let [r (ev/route (reading (assoc claim :root-cause false
+                                      :why [{:because :rebutted :by ["rb-1"]}
+                                            {:because :premise-not-met :justification "j" :premises ["p"]}])
+                               argument (obligation :due))
+                      ws intent design)]
+      (is (empty? (:judge-truth r)))
+      (is (= ["design:board-lists"] (:waiting r)))))
   (testing "a claim serving no obligation of this workstream is nobody's here"
     (let [r (ev/route (reading (assoc claim :serves ["other⊗x"]) argument (obligation :due)) ws intent design)]
       (is (empty? (:judge-truth r)))
@@ -96,6 +110,19 @@
                       ws intent design)]
       (is (some #(= {:id "sim.board/stray" :why :unaccounted} %) (:designer r)))
       (is (not-any? #(= "sim.other/x" (:id %)) (:designer r)) "outside the scope it is not this change's"))))
+
+(deftest the-judge-is-shown-what-was-raised-against-a-claim
+  (let [rd     (reading (assoc claim :why [{:because :rebutted :by ["rb-1"]}]))
+        routed {:judge-truth ["design:board-lists"] :judge-form [] :judge-just []}
+        open   (#'ev/open-findings rd routed [{:id "rb-1" :aim "design:board-lists" :against :truth
+                                               :by "reviewer" :at (java.util.Date. 1) :text "Skips archived runs."}
+                                              {:id "ev-1" :subject "design:board-lists" :aspect :truth
+                                               :verdict :fails :by "judge" :at (java.util.Date. 1)
+                                               :trace [["design:board-lists" "d0"]]}])
+        prompt (ev/judge-prompt rd routed open)]
+    (is (= {"design:board-lists" ["Skips archived runs."]} open))
+    (is (re-find #"raised against it: Skips archived runs\." prompt))
+    (is (not (re-find #"raised against it" (ev/judge-prompt rd routed))) "nothing open, nothing shown")))
 
 (deftest a-judgement-is-traced-at-what-it-read-and-a-confirmation-clears-what-was-raised
   (let [rd     (reading (assoc claim :why [{:because :no-valid-evidence} {:because :rebutted :by ["rb-1"]}])
