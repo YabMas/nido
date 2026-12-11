@@ -389,9 +389,7 @@
             w #(ws/read-ws :brian id)]
         (build! add! d)
         (is (= :layer-completed (:kind (standing/newest-build (w)))))
-        (add! :review {:format :review-report :status :converged :base "main" :base-rev nil :rounds 1
-                       :fix-attempts 0 :defects-settled 0 :findings-remaining 0 :report-path "r.edn"
-                       :design {:seq d}})
+        (add! :review {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :design {:seq d}})
         (is (true? (p/implementation-review-passed? (w))))
         (build! add! d)
         (is (false? (p/implementation-review-passed? (w))))
@@ -470,9 +468,7 @@
       (let [[id add!] (ledger)
             d   (designed! add!)
             at  #(:at (p/of :brian id))
-            review! #(add! :review {:format :review-report :status :converged :base "main" :base-rev nil
-                                    :rounds 1 :fix-attempts 0 :defects-settled 0 :findings-remaining 0
-                                    :report-path "r.edn" :design {:seq d}})]
+            review! #(add! :review {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :design {:seq d}})]
         (with-redefs [project/qa (constantly :browser)
                       project/landing (constantly :push-main)]
           (add! :implementation-completed {:format :implementation-completed :summary "s" :artifacts []
@@ -510,9 +506,7 @@
         (with-redefs [project/qa (constantly :browser) project/landing (constantly :push-main)]
           (add! :implementation-completed {:format :implementation-completed :summary "s" :artifacts []
                                            :design {:seq d}})
-          (add! :review {:format :review-report :status :converged :base "main" :base-rev nil :rounds 1
-                         :fix-attempts 0 :defects-settled 0 :findings-remaining 0 :report-path "r.edn"
-                         :design {:seq d}})
+          (add! :review {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :design {:seq d}})
           (let [pl (add! :qa-plan (product-plan d))]
             (add! :qa-walk (walk pl [["open" :fail] ["check" :pass]]))
             (is (= :qa-failed (:at (p/of :brian id))))

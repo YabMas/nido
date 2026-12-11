@@ -11,8 +11,7 @@
    [nido.design.check :as design]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
-   [nido.review.layers :as layers]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]
@@ -31,14 +30,14 @@
   (let [out (java.io.StringWriter.)]
     (binding [*out* out]
       (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
-                    stages/project+ws-from-cwd (fn [_] (when session? [:nido "ws-1"]))
+                    rcwd/project+ws-from-cwd (fn [_] (when session? [:nido "ws-1"]))
                     cws/latest-entry (fn [& _] design)
                     ;; `activation` is the ledger's newest :activated/:deactivated, nil for neither
                     cws/read-ws (fn [& _] {:entries (if activation [{:kind activation}] [])})
                     pipeline/of (fn [& _] {:next {:stage owed}})
                     standing/governing-design (fn [& _] design)
                     standing/of-design (constantly standing)
-                    nido-design/coords (fn [_] (when structure [:nido "/wt"]))
+                    nido-design/coords (fn [_] (when structure ["nido" "/wt"]))
                     ;; :files rides on the result — the check resolved the config to run, so
                     ;; the gate is handed where the declaration lives rather than re-resolving it
                     design/check (constantly (cond-> structure
@@ -71,7 +70,7 @@
     (binding [*out* out]
       (with-redefs [core/nido-root (constantly tmp)
                     lifecycle/worktree-from-cwd (fn [g] g)
-                    stages/project+ws-from-cwd (fn [_] [:nido "ws-1"])
+                    rcwd/project+ws-from-cwd (fn [_] [:nido "ws-1"])
                     jj/jj! (fn [_ & args]
                              (cond
                                (= ["git" "remote" "list"] (vec args))
@@ -81,7 +80,7 @@
                                (= "log" (first args)) {:exit 0 :out "feat: land it\n"}
                                :else {:exit 0 :out ""}))
                     change/one-commit (fn [_ rev] (when (= rev (change/tip-of "@")) sha))
-                    layers/resolve-rev (fn [_ rev] (when held? rev))
+                    land/resolve-rev (fn [_ rev] (when held? rev))
                     cws/latest-entry (fn [& _] design)
                     standing/governing-design (fn [& _] design)
                     standing/of-design (constantly standing)
@@ -399,6 +398,14 @@
     (let [[code out] (land {:outcome {:lens :silent :gaps []}})]
       (is (= 1 code))
       (is (str/includes? out "no defect search was made")))))
+
+(deftest the-claims-are-checked-against-the-workstream-of-the-landings-session
+  ;; `coords` names the project as a string, the session's workstream as a keyword
+  (let [seen (atom nil)]
+    (with-redefs-fn {#'land/implementation-check (fn [project ws-id _ design]
+                                                   (reset! seen [project ws-id design]) 0)}
+      #(land-fabric nil))
+    (is (= ["nido" "ws-1" a-design] @seen))))
 
 (deftest a-fabric-nobody-could-read-refuses-rather-than-waving-through
   (let [[code out] (land-fabric {:error "the liveness reading did not finish within 300s"})]

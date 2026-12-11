@@ -1327,7 +1327,8 @@
   ;; The ledger event carries the verdict + counts and NAMES its loop; the reader
   ;; hydrates the rounds from the report the loop's stream was sealed with, so a
   ;; surface can show what the review found.
-  (with-tmp
+  (old-records/writes-old-records
+   #(with-tmp
     (fn [_tmp]
       (let [id (:id (workstream/create! :brian {:external-refs []}))
             k  (records/open-loop! :brian "review-1" {:ws (str "brian/" id) :kind :diff-review})]
@@ -1340,22 +1341,24 @@
           (is (= "Off by one"
                  (-> r :detail :rounds first :phases first :findings first :title
                      (str/replace #"^\[P\d\]\s*" "")))
-              "findings ride along with their round"))))))
+              "findings ride along with their round")))))))
 
 (deftest review-entry-degrades-when-the-loop-holds-no-report
   ;; A loop the core holds no sealed report of: the event must still render its verdict.
-  (with-tmp
+  (old-records/writes-old-records
+   #(with-tmp
     (fn [_tmp]
       (let [id (:id (workstream/create! :brian {:external-refs []}))]
         (workstream/append-entry! :brian id {:kind :review} (review-event "review-gone"))
         (let [r (:report (work/workstream :brian id 1))]
           (is (= :converged (:status r)) "the verdict survives")
-          (is (nil? (:detail r)) "no sealed report hydrates to nil, not a throw"))))))
+          (is (nil? (:detail r)) "no sealed report hydrates to nil, not a throw")))))))
 
 (deftest review-index-row-does-not-hydrate
   ;; The index needs titles, not every round of every review — a corrupt or absent
   ;; report.json must not cost the index anything.
-  (with-tmp
+  (old-records/writes-old-records
+   #(with-tmp
     (fn [_tmp]
       (let [id (:id (workstream/create! :brian {:external-refs []}))]
         (workstream/append-entry! :brian id {:kind :impl} "# One\n\nx")
@@ -1363,7 +1366,7 @@
         (is (= ["Review: converged" "One"] (mapv :title (:entries (work/workstream :brian id))))
             "the index reads titles off the events themselves, never the loop's stream")
         (is (nil? (:detail (:report (work/workstream :brian id 2))))
-            "and opening the entry survives a loop with no sealed report — no detail")))))
+            "and opening the entry survives a loop with no sealed report — no detail"))))))
 
 (deftest screen-overview-and-detail-groups-are-identical
   ;; The same view-state must produce the same :groups regardless of whether a

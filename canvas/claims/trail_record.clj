@@ -10,25 +10,16 @@
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.core.buffer :refer [core-buffer]]
             [canvas.design.check :as design-check]
-            [canvas.review.passes :refer [review-pass review-verdict]]
             [canvas.tasks.nido-design :as nido-design]
             [canvas.tasks.nido-workstream :refer [nido-workstream layer-complete*]]))
 
 (Claim trail-claims-optional
-  "A review finding row, a finished layer, a finished implementation and a QA plan step may carry :claims, a vector of one or more claim ids; absent means not said, and an empty vector is refused at write. Every record written before the field existed still validates."
+  "A finished layer, a finished implementation and a QA plan step may carry :claims, a vector of one or more claim ids; absent means not said, and an empty vector is refused at write. A review finding row of a record written before the implementation review moved onto the fabric may carry them too, and still reads; a review written now has no finding rows. Every record written before the field existed still validates."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim trail-claims-name-cited-design
-  "The ledger refuses a record whose :claims, on the record itself or on any of its rows or steps, names an id that is not a claim id of the effective model (report-model/effective) of the design the record cites; a record citing no design, or a design whose model has no claim ids, may name none."
+  "The ledger refuses a finished layer, a finished implementation or a QA plan whose :claims, on the record itself or on any of its steps, names an id that is not a claim id of the effective model (report-model/effective) of the design the record cites; a record citing no design, or a design whose model has no claim ids, may name none. A review is written with no finding rows, so it names no claims to hold; the review rows of records written before the implementation review moved onto the fabric are read as they were written."
   {:evidence "round" :owner record-workstream :reads [append-entry!] :kind "guarantee" :source "judged"})
-
-(Claim review-rows-claims-filtered
-  "Before an entry holding review finding rows (a :review, or the :review-settled a stopped run is settled with) is written, every row's :claims, inherited and carried rows' included, is cut to the claim ids of the effective model of the design the entry cites, and a row left with none carries no :claims, so a row's claims never cause the entry to be refused."
-  {:evidence "round" :owner review-verdict :reads [canvas.review.passes/cut-row-claims canvas.review.passes/run!] :kind "guarantee" :source "judged"})
-
-(Claim review-rows-claims-filtered-asked
-  "A diff reviewer is asked, in its answer schema and its prompt, for the ids, among the claims the design itself displays in its yardstick, of the claims each finding contradicts or puts at risk."
-  {:evidence "round" :owner review-pass :reads [canvas.review.passes/schema-json canvas.review.passes/review!] :kind "guarantee" :source "judged"})
 
 (Claim layer-claims-from-builder
   "layer:complete records the claim ids the builder names for the layer as the record's :claims."

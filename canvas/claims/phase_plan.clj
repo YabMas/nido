@@ -15,7 +15,6 @@
             [canvas.coordinator.record.workstream :refer [append-entry! open-phase! reopen!]]
             [canvas.coordinator.view.workstreams :refer [workstream-rows]]
             [canvas.coordinator.work :refer [advance-phase! board-bands restore!]]
-            [canvas.review.passes :refer [review-verdict build-prompt]]
             [canvas.tasks.nido-land :refer [record]]
             [canvas.ui.surface :refer [ui-tui ui-views]]))
 
@@ -71,10 +70,6 @@
   "The TUI shows a phased row's current phase out of its total and, while it awaits a gate, that gate's criterion."
   {:evidence "round" :owner canvas.ui.surface/board-rows :reads [canvas.ui.surface/board-rows] :kind "guarantee" :source "judged"})
 
-(Claim verdict-told-current-phase
-  "The verdict prompt for a phased design names the current phase and whether it is the last, and asks that an :on-completion claim be judged as required on the last phase and excused before it."
-  {:evidence "round" :owner build-prompt :reads [build-prompt] :kind "guarantee" :source "judged"})
-
 (Claim plan-governed-by-its-close
   "current-design answers which design's plan governs a workstream, over its current generation's span: the one its :between-phases close names while it waits on a gate; once a gate opens, the one that :phase-gate cites, until a :design is appended after it; and the span's newest design when no gate or close applies — so a design written before the gate governs only if the gate cites it."
   {:evidence "round" :owner canvas.coordinator.record.generation/record-generation :reads [current-design] :kind "guarantee" :source "judged"})
@@ -98,7 +93,3 @@
 (Claim plan-governed-by-its-close-facade-gate
   "The facade's gate and advance-phase! read phase progress over the design record-generation's current-design names and no other, so the gate a person is shown is the gate that opens."
   {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [canvas.coordinator.work/gate advance-phase!] :kind "guarantee" :source "judged"})
-
-(Claim plan-governed-by-its-close-verdict-prompt
-  "build-prompt reads phase progress over the design record-generation's current-design names and no other."
-  {:evidence "round" :owner build-prompt :reads [build-prompt] :kind "guarantee" :source "judged"})

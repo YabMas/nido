@@ -21,7 +21,7 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work :as work]
    [nido.platform.task-args :as task-args]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.session.lifecycle :as lifecycle]))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
@@ -87,7 +87,7 @@
    `project+ws-from-cwd` resolves only inside the worktree."
   [given]
   (let [here (or (lifecycle/worktree-from-cwd given) given)]
-    (when-let [[project ws-id] (stages/project+ws-from-cwd here)]
+    (when-let [[project ws-id] (rcwd/project+ws-from-cwd here)]
       (assoc (owed project ws-id) :project project :ws-id ws-id))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}

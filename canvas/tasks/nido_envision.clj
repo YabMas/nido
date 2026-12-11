@@ -12,6 +12,12 @@
   "The verbs a session runs to take its change through the fabric: affirm what the design says
    about an area, converge the design and clear it, accept an assumption, and review the change's
    implementation — each answering in its exit code what the pipeline reads."
+  (Operation as-review-job
+    "Run review verb `task` with `args` (`run`, which runs it here) as a person runs it by hand: from
+     a workstream's worktree in no Job, the verb opens a :review Job owned by that workstream and
+     runs itself again as that Job's Attempt, so every judge, lens and fixer it opens is a Job owned
+     by the review."
+    {:signature [:=> [:catn [:task :string] [:args [:sequential :any]] [:run fn?]] :any]})
   (Operation affirm-cmd
     "Print what the design already says about `:scope`: for each namespace, the elements its code
      realizes, and the claims whose footprint reaches its code."

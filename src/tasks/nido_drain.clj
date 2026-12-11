@@ -12,7 +12,7 @@
    [nido.coordinator.work :as work]
    [nido.coordinator.source.drain :as source-drain]
    [nido.platform.task-args :as task-args]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.session.lifecycle :as lifecycle]))
 
 (defn- target
@@ -22,7 +22,7 @@
   (if (and project drain)
     [(keyword (name project)) (str drain)]
     (let [given (or cwd (System/getProperty "user.dir"))]
-      (stages/project+ws-from-cwd (or (lifecycle/worktree-from-cwd given) given)))))
+      (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd given) given)))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   census-cmd*
@@ -189,5 +189,5 @@
   [& args]
   (let [[_ opts] (task-args/split-args args)
         given    (or (:cwd opts) (System/getProperty "user.dir"))
-        [p _]    (stages/project+ws-from-cwd (or (lifecycle/worktree-from-cwd given) given))]
+        [p _]    (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd given) given))]
     (refusing #(drain-lane/misfit! (or p (keyword (name (:project opts)))) {:site (str (:site opts)) :note (str (:note opts))}))))

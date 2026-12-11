@@ -15,8 +15,8 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.core.client :as client]
    [nido.platform.core :as core]
-   [nido.review.stages :as stages]
-   [tasks.nido-review :as review]
+   [nido.review.slice :as slice]
+   [nido.test.reviews :as reviews]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state :as sstate]))
@@ -100,18 +100,12 @@
 (defn- passed-review!
   "Slice `slice`'s review under its recipe version, passed — its recipe's ready gates judged."
   [slice]
-  (with-redefs [stages/project+ws-from-cwd (fn [_] [p slice])]
-    (review/append-review-entry! "/wt" {:status :converged :findings []
-                                        :design (stages/discover-design-record "/wt")}
-                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}})))
+  (reviews/review! p slice :converged))
 
 (defn- unresolved-review!
   "Slice `slice`'s review under its recipe version, ended with findings left standing."
   [slice]
-  (with-redefs [stages/project+ws-from-cwd (fn [_] [p slice])]
-    (review/append-review-entry! "/wt" {:status :unresolved :findings []
-                                        :design (stages/discover-design-record "/wt")}
-                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}})))
+  (reviews/review! p slice :agent))
 
 (defn- landed!
   "Slice `slice` reviewed and recorded landed."
@@ -427,18 +421,16 @@
             _      (deliver-wakes! d)
             {:keys [slice]} (start-slice! d plan)
             v      (drain/slice-version (ws/read-ws p slice))]
-        (with-redefs [stages/project+ws-from-cwd (fn [_] [p slice])]
-          (let [y (stages/discover-design-record "/wt")]
-            (is (= {:seq v} (:recipe y)) "the yardstick is the recipe version the slice runs under")
-            (is (some #(str/includes? (str %) "move each call site behind the owning door") (:invariants y))
-                "its steps, verbatim")
-            (is (str/includes? (:shape y) "src/a.clj") "and the plan it was started from")
-            (is (nil? (review/no-yardstick "/wt")) "so the diff loop runs on it")
-            (is (= :appended (:ledger (review/append-review-entry!
-                                       "/wt" {:status :converged :findings [] :design y}
-                                       {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}))))
-            (is (= :slice-reviewed (:at (pipeline/of p slice)))
-                "its :review cites the version, which the slice recipe reads as reviewed")))))))
+        (let [y (slice/yardstick p slice)]
+          (is (= {:seq v} (:recipe y)) "the yardstick is the recipe version the slice runs under")
+          (is (some #(str/includes? (str %) "move each call site behind the owning door") (:items y))
+              "its steps, verbatim")
+          (is (str/includes? (:shape y) "src/a.clj") "and the plan it was started from"))
+        (reviews/review! p slice :converged)
+        (is (= {:seq v} (:recipe (ws/entry-at-seq p slice (:seq (last (filter #(= :review (:kind %))
+                                                                              (:entries (ws/read-ws p slice)))))))))
+        (is (= :slice-reviewed (:at (pipeline/of p slice)))
+            "its :review cites the version, which the slice recipe reads as reviewed")))))
 
 (deftest a-slice-is-recorded-landed-only-after-its-rests-and-its-review
   ;; Whichever path records it — `nido:land:record`, a generic close — not only `land!`.

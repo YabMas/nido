@@ -24,20 +24,23 @@ How "land in the session" works depends on the terminal:
 
 A session a person starts is a plain agent session: no conductor, no seat instruction, nothing
 owed — `nido owed` says "not activated". When the work has reached the point where nido's recipe
-(intent → design → review loops → implementation) should take over, run
+(intent → design → implementation → review) should take over, run
 `/nido-pipeline` in the session's chat, `nido activate` from inside the session, or press
 <kbd>A</kbd> on the TUI board. It appends an
 `:activated` entry to the ledger, once, opens the workstream's unit in the core with that session
 as its own, and prints the instruction for the session's agent: write the owed records from what
-the session already understands, which the review loops then check. From then on the
+the session already understands, which converging the design then checks. From then on the
 workstream's conductor in the core directs it. A trigger's fire opens its unit in the core
 directly.
 
-Every review judge launch runs under a wall clock (a record loop's `:budget`, 30m by default, cut
-to the loop's deadline), and one whose transcript stays silent for 15m is stopped and relaunched
-once, then handed to its stand-in, while the deadline leaves room. The review loops stop at a total
-wall clock (`:wall-clock`, 2h by default) with status `:timed-out`. A timed-out judge records no
-verdict.
+Both review verbs read the fabric. `bb nido:review:design` converges the Design stage;
+`bb nido:review:loop` is the implementation review: it judges every design claim the change put at
+stake (its code or its text moved since it left main), lets a lens look for defects — each must
+name the claim it breaks or the claim the design is missing — has a fixer repair what the judge
+finds broken, and names what the workstream's agent or the person owes. Judgements are recorded in
+the project's fabric ledger, traced at what they read, so `bb nido:land:check` reads them back and
+judges nothing. Every judge launch runs under a wall clock (`:budget`, 30m by default), and a
+review verb run from a workstream runs as a Job under `:wall-clock` (2h by default).
 
 ### Shell wrapper (TUI launcher + verb dispatch + cd-handoff)
 
@@ -334,10 +337,9 @@ cannot quietly disagree.
 - **`bb nido:design:check`** answers directly (exit 1 on a violation, 2 when the
   check could not be decided — which is never read as a pass).
 - **`bb nido:land:check`** refuses the landing on the same answer.
-- **The review loop** runs it as one more reviewer in the round, so a violation
-  gets a handle, an owner layer and a fixer like any other finding. A violation
-  the loop cannot resolve is a `park`: "the code moves or the declaration does"
-  is a decision, not a repair.
+- **The implementation review** does not run it: a violation is the landing's
+  to refuse and the session's to repair — "the code moves or the declaration
+  does" is a decision, not a repair.
 - **Every session briefing carries the declaration verbatim**, so an agent knows
   the bands before it writes a require.
 - **`bb nido:design:diff`** shows what *this branch changes about* the

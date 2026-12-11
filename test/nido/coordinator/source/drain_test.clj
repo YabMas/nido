@@ -12,8 +12,7 @@
    [nido.coordinator.source.drain :as sd]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.source.state :as sst]
-   [nido.review.stages :as stages]
-   [tasks.nido-review :as review]))
+   [nido.test.reviews :as reviews]))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -38,10 +37,7 @@
   "Slice `s` passing its review under its recipe version, then recorded landed — the record refuses
    a slice's landing before its review passed."
   [s]
-  (with-redefs [stages/project+ws-from-cwd (fn [_] [p s])]
-    (review/append-review-entry! "/wt" {:status :converged :findings []
-                                        :design (stages/discover-design-record "/wt")}
-                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}}))
+  (reviews/review! p s :converged)
   (ws/append-entry! p s {:kind :closed} (pr-str {:format :closed :outcome :done :note "landed"})))
 
 (deftest a-counter-is-read-once-and-strictly

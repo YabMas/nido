@@ -5,8 +5,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.activity :as activity]
-   [nido.coordinator.view.workstreams :as wsv]
-   [nido.review.frontend :as fe]))
+   [nido.coordinator.view.workstreams :as wsv]))
 
 (deftest nothing-underway-renders-nothing
   (testing "nil rather than a placeholder, so a caller decides whether to draw
@@ -32,54 +31,19 @@
 (deftest an-unknown-source-renders-nothing-rather-than-guessing
   (is (nil? (wsv/doing-label {:source :something-else :phase :x}))))
 
-(def ^:private a-diff-review-report
-  ;; The outline a running diff review persists: round 1 done, round 2 fixing
-  ;; what its review raised across two layers.
-  {:status "running"
-   :rounds [{:round 1 :status "continued"
-             :phases [{:phase "review" :status "ok"
-                       :layers [{:label "a" :findings 3} {:label "b" :findings 1}]}
-                      {:phase "fix" :status "ok" :layers []}]}
-            {:round 2 :status "running"
-             :phases [{:phase "review" :status "ok"
-                       :layers [{:label "a" :findings 1} {:label "b" :findings 1}]}
-                      {:phase "warden" :status "ok" :layers []}
-                      {:phase "fix" :status "running" :layers []}]}]})
-
 (deftest a-running-round-reads-as-where-it-has-got
-  (is (= {:round 2 :phase :fix :findings 2} (fe/round-progress a-diff-review-report))
-      "the current round, the phase running in it, and what its review raised —
-       never the first round's findings, which that round already worked through")
-  (is (= "review round 2 · fixing · 2 findings"
+  (is (= "review round 2 · fixing · 2 items"
          (wsv/doing-label {:source :claim :kind :diff-review
-                           :progress (fe/round-progress a-diff-review-report)}))))
-
-(deftest a-record-round-counts-its-judges-findings
-  (let [p (fe/round-progress
-           {:rounds [{:round 1 :status "running"
-                      :phases [{:phase "judge" :status "ok" :findings [{:id 1}]}
-                               {:phase "amend" :status "running" :findings []}]}]})]
-    (is (= {:round 1 :phase :amend :findings 1} p))
-    (is (= "design round 1 · amending · 1 finding"
-           (wsv/doing-label {:source :claim :kind :design-round :progress p})))))
+                           :progress {:round 2 :phase :fix :findings 2}}))
+      "the round, the phase running in it, and how many items its reading routed")
+  (is (= "review round 1 · reading the fabric"
+         (wsv/doing-label {:source :claim :kind :diff-review :progress {:round 1 :phase :reading}}))
+      "before the round has routed anything, no count is guessed"))
 
 (deftest between-phases-and-before-a-round-the-label-still-reads
-  (is (= "review round 1 · 0 findings"
+  (is (= "review round 1 · 0 items"
          (wsv/doing-label {:source :claim :kind :diff-review
                            :progress {:round 1 :phase nil :findings 0}}))
       "no phase running is said by leaving it out, not by guessing one")
-  (is (nil? (fe/round-progress {:rounds []})))
   (is (= "reviewing the diff" (wsv/doing-label {:source :claim :kind :diff-review}))
-      "and a claim whose report could not be read keeps the kind's own phrase"))
-
-(deftest a-review-still-judging-says-how-far-it-has-read
-  (let [p (fe/round-progress
-           {:rounds [{:round 3 :status "running"
-                      :phases [{:phase "review" :status "running"
-                                :layers [{:label "a" :status "running" :findings nil}
-                                         {:label "b" :status "reviewed" :findings 1}
-                                         {:label "c" :status "reviewed" :findings 0}]}]}]})]
-    (is (= {:round 3 :phase :review :findings 1 :judged 2 :of 3} p))
-    (is (= "review round 3 · reviewing 2/3 · 1 finding"
-           (wsv/doing-label {:source :claim :kind :diff-review :progress p}))
-        "so a count of nothing yet is not read as a clean round")))
+      "and a claim whose progress could not be read keeps the kind's own phrase"))

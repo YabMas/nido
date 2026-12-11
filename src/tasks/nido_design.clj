@@ -13,7 +13,7 @@
    [nido.platform.config :as config]
    [nido.platform.task-args :as task-args]
    [nido.coordinator.record.workstream :as cws]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]))
 
@@ -97,7 +97,7 @@
    establish a scope cannot be handed one."
   [cwd]
   (try
-    (when-let [[project ws-id] (stages/project+ws-from-cwd cwd)]
+    (when-let [[project ws-id] (rcwd/project+ws-from-cwd cwd)]
       (:scope (cws/latest-entry project ws-id :baseline)))
     (catch Throwable _ nil)))
 

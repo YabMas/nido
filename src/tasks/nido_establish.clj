@@ -7,7 +7,7 @@
    [nido.coordinator.lane.establish :as establish-lane]
    [nido.coordinator.work :as work]
    [nido.platform.task-args :as task-args]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.session.lifecycle :as lifecycle]))
 
 (defn- target
@@ -17,7 +17,7 @@
   (if (and project ws-id)
     [(keyword (name project)) (str ws-id)]
     (let [here (System/getProperty "user.dir")]
-      (stages/project+ws-from-cwd (or (lifecycle/worktree-from-cwd here) here)))))
+      (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd here) here)))))
 
 (defn- must-target [opts]
   (or (target opts)

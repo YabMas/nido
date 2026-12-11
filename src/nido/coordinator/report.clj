@@ -5198,7 +5198,7 @@
    :phase-gate               PhaseGate
    :sent-back                SentBack
    :ship-submitted           ShipSubmitted
-   :review                   [:multi {:dispatch :format} [:fabric-review FabricReview] [:review-report ReviewReport]]
+   :review                   FabricReview
    :review-settled           ReviewSettled
    :baseline-review          (retired-write :baseline-review)
    :design-decision          (retired-write :design-decision)

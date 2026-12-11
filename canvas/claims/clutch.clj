@@ -28,7 +28,6 @@
             [canvas.platform.process :as process]
             [canvas.platform.project :as project]
             [canvas.platform.secrets :as secrets]
-            [canvas.review.core :as review]
             [canvas.session.briefing :as briefing]
             [canvas.session.chat :as chat]
             [canvas.session.commit-gate :as commit-gate]
@@ -156,10 +155,6 @@
 (Claim daily-report-sweep-at-mothership
   "In each clutch other than the mothership one daily-report source runs, started by the intake host's built-in :daily-report trigger, which fires nothing; once a day it phones home the review-loop analyses that clutch finished since the last report its source state records, under a message id derived from the analyses it carries, so a report sent again because a crash lost the state write is the same message and is absorbed."
   {:evidence "round" :owner src-daily-report/source-daily-report :reads [src-daily-report/poll-once! src-daily-report/start-instance!] :kind "guarantee" :source "judged"})
-
-(Claim daily-report-sweep-at-mothership-analysis-in-every-clutch
-  "Review-loop analysis is part of every clutch: review-analysis fires each finished loop's analysis at a :review-analysis trigger of the analyze-review-loop skill — in the mothership the nido project's own, and in any other clutch the reviewed project's, which the intake host's built-in triggers supply."
-  {:evidence "round" :owner review/review-analysis :reads [review/enqueue! review/review-analysis] :kind "guarantee" :source "judged"})
 
 (Claim daily-report-sweep-at-mothership-recorded-at-mothership
   "In the mothership a built-in trigger of the nido project on the phonehome source routes each received daily report to a run of the record-daily-report skill, which records every analysis it carries as a :review-analysis record of its own, so the improvement sweep plans over its own analyses and every one received as the nido project's proposals."

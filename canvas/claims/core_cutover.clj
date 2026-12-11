@@ -16,7 +16,6 @@
             [canvas.core.store :refer [core-store]]
             [canvas.core.turn :refer [core-turn]]
             [canvas.core.writer :refer [core-writer]]
-            [canvas.review.core :refer [review-loop]]
             [canvas.ui.surface :refer [ui-server ui-tui]]))
 
 (Claim start-is-recovery
@@ -62,14 +61,6 @@
 (Claim one-coordination-writer-work-records
   "Work records are those from which nothing decides what runs, read by work-record readers — a landing's or merge's :closed with its phase outcome and its :merged, the phase checks, the design append, the pipeline's placement of a workstream on its arc, the landing record's own check that it has not already recorded the landing, the review's analysis and a stopped review's :blocker — and the passes the intake host carries read closure and merged state from the core; a person's answer to an ask a stopped review raised is appended as their :blocker-answered — naming the :blocker it answers, with the person's words as its summary, neither :by :nido nor carrying an :act — by the process that answers it, the dashboard or the bb verb, in the person's own process and outside any turn the core runs, so the commit gate does not judge it, before that process sends the answer command through core-api."
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/LedgerEntry] :kind "guarantee" :source "judged"})
-
-(Claim one-coordination-writer-review-stops
-  "A review verb that stops for a person ends its run with the question for its turn to ask and records a :blocker; its next round hears the person's :blocker-answered as the person's reply."
-  {:evidence "round" :owner canvas.review.core/run-loop :reads [canvas.review.core/run-loop] :kind "guarantee" :source "judged"})
-
-(Claim one-coordination-writer-review-stops-blocker-is-a-work-record
-  "The :blocker a review verb that stops for a person records is a work record nothing decides what runs from."
-  {:evidence "round" :owner review-loop :reads [canvas.review.core/run-loop review-loop] :kind "guarantee" :source "judged"})
 
 (Claim old-loops-gone
   "The old coordinator's pickup, drive, conduct, conductor, seat and tick loops, its claude --bg substrate and its restart and reconcile passes are deleted from the tree, and nothing launches an agent for coordination except core-turn's executors."

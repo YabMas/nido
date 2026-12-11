@@ -114,7 +114,6 @@
             [canvas.platform.project :as platform-project]
             [canvas.platform.secrets :as platform-secrets]
             [canvas.platform.test-slot :as platform-test-slot]
-            [canvas.review.core :as review-core]
             [canvas.review.merge :as review-merge]
             [canvas.review.passes :as review-passes]
             [canvas.review.tree :as review-tree]
@@ -146,7 +145,6 @@
             [canvas.tasks.nido-land :as tasks-nido-land]
             [canvas.tasks.nido-machine-cmd :as tasks-nido-machine-cmd]
             [canvas.tasks.nido-metrology-cmd :as tasks-nido-metrology-cmd]
-            [canvas.tasks.nido-review :as tasks-nido-review]
             [canvas.tasks.nido-session :as tasks-nido-session]
             [canvas.tasks.nido-session-hook :as tasks-nido-session-hook]
             [canvas.tasks.nido-spend-cmd :as tasks-nido-spend-cmd]
@@ -274,9 +272,8 @@
             platform-project/platform-project
             platform-secrets/platform-secrets
             platform-test-slot/platform-test-slot
-            review-core/review-analysis review-core/review-frontend review-core/review-loop review-core/review-prompts review-core/review-reconcile review-core/review-report
             review-merge/review-merge
-            review-passes/review-launch review-passes/review-pass review-passes/review-stages review-passes/review-verdict
+            review-passes/review-launch
             review-tree/review-tree
             session-briefing/session-launcher
             session-casualties/session-casualties
@@ -306,7 +303,6 @@
             tasks-nido-land/nido-land
             tasks-nido-machine-cmd/nido-machine-cmd
             tasks-nido-metrology-cmd/nido-metrology-cmd
-            tasks-nido-review/nido-review
             tasks-nido-session/nido-session
             tasks-nido-session-hook/nido-session-hook
             tasks-nido-spend-cmd/nido-spend-cmd

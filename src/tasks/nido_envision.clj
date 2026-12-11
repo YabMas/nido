@@ -22,6 +22,8 @@
             [nido.coordinator.record.fabric :as rf]
             [nido.coordinator.record.records :as records]
             [nido.core.client :as client]
+            [nido.coordinator.agent :as agent]
+            [nido.platform.core :as pcore]
             [nido.review.implementation :as impl]
             [nido.review.launch :as launch]
             [nido.review.slice :as slice]
@@ -31,7 +33,7 @@
             [nido.platform.project :as nido-project]
             [nido.platform.task-args :as task-args]
             [nido.review.envision :as ev]
-            [nido.review.stages :as stages]
+            [nido.review.cwd :as rcwd]
             [nido.session.lifecycle :as lifecycle]))
 
 (defn- opts-of [args] (second (task-args/split-args args)))
@@ -41,7 +43,7 @@
   [cwd]
   (let [given (or cwd (System/getProperty "user.dir"))
         wt    (or (lifecycle/worktree-from-cwd given) given)]
-    (when-let [[project ws-id] (stages/project+ws-from-cwd wt)]
+    (when-let [[project ws-id] (rcwd/project+ws-from-cwd wt)]
       {:project project :ws-id ws-id :worktree (str wt)})))
 
 (defn- records-of
@@ -58,6 +60,49 @@
 (defn- by-node [reading] (into {} (map (juxt :node identity)) (:nodes reading)))
 
 (defn- doc-line [n id] (str "  " id "  — " (str/trim (str (:doc (n id))))))
+
+;; ── running as a Job ─────────────────────────────────────────────────────────
+
+(def ^:private run-wall-clock
+  "The wall clock a review verb runs under when its caller names none (`:wall-clock`)."
+  "2h")
+
+(def ^:private job-margin-ms
+  "What a review Job's :budget allows past the verb's own wall clock, for recording what it ended
+   on."
+  (* 15 60 1000))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :any] fn?] :any]}
+  as-review-job
+  "Run review verb `task` with `args` — `run`, which runs it here — as a person runs it by hand: in
+   no Job (no `NIDO_CORE_JOB`) and from a workstream's worktree, the verb opens a :review Job owned
+   by that workstream, through coordinator-agent, and runs itself again as that Job's Attempt, so
+   every judge, lens and fixer it opens is a Job owned by the review's [judges-are-child-jobs]. Its
+   :budget is the run's wall clock (`:wall-clock`, else `run-wall-clock`) and `job-margin-ms`.
+   Inside a Job, or where no workstream owns the directory, `run` runs here. Otherwise this process
+   exits with the exit of the Attempt that ran the verb — 2 when no Job could be run, saying why."
+  [task args run]
+  (let [[_ opts] (task-args/split-args args)
+        cwd       (str (or (:cwd opts) (System/getProperty "user.dir")))
+        [p ws-id] (when-not (System/getenv "NIDO_CORE_JOB")
+                    (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd cwd) cwd)))]
+    (if-not (and p ws-id)
+      (run)
+      (let [wall   (launch/budget-ms! (or (some-> (:wall-clock opts) str) run-wall-clock))
+            config (or (System/getProperty "babashka.config")
+                       (str (fs/path (pcore/nido-source-dir) "bb.edn")))
+            answer (agent/launch! {:argv (into ["bb" "--config" config task] (map str args))
+                                   :job-type :review
+                                   :owner {:kind :workstream :id (client/ws-key p ws-id)}
+                                   :budget (str (quot (+ wall job-margin-ms 999) 1000) "s")
+                                   :cwd cwd})]
+        (System/exit
+         (case (:answer answer)
+           :succeeded 0
+           :ended (let [{:keys [ended exit]} (:outcome answer)] (if (= :exited ended) exit 1))
+           (do (binding [*out* *err*]
+                 (println "nido: the review's Job did not run —" (pr-str answer)))
+               2)))))))
 
 ;; ── affirm ───────────────────────────────────────────────────────────────────
 
@@ -187,10 +232,6 @@
       :else (println (str "accepted " claim ": "
                           (count (ev/accept! project ws-id reading (str claim))) " record(s) written")))))
 
-
-(def ^:private run-wall-clock
-  "The wall clock a review verb runs under when its caller names none (`:wall-clock`)."
-  "2h")
 
 ;; ── implementation review ────────────────────────────────────────────────────
 
@@ -370,7 +411,7 @@
 (defn- ws-of
   "The workstream of the session `worktree` is, or nil."
   [worktree]
-  (second (stages/project+ws-from-cwd worktree)))
+  (second (rcwd/project+ws-from-cwd worktree)))
 
 (defn- review-cmd*
   "Review the change at `:cwd` (the working directory) on the fabric, record its :review on the

@@ -19,11 +19,6 @@
 (defn- impl [d & [extra]]
   (merge {:format :implementation-completed :summary "built" :artifacts [] :design {:seq d}} extra))
 
-(defn- review [d rows]
-  {:format :review-report :status :unresolved :base "main" :base-rev nil :rounds 1
-   :fix-attempts 0 :defects-settled 0 :findings-remaining (count rows)
-   :design {:seq d} :open rows})
-
 (defn- newest [id kind] (last (ws/entries-of :brian id kind)))
 
 (deftest claims-are-optional-and-never-empty
@@ -52,23 +47,11 @@
                                                        #(assoc-in % [0 :claims] ["nope"])))))
           (is (pos? (add! :qa-plan (update (qa/product-plan d) :steps
                                            #(assoc-in % [0 :claims] ["one-summing-path"]))))))
-        (testing "a review row is held the same way"
-          (is (thrown-with-msg? Exception #"review names claims nope"
-                                (add! :review (review d [{:title "t" :claims ["nope"]}]))))
-          (is (pos? (add! :review (review d [{:title "t" :claims ["c1"]}])))))
         (testing "the conditional append holds it too"
           (is (thrown-with-msg? Exception #"names claims nope"
                                 (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id)))
                                                      {:kind :layer-completed}
                                                      (pr-str (layer d 1 2 ["nope"]))))))))))
-
-(deftest a-record-citing-no-design-names-no-claims
-  (qa/with-tmp
-    (fn [_]
-      (let [[_ add!] (qa/ledger)]
-        (add! :intent {:format :intent :goal "g" :done-when ["d"]})
-        (is (thrown-with-msg? Exception #"it cites no design, so it may name none"
-                              (add! :review (dissoc (review 1 [{:title "t" :claims ["c1"]}]) :design))))))))
 
 (deftest an-implementation-carries-the-claims-its-layers-name
   (qa/with-tmp

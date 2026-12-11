@@ -611,10 +611,7 @@
         (is (thrown-with-msg?
              clojure.lang.ExceptionInfo #"stands on the goal at entry 1"
              (ws/append-entry! :brian (:id w) {:kind :review}
-                               (pr-str {:format :review-report :status :converged :base "main"
-                                        :base-rev "abc123" :rounds 1 :fix-attempts 0
-                                        :defects-settled 0 :findings-remaining 0
-                                        :report-path "/tmp/report.json" :design {:seq 3}})))
+                               (pr-str {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :design {:seq 3}})))
             "a review judged against that design")
         (is (some? (ws/append-entry! :brian (:id w) {:kind :baseline}
                                      (pr-str (assoc a-baseline :intent {:seq 4}
@@ -1362,10 +1359,7 @@
         (ws/append-entry! :brian id {:kind :implementation-completed}
                           (pr-str (assoc an-implementation :design {:seq 3})))
         (ws/append-entry! :brian id {:kind :review}
-                          (pr-str {:format :review-report :status :converged :base "main"
-                                   :base-rev "abc123" :rounds 1 :fix-attempts 0
-                                   :defects-settled 0 :findings-remaining 0
-                                   :report-path "/tmp/report.json" :design {:seq 3}}))
+                          (pr-str {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :design {:seq 3}}))
         (ws/add-ref! :brian id {:adapter :github :id "o/r#1"
                                 :url "https://gh/1" :title "Round the total"}
                      {:design 3})
@@ -1564,10 +1558,7 @@
         (add :design-decision {:format :design-decision :recommend :proceed    ; 6
                                :design-seq 5 :reason "r" :asks "worth it?"
                                :checks [{:check :relation-honest :status :held :note "n"}]})
-        (is (= 7 (add :review {:format :review-report :status :converged :base "main"
-                               :base-rev "abc123" :rounds 1 :fix-attempts 0
-                               :defects-settled 0 :findings-remaining 0
-                               :report-path "/tmp/report.json" :design {:seq 5}}))
+        (is (= 7 (add :review {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :design {:seq 5}}))
             "its decision and its review may be written")
         (is (= 8 (add :design (assoc (design-citing 2 4) :supersedes {:seq 5 :why "amended"})))
             "and so may the design that supersedes it")

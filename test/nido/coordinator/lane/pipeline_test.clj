@@ -1589,8 +1589,7 @@
     (is (= :person (#'p/owed-by-mode :release)))))
 
 (defn- a-review [status]
-  {:format :review-report :status status :base "main" :base-rev nil :rounds 1 :fix-attempts 0
-   :defects-settled 0 :findings-remaining 0 :report-path "r.edn"})
+  {:format :fabric-review :status status :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0})
 
 (defn- placed-after-review
   "Where workstream `id` of a project landing by `landing` stands after a review of `status` over
@@ -1609,7 +1608,7 @@
 (deftest a-push-main-workstream-goes-from-its-review-to-its-landing-with-no-pr
   (with-tmp
     (fn [_]
-      (doseq [status [:unresolved :converged]]
+      (doseq [status [:converged]]
         (let [[r granted rv] (placed-after-review :push-main status)
               passed?        (= :converged status)]
           (testing (str "a " status " review on a project that lands no PR")
@@ -1642,7 +1641,7 @@
   (with-tmp
     (fn [_]
       (doseq [landing [:pr-auto :pr-squash]
-              status  [:unresolved :converged]]
+              status  [:converged]]
         (testing (str landing " after a " status " review")
           (let [[r granted] (placed-after-review landing status)]
             (is (= :reviewed (:at r)) "no PR is open, so the draft PR is owed")
@@ -1657,9 +1656,8 @@
                   pr        (add! :pr-opened {:format :pr-opened :url "https://example.test/pr/1" :title "t"
                                                 :design {:seq d}})
                   r         (p/of :brian id)]
-              (is (= (if (= :converged status) :release-candidate :published) (:at r)))
-              (when (= :unresolved status)
-                (is (= pr (:placed-by r)) "the PR opened places :published")))))))))
+              (is (= :release-candidate (:at r)))
+              (is (some? pr)))))))))
 
 (deftest a-late-passing-review-of-a-superseded-design-passes-nothing
   ;; D2 is built and its review did not pass; a converged review citing D1 is appended after it.
@@ -1672,7 +1670,7 @@
         (decide-and-clear! add! d2)
         (add! :implementation-completed {:format :implementation-completed :summary "redone"
                                          :artifacts [] :design {:seq d2}})
-        (add! :review (assoc (a-review :unresolved) :design {:seq d2}))
+        (add! :review (assoc (a-review :agent) :design {:seq d2}))
         (add! :review (assoc (a-review :converged) :design {:seq d1}))
         (with-redefs [project/qa (constantly :browser)]
           (let [r (p/of :brian id)]
@@ -1691,7 +1689,7 @@
         (is (true? (p/implementation-review-passed? (w))))
         (add! :implementation-completed {:format :implementation-completed :summary "more" :artifacts []})
         (is (false? (p/implementation-review-passed? (w))) "built again since: the review judged an older change")
-        (add! :review (a-review :unresolved))
+        (add! :review (a-review :agent))
         (is (false? (p/implementation-review-passed? (w))) "a newer review that did not pass withdraws the pass")
         (add! :review (a-review :clean))
         (is (true? (p/implementation-review-passed? (w))))))))

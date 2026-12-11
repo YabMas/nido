@@ -16,8 +16,7 @@
             [canvas.coordinator.agent :refer [coordinator-agent]]
             [canvas.coordinator.work :refer [coordinator-work]]
             [canvas.coordinator.lane.titles :refer [lane-titles]]
-            [canvas.review.passes :refer [review-launch review-stages]]
-            [canvas.review.core :refer [review-reconcile]]))
+            [canvas.review.passes :refer [review-launch]]))
 
 (Claim registry-alone-names-providers
   "Of the modules that start or wire an agent call nido makes itself, executor-registry is the one outside an adapter that names a provider: it builds each installed adapter's Turn executor, and says which executor a turn whose spec names none runs on, which agent judges a review when nothing names one, which agent stands in for which and on which refusals, which agents run commands of their own choosing, and the health check each answers, for every other such module to take from it."
@@ -41,4 +40,4 @@
 
 (Claim callers-read-reports-not-streams
   "review-launch, review-stages, review-reconcile, lane-titles and every other namespace in nido.review — the review probe among them — start agents only through launch! or run-reviewer! and know what an agent did, its token usage included, only from its report or read-log: none of them builds a provider's command line, names a provider's model, or parses a provider's output."
-  {:evidence "round" :reads [review-launch review-stages review-reconcile lane-titles] :kind "guarantee" :source "judged"})
+  {:evidence "round" :reads [review-launch lane-titles] :kind "guarantee" :source "judged"})

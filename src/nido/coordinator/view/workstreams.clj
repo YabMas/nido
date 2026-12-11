@@ -342,24 +342,20 @@
 
 (def ^:private phase-labels
   "A running phase, as what the round is doing in it."
-  {:review  "reviewing"
+  {:reading "reading the fabric"
    :judge   "judging"
-   :warden  "weighing findings"
-   :reshape "reshaping"
-   :fix     "fixing"
-   :amend   "amending"})
+   :fix     "fixing"})
 
 (defn- progress-label
-  "`review round 2 · fixing · 3 findings` — the round, the phase running in it
-   (with how many layers it has read, while judging), and what that round's
-   judging raised. The phase is left out between phases."
-  [kind {:keys [round phase findings judged of]}]
+  "`review round 2 · fixing · 3 items` — the round, the phase running in it, and how many items
+   the round's reading routed to someone. The phase is left out between phases, the count before
+   the round has routed anything."
+  [kind {:keys [round phase findings]}]
   (str/join " · "
             (keep identity
                   [(str (get claim-nouns kind (some-> kind name)) " round " round)
-                   (when phase (str (get phase-labels phase (name phase))
-                                    (when of (str " " judged "/" of))))
-                   (str findings " finding" (when (not= 1 findings) "s"))])))
+                   (when phase (get phase-labels phase (name phase)))
+                   (when findings (str findings " item" (when (not= 1 findings) "s")))])))
 
 (def ^:private core-activity-labels
   "What the core doing each `activity` is called: as what is happening, not which part runs."
@@ -377,9 +373,9 @@
    as `none of the things that can say so are running` rather than as `nothing is
    running`, which is the honest reading while only the review loops take a claim.
 
-   A claim carrying `:progress` (`nido.review.frontend/round-progress`) reads as where its round has
-   got — `review round 2 · fixing · 3 findings` — and one without falls back to
-   the kind's name.
+   A claim carrying `:progress` (the newest :progress record its review's loop stream holds,
+   `nido.review.implementation/review!`'s) reads as where its round has got —
+   `review round 2 · fixing · 3 items` — and one without falls back to the kind's name.
 
    An unrecognised kind prints its own name rather than vanishing — a claim
    written by a newer nido should degrade to something a person can act on."

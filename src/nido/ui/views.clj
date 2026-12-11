@@ -1231,7 +1231,7 @@
   "Terminal review status → chip tone. Only a run that produced no review at all
    is an error — whether the review broke or no reviewer could be run; the rest
    of the non-clean statuses stopped short of converging, which is a result, not a
-   failure (mirrors nido.review's own reading — see tasks.nido-review/exit-code)."
+   failure. A run of the review loop before the implementation review moved onto the fabric."
   {:converged :ok :clean :ok :dry-run :ok
    :review-failed :bad :reviewer-unavailable :bad :timed-out :bad :claim-lapsed :bad})
 

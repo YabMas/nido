@@ -16,8 +16,7 @@
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.view.runs :as runs-view]
-   [nido.platform.task-args :as task-args]
-   [nido.review.frontend :as frontend]))
+   [nido.platform.task-args :as task-args]))
 
 (defn- all-loops
   "Every review loop the core holds, oldest start first, each its summary — none when the core
@@ -34,15 +33,17 @@
           (if rounds (str " · " rounds " round" (when (not= 1 rounds) "s")) "")))
 
 (defn- show-loop
-  "Print loop `k`: its summary, then its report — as JSON alone when `json?`, for a reader that
-   pipes it (`records/report-command`)."
+  "Print loop `k`: its summary, then the report it was sealed with — as JSON alone when `json?`,
+   for a reader that pipes it (`records/report-command`) — or, for a loop that sealed none, its
+   records."
   [k sm json?]
-  (let [r (frontend/read-report k)]
+  (let [r (or (:report (records/newest-record k :report-final))
+              (records/loop-records k))]
     (if json?
-      (println (json/generate-string (frontend/sealed r) {:pretty true}))
+      (println (json/generate-string r {:pretty true}))
       (do (pp/pprint sm)
           (println "\n--- report ---")
-          (println (json/generate-string (frontend/sealed r) {:pretty true}))))))
+          (println (json/generate-string r {:pretty true}))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   list-runs
@@ -89,12 +90,12 @@
               (println "\n--- last 50 lines of agent.log ---")
               (->> (slurp log) str/split-lines (take-last 50)
                    (run! println)))))
-        (if-let [{:keys [within-run report]} (when run-id (try (frontend/nested-report run-id) (catch Exception _ nil)))]
-          (let [out (json/generate-string (frontend/sealed report) {:pretty true})]
+        (if-let [[k recs] (when run-id (try (records/within-run run-id) (catch Exception _ nil)))]
+          (let [out (json/generate-string recs {:pretty true})]
             (if (= "true" (str (:json opts)))
               (println out)
-              (do (pp/pprint {:run-id run-id :within-run within-run})
-                  (println "\n--- report ---")
+              (do (pp/pprint {:run-id run-id :within-run k})
+                  (println "\n--- records ---")
                   (println out))))
           (do (println "No run" run-id) (System/exit 4)))))))
 

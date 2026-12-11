@@ -22,7 +22,7 @@
    [nido.review.merge :as unit-merge]
    [nido.platform.launch :as launch]
    [nido.platform.task-args :as task-args]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.core.domain :as d]
@@ -675,7 +675,7 @@
   [{:keys [project ws-id ref] :as opts}]
   (if (and project (or ws-id ref))
     [(keyword project) (resolve-ws-id opts)]
-    (or (stages/project+ws-from-cwd (System/getProperty "user.dir"))
+    (or (rcwd/project+ws-from-cwd (System/getProperty "user.dir"))
         (throw (ex-info "No workstream here — run from a session's worktree or session home, or pass :project and :ws-id"
                         {:cwd (System/getProperty "user.dir")})))))
 
@@ -1010,7 +1010,7 @@
    directory and never named, so this lands no other workstream."
   [{:keys [pr]}]
   (let [cwd    (System/getProperty "user.dir")
-        [p id] (or (stages/project+ws-from-cwd cwd)
+        [p id] (or (rcwd/project+ws-from-cwd cwd)
                    (throw (ex-info "No workstream here — run from a session's worktree or session home"
                                    {:reason :no-workstream :cwd cwd})))
         needs  (landing/names-pr? p)]

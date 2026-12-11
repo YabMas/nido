@@ -592,19 +592,26 @@
       (dissoc :fix-attempts :defects-settled :targets-reviewed :targets-skipped)
       (assoc :findings-fixed 3)))
 
+(def ^:private fabric-review
+  {:format :fabric-review :status :converged :base "abc123" :rounds 2 :run-id "fabric-review-1"
+   :at-stake ["design:c"] :live ["design:c"] :unaccounted [] :agent [] :fixer [] :person []
+   :judged 1 :dropped 0 :design {:seq 4}})
+
 (deftest validate-event-accepts-review
-  (is (= valid-review (report/validate-event :review valid-review))))
+  (is (= fabric-review (report/validate-event :review fabric-review)))
+  (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :review valid-review))
+      "a run of the loop before the fabric is read, never written"))
 
 (deftest validate-event-rejects-bad-review-status
   (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :review (assoc valid-review :status :bogus)))))
+               (report/validate-event :review (assoc fabric-review :status :bogus)))))
 
 (deftest validate-event-rejects-review-extra-key
   (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :review (assoc valid-review :extra 1)))))
+               (report/validate-event :review (assoc fabric-review :extra 1)))))
 
 (deftest review-allows-nil-base-rev-and-report-path
-  (is (report/validate-event :review (assoc valid-review :base-rev nil :report-path nil))))
+  (is (report/parse-event :review (assoc valid-review :base-rev nil :report-path nil))))
 
 (deftest a-review-written-before-the-rename-still-reads
   (is (= pre-settled-review (report/parse-event :review pre-settled-review))
@@ -617,7 +624,7 @@
 
 (deftest a-review-entry-splits-out-what-the-loop-made
   (let [e (assoc valid-review :defects-introduced 1)]
-    (is (= e (report/validate-event :review e)))
+    (is (= e (report/parse-event :review e)))
     (is (str/includes? (report/report->markdown e)
                        "2 defects settled (1 made by the loop's own repairs; 3 repairs dispatched)")
         "a settled defect a fixer created is the loop's cost, not its yield")))
@@ -660,9 +667,9 @@
   (is (= "Review: converged" (report/report-title valid-review))))
 
 (deftest entry-payload-accepts-review
-  (let [[ext payload] (report/entry-payload :review (pr-str valid-review))]
+  (let [[ext payload] (report/entry-payload :review (pr-str fabric-review))]
     (is (= "edn" ext))
-    (is (= :review-report (:format (edn/read-string payload))))))
+    (is (= :fabric-review (:format (edn/read-string payload))))))
 
 (def ^:private a-product
   "A conclusion every fixture proposal carries, so the write contract accepts it."

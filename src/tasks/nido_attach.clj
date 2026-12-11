@@ -15,35 +15,33 @@
    [nido.coordinator.record.workstream :as cws]
    [nido.coordinator.work :as work]
    [nido.platform.task-args :as task-args]
-   [nido.review.frontend :as frontend]
-   [nido.review.render :as render]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.session.lifecycle :as lifecycle]))
 
-(def ^:private kind-word
-  "What to call a holder's activity in a sentence. The claim's own vocabulary
-   read out loud — `activity/kinds` is the closed set this covers."
-  {:diff-review "diff review" :baseline-round "baseline" :design-round "design"})
+(defn- progress-line
+  "One line for a review's :progress record: its round, its phase, and how many items it routed."
+  [{:keys [round phase findings]}]
+  (str "  round " round (when phase (str " · " (name phase)))
+       (when findings (str " · " findings " item" (when (not= 1 findings) "s")))))
 
-(defn- frame-for
-  "The renderer for whatever holds the claim.
-
-   The frame is NOT one function, and following through the wrong one is the
-   thing following was meant to prevent: a record loop painted by the diff
-   review's frame is headed `base nil` and has its judge and amend phases put
-   through a renderer that says nothing about a verdict. The claim's :kind is
-   what says which, and it is published for exactly this."
-  [project ws-id {:keys [kind]}]
-  (if (= :diff-review kind)
-    render/frame
-    (let [title (str (get kind-word kind (name kind)) " loop · "
-                     (name project) "/" ws-id)]
-      (fn [report now] (render/record-frame report now {:title title})))))
+(defn- follow!
+  "Print each :progress record loop stream `k` holds, as it arrives, until the stream ends or
+   `stop?` says so; answer the status it ended with, or :detached."
+  [k stop?]
+  (loop [from 0]
+    (let [rs  (try (records/loop-records k {:from from}) (catch Exception _ []))
+          _   (doseq [r rs :when (= :progress (:kind r))] (println (progress-line (:progress r))))
+          nxt (if (seq rs) (inc (:seq (last rs))) from)
+          sm  (try (records/loop-of k) (catch Exception _ nil))]
+      (cond
+        (:closed? sm) (:status sm)
+        (stop?)       :detached
+        :else         (do (Thread/sleep 2000) (recur nxt))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   follow-holder!
-  "Paint the holder's own run until its loop stream ends — for a holder that
-   died, once `reconcile` ends it — then answer with what it ended on.
+  "Follow the holder's own run, a line per round it reaches, until its loop stream ends, then
+   answer with what it ended on.
 
    Whatever it is. Attach asked for no particular work, so any live work is the
    answer to what it asked — which is why there is no kind-and-target comparison
@@ -69,14 +67,10 @@
       (println (str "attached to " (:run-id holder)
                     (when pid (str " (pid " pid ", since " started-at ")"))
                     " — Ctrl-C detaches, the run keeps going")))
-    (let [status
-    (frontend/follow! {:loop-key    (records/loop-key project (:run-id holder))
-                       :render-fn   (frame-for project ws-id holder)
-                       ;; Followed until the holder's stream ends, which `reconcile` does for a
-                       ;; holder that died; asked only while the holder has opened no stream.
-                       :stop? #(not= (:run-id holder)
-                                     (:run-id (try (activity/read-live project ws-id)
-                                                   (catch Exception _ holder))))})
+    (let [status      (follow! (records/loop-key project (:run-id holder))
+                                 #(not= (:run-id holder)
+                                        (:run-id (try (activity/read-live project ws-id)
+                                                      (catch Exception _ holder)))))
           ;; Asked here rather than at attach time because a terminal report cannot
           ;; answer it: a run finalizes its report and then holds the claim through
           ;; its post-processing, so `already finished` is the normal state of a
@@ -205,7 +199,7 @@
   [{:keys [cwd]}]
   (let [given (or cwd (System/getProperty "user.dir"))
         here  (or (lifecycle/worktree-from-cwd given) given)]
-    (if-let [[project ws-id] (stages/project+ws-from-cwd here)]
+    (if-let [[project ws-id] (rcwd/project+ws-from-cwd here)]
       (attach! project ws-id here)
       (do (binding [*out* *err*]
             (println (str "attach: " here " resolves to no workstream — this is"

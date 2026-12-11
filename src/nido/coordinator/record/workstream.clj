@@ -1209,13 +1209,12 @@
 (def ^:private claims-kinds
   "The records that may name the claims of the design they cite they bear on, each read here
    for every place on it a :claims can sit."
-  #{:review :review-settled :layer-completed :implementation-completed :qa-plan})
+  #{:layer-completed :implementation-completed :qa-plan})
 
 (defn- named-claims
-  "Every claim id record `r` of `kind` names — on itself, its finding rows or its steps."
+  "Every claim id record `r` of `kind` names — on itself or its steps."
   [kind r]
   (case kind
-    (:review :review-settled)       (mapcat :claims (concat (:open r) (:kept r)))
     (:layer-completed
      :implementation-completed)     (:claims r)
     :qa-plan                        (mapcat :claims (:steps r))

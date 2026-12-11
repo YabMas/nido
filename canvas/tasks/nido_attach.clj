@@ -11,7 +11,6 @@
             [canvas.coordinator.record.activity :as activity]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.coordinator.record.state :refer [Path]]
-            [canvas.review.core :as review]
             [fukan.common.typing.malli]))
 
 (Module nido-attach
@@ -54,7 +53,7 @@
      because its caller named work a replacement may not be doing — this one named none, so the
      replacement is followed in turn and only a free claim ends the follow."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:holder :any]] :any]
-     :delegates [review/follow! activity/read-live]})
+     :delegates [activity/read-live]})
   (Operation attach!
     "Follow what is live, or say what is owed, for the workstream the caller is standing in."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:cwd Path]] :any]

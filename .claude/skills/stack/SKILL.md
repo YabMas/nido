@@ -659,21 +659,13 @@ a reviewer's first question is what state the system is being left in:
 **Out of scope is the field that makes bounded review work.** Without it, every
 reviewer re-derives the whole change and the stack's benefit is lost.
 
-### `Deviation:` — written by the review loop, never by you
+### `Deviation:` — never yours to write
 
-A fifth field, and the only one in the brief you do not author: `bb
-nido:review:loop` appends one line per finding it settled as a **deviation** —
-the layer's stated claim is not true, and the decision was that the claim was
-overstated rather than that the code is wrong.
-
-**Both are kept, and that is the point.** `Claims:` says what was intended;
-`Deviation:` says what actually happened. Do not edit the claim to match — a
-claim silently narrowed until it is true tells a reader nothing, and the pair
-tells them exactly where to look.
-
-Preserve every `Deviation:` line through a fold or a rewrite. It is the only
-place the finding reaches the person the claim was written for: the loop's own
-record is in nido's ledger, which nobody reviewing the PR opens.
+A fifth field you do not author. The review loop that wrote it is retired — the implementation
+review now records what it judged in nido's fabric, not in commit messages — but layers written
+before carry `Deviation:` lines: a claim the loop found does not hold and decided not to repair.
+`Claims:` says what was intended; `Deviation:` says what actually happened. Do not edit the claim
+to match, and preserve every `Deviation:` line through a fold or a rewrite.
 
 ## 6. Restacking — you own the shape
 

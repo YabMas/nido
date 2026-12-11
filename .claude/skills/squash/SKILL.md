@@ -116,9 +116,10 @@ MSG
 - **Preserve the existing trailer and brief** where the layer already has them —
   they were authored when the layer was written, which is when the author knew
   most. Refresh only what the fold changed.
-- **Carry every `Deviation:` line forward verbatim.** The review loop writes
-  them (`/stack` §5) — one per claim it found does not hold and decided not to
-  repair — and the fold is where they are easiest to lose: `-u` keeps the
+- **Carry every `Deviation:` line forward verbatim.** Layers from before the
+  implementation review moved onto the fabric carry them (`/stack` §5) — one per
+  claim the old review loop found does not hold and decided not to repair — and
+  the fold is where they are easiest to lose: `-u` keeps the
   *lowest* commit's message, so a deviation stamped on the layer's tip is gone
   the moment you squash. **Read the whole pre-fold range for them before you
   fold**, not just the commit that survives:

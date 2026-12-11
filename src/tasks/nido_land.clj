@@ -30,9 +30,8 @@
    [nido.platform.test-slot :as test-slot]
    [nido.review.envision :as envision]
    [nido.review.implementation :as impl]
-   [nido.review.layers :as layers]
    [nido.coordinator.record.fabric :as rf]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.task-args :as task-args]
@@ -196,7 +195,7 @@
    it owes a design, and landing it would skip that silently. The stage it owes
    is asked of `pipeline/of` rather than guessed, as review's refusal does."
   [_files cwd]
-  (if-let [[project ws-id] (stages/project+ws-from-cwd cwd)]
+  (if-let [[project ws-id] (rcwd/project+ws-from-cwd cwd)]
     (if-let [design (landing-design project ws-id)]
       (let [st (standing/of-design project ws-id design)]
         (if (:cleared? st)
@@ -301,7 +300,7 @@
    review under its recipe version did not pass (`cws/slice-unlandable`) — before the push, where
    `nido:land:record`'s append would refuse it only once main held it. Any other workstream passes."
   [_files cwd]
-  (let [[project ws-id] (stages/project+ws-from-cwd cwd)
+  (let [[project ws-id] (rcwd/project+ws-from-cwd cwd)
         why (some->> ws-id (cws/read-ws project) (cws/slice-unlandable project))]
     (if why
       (do (println (str "land:check REFUSED · " (name (:reason why))))
@@ -311,6 +310,14 @@
                         "  once every slice it rests on has landed and its newest review passed."))
           1)
       0)))
+
+(defn- resolve-rev
+  "The commit id `rev` names in `cwd` right now, or nil when it names nothing or jj cannot be asked."
+  [cwd rev]
+  (try
+    (let [{:keys [exit out]} (jj/jj! cwd "log" "-r" rev "-T" "commit_id" "--no-graph")]
+      (when (zero? (long exit)) (not-empty (str/trim (or out "")))))
+    (catch Throwable _ nil)))
 
 (defn- unreadable-fabric
   [error]
@@ -407,8 +414,10 @@
    here: what a review judged is read back from the fabric's ledgers, traced at what it read."
   [files cwd]
   (if-let [[project worktree] (coords files cwd)]
-    (let [[p ws-id] (stages/project+ws-from-cwd cwd)
-          ws-id     (when (= p project) ws-id)
+    (let [[p ws-id] (rcwd/project+ws-from-cwd cwd)
+          ;; `coords` names the project as the registry spells it, a string; the session's
+          ;; workstream names it as a keyword
+          ws-id     (when (and p (= (name p) (name project))) ws-id)
           design    (when ws-id (landing-design project ws-id))]
       (max (implementation-check project ws-id (str worktree) design)
            (if (:envisioned design) (envisioned-check project ws-id (str worktree) design) 0)))
@@ -491,7 +500,7 @@
   (let [[_ opts] (task-args/split-args args)
         given    (or (:cwd opts) (System/getProperty "user.dir"))
         cwd      (or (lifecycle/worktree-from-cwd given) given)
-        [project ws-id] (stages/project+ws-from-cwd cwd)]
+        [project ws-id] (rcwd/project+ws-from-cwd cwd)]
     (if-not ws-id
       (unrecorded (str cwd " belongs to no nido session, so there is no workstream to record a landing on")
                   "run it from the worktree of the session whose work landed")
@@ -500,7 +509,7 @@
             ;; a push leaves an empty working copy on top of what it pushed.
             tip    (or (some-> (:commit opts) str)
                        (change/one-commit cwd (change/tip-of "@")))
-            landed (when tip (layers/resolve-rev cwd (str tip " & ::main@origin")))
+            landed (when tip (resolve-rev cwd (str tip " & ::main@origin")))
             design (landing-design project ws-id)
             st     (when design (standing/of-design project ws-id design))]
         (cond
@@ -848,7 +857,7 @@
        {:refused (str "the revision to land could not be read" (when named? (str ": " rev)))
         :way-out "check `jj log` in the worktree"}
 
-       (layers/resolve-rev cwd (str target " & ::main@origin"))
+       (resolve-rev cwd (str target " & ::main@origin"))
        {:refused "origin's main already holds the worktree's tip — there is nothing to land"
         :way-out "make the change first"}
 
@@ -1072,7 +1081,7 @@
           (println (str "\nHow to clear it:\n  " way-out))
           1)
 
-      (nil? (second (stages/project+ws-from-cwd cwd)))
+      (nil? (second (rcwd/project+ws-from-cwd cwd)))
       (do (println (str "land ok · " (short-id landed) " is on origin's main · no workstream owns "
                         cwd ", so no landing is recorded"))
           (restart 0))

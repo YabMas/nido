@@ -82,11 +82,7 @@
         (is (= :review-slice (next-stage s)) "never the design-only diff review")
         (testing "a review judged against no yardstick does not review the slice"
           (ws/append-entry! p s {:kind :review}
-                            (pr-str {:format :review-report :status :converged :base "main"
-                                     :base-rev "a1b2c3d" :rounds 1 :fix-attempts 0
-                                     :defects-settled 0 :findings-remaining 0
-                                     :targets-reviewed 1 :targets-skipped 0
-                                     :report-path nil :yardstick :none}))
+                            (pr-str {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0}))
           (is (= :slice-implemented (at s)))
           (is (= :review-slice (next-stage s))))))))
 
@@ -117,11 +113,7 @@
    a slice before it admits its landing."
   [s v]
   (ws/append-entry! p s {:kind :review}
-                    (pr-str {:format :review-report :status :converged :base "main"
-                             :base-rev "a1b2c3d" :rounds 1 :fix-attempts 0
-                             :defects-settled 0 :findings-remaining 0
-                             :targets-reviewed 1 :targets-skipped 0
-                             :report-path nil :recipe {:seq v}})))
+                    (pr-str {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :recipe {:seq v}})))
 
 (deftest positions-owed-follow-the-drains-mode
   ;; [positions-owed-by-mode]

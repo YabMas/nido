@@ -4,7 +4,7 @@
   (:require
    [nido.coordinator.work :as work]
    [nido.platform.task-args :as task-args]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [nido.session.lifecycle :as lifecycle]))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]}
@@ -17,7 +17,7 @@
         here    (or (lifecycle/worktree-from-cwd given) given)
         [p id]  (if (and project ws)
                   [(keyword (name project)) (str ws)]
-                  (stages/project+ws-from-cwd here))]
+                  (rcwd/project+ws-from-cwd here))]
     (if-not id
       (do (println (str given " resolves to no workstream — pass :project <p> :ws <ws-id>"))
           (System/exit 1))

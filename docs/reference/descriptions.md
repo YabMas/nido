@@ -163,8 +163,9 @@ And drop the frame. *"This PR adds…"*, *"In this commit we…"*, *"I've update
 A field that needs a paragraph is almost always carrying §4 narration or §1
 restatement. Cut it there, not by trimming words evenly.
 
-A fifth field, `Deviation`, is written by `bb nido:review:loop` and never by
-you: one line per claim the loop found does not hold and decided not to repair.
+A fifth field, `Deviation`, is never written by you: layers from before the
+implementation review moved onto the fabric carry one line per claim the old
+review loop found does not hold and decided not to repair.
 It is not part of the budget above and it is not yours to edit — `Claims` says
 what was intended, `Deviation` says what happened, and the pair is what tells a
 reader where to look. See `/stack` §5.

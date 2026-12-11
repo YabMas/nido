@@ -11,7 +11,6 @@
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
    [nido.platform.core :as core]
-   [nido.review.frontend :as frontend]
    [tasks.nido-attach :as attach]))
 
 (use-fixtures :each old-records/writes-old-records)
@@ -86,9 +85,9 @@
             live    {:kind :diff-review :run-id "r-2" :pid 2
                      :started-at "2026-09-08T00:01:00Z"}
             painted (atom [])]
-        (with-redefs [frontend/follow! (fn [{:keys [loop-key]}]
-                                         (swap! painted conj loop-key)
-                                         (if (= loop-key "loop:brian/r-1") :converged :clean))
+        (with-redefs [attach/follow! (fn [loop-key _stop?]
+                                       (swap! painted conj loop-key)
+                                       (if (= loop-key "loop:brian/r-1") :converged :clean))
                       ;; The claim is r-2's once r-1's frames stop, and free
                       ;; once r-2's do.
                       activity/read-live (fn [_ _] (when (= 1 (count @painted)) live))]
@@ -105,7 +104,7 @@
       (let [id     (a-ws)
             holder {:kind :diff-review :run-id "r-1" :pid 1
                     :started-at "2026-09-08T00:00:00Z"}]
-        (with-redefs [frontend/follow!   (constantly :sufficient)
+        (with-redefs [attach/follow!     (constantly :sufficient)
                       records/loop-of    (fn [_] (throw (ex-info "core restarting" {})))
                       activity/read-live (fn [_ _] (throw (ex-info "core restarting" {})))]
           (is (= :sufficient

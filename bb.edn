@@ -873,9 +873,9 @@
    :task (apply nido-workstream/qa-notion *command-line-args*)}
 
   nido:review:loop
-  {:requires ([tasks.nido-review :as nido-review] [tasks.nido-envision :as nido-envision])
+  {:requires ([tasks.nido-envision :as nido-envision])
    :doc "Review the change in this worktree on the fabric: read the design at the change's base and tip, judge every claim the change put at stake (its code or text moved), let a lens look for defects — each must name the claim it breaks or the claim the design is missing — have a fixer repair what the judge finds broken, and read again. Records the :review on the workstream. Exits 0 when the change is clear, 2 when the workstream's agent owes the items it names (design gaps, unaccounted public functions, disputed claims), 3 when only the person's assumptions are owed, 1 otherwise. [:cwd <dir>] [:budget 30m] [:max-rounds <n>] [:reviewer codex|claude] [:fixer-model sonnet|opus|<full name>]"
-   :task (nido-review/as-review-job "nido:review:loop" *command-line-args*
+   :task (nido-envision/as-review-job "nido:review:loop" *command-line-args*
                                     (fn [] (apply nido-envision/review-cmd *command-line-args*)))}
 
   nido:review:trend
@@ -888,15 +888,10 @@
    :doc "Release the improvement sweep's convergence hold through a date: :until <YYYY-MM-DD> :note <why> [:project nido]. The release lapses on its own."
    :task (apply nido-trend/release-cmd *command-line-args*)}
 
-  nido:review:analysis:backfill
-  {:requires ([tasks.nido-review :as nido-review])
-   :doc "Offer for analysis, again, every review loop that terminated since :since (ISO instant; default the core's cut-over) and is held analysed nowhere — through the analysis gate, under a backfill key per attempt, at most two attempts that end unrecorded per loop — and print an account of every loop considered: analysed, in flight, or skipped and why. [:since <iso>] [:dry-run? true] fires nothing."
-   :task (apply nido-review/analysis-backfill-cmd *command-line-args*)}
-
   nido:review:design
-  {:requires ([tasks.nido-review :as nido-review] [tasks.nido-envision :as nido-envision])
+  {:requires ([tasks.nido-envision :as nido-envision])
    :doc "Converge the workstream's envisioned design on the fabric: read it, let the judge answer what is routed to it — claims' truth and form, the arguments that the design meets each Done-when part — and read again, until nothing is left for the judge. Clears the design when it converges (exit 0); otherwise names what the workstream's agent owes (exit 2) or the person's assumptions to accept (exit 3). Only what serves this change is asked; a small edit asks again only what it moved. [:cwd <dir>] [:budget 30m] [:max-rounds <n>] [:reviewer codex|claude]"
-   :task (nido-review/as-review-job "nido:review:design" *command-line-args*
+   :task (nido-envision/as-review-job "nido:review:design" *command-line-args*
                                     (fn [] (apply nido-envision/converge-cmd *command-line-args*)))}
 
   nido:design:affirm

@@ -69,7 +69,7 @@
    [nido.platform.desk :as desk]
    [nido.platform.io :as io]
    [nido.platform.project :as project]
-   [nido.review.reconcile :as review-reconcile]
+   [nido.review.implementation :as review-impl]
    [nido.review.tree :as review-tree]
    [nido.session.engine :as engine]
    [nido.session.reclaim :as reclaim]
@@ -81,7 +81,10 @@
    ;; session's state dir exists for its whole boot before its registry entry does.
    :reclaim-interval-ms     (* 60 60 1000)
    :reclaim-min-age-ms      (* 60 60 1000)
-   :review-settle-interval-ms (* 60 60 1000)
+   ;; Review loop streams no claim names are ended (`review-impl/end-dead-loops!`) every quarter
+   ;; hour: a dead review's claim can still be unexpired at one sweep (its lease, minutes), and the
+   ;; next must still fall within the hour of its death.
+   :dead-loops-interval-ms  (* 15 60 1000)
    ;; Un-promoted inbox entries are dropped after three days.
    :inbox-expiry-ms         (* 3 24 60 60 1000)
    :inbox-sweep-interval-ms (* 30 60 1000)
@@ -966,6 +969,15 @@
         (when (or (nil? prior) (realized? prior))
           (swap! !background assoc k (future (run))))))))
 
+(defn- end-dead-loops!
+  "A review whose process died left its loop stream :running under no claim: ended :abandoned
+   here, so nothing reads it as a review still under way, and its trees can be reaped."
+  [now-ms]
+  (when (due? :end-dead-loops now-ms (:dead-loops-interval-ms defaults))
+    (let [ended (review-impl/end-dead-loops!)]
+      (when (seq ended)
+        (println "nido intake: ended" (count ended) "abandoned review loop(s):" (str/join ", " ended))))))
+
 (defn- hygiene! [now-ms]
   (when (due? :reclaim now-ms (:reclaim-interval-ms defaults))
     (let [{:keys [deleted]} (reclaim/reclaim-orphans! {:min-age-ms (:reclaim-min-age-ms defaults)
@@ -980,9 +992,6 @@
     (doseq [trees [(cstate/review-trees-dir) (cstate/runs-dir)]]
       (review-tree/reap-ended! trees))
     (reclaim/forget-dangling-everywhere!))
-  (when (due? :settle-reviews now-ms (:review-settle-interval-ms defaults))
-    (review-reconcile/settle-abandoned! {})
-    (review-reconcile/end-dead-loops!))
   (when (due? :expire-inbox now-ms (:inbox-sweep-interval-ms defaults))
     (doseq [p (registered-projects)]
       (work/expire-stale! p (:inbox-expiry-ms defaults) now-ms)))
@@ -1026,6 +1035,8 @@
                                      (start-failures-source/observe!)))
     (off-the-loop :session-members #(when (due? :session-members now-ms (:session-members-interval-ms defaults))
                                       (session-members/observe!)))
+    ;; Not intake either: a dead review's stream is ended within the hour, halted or not.
+    (off-the-loop :dead-loops #(end-dead-loops! now-ms))
     ;; Halted, no instance observes anything; each catches up from its cursor once resumed.
     (when (halt/read-halt-info)
       (doseq [k (keys @!sources)] (stop-source! k))

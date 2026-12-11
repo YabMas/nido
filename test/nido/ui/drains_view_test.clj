@@ -12,9 +12,8 @@
    [nido.coordinator.source.drain :as source-drain]
    [nido.coordinator.view.drains :as view]
    [nido.platform.core :as core]
-   [nido.review.stages :as stages]
    [nido.ui.views :as views]
-   [tasks.nido-review :as review]))
+   [nido.test.reviews :as reviews]))
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -30,10 +29,7 @@
    :counter {:command "bb countdown"}})
 
 (defn- passed! [s]
-  (with-redefs [stages/project+ws-from-cwd (fn [_] [p s])]
-    (review/append-review-entry! "/wt" {:status :converged :findings []
-                                        :design (stages/discover-design-record "/wt")}
-                                 {:summary {:rounds 1 :fix-attempts 0} :target {:base "main" :base-rev "abc"}})))
+  (reviews/review! p s :converged))
 
 (defn- a-drain [& [exempt]]
   (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"})

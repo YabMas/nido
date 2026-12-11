@@ -293,7 +293,7 @@
                                                        {:adapter :github :id "other/repo#7"}
                                                        {:adapter :github :id "brian-study/brian#7"}]})
             landed (atom [])]
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
                       nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
                                                                  :default-branch "main"})
@@ -312,7 +312,7 @@
                                   (task/pr-land* {:pr pr}))
                 (str (pr-str pr) " is refused")))
           (is (= 2 (count @landed)) "and nothing it refused reached gh"))
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] nil)
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] nil)
                       nido.github.client/land-pr! (fn [& _] (swap! landed conj :called) {:status :ok})]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"No workstream here"
                                 (task/pr-land* {:pr "412"})))
@@ -323,7 +323,7 @@
     (fn [_]
       (let [w     (ws/create! :brian {:external-refs [{:adapter :github :id "brian-study/brian#412"}]})
             steps #(mapv (fn [e] (dissoc e :seq :at)) (ws/entries-of :brian (:id w) :landing))]
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
                       nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
                                                                  :default-branch "main"})
@@ -331,7 +331,7 @@
                       nido.github.client/land-pr! (fn [_ _] {:status :ok :via :queue})]
           (task/pr-land* {:pr "412"})
           (is (= [{:format :landing :step :submitted :pr "brian-study/brian#412" :via :queue}] (steps))))
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh!          (fn [args] (throw (ex-info "a real gh call" {:args args})))
                       nido.github.client/pr-branches  (fn [_ n] {:status :ok :state "open" :base "main" :head (str "h" n)
                                                                  :default-branch "main"})
@@ -343,12 +343,12 @@
             (is (re-find #"^GitHub refused to merge brian-study/brian#412\..*press Land again\. GitHub said: required checks are failing$"
                          (:words step))
                 "nido's sentence — what blocked it and what to do next — then GitHub's words")))
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly false)
                       nido.coordinator.lane.landing/land!     (fn [_ _ _] {:status :ok :via :push :procedure :push-main})]
           (task/pr-land* {})
           (is (= 2 (count (steps))) "a :push-main landing records no step here — bb nido:land records its :merged"))
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/land-pr! (fn [_ _] {:status :ok :via :auto})]
           (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {:pr "999"})))
           (is (= 3 (count (steps))) "a PR refused before land! runs is a refusal recorded too")
@@ -356,7 +356,7 @@
                   :words "PR \"999\" is not one workstream records as its own; its PRs: brian-study/brian#412"}
                  (update (last (steps)) :words str/replace (str " " (:id w)) ""))
               "in the words the refusal was answered in"))
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly false)
                       nido.coordinator.lane.landing/land!
                       (fn [_ _ _] {:error :refused :detail "land REFUSED · the copy conflicts with origin's main\nHow to clear it:\njj rebase -b @ -d main@origin"})]
@@ -372,14 +372,14 @@
     (fn [_]
       (let [w     (ws/create! :brian {})
             steps #(mapv (fn [e] (dissoc e :seq :at)) (ws/entries-of :brian (:id w) :landing))]
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly {:error :undeclared :value :weird})]
           (is (thrown-with-msg? clojure.lang.ExceptionInfo #"declares :landing :weird" (task/pr-land* {})))
           (is (= [{:format :landing :step :refused
                    :words "Project brian declares :landing :weird, which is none of :pr-auto, :pr-squash or :push-main"}]
                  (steps))
               "a landing declaration it cannot read is a refusal recorded in its words"))
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly false)
                       nido.coordinator.lane.landing/land!     (fn [_ _ _] (throw (ex-info "the worktree is gone" {})))]
           (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {})))
@@ -401,7 +401,7 @@
   (with-tmp
     (fn [_]
       (let [w (ws/create! :brian {})]
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh! (fn [args] (throw (ex-info "a real gh call" {:args args})))]
           (let [r     (task/pr-land* {})
                 steps (mapv #(dissoc % :seq :at) (ws/entries-of :brian (:id w) :landing))]
@@ -416,13 +416,13 @@
     (fn [_]
       (let [w     (ws/create! :brian {:external-refs [{:adapter :github :id "o/r#3"}]})
             calls (atom [])]
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:nido (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:nido (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly false)
                       nido.coordinator.lane.landing/land!     (fn [p id opts] (swap! calls conj [p id opts])
                                                                 {:status :ok :via :push :procedure :push-main})]
           (is (= :push (:via (task/pr-land* {}))) "a project that lands no PR needs none named")
           (is (nil? (:pr (nth (first @calls) 2))) "and none is handed on"))
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly {:error :undeclared-landing :value :x})]
           (is (thrown? clojure.lang.ExceptionInfo (task/pr-land* {:pr "o/r#3"}))
               "an undeclared landing value is refused before anything runs"))))))
@@ -484,7 +484,7 @@
       (let [w     (ws/create! :brian {:external-refs (mapv (fn [n] {:adapter :github :id (str "brian-study/brian#" n)})
                                                            stack-layers)})
             calls (atom [])]
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh! (github-with-a-stack calls {:exit 0 :out "" :err ""})]
           (let [r (task/pr-land* {})]
             (is (= {:status :ok :via :auto :collapsed 6658 :procedure :pr-auto :pr "brian-study/brian#6743"} r)
@@ -512,7 +512,7 @@
       (let [w     (ws/create! :brian {:external-refs (mapv (fn [n] {:adapter :github :id (str "brian-study/brian#" n)})
                                                            stack-layers)})
             calls (atom [])]
-        (with-redefs [nido.review.stages/project+ws-from-cwd (fn [_] [:brian (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.github.client/sh! (github-with-a-stack calls {:exit 1 :out "" :err "Required status check \"ci\" is expected."})]
           (let [r     (task/pr-land* {})
                 words (:words (last (ws/entries-of :brian (:id w) :landing)))]

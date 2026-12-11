@@ -6,7 +6,6 @@
             [clojure.edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
-            [nido.review.layers :as layers]
             [nido.platform.jj :as jj]
             [babashka.http-client :as http]
             [nido.platform.process :as proc]
@@ -158,7 +157,7 @@
         _  (main-moves! wt "m.txt" "m\n")
         {:keys [result out]} (run-gate wt nil)]
     (is (:landed result) out)
-    (is (some? (layers/resolve-rev wt "main@origin & ::@")) "origin's main is an ancestor of the worktree")
+    (is (some? (#'land/resolve-rev wt "main@origin & ::@")) "origin's main is an ancestor of the worktree")
     (is (= "" (jj wt "diff" "--summary" "-r" "main@origin..@")) "nothing it landed is carried again")))
 
 (deftest a-change-main-already-holds-is-nothing-to-land
@@ -272,7 +271,7 @@
                              (some #(str/ends-with? (str %) "& ::@") args)
                              {:exit 0 :out (if holds? "tip" "") :err ""}
                              :else {:exit 0 :out "op1" :err ""}))
-                  layers/resolve-rev (fn [_ _] (when holds? "tip"))
+                  land/resolve-rev (fn [_ _] (when holds? "tip"))
                   nido.platform.launch/sh! (fn [opts & argv]
                          (reset! upgraded [(:dir opts) (last argv)])
                          {:exit upgrade-exit :out "" :err "refused"})]
@@ -290,7 +289,7 @@
     (with-redefs [land/mothership-checkout (constantly "/root")
                   nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
                   jj/jj! (fn [_ & args] {:exit 0 :out (if (some #{"(main@origin..@) & conflicts()"} args) "" "op1") :err ""})
-                  layers/resolve-rev (fn [_ _] "tip")
+                  land/resolve-rev (fn [_ _] "tip")
                   nido.core.release/with-upgrade-lock (fn [_ f] (f))
                   nido.platform.clutch/current (constantly [:clutch {:name "mothership" :mothership? true
                                                                      :home "/home/me/.nido-mothership"

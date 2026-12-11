@@ -1,20 +1,16 @@
 (ns canvas.review.tree
-  "Self-spec: `nido.review.tree` — the trees review runs read in jj workspaces of their own."
+  "Self-spec: `nido.review.tree` — the trees the retired record rounds read in jj workspaces of
+   their own, removed once their run has ended."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [fukan.common.typing.malli]))
 
 (Module review-tree
-  "The trees review runs produced to read in, and the working copies they read.
+  "The trees the retired record review rounds produced to read in.
 
    A tree a run produced is a jj workspace, removed once the core holds the run's loop stream
    ended, so a tree is never removed under a run still reading it."
-  (Operation heal-stale!
-    "Heal a working copy jj refuses as stale, only when the files on disk are both the tree it was
-     checked out from and the tree it would move to, so the heal changes and records nothing; else
-     leave it and say what a person must run. Nil when the copy is not stale."
-    {:signature [:=> [:catn [:dir Path]] [:maybe [:map [:healed :boolean] [:line :string]]]]})
   (Operation remove-reading!
     "Remove a tree a reading left behind — the repo's workspace of the given name — from the repo,
      run in any working copy of it, and off the disk; throws when jj will not, keeping the

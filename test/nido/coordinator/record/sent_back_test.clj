@@ -46,8 +46,7 @@
    :intent {:seq 1} :effort :S})
 
 (defn- a-review [status d]
-  {:format :review-report :status status :base "main" :base-rev nil :rounds 1 :fix-attempts 0
-   :defects-settled 0 :findings-remaining 0 :report-path "r.edn" :design {:seq d}})
+  {:format :fabric-review :status status :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :design {:seq d}})
 
 (defn- latest [id] (count (:entries (ws/read-ws :brian id))))
 

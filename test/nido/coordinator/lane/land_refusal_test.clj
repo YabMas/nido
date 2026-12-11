@@ -21,7 +21,7 @@
    [nido.core.domain :as d]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
-   [nido.review.stages :as stages]
+   [nido.review.cwd :as rcwd]
    [tasks.nido-owed :as owed]
    [tasks.nido-workstream :as task]))
 
@@ -436,7 +436,7 @@
       (let [[id] (fixture/candidate!)]
         (ws/activate! :brian id nil)
         (with-redefs [project/landing              (constantly :push-main)
-                      stages/project+ws-from-cwd   (fn [_] [:brian id])
+                      rcwd/project+ws-from-cwd   (fn [_] [:brian id])
                       nido.coordinator.agent/launch! (finished-run 1 land-output)]
           (testing "the person presses Land on the release candidate"
             (is (= :release-candidate (get-in (row id) [:position :at])))
