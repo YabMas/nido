@@ -41,9 +41,9 @@
   (client/split-key k))
 
 (defn ^{:malli/schema [:=> [:cat] :string]} socket
-  "The socket the feed is read from: the read model's, or — with no read model answering there, a
-   core from before it was a service of its own — the core's. Asked by connecting, never by the
-   file: a read model ended without closing leaves its socket file behind."
+  "The socket the feed is read from: the read socket, or — with nothing answering there, a core
+   from before it had one — the core's. Asked by connecting, never by the file: a process ended
+   without closing leaves its socket file behind."
   []
   (let [r (client/read-socket)]
     (if (try (api/disconnect (api/connect r)) true (catch Exception _ false)) r (client/socket))))

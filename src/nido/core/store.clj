@@ -463,31 +463,6 @@
       (jdbc/execute! (:control store) ["DELETE FROM attempts WHERE ws = ? AND unit = ?" ws unit])))
   nil)
 
-;; ── a reader following the log ──────────────────────────────────────────────
-
-(defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]} catch-up!
-  "Fold into reader `store` (`open-reader`) every transaction the writer appended since it last
-   read, and read again the running sources control keeps. Answers what changed,
-   [{:ws :pos :state}], one per stream at its last new transaction, in position order — as the
-   writer publishes its commits."
-  [store]
-  (locking (:lock store)
-    (let [db (:db store)
-          before @db
-          txs (mlog/read-from (:log store) (:last before))
-          after (binding [fold/*fetch* (fetcher store)]
-                  (reduce (fn [d {:keys [pos changes]}] (fold-tx d store pos changes)) before txs))
-          srcs (some-> ^Connection (:control store)
-                       (#(when (jdbc/execute-one! % ["SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sources'"])
-                           (some-> (jdbc/execute-one! % ["SELECT ids FROM sources WHERE id = 1"] {:builder-fn rs/as-unqualified-lower-maps})
-                                   :ids edn/read-string))))
-          after (cond-> after srcs (assoc-in [:states d/sources-stream] (assoc d/empty-state :running-sources (set srcs))))]
-      (reset! db after)
-      (->> (:stamps after)
-           (keep (fn [[ws p]] (when (> p (:last before)) {:ws ws :pos p :state (get-in after [:states ws])})))
-           (sort-by (juxt :pos :ws))
-           vec))))
-
 ;; ── review-claim leases, control's ─────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :map]]} lease

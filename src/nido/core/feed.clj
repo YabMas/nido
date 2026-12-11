@@ -92,25 +92,30 @@
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map] :map [:? :map]] :map]} session
   "A read session for one api connection: committed state read from `reader`, a store handle, and
-   subscriptions to `feed` that catch up through it. See `nido.core.api` for its shape. Closing the
-   session closes the handle only when `:owned? true` — a handle opened for it alone."
+   subscriptions to `feed` that catch up through it. Each read is answered from one snapshot of the
+   store — the value it last published, taken once — so no read mixes two commits. See
+   `nido.core.api` for its shape. Closing the session closes the handle only when `:owned? true` —
+   a handle opened for it alone."
   [feed reader & [{:keys [owned?]}]]
-  {:state       #(store/state reader %)
-   :states      #(store/states reader %)
-   :summaries   #(store/summaries reader %)
-   :stamps      #(store/stamps reader %)
-   :stamp       #(store/stamp reader %)
-   :asking      #(store/asking reader %)
-   :project-states #(store/project-states reader %1 %2)
-   :entries     #(store/entry-contents reader %1 %2)
-   :records     #(store/records reader %1 %2)
-   :prefix-records #(store/prefix-records reader %1 %2)
-   :workstreams #(store/workstreams reader)
-   :accounting  #(store/accounting reader %1 %2 %3)
-   :enclosures  #(store/enclosures reader %1 %2)
-   :queues      #(buffer/queues (store/live-states reader) (System/currentTimeMillis))
-   :subscribe   (fn [from]
-                  (let [sub (subscribe! feed reader from {})]
-                    {:next  #(take! sub %)
-                     :close #(unsubscribe! sub)}))
-   :close       #(when owned? (store/close reader))})
+  (let [snap #(assoc reader :db (atom @(:db reader)))]
+    {:state       #(store/state (snap) %)
+     :states      #(store/states (snap) %)
+     :summaries   #(store/summaries (snap) %)
+     :stamps      #(store/stamps (snap) %)
+     :stamp       #(store/stamp (snap) %)
+     :asking      #(store/asking (snap) %)
+     :project-states #(store/project-states (snap) %1 %2)
+     :entries     #(store/entry-contents (snap) %1 %2)
+     :records     #(store/records (snap) %1 %2)
+     :prefix-records #(store/prefix-records (snap) %1 %2)
+     :workstreams #(store/workstreams (snap))
+     :accounting  #(store/accounting (snap) %1 %2 %3)
+     :enclosures  #(store/enclosures (snap) %1 %2)
+     :queues      #(buffer/queues (store/live-states (snap)) (System/currentTimeMillis))
+     :subscribe   (fn [from]
+                    ;; the live handle: the catch-up is read once the subscriber is registered,
+                    ;; from one deref then, so nothing committed in between is missed
+                    (let [sub (subscribe! feed reader from {})]
+                      {:next  #(take! sub %)
+                       :close #(unsubscribe! sub)}))
+     :close       #(when owned? (store/close reader))}))

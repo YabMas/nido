@@ -67,9 +67,10 @@
                     supervisor/restart!              (fn [] (throw (ex-info "a bare restart would keep the old unit" {})))
                     nido-core/adopt-live-sessions!   (constantly [])
                     nido-core/serving?               (fn [_ _] true)
-                    nido-core/runs-read-model? (constantly true)]
+                    nido-core/separate-read-model? (constantly false)
+                    supervisor/uninstall!      (fn [] {:ok? true})]
         (with-out-str (nido-core/upgrade))
-        (is (= (mapv #(:unit (clutch/service-name %)) [:core :read :intake :dashboard]) (mapv first @installed)))
+        (is (= (mapv #(:unit (clutch/service-name %)) [:core :intake :dashboard]) (mapv first @installed)))
         (is (= "continue" (:oom-policy (second (first @installed))))))
       (finally (babashka.fs/delete-tree root)))))
 
@@ -144,44 +145,68 @@
                   supervisor/restart!      (fn [] (throw (ex-info "a restart keeps the old definition" {})))
                   supervisor/install!      (fn [spec] (swap! installed conj spec) {:ok? true})
                   nido-core/serving?       (fn [_ _] true)
-                  nido-core/runs-read-model? (constantly true)
+                  nido-core/separate-read-model? (constantly false)
+                  supervisor/uninstall!      (fn [] {:ok? true})
                   nido-core/adopt-live-sessions! (constantly [])]
       (with-out-str (nido-core/upgrade))
       (is (fn? (:start-others! @passed)) "the start is the gate's, not run after it")
       (is (fn? (:restore-others! @passed)) "and so is putting them back")
       (testing "each definition is written again, running the release, not the one installed before"
-        (is (= 3 (count @installed)))
-        (let [[rd & bbs] @installed]
-          (is (= ["-M" "-m" "nido.core.release" "read"] (take-last 4 (:argv rd))) "the read model runs the release's JVM")
-          (is (= cur (:nido-dir rd)))
-          (is (every? #(str/ends-with? (second (:argv %)) "--config") bbs))
-          (is (every? #(= (str cur "/bb.edn") (nth (:argv %) 2)) bbs)))))
+        (is (= 2 (count @installed)))
+        (is (every? #(str/ends-with? (second (:argv %)) "--config") @installed))
+        (is (every? #(= (str cur "/bb.edn") (nth (:argv %) 2)) @installed))))
     (babashka.fs/delete-tree root)
     (with-redefs [supervisor/with-service  (fn [k f] (if (= :dashboard k) {:ok? false :err "boom"} (f)))
                   nido-core/bb-service-spec (fn [k] {:service k})
                   supervisor/install!      (fn [_] {:ok? true})
                   nido-core/serving?       (fn [_ _] true)
-                  nido-core/runs-read-model? (constantly true)]
+                  nido-core/separate-read-model? (constantly false)
+                  supervisor/uninstall!      (fn [] {:ok? true})]
       (let [why (atom nil)
             out (with-out-str (reset! why (#'nido-core/start-others!)))]
         (is (= "dashboard boom" @why) "a failed start is answered, for the gate to restore")
         (is (str/includes? out "dashboard: NOT started — boom"))))))
 
-(deftest a-release-without-a-read-model-runs-none
-  ;; a rollback onto a release from before the read model was a service of its own: its core serves
-  ;; every read, and its `read` would not start — so the read model is removed, not waited for
+(deftest a-core-that-serves-its-reads-runs-no-separate-read-model
+  ;; every release but 9f7df2d6 serves its reads in the core: the separate read model one installed
+  ;; is removed, not waited for
   (let [done (atom [])]
     (with-redefs [supervisor/with-service    (fn [k f] (swap! done conj k) (f))
                   nido-core/bb-service-spec  (fn [k] {:service k})
                   supervisor/install!        (fn [_] {:ok? true})
                   supervisor/uninstall!      (fn [] {:ok? true :did "uninstalled"})
-                  nido-core/runs-read-model? (constantly false)
+                  nido-core/separate-read-model? (constantly false)
                   nido-core/ready-timeout-ms 0
                   nido-core/serving?         (fn [k _] (not= :read k))]
       (let [why (atom ::unset)]
         (with-out-str (reset! why (#'nido-core/start-others!)))
         (is (nil? @why) "nothing waits on a read model the release does not run")
         (is (= [:read :intake :dashboard] @done))))))
+
+(deftest only-the-release-whose-read-model-defines-start-runs-it-apart
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "sep-"}))
+        cur  (str root "/current")
+        put! #(do (babashka.fs/create-dirs (str cur "/src/nido/core")) (spit (str cur "/src/nido/core/read.clj") %))]
+    (try
+      (with-redefs [release/paths (constantly {:current cur :core root})]
+        (is (false? (#'nido-core/separate-read-model?)) "a release with no read model")
+        (put! "(ns nido.core.read)\n\n(defn ^{:malli/schema [:=> [:cat :map] :map]} start\n  [opts])\n")
+        (is (true? (#'nido-core/separate-read-model?)) "9f7df2d6's, which ran as a service")
+        (put! (slurp "src/nido/core/read.clj"))
+        (is (false? (#'nido-core/separate-read-model?)) "this release's, served in the core"))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-rollback-onto-the-release-with-a-separate-read-model-runs-it
+  (let [installed (atom [])]
+    (with-redefs [supervisor/with-service       (fn [_ f] (f))
+                  nido-core/bb-service-spec     (fn [k] {:service k})
+                  supervisor/install!           (fn [spec] (swap! installed conj (:service spec)) {:ok? true})
+                  nido-core/separate-read-model? (constantly true)
+                  nido-core/serving?            (fn [_ _] true)]
+      (let [why (atom ::unset)]
+        (with-out-str (reset! why (#'nido-core/start-others!)))
+        (is (nil? @why))
+        (is (= [:read :intake :dashboard] @installed))))))
 
 (deftest a-service-the-manager-started-that-does-not-serve-fails-the-gate
   ;; systemd's Type=simple answers a restart once the process is forked: a dashboard that dies
@@ -191,7 +216,8 @@
                 supervisor/install!          (fn [_] {:ok? true})
                 nido-core/ready-timeout-ms   0
                 nido-core/serving?           (fn [k _] (#{:read :intake} k))
-                nido-core/runs-read-model? (constantly true)]
+                nido-core/separate-read-model? (constantly false)
+                supervisor/uninstall!      (fn [] {:ok? true})]
     (let [why (atom nil)]
       (with-out-str (reset! why (#'nido-core/start-others!)))
       (is (= "dashboard did not serve within 0s" @why)))))
@@ -225,7 +251,8 @@
                     supervisor/put-definition! (fn [d] (swap! put assoc @role d) {:ok? true})
                     supervisor/install!        (fn [_] (throw (ex-info "installed from a spec" {})))
                     nido-core/serving?         (fn [_ _] true)
-                    nido-core/runs-read-model? (constantly true)]
+                    nido-core/separate-read-model? (constantly false)
+                    supervisor/uninstall!      (fn [] {:ok? true})]
         (let [why (atom ::unset)]
           (with-out-str (reset! why (#'nido-core/restore-others! {:intake "intake unit" :dashboard nil})))
           (is (nil? @why))

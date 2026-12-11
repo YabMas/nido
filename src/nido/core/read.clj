@@ -1,67 +1,38 @@
 (ns nido.core.read
-  "The read model: the fourth supervised service of a clutch, beside the core, the intake host and
-   the dashboard. It answers every read and the change feed, on its own socket
-   (`<home>/core/read.sock`), so no read runs in the process that writes [read-cannot-stall-write].
+  "The read side of the core: every read and the change feed, served in the core's process on a
+   socket of its own (`<home>/core/read.sock`), apart from the command socket, so no read runs on
+   the writer's thread or waits behind a command [read-cannot-stall-write].
 
-   It holds the store read-only (`nido.core.store/open-reader`) and follows the log: every
-   `:tail-ms` it folds the transactions the core appended since (`store/catch-up!`) and publishes
-   what they changed to its feed, as the core's writer once did. It never writes. A read naming
-   `:at-least` a position — the one a command was answered with — waits until it holds that
-   position, so whoever sent a command reads what it wrote; past `:wait-ms` it answers
-   {:error :behind}."
+   It reads the store the writer holds, at the value the writer last published — an immutable
+   snapshot, taken without the writer's lock — and is handed each commit's changes to publish to
+   its feed. The writer publishes before it answers a command, so a read naming `:at-least` the
+   position a command was answered with finds it held. At most `:concurrent` reads are answered
+   at once, so a burst of large replies cannot take the writer's memory with it."
   (:require [nido.core.api :as api]
             [nido.core.feed :as feed]
             [nido.core.policy :as policy]
-            [nido.core.store :as store]))
+            [nido.core.store :as store])
+  (:import [java.util.concurrent Semaphore]))
 
-(defn- log [& xs]
-  (binding [*out* *err*] (apply println "nido.core.read:" xs)))
-
-(defn ^{:malli/schema [:=> [:cat :map] :map]} start
-  "Open the store named `:path` read-only and serve its reads on `:socket`, following the log.
-   Options :tail-ms, :wait-ms and :stuck-after default to the policy's [:read …]; :on-stuck is
-   called once the log has failed to fold :stuck-after times running. Answers {:stop (fn [])}."
-  [{:keys [path socket tail-ms wait-ms on-stuck stuck-after]
-    :or {tail-ms (policy/of [:read :tail-ms]) wait-ms (policy/of [:read :wait-ms])
-         stuck-after (policy/of [:read :stuck-after])}}]
-  (let [s (store/open-reader path)
-        f (feed/create)
-        held (Object.)
-        stop? (atom false)
-        failures (atom 0)
-        tail (doto (Thread. ^Runnable
-                    (fn []
-                      (while (not @stop?)
-                        (try (let [cs (store/catch-up! s)]
-                               (reset! failures 0)
-                               (when (seq cs)
-                                 (feed/publish! f cs)
-                                 (locking held (.notifyAll held))))
-                             (catch Throwable t
-                               ;; a transaction it cannot fold stops it at that position for good:
-                               ;; it says so once, and past `stuck-after` tries asks to be restarted
-                               (when (= 1 (swap! failures inc)) (log "following the log failed:" (.getMessage t)))
-                               (when (and on-stuck (= stuck-after @failures))
-                                 (log "following the log failed" stuck-after "times running; stopping")
-                                 (on-stuck))))
-                        (Thread/sleep (long tail-ms))))
-                    "nido-read-tail")
-               (.setDaemon true)
-               (.start))
+(defn ^{:malli/schema [:=> [:cat :map] :map]} serve!
+  "Serve the reads of `:store` — the writer's store, or one opened read-only — on `:socket`.
+   Options :wait-ms and :concurrent default to the policy's [:read …]. Answers
+   {:publish (fn [changes]) :close (fn [])}: `publish` offers a commit's changes, [{:ws :pos
+   :state}], to the read side's subscribers — the writer's `:publish` calls it."
+  [{:keys [store socket wait-ms concurrent] :or {wait-ms (policy/of [:read :wait-ms])
+                                                 concurrent (policy/of [:read :concurrent])}}]
+  (let [f (feed/create)
+        gate (Semaphore. (int concurrent) true)
         await (fn [pos]
                 (let [end (+ (System/currentTimeMillis) wait-ms)]
-                  (locking held
-                    (loop []
-                      (let [left (- end (System/currentTimeMillis))]
-                        (cond (>= (store/position s) pos) true
-                              (<= left 0) false
-                              :else (do (.wait held (long left)) (recur))))))))
+                  (loop []
+                    (cond (>= (store/position store) pos) true
+                          (>= (System/currentTimeMillis) end) false
+                          :else (do (Thread/sleep 5) (recur))))))
         srv (api/serve! {:socket socket
-                         :open-session #(feed/session f s)
-                         :position #(store/position s)
-                         :await await})]
-    {:stop (fn []
-             (reset! stop? true)
-             (api/close! srv)
-             (.join tail 1000)
-             (store/close s))}))
+                         :open-session #(feed/session f store)
+                         :position #(store/position store)
+                         :await await
+                         :admit (fn [answer] (.acquire gate) (try (answer) (finally (.release gate))))})]
+    {:publish #(feed/publish! f %)
+     :close #(api/close! srv)}))

@@ -1,9 +1,9 @@
 (ns nido.core.api
   "How anything outside the daemon changes or reads nido: requests over a Unix domain socket.
 
-   Two servers speak it. The core's socket answers commands and `:position` only — no read runs in
-   the process that writes [read-cannot-stall-write]. The read model's (`nido.core.read`) answers
-   every read, the feed and `:position`, and refuses commands. A server answers an op it does not
+   Two servers speak it, both in the core's process. The command socket answers commands and
+   `:position` only — no read waits behind a command [read-cannot-stall-write]. The read socket
+   (`nido.core.read`) answers every read, the feed and `:position`, and refuses commands. A server answers an op it does not
    serve {:error :not-served-here :op op}.
 
    The wire is one EDN map per line each way. A request is one of
@@ -48,14 +48,17 @@
      :submit        (fn [envelope]) -> a promise of the outcome (`nido.core.writer/submit!`)
      :position      (fn []) -> the last position held
      :await         (fn [pos]) -> whether `pos` is held, waiting for it under a deadline
+     :admit         (fn [f]) -> what (f) answers, once a read may run — answered and its reply
+                    written out to text, or a subscription's catch-up read: how a server bounds
+                    the reads it builds at once
      :open-session  (fn []) -> {:state (fn [ws]) :states (fn [prefix]) :entries (fn [ws seqs])
                      :records (fn [ws opts]) :prefix-records (fn [prefix opts])
                      :summaries (fn [project]) :asking (fn [project])
                      :project-states (fn [project opts]) :accounting (fn [from to prefix])
                      :enclosures (fn [from to]) :queues (fn []) :workstreams (fn []) :subscribe (fn [from]) :close (fn [])}, one per connection, opened on its first read; :subscribe
                      answers {:next (fn [timeout-ms]) -> message, nil or a cut-off; :close (fn [])}
-   Reads never go through the writer: a session reads committed state through a read-only handle
-   of its own, so a read never waits on a commit. Each connection is served by a virtual thread
+   Reads never go through the writer: a session reads the committed state the store it is given
+   last published, each read from one snapshot of it, so a read never waits on a commit. Each connection is served by a virtual thread
    that blocks on its socket, so an idle connection costs nothing.
 
    So this namespace, which holds the wire format, loads under bb too, and the client below is
@@ -72,16 +75,19 @@
   (try (let [r (edn/read-string line)] (if (map? r) r {:op ::malformed}))
        (catch Exception _ {:op ::malformed})))
 
-(defn- send! [^BufferedWriter w x]
-  (.write w (pr-str x)) (.newLine w) (.flush w))
+(defn- send-text! [^BufferedWriter w ^String text]
+  (.write w text) (.newLine w) (.flush w))
+
+(defn- send! [w x] (send-text! w (pr-str x)))
 
 (def ^:private command-timeout-ms
   "How long a connection waits for a command's outcome before answering {:error :timeout}. The
    command may still commit; resending it under the same key answers its outcome."
   60000)
 
-(defn- stream-feed! [session ^BufferedWriter w from]
-  (let [{:keys [next close]} ((:subscribe session) (or from 0))]
+(defn- stream-feed! [session ^BufferedWriter w from admit]
+  ;; the catch-up is read under the server's admission, like any read; what follows is not
+  (let [{:keys [next close]} (admit #((:subscribe session) (or from 0)))]
     (try
       (loop []
         ;; No heartbeat: a client that went away is found by the write that fails, or, while
@@ -135,8 +141,14 @@
   #{:state :states :entries :records :summaries :stamp :stamps :asking :project-states
     :workstreams :accounting :queues :enclosures})
 
-(defn- answer [{:keys [submit position await open-session] :as handlers} session req]
+(defn- answer
+  "The reply to `req`, or ::read when it is a read to answer from the session — which the caller
+   answers and sends under the server's admission."
+  [{:keys [submit position await open-session]} req]
   (cond
+    (= ::malformed (:op req))
+    {:error :malformed}
+
     (= :command (:op req))
     (if submit
       (deref (submit (select-keys req [:key :ws :command :input?])) command-timeout-ms {:error :timeout})
@@ -151,14 +163,17 @@
     (and (int? (:at-least req)) await (not (await (:at-least req))))
     {:error :behind :position (position) :at-least (:at-least req)}
 
-    :else (read-answer session req)))
+    :else ::read))
 
 
 (defn- serve-connection!
   "Serve one connection until its client hangs up. A client that hangs up first is the ordinary end
    of a connection, wherever it is noticed — reading, writing, or the writer's flush as it closes."
-  [{:keys [open-session] :as handlers} ^SocketChannel ch]
-  (let [session (delay (open-session))]
+  [{:keys [open-session admit] :as handlers} ^SocketChannel ch]
+  (let [session (delay (open-session))
+        ;; a read is admitted while it is answered and its reply written out to text, so the
+        ;; bound covers the reply's building too
+        admit (or admit (fn [f] (f)))]
     (try
       (with-open [ch ch
                   r (BufferedReader. (InputStreamReader. (Channels/newInputStream ch) StandardCharsets/UTF_8))
@@ -167,11 +182,14 @@
           (when-let [line (.readLine r)]
             (let [req (read-request line)]
               (if (and (= :subscribe (:op req)) open-session)
-                (stream-feed! @session w (:from req))
-                (do (send! w (if (= ::malformed (:op req))
-                               {:error :malformed}
-                               (answer handlers session req)))
-                    (recur)))))))
+                (stream-feed! @session w (:from req) admit)
+                (let [a (answer handlers req)]
+                  (if (= ::read a)
+                    ;; built and written out to text under admission; sent after it, so a client
+                    ;; that stops reading holds its own connection only, never a turn
+                    (send-text! w (admit #(pr-str (read-answer session req))))
+                    (send! w a))
+                  (recur)))))))
       (catch java.io.IOException _ nil)
       (finally (when (realized? session) ((:close @session)))))))
 

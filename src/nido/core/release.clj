@@ -5,7 +5,7 @@
    Where it lives, under the nido home's `core/`:
      core.db               the store
      core.sock             the command socket
-     read.sock             the read model's socket: every read and the feed (`nido.core.read`)
+     read.sock             the read socket: every read and the feed (`nido.core.read`)
      turns/                the turns' run directories
      workstreams/<ws>/     a conductor turn's working directory
      releases/<rev>/       one release: deps.edn, src/, resources/
@@ -478,9 +478,12 @@
       ((req 'nido.core.store/close) s)
       (System/exit 3))
     (let [parts (atom nil)
+          ;; every read and the feed, on the read socket, from what the writer publishes
+          rd ((req 'nido.core.read/serve!) {:store s :socket (:read-socket ps)})
           reaped (atom {})
           publish (fn [cs]
                     (swap! reaped into (map (juxt :ws :state)) cs)
+                    ((:publish rd) cs)
                     ((req 'nido.core.turn/changed!) (:runner @parts) cs)
                     ((req 'nido.core.buffer/changed!) (:buffer @parts) cs)
                     ((req 'nido.core.provision/changed!) (:provision @parts) cs))
@@ -587,7 +590,7 @@
                                    every every java.util.concurrent.TimeUnit/MILLISECONDS))
         ((req 'nido.core.buffer/changed!) buffer open-wss)
         ((req 'nido.core.provision/changed!) prov open-wss)
-        ;; commands only: every read is the read model's (`nido.core.read`)
+        ;; commands only: every read is the read socket's (`nido.core.read`)
         ((req 'nido.core.api/serve!) {:socket (:socket ps) :submit submit
                                      :position #((req 'nido.core.store/position) s)})
         (spit (:release-file ps) (pr-str {:rev rev :pid (.pid (java.lang.ProcessHandle/current))
@@ -913,8 +916,7 @@
   "`run <nido-dir>`: run the daemon, as the release it runs from (its working directory's real
    name — the supervisor runs it in `current`). `rebuild`: nothing — every state is folded from the
    log when the store opens. `decode-store`: refused — the log has no earlier format.
-   `gate <nido-dir>`: print what the gate would refuse. `read`: serve the clutch's read model
-   (`nido.core.read`) until the process ends — the fourth service. `setup`: the command a person types to set
+   `gate <nido-dir>`: print what the gate would refuse. `setup`: the command a person types to set
    up a clutch — open its store, creating it where there is none, and record its :operator Owner in
    it, before anything of the clutch is started or called; nothing else [operator-enclosure]."
   [& [cmd a]]
@@ -929,12 +931,6 @@
     "run"     (run! {:rev (str (.getFileName (.toRealPath (.toPath (io/file (System/getProperty "user.dir")))
                                                           (make-array java.nio.file.LinkOption 0))))
                      :nido-dir a})
-    "read"    (let [ps (paths)]
-                ;; one the log stopped is restarted by its supervisor, folding the log afresh
-                ((requiring-resolve 'nido.core.read/start) {:path (:db ps) :socket (:read-socket ps)
-                                                            :on-stuck #(System/exit 70)})
-                (log "read model serving" (:read-socket ps))
-                @(promise))
     "decode-store" (do (println "the core's log has no earlier format to convert back to") (System/exit 2))
     ;; Every state is folded from the log when the store opens: nothing is kept to rebuild.
     "rebuild" (println "rebuilt 0 workstreams: the log's states are folded when the store opens")

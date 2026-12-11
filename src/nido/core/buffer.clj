@@ -1098,13 +1098,13 @@
 (defn ^{:malli/schema [:=> [:cat :any :string :string :string :map [:? :map]] :string]} call-tool
   "Run conductor tool `tool` with `args` for conductor job `job` of `ws`, through `conn` (an
    `nido.core.api` connection to the core). `opts` {:nido-dir :bb-bin} is where send_back runs
-   nido's verb; its :socket, the core's, names the read model's beside it, which `state` reads.
+   nido's verb; its :socket, the core's, names the read socket beside it, which `state` reads.
    Answers what the agent reads back."
   [conn ws job tool args & [opts]]
   (let [{:keys [command]} (get tools tool)]
     (cond
-      ;; read from the read model, once it holds everything committed when the tool was called
-      ;; an answer with no state — the read model behind or not running — is read back as it is
+      ;; read from the read socket, once it holds everything committed when the tool was called;
+      ;; an answer with no state — behind, or nothing serving — is read back as it is
       (= "state" tool) (pr-str (let [p (:position (api/request conn {:op :position}))
                                      rc (try (api/connect (api/read-socket-of (:socket opts))) (catch Exception _ nil))
                                      r (if-not rc

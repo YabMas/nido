@@ -37,10 +37,6 @@
   (Operation close
     "Close a store."
     {:signature [:=> [:catn [:store :map]] :nil]})
-  (Operation catch-up!
-    "Fold into a reader every transaction the writer appended since it last read, and read the
-     running sources control keeps again; answers what changed, one per stream, in position order."
-    {:signature [:=> [:catn [:store :map]] [:vector :map]]})
   (Operation commit!
     "Make decided commands durable, each as one transaction of the log decided against the state the log folds to, and answer each one's position; an entry a constraint or the log refuses writes nothing of itself."
     {:signature [:=> [:catn [:store :map] [:batch [:sequential :map]]] [:vector [:maybe :int]]]

@@ -73,19 +73,18 @@
 
 (defn- exit! [code] (System/exit code))
 
-(def ^:private roles [:core :read :intake :dashboard])
+(def ^:private roles [:core :intake :dashboard])
 
 (defn- services-running
   "The roles of the current clutch's services that run, read from what runs and not only from what
    the supervisor reports, which knows nothing of a service run in the foreground (`bb nido:ui`,
    `bb nido:intake:run`, a core started by hand): the supervisor's running units, and besides a core
-   answering on the clutch's socket, a read model on its read socket, an intake host whose heartbeat names a live process, and a
+   answering on the clutch's socket, an intake host whose heartbeat names a live process, and a
    dashboard answering on the clutch's dashboard port — its band's first, 8800 in the legacy home."
   []
   (let [answers? #(and (fs/exists? %) (try (api/disconnect (api/connect %)) true (catch Exception _ false)))
         port (let [[tag c] (clutch/current)] (if (= :clutch tag) (first (:band c)) 8800))
         live {:core      #(answers? (client/socket))
-              :read      #(answers? (client/read-socket))
               :intake    #(some? (control/coordinator-pid))
               :dashboard #(process/tcp-open? port)}]
     (filterv #(or (:running? (sup/with-service % sup/status)) ((live %))) roles)))
@@ -277,7 +276,7 @@
 ;; ── reading a home ───────────────────────────────────────────────────────────
 
 (defn- with-store-read
-  "Call `f` while the core store under `home` answers this process's client: its own read model
+  "Call `f` while the core store under `home` answers this process's client: its own core
    where one serves on the read socket, else a read-only JVM of `with-store-served`."
   [home f]
   (let [sock (client/read-socket)]
@@ -482,11 +481,14 @@
 
 (defn- units!
   "Run supervisor verb `verb` on each of the current clutch's roles, and refuse — naming each role
-   it failed for and why — unless it succeeded for all of them."
+   it failed for and why — unless it succeeded for all of them. Removing them (`sup/uninstall!`)
+   removes too the separate read model one release ran (`:read`), which nothing starts again;
+   removing a unit that is not there succeeds."
   [what verb]
-  (let [failed (keep (fn [r] (let [o (sup/with-service r verb)]
+  (let [rs (if (= verb sup/uninstall!) (conj roles :read) roles)
+        failed (keep (fn [r] (let [o (sup/with-service r verb)]
                                (when-not (:ok? o) (str (name r) ": " (str/trim (str (:err o)))))))
-                     roles)]
+                     rs)]
     (when (seq failed)
       (refuse! (str what " failed — " (str/join "; " failed))))))
 

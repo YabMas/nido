@@ -88,8 +88,9 @@
            (clutch-env))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword] :map]} bb-service-spec
-  "The supervised service of process `k` — :read, the read model (a JVM, `nido.core.read`), :intake,
-   the intake host, or :dashboard — run in the release under the clutch's home's `core/current`,
+  "The supervised service of process `k` — :intake, the intake host, :dashboard, or :read, the
+   separate read model only release 9f7df2d6 ran (a JVM; every later core serves its reads itself)
+   — run in the release under the clutch's home's `core/current`,
    against that release's bb.edn or source tree, so it reads the release's code, never the
    checkout's, and an upgrade moves it with the core. Like the core's, it outlives a child's OOM
    kill.
@@ -116,13 +117,12 @@
 (defn- service! [verb] (supervisor/with-service :core verb))
 
 (def ^:private others
-  "The services that run beside the core, on the release it runs — the read model first, which the
-   others read from."
+  "The services that may run beside the core, on the release it runs: a separate read model, which
+   only one release ran (`separate-read-model?`), the intake host and the dashboard."
   [:read :intake :dashboard])
 
 (defn- each-other!
-  "Run supervisor verb `verb` on each service beside the core — the read model, the intake host and
-   the dashboard — saying each outcome under `done`; answer nil when all succeeded, or why any did
+  "Run supervisor verb `verb` on each service that may run beside the core (`others`), saying each outcome under `done`; answer nil when all succeeded, or why any did
    not. Each runs on its own: a verb that
    throws, whatever it throws, is that service's failure, and the other is still run."
   [verb done]
@@ -162,7 +162,7 @@
                            false)))))
 
 (defn- read-model-answers?
-  "Whether the read model answers on its socket with the position it holds."
+  "Whether the core's read socket answers with the position it holds."
   []
   (try (let [c (api/connect (:read-socket (release/paths)))]
          (try (int? (:position (api/request c {:op :position})))
@@ -195,32 +195,37 @@
           :else (str/join "; " (map #(str (name %) " did not serve within " (quot ready-timeout-ms 1000) "s")
                                     down))))))))
 
-(defn- runs-read-model?
-  "Whether the release `current` points at has a read model to run: one from before it was a
-   service of its own (whose core serves every read) has none, and its `read` would not start."
+(defn- separate-read-model?
+  "Whether the release `current` points at runs its read model as a service of its own: only
+   release 9f7df2d6 did, its core serving no reads. Every other release's core serves its reads
+   itself — before that release on the command socket, after it on the read socket — and has no
+   separate service to run, which a rollback onto that one release must restore."
   []
-  (fs/exists? (fs/path (:current (release/paths)) "src/nido/core/read.clj")))
+  ;; read off its source, not its name — a name carries the commit its checkout was based on, which
+  ;; a later checkout not yet fetched shares: only that release's read model defines `start`
+  (let [f (fs/path (:current (release/paths)) "src/nido/core/read.clj")]
+    (boolean (and (fs/exists? f)
+                  (re-find #"(?m)^\(defn \^\{[^}]*\} start$" (slurp (str f)))))))
 
 (defn- to-run
-  "Of the services beside the core, those the current release runs."
+  "Of the services that may run beside the core, those the current release runs."
   []
-  (if (runs-read-model?) others (remove #{:read} others)))
+  (if (separate-read-model?) others (remove #{:read} others)))
 
 (defn- start-others!
-  "Install the read model, the intake host and the dashboard anew from `bb-service-spec`, which
-   restarts each on the release `current` points at — upgrade!'s :start-others! — and wait for
-   each to serve; a release with no read model has its read model removed, not installed. Their
+  "Install the intake host and the dashboard anew from `bb-service-spec`, which restarts each on
+   the release `current` points at — upgrade!'s :start-others! — and wait for each to serve; a
+   separate read model is installed only for the release that ran one, and removed otherwise. Their
    definitions are written again, not merely restarted: one an earlier revision installed may run
    another code than the release (the checkout, under its bb.edn), and restarting it would leave
    that service there while the core runs the release. Answers nil once both serve, or why either
    was not installed or does not serve."
   []
   (let [since (System/currentTimeMillis)]
-    (or (each-other! (fn [k] (if (and (= :read k) (not (runs-read-model?)))
-                               (let [r (supervisor/uninstall!)]
-                                 ;; its process is ended without closing its socket
-                                 (when (:ok? r) (fs/delete-if-exists (:read-socket (release/paths))))
-                                 (assoc r :said "removed"))
+    (or (each-other! (fn [k] (if (and (= :read k) (not (separate-read-model?)))
+                               ;; the socket file is left: the core may serve it; a reader asks by
+                               ;; connecting, never by the file
+                               (assoc (supervisor/uninstall!) :said "removed")
                                (try (supervisor/install! (bb-service-spec k))
                                     (catch clojure.lang.ExceptionInfo e
                                       {:ok? false :err (ex-message e)}))))

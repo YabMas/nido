@@ -79,7 +79,7 @@
           (testing "today's units go, then the home moves whole"
             (nc/adopt ":install" "false")
             (is (nil? @exited))
-            (is (= [:core :read :intake :dashboard] @units))
+            (is (= [:core :intake :dashboard :read] @units))
             (is (= ["nido--s"] @removed) "a runtime's checkout is removed through session-checkout")
             (is (= [["nido" "s"]] @homes) "a session home pinned to the legacy home is removed through the launcher")
             (is (= #{"clutches.edn" "homes"} (set (map (comp str fs/file-name) (fs/list-dir m))))

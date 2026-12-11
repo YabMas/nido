@@ -122,7 +122,7 @@
   (:socket (release/paths)))
 
 (defn ^{:malli/schema [:=> [:cat] :string]} read-socket
-  "The read model's socket, which answers every read and the feed."
+  "The core's read socket, which answers every read and the feed."
   []
   (:read-socket (release/paths)))
 
@@ -252,10 +252,10 @@
   (contains? answer :unavailable))
 
 (defn ^{:malli/schema [:=> [:cat :string] Unavailable]} unavailable
-  "The `Unavailable` answer for the daemon at `socket` — the core's, or the read model's."
+  "The `Unavailable` answer for the daemon at `socket` — its command socket or its read socket."
   [socket]
   {:unavailable {:socket socket
-                 :message (str (if (str/ends-with? socket "read.sock") "the core's read model" "the core daemon")
+                 :message (str (if (str/ends-with? socket "read.sock") "the core's read socket" "the core daemon")
                                " is not running at " socket " (bb nido:core:status)")}})
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword] :any]} value!
@@ -297,11 +297,11 @@
 
 (defn- ask!
   "One attempt at `req`: its reply, or `Unavailable` when the daemon does not answer. A command goes
-   to the core and keeps the position it was answered with; a read goes to the read model, naming
-   the highest such position `:at-least`. With no read model listening the read is asked of the
-   core, which answered reads itself before the read model was its own service — a core that no
-   longer does is no read model either, and its refusal is answered as `Unavailable` — as is a read
-   the read model answered `:behind`, not yet holding what this process wrote."
+   to the command socket and keeps the position it was answered with; a read goes to the read
+   socket, naming the highest such position `:at-least`. With nothing listening there the read is
+   asked of the command socket, which answered reads before the core had a read socket — one that
+   no longer does refuses it, answered as `Unavailable` — as is a read answered `:behind`, not yet
+   holding what this process wrote."
   [req]
   (if-not (daemon-answers?)
     (local/answer req)
@@ -315,11 +315,11 @@
             r (or (ask-at rs req)
                   (let [r (ask-at (socket) (dissoc req :at-least))]
                     (if (or (nil? r) (= :not-served-here (:error r))) (unavailable rs) r)))]
-        ;; a read model that does not yet hold what this process wrote, or a server that serves no
+        ;; a read socket that does not yet hold what this process wrote, or a server that serves no
         ;; reads, answered nothing the caller may read as state
         (if (#{:behind :not-served-here} (:error r))
           (update (unavailable rs) :unavailable assoc :message
-                  (str "the core's read model did not answer the read (" (pr-str r) ") at " rs))
+                  (str "the core's read socket did not answer the read (" (pr-str r) ") at " rs))
           r)))))
 
 (defn ^{:malli/schema [:=> [:cat CoreRequest] [:or CommandOutcome ReadReply]]} request!

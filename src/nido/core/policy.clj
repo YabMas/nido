@@ -42,10 +42,9 @@
    ;; Review claims' leases, control's (`nido.core.reconcile/lapse-claims!`).
    :claim       {:lapse-grace-ms (* 30 second-ms)  ; a lease is lapsed this long after it passed
                  :check-ms       (* 10 second-ms)} ; how often the leases are looked over
-   ;; The read model (`nido.core.read`).
-   :read        {:tail-ms 20                       ; how often it looks for new transactions
-                 :wait-ms (* 10 second-ms)         ; a read naming a position waits this long for it
-                 :stuck-after 500}                 ; failed folds running before it exits to be restarted
+   ;; The read socket (`nido.core.read`).
+   :read        {:wait-ms (* 10 second-ms)         ; a read naming a position waits this long for it
+                 :concurrent 8}                    ; reads answered at once; the rest wait their turn
    ;; The reaper (`nido.core.reconcile`).
    :reaper      {:resync-ms      minute-ms         ; a pass at least this often with nothing heard
                  :retry-ms       (* 2 second-ms)   ; an unanswered command sent again
