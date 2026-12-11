@@ -201,3 +201,55 @@
     (let [[_ reads] (replica/traced #(replica/state "p/a"))]
       (is (not (replica/moved? reads)))
       (is (replica/moved? (assoc reads [:core] "elsewhere"))))))
+
+(deftest a-view-begun-on-a-live-feed-reads-one-moment
+  (open! "p/a" "u")
+  (open! "p/b" "u")
+  (let [core (client/core-identity)
+        feed! (fn [k] (replica/receive! {:ws k :pos (client/value! (client/stamp k) :stamp)
+                                         :state (client/value! (client/state k) :state)}
+                                        {:core core} true))]
+    (try
+      (swap! @#'replica/feed assoc :core core :current? true)
+      (feed! "p/a") (feed! "p/b")
+      (replica/within
+       (fn []
+         (is (= #{"u"} (units (replica/state "p/a"))))
+         (testing "a commit the feed delivers mid-view waits for the next view"
+           ;; another's commit, delivered on the feed's thread — which conveys no view
+           (doto (Thread. (fn []
+                            (local/put! "p/b" #(assoc-in % [:units "late"] {:id "late" :status :open}))
+                            (feed! "p/b")))
+             (.start) (.join))
+           (let [[st n] (counting #(replica/state "p/b"))]
+             (is (= #{"u"} (units st)) "as it stood when the view began")
+             (is (zero? n) "without asking"))
+           (is (= #{"u"} (units (get-in (replica/project "p" []) [:states "p/b"])))
+               "a project read in the view is the same moment"))
+         (testing "a value derived in the view is held beside the stamp it read"
+           (let [[v reads] (replica/traced #(replica/derived "p/" (fn [] (units (client/value! (client/state "p/b") :state)))))]
+             (is (= #{"u" "late"} v) "a derived value reads the core itself, as new as its stamp")
+             (is (not (replica/moved? reads)) "inside the view nothing moved")))
+         (testing "this process's own write stands over the moment"
+           (open! "p/a" "mine")
+           (is (contains? (units (replica/state "p/a")) "mine")))))
+      (testing "the next view reads the delivered commit"
+        (replica/within #(is (contains? (units (replica/state "p/b")) "late"))))
+      (testing "a derived value read after this process's own write holds it, frozen view or not"
+        (let [n (atom 0)]
+          (replica/within #(replica/derived "p/" (fn [] (swap! n inc))))
+          (open! "p/b" "own")
+          (replica/within #(replica/derived "p/" (fn [] (swap! n inc))))
+          (is (= 2 @n) "derived again: the write moved the prefix")))
+      (testing "a project read across two moments is traced as unread"
+        (replica/within
+         (fn []
+           (replica/state "p/a")
+           (open! "p/a" "again")
+           (replica/state "p/a")
+           (let [[_ reads] (replica/traced #(replica/project "p" []))]
+             (is (= ::replica/unread (get reads [:project "p"])))))))
+      (testing "a derived value read in a view is not moved there"
+        (let [[_ reads] (replica/within #(replica/traced (fn [] (replica/derived "p/" (fn [] 1)))))]
+          (is (not (replica/moved? reads)))))
+      (finally (swap! @#'replica/feed assoc :core nil :current? false)))))

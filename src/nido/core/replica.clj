@@ -32,7 +32,14 @@
   copies
   (atom {}))
 
-(defn- held [k] (get-in @copies [(client/core-identity) :streams k]))
+(declare ^:private view-streams ^:private keep-in-view! ^:private wrote-under?)
+
+(defn- held
+  "Stream `k` as the copy holds it: inside a view that froze the copy, as the view holds it."
+  [k]
+  (if-let [vs (view-streams)]
+    (get vs k)
+    (get-in @copies [(client/core-identity) :streams k])))
 
 (defn- keep!
   "Hold `st` as stream `k`'s state at `stamp`, unless a newer one is held already — or whatever is
@@ -41,7 +48,8 @@
   ([core k stamp st] (keep! core k stamp st {}))
   ([core k stamp st {:keys [replace?]}]
    (swap! copies update-in [core :streams k]
-          (fn [e] (if (and e (not replace?) (> (:stamp e) stamp)) e {:stamp stamp :state st})))))
+          (fn [e] (if (and e (not replace?) (> (:stamp e) stamp)) e {:stamp stamp :state st})))
+   (keep-in-view! core k stamp st)))
 
 (defn- project-of
   "The project a stream key names: what precedes its first slash, or nil — as the store reads it."
@@ -125,16 +133,61 @@
 
 (def ^:dynamic ^:private *view*
   "Inside `within`, an atom of what this extent has asked the core about: {:keys #{key} :projects
-   #{project}}. Nil outside one."
+   #{project} :values {prefix derived}}, and — when the feed was live as it began — :core and
+   :streams, the copy as it stood then. Nil outside one."
   nil)
 
+(defn- view-streams
+  "The streams a view froze, or nil outside a view that froze none."
+  []
+  (when-let [v *view*]
+    (let [{:keys [core streams]} @v]
+      (when (and streams (= core (client/core-identity))) streams))))
+
+(defn- keep-in-view!
+  "What this extent read past the moment its view froze — a stream it wrote, or one the copy did not
+   hold — answers again for the rest of the view, as everything else does."
+  [core k stamp st]
+  (when-let [v *view*]
+    (when (and (:streams @v) (= core (:core @v)))
+      (swap! v #(-> %
+                    (update-in [:streams k] (fn [e] (if (and e (> (:stamp e) stamp)) e {:stamp stamp :state st})))
+                    (update :past (fnil conj #{}) k))))))
+
+(defn- one-moment?
+  "Whether project `p`'s streams, as this extent reads them, are one moment: outside a frozen view
+   always; inside one, unless it read a stream of `p` past the moment it froze or this process
+   wrote one of them after it — then no one stamp says what they are."
+  [p]
+  (if-let [v (and (view-streams) *view*)]
+    (let [{:keys [past streams]} @v
+          frozen-newest (some->> streams (keep (fn [[k e]] (when (and (= p (project-of k)) (not (contains? past k))) (:stamp e)))) seq (reduce max))]
+      (not (or (some #(= p (project-of %)) past)
+               (wrote-under? (str p "/") frozen-newest))))
+    true))
+
 (defn ^{:malli/schema [:=> [:cat fn?] :any]} within
-  "Call `(f)` inside a view: a stream (or a project) whose stamp was asked in its extent answers
-   from the copy for the rest of it — however deep, on any thread conveying the binding — unless
-   this process writes it meanwhile. For a pass over many streams that would otherwise ask each
-   one's stamp again. Nested, the enclosing view goes on."
+  "Call `(f)` inside a view: one moment of the core for its whole extent — however deep, on any
+   thread conveying the binding. Where the feed is live as it begins, the view freezes the copy as
+   it stands, and every stream answers as it stood then while commits the feed delivers meanwhile
+   wait for the next view: what a render or a refresh reads is one moment, never a commit seen by
+   half of it. Otherwise a stream (or a project) whose stamp was asked in its extent answers from
+   the copy for the rest of it. Either way a stream this process writes meanwhile is read again —
+   its own writes stand over the moment. Nested, the enclosing view goes on."
   [f]
-  (if *view* (f) (binding [*view* (atom {:keys #{} :projects #{} :values {}})] (f))))
+  (if *view*
+    (f)
+    (let [core (client/core-identity)]
+      (binding [*view* (atom (cond-> {:keys #{} :projects #{} :values {}}
+                               (live?) (assoc :core core
+                                              :streams (get-in @copies [core :streams] {}))))]
+        (f)))))
+
+(defn- frozen?
+  "Whether reads answer from a copy without asking: the view froze one, or — outside a view — the
+   feed is live."
+  []
+  (if *view* (some? (view-streams)) (live?)))
 
 (defn- asked? [k]
   (when-let [v *view*]
@@ -220,7 +273,7 @@
   ([k] (state k {}))
   ([k {:keys [fresh?]}]
    (let [e (held k)]
-     (if (and e (not fresh?) (not (mine-since? k e)) (or (live?) (asked? k)))
+     (if (and e (not fresh?) (not (mine-since? k e)) (or (frozen?) (asked? k)))
        (do (traced! k (:stamp e)) (:state e))
        (let [core  (client/core-identity)
              _     (traced! k ::unread)
@@ -247,7 +300,8 @@
   (when (seq kinds) (last (filter #(kinds (:kind %)) (:ledger st)))))
 
 (defn- streams-of [core p]
-  (into {} (filter #(= p (project-of (key %)))) (get-in @copies [core :streams])))
+  (into {} (filter #(= p (project-of (key %))))
+        (or (view-streams) (get-in @copies [core :streams]))))
 
 (defn- keep-contents!
   "Hold `got` ({key {seq content}}) as each stream's newest contents read."
@@ -314,7 +368,7 @@
   (let [p    (name project)
         core (client/core-identity)]
     (traced! [:project p] ::unread)
-    (if (or (live?) (when-let [v *view*] (contains? (:projects @v) p)))
+    (if (or (frozen?) (when-let [v *view*] (contains? (:projects @v) p)))
       ;; what this process wrote since the copy took it is asked again — a stream it created
       ;; that the copy holds nothing of yet among them
       (let [held (streams-of core p)]
@@ -328,7 +382,8 @@
     ;; stands only once the read succeeded
     (let [n (newest-held core p)
           v (with-contents core p (set newest-of))]
-      (traced! [:project p] n)
+      ;; a project read across two moments has no stamp of its own: it stays unread, moved
+      (when (one-moment? p) (traced! [:project p] n))
       v)))
 
 ;; ── values derived from a prefix ─────────────────────────────────────────────
@@ -339,8 +394,9 @@
   (some (fn [[k pos]] (and (.startsWith ^String k prefix) (> pos (or stamp 0)))) (client/writes)))
 
 (defn ^{:malli/schema [:=> [:cat :string fn?] :any]} derived
-  "`(f)`: a value derived from every stream whose key starts with `prefix` — f reads them how it
-   likes — held beside the newest stamp under that prefix. Inside a view, the value it first
+  "`(f)`: a value derived from every stream whose key starts with `prefix` — f reads them of the
+   core itself (`client`), never through this copy, which may stand at an older moment than the
+   stamp it is held beside — held beside the newest stamp under that prefix. Inside a view, the value it first
    answered there answers again for the rest of it — one moment, as its streams are — unless this
    process wrote under the prefix since. Otherwise the stamp is asked, and f called again only when
    it moved; a newer value is never replaced by an older one. The stamp is asked before f reads,
@@ -352,6 +408,8 @@
     (if (and pinned (not (wrote-under? prefix (:stamp pinned))))
       (do (traced! [:prefix prefix] (:stamp pinned)) (:value pinned))
       (let [_  (traced! [:prefix prefix] ::unread)
+            ;; asked of the core even inside a frozen view: f reads the core itself, at least as
+            ;; new as this stamp — this process's own writes included
             st (client/value! (client/prefix-stamp prefix) :stamp)
             e  (get-in @copies [core :derived prefix])
             e  (if (and e (= st (:stamp e)))
@@ -371,7 +429,7 @@
    without asking, else the stamp asked."
   [k]
   (let [e (held k)]
-    (if (and e (not (mine-since? k e)) (or (live?) (asked? k)))
+    (if (and e (not (mine-since? k e)) (or (frozen?) (asked? k)))
       (:stamp e)
       (let [st (client/value! (client/stamp k) :stamp)] (asked! :keys k) st))))
 
@@ -389,7 +447,7 @@
                (= [:core] k)           (not= v core)
                (string? k)             (not= v (stamp-now k))
                (= :project (first k))  (let [p (second k)]
-                                         (not= v (if (or (live?) (some-> *view* deref :projects (contains? p)))
+                                         (not= v (if (or (frozen?) (some-> *view* deref :projects (contains? p)))
                                                    (newest-held core p)
                                                    (client/value! (client/prefix-stamp (str p "/")) :stamp))))
                (= :prefix (first k))   (not= v (client/value! (client/prefix-stamp (second k)) :stamp))
