@@ -28,7 +28,8 @@
 ;; ── a row as the event it records ────────────────────────────────────────────
 
 (defn- events-of
-  "The events row `r` of family `f` records, in order; `fetch` reads a blob by digest."
+  "The events row `r` of family `f` records, in order; `fetch` reads a blob by digest. None for a
+   family this release does not know."
   [f r fetch]
   (let [g (fn [d] (when (some? d) (fetch d)))
         ev (fn [k m] (into {:event k} (remove (comp nil? val)) m))]
@@ -151,7 +152,11 @@
       :session-down      [(ev :session-down {:at (:at r)})]
       :chat-enclosure    [(ev :chat-enclosure-opened {:enclosure (:enclosure r) :at (:at r)})]
       :chat-conversation [(ev :chat-conversation-recorded {:conversation (:conversation r) :at (:at r)})]
-      :operator-day      [(ev :operator-day-accounted {:day (:day r) :at (:at r) :row (:row r)})])))
+      :operator-day      [(ev :operator-day-accounted {:day (:day r) :at (:at r) :row (:row r)})]
+      ;; A family a newer release recorded: what it says, this release does not know, and folds
+      ;; to nothing — so a release rolled back to, or a store carried to a machine running an
+      ;; older one, still opens a log a newer release wrote to.
+      [])))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} row-events
   "The events row `r` (a row of `:fact`, its family in :f) records, its blobs read through
