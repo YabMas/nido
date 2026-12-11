@@ -490,7 +490,6 @@
         .drain-index td:nth-child(2) { min-width:22ch; }
         .drain-head { margin:0 0 var(--space-14); display:flex; flex-direction:column; gap:var(--space-8); }
         .drain-head h1 { margin:0; }
-        .drain-next, .drain-mode { margin:0; }
         .drain-need { border:1px solid var(--border); border-radius:var(--radius-6); padding:var(--space-10) var(--space-12);
                       margin:var(--space-8) 0; max-width:var(--measure); }
         .drain-stats { display:flex; flex-wrap:wrap; gap:var(--space-18); margin:var(--space-6) 0; }
@@ -506,7 +505,6 @@
         .drain-gates { list-style:none; padding-left:0; }
         .drain-counter { overflow-wrap:anywhere; font-size:var(--fs-xs); }
         .drain-tabs { margin-top:var(--space-6); }
-        .drain-steps { margin:var(--space-4) 0; }
         .chip.tag-you { background:var(--needs-bg); color:var(--needs); }
         .chip.tag-working { background:var(--working-bg); color:var(--working); }
         .chip.tag-ok { background:var(--ok-bg); color:var(--ok); }

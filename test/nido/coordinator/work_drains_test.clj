@@ -106,7 +106,7 @@
         (is (= [{:project "brian" :unreadable "ledger unreadable"}] (work/drains "brian")))))))
 
 (deftest the-person-sets-a-drains-mode-through-its-act
-  ;; [mode-shown-and-switched-on-the-page]: the page's switch posts here, which runs set-mode!.
+  ;; The mode's act posts here, which runs set-mode!.
   (with-tmp
     (fn []
       (let [d (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})]

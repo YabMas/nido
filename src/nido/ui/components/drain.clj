@@ -186,27 +186,7 @@
     (list (state/state-mark (select-keys o [:live :stuck]) (:doing o))
           (when-let [w (wsv/doing-label (:doing o))] (list " " [:span.meta w])))))
 
-(defn- mode-words
-  "Drain mode `m` (record-drain's `autonomy`) as the header says it."
-  [{:keys [mode version lapsed-from]}]
-  (cond
-    (= :autonomous mode) (str "autonomous under recipe v" version " — nido lands each cleared slice and closes the drain")
-    lapsed-from          (str "supervised — autonomy under recipe v" lapsed-from " lapsed when a newer recipe was approved")
-    :else                "supervised — landing a slice and closing the drain are yours"))
-
-(defn- mode-line
-  "The drain's mode, on every tab, with the switch the person may make: Run autonomously on a
-   supervised drain with a recipe version, Return to supervised on an autonomous one."
-  [{:keys [mode version closed?] :as d} tab]
-  [:p.drain-mode "Mode: " (mode-words mode) " "
-   (when-not closed?
-     (cond
-       (= :autonomous (:mode mode))
-       (c/quiet-button {"data-on:click" (drain-act d tab "mode" "supervised")} "Return to supervised")
-       version
-       (c/quiet-button {"data-on:click" (drain-act d tab "mode" "autonomous")} "Run autonomously")))])
-
-(defn- drain-header [{:keys [charter version steps next] :as d} tab]
+(defn- drain-header [{:keys [charter version] :as d} tab]
   [:header.drain-head
    [:h1 (:exit charter)]
    [:p.meta
@@ -215,12 +195,6 @@
     " · " (if version
             [:a {:href (drain-href d :recipe)} (str "recipe v" version)]
             "no recipe yet")]
-   (c/steps {:class "drain-steps"} (state/drain-phase-steps (:current steps)))
-   (mode-line d tab)
-   [:p.drain-next "Next move: " (state/owner-tag (:owner next)) " " (:why next)
-    (for [s (:slices next)]
-      (list " · " [:a.mono {:href (ws-href d (:ws-id s))} (:ws-id s)] " "
-            (state/slice-state-tag (:column s)) " " (slice-doing (:doing s))))]
    (c/tabs {:class "drain-tabs"}
            (for [[k words] drain-tabs] {:label words :href (drain-href d k) :current? (= k tab)}))])
 
