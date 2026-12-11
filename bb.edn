@@ -753,12 +753,12 @@
 
   nido:workstream:fork
   {:requires ([tasks.nido-workstream :as nido-workstream])
-   :doc "Fork a unit into a child workstream, from a parent whose newest design stands. :project <p> (:ws-id <parent> | :ref <BR-####>) :goal <str> :done-when <edn vector of str> [:context <str>]. Prints the child's id; writes nothing on the parent. Hand the child to the core with nido:activate :project <p> :ws <child>."
+   :doc "Fork a unit into a child workstream, from a parent whose newest design stands. :project <p> (:ws-id <parent> | :ref <BR-####>) :goal <str> :done-when <edn vector of str> [:context <str>]. Prints the child's id; writes nothing on the parent. The child owes its own design, envisioned (/design) over the one it was forked from. Hand the child to the core with nido:activate :project <p> :ws <child>."
    :task (apply nido-workstream/fork-cmd *command-line-args*)}
 
   nido:workstream:merge
   {:requires ([tasks.nido-workstream :as nido-workstream])
-   :doc "Merge a forked unit's design back into its parent. :project <p> (:ws-id <child> | :ref <BR-####>) [:worktree <dir>] [:file <merged design's own fields, EDN>]. Prints every conflict and exits 1 while any stands; with :file and none standing, appends the merged design to the parent."
+   :doc "Merge a forked unit's design back into its parent: appends to the parent the envisioned design derived from both — the parent's, with both scopes and the three-way combination of their design deltas — which then converges with nido:review:design. :project <p> (:ws-id <child> | :ref <BR-####>) [:file <EDN rewording :summary :rejected :open :effort or :supersedes :why>] [:dry-run true]. Prints every conflict and exits 1 while any stands."
    :task (apply nido-workstream/merge-cmd *command-line-args*)}
 
   nido:run:record

@@ -1259,9 +1259,10 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   fork*
-  "Fork a unit into a child workstream, from a parent whose newest design stands. Prints the
+  "Fork a unit into a child workstream, from a parent whose governing design stands. Prints the
    child's id on stdout, and on stderr the activation that hands it to the core; the parent's
-   ledger is not written. A refusal says why and exits 1."
+   ledger is not written. The child owes its design next, envisioned over the one it was forked
+   from. A refusal says why and exits 1."
   [{:keys [project goal done-when context] :as opts}]
   (when (or (str/blank? (str goal)) (empty? done-when))
     (println "Missing :goal <str> or :done-when [\"...\"] — a child is a unit, and a unit is rooted in a goal")
@@ -1290,19 +1291,19 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   merge*
-  "Propose merging a child unit's design into its parent, checking the declaration in `:worktree`
-   (default: here). Prints every conflict, by id and by law, and exits 1 while any stands. With none
-   standing and no :file it prints what the merged design will carry; with :file — the merged
-   design's own fields, as EDN — it appends that design to the parent and prints where."
-  [{:keys [project file worktree] :as opts}]
-  (let [p        (keyword project)
-        child    (resolve-ws-id opts)
-        worktree (str (or worktree (System/getProperty "user.dir")))]
+  "Merge a child unit's design into its parent: append the merged design — derived from the
+   parent's and the child's envisioned designs — to the parent, and print where. Prints every
+   conflict and exits 1 while any stands. With :dry-run true it prints the design it would append
+   and appends nothing; :file names EDN rewording the merged design's summary, rejected options,
+   open questions, effort or :supersedes :why."
+  [{:keys [project file dry-run] :as opts}]
+  (let [p     (keyword project)
+        child (resolve-ws-id opts)]
     (try
       (let [{:keys [proposal appended]}
-            (if file
-              (unit-merge/merge! p child worktree (edn/read-string (slurp (str file))))
-              {:proposal (unit-merge/proposal p child worktree)})]
+            (if (true? dry-run)
+              {:proposal (unit-merge/proposal p child)}
+              (unit-merge/merge! p child (when file (edn/read-string (slurp (str file))))))]
         (cond
           (seq (:conflicts proposal))
           (do (println "merge REFUSED ·" (count (:conflicts proposal)) "conflict(s) stand")
@@ -1310,12 +1311,14 @@
               (System/exit 1))
 
           appended
-          (println appended)
+          (do (println appended)
+              (binding [*out* *err*]
+                (println (str "The parent's merged design converges like any other: bb nido:review:design"
+                              " in a session of " (get-in proposal [:parent :ws-id])))))
 
           :else
-          (do (println "no conflict stands. Beside the fields you author, the merged design will carry:")
-              (prn (select-keys proposal [:model :parent :child]))
-              (println "Re-run with :file <the merged design's own fields, as EDN> to append it."))))
+          (do (println "no conflict stands. The merged design would be:")
+              (prn (:design proposal)))))
       (catch clojure.lang.ExceptionInfo e
         (println (if (= :merge (:refused (ex-data e))) "merge REFUSED ·" "append rejected:")
                  (ex-message e))
@@ -1323,5 +1326,5 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   merge-cmd [& args]
-  (let [[_ opts] (task-args/split-args args #{:file :worktree})]
+  (let [[_ opts] (task-args/split-args args #{:file})]
     (merge* opts)))

@@ -30,7 +30,7 @@
   {:evidence "round" :owner report-model :reads [report-model] :kind "guarantee" :source "judged"})
 
 (Claim declared-claims-land-with-the-design
-  "In a project that declares a design, a current-era design's claims are declared in the canvas it lands with, as Claim instances carrying the same ids, statements and subjects. The landing check holds a branch to its cleared design both ways: every claim the design states is declared with that statement and those subjects, wherever the declaration came from, and every Claim new or changed since main is one the design states; a Claim carried unchanged from main is an earlier landing's and is asked of no later design. A merged design writes out its whole combination, so the claims it is held to are those its parent's design and its child's design state, never one it only carries from a baseline."
+  "In a project that declares a design, a current-era design's claims are declared in the canvas it lands with, as Claim instances carrying the same ids, statements and subjects. The landing check holds a branch to its cleared design both ways: every claim the design states is declared with that statement and those subjects, wherever the declaration came from, and every Claim new or changed since main is one the design states; a Claim carried unchanged from main is an earlier landing's and is asked of no later design. "
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim claims-addressed-by-id
@@ -54,24 +54,24 @@
   {:evidence "round" :reads [review-record review-prompts] :kind "guarantee" :source "judged"})
 
 (Claim older-eras-stay-readable
-  "Records written before the current era stay readable and are judged as they are today; nothing rewrites them, and a fork or merge that needs a current-era record refuses an older one by naming it."
+  "Records written before the current era stay readable and are judged as they are today; nothing rewrites them, and a merge refuses a design written before the Design stage envisioned designs, naming it."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim fork-writes-nothing-on-parent
   "Forking a unit writes nothing on its parent: the parent's ledger and workstream record are identical before and after, and a fork is always a separate workstream."
   {:evidence "round" :reads [record-fork record-workstream] :kind "guarantee" :source "judged"})
 
-(Claim child-baseline-derived
-  "A child unit's first baseline is derived, never surveyed from scratch: its model is the parent design's effective model over the parent's cited baseline — the overlay by id, less every claim the design declares broken — and it cites the :fork entry naming the parent workstream and both seqs."
-  {:evidence "round" :reads [record-fork report-model] :kind "guarantee" :source "judged"})
+(Claim child-envisions-over-its-fork
+  "A child unit is born with its goal and a :fork entry citing the parent's governing design, and nothing else: it envisions its own design, and that design's delta is laid over the delta of the design it was forked from, so its reading of the design nido holds includes what its parent established."
+  {:evidence "round" :reads [record-fork record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim merge-combines-by-id
-  "A merge appends to the parent only a design whose effective model is the three-way combination by id of the fork's base, the parent's current design and the child's design, only when no conflict stands, and it names every conflict."
-  {:evidence "round" :reads [review-merge report-model] :kind "guarantee" :source "judged"})
+  "A merge appends to the parent only an envisioned design that is the parent's current design with both scopes and, as its design delta, the three-way combination by name of the delta the child was forked from, the parent's current delta and the child's, only when no conflict stands; it names every conflict, and the ledger refuses a merged design that is not that combination."
+  {:evidence "round" :reads [review-merge record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim roles-state-their-players
-  "A Role element in a current-era model states its players under :plays, by ids the same model lists, in every project; in a project that declares a design a round launches no judge while a Role its record's model holds — for a design, its effective model — states players other than those the declared Role lists; and a merge reads a role's players only off the Role elements of the three effective models it combines, never off a listing."
-  {:evidence "round" :reads [coordinator-report review-record review-merge] :kind "guarantee" :source "judged"})
+  "A Role element in a current-era model states its players under :plays, by ids the same model lists, in every project; in a project that declares a design a round launches no judge while a Role its record's model holds — for a design, its effective model — states players other than those the declared Role lists."
+  {:evidence "round" :reads [coordinator-report review-record] :kind "guarantee" :source "judged"})
 
 (Claim settled-at-text-declarations-code
   "A claim is settled only by a confirmation, in a baseline review or a design decision, on its own ledger or a ledger its unit's fork or merge cites, at its identical text, the identical declaration of every one of its subjects, and the identical content of those subjects' code correspondents, when no judgement at that key has found against it since that confirmation; in a project that declares no design, at its text and the whole tree's identity."

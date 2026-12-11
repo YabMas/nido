@@ -12,8 +12,8 @@
      empty at first and established piece by piece: a workstream whose scope reaches code no
      element covers establishes that element, its claims and the code realizing it in its :design
      record's `:design` delta, and landing folds the delta into the store. After that the next
-     workstream finds it there. Both kinds of project run the same stage; one has more to
-     establish.
+     workstream finds it there. A forked unit's delta lies over the one it was forked from
+     (`design-delta`). Both kinds of project run the same stage; one has more to establish.
 
    THE WORKSTREAM'S OWN PART, read from its records and put on two planes as facts:
 
@@ -48,6 +48,7 @@
             [cheshire.core :as json]
             [clojure.string :as str]
             [nido.coordinator.record.fabric :as rf]
+            [nido.coordinator.record.workstream :as ws]
             [nido.design.check :as design]
             [nido.review.launch :as launch]))
 
@@ -186,6 +187,13 @@
                     (:elements store))]
       (vec (sort (distinct (keep #(ns->path worktree %) nss)))))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :map]] :map]}
+  design-delta
+  "The delta the workstream's envisioned `design` lays over the design nido holds: its own
+   `:design`, over what it inherited when the workstream was forked (`workstream/inherited-delta`)."
+  [project ws-id design]
+  (rf/compose (some->> (ws/read-ws project ws-id) (ws/inherited-delta project)) (:design design)))
+
 (defn- canvas-claims
   "The Claim instances the canvas `files` declare, by name, as {:doc :owner}. A file the reader
    cannot read contributes none: its claims read as stated nowhere, and a reader is told to look."
@@ -206,13 +214,13 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName [:maybe :WorkstreamId] :string :map] [:vector :map]]}
   rested-on
   "The claims envisioned `design` rests on, each {:id :statement :owner}: the premises its :argue
-   names, then the claims its own :design delta gives, in that order and each once. What each
-   says comes from that delta, else from the design the project holds: its canvas in `worktree`,
-   or the facts nido holds (`home`). A claim stated in neither carries no :statement. `_ws-id` is
-   the workstream whose design it is — unread until a forked workstream carries a delta it
-   inherited, which is when its claims stop being the record's alone."
-  [project _ws-id worktree design]
-  (let [delta (:design design)
+   names, then the claims its delta gives — its own, over what a fork inherited (`design-delta`) —
+   in that order and each once. What each says comes from that delta, else from the design the
+   project holds: its canvas in `worktree`, or the facts nido holds (`home`). A claim stated in
+   neither carries no :statement. `ws-id` nil reads the record's own delta alone."
+  [project ws-id worktree design]
+  (let [delta (or (when ws-id (try (design-delta project ws-id design) (catch Exception _ nil)))
+                  (:design design))
         given (into {} (remove (comp nil? val)) (:claims delta))
         held  (try
                 (if-let [cfg (design/design-of project worktree)]
@@ -234,7 +242,7 @@
    Carries `:home`."
   [project ws-id worktree intent design]
   (let [h       (home project worktree)
-        store   (when (= :facts h) (rf/overlay (rf/read-design project) (:design design)))
+        store   (when (= :facts h) (rf/overlay (rf/read-design project) (design-delta project ws-id design)))
         planes  (cond-> (workstream-facts ws-id intent design h)
                   store (assoc "design" (design-facts store)))
         facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))

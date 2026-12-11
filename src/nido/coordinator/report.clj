@@ -1783,7 +1783,10 @@
      meet the part, and why.
 
    No baseline: the stage surveys the design it reads rather than a record of it. The stage's
-   rounds judge the rest, and its clearance names the claims it cleared."
+   rounds judge the rest, and its clearance names the claims it cleared.
+
+   `:merges` is present on a design a merge appended (`nido.review.merge`), naming the child design
+   it combined."
   [:map {:closed true}
    [:format     [:= :design]]
    [:envisioned [:= true]]
@@ -1798,6 +1801,7 @@
                   [:premises [:vector [:string {:min 1}]]]
                   [:because  [:string {:min 1}]]]]]
    [:design     {:optional true} :map]
+   [:merges     {:optional true} MergeRelation]
    [:rejected   {:optional true} [:vector Rejected]]
    [:open       {:optional true} [:vector string?]]
    [:supersedes {:optional true} Supersedes]
@@ -4275,17 +4279,26 @@
 
 (def Fork
   "Where a child unit came from, written once on the child workstream's own ledger: the parent
-   workstream, and the baseline and design on its ledger the child was derived from.
+   workstream, and the design on its ledger the child was forked from.
 
-   The one entry whose citations name another workstream. They name immutable entries, so nothing
+   The one entry whose citations name another workstream. It names an immutable entry, so nothing
    appended to the parent since can change what this says. Nothing is written on the parent: a
-   fork is a separate workstream so that every reader of the parent, which takes its newest
+   fork is a separate workstream so that every reader of the parent, which takes its governing
    design, answers as it did before."
   [:map {:closed true}
    [:format [:= :fork]]
    [:parent [:map {:closed true}
+             [:ws-id  string?]
+             [:design [:map {:closed true} [:seq int?]]]]]])
+
+(def ForkRead
+  "The READ shape of :fork: a fork written before the Design stage also cited the parent's
+   baseline, which its child's first baseline was derived from."
+  [:map {:closed true}
+   [:format [:= :fork]]
+   [:parent [:map {:closed true}
              [:ws-id    string?]
-             [:baseline [:map {:closed true} [:seq int?]]]
+             [:baseline {:optional true} [:map {:closed true} [:seq int?]]]
              [:design   [:map {:closed true} [:seq int?]]]]]])
 
 (def SessionDiagnosis
@@ -5299,7 +5312,10 @@
    :design-approved DesignApproved
    ;; A :product plan came to declare the :roles its steps are performed as, each step naming one.
    ;; Every plan recorded before that names none, and its QA reading must not change.
-   :qa-plan QaPlanAny})
+   :qa-plan QaPlanAny
+   ;; A fork stopped citing the parent's baseline once a child envisioned its own design rather
+   ;; than starting from a derived baseline.
+   :fork ForkRead})
 
 (def ^:private compiled-schemas
   "[contract kind] → a delay of the compiled schema that pair validates under,
@@ -5849,8 +5865,9 @@
 (defn- fork->markdown
   [{{:keys [ws-id baseline design]} :parent}]
   (str "# Fork — where this unit came from\n\n"
-       "Forked from workstream " ws-id ", at its baseline (entry " (:seq baseline)
-       ") and its design (entry " (:seq design) ")."))
+       "Forked from workstream " ws-id
+       (when baseline (str ", at its baseline (entry " (:seq baseline) ")"))
+       (if baseline " and" ", at") " its design (entry " (:seq design) ")."))
 
 (defn- readings->markdown
   [readings]

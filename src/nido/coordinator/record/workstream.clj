@@ -20,6 +20,7 @@
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.record.entry :as entry]
+   [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.phase :as phase]
    [nido.coordinator.report :as report]
@@ -856,25 +857,35 @@
                                  "Intent :supersedes")
         :design-cleared  (cites! w r [:design :seq] #{:design} "Clearance")))))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :any] [:maybe :map]]}
+  inherited-delta
+  "The design delta a forked unit's own design is laid over: the delta of the design its :fork
+   cites — that design's own `:design`, over the delta its workstream inherited in turn. nil for a
+   unit that was not forked, and for one forked from a design written before the Design stage
+   envisioned designs, which holds no delta to inherit: its child re-envisions."
+  [project w]
+  (when-let [row (->> (:entries w) (filter #(= :fork (:kind %))) first)]
+    (let [{{:keys [ws-id design]} :parent} (read-entry-at w (:seq row))
+          parent (read-ws project ws-id)
+          d      (some->> (:seq design) (read-entry-at parent))]
+      (when (:envisioned d)
+        (not-empty (rf/compose (inherited-delta project parent) (:design d)))))))
+
 (defn- check-fork-citation!
-  "A :fork names a parent that is another workstream, whose ledger holds a :baseline and a :design
-   at the seqs it cites, each holding a model a child's can be derived from — and a workstream is
-   forked once.
+  "A :fork names a parent that is another workstream, whose ledger holds a :design at the seq it
+   cites — and a workstream is forked once.
 
    The only citation in the ledger that crosses workstreams, so the only one resolved against
-   another ledger. It names immutable entries, which is why resolving it once, here, is enough:
-   nothing appended to the parent afterwards changes what the entries at those numbers are. Once,
-   because a unit has one origin, and a second :fork would leave its lineage two answers to give."
+   another ledger. It names an immutable entry, which is why resolving it once, here, is enough:
+   nothing appended to the parent afterwards changes what the entry at that number is. Once,
+   because a unit has one origin, and a second :fork would leave its lineage two answers to give.
+   The design may be of any era: a child envisions its own, laid over the cited design's delta
+   when that design has one (`inherited-delta`)."
   [project w kind payload]
   (when (= :fork kind)
-    (let [{{:keys [ws-id baseline design]} :parent} (edn/read-string payload)
+    (let [{{:keys [ws-id design]} :parent} (edn/read-string payload)
           parent  (read-ws project ws-id)
-          kind-at (fn [n] (->> (:entries parent) (filter #(= n (:seq %))) first :kind))
-          refuse  (fn [what n expected]
-                    (throw (ex-info (str "Fork cites " what " entry " n " on " ws-id ", which is "
-                                         (if-let [k (kind-at n)] (str "a " k) "not on it")
-                                         " — expected a " expected)
-                                    {:ws-id ws-id :seq n :kind (kind-at n)})))]
+          kind-at (fn [n] (->> (:entries parent) (filter #(= n (:seq %))) first :kind))]
       (cond
         (= ws-id (:id w))
         (throw (ex-info (str "A fork's parent is another workstream, and " ws-id " is this one")
@@ -884,28 +895,26 @@
         (throw (ex-info (str "Fork names parent workstream " ws-id ", which does not exist")
                         {:ws-id ws-id}))
 
-        (not= :baseline (kind-at (:seq baseline))) (refuse "baseline" (:seq baseline) :baseline)
-        (not= :design (kind-at (:seq design)))     (refuse "design" (:seq design) :design)
+        (not= :design (kind-at (:seq design)))
+        (throw (ex-info (str "Fork cites design entry " (:seq design) " on " ws-id ", which is "
+                             (if-let [k (kind-at (:seq design))] (str "a " k) "not on it")
+                             " — expected a :design")
+                        {:ws-id ws-id :seq (:seq design) :kind (kind-at (:seq design))}))
 
         (some #(= :fork (:kind %)) (:entries w))
         (throw (ex-info (str "Workstream " (:id w) " is already a fork — a unit has one origin")
-                        {:ws-id (:id w)})))
-      (doseq [[what {n :seq}] [["baseline" baseline] ["design" design]]]
-        (when-let [era (report-model/predates (read-entry-at parent n))]
-          (throw (ex-info (str "Fork cites the " what " at entry " n " on " ws-id ", written before "
-                               (if (= :shared-model era) "the shared model" "a role named its players")
-                               " — it holds no model a child's can be derived from")
-                          {:ws-id ws-id :seq n :predates era})))))))
+                        {:ws-id (:id w)}))))))
 
 (defn- check-merge-citation!
   "A design carrying :merges is the combination it says it is. The child it names is a fork of this
-   workstream; it supersedes this workstream's current design and cites that design's baseline; and
-   its effective model is the three-way combination, by id, of the fork's base, the current design
-   and the child's design — appended only while no conflict stands.
+   workstream, forked within its current generation; it supersedes this workstream's current
+   design and cites that design's intent; both it and the child's design are envisioned; and its
+   `:design` delta is the three-way combination (`fabric/combine`), by name, of the delta the child
+   was forked from, this workstream's current delta and the child's — appended only while no
+   conflict stands.
 
    Held here as well as by the merge verb, so that a merge appending nothing else is true of the
-   ledger rather than of one path to it. The laws of the combined declaration stay the verb's: they
-   need a working copy and fukan, and an append has neither."
+   ledger rather than of one path to it."
   [project w kind payload]
   (when (= :design kind)
     (let [r (edn/read-string payload)]
@@ -919,63 +928,42 @@
               _       (when-not (= (:id w) (get-in forked [:parent :ws-id]))
                         (refuse (str child-ws " is no fork of " (:id w)
                                      ", so it is no child to merge here")))
-              current (some->> (generation/current-design w) (read-entry-at w))
-              base-g  (generation/generation-of (:entries w) (get-in forked [:parent :design :seq]))
+              fseq    (get-in forked [:parent :design :seq])
+              base-g  (generation/generation-of (:entries w) fseq)
               _       (when-not (= base-g (generation/current (:entries w)))
-                        (refuse (str child-ws " was forked from the design at entry "
-                                     (get-in forked [:parent :design :seq]) ", of generation " base-g
-                                     " — it cannot merge into generation "
+                        (refuse (str child-ws " was forked from the design at entry " fseq
+                                     ", of generation " base-g " — it cannot merge into generation "
                                      (generation/current (:entries w)) " of " (:id w))))
-              [fb fd pd cd]
-              [(read-entry-at w (get-in forked [:parent :baseline :seq]))
-               (read-entry-at w (get-in forked [:parent :design :seq]))
-               current
-               (read-entry-at child n)]
-              ;; Every record the combination reads, named by entry. A role recorded before
-              ;; membership was authored leaves a claim about it relying on players nothing states,
-              ;; so a removal the other side made of one could not be read as a conflict.
-              _       (doseq [[record ledger at what]
-                              [[fb w (get-in forked [:parent :baseline :seq]) "the fork's base baseline"]
-                               [fd w (get-in forked [:parent :design :seq]) "the fork's base design"]
-                               [pd w (:seq pd) "this workstream's current design"]
-                               [(some->> (get-in pd [:baseline :seq]) (read-entry-at w)) w
-                                (get-in pd [:baseline :seq]) "the baseline that design cites"]
-                               [cd child n "the child's design"]
-                               [(some->> (get-in cd [:baseline :seq]) (read-entry-at child)) child
-                                (get-in cd [:baseline :seq]) "the baseline the child's design cites"]]]
-                        (when (report-model/predates record)
-                          (refuse (str "A merged design combines records written in the shared model, each"
-                                       " role naming its players — and " what ", at entry " at " on "
-                                       (:id ledger) ", is not, or cannot be read"))))
-              _       (when-not (= :design (:format cd))
-                        (refuse (str "The merged design names entry " n " on " child-ws
-                                     ", which is not a design")))
-              laid    (fn [ledger design]
-                        (report-model/effective
-                         (:model (read-entry-at ledger (get-in design [:baseline :seq])))
-                         (:model design) (report/broken-ids design)))
-              {:keys [model conflicts]} (report-model/combine
-                                         (report-model/effective (:model fb) (:model fd)
-                                                                 (report/broken-ids fd))
-                                         (laid w pd) (laid child cd))
-              keyed   (fn [m] [(into {} (map (juxt :id identity)) (:elements m))
-                               (into {} (map (juxt :id identity)) (:claims m))])]
+              pd      (some->> (generation/current-design w) (read-entry-at w))
+              cd      (read-entry-at child n)
+              _       (doseq [[d what] [[pd (str "this workstream's current design" (some->> (:seq pd) (str ", entry ")))]
+                                        [cd (str "the child's design, entry " n " on " child-ws)]]]
+                        (when-not (:envisioned d)
+                          (refuse (str "A merged design combines envisioned designs, and " what
+                                       " is not one — envision it again (/design) first"))))
+              inh     (inherited-delta project w)
+              fd      (read-entry-at w fseq)
+              base    (rf/compose inh (when (:envisioned fd) (:design fd)))
+              {:keys [delta conflicts]} (rf/combine base
+                                                    (rf/compose inh (:design pd))
+                                                    (rf/compose base (:design cd)))]
           (cond
             (not= (get-in r [:supersedes :seq]) (:seq pd))
             (refuse (str "A merged design supersedes this workstream's current design, entry " (:seq pd)))
 
-            (not= (get-in r [:baseline :seq]) (get-in pd [:baseline :seq]))
-            (refuse (str "A merged design cites the baseline the design it supersedes cites, entry "
-                         (get-in pd [:baseline :seq])))
+            (not= (get-in r [:intent :seq]) (get-in pd [:intent :seq]))
+            (refuse (str "A merged design cites the intent the design it supersedes cites, entry "
+                         (get-in pd [:intent :seq])))
 
             (seq conflicts)
             (refuse (str "A merged design is appended only while no conflict stands: "
                          (str/join "; " (for [{:keys [kind names]} conflicts]
                                           (str (name kind) " " (str/join " · " names))))))
 
-            (not= (keyed model) (keyed (laid w r)))
-            (refuse (str "The merged design's effective model is not the combination, by id, of the"
-                         " fork's base, this workstream's current design and the child's design"))))))))
+            (not= delta (rf/compose inh (:design r)))
+            (refuse (str "The merged design's :design is not the combination, by name, of the delta"
+                         " the child was forked from, this workstream's current design and the"
+                         " child's design"))))))))
 
 (defn- superseded-goals
   "Every :intent :seq that a later :intent says it replaces.
@@ -1642,6 +1630,11 @@
                                     (report/proceeds? %))))
           design   (read-entry-at w n)]
       (cond
+        ;; An envisioned design is cleared by the fabric reading its clearance carries
+        ;; (`check-clearance-owed!`), never by a decision round.
+        (:envisioned design)
+        nil
+
         (not proceeds)
         (throw (ex-info (str "Clearance names the design at entry " n
                              ", and no :design-decision on " (:id w)

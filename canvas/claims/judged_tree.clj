@@ -6,7 +6,6 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.record.fork :refer [fork!]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.review.record :refer [review-record]]
             [canvas.review.tree :refer [reading review-tree surveyed-at with-reading!]]
@@ -15,8 +14,8 @@
             [canvas.tasks.nido-workstream :refer [entry-add*]]))
 
 (Claim baseline-names-its-tree
-  "Every baseline entry-add* or the ticket append verb appends carries :surveyed-at, a commit id: the one its author wrote, else surveyed-at of the directory the verb ran in when that directory lies inside the worktree of one of the workstream's sessions; where neither names one, the verb refuses the append. Every baseline derived from another — fork!'s derived baseline, and the appends that stamp :amended-by (the baseline round's own and nido:review:amend:append) — is appended with its :surveyed-at removed, so its ledger entry carries none, whatever its source held. A baseline names the :surveyed-at it carries or, carrying none, the one the baseline its :supersedes cites names."
-  {:evidence "round" :reads [coordinator-report entry-add* append-cmd surveyed-at review-record fork!] :kind "guarantee" :source "judged"})
+  "Every baseline entry-add* or the ticket append verb appends carries :surveyed-at, a commit id: the one its author wrote, else surveyed-at of the directory the verb ran in when that directory lies inside the worktree of one of the workstream's sessions; where neither names one, the verb refuses the append. Every baseline derived from another — the appends that stamp :amended-by (the baseline round's own and nido:review:amend:append) — is appended with its :surveyed-at removed, so its ledger entry carries none, whatever its source held. A baseline names the :surveyed-at it carries or, carrying none, the one the baseline its :supersedes cites names."
+  {:evidence "round" :reads [coordinator-report entry-add* append-cmd surveyed-at review-record] :kind "guarantee" :source "judged"})
 
 (Claim baseline-round-reads-its-survey
   "Given no :code-cwd, every judge and amender a baseline round launches over a baseline naming :surveyed-at reads a tree whose content is that commit's, reading the worktree in place only when its @ holds that commit's tree. Over a baseline naming none it reads the fork point of the worktree's @ with main, and before it launches anything it prints a warning that the record names no surveyed revision, so it is judged at main's fork point."

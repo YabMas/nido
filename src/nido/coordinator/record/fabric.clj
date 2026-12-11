@@ -160,6 +160,43 @@
     {:elements (m (:elements base) (:elements delta))
      :claims   (m (:claims base) (:claims delta))}))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] :map]}
+  compose
+  "The delta `b` laid over the delta `a`, as one delta: each name `b` gives — removals, mapped to
+   nil, included — replaces `a`'s. Laying the result over a design is laying `a`, then `b`."
+  [a b]
+  (into {} (for [k [:elements :claims]
+                 :let [m (merge (get a k) (get b k))]
+                 :when (seq m)]
+             [k m])))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe :map] [:maybe :map]] :map]}
+  combine
+  "The three-way combination of two deltas that each grew from `base`: `{:delta :conflicts}`.
+
+   Per element and claim name, a side that left it as `base` has it (given or not, a removal
+   included) takes the other side's; two sides that agree take that; two that changed it
+   differently are a conflict — `{:kind :element-diverged|:claim-diverged :names [name]}` — and
+   the name is left out of `:delta`."
+  [base ours theirs]
+  (let [at   (fn [d k n] (if (contains? (get d k) n) [:given (get-in d [k n])] [:absent]))
+        sect (fn [k]
+               (reduce (fn [acc n]
+                         (let [b (at base k n) o (at ours k n) t (at theirs k n)
+                               v (cond (= o t) o (= o b) t (= t b) o)]
+                           (cond
+                             (nil? v)            (update acc :conflicts conj
+                                                         {:kind  (if (= k :elements) :element-diverged :claim-diverged)
+                                                          :names [n]})
+                             (= :given (first v)) (assoc-in acc [:delta k n] (second v))
+                             :else               acc)))
+                       {:delta {} :conflicts []}
+                       (sort (distinct (mapcat #(keys (get % k)) [base ours theirs])))))
+        e    (sect :elements)
+        c    (sect :claims)]
+    {:delta     (compose nil (merge (:delta e) (:delta c)))
+     :conflicts (into (:conflicts e) (:conflicts c))}))
+
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :map]}
   read-design
   "The design nido holds for `project` — empty until a workstream lands one."

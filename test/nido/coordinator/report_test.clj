@@ -1245,10 +1245,13 @@
     (is (refused? :baseline (assoc-in model-baseline [:model :removed] {:claims ["gone"]}))
         "a baseline is laid over nothing, so it removes nothing")))
 
-(deftest a-fork-names-its-parent-and-a-derived-baseline-cites-it
-  (let [a-fork {:format :fork :parent {:ws-id "ws-1" :baseline {:seq 2} :design {:seq 4}}}]
+(deftest a-fork-names-its-parent-and-the-design-it-came-from
+  (let [a-fork {:format :fork :parent {:ws-id "ws-1" :design {:seq 4}}}
+        older  (assoc-in a-fork [:parent :baseline] {:seq 2})]
     (is (= a-fork (report/validate-event :fork a-fork)))
-    (is (refused? :fork (update a-fork :parent dissoc :design)) "a fork names both records it came from"))
+    (is (refused? :fork (update a-fork :parent dissoc :design)) "a fork names the design it came from")
+    (is (refused? :fork older) "a fork no longer cites a baseline")
+    (is (= older (report/parse-event :fork older)) "and one that did still reads"))
   (is (not (refused? :baseline (assoc model-baseline :fork {:seq 2})))))
 
 (deftest evidence-names-what-checks-the-claim

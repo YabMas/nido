@@ -629,9 +629,10 @@
                     ;; next phase open a unit, and the core must not take that one for this landing's.
                     ;; A project whose design nido holds takes the landed design's delta into it,
                     ;; for the next change to find (`nido.coordinator.record.fabric`).
-                    (when (and (:envisioned design) (seq (:design design))
-                               (= :facts (envision/home project (str cwd))))
-                      (rf/fold-design! project (:design design))
+                    (when-let [delta (when (and (:envisioned design)
+                                                (= :facts (envision/home project (str cwd))))
+                                       (not-empty (envision/design-delta project ws-id design)))]
+                      (rf/fold-design! project delta)
                       (println (str "land:record · the design nido holds for " project
                                     " now carries this landing's")))
                     (record-merge-in-core! project ws-id tip)

@@ -1,120 +1,58 @@
 (ns nido.review.merge
-  "Bringing a forked unit's design back into its parent.
+  "Bringing a forked unit's design back into its parent, as an envisioned design.
 
-   It COMPUTES only the part that is data — the elements and claims, keyed by id — and asks fukan
-   whether the declaration in the child's working copy still obeys its laws. It never composes
-   prose: a merged design's summary, shape, standing, routes, layers and seams are authored beside
-   the proposal, and the merged design is judged by the ordinary design round, whose record-level
-   derivations run whatever the proposal found.
+   The merged design is DERIVED, not authored: it is the parent's current design — its intent, the
+   elements serving each part of it and the arguments that they do — with the scope of both, and
+   with its `:design` delta the three-way combination, by name, of the delta the child was forked
+   from (the BASE), the parent's current delta and the child's (`fabric/combine`). Appended, it
+   supersedes the parent's current design and owes its convergence like any design
+   (`bb nido:review:design`), which judges what the combination now reads.
 
-   Three effective models are combined, each built by the one `model/effective`: the BASE, recomputed from
-   the child's :fork entry as the design it forked laid over that design's baseline, and never read
-   off a child record a later round may have superseded; the PARENT, its current design over the
-   baseline that design cites; and the CHILD, its current design over the baseline it cites."
+   Only envisioned designs combine: a parent or child design written before the Design stage holds
+   no delta and no arguments to carry, and is envisioned again first."
   (:require
    [clojure.string :as str]
+   [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.fork :as fork]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.standing :as standing]
-   [nido.coordinator.record.workstream :as ws]
-   [nido.coordinator.report :as report]
-   [nido.coordinator.report.model :as model]
-   [nido.design.check :as design]))
+   [nido.coordinator.record.workstream :as ws]))
 
 (defn- refuse!
   [message data]
   (throw (ex-info message (assoc data :refused :merge))))
 
-(defn- model-era!
-  "Refuse, naming it, a record that cannot be read, or was written before the shared model or before
-   a role named its players — it holds no model to combine by."
-  [ws-id [record n what]]
-  (when-let [era (model/predates record)]
-    (refuse! (str "The " what " at entry " n " on " ws-id
-                  (cond (nil? record)         " could not be read"
-                        (= :shared-model era) " was written before the shared model"
-                        :else                 " was written before a role named its players")
-                  " — there is nothing to combine it by")
-             {:ws-id ws-id :seq n})))
+(defn- envisioned!
+  "Refuse, naming it, a design that is not envisioned — it holds no delta or arguments to combine."
+  [ws-id design what]
+  (when-not (:envisioned design)
+    (refuse! (str "The " what " at entry " (:seq design) " on " ws-id " was written before the Design"
+                  " stage envisioned designs — envision it again (/design), superseding it, first")
+             {:ws-id ws-id :seq (:seq design)})))
 
-(defn- laid-over-its-baseline
-  "`design`, on `ws-id`, laid over the baseline it cites: `{:baseline <record> :model <effective>}`."
-  [project ws-id design whose]
-  (let [bseq     (get-in design [:baseline :seq])
-        baseline (ws/entry-at-seq project ws-id bseq)]
-    (model-era! ws-id [design (:seq design) (str whose " design")])
-    (model-era! ws-id [baseline bseq (str whose " baseline")])
-    (when-let [bare (seq (model/undescribed-modules (:model baseline) (:model design)))]
-      (refuse! (str "The " whose " design at entry " (:seq design) " on " ws-id " adds "
-                    (str/join ", " bare) " without saying what each hides and what the rest may"
-                    " assume of it — amend it to describe them before merging")
-               {:ws-id ws-id :seq (:seq design) :modules (vec bare)}))
-    (when-let [bare (seq (model/undescribed-strata (:model baseline) (:model design)))]
-      (refuse! (str "The " whose " design at entry " (:seq design) " on " ws-id " adds "
-                    (str/join ", " bare) " without saying what each provides and reading its level"
-                    " — amend it to describe them before merging")
-               {:ws-id ws-id :seq (:seq design) :strata (vec bare)}))
-    (when-let [kept (seq (model/unrestated-elements (:model baseline) (:model design)
-                                                    (report/broken-ids design)))]
-      (refuse! (str "The " whose " design at entry " (:seq design) " on " ws-id " lists "
-                    (str/join ", " kept) " under :baseline :breaks but leaves each as its baseline"
-                    " describes it — amend it to state each as it is after the change before merging")
-               {:ws-id ws-id :seq (:seq design) :unrestated (vec kept)}))
-    {:baseline baseline
-     :model    (model/effective (:model baseline) (:model design) (report/broken-ids design))}))
-
-(defn- law-conflicts
-  "Every law the declaration in `worktree` breaks, as conflicts. A declaration fukan could not check
-   refuses the merge: nobody can say which laws the combination breaks, and that is not none."
-  [project worktree]
-  (let [result (design/check project worktree)]
-    (case (:status result)
-      (:unmodelled :satisfied) []
-      :violated (mapv (fn [{:keys [law offenders]}]
-                        {:kind :law-violated :names (into [(str law)] (map pr-str) offenders)})
-                      (:violations result))
-      (refuse! (str "The declaration in " worktree " could not be checked: " (:error result))
-               {:worktree worktree}))))
-
-(defn- removed-from
-  "The ids `baseline`'s model holds that `combined` does not — what a merged design has to state as
-   removed, since a design laid over that baseline carries every id it leaves unsaid."
-  [baseline combined]
-  (let [gone (fn [k] (let [kept (into #{} (map :id) (k combined))]
-                       (into [] (comp (map :id) (remove kept)) (get-in baseline [:model k]))))]
-    (cond-> {}
-      (seq (gone :elements)) (assoc :elements (gone :elements))
-      (seq (gone :claims))   (assoc :claims (gone :claims)))))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :string] :MergeProposal]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :MergeProposal]}
   proposal
   "What merging `child-ws` back into its parent would append, and everything standing in its way:
-   `{:model :conflicts :parent :child}`.
+   `{:design :conflicts :parent :child}`.
 
-   :model is the combination, stating as removed each id the parent's current baseline holds and the
-   combination dropped. :conflicts is every conflict — by id from the models, by law from the
-   declaration in `worktree`. :parent and :child are the citations a merged design carries: the
-   parent's current design with the baseline and intent it cites, and the child design combined.
+   :design is the merged design record (`merge!` appends it): the parent's current design with
+   both scopes and the combined delta, superseding it and naming the child design under :merges.
+   :conflicts is every element or claim both sides changed differently since the fork; a name in
+   conflict is left out of :design's delta. :parent and :child name the two designs combined.
 
-   Refuses, throwing with `:refused :merge`: a workstream that was not forked, a parent or child
-   holding no design, a record that cannot be read or predates the shared model, a design adding a
-   module it does not describe, a current design listing under :breaks an element it leaves as its baseline
-   describes it, and a declaration fukan could not check. The forked design is not held to that: it
-   is immutable, so no amendment could answer the refusal, and its model is only what each side is
-   read against — a base value reaches the combination only where both sides kept it."
-  [project child-ws worktree]
+   Refuses, throwing with `:refused :merge`: a workstream that was not forked, a fork base older
+   than the parent's current generation, a parent or child holding no design, and a parent or
+   child design that is not envisioned."
+  [project child-ws]
   (let [child   (or (ws/read-ws project child-ws)
                     (refuse! (str "No workstream " child-ws) {:ws-id child-ws}))
         lineage (or (fork/lineage child)
                     (refuse! (str "Workstream " child-ws " was not forked, so it has no parent to merge into")
                              {:ws-id child-ws}))
         parent  (:parent lineage)
-        {fb :baseline fd :design} (fork/parent-records project lineage)
-        _       (model-era! parent [fd (:design-seq lineage) "forked design"])
-        _       (model-era! parent [fb (:baseline-seq lineage) "forked baseline"])
-        _       (let [entries (:entries (ws/read-ws project parent))
-                      base    (generation/generation-of entries (:design-seq lineage))
-                      now     (generation/current entries)]
+        pw      (ws/read-ws project parent)
+        _       (let [base (generation/generation-of (:entries pw) (:design-seq lineage))
+                      now  (generation/current (:entries pw))]
                   (when (and base (< base now))
                     (refuse! (str "The child " child-ws " was forked from entry " (:design-seq lineage)
                                   ", of generation " base " — it cannot merge into generation " now
@@ -124,59 +62,59 @@
                     (refuse! (str "The parent " parent " holds no design") {:ws-id parent}))
         cd      (or (standing/governing-design project child-ws)
                     (refuse! (str "The child " child-ws " holds no design to merge") {:ws-id child-ws}))
-        {pm :model pb :baseline} (laid-over-its-baseline project parent pd "parent's current")
-        {cm :model}              (laid-over-its-baseline project child-ws cd "child's")
-        {:keys [model conflicts]} (model/combine (model/effective (:model fb) (:model fd) (report/broken-ids fd))
-                                                  pm cm)
-        removed (removed-from pb model)]
-    {:model     (cond-> model (seq removed) (assoc :removed removed))
-     :conflicts (into (vec conflicts) (law-conflicts project worktree))
-     :parent    {:ws-id    parent
-                 :design   {:seq (:seq pd)}
-                 :baseline {:seq (:seq pb)}
-                 :intent   (:intent pd)}
+        _       (envisioned! parent pd "parent's current design")
+        _       (envisioned! child-ws cd "child's design")
+        inh     (ws/inherited-delta project pw)
+        fd      (ws/entry-at-seq project parent (:design-seq lineage))
+        base    (rf/compose inh (when (:envisioned fd) (:design fd)))
+        {:keys [delta conflicts]} (rf/combine base (rf/compose inh (:design pd)) (rf/compose base (:design cd)))
+        merged  (-> (ws/unstamp pd)
+                    (dissoc :design :merges :supersedes)
+                    (assoc :scope (vec (distinct (concat (:scope pd) (:scope cd))))
+                           :merges {:ws-id child-ws :design {:seq (:seq cd)}}
+                           :supersedes {:seq (:seq pd)
+                                        :why (str "merges the child unit " child-ws
+                                                  " and its design at entry " (:seq cd))})
+                    (cond-> (seq delta) (assoc :design delta)))]
+    {:design    merged
+     :conflicts conflicts
+     :parent    {:ws-id parent :design {:seq (:seq pd)}}
      :child     {:ws-id child-ws :design {:seq (:seq cd)}}}))
 
 (def ^:private conflict-heads
   {:element-diverged "an element each side changed differently"
-   :claim-diverged   "a claim each side changed differently"
-   :subject-removed  "a claim kept about what the other side removed"
-   :subject-restated "a claim stated against a subject the other side alone restated"
-   :law-violated     "a law the declaration breaks"})
+   :claim-diverged   "a claim each side changed differently"})
 
 (defn ^{:malli/schema [:=> [:cat :MergeProposal] :string]}
   conflicts-text
-  "The conflicts for a person, one line each, named by id or by law. Empty when none stands."
+  "The conflicts for a person, one line each, named by element or claim. Empty when none stands."
   [{:keys [conflicts]}]
   (str/join "\n" (for [{:keys [kind names]} conflicts]
                    (str "✗ " (get conflict-heads kind (name kind)) ": " (str/join " · " names)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :string :map] :map]}
-  merge!
-  "Append to the parent the merged design whose own fields `authored` carries, when no conflict
-   stands. Returns `{:proposal p :appended <seq>}`, or `{:proposal p}` having appended nothing.
+(def ^:private authored-keys
+  "The fields of a merged design a person may word: its summary and what it rejected, left open or
+   expects to cost, and why it supersedes. The rest is derived."
+  #{:summary :rejected :open :effort})
 
-   The proposal supplies what a merged design is not free to author: its model and the strata that
-   model lists, the baseline and intent the parent's current design cites, that it supersedes that
-   design, and the child design it combined, under :merges. `authored` supplies the rest — summary, shape, standing, the relation to
-   the baseline, routes, effort — and a :supersedes :why when it has one. The append boundary holds
-   the model to the combination again, whoever appends."
-  [project child-ws worktree authored]
-  (let [p (proposal project child-ws worktree)]
+(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:maybe :map]] :map]}
+  merge!
+  "Append to the parent the merged design, when no conflict stands. Returns `{:proposal p
+   :appended <seq>}`, or `{:proposal p}` having appended nothing.
+
+   `authored`, when given, rewords the merged design's summary, rejected options, open questions,
+   effort and its :supersedes :why; any other key is refused, since the rest is derived. The append
+   boundary holds the delta to the combination again, whoever appends."
+  [project child-ws authored]
+  (when-let [extra (seq (remove (conj authored-keys :supersedes) (keys authored)))]
+    (refuse! (str "A merged design is derived; only " (str/join ", " (sort (conj authored-keys :supersedes)))
+                  " may be worded, not " (str/join ", " extra))
+             {:keys (vec extra)}))
+  (let [p (proposal project child-ws)]
     (if (seq (:conflicts p))
       {:proposal p}
-      (let [{:keys [ws-id design baseline intent]} (:parent p)
-            record (assoc authored
-                          :format     :design
-                          :model      (:model p)
-                          :strata     (model/strata-of (:model p))
-                          :intent     intent
-                          :merges     (:child p)
-                          :baseline   (assoc (:baseline authored) :seq (:seq baseline))
-                          :supersedes {:seq (:seq design)
-                                       :why (or (get-in authored [:supersedes :why])
-                                                (str "merges the child unit " child-ws
-                                                     " and its design at entry "
-                                                     (get-in p [:child :design :seq])))})]
+      (let [record (cond-> (merge (:design p) (select-keys authored authored-keys))
+                     (get-in authored [:supersedes :why])
+                     (assoc-in [:supersedes :why] (get-in authored [:supersedes :why])))]
         {:proposal p
-         :appended (ws/append-entry! project ws-id {:kind :design} (pr-str record))}))))
+         :appended (ws/append-entry! project (get-in p [:parent :ws-id]) {:kind :design} (pr-str record))}))))

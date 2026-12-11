@@ -423,6 +423,12 @@
      and gets back what it cited rather than what has since been written."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:seq-n :int]] [:maybe LedgerEntry]]
      :delegates [read-ws report/parse-event]})
+  (Operation inherited-delta
+    "The design delta a forked unit's own design is laid over: the delta of the design its :fork
+     cites, over what that design's workstream inherited in turn. nil for a unit not forked, or
+     forked from a design written before the Design stage, which holds no delta."
+    {:signature [:=> [:catn [:project ProjectName] [:w :any]] [:maybe :map]]
+     :delegates [read-ws]})
   (Operation design-claim-ids
     "The claim ids of the design at a position, as its effective model holds them — the one set a
      trail record's :claims may name from, which the append checks and a review entry's writer
