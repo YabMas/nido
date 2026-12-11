@@ -153,7 +153,7 @@
   (Operation as-review-job
     "A review verb as a person runs it by hand, in no Job: a :review Job opened through job-client
      under the workstream its cwd resolves, running the verb again as that Job's Attempt, so the
-     agents the review opens are Jobs that review's Job owns [judges-are-child-jobs]; run where
+     agents the review opens are Jobs that review's Job owns; run where
      called inside a Job, or for a dry run."
     {:signature [:=> [:catn [:task :string] [:args [:sequential :any]] [:run fn?]] :any]
      :delegates [agent/launch!]})

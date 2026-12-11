@@ -83,7 +83,7 @@
     {:signature [:=> [:catn [:who :string] [:killed-on [:maybe :keyword]]] :string]})
   (Operation budget-left-ms
     "A launch budget cut to what the review's own deadline leaves, zero once it has passed: the
-     budget a review names for a Job it opens [judges-are-child-jobs]. Nothing cuts that Job's
+     budget a review names for a Job it opens. Nothing cuts that Job's
      budget once it runs; the review only names it."
     {:signature [:=> [:catn [:budget-ms [:maybe :int]]] [:maybe :int]]})
   (Operation budget-ms!

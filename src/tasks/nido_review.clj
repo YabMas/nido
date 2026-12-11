@@ -2289,7 +2289,7 @@
    in no Job (no `NIDO_CORE_JOB`), the verb opens a :review Job owned by the workstream its cwd
    resolves, through coordinator-agent, and runs itself again as that Job's Attempt, so every
    judge, warden, fixer and amender it opens is a Job owned by the review's
-   [judges-are-child-jobs]. Its :budget is the run's wall clock (`:wall-clock`, else
+   own Job. Its :budget is the run's wall clock (`:wall-clock`, else
    `default-run-wall-clock`) and `review-job-margin-ms`. Inside a Job — a core turn, or that
    Attempt — and for a dry run, `run` runs here and its answer is answered. Otherwise this process
    exits with the exit of the Attempt that ran the verb — 2 when no workstream owns it or no Job
