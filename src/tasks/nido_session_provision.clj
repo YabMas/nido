@@ -7,6 +7,7 @@
 
      bb nido:session:provision :project <p> :want up|stopped|destroyed <session> [:path <worktree>]
                                [:profile <session-profile>] [:runtime-key <ws-id>]
+                               [:for-ws <core key> :for-unit <unit>]
      bb nido:session:provision :check true
 
    `:profile` names the session profile to bring the session up with (default :full).
@@ -15,6 +16,10 @@
    starting verb brings it: under its own name it would be a fresh runtime, without the database
    the workstream's was isolated onto. The core names the workstream as `:runtime-key`; a call
    made by hand, which names none, asks the core which workstream holds the session.
+
+   The core names the unit a start is for (`:for-ws`, its workstream's core key, and `:for-unit`),
+   so a start that fails is kept with that unit as its origin rather than as a person's. The two
+   count only together, and are read verbatim.
 
    Its last line of output is an EDN map: {:cwd <worktree>} for up — with `:writable`, the
    absolute dirs of the project's design declaration in that worktree, when it declares one: what a
@@ -66,10 +71,12 @@
   provision
   "The verb. See the namespace doc."
   [& args]
-  (let [[positionals opts] (task-args/split-args args)
+  (let [[positionals opts] (task-args/split-args args #{:for-ws :for-unit})
         session (first positionals)
         lopts (cond-> {:project (some-> (:project opts) str)}
                 (:path opts)    (assoc :path (str (:path opts)))
+                (and (:for-ws opts) (:for-unit opts))
+                (assoc :origin {:kind :unit :ws (str (:for-ws opts)) :unit (str (:for-unit opts))})
                 (:profile opts) (assoc :session-profile (keyword (name (:profile opts)))))]
     (try
       (cond

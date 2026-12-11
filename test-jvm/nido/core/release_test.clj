@@ -45,7 +45,8 @@
       @(submit {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "brian" :goal "g"}})
       (is (await-until #(= :ready (get-in (store/state s "ws") [:units "u1" :session :status])) 5000))
       (is (= "/wt/u1" (get-in (store/state s "ws") [:units "u1" :session :cwd])))
-      (is (= ["bb" "--config" "/nido/bb.edn" "nido:session:provision" ":project" "brian" ":want" "up" "u1"]
+      (is (= ["bb" "--config" "/nido/bb.edn" "nido:session:provision" ":project" "brian" ":want" "up" "u1"
+              ":for-ws" "ws" ":for-unit" "u1"]
              (first @calls)))
       (testing "the unit's job runs in its session"
         (let [o @(submit {:key "k2" :ws "ws" :command {:command :start-job :job "t" :unit "u1"

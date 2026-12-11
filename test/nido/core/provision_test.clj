@@ -8,6 +8,10 @@
   (let [argv (fn [a] (provision/verb-argv {:nido-dir "/n"} (merge {:unit "u" :want :up :project "brian"} a)))]
     (is (= ["bb" "--config" "/n/bb.edn" "nido:session:provision" ":project" "brian" ":want" "up" "u"]
            (argv {})))
+    (is (= [":for-ws" "brian/ws-1" ":for-unit" "u" ":runtime-key" "ws-1"]
+           (take-last 6 (argv {:ws "brian/ws-1"})))
+        "a start names the unit it is for, which a failure keeps as its origin")
+    (is (not-any? #{":for-unit"} (argv {:want :stopped :ws "brian/ws-1"})) "only a start does")
     (is (= [":profile" "lite"] (take-last 2 (argv {:profile :lite}))))))
 
 ;; A held session brought up under its own name lands on a fresh runtime, off the database its
@@ -114,7 +118,8 @@
     (try
       (provision/changed! p [{:ws "p/ws" :state opened :pos 1}])
       (is (await-until #(seq @posted) 5000))
-      (is (= [["bb" "--config" "/n/bb.edn" "nido:session:provision" ":project" "p" ":want" "up" "u" ":runtime-key" "ws"]]
+      (is (= [["bb" "--config" "/n/bb.edn" "nido:session:provision" ":project" "p" ":want" "up" "u"
+             ":for-ws" "p/ws" ":for-unit" "u" ":runtime-key" "ws"]]
              @ran))
       (is (= [{:unit "u" :want :up :outcome :done :cwd "/wt/u"}]
              (map #(select-keys % [:unit :want :outcome :cwd]) @posted)))

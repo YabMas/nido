@@ -64,7 +64,8 @@ bb nido:recovery:failures :cause <cause>
 ```
 
 Each failure shows what was started (`:verb`, `:session`, `:project`, `:opts`),
-on whose behalf (`:origin` — a person, a Run, a reply resuming a parked Run),
+on whose behalf (`:origin` — a person, a Run, a reply resuming a parked Run, or a unit
+the core provisioned, `{:kind :unit :ws :unit}`),
 the exception chain outermost first (the innermost cause is usually the real
 one), and the log tails captured at the moment it failed. The instance's own
 logs may already be gone — a failed Run is torn down at once — which is why the

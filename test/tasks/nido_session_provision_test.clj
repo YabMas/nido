@@ -33,3 +33,17 @@
   (is (= [["s" nil]]
          (up-keys (fn [_ _] (throw (ex-info "the core daemon is not running" {:core :unreachable})))
                   [":project" "brian" ":want" "up" "s"]))))
+
+(deftest a-start-the-core-makes-for-a-unit-is-kept-as-the-units-not-a-persons
+  ;; A failed start keeps the caller's :origin (`lifecycle/keeping-failure`); the core's start of a
+  ;; unit's session names the unit, so its failure is never filed as a person's.
+  (let [origins (atom [])]
+    (with-redefs [lifecycle/up!            (fn [_ o] (swap! origins conj (:origin o)))
+                  lifecycle/session-coords (fn [_ _] {:wt-path "/wt"})
+                  provision/writable-dirs  (fn [_ _] nil)
+                  provision/result!        (fn [_ _] nil)
+                  nido.coordinator.record.workstream/of-session (fn [_ _] nil)]
+      (provision/provision ":project" "brian" ":want" "up" "s" ":for-ws" "brian/ws-1" ":for-unit" "u1")
+      (provision/provision ":project" "brian" ":want" "up" "s"))
+    (is (= [{:kind :unit :ws "brian/ws-1" :unit "u1"} nil] @origins)
+        "the core's start carries its unit; one made by hand carries none, and is kept as a person's")))
