@@ -1097,12 +1097,22 @@
 
 (defn ^{:malli/schema [:=> [:cat :any :string :string :string :map [:? :map]] :string]} call-tool
   "Run conductor tool `tool` with `args` for conductor job `job` of `ws`, through `conn` (an
-   `nido.core.api` connection). `opts` {:nido-dir :bb-bin} is where send_back runs nido's verb.
+   `nido.core.api` connection to the core). `opts` {:nido-dir :bb-bin} is where send_back runs
+   nido's verb; its :socket, the core's, names the read model's beside it, which `state` reads.
    Answers what the agent reads back."
   [conn ws job tool args & [opts]]
   (let [{:keys [command]} (get tools tool)]
     (cond
-      (= "state" tool) (pr-str (:state (api/request conn {:op :state :ws ws})))
+      ;; read from the read model, once it holds everything committed when the tool was called
+      ;; an answer with no state — the read model behind or not running — is read back as it is
+      (= "state" tool) (pr-str (let [p (:position (api/request conn {:op :position}))
+                                     rc (try (api/connect (api/read-socket-of (:socket opts))) (catch Exception _ nil))
+                                     r (if-not rc
+                                         (or (api/request conn {:op :state :ws ws}) {:error :no-reply})
+                                         (try (or (api/request rc (cond-> {:op :state :ws ws} (int? p) (assoc :at-least p)))
+                                                  {:error :no-reply})
+                                              (finally (api/disconnect rc))))]
+                                 (if (contains? r :state) (:state r) r)))
       (= "send_back" tool) (send-back! opts ws args)
       command (pr-str (api/request conn {:op :command :ws ws
                                          :key (str "conductor/" job "/" (random-uuid))
@@ -1123,7 +1133,7 @@
                      (try
                        (ok {:content [{:type "text"
                                        :text (call-tool conn ws job (:name params) (:arguments params)
-                                                        (select-keys ctx [:nido-dir :bb-bin]))}]})
+                                                        (select-keys ctx [:nido-dir :bb-bin :socket]))}]})
                        (finally (api/disconnect conn))))
       (when id (ok {})))))
 
@@ -1155,7 +1165,7 @@
                 (println (json/write-str r))
                 (flush)))
     "tool"  (let [conn (api/connect socket)]
-              (try (println (call-tool conn ws job tool (json/read-str (or args "{}") :key-fn keyword)))
+              (try (println (call-tool conn ws job tool (json/read-str (or args "{}") :key-fn keyword) {:socket socket}))
                    (finally (api/disconnect conn))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] fn?]} owed-reader

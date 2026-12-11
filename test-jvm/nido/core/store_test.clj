@@ -107,7 +107,7 @@
     (let [n (count (txs home))
           [st pos] (commit! s d/sources-stream "k1" {:command :record-running-sources :sources ["a" "b"]})]
       (is (= #{"a" "b"} (:running-sources st)) "step recorded them")
-      (is (int? pos) "a change control alone keeps is published like any other")
+      (is (nil? pos) "a change control alone keeps is given no position: the log holds nothing new")
       (is (= n (count (txs home))) "and written to no transaction")
       (is (= #{"a" "b"} (:running-sources (store/state s d/sources-stream))))
       (let [r (store/open-reader (db-of home))]
@@ -279,7 +279,7 @@
         (let [n (count (txs home))
               [_ pos refused] (commit! s "p/w" "renew" {:command :renew-review-claim :loop "r" :lease-ms 100} :now 1090)]
           (is (nil? refused))
-          (is (int? pos) "a renewal is answered with a position")
+          (is (nil? pos) "a renewal is given no position")
           (is (= n (count (txs home))) "and written to no transaction of the log"))
         (is (= {:loop "r" :until 1190} (store/lease s "p/w")))
         (is (= {"p/w" {:loop "r" :until 1190}} (store/leases s)))

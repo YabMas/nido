@@ -102,7 +102,7 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   status [& _args]
-  (doseq [k [:core :intake :dashboard]]
+  (doseq [k [:core :read :intake :dashboard]]
     (let [{:keys [manager installed? running?]} (sup/with-service k sup/status)]
       (println (format "%-11s %s: %s" (str (name k) ":") (name manager)
                        (cond (and installed? running?) "installed (running)"

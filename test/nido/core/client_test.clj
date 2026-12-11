@@ -11,6 +11,7 @@
     (reset! @#'client/local-core false)
     (try
       (with-redefs [client/socket (constantly "/nonexistent/nido-core.sock")
+                    client/read-socket (constantly "/nonexistent/nido-core.sock")
                     client/daemon-answers? (constantly true)]
         (f))
       (finally (reset! @#'client/local-core was)))))

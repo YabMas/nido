@@ -388,7 +388,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :keyword] [:map [:unit :string] [:label :string]]]}
   service-name
-  "The supervised unit and label of one of the current clutch's roles (:core :intake :dashboard):
+  "The supervised unit and label of one of the current clutch's roles (:core :read :intake :dashboard):
    nido-<clutch>-<role> and dev.nido.<clutch>.<role>, or today's names for the legacy home."
   [role]
   (let [r (name role) [tag v] (current)]

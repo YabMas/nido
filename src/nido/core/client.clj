@@ -121,6 +121,17 @@
   []
   (:socket (release/paths)))
 
+(defn ^{:malli/schema [:=> [:cat] :string]} read-socket
+  "The read model's socket, which answers every read and the feed."
+  []
+  (:read-socket (release/paths)))
+
+(defonce ^{:private true
+           :doc "The highest position a command this process sent was answered with: every read it
+  makes after names it `:at-least`, so it reads what it wrote."}
+  written
+  (atom 0))
+
 ;; ── the core this process speaks to ──────────────────────────────────────────
 
 (defonce ^:private local-core
@@ -241,10 +252,11 @@
   (contains? answer :unavailable))
 
 (defn ^{:malli/schema [:=> [:cat :string] Unavailable]} unavailable
-  "The `Unavailable` answer for the daemon at `socket`."
+  "The `Unavailable` answer for the daemon at `socket` — the core's, or the read model's."
   [socket]
   {:unavailable {:socket socket
-                 :message (str "the core daemon is not running at " socket " (bb nido:core:status)")}})
+                 :message (str (if (str/ends-with? socket "read.sock") "the core's read model" "the core daemon")
+                               " is not running at " socket " (bb nido:core:status)")}})
 
 (defn ^{:malli/schema [:=> [:cat :map :keyword] :any]} value!
   "The value under `k` of a read's `reply`, for a caller that cannot go on without it: an
@@ -274,18 +286,41 @@
   (binding [*restart-wait-ms* release/upgrade-timeout-ms]
     (f)))
 
+(defn- ask-at
+  "`req` asked of the server on socket `s`: its reply, nil when nothing is listening there, or
+   `Unavailable` when the server took the request and gave no reply."
+  [s req]
+  (when-let [c (try (api/connect s) (catch Exception _ nil))]
+    (try (or (api/request c req) (unavailable s))
+         (catch Exception _ (unavailable s))
+         (finally (api/disconnect c)))))
+
 (defn- ask!
-  "One attempt at `req`: its reply, or `Unavailable` when the daemon does not answer."
+  "One attempt at `req`: its reply, or `Unavailable` when the daemon does not answer. A command goes
+   to the core and keeps the position it was answered with; a read goes to the read model, naming
+   the highest such position `:at-least`. With no read model listening the read is asked of the
+   core, which answered reads itself before the read model was its own service — a core that no
+   longer does is no read model either, and its refusal is answered as `Unavailable` — as is a read
+   the read model answered `:behind`, not yet holding what this process wrote."
   [req]
   (if-not (daemon-answers?)
     (local/answer req)
-    (let [s (socket)
-          c (try (api/connect s) (catch Exception _ nil))]
-      (if-not c
-        (unavailable s)
-        (try (or (api/request c req) (unavailable s))
-             (catch Exception _ (unavailable s))
-             (finally (api/disconnect c)))))))
+    (if (= :command (:op req))
+      (let [s (socket)
+            r (or (ask-at s req) (unavailable s))]
+        (when (int? (:position r)) (swap! written max (:position r)))
+        r)
+      (let [rs (read-socket)
+            req (cond-> req (pos? @written) (assoc :at-least @written))
+            r (or (ask-at rs req)
+                  (let [r (ask-at (socket) (dissoc req :at-least))]
+                    (if (or (nil? r) (= :not-served-here (:error r))) (unavailable rs) r)))]
+        ;; a read model that does not yet hold what this process wrote, or a server that serves no
+        ;; reads, answered nothing the caller may read as state
+        (if (#{:behind :not-served-here} (:error r))
+          (update (unavailable rs) :unavailable assoc :message
+                  (str "the core's read model did not answer the read (" (pr-str r) ") at " rs))
+          r)))))
 
 (defn ^{:malli/schema [:=> [:cat CoreRequest] [:or CommandOutcome ReadReply]]} request!
   "Send `req` to the core and answer its reply, or `Unavailable` when the daemon does not answer —

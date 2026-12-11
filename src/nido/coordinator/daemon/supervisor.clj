@@ -15,11 +15,11 @@
 
 (def ^:private roles
   "The roles a clutch's supervised services play."
-  #{:core :intake :dashboard})
+  #{:core :read :intake :dashboard})
 
 (defn ^{:malli/schema [:=> [:cat :keyword fn?] :any]}
   with-service
-  "Call `f` with every verb here acting on the current clutch's service of role `k` (:core :intake
+  "Call `f` with every verb here acting on the current clutch's service of role `k` (:core :read :intake
    :dashboard), its unit and label named by platform-clutch."
   [k f]
   (when-not (roles k) (throw (ex-info (str "no such service " k) {:service k})))

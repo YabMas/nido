@@ -1,6 +1,11 @@
 (ns nido.core.api
   "How anything outside the daemon changes or reads nido: requests over a Unix domain socket.
 
+   Two servers speak it. The core's socket answers commands and `:position` only — no read runs in
+   the process that writes [read-cannot-stall-write]. The read model's (`nido.core.read`) answers
+   every read, the feed and `:position`, and refuses commands. A server answers an op it does not
+   serve {:error :not-served-here :op op}.
+
    The wire is one EDN map per line each way. A request is one of
      {:op :command :key k :ws ws :command {...} :input? bool}
          -> the outcome committed under k (see `nido.core.writer/submit!`)
@@ -32,10 +37,17 @@
      {:op :subscribe :from pos}     -> a stream of feed messages, one per line: the catch-up,
                                        then {:caught-up true :pos p}, then live, ending in
                                        {:cut-off true :resume-from pos} if the reader falls behind
-   and anything else is answered {:error ...}. The text is only ever read as EDN data.
+     {:op :position}                -> {:position p}, the last transaction of the log it holds
+   A read may name `:at-least` a position — the one a command was answered with — and is then
+   answered once the server holds that position, or {:error :behind :position p :at-least n} when
+   it does not within `:await`'s deadline: so whoever sent a command reads what it wrote.
+   Anything else is answered {:error ...}. The text is only ever read as EDN data.
 
-   The server is given what it serves as functions, and requires nothing of the daemon:
+   The server is given what it serves as functions, and requires nothing of the daemon — each
+   optional, an op whose function is not given being one it does not serve:
      :submit        (fn [envelope]) -> a promise of the outcome (`nido.core.writer/submit!`)
+     :position      (fn []) -> the last position held
+     :await         (fn [pos]) -> whether `pos` is held, waiting for it under a deadline
      :open-session  (fn []) -> {:state (fn [ws]) :states (fn [prefix]) :entries (fn [ws seqs])
                      :records (fn [ws opts]) :prefix-records (fn [prefix opts])
                      :summaries (fn [project]) :asking (fn [project])
@@ -81,10 +93,8 @@
             :else           (do (send! w m) (recur)))))
       (finally (close)))))
 
-(defn- answer [{:keys [submit]} session req]
+(defn- read-answer [session req]
   (case (:op req)
-    :command     (deref (submit (select-keys req [:key :ws :command :input?]))
-                        command-timeout-ms {:error :timeout})
     :state       (if (string? (:ws req)) {:state ((:state @session) (:ws req))} {:error :workstream-missing})
     :states      (if (string? (:prefix req))
                    {:states ((:states @session) (:prefix req))}
@@ -121,6 +131,29 @@
                    {:error :enclosures-need-from-and-to})
     {:error :unknown-op :op (:op req)}))
 
+(def ^:private reads
+  #{:state :states :entries :records :summaries :stamp :stamps :asking :project-states
+    :workstreams :accounting :queues :enclosures})
+
+(defn- answer [{:keys [submit position await open-session] :as handlers} session req]
+  (cond
+    (= :command (:op req))
+    (if submit
+      (deref (submit (select-keys req [:key :ws :command :input?])) command-timeout-ms {:error :timeout})
+      {:error :not-served-here :op :command})
+
+    (= :position (:op req))
+    (if position {:position (position)} {:error :not-served-here :op :position})
+
+    (and (or (reads (:op req)) (= :subscribe (:op req))) (not open-session))
+    {:error :not-served-here :op (:op req)}
+
+    (and (int? (:at-least req)) await (not (await (:at-least req))))
+    {:error :behind :position (position) :at-least (:at-least req)}
+
+    :else (read-answer session req)))
+
+
 (defn- serve-connection!
   "Serve one connection until its client hangs up. A client that hangs up first is the ordinary end
    of a connection, wherever it is noticed — reading, writing, or the writer's flush as it closes."
@@ -133,7 +166,7 @@
         (loop []
           (when-let [line (.readLine r)]
             (let [req (read-request line)]
-              (if (= :subscribe (:op req))
+              (if (and (= :subscribe (:op req)) open-session)
                 (stream-feed! @session w (:from req))
                 (do (send! w (if (= ::malformed (:op req))
                                {:error :malformed}
@@ -171,6 +204,11 @@
   nil)
 
 ;; ── a client, for JVM callers and tests ──────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :string] :string]} read-socket-of
+  "The read model's socket beside the core's socket `socket`."
+  [socket]
+  (str (.getParent (io/file socket)) "/read.sock"))
 
 (defn ^{:malli/schema [:=> [:cat :string] :map]} connect
   "Open a connection to the daemon listening at `socket`."

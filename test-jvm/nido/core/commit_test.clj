@@ -168,10 +168,12 @@
               (is (= ["w3" (last ps)] ((juxt :ws :pos) m)) "the catch-up carries the latest state of what it missed")
               (is (= 5 (count (get-in m [:state :units])))))))
         (store/close r)
-        (testing "a store opened again gives every stream a position after all it gave before"
+        (testing "a store opened again gives every stream the position it was given: its last transaction"
           (let [r (store/open-reader db)]
-            (try (is (every? #(> (:pos %) (store/position s)) (store/changed-since r 0)))
-                 (is (= #{"w1" "w2" "w3"} (set (map :ws (store/changed-since r (store/position s))))))
+            (try (is (= (mapv (juxt :ws :pos) (store/changed-since s 0))
+                        (mapv (juxt :ws :pos) (store/changed-since r 0))))
+                 (is (= (store/position s) (store/position r)))
+                 (is (empty? (store/changed-since r (store/position s))))
                  (finally (store/close r)))))))))
 
 (deftest a-catch-up-ends-before-anything-live

@@ -42,9 +42,12 @@
 (defn ^{:malli/schema [:=> [:cat :map :map :int :map] :map]} subscribe!
   "Subscribe to `feed` from position `from` (0 for everything). `reader` is a store handle the
    subscription reads its catch-up from: each workstream changed after `from`, at its latest
-   commit. Options: :buffer, the messages it may hold before it is cut off (default 1024)."
+   commit; one past the last commit is read as 0. Options: :buffer, the messages it may hold before it is cut off (default 1024)."
   [feed reader from {:keys [buffer] :or {buffer 1024}}]
-  (let [sub {:queue (ArrayBlockingQueue. (int (max 1 buffer))) :cut? (atom false)}]
+  (let [;; a position past everything the store holds was given by another numbering — a store
+        ;; before positions were its log's transactions — and is caught up from the start
+        from (if (> from (store/position reader)) 0 from)
+        sub {:queue (ArrayBlockingQueue. (int (max 1 buffer))) :cut? (atom false)}]
     ;; Registered before the catch-up is read, so nothing committed in between is missed; a live
     ;; message the catch-up already covered is dropped by `take!`.
     (swap! (:subs feed) conj sub)

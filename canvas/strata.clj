@@ -28,6 +28,7 @@
             [canvas.core.writer :refer [core-writer]]
             [canvas.core.api :refer [core-api]]
             [canvas.core.feed :refer [core-feed]]
+            [canvas.core.read :refer [core-read]]
             [canvas.core.client :refer [core-client]]
             [canvas.core.local :refer [core-local]]
             [canvas.core.turn :refer [core-turn]]
@@ -234,7 +235,7 @@
    outcome, committed state read, and the change feed subscribed to from a position. A process
    outside the daemon reaches it through core-client; core-local answers the same requests from
    memory for the bb test suite and the surface bench's measuring child."
-  {:provided-by [core-writer core-api core-feed core-client core-local]
+  {:provided-by [core-writer core-api core-feed core-read core-client core-local]
    :rests-on    [core-persistence core-rules]})
 
 (Stratum core-outside

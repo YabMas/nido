@@ -127,6 +127,9 @@
   (Operation socket
     "The daemon's command socket."
     {:signature [:=> [:catn] :string]})
+  (Operation read-socket
+    "The read model's socket, which answers every read and the feed."
+    {:signature [:=> [:catn] :string]})
   (Operation core-identity
     "Which core this process's next request would reach — the daemon by its socket, or the
      in-process core of a nido home — so a value read from one is never taken for another's."

@@ -104,17 +104,10 @@
    ;; every command answered without a transaction of the log: refused (no position), yielding
    ;; nothing, or changing only what control keeps
    "CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, ws TEXT NOT NULL, outcome TEXT NOT NULL, pos INTEGER)"
-   "CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY CHECK (id = 1), last INTEGER NOT NULL)"
    ;; each unit's provision attempts at its session's want since that want last held: how many
    ;; failed, when the next may be made, and why the last failed — one row per unit
    "CREATE TABLE IF NOT EXISTS attempts(ws TEXT NOT NULL, unit TEXT NOT NULL, want TEXT NOT NULL, n INTEGER NOT NULL, next_at INTEGER NOT NULL, reason TEXT, PRIMARY KEY (ws, unit))"
 ])
-
-(defn- last-given
-  "The last position a commit was given, as control keeps it; 0 with none kept."
-  [^Connection c]
-  (or (when c (:last (jdbc/execute-one! c ["SELECT last FROM positions WHERE id = 1"] {:builder-fn rs/as-unqualified-lower-maps})))
-      0))
 
 (defn- control-conn
   "The control store in `dir`; for a reader, nil when there is none — a log nothing ever ran on."
@@ -233,6 +226,7 @@
                                                 [(:unit row) (:want row)])))
         (cond-> meta (assoc-in [:cmds (:cmd meta)] {:tx tx :ws ws}))
         (cond-> (:src-pos meta) (update :src-pos max (:src-pos meta)))
+        (assoc-in [:stamps ws] tx)
         (assoc :last tx))))
 
 (defn- replay
@@ -255,7 +249,6 @@
             (:stream-prefixes @legacy-names))
       k))
 
-(defn- now-pos [] (* 1000 (System/currentTimeMillis)))
 
 (def ^:private migrating-release
   "The last release that carries an old store onto its log; this one only refuses one."
@@ -309,17 +302,14 @@
             db (replay store (kept-accounting dir home (:rehome store)))
             {:keys [leases sources changed?]} (kept-control conn db)
             ;; the sources stream, which the log holds nothing of, is what control keeps of it
-            db (cond-> db sources (assoc-in [:states d/sources-stream] (assoc d/empty-state :running-sources (set sources))))
-            ;; after every position given before, by the clock or, opened again within a moment,
-            ;; by what control kept
-            p (max (now-pos) (inc (last-given conn)))]
+            db (cond-> db sources (assoc-in [:states d/sources-stream] (assoc d/empty-state :running-sources (set sources))))]
         (when (and changed? (not read-only?))
           (in-control! conn (fn [c]
                               (jdbc/execute! c ["DELETE FROM leases"])
                               (doseq [[ws l] leases] (lease! c ws l))
                               (when sources (sources! c sources))
                               (jdbc/execute! c ["DROP TABLE IF EXISTS overlay"]))))
-        (assoc store :db (atom (assoc db :leases leases :p p :stamps (zipmap (keys (:states db)) (repeat p))))
+        (assoc store :db (atom (assoc db :leases leases))
                :summaries (atom {})))
       (catch Throwable t
         (try (some-> conn .close) (catch Throwable c (.addSuppressed t c)))
@@ -366,7 +356,6 @@
     :held-unit-has-active-job :open-ask-binds-resolved-call :call-bound-twice :open-ask-binds-nothing
     :ask-concerns-a-running-unit})
 
-(defn- next-pos [db] (max (inc (:p db)) (now-pos)))
 
 (defn- in-control!
   "Run `f` with control's connection in one transaction of its own."
@@ -379,11 +368,10 @@
   [c key ws outcome pos]
   (jdbc/execute! c ["INSERT OR REPLACE INTO answers(key, ws, outcome, pos) VALUES (?,?,?,?)" key ws (pr-str outcome) pos]))
 
-(defn- given! [c p] (jdbc/execute! c ["INSERT OR REPLACE INTO positions(id, last) VALUES (1, ?)" p]))
 
 (defn- commit-one!
-  ;; Control is written first, in one transaction of its own, with the position a log transaction
-  ;; will be given; a lease that transaction takes or ends is written once it is in the log, and
+  ;; A command is given the position of its transaction of the log; a lease that transaction
+  ;; takes or ends is written to control once it is in the log, and
   ;; one a crash left unwritten is made again when the store opens (`kept-control`). What changes
   ;; only what control keeps — a renewal, the running sources — is written in one control
   ;; transaction with its answer. The in-memory store moves only once everything is durable.
@@ -392,9 +380,7 @@
         cur @db
         st (get-in cur [:states ws] d/empty-state)
         lease (lease-of (:review-claim st) events)
-        publish! (fn [db' p]
-                   (reset! db (-> db' (assoc :p p) (assoc-in [:stamps ws] p) (update :leases with-lease ws lease)))
-                   p)]
+        publish! (fn [db'] (reset! db (update db' :leases with-lease ws lease)))]
     (cond
       (:refused outcome)
       (do (in-control! control #(answered! % key ws outcome nil)) nil)
@@ -409,16 +395,15 @@
                              (facts/translate {:states {ws st} :wants {ws (get-in cur [:wants ws])}
                                                :known (constantly true)}
                                               ws tx (vec events) put))
-            sources? (= d/sources-stream ws)
-            p (next-pos cur)]
+            sources? (= d/sources-stream ws)]
         (if (empty? rows)
-          ;; nothing but what control keeps changed
+          ;; nothing but what control keeps changed: no position, since the log holds nothing new
           (do (in-control! control (fn [c]
-                                     (given! c p)
                                      (when lease (lease! c ws lease))
                                      (when sources? (sources! c (:running-sources state)))
-                                     (answered! c key ws outcome p)))
-              (publish! (cond-> cur sources? (assoc-in [:states ws] state)) p))
+                                     (answered! c key ws outcome nil)))
+              (publish! (cond-> cur sources? (assoc-in [:states ws] state)))
+              nil)
           (let [changes (conj (vec (map-indexed (fn [i [rel row]]
                                                   {:op :assert :rel rel :key [ws tx i]
                                                    :row (assoc (encoded home row) :ws ws :tx tx :i i :f rel)})
@@ -428,7 +413,6 @@
                 db' (binding [fold/*fetch* (fetcher store)] (fold-tx cur store tx changes))]
             (when-let [v (seq (filter (comp constrained :violation) (d/violations (get-in db' [:states ws]))))]
               (throw (ex-info "commit breaks a store constraint" {:violations (vec v)})))
-            (in-control! control #(given! % p))
             (let [r (try (mlog/append! log changes) (catch Throwable t {:thrown t}))]
               (when-not (= tx (:ok r))
                 (cond (:thrown r) (throw (:thrown r))
@@ -440,11 +424,12 @@
                    (catch Throwable t
                      (binding [*out* *err*]
                        (println "nido.core.store: lease of" ws "not kept; made again at the next open -" (.getMessage t))))))
-            (publish! db' p)))))))
+            (publish! db')
+            tx))))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:vector [:maybe :int]]]} commit!
-  "Make `batch` durable, entry by entry, and answer each entry's position (nil for one that
-   yielded no events, such as a refusal).
+  "Make `batch` durable, entry by entry, and answer each entry's position, its transaction of the
+   log (nil for one that wrote none: a refusal, no events, or a change only control keeps).
 
    Each entry of `batch` is {:key :ws :events :outcome :state}: a command's key, the stream it was
    decided against, the events it yielded, the outcome to answer a repeat of its key with, and the
@@ -477,6 +462,31 @@
                                        ws unit (name (:want a)) (:n a) (:next-at a) (:reason a)])
       (jdbc/execute! (:control store) ["DELETE FROM attempts WHERE ws = ? AND unit = ?" ws unit])))
   nil)
+
+;; ── a reader following the log ──────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]} catch-up!
+  "Fold into reader `store` (`open-reader`) every transaction the writer appended since it last
+   read, and read again the running sources control keeps. Answers what changed,
+   [{:ws :pos :state}], one per stream at its last new transaction, in position order — as the
+   writer publishes its commits."
+  [store]
+  (locking (:lock store)
+    (let [db (:db store)
+          before @db
+          txs (mlog/read-from (:log store) (:last before))
+          after (binding [fold/*fetch* (fetcher store)]
+                  (reduce (fn [d {:keys [pos changes]}] (fold-tx d store pos changes)) before txs))
+          srcs (some-> ^Connection (:control store)
+                       (#(when (jdbc/execute-one! % ["SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sources'"])
+                           (some-> (jdbc/execute-one! % ["SELECT ids FROM sources WHERE id = 1"] {:builder-fn rs/as-unqualified-lower-maps})
+                                   :ids edn/read-string))))
+          after (cond-> after srcs (assoc-in [:states d/sources-stream] (assoc d/empty-state :running-sources (set srcs))))]
+      (reset! db after)
+      (->> (:stamps after)
+           (keep (fn [[ws p]] (when (> p (:last before)) {:ws ws :pos p :state (get-in after [:states ws])})))
+           (sort-by (juxt :pos :ws))
+           vec))))
 
 ;; ── review-claim leases, control's ─────────────────────────────────────────
 
@@ -541,13 +551,13 @@
                                   changes))})))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :int]]} command-position
-  "Where the command with `key` landed — the position control kept for a change only control
-   keeps, else its stream's stamp — or nil when it changed nothing: a refusal, no events, or no
-   such command."
+  "Where the command with `key` landed — its transaction of the log — or nil when it wrote none:
+   a refusal, no events, a change only control keeps, or no such command."
   [store key]
   (let [db @(:db store)]
-    (or (:pos (answer-of store key))
-        (when-let [{:keys [ws]} (get-in db [:cmds key])] (get-in db [:stamps ws])))))
+    ;; a position control kept before positions were the log's transactions is no position here
+    (or (when-let [p (:pos (answer-of store key))] (when (<= p (:last db)) p))
+        (:tx (get-in db [:cmds key])))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :map]} state
   "Stream `ws`'s committed state; the empty state for a stream with none."
@@ -659,9 +669,9 @@
          vec)))
 
 (defn ^{:malli/schema [:=> [:cat :map] :int]} position
-  "The position of the last commit — or of the store's opening, before any."
+  "The position of the last commit: its transaction of the log, 0 before any."
   [store]
-  (:p @(:db store)))
+  (:last @(:db store)))
 
 (defn ^{:malli/schema [:=> [:cat :map :int :int [:? [:maybe :string]]] [:vector :map]]} accounting
   "Every AccountingRow whose Job or Session ended in [from, to) — of streams whose key starts with

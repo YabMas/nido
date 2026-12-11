@@ -73,19 +73,19 @@
 
 (defn- exit! [code] (System/exit code))
 
-(def ^:private roles [:core :intake :dashboard])
+(def ^:private roles [:core :read :intake :dashboard])
 
 (defn- services-running
   "The roles of the current clutch's services that run, read from what runs and not only from what
    the supervisor reports, which knows nothing of a service run in the foreground (`bb nido:ui`,
    `bb nido:intake:run`, a core started by hand): the supervisor's running units, and besides a core
-   answering on the clutch's socket, an intake host whose heartbeat names a live process, and a
+   answering on the clutch's socket, a read model on its read socket, an intake host whose heartbeat names a live process, and a
    dashboard answering on the clutch's dashboard port — its band's first, 8800 in the legacy home."
   []
-  (let [sock (client/socket)
+  (let [answers? #(and (fs/exists? %) (try (api/disconnect (api/connect %)) true (catch Exception _ false)))
         port (let [[tag c] (clutch/current)] (if (= :clutch tag) (first (:band c)) 8800))
-        live {:core      #(and (fs/exists? sock)
-                               (try (api/disconnect (api/connect sock)) true (catch Exception _ false)))
+        live {:core      #(answers? (client/socket))
+              :read      #(answers? (client/read-socket))
               :intake    #(some? (control/coordinator-pid))
               :dashboard #(process/tcp-open? port)}]
     (filterv #(or (:running? (sup/with-service % sup/status)) ((live %))) roles)))
@@ -223,8 +223,8 @@
                   :else {:recorded :refused :reason :owner-not-held})))})
 
 (defn- with-store-served
-  "Call `f` while a JVM serves reads of the core store under `home` on that home's core socket
-   (`client/socket`), read-only, so this process's client reads the clutch's durable records as
+  "Call `f` while a JVM serves reads of the core store under `home` on that home's read socket
+   (`client/read-socket`), read-only, so this process's client reads the clutch's durable records as
    its core would answer them; the server is stopped on every exit. Only while no core of that
    home runs — split refuses otherwise — so the reader's start is confirmed against that store
    (`store-recorder`), never a core client. With no store under `home`, `f` is called with none served,
@@ -233,13 +233,14 @@
   (let [db (str home "/core/core.db")]
     (if-not (or (fs/exists? db) (fs/exists? (str home "/core/murmur.db")))
       nil
-      (let [sock (client/socket)
+      (let [sock (client/read-socket)
             form (pr-str `(do (require 'nido.core.api 'nido.core.feed 'nido.core.store)
-                              ((resolve 'nido.core.api/serve!)
-                               {:socket ~sock
-                                :submit (fn [~'_] (doto (promise) (deliver {:refused :read-only})))
-                                :open-session #((resolve 'nido.core.feed/session)
-                                                nil ((resolve 'nido.core.store/open-reader) ~db) {:owned? true})})
+                              (let [~'s ((resolve 'nido.core.store/open-reader) ~db)]
+                                ((resolve 'nido.core.api/serve!)
+                                 {:socket ~sock
+                                  :position #((resolve 'nido.core.store/position) ~'s)
+                                  :open-session #((resolve 'nido.core.feed/session)
+                                                  ((resolve 'nido.core.feed/create)) ~'s)}))
                               @(promise)))
             ;; an owned process in the clutch's operator Enclosure, ended with this one — its
             ;; Owner confirmed by the store itself, since no core of `home` runs to answer
@@ -276,10 +277,10 @@
 ;; ── reading a home ───────────────────────────────────────────────────────────
 
 (defn- with-store-read
-  "Call `f` while the core store under `home` answers this process's client: its own core where
-   one serves on the socket, else a read-only JVM of `with-store-served`."
+  "Call `f` while the core store under `home` answers this process's client: its own read model
+   where one serves on the read socket, else a read-only JVM of `with-store-served`."
   [home f]
-  (let [sock (client/socket)]
+  (let [sock (client/read-socket)]
     (if (and (fs/exists? sock) (try (api/disconnect (api/connect sock)) true (catch Exception _ false)))
       (f)
       (with-store-served home f))))
@@ -1193,7 +1194,7 @@
    boot, the casualties of this host's boots, locks, the desk's record of where the person sits
    relative to this host, the tab titles and the cd hand-off. Credentials leave the home separately
    (`export`'s secrets/), for the target's own backend."
-  ["sessions" "core/releases" "core/current" "core/previous" "core/core.sock" "core/release.edn"
+  ["sessions" "core/releases" "core/current" "core/previous" "core/core.sock" "core/read.sock" "core/release.edn"
    "core/host-boot.edn" "casualties" "locks" "desk" "secrets" "tab-titles.tsv" ".last-cd"])
 
 (defn- export-exclusions

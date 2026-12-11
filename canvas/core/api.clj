@@ -13,7 +13,8 @@
    HIDES the wire format and the socket. CLIs, surfaces and agents' tools are its clients;
    none of them writes the store."
   (Operation serve!
-    "Listen on a Unix socket and serve commands, reads and subscriptions, one virtual thread per connection."
+    "Listen on a Unix socket and serve what it is given — the core commands, the read model reads
+     and subscriptions — one virtual thread per connection."
     {:signature [:=> [:catn [:daemon :map]] :map]})
   (Operation close!
     "Stop listening and remove the socket."
@@ -21,6 +22,9 @@
   (Operation connect
     "Open a client connection to a daemon socket."
     {:signature [:=> [:catn [:socket :string]] :map]})
+  (Operation read-socket-of
+    "The read model's socket beside a core's socket."
+    {:signature [:=> [:catn [:socket :string]] :string]})
   (Operation request
     "Send one request and answer its reply."
     {:signature [:=> [:catn [:conn :map] [:req :map]] :any]})
