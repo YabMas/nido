@@ -75,6 +75,41 @@
   []
   (let [f @feed] (boolean (and (:current? f) (= (:core f) (client/core-identity))))))
 
+(defonce ^{:private true
+           :doc "What `on-commit!` named, by id: each called with the stream key of every commit the
+  feed delivers live, and with nil when a catch-up ends — anything may have moved meanwhile."}
+  commit-listeners
+  (atom {}))
+
+(defn ^{:malli/schema [:=> [:cat :any [:maybe ifn?]] :any]} on-commit!
+  "Call `(f k)` with the stream key `k` of every commit the followed feed delivers as it lands, and
+   `(f nil)` once each catch-up has been applied — after a reconnect, when anything may have moved.
+   Under `id`, replacing what was named under it; nil `f` removes it. Called on the feed's thread,
+   after the copy holds the commit: `f` must return at once, and what it throws is dropped."
+  [id f]
+  (if f (swap! commit-listeners assoc id f) (swap! commit-listeners dissoc id))
+  id)
+
+(defn- tell-commit! [k]
+  (doseq [f (vals @commit-listeners)] (try (f k) (catch Exception _ nil))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:set :string]] :boolean]} touches?
+  "Whether a commit to any of the stream keys `ks` can have moved what a `traced` call read: a
+   stream it read, the project of one it read whole, or a prefix it derived over. A read that never
+   answered (`::unread`) is touched by anything. Outside inputs and the core's identity no commit
+   moves: `moved?` answers for those."
+  [reads ks]
+  (let [ps (into #{} (keep project-of) ks)]
+    (boolean
+     (some (fn [[k v]]
+             (cond
+               (= ::unread v)          true
+               (string? k)             (contains? ks k)
+               (= :project (first k))  (contains? ps (second k))
+               (= :prefix (first k))   (let [^String x (second k)] (some #(.startsWith ^String % x) ks))
+               :else                   false))
+           reads))))
+
 (defn ^{:malli/schema [:=> [:cat :map :map :boolean] :boolean]} receive!
   "Apply feed message `m` to the copy of core `core`, given whether this connection's catch-up is
    over, and call what it owes: once the catch-up ends `:on-caught-up`; after it `:on-message` with
@@ -87,6 +122,7 @@
     (:caught-up m)
     (do (swap! feed assoc :current? true)
         (when on-caught-up (try (on-caught-up) (catch Exception _ nil)))
+        (tell-commit! nil)
         true)
 
     :else
@@ -94,6 +130,7 @@
           (keep! core (:ws m) (:pos m) (:state m) {:replace? (not caught-up?)})
           (swap! feed update :pos max (:pos m)))
         (when (and caught-up? on-message) (try (on-message m) (catch Exception _ nil)))
+        (when (and caught-up? (string? (:ws m))) (tell-commit! (:ws m)))
         caught-up?)))
 
 (defn ^{:malli/schema [:=> [:cat [:? :map]] :nil]} follow!

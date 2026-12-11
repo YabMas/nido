@@ -828,9 +828,10 @@
 
 (deftest workstream-pane-at-rest-polls-the-bare-url
   (let [html (views/workstream-pane (assoc sample-ws :entries ledger-entries) {})]
-    (is (str/includes? html
-                       "data-on-interval__duration.3s=\"!document.hidden &amp;&amp; @get(&apos;/_fragment/workstream/brian/ws-1&apos;)\"")
-        "nothing open → nothing in the poll's query string")))
+    (is (str/includes? html "data-live=\"3:/_fragment/workstream/brian/ws-1\"")
+        "nothing open → nothing in the pushed fragment's query string")
+    (is (str/includes? html "@get(&apos;/_fragment/workstream/brian/ws-1&apos;)")
+        "and the poll standing in for the stream asks the same")))
 
 (deftest workstream-pane-renders-design-card
   (let [ws   (assoc sample-ws :report
@@ -1689,7 +1690,8 @@
   ;; closes what they opened under their cursor.
   (let [html (views/workstream-pane
               (assoc a-pane :arc an-arc :open-stage :design :history? true) {})]
-    (is (str/includes? html "data-on-interval__duration.3s=\"!document.hidden &amp;&amp; @get(&apos;/_fragment/workstream/nido/ws-1?stage=design&amp;history=1&apos;)"))))
+    (is (str/includes? html "data-live=\"3:/_fragment/workstream/nido/ws-1?stage=design&amp;history=1\""))
+    (is (str/includes? html "@get(&apos;/_fragment/workstream/nido/ws-1?stage=design&amp;history=1&apos;)"))))
 
 (deftest a-workstream-with-no-placeable-record-renders-no-arc
   ;; A legacy ledger the vocabulary cannot read gets no arc rather than an arc of

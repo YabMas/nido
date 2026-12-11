@@ -28,6 +28,7 @@
             [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
             [nido.ui.components.drain :as drain]
+            [nido.ui.live :as live]
             [nido.ui.views :as views]
             [nido.ui.view-state :as view-state]
             [nido.coordinator.work :as work]
@@ -1488,8 +1489,11 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   handle-request [{:keys [request-method] :as req}]
-  ;; The chats' requests first: their streams are the responses that stay open.
-  (or (reload-route req)
+  ;; The streams first: theirs are the responses that stay open.
+  (or (when (and (= :get request-method) (= "/_live" (:uri req)))
+        ;; through the var, so a reload's handler renders the next pass
+        (live/stream req #'handle-request))
+      (reload-route req)
       (catalog-chat/handle! req)
       (side-chat/handle! req)
       (presentation-forward req)

@@ -49,6 +49,13 @@
   (Operation outside!
     "Name the reader of a kind of outside input, so any process can read one again."
     {:signature [:=> [:catn [:kind :keyword] [:read fn?]] :keyword]})
+  (Operation on-commit!
+    "Call a listener with the stream key of every commit the feed delivers live, and with nil when a
+     catch-up ends."
+    {:signature [:=> [:catn [:id :any] [:f [:maybe ifn?]]] :any]})
+  (Operation touches?
+    "Whether a commit to any of some stream keys can have moved what a trace read."
+    {:signature [:=> [:catn [:reads :map] [:ks [:set :string]]] :boolean]})
   (Operation saw!
     "Note in a trace an outside input a call was handed rather than read, so moved? reads it again."
     {:signature [:=> [:catn [:k [:vector :any]] [:v :any]] :any]})

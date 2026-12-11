@@ -551,6 +551,26 @@
   [f]
   (records/with-request-read f))
 
+(defn ^{:malli/schema [:=> [:cat fn?] [:tuple :any :map]]}
+  traced-render
+  "[(f) reads]: a render and everything it read of the core (`replica/traced`), so a surface can
+   tell which commits can change it (`touches?`)."
+  [f]
+  (replica/traced f))
+
+(defn ^{:malli/schema [:=> [:cat :any [:maybe ifn?]] :any]}
+  on-commit!
+  "Call `(f k)` with the stream key of every commit as the feed delivers it, and `(f nil)` after a
+   catch-up (`replica/on-commit!`). nil `f` removes what `id` named."
+  [id f]
+  (replica/on-commit! id f))
+
+(defn ^{:malli/schema [:=> [:cat :map [:set :string]] :boolean]}
+  touches?
+  "Whether a commit to any of the keys `ks` can change a render that read `reads`."
+  [reads ks]
+  (replica/touches? reads ks))
+
 (declare live-session-names replyable? held-project held-value winding-down* gates*)
 
 (defn- band-of

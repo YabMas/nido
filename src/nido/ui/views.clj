@@ -17,7 +17,8 @@
             [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
             [nido.ui.components.drain :as drain]
-            [nido.coordinator.work :as work]))
+            [nido.coordinator.work :as work]
+            [nido.ui.live :as live]))
 
 (defn- when-visible
   "Poll expression `expr` guarded so a hidden tab skips it: an open tab nobody looks at polled
@@ -141,7 +142,7 @@
   [{:keys [active scope rail-polled?] :as ctx}]
   [:header (cond-> {:class "topbar"}
              (not rail-polled?)
-             (assoc :data-on-interval__duration.5s (when-visible (str "@get('/_fragment/rail?scope=" scope "')"))))
+             (merge (live/site 5 (str "/_fragment/rail?scope=" scope))))
    [:a.topbar-brand {:href "/" :title "nido"}
     [:img.topbar-logo {:src "/nido-logo.png" :alt "nido" :width 44 :height 44}]]
    (project-switcher ctx)
@@ -160,9 +161,11 @@
 
 (def ^:private chrome-signals-init
   "data-signals__ifmissing for <body>: the chrome's client state. `sideOpen` is seeded from the
-   person's stored choice, and with none stored the sidebar starts collapsed. <body> is never
-   patched, so __ifmissing only seeds it on a full page load."
-  (str "{opsOpen: false, sideOpen: localStorage.getItem('" side-open-storage-key "')==='true'}"))
+   person's stored choice, and with none stored the sidebar starts collapsed. The `_live` signals
+   are the tab's stream's (`live/signals`). <body> is never patched, so __ifmissing only seeds it
+   on a full page load."
+  (str "{opsOpen: false, sideOpen: localStorage.getItem('" side-open-storage-key "')==='true', "
+       live/signal-init "}"))
 
 (defn- sidebar
   "The focused project's slices, and the daemon's state at the foot. Every link
@@ -403,6 +406,7 @@
       (sidebar ctx)
       (into [:main {:class (str "content" (when bleed? " bleed"))}] content)
       side-chat
+      [:div.live live/opener]
       [:div.ops-wrap {:data-show "$opsOpen"
                       :data-on-interval__duration.5s (when-visible (str "$opsOpen && @get('/_fragment/ops?scope=" (:scope ctx) "')"))}
        [:div {:id "ops-panel"} [:p.meta "…"]]]]])))
@@ -751,7 +755,7 @@
   [msg project ws-id pane-id]
   (str
    (h/html
-    [:div {:id pane-id :data-on-interval__duration.3s (when-visible (pane-fragment {:project project :ws-id ws-id}))}
+    [:div (into {:id pane-id} (live/site 3 (pane-fragment-url {:project project :ws-id ws-id})))
      [:h1 msg]
      [:p.meta "ws " ws-id]
      [:p "Follow it: "
@@ -1649,7 +1653,7 @@
      (assoc ctx :active :needs :title "Needs you" :rail-polled? true)
      [:div.gate-wrap
       [:div.queue-col
-       [:div.inbox {:data-on-interval__duration.3s (when-visible (str "@get('/_fragment/needs" q "')"))}
+       [:div.inbox (live/site 3 (str "/_fragment/needs" q))
         (h/raw (needs-fragment screen))]]
       [:div.pane (h/raw (workstream-pane (:ws selection) (:dev-states selection) (:machine selection)))]])))
 
@@ -2128,9 +2132,7 @@
   [{:keys [project ws-id origin label tag stage br-id notion-status error-msg]}]
   (let [actions       (work/gate-actions stage false origin {:bare? true})
         start-triage? (some #(= :start-triage (:id %)) actions)]
-    [:div {:id "ws-pane"
-           :data-on-interval__duration.3s
-           (when-visible (str "@get('/_fragment/workstream/" project "/" ws-id "')"))}
+    [:div (into {:id "ws-pane"} (live/site 3 (str "/_fragment/workstream/" project "/" ws-id)))
      [:h1 (state/origin-badge origin) " " label]
      (when-let [t (or tag br-id)] [:p.pane-tag t])
      [:p.meta (str/join " · " (keep identity [(name stage)
@@ -2193,9 +2195,10 @@
            (bare-pane-body {:project project :ws-id ws-id :origin origin :label label :tag tag
                             :stage stage :br-id br-id :notion-status notion-status
                             :error-msg error-msg})
-           [:div {:id "ws-pane" :data-on-interval__duration.3s (when-visible (pane-fragment pos))
-                  ;; Re-run by Datastar whenever a patch changes it: the position moved.
-                  :data-init (pane-location pos)}
+           [:div (into {:id "ws-pane"
+                        ;; Re-run by Datastar whenever a patch changes it: the position moved.
+                        :data-init (pane-location pos)}
+                       (live/site 3 (pane-fragment-url pos)))
             (pane-heading project ws-id origin label links tag)
             (links-row links)
 
@@ -2350,7 +2353,7 @@
      [:div.gate-wrap {:data-signals__ifmissing ws-fold-signals-init}
       [:div.queue-col
        (pickup-bar project)
-       [:div.inbox {:data-on-interval__duration.5s (when-visible (str "@get('/_fragment/workstreams" q "')"))}
+       [:div.inbox (live/site 5 (str "/_fragment/workstreams" q))
         (h/raw (workstreams-fragment screen))]]
       [:div.pane (h/raw (workstream-pane (:ws selection) (:dev-states selection) (:machine selection)))]])))
 
@@ -3017,7 +3020,7 @@
   [ctx cards]
   (shell
    (assoc ctx :active :operations :title "Operations")
-   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations')")}
+   [:div.ops-col (live/site 5 "/_fragment/operations")
     [:h1 "Operations"]
     (h/raw (operations-home-fragment cards))]))
 
@@ -3089,7 +3092,7 @@
   [ctx standing last-update]
   (shell
    (assoc ctx :active :operations :title "nido release")
-   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/release')")}
+   [:div.ops-col (live/site 5 "/_fragment/operations/release")
     (ops-crumb "nido release")
     (h/raw (release-fragment standing last-update))]))
 
@@ -3108,7 +3111,7 @@
   [ctx proposals holds]
   (shell
    (assoc ctx :active :operations :title "Improvement backlog")
-   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/improvements')")}
+   [:div.ops-col (live/site 5 "/_fragment/operations/improvements")
     (ops-crumb "Improvement backlog")
     ;; Rendered inline, not left as a placeholder for the first poll to fill:
     ;; the poll is a refresh, and a surface that is blank until it fires reads
@@ -3406,8 +3409,7 @@
   (let [w (name (or (:window ctx) (:window machine) :1h))]
     (shell
      (assoc ctx :active :operations :title "Machine")
-     [:div.ops-col {:data-on-interval__duration.15s
-                    (when-visible (str "@get('/_fragment/operations/machine?window=" w "')"))}
+     [:div.ops-col (live/site 15 (str "/_fragment/operations/machine?window=" w))
       (ops-crumb "Machine")
       (c/tabs {} (for [k ["1h" "24h" "7d"]]
                    {:label k :href (str "/operations/machine?window=" k) :current? (= k w)}))
@@ -3503,7 +3505,7 @@
   [ctx model]
   (shell
    (assoc ctx :active :operations :title "Queues")
-   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/queues')")}
+   [:div.ops-col (live/site 5 "/_fragment/operations/queues")
     (ops-crumb "Queues")
     (h/raw (queues-fragment model))]))
 
@@ -3641,8 +3643,7 @@
   (let [q (:spend-query ctx)]
     (shell
      (assoc ctx :active :operations :title "Spend")
-     [:div.ops-col {:data-on-interval__duration.30s
-                    (when-visible (str "@get('/_fragment/operations/spend" (when (seq q) (str "?" q)) "')"))}
+     [:div.ops-col (live/site 30 (str "/_fragment/operations/spend" (when (seq q) (str "?" q))))
       (ops-crumb "Spend")
       [:div.ops-head
        (for [[n label] spend-windows]
@@ -3660,11 +3661,9 @@
    (assoc ctx :active :operations :title "Session recovery")
    ;; The poll asks for the feed page the reader is on, so reading an older page
    ;; does not snap back to the newest every five seconds.
-   [:div.ops-col {:data-on-interval__duration.5s
-                  (when-visible (str "@get('/_fragment/operations/recovery"
-                       (when-let [pos (-> recovery :feed :from)]
-                         (str "?feed=" (java.net.URLEncoder/encode (str pos) "UTF-8")))
-                       "')"))}
+   [:div.ops-col (live/site 5 (str "/_fragment/operations/recovery"
+                                   (when-let [pos (-> recovery :feed :from)]
+                                     (str "?feed=" (java.net.URLEncoder/encode (str pos) "UTF-8")))))
     (ops-crumb "Session recovery")
     (h/raw (recovery-fragment recovery))]))
 
@@ -3861,7 +3860,7 @@
   [ctx queues requested]
   (shell
    (assoc ctx :active :operations :title "Review queue")
-   [:div.ops-col {:data-on-interval__duration.5s (when-visible "@get('/_fragment/operations/review-queue')")}
+   [:div.ops-col (live/site 5 "/_fragment/operations/review-queue")
     (ops-crumb "Review queue")
     (h/raw (review-queue-fragment queues requested))]))
 
@@ -3938,9 +3937,7 @@
   (shell
    (assoc ctx :active :structure :title "Drains")
    (structure-tabs (:scope ctx) :drains)
-   [:div.ops-col {:data-on-interval__duration.5s (when-visible (str "@get('/_fragment/drains"
-                                                                     (drains-scope-query (:scope ctx))
-                                                                     "')"))}
+   [:div.ops-col (live/site 5 (str "/_fragment/drains" (drains-scope-query (:scope ctx))))
     [:h1 "Drains"]
     (h/raw (drains-fragment drains nil (:scope ctx)))
     (drain/start-form drain-router ctx (empty? (remove :unreadable drains)) established)]))
@@ -3957,10 +3954,9 @@
      (structure-tabs (:scope ctx) :drains)
      (if-not drain
        [:p.meta "No drain here: it is no drain, or it could not be read."]
-       [:div.drain-page {:data-signals__ifmissing (drain/signals drain)
-                         :data-on-interval__duration.5s
-                         (when-visible (str "@get('/_fragment/drain/" (:project drain) "/" (:ws-id drain)
-                                            "?tab=" (name tab) "')"))}
+       [:div.drain-page (into {:data-signals__ifmissing (drain/signals drain)}
+                              (live/site 5 (str "/_fragment/drain/" (:project drain) "/" (:ws-id drain)
+                                                "?tab=" (name tab))))
         (h/raw (drain-fragment drain tab nil))]))))
 
 
@@ -4050,9 +4046,8 @@
     (shell
      (assoc ctx :active :structure :title "Establish")
      (structure-tabs scope :establish)
-     [:div.ops-col {:data-signals__ifmissing "{\"establish_candidate\": \"\"}"
-                    :data-on-interval__duration.5s
-                    (when-visible (str "@get('/_fragment/establish" (establish-scope-query scope) "')"))}
+     [:div.ops-col (into {:data-signals__ifmissing "{\"establish_candidate\": \"\"}"}
+                         (live/site 5 (str "/_fragment/establish" (establish-scope-query scope))))
       [:h1 "Establish"]
       [:p.meta "Each row is a session stress-testing a candidate pattern until it is invalidated or "
        "established. Its session proposes the outcome; you confirm or reject it here."]
