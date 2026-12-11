@@ -185,8 +185,7 @@
   []
   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
       (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
-      (step! {:command :record-provision-attempt :unit "u" :attempt "up-u" :want :up})
-      (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :outcome :done :cwd "/wt/u"})
+      (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :want :up :outcome :done :cwd "/wt/u"})
       (step! {:command :open-job :job "j" :type :review-judge :owner {:kind :workstream :id "p/ws"}
               :budget-ms 60000 :spec {} :now 100 :stream "p/ws"})
       (step! {:command :admit-job :job "j" :now 110})
@@ -195,25 +194,45 @@
       (step! {:command :record-merge :unit "u"})
       (step! {:command :close-workstream})))
 
+(defn- control
+  "A provisioner's control as the reaper shares it: the attempts being made, and what failed of
+   them, kept in `:kept`."
+  []
+  (let [kept (atom {})]
+    {:in-flight (atom #{})
+     :attempt   (fn [ws unit] (get @kept [ws unit]))
+     :attempt!  (fn [ws unit a] (if a (swap! kept assoc [ws unit] a) (swap! kept dissoc [ws unit])))
+     :kept      kept}))
+
 (defn- reap-removing!
   "One pass over `st` (an atom of the workstream's state) that steps every command it submits into
-   it, the Enclosure port answering `live` and `end!`; the attempts the removal port was handed."
-  [st live end! & {:keys [stop?]}]
+   it, the Enclosure port answering `live` and `end!`; the attempts the removal port was handed.
+   `outcome` is what a removal reports (default :done), `submitted` collects the provision
+   outcomes submitted."
+  [st live end! & {:keys [stop? control now outcome submitted]
+                   :or {now 5000 outcome {:outcome :done}}}]
   (let [removed (atom [])]
     (reconcile/reap! {:states   #(hash-map "p/ws" @st)
-                      :submit   (fn [{:keys [command]}] (swap! st step! (assoc command :now 200)) nil)
+                      :submit   (fn [{:keys [command]}]
+                                  (when (= :record-provision-outcome (:command command))
+                                    (some-> submitted (swap! conj command)))
+                                  (swap! st step! (assoc command :now 200))
+                                  ;; answered as the writer answers a commit
+                                  (doto (promise) (deliver {:events []})))
                       :alive?   (constantly true)
                       :live     live
                       :end!     end!
+                      :control  control
                       :remove!  (fn [a] (swap! removed conj a)
                                   {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
-                                   :command {:command :record-provision-outcome :unit (:unit a)
-                                             :attempt (:attempt a) :outcome :done}})
+                                   :command (merge {:command :record-provision-outcome :unit (:unit a)
+                                                    :attempt (:attempt a) :want (:want a)}
+                                                   outcome)})
                       ;; the verb names a Session this store holds no stream of
                       :stop!    (fn [_] {:stopped true :session "session:p/gone"})
                       :retry-ms 1
                       :stop?    (or stop? (constantly false))
-                      :now      (constantly 5000)})
+                      :now      (constantly now)})
     @removed))
 
 (deftest an-ended-owners-sessions-are-removed-only-once-its-enclosures-are-ended
@@ -223,8 +242,7 @@
       (is (empty? (reap-removing! st (constantly {:live #{"e1"}})
                                   (fn [_] {:ended false :why "members still live"})
                                   :stop? #(> (swap! n inc) 3))))
-      (is (= :ready (get-in @st [:units "u" :session :status])) "nothing recorded of a removal")
-      (is (nil? (get-in @st [:units "u" :session :attempt])))))
+      (is (= :ready (get-in @st [:units "u" :session :status])) "nothing recorded of a removal")))
   (testing "a reading that never answers removes nothing"
     (let [st (atom (closed-with-a-job)) n (atom 0)]
       (is (empty? (reap-removing! st (constantly {:unavailable true}) (fn [_] {:ended true})
@@ -244,17 +262,22 @@
       (testing "and a second pass is a no-op"
         (is (empty? (reap-removing! st (constantly {:live #{}}) (fn [_] {:ended true}))))
         (is (= :destroyed (get-in @st [:units "u" :session :status]))))))
-  (testing "a removal a kill cut short is made again under its recorded attempt"
-    (let [st (atom (step! (closed-with-a-job)
-                          {:command :record-provision-attempt :unit "u" :attempt "u destroyed 1" :want :destroyed}))
-          removed (reap-removing! st (constantly {:live #{}}) (fn [_] {:ended true}))]
-      (is (= ["u destroyed 1"] (map :attempt removed)))
+  (testing "a removal a kill cut short left nothing written: it is still owed, and made again"
+    (let [st (atom (closed-with-a-job))
+          removed (reap-removing! st (constantly {:live #{}}) (fn [_] {:ended true}) :now 7000)]
+      (is (= ["u destroyed 7000"] (map :attempt removed)) "under an attempt of the pass that makes it")
       (is (= :destroyed (get-in @st [:units "u" :session :status])))))
+  (testing "a unit an attempt is being made at is left to that attempt"
+    (let [st (atom (closed-with-a-job))
+          c  (control)]
+      (swap! (:in-flight c) conj ["p/ws" "u"])
+      (is (empty? (reap-removing! st (constantly {:live #{}}) (fn [_] {:ended true}) :control c)))
+      (is (= :ready (get-in @st [:units "u" :session :status])))
+      (is (= #{["p/ws" "u"]} @(:in-flight c)) "and its claim is not the reaper's to release")))
   (testing "a Job its close ended has its Enclosure ended before its session is removed"
     (let [running (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
                       (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
-                      (step! {:command :record-provision-attempt :unit "u" :attempt "up-u" :want :up})
-                      (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :outcome :done :cwd "/wt/u"})
+                      (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :want :up :outcome :done :cwd "/wt/u"})
                       (step! {:command :record-merge :unit "u"})
                       (step! {:command :open-job :job "j" :type :review-judge :owner {:kind :workstream :id "p/ws"}
                               :budget-ms 60000 :spec {} :now 100 :stream "p/ws"})
@@ -270,14 +293,55 @@
       (is (= [[:end "e1"] [:remove "u"]] @log))
       (is (= :destroyed (get-in @st [:units "u" :session :status]))))))
 
+(deftest a-failed-removal-is-made-again-after-its-backoff-and-written-only-when-it-adds-something
+  (let [st        (atom (closed-with-a-job))
+        c         (control)
+        submitted (atom [])
+        fail      {:outcome :failed :detail "jj lock"}
+        pass      (fn [now & {:as more}]
+                    (apply reap-removing! st (constantly {:live #{}}) (fn [_] {:ended true})
+                           (mapcat identity (merge {:control c :now now :outcome fail :submitted submitted} more))))
+        kept      #(get @(:kept c) ["p/ws" "u"])]
+    (testing "the first failure is written, and control keeps it"
+      (is (= 1 (count (pass 1000))))
+      (is (= [:failed] (map :outcome @submitted)))
+      (is (= :failed (get-in @st [:units "u" :session :status])))
+      (is (= {:want :destroyed :n 1 :reason "jj lock" :next-at 31000} (kept)))
+      (is (empty? @(:in-flight c)) "its claim released once it is made"))
+    (testing "nothing is made while its backoff runs"
+      (is (empty? (pass 30999))))
+    (testing "made again after it; the same failure writes nothing"
+      (is (= 1 (count (pass 31000))))
+      (is (= 1 (count @submitted)))
+      (is (= 2 (:n (kept)))))
+    (testing "a failure for another reason is written"
+      (is (= 1 (count (pass 100000 :outcome {:outcome :failed :detail "disk full"}))))
+      (is (= ["jj lock" "disk full"] (map :detail @submitted)))
+      (is (= 3 (:n (kept)))))
+    (testing "at the policy's cap it is given up on, and nothing more is owed for it"
+      (doseq [t (range 1 5)] (pass (* t 10000000) :outcome {:outcome :failed :detail "disk full"}))
+      (is (= 7 (:n (kept))) "the same reason, written nothing")
+      (is (= 2 (count @submitted)))
+      (pass 100000000 :outcome {:outcome :failed :detail "disk full"})
+      (is (= [nil nil true] (map :gave-up? @submitted)))
+      (is (= :destroyed (get-in @st [:units "u" :session :gave-up])))
+      (is (empty? (d/sessions-owed @st)))
+      (is (empty? (pass 200000000)) "so the reaper makes no further removal"))
+    (testing "a removal that succeeds forgets what failed"
+      (let [st2 (atom (closed-with-a-job))
+            c2  (control)]
+        ((:attempt! c2) "p/ws" "u" {:want :destroyed :n 2 :reason "x" :next-at 0})
+        (reap-removing! st2 (constantly {:live #{}}) (fn [_] {:ended true}) :control c2)
+        (is (= :destroyed (get-in @st2 [:units "u" :session :status])))
+        (is (nil? (get @(:kept c2) ["p/ws" "u"])))))))
+
 (deftest an-ended-owners-session-is-removed-only-once-its-session-is-down-and-its-chat-ended
   ;; The Session the unit's session came up on holds a chat Enclosure: it is brought down first,
   ;; its chat ended by the pass that finds that down, and only then is the session removed
   ;; [owner-ends-state-ends] [reap-converges].
   (let [ws  (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
                 (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
-                (step! {:command :record-provision-attempt :unit "u" :attempt "up-u" :want :up})
-                (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :outcome :done
+                (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :want :up :outcome :done
                         :cwd "/wt/u" :session session-k})
                 (step! {:command :record-merge :unit "u"})
                 (step! {:command :close-workstream}))
@@ -298,7 +362,7 @@
                                  :remove!  (fn [a] (swap! log conj [:remove (:unit a)])
                                              {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
                                               :command {:command :record-provision-outcome :unit (:unit a)
-                                                        :attempt (:attempt a) :outcome :done}})
+                                                        :attempt (:attempt a) :want (:want a) :outcome :done}})
                                  :retry-ms 1
                                  :now      (constantly 5000)})]
     (is (= session-k (get-in ws [:units "u" :session :runtime])) "the up records the Session it came up on")
@@ -314,8 +378,7 @@
   ;; the removal [owner-ends-state-ends].
   (let [ws   (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
                  (step! {:command :open-unit :unit "u" :project "p" :goal "g"})
-                 (step! {:command :record-provision-attempt :unit "u" :attempt "up-u" :want :up})
-                 (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :outcome :done :cwd "/wt/u"})
+                 (step! {:command :record-provision-outcome :unit "u" :attempt "up-u" :want :up :outcome :done :cwd "/wt/u"})
                  (step! {:command :record-merge :unit "u"})
                  (step! {:command :close-workstream}))
         sess (-> d/empty-state
@@ -334,7 +397,7 @@
                                  :remove!  (fn [a] (swap! log conj [:remove (:unit a)])
                                              {:key (str "provision/" (:ws a) "/" (:unit a) "/" (:attempt a)) :ws (:ws a)
                                               :command {:command :record-provision-outcome :unit (:unit a)
-                                                        :attempt (:attempt a) :outcome :done}})
+                                                        :attempt (:attempt a) :want (:want a) :outcome :done}})
                                  :retry-ms 1
                                  :now      (constantly 5000)})]
     (pass!)

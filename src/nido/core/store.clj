@@ -11,8 +11,8 @@
    from the facts it wrote. So the state the writer decides the next command on is the state a
    replay of the log gives, item ids and all, never the one `step` folded for itself.
 
-   What control keeps and the log does not — a unit's open provision attempt, a review claim's
-   renewed lease, a Job's waiting mark, the intake host's running sources — is an overlay per
+   What control keeps and the log does not — a review claim's renewed lease and the intake host's
+   running sources — is an overlay per
    stream, kept in `control.db` and laid over the folded state: taken from `step`'s state after
    each command, as the writer commits it. Losing it loses those marks and nothing else. A
    refusal is kept there too, by command key, so a refused key repeated is answered as it was.
@@ -73,22 +73,18 @@
 ;; ── the control overlay ──────────────────────────────────────────────────────
 
 (defn- control-of
-  "What control keeps of state `st`: each unit's open provision attempt, the review claim's lease,
-   and the running sources — nil keys left out."
+  "What control keeps of state `st`: the review claim's lease and the running sources — nil keys
+   left out."
   [st]
-  (let [attempts (into {} (keep (fn [[u x]] (when-let [a (get-in x [:session :attempt])] [u a]))) (:units st))
-        lease (get-in st [:review-claim :lease-until])]
+  (let [lease (get-in st [:review-claim :lease-until])]
     (cond-> {}
-      (seq attempts) (assoc :attempts attempts)
       (some? lease) (assoc :lease-until lease)
       (contains? st :running-sources) (assoc :running-sources (:running-sources st)))))
 
 (defn- overlaid
   "Folded state `st` with control's overlay `ov` laid over it."
-  [st {:keys [attempts lease-until] :as ov}]
+  [st {:keys [lease-until] :as ov}]
   (cond-> st
-    attempts (update :units (fn [us] (reduce-kv (fn [us u a] (if (contains? us u) (assoc-in us [u :session :attempt] a) us))
-                                                us attempts)))
     (and (some? lease-until) (:review-claim st)) (assoc-in [:review-claim :lease-until] lease-until)
     (contains? ov :running-sources) (assoc :running-sources (:running-sources ov))))
 
@@ -100,6 +96,9 @@
    ;; nothing, or changing only what control keeps
    "CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, ws TEXT NOT NULL, outcome TEXT NOT NULL, pos INTEGER)"
    "CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY CHECK (id = 1), last INTEGER NOT NULL)"
+   ;; each unit's provision attempts at its session's want since that want last held: how many
+   ;; failed, when the next may be made, and why the last failed — one row per unit
+   "CREATE TABLE IF NOT EXISTS attempts(ws TEXT NOT NULL, unit TEXT NOT NULL, want TEXT NOT NULL, n INTEGER NOT NULL, next_at INTEGER NOT NULL, reason TEXT, PRIMARY KEY (ws, unit))"
 ])
 
 (defn- last-given
@@ -429,6 +428,27 @@
   (locking (:lock store)
     (mapv #(commit-one! store %) batch)))
 
+;; ── provision attempts, control's ──────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map :string :string] [:maybe :map]]} attempt
+  "What control keeps of stream `ws`'s unit `unit`'s failed provision attempts —
+   {:want :n :next-at :reason} — or nil when none failed since its want last held."
+  [store ws unit]
+  (locking (:lock store)
+    (some-> (jdbc/execute-one! (:control store) ["SELECT want, n, next_at, reason FROM attempts WHERE ws = ? AND unit = ?" ws unit]
+                               {:builder-fn rs/as-unqualified-lower-maps})
+            (as-> r {:want (keyword (:want r)) :n (:n r) :next-at (:next_at r) :reason (:reason r)}))))
+
+(defn ^{:malli/schema [:=> [:cat :map :string :string [:maybe :map]] :nil]} attempt!
+  "Keep `a` ({:want :n :next-at :reason}) as unit `unit`'s failed attempts, or forget them for nil."
+  [store ws unit a]
+  (locking (:lock store)
+    (if a
+      (jdbc/execute! (:control store) ["INSERT OR REPLACE INTO attempts(ws, unit, want, n, next_at, reason) VALUES (?,?,?,?,?,?)"
+                                       ws unit (name (:want a)) (:n a) (:next-at a) (:reason a)])
+      (jdbc/execute! (:control store) ["DELETE FROM attempts WHERE ws = ? AND unit = ?" ws unit])))
+  nil)
+
 ;; ── reads ────────────────────────────────────────────────────────────────────
 
 (defn- project-of
@@ -450,8 +470,10 @@
   (filter #(= project (project-of %)) (sort (keys (:states @(:db store))))))
 
 (defn- answer-of [store key]
-  (some-> (:control store) (jdbc/execute-one! ["SELECT outcome, pos FROM answers WHERE key = ?" key]
-                             {:builder-fn rs/as-unqualified-lower-maps})))
+  ;; control's one connection is shared with the threads that keep attempts: never used by two at once
+  (locking (:lock store)
+    (some-> (:control store) (jdbc/execute-one! ["SELECT outcome, pos FROM answers WHERE key = ?" key]
+                               {:builder-fn rs/as-unqualified-lower-maps}))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :any]]} command-outcome
   "The outcome a command with `key` was answered with — its refusal, or the events its facts fold

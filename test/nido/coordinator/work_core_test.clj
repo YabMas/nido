@@ -677,8 +677,7 @@
                        (vec (concat
                              (for [u ["a" "b"]
                                    c [{:command :open-unit :unit u :project "brian" :goal "g"}
-                                      {:command :record-provision-attempt :unit u :attempt (str "p-" u) :want :up}
-                                      {:command :record-provision-outcome :unit u :attempt (str "p-" u)
+                                      {:command :record-provision-outcome :unit u :attempt (str "p-" u) :want :up
                                        :outcome :failed :detail {:message (str "unit " u " would not start")}}]]
                                c)
                              [{:command :hold-unit :unit "a"}])))
@@ -691,8 +690,7 @@
     (fn [c ws-id]
       (fake-core/seed! c :brian ws-id
                        [{:command :open-unit :unit "u" :project "brian" :goal "g"}
-                        {:command :record-provision-attempt :unit "u" :attempt "p1" :want :up}
-                        {:command :record-provision-outcome :unit "u" :attempt "p1" :outcome :failed
+                        {:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :failed
                          :detail {:message "pg would not start"}}])
       (testing "while the conductor is owed its failure, the core decides: nobody needs the person"
         (is (not (:needs-you (first (work/list-workstreams :brian))))))
@@ -790,8 +788,7 @@
           (is (= "Status — Intent stated" (ui-state/status-heading (:position p) (:doing p)))
               "the heading keeps the position; the running stage row says what runs"))
         (fake-core/seed! c :brian ws-id
-                         [{:command :record-provision-attempt :unit "u" :attempt "p1" :want :up}
-                          {:command :record-provision-outcome :unit "u" :attempt "p1" :outcome :done :cwd "/w"}])
+                         [{:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :done :cwd "/w"}])
         (fake-core/seed! c :brian ws-id
                          [{:command :start-job :job "c" :unit nil :spec {:executor :fake :instructions "i"}}
                           {:command :record-outcome :job "c" :attempt 1 :outcome :asked

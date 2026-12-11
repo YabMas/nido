@@ -147,8 +147,8 @@
   [id]
   (let [k    (client/unit-of-work-key :nido id)
         spec {:executor :claude :instructions "/x" :ask? false}]
-    (doseq [[n c] [["attempt" {:command :record-provision-attempt :unit id :want :up :attempt "a"}]
-                   ["up" {:command :record-provision-outcome :unit id :attempt "a" :outcome :done :cwd "/w"}]
+    (doseq [[n c] [["up" {:command :record-provision-outcome :unit id :attempt "a" :want :up :outcome :done
+                          :cwd "/w"}]
                    ["turn" {:command :start-job :job (str id " t") :unit id :spec spec}]
                    ["end" {:command :record-outcome :job (str id " t") :outcome :failed}]]]
       (client/command! k (str n "/" id) c))))

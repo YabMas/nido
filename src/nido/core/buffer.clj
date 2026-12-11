@@ -123,12 +123,6 @@
      (for [{:keys [unit job spec]} (d/first-jobs-owed state)]
        {:key (str "buffer/first/" ws "/" unit)
         :command {:command :start-job :job job :unit unit :spec spec}})
-     (for [{:keys [unit want]} (d/sessions-owed state)
-           ;; A destroy is the reaper's: it removes a session only once nothing of its Owner runs.
-           :when (not= :destroyed want)]
-       {:key (str "buffer/provision/" unit "/" (name want) "/" pos)
-        :command {:command :record-provision-attempt :unit unit :want want
-                  :attempt (str unit " " (name want) " " pos)}})
      (when (and (not (false? wakes?)) (wake-owed? state max-failures))
        (remove :withheld? [(wake opts ws state pos)])))))
 

@@ -2,8 +2,12 @@
   "Bringing a unit's session up, stopping it and destroying it, as the core records it. A destroy
    is made by the reaper, through `remover`, once nothing of the session's Owner runs.
 
-   The rules record a provisioning attempt; this carries out each one it is handed and reports the
-   outcome as a keyed command. The session itself is the session verb's: a bounded call of
+   What a unit's session should be is the log's (`sessions-owed`); the attempts at it are
+   control's: which are being made (`:in-flight`, shared with the reaper) and what failed since
+   the want last held (kept in control by `:attempt`/`:attempt!`). Each attempt's outcome is
+   posted as a keyed command only when it adds something (`settle`): a success, a first failure,
+   a changed reason, or the give-up at the policy's cap. A failed stop or destroy is made again
+   after the policy's backoff with nothing written meanwhile. The session itself is the session verb's: a bounded call of
    `bb nido:session:provision`, which works through session-lifecycle alone and carries the
    session into no conductor, seat or agent. The verb is idempotent, so an attempt a kill left
    unresolved is simply made again by the daemon that starts next.
@@ -67,14 +71,15 @@
           :else            (select-keys r [:exit :out]))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :map]} outcome-command
-  "The keyed command recording attempt `a`'s outcome, from the verb's run `r` ({:exit :out})."
+  "The keyed command recording attempt `a`'s outcome at its want, from the verb's run `r`
+   ({:exit :out})."
   [{:keys [ws unit attempt want]} {:keys [exit out]}]
   (let [res (parse-result out)
         ok? (and (= 0 exit) (not (:error res)))
         refused? (and (not ok?) (= :destroyed want) (= :not-owned (:refused res)))]
     {:key (str "provision/" ws "/" unit "/" attempt)
      :ws ws
-     :command (cond-> {:command :record-provision-outcome :unit unit :attempt attempt
+     :command (cond-> {:command :record-provision-outcome :unit unit :attempt attempt :want want
                        :outcome (cond ok? :done refused? :refused :else :failed)}
                 (and ok? (= :up want)) (assoc :cwd (:cwd res))
                 ;; The dirs the verb says a held Job may still edit, carried as it gave them.
@@ -114,37 +119,137 @@
       {:stopped (boolean (and (= 0 (:exit r)) (not (:error res))))
        :session (when (string? (:session res)) (:session res))})))
 
+(defn- reason-kind
+  "Failure reason `r` as compared for a change: its numbers — a pid, a time, a port — set aside,
+   so the same failure again reads the same."
+  [r]
+  (some-> r str (str/replace #"\d+" "#")))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :map] :keyword :int] [:tuple [:maybe :map] [:maybe :map]]]}
+  settle
+  "What to post of attempt outcome `cmd` (an `outcome-command`) at want `want`, given control's
+   record `prior` of the unit's failed attempts, at `now`: [command-or-nil record-or-nil], the
+   record being what control keeps after it. A success is posted and forgets the failures. A
+   failed up is always posted, and kept nothing of: the conductor hears it and retries. A failed
+   stop or destroy is posted when it is the first at its want or its reason changed, and at the
+   policy's cap as a give-up; otherwise nothing is written, and the next attempt waits out the
+   policy's backoff."
+  [cmd prior want now]
+  (let [{:keys [outcome detail]} (:command cmd)]
+    (cond
+      (not= :failed outcome) [cmd nil]
+      (= :up want)           [cmd nil]
+      :else (let [same? (= want (:want prior))
+                  n (if same? (inc (:n prior)) 1)
+                  gave-up? (>= n (policy/of [:provision :max-attempts]))
+                  rec {:want want :n n :reason detail
+                       :next-at (+ now (policy/backoff-ms (policy/of [:provision :backoff]) n))}]
+              [(when (or (not same?) (not= (reason-kind detail) (reason-kind (:reason prior))) gave-up?)
+                 (cond-> cmd gave-up? (assoc-in [:command :gave-up?] true)))
+               rec]))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]} standing
+  "Control's record `prior` of a unit's failures as it still stands: nil once it reached the
+   policy's cap — the give-up it posted holds the want off until a retry lifts it, after which
+   the attempts start over."
+  [prior]
+  (when-not (and prior (>= (:n prior) (policy/of [:provision :max-attempts]))) prior))
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]} answered?
+  "Whether the writer's answer to a post says it was decided — committed or refused — rather than
+   lost: timed out (nil) or failed in the writer."
+  [answer]
+  (boolean (and (map? answer) (or (contains? answer :events) (contains? answer :refused)))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] :keyword :int] :boolean]} backing-off?
+  "Whether an attempt at `want` waits, at `now`, on control's record `prior` of failures: one at
+   the same want whose backoff has not passed."
+  [prior want now]
+  (boolean (and prior (= want (:want prior)) (not= :up want) (> (:next-at prior) now))))
+
+(defn ^{:malli/schema [:=> [:cat :map :any] :boolean]} claim!
+  "Take attempt key `k` into control's in-flight set; false when an attempt under it is being made."
+  [{:keys [in-flight]} k]
+  (let [[old] (swap-vals! in-flight conj k)]
+    (not (contains? old k))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} start
   "Start the provisioner. Options:
      :submit      (fn [envelope]) a command to the writer
+     :control     {:in-flight (atom #{[ws unit]}) :attempt (fn [ws unit]) :attempt! (fn [ws unit rec])}:
+                  the attempts being made, shared with the reaper, and control's record of failures
      :nido-dir    the nido checkout whose bb.edn holds the session verb
      :bb-bin      bb's path (default `bb`)
      :timeout-ms  one call's bound (default the policy's [:provision :verb-timeout-ms])
      :run-verb    (fn [argv timeout-ms]) -> {:exit :out}; a test's stand-in for the verb
-   Feed it committed changes [{:ws :state} ...] with `changed!`; a start hands it every
-   workstream not closed the same way, which is how an attempt a kill left is made again. It
-   makes every attempt but a destroy, which the reaper makes through `remover` once nothing of
+     :now         (fn []) -> epoch ms
+   Feed it committed changes [{:ws :state :pos} ...] with `changed!`; a start hands it every
+   workstream not closed the same way, which is how an attempt a kill cut short is made again.
+   It makes every attempt but a destroy, which the reaper makes through `remover` once nothing of
    the session's Owner runs [owner-ends-state-ends]."
-  [{:keys [submit timeout-ms run-verb] :or {timeout-ms default-timeout-ms run-verb run-verb!} :as opts}]
-  (let [in-flight (atom #{})
-        seen      (atom {})]          ; ws -> the newest position acted on
+  [{:keys [submit control timeout-ms run-verb now]
+    :or {timeout-ms default-timeout-ms run-verb run-verb! now #(System/currentTimeMillis)} :as opts}]
+  (let [control (or control {:in-flight (atom #{}) :attempt (constantly nil) :attempt! (fn [_ _ _])})
+        {:keys [in-flight attempt attempt!]} control
+        latest (atom {})        ; ws -> {:state :pos}, the newest acted on
+        timer (java.util.concurrent.Executors/newSingleThreadScheduledExecutor
+               (reify java.util.concurrent.ThreadFactory
+                 (newThread [_ r] (doto (Thread. ^Runnable r "nido-provision-backoff") (.setDaemon true)))))
+        due (atom {})           ; ws -> when its next evaluation is scheduled
+        evaluate! (atom nil)
+        schedule! (fn [ws at]
+                    (let [[old] (swap-vals! due update ws #(if (and % (<= % at)) % at))]
+                      (when-not (some-> (get old ws) (<= at))
+                        (.schedule timer ^Runnable (fn [] (swap! due #(if (= at (get % ws)) (dissoc % ws) %))
+                                                     (@evaluate! ws))
+                                   (long (max 0 (- at (now)))) java.util.concurrent.TimeUnit/MILLISECONDS))))]
+    (reset! evaluate!
+            (fn [ws]
+              (try
+                (doseq [a (d/sessions-owed (:state (get @latest ws)))
+                        :when (not= :destroyed (:want a))
+                        :let [k [ws (:unit a)] t (now) prior (standing (attempt ws (:unit a)))]]
+                  (cond
+                    (backing-off? prior (:want a) t) (schedule! ws (:next-at prior))
+                    ;; Another attempt at this unit — this one's, or the reaper's removal — is being
+                    ;; made: looked at again once it is likely over, whatever its outcome commits.
+                    (not (claim! control k)) (schedule! ws (+ t (policy/of [:provision :in-flight-recheck-ms])))
+                    :else
+                    (Thread/startVirtualThread
+                     (fn []
+                       (try
+                         ;; read again once claimed: an attempt that ended meanwhile set its backoff
+                         (let [prior (standing (attempt ws (:unit a)))]
+                           (when-not (backing-off? prior (:want a) (now))
+                             (let [a (assoc a :ws ws :attempt (str (:unit a) " " (name (:want a)) " " t))
+                                   r (try (run-verb (verb-argv opts a) timeout-ms)
+                                          (catch Throwable e {:exit nil :out (str (.getMessage e))}))
+                                   [post rec] (settle (outcome-command a r) prior (:want a) (now))
+                                   ;; Waited for, so a commit landing meanwhile still finds it in flight.
+                                   answer (when post (deref (submit post) 60000 nil))]
+                               ;; What failed is kept once what was to be posted of it was decided: a
+                               ;; post lost on its way is made again, as a first, by the next attempt.
+                               (when (or (nil? post) (answered? answer))
+                                 (attempt! ws (:unit a) rec)
+                                 (when (and rec (not (:gave-up? (:command post)))) (schedule! ws (:next-at rec)))))))
+                         (catch Throwable e
+                           (binding [*out* *err*] (println "nido.core.provision:" ws (.getMessage e))))
+                         (finally
+                           (swap! in-flight disj k)
+                           ;; whatever the want became while it ran is looked at soon after
+                           (schedule! ws (+ (now) (policy/of [:provision :in-flight-recheck-ms])))))))))
+                (catch Throwable e
+                  (binding [*out* *err*] (println "nido.core.provision:" ws (.getMessage e)))))))
     {:changed (fn [changes]
                 (doseq [{:keys [ws state pos]} changes
-                        ;; Never acting on a snapshot older than one it already acted on.
-                        :when (not (and pos (some-> (get @seen ws) (> pos))))
-                        :let [_ (when pos (swap! seen update ws (fnil max pos) pos))]
-                        a (d/attempts-pending state)
-                        :let [k [ws (:unit a) (:attempt a)]]
-                        :when (and (not= :destroyed (:want a)) (not (contains? @in-flight k)))]
-                  (swap! in-flight conj k)
-                  (Thread/startVirtualThread
-                   (fn []
-                     (try
-                       (let [r (try (run-verb (verb-argv opts (assoc a :ws ws)) timeout-ms)
-                                    (catch Throwable t {:exit nil :out (str (.getMessage t))}))]
-                         ;; Waited for, so a commit landing meanwhile still finds it in flight.
-                         (deref (submit (outcome-command (assoc a :ws ws) r)) 60000 nil))
-                       (finally (swap! in-flight disj k)))))))}))
+                        ;; Never acting on a snapshot older than one it already acted on, decided
+                        ;; with the swap so a newer one stored meanwhile is never overwritten.
+                        :let [[old new] (swap-vals! latest (fn [m] (if (and pos (some-> (get-in m [ws :pos]) (> pos)))
+                                                                     m
+                                                                     (assoc m ws {:state state :pos pos}))))]
+                        :when (not (identical? old new))]
+                  (@evaluate! ws)))
+     :stop (fn [] (.shutdownNow timer))}))
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] :nil]} changed!
   "Hand the provisioner a commit's changes. Never blocks."

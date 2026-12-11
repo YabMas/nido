@@ -68,23 +68,19 @@
       (finally (buffer/stop! b) (turn/stop! r) (api/close! srv) (writer/stop! w) (store/close s))))))
 
 (defn- up!
-  "Record unit `u`'s session up at `cwd` by resolving the attempt the buffer records for its owed
-   :up as soon as the unit opens, rather than racing it with one of its own."
-  [s cmd! u cwd]
-  (let [attempt (await-until #(get-in (store/state s "ws") [:units u :session :attempt :id]) 10000)]
-    (is attempt "the buffer recorded the attempt the unit's owed :up asks for")
-    (is (:events (cmd! {:command :record-provision-outcome :unit u :attempt attempt :outcome :done :cwd cwd}))
-        "the unit's session came up")))
+  "Record unit `u`'s session up at `cwd`, as the provisioner would on making its owed :up. No
+   provisioner runs in this core, so nothing races it."
+  [cmd! u cwd]
+  (is (:events (cmd! {:command :record-provision-outcome :unit u :attempt (str "up-" u) :want :up :outcome :done
+                      :cwd cwd}))
+      "the unit's session came up"))
 
 (defn- open-up!
   "Open unit `u` with `first-turn-spec` as its first job and record its session up: the core's
-   buffer then starts that job, as `\"u first\"`. A unit is never opened over a working copy.
-   The buffer records the attempt the owed :up asks for as soon as the unit opens, so this
-   resolves that attempt rather than racing it with one of its own — the loser of that race is
-   refused, and nothing in this core makes the winner's."
-  [s cmd! u goal first-turn-spec]
+   buffer then starts that job, as `\"u first\"`. A unit is never opened over a working copy."
+  [cmd! u goal first-turn-spec]
   (cmd! {:command :open-unit :unit u :project "p" :goal goal :first-job {:spec first-turn-spec}})
-  (up! s cmd! u "/tmp"))
+  (up! cmd! u "/tmp"))
 
 (defn- d-awaiting [s] (filter #(= :open (:status %)) (vals (:operator-asks (store/state s "ws")))))
 
@@ -97,7 +93,7 @@
                               (tool-line sock ws t "answer_call" {:job (:job i) :answer "use Postgres"}))
                             ["echo '{:outcome :completed}'"])))
    (fn [{:keys [s cmd!]}]
-     (open-up! s cmd! "u" "pick a database"
+     (open-up! cmd! "u" "pick a database"
                {:executor :fake :instructions "echo '{:outcome :asked :call {:id \"c\" :question \"which db?\"}}'"
                 :on-resume "echo \"{:outcome :completed :detail {:summary \\\"done\\\"}}\""})
      (is (await-until #(= :completed (get-in (store/state s "ws") [:jobs "u first" :status])) 30000)
@@ -115,7 +111,7 @@
    (fn [_sock _ws _t _state _items]
      "echo '{:outcome :asked :call {:id \"c\" :question \"open unit b?\" :explored \"x\" :options [\"yes\" \"no\"] :recommendation \"yes\"}}'")
    (fn [{:keys [s cmd!]}]
-     (open-up! s cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
+     (open-up! cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
      (is (await-until #(seq (d-awaiting s)) 30000) "the rules raised the conductor's ask to the person")
      (let [[a] (d-awaiting s)]
        (is (= "open unit b?" (get-in a [:content :question])))
@@ -127,7 +123,7 @@
   (run-core
    (fn [& _] "echo 'not an outcome'")
    (fn [{:keys [s cmd!]}]
-     (open-up! s cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
+     (open-up! cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
      (is (await-until #(= 3 (:conductor-failures (store/state s "ws"))) 30000))
      (Thread/sleep 1000)
      (is (= 3 (count (conductor-turns s))) "no fourth wake")
@@ -141,7 +137,7 @@
      (fn [& _] "echo 'no outcome, the host refused a thread' >&2")
      (fn [{:keys [s cmd!]}]
        (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
-       (up! s cmd! "u" "/tmp")
+       (up! cmd! "u" "/tmp")
        (cmd! {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "echo '{:outcome :completed}'"}})
        (is (await-until #(= 1 (:conductor-exhaustions (store/state s "ws"))) 30000))
        (Thread/sleep 1500)
@@ -160,7 +156,7 @@
    (fn [& _] "echo '{:outcome :completed}'")
    (fn [{:keys [s cmd!]}]
      (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
-     (up! s cmd! "u" "/nonexistent/nido-test")
+     (up! cmd! "u" "/nonexistent/nido-test")
      (cmd! {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "true"}})
      (is (await-until #(= :failed (get-in (store/state s "ws") [:jobs "t" :status])) 30000)
          "a launch that throws ends the job rather than leaving it running")
@@ -221,7 +217,7 @@
    (fn [{:keys [s cmd!]}]
      (is (:events (cmd! {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})))
      (is (:events (cmd! {:command :take-review-claim :loop "r" :kind :diff-review :target nil :lease-ms 600000})))
-     (open-up! s cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
+     (open-up! cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
      (is (await-until #(seq (:watches (store/state s "ws"))) 60000)
          "the conductor ended its job by setting a watch, through its tool")
      (is (= {:kind :review-claim-free} (:on (first (vals (:watches (store/state s "ws")))))))
@@ -236,7 +232,7 @@
    (fn [_sock _ws _t _state _items] "echo '{:outcome :completed}'")
    (fn [{:keys [s cmd!]}]
      (is (:events (cmd! {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})))
-     (open-up! s cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
+     (open-up! cmd! "u" "g" {:executor :fake :instructions "echo '{:outcome :completed}'"})
      (is (await-until #(and (empty? (:inbox (store/state s "ws")))
                             (seq (conductor-turns s))
                             (every? (comp #{:completed} :status) (conductor-turns s)))
@@ -255,12 +251,12 @@
    (fn [{:keys [s cmd!]}]
      (is (:events (cmd! {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})))
      (cmd! {:command :open-unit :unit "u" :project "p" :goal "g"})
-     (let [a1 (await-until #(get-in (store/state s "ws") [:units "u" :session :attempt :id]) 10000)]
-       (is (:events (cmd! {:command :record-provision-outcome :unit "u" :attempt a1 :outcome :failed :detail "boom"}))))
+     (is (:events (cmd! {:command :record-provision-outcome :unit "u" :attempt "a1" :want :up :outcome :failed
+                         :detail "boom"})))
      (is (await-until #(seq (:watches (store/state s "ws"))) 60000)
          "the conductor retried it, and the retry set the core's readiness watch")
      (is (= :core (:by (first (vals (:watches (store/state s "ws")))))))
-     (up! s cmd! "u" "/tmp")
+     (up! cmd! "u" "/tmp")
      (is (await-until #(contains? (heard-kinds s) :watch-fired) 60000)
          "the session coming up woke the conductor that waited — nobody pressed Wake")
      (is (empty? (:watches (store/state s "ws")))))))

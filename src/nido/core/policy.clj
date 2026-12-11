@@ -32,7 +32,13 @@
                  :lease-grace-ms minute-ms         ; a machine lease outlives its last sync by
                  :lease-cover-ms (* 30 second-ms)} ; how often a held lease's members are covered
    ;; Session provisioning (`nido.core.provision`).
-   :provision   {:verb-timeout-ms (* 20 minute-ms)} ; a cold up clones a database and boots a JVM
+   :provision   {:verb-timeout-ms (* 20 minute-ms)  ; a cold up clones a database and boots a JVM
+                 ;; a stop or destroy that failed is made again after this, and given up on at
+                 ;; the cap; a failed up is the conductor's to retry, never control's
+                 :backoff      {:base-ms (* 30 second-ms) :max-ms (* 15 minute-ms) :max-doublings 10}
+                 :max-attempts 8
+                 ;; a unit skipped while another attempt at it was made is looked at again after
+                 :in-flight-recheck-ms (* 5 second-ms)}
    ;; The reaper (`nido.core.reconcile`).
    :reaper      {:resync-ms      minute-ms         ; a pass at least this often with nothing heard
                  :retry-ms       (* 2 second-ms)   ; an unanswered command sent again

@@ -1,5 +1,5 @@
 (ns nido.core.release-test
-  "A unit's session provisioned before its first job, an attempt a kill left made again at start,
+  "A unit's session provisioned before its first job, a session still owed made at start,
    and an upgrade that restores the previous release when the new one does not serve."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
@@ -25,13 +25,20 @@
     (let [want (second (drop-while #(not= ":want" %) argv))]
       {:exit 0 :out (str "booting…\n" (pr-str (if (= "up" want) {:cwd (str "/wt/" (last argv))} {:stopped true})))})))
 
+(defn- control
+  "Control as the core wires it, over store `s`: the attempts being made and what failed of them."
+  [s]
+  {:in-flight (atom #{})
+   :attempt   (fn [ws unit] (store/attempt s ws unit))
+   :attempt!  (fn [ws unit a] (store/attempt! s ws unit a))})
+
 (deftest a-unit-s-session-is-up-before-its-first-turn
   (let [dir (tmp) s (store/open (str dir "/core.db")) calls (atom [])
         parts (atom nil)
         w (writer/start s {:publish (fn [cs] (buffer/changed! (:b @parts) cs) (provision/changed! (:p @parts) cs))})
         submit #(writer/submit! w %)
         b (buffer/start {:submit submit :spec-fn (fn [& _] {:executor :fake :instructions "c"})})
-        p (provision/start {:submit submit :nido-dir "/nido" :run-verb (fake-verb calls)})]
+        p (provision/start {:submit submit :control (control s) :nido-dir "/nido" :run-verb (fake-verb calls)})]
     (reset! parts {:b b :p p})
     (try
       @(submit {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "brian" :goal "g"}})
@@ -45,15 +52,17 @@
           (is (= "/wt/u1" (get-in o [:events 0 :spec :cwd])))))
       (finally (buffer/stop! b) (writer/stop! w) (store/close s)))))
 
-(deftest an-attempt-a-kill-left-is-made-again-at-start
+(deftest a-session-owed-when-the-core-stopped-is-made-at-start
+  ;; Nothing of an attempt is written before it is made: what a kill cut short is simply still
+  ;; owed, and the provisioner the next core starts makes it.
   (let [dir (tmp) db (str dir "/core.db") calls (atom [])]
     (let [s (store/open db) w (writer/start s {:publish (fn [_])})]
       @(writer/submit! w {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "p" :goal "g"}})
-      @(writer/submit! w {:key "k2" :ws "ws" :command {:command :record-provision-attempt :unit "u1" :want :up :attempt "a1"}})
       (writer/stop! w) (store/close s))
     (let [s (store/open db)
           w (writer/start s {:publish (fn [_])})
-          p (provision/start {:submit #(writer/submit! w %) :nido-dir "/n" :run-verb (fake-verb calls)})]
+          p (provision/start {:submit #(writer/submit! w %) :control (control s) :nido-dir "/n"
+                              :run-verb (fake-verb calls)})]
       (try
         (provision/changed! p (store/changed-since s 0))
         (is (await-until #(= :ready (get-in (store/state s "ws") [:units "u1" :session :status])) 5000))
@@ -62,15 +71,15 @@
 
 (deftest a-failed-bring-up-reaches-the-conductor
   (let [dir (tmp) s (store/open (str dir "/core.db")) w (writer/start s {:publish (fn [_])})
-        p (provision/start {:submit #(writer/submit! w %) :nido-dir "/n"
+        p (provision/start {:submit #(writer/submit! w %) :control (control s) :nido-dir "/n"
                             :run-verb (fn [_ _] {:exit 1 :out "{:error \"no such project\"}"})})]
     (try
       @(writer/submit! w {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "p" :goal "g"}})
-      @(writer/submit! w {:key "k2" :ws "ws" :command {:command :record-provision-attempt :unit "u1" :want :up :attempt "a1"}})
       (provision/changed! p (store/changed-since s 0))
       (is (await-until #(= :failed (get-in (store/state s "ws") [:units "u1" :session :status])) 5000))
       (is (= [{:kind :session-failed :unit "u1" :want :up :detail "no such project"}]
              (map #(dissoc % :id) (vals (:inbox (store/state s "ws"))))))
+      (is (nil? (store/attempt s "ws" "u1")) "a failed up keeps nothing in control: the conductor retries it")
       (finally (writer/stop! w) (store/close s)))))
 
 (defn- checkout [dir domain & [store-format]]

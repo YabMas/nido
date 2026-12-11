@@ -21,8 +21,7 @@
                                       :goal (name trigger) :payload payload
                                       :fired-at (str (java.time.Instant/now))}})
      (when-not (= :starting status)
-       (send! project id "attempt" {:command :record-provision-attempt :unit id :want :up :attempt "a"})
-       (send! project id "up" {:command :record-provision-outcome :unit id :attempt "a" :outcome :done
+       (send! project id "up" {:command :record-provision-outcome :unit id :attempt "a" :want :up :outcome :done
                                :cwd (str "/worktrees/" id)})
        (send! project id "turn" {:command :start-job :job (str id " first") :unit id :spec spec})
        (when-let [outcome ({:done :completed :failed :failed :cancelled :cancelled} status)]

@@ -98,21 +98,47 @@
 
 (deftest what-control-keeps-outlives-a-reopening-and-the-log-never-holds-it
   (with-store [s home]
-    (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
     (let [n (count (txs home))
-          [st pos] (commit! s "p/w" "k2" {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})]
-      (is (= {:id "a1" :want :up} (get-in st [:units "u" :session :attempt])) "step opened the attempt")
+          [st pos] (commit! s "sources" "k1" {:command :record-running-sources :sources ["a" "b"]})]
+      (is (= #{"a" "b"} (:running-sources st)) "step recorded them")
       (is (int? pos) "a change control alone keeps is published like any other")
       (is (= n (count (txs home))) "and written to no transaction")
-      (is (= {:id "a1" :want :up} (get-in (store/state s "p/w") [:units "u" :session :attempt])))
+      (is (= #{"a" "b"} (:running-sources (store/state s "sources"))))
       (let [r (store/open-reader (db-of home))]
-        (try (is (= (store/state s "p/w") (store/state r "p/w")) "read again with control's overlay")
-             (finally (store/close r))))
-      (testing "the outcome closes it, and the log carries the want it answered"
-        (commit! s "p/w" "k3" {:command :record-provision-outcome :unit "u" :attempt "a1" :outcome :failed
-                               :detail {:why "x"}})
-        (is (nil? (get-in (store/state s "p/w") [:units "u" :session :attempt])))
-        (is (= :up (some #(when (= :session-outcome (:rel %)) (get-in % [:row :want])) (:changes (last (txs home))))))))))
+        (try (is (= (store/state s "sources") (store/state r "sources")) "read again with control's overlay")
+             (finally (store/close r)))))))
+
+(deftest a-provision-outcome-carries-its-own-want-into-the-log
+  ;; No attempt is opened in the log before it is made: the outcome names the want it answered.
+  (with-store [s home]
+    (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
+    (commit! s "p/w" "k2" {:command :record-provision-outcome :unit "u" :attempt "a1" :want :up :outcome :failed
+                           :detail {:why "x"}})
+    (is (= :failed (get-in (store/state s "p/w") [:units "u" :session :status])))
+    (is (= :up (some #(when (= :session-outcome (:rel %)) (get-in % [:row :want])) (:changes (last (txs home))))))
+    (let [r (store/open-reader (db-of home))]
+      (try (is (= (store/state s "p/w") (store/state r "p/w")) "and a replay folds the same")
+           (finally (store/close r))))))
+
+(deftest control-keeps-a-units-failed-provision-attempts-until-they-are-forgotten
+  (let [home (temp-home)
+        a {:want :destroyed :n 2 :next-at 5000 :reason "jj lock"}]
+    (let [s (store/open (db-of home))]
+      (try
+        (is (nil? (store/attempt s "p/w" "u")) "none failed")
+        (store/attempt! s "p/w" "u" a)
+        (is (= a (store/attempt s "p/w" "u")))
+        (is (nil? (store/attempt s "p/w" "v")) "kept per unit")
+        (is (nil? (store/attempt s "p/x" "u")) "and per stream")
+        (finally (store/close s))))
+    (let [s (store/open (db-of home))]
+      (try
+        (is (= a (store/attempt s "p/w" "u")) "outliving a reopening")
+        (store/attempt! s "p/w" "u" (assoc a :n 3 :reason nil))
+        (is (= (assoc a :n 3 :reason nil) (store/attempt s "p/w" "u")) "replaced whole")
+        (store/attempt! s "p/w" "u" nil)
+        (is (nil? (store/attempt s "p/w" "u")) "and forgotten")
+        (finally (store/close s))))))
 
 (deftest paths-under-the-home-are-kept-relative-and-read-under-the-home-that-reads-them
   (let [a (temp-home)
@@ -120,8 +146,7 @@
     (let [s (store/open (db-of a))]
       (try
         (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
-        (commit! s "p/w" "k2" {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
-        (commit! s "p/w" "k3" {:command :record-provision-outcome :unit "u" :attempt "a1"
+        (commit! s "p/w" "k3" {:command :record-provision-outcome :unit "u" :attempt "a1" :want :up
                                :outcome :done :cwd (str a "/sessions/p/s") :writable [(str a "/sessions/p/s") "/elsewhere"]})
         (is (= (str a "/sessions/p/s") (get-in (store/state s "p/w") [:units "u" :session :cwd])))
         (finally (store/close s))))
@@ -215,10 +240,9 @@
 
 (deftest a-change-only-control-keeps-is-answered-again-by-its-key
   (with-store [s home]
-    (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
-    (let [[_ pos] (commit! s "p/w" "k2" {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
+    (let [[_ pos] (commit! s "sources" "k2" {:command :record-running-sources :sources ["a"]})
           outcome (store/command-outcome s "k2")]
-      (is (= [:provision-attempted] (map :event (:events outcome))))
+      (is (= [:running-sources-recorded] (map :event (:events outcome))))
       (is (= pos (store/command-position s "k2")))
       (let [r (store/open-reader (db-of home))]
         (try (is (= outcome (store/command-outcome r "k2")) "and after the store is opened again")
@@ -229,11 +253,10 @@
   (let [home (temp-home)
         s (store/open (db-of home))]
     (try
-      (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
-      (commit! s "p/w" "k2" {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
+      (commit! s "sources" "k2" {:command :record-running-sources :sources ["a"]})
       ;; as a commit killed between control's write and the log's append leaves it
-      (jdbc/execute! (:control s) ["UPDATE overlay SET prev = data, data = '{}', cmd = 'never-appended' WHERE ws = 'p/w'"])
+      (jdbc/execute! (:control s) ["UPDATE overlay SET prev = data, data = '{}', cmd = 'never-appended' WHERE ws = 'sources'"])
       (finally (store/close s)))
     (let [r (store/open-reader (db-of home))]
-      (try (is (= {:id "a1" :want :up} (get-in (store/state r "p/w") [:units "u" :session :attempt])))
+      (try (is (= #{"a"} (:running-sources (store/state r "sources"))))
            (finally (store/close r))))))

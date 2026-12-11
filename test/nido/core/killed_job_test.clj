@@ -29,8 +29,7 @@
                   [{:command :start-unit-of-work :now now
                     :unit-of-work {:id id :project "p" :goal "g"}
                     :spec {:executor :sleeper :instructions "i"}}
-                   {:command :record-provision-attempt :unit id :attempt (str "a-" id) :want :up}
-                   {:command :record-provision-outcome :unit id :attempt (str "a-" id) :outcome :done :cwd cwd}])
+                   {:command :record-provision-outcome :unit id :attempt (str "a-" id) :want :up :outcome :done :cwd cwd}])
         s (step! s (merge {:command :start-job :now now} (first (d/first-jobs-owed s))))]
     (step! s {:command :admit-job :job (key (first (:jobs s))) :now now})))
 

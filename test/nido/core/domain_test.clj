@@ -253,11 +253,12 @@
       (gen/return {:command :close-workstream})
       (gen/return {:command :reopen-workstream})
       (gen/fmap (fn [u] {:command :open-unit :unit u :project u :goal "g"}) unit)
-      (gen/fmap (fn [[u w]] {:command :record-provision-attempt :unit u :attempt (str "p-" u) :want w})
-                (gen/tuple unit (gen/elements [:up :stopped :destroyed])))
-      (gen/fmap (fn [[u o]] (cond-> {:command :record-provision-outcome :unit u :attempt (str "p-" u) :outcome o}
-                                   (= :done o) (assoc :cwd "/w")))
-                (gen/tuple unit (gen/elements [:done :failed :refused])))
+      (gen/fmap (fn [[u w o g]] (cond-> {:command :record-provision-outcome :unit u :attempt (str "p-" u) :want w
+                                         :outcome o}
+                                   (and (= :done o) (= :up w)) (assoc :cwd "/w")
+                                   g (assoc :gave-up? true)))
+                (gen/tuple unit (gen/elements [:up :stopped :destroyed]) (gen/elements [:done :failed :refused])
+                           (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])))
       (gen/fmap (fn [[u n]] {:command :retry-provision :unit u :now n}) (gen/tuple unit (gen/choose 0 200)))
       (gen/fmap (fn [[u st by n]] {:command :set-watch :on {:kind :session :unit u :status st} :why "w" :by by :now n})
                 (gen/tuple unit (gen/elements [:ready :failed]) (gen/elements [:conductor :person]) (gen/choose 0 200)))
@@ -478,8 +479,7 @@
         up      (fn [outcome]
                   (first (run [{:command :create-workstream :identity id*}
                                {:command :open-unit :unit "u" :project "nido" :goal "g"}
-                               {:command :record-provision-attempt :unit "u" :attempt "p" :want :up}
-                               (merge {:command :record-provision-outcome :unit "u" :attempt "p"
+                               (merge {:command :record-provision-outcome :unit "u" :attempt "p" :want :up
                                        :outcome :done :cwd "/w"}
                                       outcome)])))
         held    (fn [s] (reduce append s [:activated :design]))
@@ -505,19 +505,18 @@
     (testing "code-held still reads only the ledger: the dirs change nothing about whether it holds"
       (is (= :design-not-cleared (d/code-held (held (up {:writable ["/w/canvas"]}))))))
     (testing "only an :up that came up records them, and only as absolute paths"
-      (let [attempted (first (run [{:command :create-workstream :identity id*}
-                                   {:command :open-unit :unit "u" :project "nido" :goal "g"}
-                                   {:command :record-provision-attempt :unit "u" :attempt "p" :want :up}]))]
+      (let [opened (first (run [{:command :create-workstream :identity id*}
+                                {:command :open-unit :unit "u" :project "nido" :goal "g"}]))]
         (is (= :writable-needs-absolute-paths
-               (refusal attempted {:command :record-provision-outcome :unit "u" :attempt "p"
-                                   :outcome :done :cwd "/w" :writable ["canvas"]})))
+               (refusal opened {:command :record-provision-outcome :unit "u" :attempt "p" :want :up
+                                :outcome :done :cwd "/w" :writable ["canvas"]})))
         (is (= :writable-only-from-an-up
-               (refusal attempted {:command :record-provision-outcome :unit "u" :attempt "p"
-                                   :outcome :failed :writable ["/w/canvas"]})))))))
+               (refusal opened {:command :record-provision-outcome :unit "u" :attempt "p" :want :up
+                                :outcome :failed :writable ["/w/canvas"]})))))))
 
 (deftest a-unit-the-core-brings-up-with-nothing-to-run-wakes-the-conductor
-  (let [up (fn [u] [{:command :record-provision-attempt :unit u :attempt (str "p-" u) :want :up}
-                    {:command :record-provision-outcome :unit u :attempt (str "p-" u) :outcome :done :cwd "/w"}])
+  (let [up (fn [u] [{:command :record-provision-outcome :unit u :attempt (str "p-" u) :want :up :outcome :done
+                     :cwd "/w"}])
         items (fn [s] (map (juxt :kind :unit) (vals (:inbox s))))]
     (testing "a person's promote opens a unit with no first job: once its session is up, the conductor hears it"
       (let [[s] (run (into [{:command :open-unit :unit "u" :project "p" :goal "g"}] (up "u")))]
@@ -528,8 +527,8 @@
         (is (empty? (:inbox s)))))
     (testing "a provisioning recorded before the rule folds as it did: no item, no shifted inbox ids"
       (is (empty? (:inbox (d/fold [{:event :unit-opened :unit "u" :project "p" :goal "g"}
-                                   {:event :provision-attempted :unit "u" :attempt "a" :want :up}
-                                   {:event :provision-recorded :unit "u" :attempt "a" :outcome :done :cwd "/w"}])))))
+                                   {:event :provision-recorded :unit "u" :want :up :attempt "a" :outcome :done
+                                    :cwd "/w"}])))))
     (testing "a unit is never given a session of its own: the core provisions every one (FU-803)"
       (is (= :session-cwd-not-accepted
              (refusal d/empty-state {:command :open-unit :unit "u" :project "p" :goal "g"
@@ -773,17 +772,16 @@
   "A run whose session came up at /w, and whose first job has started."
   []
   (first (run [a-run
-               {:command :record-provision-attempt :unit "review-queue-ab12" :want :up :attempt "a"}
-               {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :outcome :done :cwd "/w"}
+               {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :want :up :outcome :done
+                :cwd "/w"}
                {:command :start-job :job "review-queue-ab12 first" :unit "review-queue-ab12"
                 :spec (assoc spec :ask? false)}])))
 
 (deftest a-run-is-one-unit-provisioned-with-its-profile
   (let [[s] (run [a-run])]
     (is (= :starting (d/unit-of-work-status s)))
-    (is (= [{:unit "review-queue-ab12" :want :up}] (d/sessions-owed s)))
-    (let [[s2] (run [a-run {:command :record-provision-attempt :unit "review-queue-ab12" :want :up :attempt "a"}])]
-      (is (= :lite (:profile (first (d/attempts-pending s2))))))
+    (is (= [{:unit "review-queue-ab12" :want :up :project "brian" :cwd nil :profile :lite}] (d/sessions-owed s))
+        "owed with the profile the provisioner makes it with")
     (testing "its first job starts once its session is up"
       (is (= :running (d/unit-of-work-status (run-up)))))
     (testing "only an empty stream starts a run"
@@ -804,7 +802,8 @@
     (let [[s] (d/step (run-up) {:command :record-outcome :job "review-queue-ab12 first" :outcome outcome})]
       (is (= status (d/unit-of-work-status s)))
       (is (empty? (:inbox s)) "nobody hears a run's outcome")
-      (is (= [{:unit "review-queue-ab12" :want :destroyed}] (d/sessions-owed s)))
+      (is (= [{:unit "review-queue-ab12" :want :destroyed :project "brian" :cwd "/w" :profile :lite}]
+             (d/sessions-owed s)))
       (is (empty? (d/violations s)))
       (is (= {:project "brian" :status status :closed? true :asking? false}
              (select-keys (d/summary s) [:project :status :closed? :asking?]))))))
@@ -818,8 +817,7 @@
 
 (deftest a-run-whose-session-never-came-up-failed
   (let [[s] (run [a-run
-                  {:command :record-provision-attempt :unit "review-queue-ab12" :want :up :attempt "a"}
-                  {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :outcome :failed
+                  {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :want :up :outcome :failed
                    :detail "no disk"}])]
     (is (= :failed (d/unit-of-work-status s)))
     (is (= "no disk" (:detail (d/summary s))))
@@ -829,8 +827,8 @@
 (deftest a-run-folds-from-its-events
   (let [s (run-up)
         [_ events] (run [a-run
-                         {:command :record-provision-attempt :unit "review-queue-ab12" :want :up :attempt "a"}
-                         {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :outcome :done :cwd "/w"}
+                         {:command :record-provision-outcome :unit "review-queue-ab12" :attempt "a" :want :up
+                          :outcome :done :cwd "/w"}
                          {:command :start-job :job "review-queue-ab12 first" :unit "review-queue-ab12"
                           :spec (assoc spec :ask? false)}])]
     (is (= s (d/fold events)))))
@@ -841,7 +839,8 @@
   (let [[s] (run [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w/u"}])
         [s2] (d/step s {:command :record-session-lost :unit "u"})]
     (is (= {:status :none :cwd "/w/u"} (get-in s2 [:units "u" :session])))
-    (is (= [{:unit "u" :want :up}] (d/sessions-owed s2)) "an open unit's session is owed up again")
+    (is (= [{:unit "u" :want :up :project "brian" :cwd "/w/u"}] (d/sessions-owed s2))
+        "an open unit's session is owed up again, on its worktree")
     (is (empty? (d/violations s2)))
     (testing "only a session recorded ready is lost"
       (is (= :session-not-ready (refusal s2 {:command :record-session-lost :unit "u"}))))
@@ -900,8 +899,7 @@
   "Commands opening unit `u` and recording its session up at `cwd`."
   [u cwd]
   [{:command :open-unit :unit u :project "p" :goal "g"}
-   {:command :record-provision-attempt :unit u :attempt (str "up-" u) :want :up}
-   {:command :record-provision-outcome :unit u :attempt (str "up-" u) :outcome :done :cwd cwd}])
+   {:command :record-provision-outcome :unit u :attempt (str "up-" u) :want :up :outcome :done :cwd cwd}])
 
 (def ^:private refusal-detail
   "Refusing to destroy session p: /src/p is not its own to remove — it is the project directory /src/p")
@@ -912,19 +910,15 @@
     (testing (str "on a " (name how) " workstream")
       (let [begin (cons {:command :create-workstream :identity id*} (unit-ready-at "u" "/src/p"))
             [s0] (run (into (vec begin) ends))
-            _    (is (= [{:unit "u" :want :destroyed}] (d/sessions-owed s0)))
+            _    (is (= [{:unit "u" :want :destroyed :project "p" :cwd "/src/p"}] (d/sessions-owed s0)))
             [s]  (run (into (into (vec begin) ends)
-                            [{:command :record-provision-attempt :unit "u" :attempt "d1" :want :destroyed}
-                             {:command :record-provision-outcome :unit "u" :attempt "d1" :outcome :refused
-                              :detail refusal-detail}]))
+                            [{:command :record-provision-outcome :unit "u" :attempt "d1" :want :destroyed
+                              :outcome :refused :detail refusal-detail}]))
             sess (get-in s [:units "u" :session])]
         (is (= :refused (:status sess)) "never :destroyed, never :failed")
         (is (= "/src/p" (:cwd sess)) "the path kept stays on the session")
         (is (= refusal-detail (:detail sess)) "with the refusal's detail")
-        (is (empty? (d/sessions-owed s)) "and nothing is owed for it again")
-        (is (= :session-not-owed
-               (refusal s {:command :record-provision-attempt :unit "u" :attempt "d2" :want :destroyed}))
-            "so no second attempt is admitted")
+        (is (empty? (d/sessions-owed s)) "and nothing is owed for it again, so no second attempt is made")
         (is (= :session-not-failed (refusal s {:command :retry-provision :unit "u"}))
             "nor a retry")
         (is (not-any? #(= :session-failed (:kind %)) (vals (:inbox s))) "a refusal is no failure")))))
@@ -932,39 +926,76 @@
 (deftest only-a-destroy-is-recorded-refused
   (doseq [want [:up :stopped]]
     (let [[s] (run (cond-> [{:command :open-unit :unit "u" :project "p" :goal "g"}]
-                     (= :stopped want) (into [{:command :record-provision-attempt :unit "u" :attempt "a" :want :up}
-                                              {:command :record-provision-outcome :unit "u" :attempt "a"
+                     (= :stopped want) (into [{:command :record-provision-outcome :unit "u" :attempt "a" :want :up
                                                :outcome :done :cwd "/w"}
-                                              {:command :retract-unit-goal :unit "u"}])
-                     true (conj {:command :record-provision-attempt :unit "u" :attempt "b" :want want})))]
+                                              {:command :retract-unit-goal :unit "u"}])))]
       (is (= :refused-is-a-destroys
-             (refusal s {:command :record-provision-outcome :unit "u" :attempt "b" :outcome :refused
+             (refusal s {:command :record-provision-outcome :unit "u" :attempt "b" :want want :outcome :refused
                          :detail "x"}))
           (str "refused for a " want " attempt"))
-      (is (nil? (refusal s {:command :record-provision-outcome :unit "u" :attempt "b" :outcome :failed
+      (is (nil? (refusal s {:command :record-provision-outcome :unit "u" :attempt "b" :want want :outcome :failed
                             :detail "x"}))
           (str "a " want " attempt that met the refusal records it :failed")))))
 
 (deftest only-an-up-that-came-up-sets-the-sessions-cwd
   (testing "a failed :up carrying a cwd is refused, and the unit keeps no cwd"
-    (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g"}
-                    {:command :record-provision-attempt :unit "u" :attempt "a" :want :up}])]
+    (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g"}])]
       (is (= :cwd-only-from-an-up
-             (refusal s {:command :record-provision-outcome :unit "u" :attempt "a" :outcome :failed
+             (refusal s {:command :record-provision-outcome :unit "u" :attempt "a" :want :up :outcome :failed
                          :cwd "/src/p" :detail "x"})))))
   (testing "a refused destroy carrying a cwd is refused, so it cannot overwrite the kept path"
     (let [[s] (run (into (vec (cons {:command :create-workstream :identity id*} (unit-ready-at "u" "/w/u")))
-                         [{:command :record-merge :unit "u"} {:command :close-workstream}
-                          {:command :record-provision-attempt :unit "u" :attempt "d1" :want :destroyed}]))]
+                         [{:command :record-merge :unit "u"} {:command :close-workstream}]))]
       (is (= :cwd-only-from-an-up
-             (refusal s {:command :record-provision-outcome :unit "u" :attempt "d1" :outcome :refused
+             (refusal s {:command :record-provision-outcome :unit "u" :attempt "d1" :want :destroyed :outcome :refused
                          :cwd "/elsewhere" :detail "x"})))))
   (testing "a ledger whose failed :up carried a cwd folds without it"
     (let [s (d/fold [{:event :unit-opened :unit "u" :project "p" :goal "g"}
-                     {:event :provision-attempted :unit "u" :attempt "a" :want :up}
-                     {:event :provision-recorded :unit "u" :attempt "a" :outcome :failed :cwd "/src/p"
+                     {:event :provision-recorded :unit "u" :want :up :attempt "a" :outcome :failed :cwd "/src/p"
                       :detail "x"}])]
       (is (nil? (get-in s [:units "u" :session :cwd]))))))
+
+;; ── control giving up on a want ─────────────────────────────────────────────
+
+(deftest control-gives-up-on-a-want-and-nothing-more-is-owed-for-it-until-it-changes
+  (let [merged (first (run (into (vec (cons {:command :create-workstream :identity id*} (unit-ready-at "u" "/w/u")))
+                                 [{:command :record-merge :unit "u"}])))
+        stop   (fn [& {:as more}] (merge {:command :record-provision-outcome :unit "u" :attempt "s" :want :stopped
+                                          :outcome :failed :detail "jj lock"}
+                                         more))]
+    (is (= [{:unit "u" :want :stopped :project "p" :cwd "/w/u"}] (d/sessions-owed merged)))
+    (testing "only a failure gives up"
+      (is (= :only-a-failure-gives-up (refusal merged (stop :outcome :done :gave-up? true)))))
+    (testing "and only on the want the session has now"
+      (is (= :gave-up-on-a-past-want (refusal merged (stop :want :up :gave-up? true))))
+      (is (= :gave-up-on-a-past-want (refusal merged (stop :want :destroyed :gave-up? true)))))
+    (testing "an outcome names a want the core knows, of a unit it has"
+      (is (= :unknown-want (refusal merged (stop :want :sideways))))
+      (is (= :no-such-unit (refusal merged (stop :unit "nobody")))))
+    (let [gave-up (steps merged [(stop :gave-up? true)])]
+      (is (= :stopped (get-in gave-up [:units "u" :session :gave-up])))
+      (is (= :failed (get-in gave-up [:units "u" :session :status])))
+      (is (empty? (d/sessions-owed gave-up)) "nothing more is owed at the want given up on")
+      (let [retried (steps gave-up [{:command :retry-provision :unit "u" :now 5}])]
+        (is (= :failed (get-in retried [:units "u" :session :status]))
+            "a retried stop keeps the session as brought up: it is still to be taken down")
+        (is (= [:stopped] (map :want (d/sessions-owed retried))) "and owes the stop again"))
+      (is (= :none (get-in (d/evolve gave-up {:event :provision-retried :unit "u"}) [:units "u" :session :status]))
+          "a retry recorded before the rule, carrying no choice, folds as it did")
+      (testing "a want that changes is owed again"
+        (let [closed (steps gave-up [{:command :close-workstream}])]
+          (is (= [{:unit "u" :want :destroyed :project "p" :cwd "/w/u"}] (d/sessions-owed closed)))))
+      (testing "a later outcome at the want clears it"
+        (let [stopped (steps gave-up [(stop :attempt "s2" :outcome :done :detail nil)])]
+          (is (nil? (get-in stopped [:units "u" :session :gave-up])))
+          (is (= :stopped (get-in stopped [:units "u" :session :status]))))
+        (let [failed-again (steps gave-up [(stop :attempt "s2")])]
+          (is (nil? (get-in failed-again [:units "u" :session :gave-up])))
+          (is (= [:stopped] (map :want (d/sessions-owed failed-again))) "and owes it again")))
+      (let [[s events] (run (into (vec (cons {:command :create-workstream :identity id*} (unit-ready-at "u" "/w/u")))
+                                  [{:command :record-merge :unit "u"} (stop :gave-up? true)]))]
+        (is (= [:provision-recorded :provision-gave-up] (map :event (take-last 2 events))))
+        (is (= s (d/fold events)) "and it folds from its events")))))
 
 ;; ── notices and the landing mark ─────────────────────────────────────────────
 

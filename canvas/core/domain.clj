@@ -156,11 +156,10 @@
     "What a unit's session should be in a state: :up, :stopped or :destroyed."
     {:signature [:=> [:catn [:state :map] [:unit :map]] [:maybe :keyword]]})
   (Operation sessions-owed
-    "Every unit whose session is not what it should be and has no attempt pending, with the want. A
-     failed bring-up is not owed again until it is retried; a refused destroy is never owed again."
-    {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
-  (Operation attempts-pending
-    "Every provisioning attempt recorded and not yet resolved."
+    "Every unit whose session is not what it should be, with the want — read from the log alone;
+     whether an attempt is being made is control's. A failed bring-up is not owed again until it is
+     retried; a refused destroy is never owed again; a want control gave up on is owed nothing more
+     until the want changes."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation code-held
     "Why a UnitOfWork's Jobs may not change code, or nil when they may: the recipe runs on the

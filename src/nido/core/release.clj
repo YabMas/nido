@@ -533,7 +533,12 @@
                               :drain-brief (when nido-dir
                                              ((req 'nido.core.buffer/drain-brief-reader) {:bb-bin bb-bin :nido-dir nido-dir}))
                               :ws-dir (fn [ws] (let [d (io/file (:workstreams ps) ws)] (.mkdirs d) (str d)))})})
-          prov ((req 'nido.core.provision/start) {:submit submit :nido-dir nido-dir :bb-bin bb-bin})
+          ;; the provision attempts being made, shared by the provisioner and the reaper, and what
+          ;; failed of them, kept in control
+          control {:in-flight (atom #{})
+                   :attempt  (fn [ws unit] ((req 'nido.core.store/attempt) s ws unit))
+                   :attempt! (fn [ws unit a] ((req 'nido.core.store/attempt!) s ws unit a))}
+          prov ((req 'nido.core.provision/start) {:submit submit :control control :nido-dir nido-dir :bb-bin bb-bin})
           ;; The reaper's removal port: an ended Owner's sessions are destroyed by the session verb.
           remove! ((req 'nido.core.provision/remover) {:nido-dir nido-dir :bb-bin bb-bin})
           ;; …each brought down first, so what its Session holds is ended before it is removed.
@@ -543,8 +548,7 @@
           ;; A closed one too while its sessions are still to be destroyed.
           open-ws? #(let [st (:state %)]
                       (or (not (:closed? st))
-                          (seq ((req 'nido.core.domain/sessions-owed) st))
-                          (seq ((req 'nido.core.domain/attempts-pending) st))))]
+                          (seq ((req 'nido.core.domain/sessions-owed) st))))]
       (reset! parts {:runner runner :buffer buffer :provision prov})
       ;; What a publish already handed it is newer than this read, and is kept.
       (swap! reaped #(merge (into {} (map (juxt :ws :state)) all-wss) %))
@@ -560,12 +564,13 @@
       (let [stopping (atom false)]
         (.addShutdownHook (Runtime/getRuntime) (Thread. ^Runnable #(reset! stopping true)))
         ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit :remove! remove! :stop! stop!
-                                           :stop? #(deref stopping)}))
+                                           :control control :stop? #(deref stopping)}))
       (swap! parts assoc :reaper
              ((req 'nido.core.reconcile/start)
               {:name "nido-reaper" :resync-ms (policy/of [:reaper :resync-ms])
                :converge (fn [_] ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit
-                                                                    :remove! remove! :stop! stop!}))}))
+                                                                    :remove! remove! :stop! stop!
+                                                                    :control control}))}))
       ;; Read again: the reaper's pass committed, and published, newer states than the read
       ;; above; every consumer below is seeded with what the store holds now.
       (let [all-wss  ((req 'nido.core.store/changed-since) s 0)

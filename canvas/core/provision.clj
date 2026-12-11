@@ -6,8 +6,9 @@
             [fukan.common.typing.malli]))
 
 (Module core-provision
-  "Brings a unit's session up before its first turn, and stops it, as the outcome of a recorded
-   provisioning attempt reported back as a keyed command.
+  "Brings a unit's session up before its first turn, and stops it, as the log owes it; the attempts
+   at it are control's — which are being made, and what failed since the want last held — and an
+   attempt's outcome is posted as a keyed command only when it adds something.
 
    HIDES how a unit's session is brought up, stopped and destroyed: a bounded call of a session verb that
    brings the working copy and its services up or down through session-lifecycle alone, carrying
@@ -26,9 +27,32 @@
      Session holds."
     {:signature [:=> [:catn [:opts :map]] fn?]})
   (Operation start
-    "Start the provisioner. A start hands it every workstream not closed, which is how an attempt a
-     kill left is made again. It makes every attempt but a destroy, which is the reaper's."
+    "Start the provisioner, a reconciler over the sessions the log owes. A start hands it every
+     workstream not closed, which is how an attempt a kill cut short is made again. It makes every
+     attempt but a destroy, which is the reaper's, and makes a failed stop again after the policy's
+     backoff."
     {:signature [:=> [:catn [:opts :map]] :map]})
+  (Operation settle
+    "What to post of an attempt's outcome, and what control keeps of the unit's failures after it:
+     a success is posted and forgets them; a failed up is always posted; a failed stop or destroy
+     only when first at its want, its reason changed, or at the policy's cap, as a give-up."
+    {:signature [:=> [:catn [:cmd :map] [:prior [:maybe :map]] [:want :keyword] [:now :int]]
+                 [:tuple [:maybe :map] [:maybe :map]]]})
+  (Operation backing-off?
+    "Whether an attempt at a want waits on the policy's backoff after failures at that same want."
+    {:signature [:=> [:catn [:prior [:maybe :map]] [:want :keyword] [:now :int]] :boolean]})
+  (Operation standing
+    "Control's record of a unit's failures as it still stands: none once it reached the policy's
+     cap, whose give-up holds the want off until a retry lifts it and the attempts start over."
+    {:signature [:=> [:catn [:prior [:maybe :map]]] [:maybe :map]]})
+  (Operation answered?
+    "Whether the writer's answer to a post says it was decided, committed or refused, rather than
+     lost."
+    {:signature [:=> [:catn [:answer :any]] :boolean]})
+  (Operation claim!
+    "Take an attempt key into control's in-flight set, shared with the reaper; false when an
+     attempt under it is being made."
+    {:signature [:=> [:catn [:control :map] [:k :any]] :boolean]})
   (Operation changed!
     "Hand the provisioner a commit's changes. Never blocks."
     {:signature [:=> [:catn [:provisioner :map] [:changes [:sequential :map]]] :nil]})

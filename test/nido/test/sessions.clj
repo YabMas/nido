@@ -9,8 +9,8 @@
   [open cwd]
   (let [u (:unit open)]
     [(dissoc open :session-cwd)
-     {:command :record-provision-attempt :unit u :attempt (str "ready-" u) :want :up}
-     {:command :record-provision-outcome :unit u :attempt (str "ready-" u) :outcome :done :cwd cwd}]))
+     {:command :record-provision-outcome :unit u :attempt (str "ready-" u) :want :up :outcome :done
+      :cwd cwd}]))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :map]] [:vector :map]]} expand
   "`commands` with every :open-unit that names a :session-cwd replaced by `ready` at that cwd."

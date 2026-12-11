@@ -191,16 +191,19 @@
 (declare active-jobs)
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} sessions-owed
-  "Every unit of `state` whose session is not what it should be and has no attempt pending, with
-   the want: [{:unit :want}]. A failed bring-up is not owed again until it is retried: the
-   conductor hears the failure and decides. A refused destroy is owed nothing ever again: the
-   refusal is deterministic, and retrying it would only refuse again."
+  "Every unit of `state` whose session is not what it should be, with the want: [{:unit :want}],
+   with :project, :cwd once the session has one, and :profile when the unit names the session
+   profile to make it with. Whether an attempt at it is already being made is control's, not
+   the log's. A failed bring-up is not owed again until it is retried: the conductor hears the
+   failure and decides. A refused destroy is owed nothing ever again: the refusal is
+   deterministic, and retrying it would only refuse again. A want control gave up on is owed
+   nothing more until the want changes."
   [state]
   (for [u (sort-by :id (vals (:units state)))
         :let [want (session-want state u)
-              {:keys [status attempt]} (:session u)]
-        :when (and (nil? attempt)
-                   (not= :refused status)
+              {:keys [status gave-up]} (:session u)]
+        :when (and (not= :refused status)
+                   (not= want gave-up)
                    (not= (reached want) status)
                    ;; a session is never taken down under a job still active in it
                    (or (= :up want) (empty? (active-jobs state (:id u))))
@@ -208,18 +211,7 @@
                    ;; nothing to stop or destroy where nothing was ever brought up
                    (not (and (not= :up want) (= :none status)))
                    (not (and (= :stopped want) (= :destroyed status))))]
-    {:unit (:id u) :want want}))
-
-(defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} attempts-pending
-  "Every provisioning attempt recorded and not yet resolved: [{:unit :attempt :want :project}], with
-   :cwd once the session has one and :profile when the unit names the session profile to make it
-   with."
-  [state]
-  (for [u (sort-by :id (vals (:units state)))
-        :let [a (get-in u [:session :attempt])]
-        :when a]
-    (cond-> {:unit (:id u) :attempt (:id a) :want (:want a) :project (:project u)
-             :cwd (get-in u [:session :cwd])}
+    (cond-> {:unit (:id u) :want want :project (:project u) :cwd (get-in u [:session :cwd])}
       (:profile u) (assoc :profile (:profile u)))))
 
 (defn- active-jobs
@@ -606,14 +598,10 @@
       (assoc-in [:units unit :status] :finished)
       (update :inbox #(into {} (remove (fn [[_ item]] (= unit (:unit item)))) %))))
 
-(defmethod evolve :provision-attempted [state {:keys [unit attempt want]}]
-  (assoc-in state [:units unit :session :attempt] {:id attempt :want want}))
-
-(defmethod evolve :provision-recorded [state {:keys [unit outcome cwd writable session detail unit-ready?]}]
-  (let [want (get-in state [:units unit :session :attempt :want])
-        status (case outcome :failed :failed :refused :refused (reached want))]
+(defmethod evolve :provision-recorded [state {:keys [unit want outcome cwd writable session detail unit-ready?]}]
+  (let [status (case outcome :failed :failed :refused :refused (reached want))]
     (cond-> (update-in state [:units unit :session]
-                       #(cond-> (-> % (dissoc :attempt :detail) (assoc :status status))
+                       #(cond-> (-> % (dissoc :detail :gave-up) (assoc :status status))
                           ;; Only an :up that came up sets it; a ledger whose other outcomes
                           ;; carried one folds without it.
                           (and cwd (= :done outcome) (= :up want)) (assoc :cwd cwd)
@@ -643,8 +631,17 @@
   ;; Its worktree is kept: bringing the session up again is bringing up the same one.
   (update-in state [:units unit :session] #(-> % (assoc :status :none) (dissoc :detail))))
 
-(defmethod evolve :provision-retried [state {:keys [unit]}]
-  (update-in state [:units unit :session] #(-> % (assoc :status :none) (dissoc :detail))))
+(defmethod evolve :provision-gave-up [state {:keys [unit]}]
+  ;; control gave up on what the unit's session should be now: owed nothing more until that changes
+  (assoc-in state [:units unit :session :gave-up] (session-want state (get-in state [:units unit]))))
+
+(defmethod evolve :provision-retried [state {:keys [unit keeps-failed?]}]
+  ;; A retried bring-up is owed again from nothing. A retried stop or destroy lifts control's
+  ;; give-up and keeps the session :failed — it was brought up, and is still to be taken down.
+  ;; Decided when it was committed, so a retry recorded before the rule folds as it did.
+  (if-not keeps-failed?
+    (update-in state [:units unit :session] #(-> % (assoc :status :none) (dissoc :detail :gave-up)))
+    (update-in state [:units unit :session] dissoc :gave-up)))
 
 (defmethod evolve :unit-goal-retracted [state {:keys [unit]}]
   (assoc-in state [:units unit :status] :retracted))
@@ -1079,6 +1076,7 @@
 
 (defn- refuse [reason & {:as data}] {:refused (merge {:reason reason} data)})
 (defn- accept [& events] {:events (vec events)})
+(defn- accept* [& events] (apply accept (remove nil? events)))
 
 (defn- unit-blocker
   "Why no job may start on `unit-id` now, or nil when one may. The first that applies wins, in
@@ -1677,17 +1675,14 @@
     (refuse :sources-need-ids)
     :else (accept {:event :running-sources-recorded :sources (vec (sort (distinct sources)))})))
 
-(defmethod decide :record-provision-attempt [state {:keys [unit attempt want]}]
-  (cond
-    (nil? (get-in state [:units unit]))  (refuse :no-such-unit :unit unit)
-    (not (some #(and (= unit (:unit %)) (= want (:want %))) (sessions-owed state)))
-    (refuse :session-not-owed :unit unit :want want)
-    :else (accept {:event :provision-attempted :unit unit :attempt attempt :want want})))
-
-(defmethod decide :record-provision-outcome [state {:keys [unit attempt outcome cwd writable session detail]}]
-  (let [a (get-in state [:units unit :session :attempt])]
+(defmethod decide :record-provision-outcome [state {:keys [unit attempt want outcome cwd writable session detail gave-up?]}]
+  (let [a {:want want}]
     (cond
-      (not= attempt (:id a))                    (refuse :no-such-attempt :unit unit :attempt attempt)
+      (nil? (get-in state [:units unit]))       (refuse :no-such-unit :unit unit)
+      (not (#{:up :stopped :destroyed} want))   (refuse :unknown-want :want want)
+      (and gave-up? (not= :failed outcome))     (refuse :only-a-failure-gives-up :outcome outcome)
+      (and gave-up? (not= want (session-want state (get-in state [:units unit]))))
+      (refuse :gave-up-on-a-past-want :unit unit :want want)
       (not (#{:done :failed :refused} outcome)) (refuse :unknown-outcome :outcome outcome)
       ;; Only a destroy is refused as not the session's own to remove: any other attempt that
       ;; meets the refusal reports it :failed.
@@ -1709,7 +1704,7 @@
       ;; The Session an :up came up on, likewise only from an :up that came up.
       (and (some? session) (not (and (= :done outcome) (= :up (:want a)) (string? session))))
       (refuse :session-only-from-an-up :unit unit :want (:want a) :outcome outcome)
-      :else (accept (cond-> {:event :provision-recorded :unit unit :attempt attempt :outcome outcome}
+      :else (accept* (cond-> {:event :provision-recorded :unit unit :want want :attempt attempt :outcome outcome}
                       cwd    (assoc :cwd cwd)
                       session (assoc :session session)
                       (seq writable) (assoc :writable (vec writable))
@@ -1720,7 +1715,8 @@
                       (and (= :done outcome) (= :up (:want a))
                            (not (get-in state [:units unit :first-job]))
                            (not-any? #(= unit (:unit %)) (vals (:jobs state))))
-                      (assoc :unit-ready? true))))))
+                      (assoc :unit-ready? true))
+                    (when gave-up? {:event :provision-gave-up :unit unit})))))
 
 (defmethod decide :record-session-runtime [state {:keys [unit session]}]
   (cond
@@ -1742,6 +1738,9 @@
       (not (int? now))                                             (refuse :watch-needs-the-time)
       ;; One readiness wait per unit's session, whoever set it: an open one is the wake, and the
       ;; retry sets none of its own beside it.
+      ;; a stop or destroy retried: no readiness to wait for, and the session stays :failed
+      (not= :up (session-want state (get-in state [:units unit])))
+      (accept {:event :provision-retried :unit unit :keeps-failed? true})
       open (accept {:event :provision-retried :unit unit})
       (>= (count (:watches state)) max-watches) (refuse :too-many-watches :max max-watches)
       :else (accept {:event :provision-retried :unit unit}
@@ -2698,7 +2697,7 @@
 (def unit-of-work-commands
   "The commands a UnitOfWork admits: its one unit's mechanics, and the records of what it did. Every
    other command is a workstream's."
-  #{:record-provision-attempt :record-provision-outcome :record-session-lost :record-session-runtime
+  #{:record-provision-outcome :record-session-lost :record-session-runtime
     :start-job :record-outcome :append-record :admit-job :starve-job :expire-job
     :record-attempt :record-stuck :open-job})
 

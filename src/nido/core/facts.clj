@@ -37,6 +37,12 @@
    through — nil keeps every path as written."
   nil)
 
+(defn- outcome-want
+  "The want provision outcome `e` answered, given the stream's state `s` before it: the event's
+   own, or — history committed while the attempt it closed lived in the state — that attempt's."
+  [s e]
+  (or (:want e) (get-in s [:units (:unit e) :session :attempt :want])))
+
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]} kept
   "A path a :path attribute keeps, from the value the old store wrote. A path written before the
    store named its home's files home-relatively is read as the store reads it — rebased when it
@@ -128,7 +134,7 @@
       ;; a unit's session
       :provision-attempted nil
       :provision-recorded
-      [[:session-outcome {:unit (:unit e) :want (get-in s [:units (:unit e) :session :attempt :want])
+      [[:session-outcome {:unit (:unit e) :want (outcome-want s e)
                           :outcome (:outcome e) :cwd (kept (:cwd e))
                           :writable (some->> (:writable e) (mapv kept))
                           :session (:session e) :detail (:detail e) :attempt (:attempt e)
@@ -137,7 +143,8 @@
                           :ready (when (:unit-ready? e) true)}]]
       :session-runtime-recorded [[:session-mark {:unit (:unit e) :op :runtime :session (:session e)}]]
       :session-lost             [[:session-mark {:unit (:unit e) :op :lost}]]
-      :provision-retried        [[:session-mark {:unit (:unit e) :op :retried}]]
+      :provision-retried        [[:session-mark {:unit (:unit e) :op (if (:keeps-failed? e) :retried-failed :retried)}]]
+      :provision-gave-up        [[:session-mark {:unit (:unit e) :op :gave-up}]]
       :main-moved-noted [[:main-noted {:project (:project e) :commit (:commit e)
                                        :observed-at (:observed-at e) :holding (vec (:holding e))}]]
 
@@ -261,7 +268,7 @@
         ;; the same outcome again, for the same want, while the conductor has yet to hear the
         ;; first: it changed nothing but put a second copy of an unheard item in the inbox
         :provision-recorded (and (= (without-inbox s) (without-inbox s'))
-                                 (= last-want (get-in s [:units (:unit e) :session :attempt :want]))
+                                 (= last-want (outcome-want s e))
                                  (let [had (items-of (:inbox s))]
                                    (every? had (keys (items-of (apply dissoc (:inbox s') (keys (:inbox s))))))))
         false)))
@@ -351,7 +358,7 @@
           (recur (rest es) s' ids
                  ;; the want each unit's last written outcome answered
                  (cond-> wants (and (= :provision-recorded (:event e)) (seq out))
-                   (assoc (:unit e) (get-in s [:units (:unit e) :session :attempt :want])))
+                   (assoc (:unit e) (outcome-want s e)))
                  rows' minted-at
                  (cond-> dropped
                    (empty? out) (update (:event e) (fnil inc 0))

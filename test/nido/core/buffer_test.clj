@@ -150,12 +150,15 @@
     (is (= [0 0 nil] ((juxt :conductor-failures :conductor-exhaustions :conductor-retry-at) s)))))
 
 (deftest a-unit-owes-its-session-before-its-first-turn
+  ;; The provisioner makes what `sessions-owed` says, keeping its attempts in control: the buffer
+  ;; issues no provisioning command of any kind.
   (let [s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g"}])
-        [attempt] (b/decisions opts "ws" s 2)]
-    (is (= {:command :record-provision-attempt :unit "u" :want :up :attempt "u up 2"} (:command attempt)))
+        provisioning? #(#{:record-provision-outcome :record-provision-attempt} (get-in % [:command :command]))]
+    (is (= [{:unit "u" :want :up :project "p" :cwd nil}] (d/sessions-owed s)))
+    (is (not-any? provisioning? (b/decisions opts "ws" s 2)) "the buffer leaves it to the provisioner")
     (is (= :session-not-ready (refusal* s {:command :start-job :job "t" :unit "u" :spec spec})))
-    (let [s2 (state-after-from s [(:command attempt)
-                                  {:command :record-provision-outcome :unit "u" :attempt "u up 2" :outcome :done :cwd "/wt"}])
+    (let [s2 (state-after-from s [{:command :record-provision-outcome :unit "u" :attempt "u up 2" :want :up
+                                   :outcome :done :cwd "/wt"}])
           [s3 [e]] (d/step s2 {:command :start-job :job "t" :unit "u" :spec (assoc spec :cwd "/elsewhere")})]
       (is (= [{:command :start-job :job "conductor-3" :unit nil :hears ["#1 unit-ready"]}]
              (map #(dissoc (:command %) :spec) (b/decisions opts "ws" s2 3)))
@@ -163,13 +166,12 @@
       (is (= "/wt" (get-in e [:spec :cwd])) "a unit job runs in its session, whatever it was told")
       (testing "a merge owes a stop, and a close a destroy"
         (let [s4 (state-after-from s3 [{:command :record-outcome :job "t" :outcome :completed}
-                                       {:command :record-merge :unit "u"}])]
-          (is (= [{:unit "u" :want :stopped}] (d/sessions-owed s4)))
-          (is (= [{:unit "u" :want :destroyed}]
-                 (d/sessions-owed (state-after-from s4 [{:command :close-workstream}]))))
-          (is (not-any? #(= :record-provision-attempt (get-in % [:command :command]))
-                        (b/decisions opts "ws" (state-after-from s4 [{:command :close-workstream}]) 9))
-              "a destroy is the reaper's to record, once nothing of the workstream runs"))))))
+                                       {:command :record-merge :unit "u"}])
+              closed (state-after-from s4 [{:command :close-workstream}])]
+          (is (= [{:unit "u" :want :stopped :project "p" :cwd "/wt"}] (d/sessions-owed s4)))
+          (is (= [{:unit "u" :want :destroyed :project "p" :cwd "/wt"}] (d/sessions-owed closed)))
+          (is (not-any? provisioning? (b/decisions opts "ws" closed 9))
+              "a destroy is the reaper's to make, once nothing of the workstream runs"))))))
 
 (deftest a-stopped-conductor-asks-the-person-and-their-answer-wakes-it
   (let [s (state-after (concat [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
@@ -204,8 +206,8 @@
         s (state-after [{:command :open-unit :unit "u" :project "p" :goal "g" :first-job first-turn}])]
     (is (not-any? #(= :start-job (get-in % [:command :command])) (b/decisions opts "ws" s 1))
         "no session yet: nothing starts")
-    (let [s (state-after-from s [{:command :record-provision-attempt :unit "u" :want :up :attempt "a"}
-                                 {:command :record-provision-outcome :unit "u" :attempt "a" :outcome :done :cwd "/w"}])
+    (let [s (state-after-from s [{:command :record-provision-outcome :unit "u" :attempt "a" :want :up :outcome :done
+                                  :cwd "/w"}])
           starts (filter #(= :start-job (get-in % [:command :command])) (b/decisions opts "ws" s 2))]
       (is (= [{:key "buffer/first/ws/u" :ws "ws"
                :command {:command :start-job :job "u first" :unit "u"
@@ -224,8 +226,7 @@
                          :identity {:project :nido :external-refs [] :created-at "2026-12-04T00:00:00Z"}}
                         {:command :open-unit :unit "u" :project "p" :goal "g" :first-job first-turn}
                         {:command :note-main-moved :project "p" :commit "c1" :observed-at 10 :holding []}
-                        {:command :record-provision-attempt :unit "u" :want :up :attempt "a"}
-                        {:command :record-provision-outcome :unit "u" :attempt "a" :outcome :done :cwd "/w"}])]
+                        {:command :record-provision-outcome :unit "u" :attempt "a" :want :up :outcome :done :cwd "/w"}])]
     (is (= ["u"] (map :unit (d/rebases-owed s))) "the unit owes a rebase onto the moved main")
     (is (empty? (firsts s 1)) "its session is up, and its first job is held")
     (is (empty? (d/first-jobs-owed s)))
@@ -565,13 +566,11 @@
 (deftest a-retried-session-coming-up-wakes-the-conductor
   (let [failed (-> unit-ws
                    (step {:command :record-session-lost :unit "u"})
-                   (step {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
-                   (step {:command :record-provision-outcome :unit "u" :attempt "a1" :outcome :failed :detail "x"}))
+                   (step {:command :record-provision-outcome :unit "u" :attempt "a1" :want :up :outcome :failed :detail "x"}))
         retried (step failed {:command :retry-provision :unit "u" :now t0})]
     (is (empty? (#'b/fires-due {"p/ws" {:state retried :pos 9}} (+ t0 1))))
     (let [up (-> retried
-                 (step {:command :record-provision-attempt :unit "u" :attempt "a2" :want :up})
-                 (step {:command :record-provision-outcome :unit "u" :attempt "a2" :outcome :done :cwd "/w"}))
+                 (step {:command :record-provision-outcome :unit "u" :attempt "a2" :want :up :outcome :done :cwd "/w"}))
           [f] (#'b/fires-due {"p/ws" {:state up :pos 11}} (+ t0 2))
           fired (step up (assoc (:command f) :now (+ t0 2)))]
       (is (= :fire-watch (get-in f [:command :command])))

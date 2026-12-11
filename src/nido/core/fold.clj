@@ -85,14 +85,15 @@
                        :begun     (ev :landing-begun {:unit (:unit r)}))]
       ;; The attempt an outcome closes lives in control; the outcome says what it wanted.
       :session-outcome
-      [(ev :provision-attempted {:unit (:unit r) :attempt (:attempt r) :want (:want r)})
-       (ev :provision-recorded {:unit (:unit r) :attempt (:attempt r) :outcome (:outcome r)
+      [(ev :provision-recorded {:unit (:unit r) :want (:want r) :attempt (:attempt r) :outcome (:outcome r)
                                 :cwd (:cwd r) :writable (:writable r) :session (:session r)
                                 :detail (:detail r) :unit-ready? (:ready r)})]
       :session-mark [(case (:op r)
                        :runtime (ev :session-runtime-recorded {:unit (:unit r) :session (:session r)})
                        :lost    (ev :session-lost {:unit (:unit r)})
-                       :retried (ev :provision-retried {:unit (:unit r)}))]
+                       :retried (ev :provision-retried {:unit (:unit r)})
+                       :retried-failed (ev :provision-retried {:unit (:unit r) :keeps-failed? true})
+                       :gave-up (ev :provision-gave-up {:unit (:unit r)}))]
       :main-noted   [(ev :main-moved-noted (select-keys r [:project :commit :observed-at :holding]))]
       :job
       (case (:origin r)

@@ -162,8 +162,7 @@
 (def ^:private failed
   "`ws` with its unit's session failed to come up."
   (-> ws
-      (step! {:command :record-provision-attempt :unit "u" :attempt "p1" :want :up})
-      (step! {:command :record-provision-outcome :unit "u" :attempt "p1" :outcome :failed :detail "boom"})))
+      (step! {:command :record-provision-outcome :unit "u" :attempt "p1" :want :up :outcome :failed :detail "boom"})))
 
 (defn- readiness [state] (filter #(= {:kind :session :unit "u" :status :ready} (:on %)) (vals (:watches state))))
 
@@ -173,8 +172,7 @@
     (is (= :core (:by w)))
     (is (= 1 (count (readiness s))))
     (let [up (-> s
-                 (step! {:command :record-provision-attempt :unit "u" :attempt "p2" :want :up})
-                 (step! {:command :record-provision-outcome :unit "u" :attempt "p2" :outcome :done :cwd "/w"}))]
+                 (step! {:command :record-provision-outcome :unit "u" :attempt "p2" :want :up :outcome :done :cwd "/w"}))]
       (is (= {:how :fired :observed {:unit "u" :session :ready}} (d/watch-fires up w (+ t0 1))))
       (let [fired (step! up {:command :fire-watch :watch (:id w) :how :fired :now (+ t0 1)})]
         (is (some #(and (= :watch-fired (:kind %)) (= (:why w) (:why %))) (vals (:inbox fired))))))))
@@ -187,8 +185,7 @@
   (testing "a second retry after a second failure keeps the one open"
     (let [s (-> failed
                 (step! {:command :retry-provision :unit "u" :now t0})
-                (step! {:command :record-provision-attempt :unit "u" :attempt "p2" :want :up})
-                (step! {:command :record-provision-outcome :unit "u" :attempt "p2" :outcome :failed})
+                (step! {:command :record-provision-outcome :unit "u" :attempt "p2" :want :up :outcome :failed})
                 (step! {:command :retry-provision :unit "u" :now (+ t0 5)}))]
       (is (= 1 (count (readiness s))))))
   (testing "anyone else's readiness watch takes over the open one, in one slot"

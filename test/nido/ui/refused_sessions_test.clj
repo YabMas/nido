@@ -23,11 +23,9 @@
   (concat [{:command :create-workstream
             :identity {:project :nido :external-refs [] :created-at "2026-11-26T00:00:00Z"}}
            {:command :open-unit :unit unit :project "nido" :goal "g"}
-           {:command :record-provision-attempt :unit unit :attempt "up" :want :up}
-           {:command :record-provision-outcome :unit unit :attempt "up" :outcome :done :cwd cwd}]
+           {:command :record-provision-outcome :unit unit :attempt "up" :want :up :outcome :done :cwd cwd}]
           ends
-          [{:command :record-provision-attempt :unit unit :attempt "d" :want :destroyed}
-           {:command :record-provision-outcome :unit unit :attempt "d" :outcome :refused
+          [{:command :record-provision-outcome :unit unit :attempt "d" :want :destroyed :outcome :refused
             :detail (str "Refusing to destroy session " unit ": " cwd " is not its own to remove")}]))
 
 (deftest a-summary-carries-refused-sessions-only-when-there-is-one
@@ -80,8 +78,7 @@
                          :unit-of-work {:id "r1" :project "nido" :trigger "t" :goal "g" :payload {}
                                :fired-at "2026-11-26T00:00:00Z"}
                          :spec {:executor :claude :ask? false :instructions "/x"}}
-                        {:command :record-provision-attempt :unit "r1" :attempt "up" :want :up}
-                        {:command :record-provision-outcome :unit "r1" :attempt "up" :outcome :done
+                        {:command :record-provision-outcome :unit "r1" :attempt "up" :want :up :outcome :done
                          :cwd "/w/r1"}
                         {:command :start-job :job "r1 first" :unit "r1"
                          :spec {:executor :claude :ask? false :instructions "/x"}}
@@ -90,11 +87,10 @@
             (when (:refused o) (throw (ex-info "refused" {:command c :outcome o})))))
         (let [k (client/unit-of-work-key :nido "r1")
               owed (fn [] (d/sessions-owed (client/value! (client/state k) :state)))]
-          (is (= [{:unit "r1" :want :destroyed}] (owed)) "a run whose turn ended owes its destroy")
+          (is (= [{:unit "r1" :want :destroyed :project "nido" :cwd "/w/r1"}] (owed)) "a run whose turn ended owes its destroy")
           (doseq [[i c] (map-indexed
                          vector
-                         [{:command :record-provision-attempt :unit "r1" :attempt "d" :want :destroyed}
-                          {:command :record-provision-outcome :unit "r1" :attempt "d" :outcome :refused
+                         [{:command :record-provision-outcome :unit "r1" :attempt "d" :want :destroyed :outcome :refused
                            :detail "Refusing to destroy session r1"}])]
             (let [o (client/command! k (str "r1-d-" i) c)]
               (when (:refused o) (throw (ex-info "refused" {:command c :outcome o}))))))

@@ -44,6 +44,12 @@
     "Every workstream whose last commit is after a position, at that commit, in commit order."
     {:signature [:=> [:catn [:store :map] [:pos :int]] [:sequential :map]]
      :delegates [clutch/resolve-home-refs]})
+  (Operation attempt
+    "What control keeps of a unit's failed provision attempts since its want last held, or nil."
+    {:signature [:=> [:catn [:store :map] [:ws :string] [:unit :string]] [:maybe :map]]})
+  (Operation attempt!
+    "Keep a unit's failed provision attempts in control, or forget them for nil."
+    {:signature [:=> [:catn [:store :map] [:ws :string] [:unit :string] [:a [:maybe :map]]] :nil]})
   (Operation command-outcome
     "The outcome a command key was answered with, or nil if none committed."
     {:signature [:=> [:catn [:store :map] [:key :string]] [:maybe :any]]})

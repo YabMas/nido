@@ -25,8 +25,7 @@
                   [{:command :start-unit-of-work :now now
                     :unit-of-work {:id id :project "p" :goal "g" :trigger "t" :limits limits}
                     :spec spec}
-                   {:command :record-provision-attempt :unit id :attempt (str "a-" id) :want :up}
-                   {:command :record-provision-outcome :unit id :attempt (str "a-" id) :outcome :done :cwd "/w"}])]
+                   {:command :record-provision-outcome :unit id :attempt (str "a-" id) :want :up :outcome :done :cwd "/w"}])]
     (step! s (merge {:command :start-job :now now} (first (d/first-jobs-owed s))))))
 
 (defn- apply-all
@@ -169,8 +168,7 @@
   (let [s (reduce step! (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
                   [{:command :open-unit :unit u :project "p" :goal "g" :trigger "t" :limits limits
                     :first-job {:spec spec} :now now}
-                   {:command :record-provision-attempt :unit u :attempt (str "a-" u) :want :up}
-                   {:command :record-provision-outcome :unit u :attempt (str "a-" u) :outcome :done :cwd "/w"}])]
+                   {:command :record-provision-outcome :unit u :attempt (str "a-" u) :want :up :outcome :done :cwd "/w"}])]
     (step! s (merge {:command :start-job :now now} (first (d/first-jobs-owed s))))))
 
 (deftest a-unit-holds-its-trigger-s-unit-until-it-ends-not-only-while-a-job-runs
@@ -307,8 +305,7 @@
   ;; The sweep's slot is the workstream's, not its Job's: a Job of it ending, or Held, frees nothing.
   (let [ws  (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
                 (step! {:command :open-unit :unit "u" :project "p" :goal "g" :limits sweep})
-                (step! {:command :record-provision-attempt :unit "u" :attempt "up" :want :up})
-                (step! {:command :record-provision-outcome :unit "u" :attempt "up" :outcome :done :cwd "/w"}))
+                (step! {:command :record-provision-outcome :unit "u" :attempt "up" :want :up :outcome :done :cwd "/w"}))
         ws  (step! ws {:command :start-job :job "t" :unit "u" :spec spec :now 100})
         ws  (step! ws {:command :admit-job :job "t" :now 110})
         ended (step! ws {:command :record-outcome :job "t" :attempt 1 :outcome :completed :now 200})

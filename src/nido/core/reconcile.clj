@@ -18,6 +18,7 @@
    so a fact an event delivers is never polled for. Idle, its thread blocks."
   (:require [nido.core.domain :as d]
             [nido.core.policy :as policy]
+            [nido.core.provision :as provision]
             [nido.core.turn :as turn]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch])
@@ -259,15 +260,15 @@
 (defn- ended-owner-units
   "{stream-key [unit ...]} for every stream of `states` whose Owner has ended — a workstream
    closed or discarded, a UnitOfWork over — and owes a unit's session its removal (`d/sessions-owed`
-   or `d/attempts-pending` wanting :destroyed), once every Job of it has ended and no Enclosure an
-   Attempt of it was recorded in is in `still-live`."
-  [states still-live]
+   wanting :destroyed), once every Job of it has ended and no Enclosure an Attempt of it was
+   recorded in is in `still-live`. A unit an attempt is still being made at (`in-flight?`, of
+   [stream-key unit]) waits for it."
+  [states still-live in-flight?]
   (into {}
         (for [[k st] states
-              :let [units (distinct (concat (keep #(when (= :destroyed (:want %)) (:unit %))
-                                                  (d/sessions-owed st))
-                                            (keep #(when (= :destroyed (:want %)) (:unit %))
-                                                  (d/attempts-pending st))))]
+              :let [units (keep #(when (and (= :destroyed (:want %)) (not (in-flight? [k (:unit %)])))
+                                   (:unit %))
+                                (d/sessions-owed st))]
               :when (and (seq units)
                          (every? owner-ended? (vals (:jobs st)))
                          (not-any? still-live (job-enclosures st)))]
@@ -277,9 +278,9 @@
   "{stream-key [unit ...]} of `ended-owner-units` whose session's Session — the one it runs on, as
    its :up or its down recorded it — holds nothing still: :clear by `session-hold`. `still-live` is the ids
    the pass's reading found live, less those it confirmed ended [owner-ends-state-ends]."
-  [states still-live]
+  [states still-live in-flight?]
   (into {}
-        (for [[k units] (ended-owner-units states still-live)
+        (for [[k units] (ended-owner-units states still-live in-flight?)
               :let [units (filterv #(= :clear (session-hold states
                                                             (get-in states [k :units % :session :runtime])
                                                             still-live))
@@ -291,8 +292,8 @@
   "[stream-key unit] for every unit of `ended-owner-units` whose Session owes a down before it is
    removed, or is not yet known (`session-hold` :owes-down or :unresolved): bringing it down names
    it."
-  [states still-live]
-  (for [[k units] (ended-owner-units states still-live)
+  [states still-live in-flight?]
+  (for [[k units] (ended-owner-units states still-live in-flight?)
         unit units
         :when (#{:owes-down :unresolved}
                (session-hold states (get-in states [k :units unit :session :runtime]) still-live))]
@@ -330,6 +331,9 @@
      :start-grace-ms how long after its record a service Attempt with no member and no exit
                 written is taken as still starting rather than gone (default the policy's
                 [:reaper :start-grace-ms])
+     :control   the provisioner's control ({:in-flight :attempt :attempt!}, see
+                nido.core.provision/start): the attempts being made and what failed (default an
+                empty one of its own)
      :remove!   (fn [attempt]) -> the keyed command recording that removal attempt's outcome: the
                 removal port, which removes a unit's session — its worktree, state directory and
                 database clone — as attempt `{:ws :unit :attempt :want :project :cwd}` names it,
@@ -367,15 +371,19 @@
    with every Enclosure it holds — its service Jobs' and its chat's — confirmed ended
    [owner-ends-state-ends]: a Session not down, or not yet named — the verb then names it, and it
    is recorded on the unit — is brought down through `:stop!`, and its
-   Enclosures, ended by the passes that then find its down, are waited on before the removal; the removal is recorded
-   as a provisioning attempt before it is made and its outcome after, so a removal done is owed
-   nothing again, one a kill cut short is made again under the same attempt, and one that failed
-   is made again on the next pass."
-  [{:keys [states submit alive? live members end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop!]
+   Enclosures, ended by the passes that then find its down, are waited on before the removal; the removal is an
+   attempt control keeps (one at a time per unit, shared with the provisioner), and its outcome
+   is posted when it adds something (`nido.core.provision/settle`): a removal done is owed nothing
+   again, one a kill cut short is owed still and made again, and one that failed is made again
+   after the policy's backoff."
+  [{:keys [states submit alive? live members end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop! control]
     :or {alive? launcher-alive? kept launch/kept-record retry-ms (policy/of [:reaper :retry-ms])
          stop? (constantly false) now #(System/currentTimeMillis)
          start-grace-ms (policy/of [:reaper :start-grace-ms])}}]
   (let [live    (or live #(enclosure/live launch/call!))
+        control (or control {:in-flight (atom #{}) :attempt (constantly nil) :attempt! (fn [_ _ _])})
+        {:keys [attempt attempt!]} control
+        in-flight? #(contains? @(:in-flight control) %)
         ended   (atom #{})
         end!    (let [end! (or end! #(enclosure/end! launch/call! %))]
                   (fn [id] (let [r (end! id)] (when (true? (:ended r)) (swap! ended conj id)) r)))
@@ -463,7 +471,7 @@
           ;; One no Session is named for is brought down the same way, and the Session the verb
           ;; names is recorded on it before anything rests on it.
           (when stop!
-            (doseq [[k unit] (sessions-owing-a-down (states) still-live)
+            (doseq [[k unit] (sessions-owing-a-down (states) still-live in-flight?)
                     :let [st (get (states) k)
                           r  (try (stop! {:ws k :unit unit :project (get-in st [:units unit :project])
                                           :cwd (get-in st [:units unit :session :cwd])})
@@ -473,17 +481,23 @@
               (await! (submit {:key (str "reap/runtime/" k "/" unit "/" (:session r)) :ws k
                                :command {:command :record-session-runtime :unit unit
                                          :session (:session r)}}))))
-          (doseq [[k units] (removable-units (states) still-live)
-                  unit units
-                  :when (not (get-in (states) [k :units unit :session :attempt]))
-                  :let [attempt (str unit " destroyed " (now))]]
-            (await! (submit {:key (str "reap/remove/" k "/" attempt) :ws k
-                             :command {:command :record-provision-attempt :unit unit
-                                       :want :destroyed :attempt attempt}})))
-          (doseq [[k units] (removable-units (states) still-live)
-                  a (d/attempts-pending (get (states) k))
-                  :when (and (= :destroyed (:want a)) (some #{(:unit a)} units))]
-            (await! (submit (remove! (assoc a :ws k))))))))
+          ;; Each removal is an attempt control keeps: made once at a time per unit, again only
+          ;; after the policy's backoff when it failed, and posted only when that adds something.
+          (doseq [[k units] (removable-units (states) still-live in-flight?)
+                  a (d/sessions-owed (get (states) k))
+                  :when (and (= :destroyed (:want a)) (some #{(:unit a)} units))
+                  :let [t (now)]
+                  :when (provision/claim! control [k (:unit a)])]
+            (try
+              (let [prior (provision/standing (attempt k (:unit a)))]
+                (when-not (provision/backing-off? prior :destroyed t)
+                  (let [a (assoc a :ws k :attempt (str (:unit a) " destroyed " t))
+                        [post rec] (provision/settle (remove! a) prior :destroyed (now))
+                        answer (when post (await! (submit post)))]
+                    ;; kept once what was to be posted of it was decided
+                    (when (or (nil? post) (provision/answered? answer))
+                      (attempt! k (:unit a) rec)))))
+              (finally (swap! (:in-flight control) disj [k (:unit a)])))))))
     nil))
 
 ;; ── reconcilers ──────────────────────────────────────────────────────────────
