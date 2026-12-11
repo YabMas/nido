@@ -29,6 +29,7 @@
    [nido.platform.core :as core]
    [nido.platform.test-slot :as test-slot]
    [nido.review.envision :as envision]
+   [nido.review.implementation :as impl]
    [nido.review.layers :as layers]
    [nido.coordinator.record.fabric :as rf]
    [nido.review.stages :as stages]
@@ -311,93 +312,12 @@
           1)
       0)))
 
-(defn- judged-claims
-  "The claims `design` states, in the shape `design/declared-claims` reads them. Empty for a design
-   from before the shared model, which states none."
-  [design]
-  (into {}
-        (map (fn [{:keys [id statement about]}]
-               [id {:statement (design/claim-text statement) :about (set about)}]))
-        (get-in design [:model :claims])))
-
-(defn- held-to
-  "`design` as the landing holds it to the declaration. A merged design writes out its whole
-   combination, claims it only carries from a baseline included, so it keeps only the claims its
-   parent's design — the one it supersedes — and its child's design state, each read the same way.
-   Any other design is held to every claim it states.
-
-   Throws when a design it cites cannot be read: holding a merged design to fewer claims than its
-   designs state would let a claim nobody declared land."
-  [project ws-id design]
-  (if-let [{child-ws :ws-id {n :seq} :design} (:merges design)]
-    (let [read   (fn [ledger seq-n what]
-                   (or (cws/entry-at-seq project ledger seq-n)
-                       (throw (ex-info (str "the " what " at entry " seq-n " on " ledger " could not be read")
-                                       {:ws-id ledger :seq seq-n}))))
-          stated (fn [ledger d] (get-in (held-to project ledger d) [:model :claims]))
-          ids    (into #{} (map :id)
-                       (concat (stated ws-id (read ws-id (get-in design [:supersedes :seq])
-                                                   "design this merged design supersedes"))
-                               (stated child-ws (read child-ws n "child design it merges"))))]
-      (update-in design [:model :claims] #(filterv (comp ids :id) %)))
-    design))
-
-(def ^:private base-revision
-  "Where the branch left main: the newest commit both `@` and `main` hold. Main's tip would read a
-   claim main reworded after the branch forked as one this branch changed, refusing every branch
-   that is not rebased; on a branch rebased onto main the two are the same commit."
-  "fork_point(main | @)")
-
-(defn- base-listing
-  "The declared elements as they stood where the branch left main, or why they could not be read.
-
-   Only the declaration is the fork point's. The source root it is listed against is the
-   worktree's, linked in with the rest of what fukan runs from, and nothing here reads what an
-   element pairs with."
-  [project worktree]
-  (if-let [{:keys [spec-dirs]} (design/design-of project worktree)]
-    (if-let [dir (jj/materialize-spec-dirs! worktree base-revision spec-dirs)]
-      (try
-        (design/elements project dir)
-        (finally (fs/delete-tree dir)))
-      {:status :undecidable
-       :error "no revision where this branch left main could be read for the declared claims"})
-    {:status :unmodelled}))
-
-(defn- claim-differences
-  "Every way the claims this branch declares and the claims its design states disagree, one line
-   each, or empty.
-
-   A claim this branch declares is one new or changed since it left `main`. One carried unchanged
-   from an earlier landing is another design's and says nothing about this one — but a claim this design
-   states is held to the declaration wherever it came from."
-  [judged declared base]
-  (let [ours (into {} (remove (fn [[id c]] (= c (get base id)))) declared)]
-    (vec
-     (concat
-      (for [[id _] (sort-by key ours) :when (not (contains? judged id))]
-        (str id " — declared on this branch, and no design round judged it"))
-      (for [[id j] (sort-by key judged)
-            :let [d (get declared id)]
-            :when (not= d j)]
-        (cond
-          (nil? d)
-          (str id " — the design states it, and the declaration does not")
-
-          (not= (:statement d) (:statement j))
-          (str id " — declared with a statement the design does not make")
-
-          :else
-          (str id " — declared about " (str/join ", " (sort (:about d)))
-               "; the design's is about " (str/join ", " (sort (:about j))))))))))
-
-(defn- unreadable-claims
+(defn- unreadable-fabric
   [error]
-  (println (str "land:check REFUSED · the declared claims could not be read: " error))
+  (println (str "land:check REFUSED · the fabric could not be read on this tree: " error))
   (println "\nHow to clear it:")
-  (println (str "  Nobody could tell whether this branch declares its design's claims, which is\n"
-                "  not the same as it doing so. bb nido:design:check reproduces a declaration\n"
-                "  fukan cannot read."))
+  (println (str "  Nobody could tell whether what this change put at stake holds, which is not the\n"
+                "  same as it holding. bb nido:review:loop reads the same fabric, and says why."))
   2)
 
 (defn- envisioned-check
@@ -410,7 +330,7 @@
   (let [intent  (some->> (get-in design [:intent :seq]) (cws/entry-at-seq project ws-id))
         reading (envision/read! project ws-id worktree intent design)]
     (if (not= :read (:status reading))
-      (unreadable-claims (:error reading))
+      (unreadable-fabric (:error reading))
       (let [r    (envision/route reading ws-id intent design)
             owed (concat (:judge-truth r) (:judge-form r) (:judge-just r) (map :id (:designer r)))]
         (if (:cleared? r)
@@ -426,68 +346,72 @@
                             "  once it clears."))
               1))))))
 
-(defn ^{:malli/schema [:=> [:cat :string] :int]}
+(defn- implementation-check
+  "Refuse unless what the change put at stake in the design is clear on the tree being landed, and a
+   review saw the change as it is:
+
+   - every claim it moved, and every claim the review's lens found it broke, is live there — judged at the digests it reads now, with no finding open
+     against it — or failed at the change's base already (`impl/base-verdicts!`, read off the
+     fabric's ledgers, judging nothing): what main already got wrong is not this change's to fix
+     and does not hold it;
+   - nothing is owed for it — no public function it added that the design does not account for;
+   - the newest review of the change as it is (`impl/outcome-of`, by `impl/change-key`) ran its
+     lens and left no claim the design is missing.
+
+   The same reading the implementation review routes from (`impl/read-change!`); it judges nothing,
+   so a change whose review judged it lands on that judgement, and one whose code moved since is
+   sent back to be reviewed again."
+  [project ws-id worktree design]
+  (let [chg     (impl/change worktree)
+        outcome (impl/outcome-of project (impl/change-key worktree chg))
+        ;; the claims the review's lens found broken are at stake as the change's own agenda is
+        raised  (vec (:raised outcome))
+        {:keys [tip agenda change error]} (impl/read-change! {:project project :ws-id ws-id :raised raised
+                                                              :worktree worktree :design design :change chg})]
+    (if error
+      (unreadable-fabric error)
+      (let [r0      (impl/route tip agenda {:raised raised})
+            bv      (impl/base-verdicts! {:project project :ws-id ws-id :worktree worktree :design design
+                                          :change change :redefined (:redefined agenda)}
+                                         (mapv :id (:fixer r0)) nil)
+            r       (impl/route tip agenda {:raised raised :pre (keys (:pre bv))})
+            owed    (concat (:judge r) (map :id (:fixer r)) (map :id (:agent r)) (:person r))
+            unseen  (cond
+                      (nil? outcome)                 "no review has seen the change as it is"
+                      (= :unreadable (:status outcome)) (str "the newest review outcome cannot be read ("
+                                                             (str/join ", " (:unreadable outcome))
+                                                             ") — review the change again")
+                      (not= :answered (:lens outcome)) "its review's lens answered nothing: no defect search was made"
+                      (seq (:gaps outcome))          (str "its review found claims the design is missing: "
+                                                          (str/join "; " (map :statement (:gaps outcome)))))]
+        (if (and (:clear? r) (nil? unseen))
+          (do (println (str "land:check ok · the fabric holds every claim this change put at stake ("
+                            (count (:at-stake r)) " — " (count (:pre-existing r)) " failing on main already)"
+                            " on this tree"))
+              0)
+          (do (println (str "land:check REFUSED · what this change put at stake is not clear on this tree"
+                            (when unseen (str " — " unseen))))
+              (doseq [id owed] (println (str "  " id)))
+              (println "\nHow to clear it:")
+              (println (str "  A claim the change moved is unjudged at what it reads now, broken by the\n"
+                            "  change, or owed to the design. Run bb nido:review:loop — it judges what moved,\n"
+                            "  repairs what the change broke and names what the design still owes — and land\n"
+                            "  once it is clear."))
+              1))))))
+
+(defn ^{:malli/schema [:=> [:cat :string :string] :int]}
   claims-check
-  "Refuse unless the claims this branch declares are the claims its design states — by id,
-   statement and subjects.
-
-   A third question beside the other two. Standing asks whether the design record still holds and
-   structure whether the code obeys the declaration; neither asks whether the declaration carries
-   what a round judged. A claim declared and never judged is a design nobody decided, and one judged
-   and never declared is a design that did not land — both pass the other checks untouched. A merged
-   design is asked only for the claims its parent's and child's designs state (`held-to`).
-
-   The base listing is read only when the branch declares a claim, since only then can one be new."
+  "Refuse unless the fabric, read on the tree being landed, is clear for this change: the claims
+   it put at stake are live (`implementation-check`), and — when its workstream's design was
+   envisioned on the fabric — that design still clears (`envisioned-check`). Nothing is judged
+   here: what a review judged is read back from the fabric's ledgers, traced at what it read."
   [files cwd]
   (if-let [[project worktree] (coords files cwd)]
     (let [[p ws-id] (stages/project+ws-from-cwd cwd)
-          design    (when ws-id (landing-design p ws-id))]
-     (if (:envisioned design)
-      (envisioned-check p ws-id (str worktree) design)
-     (let [held      (try {:design (when design (held-to p ws-id design))}
-                         (catch clojure.lang.ExceptionInfo e {:error (ex-message e)}))
-          judged    (judged-claims (:design held))
-          head   (design/elements project worktree)]
-      (if-let [error (:error held)]
-        (unreadable-claims error)
-       (case (:status head)
-        :undecidable
-        (unreadable-claims (:error head))
-
-        ;; not an empty declaration: a project with no canvas keeps its claims in its records
-        ;; alone, and holding them to a declaration it never had would refuse its every landing
-        :unmodelled
-        (do (println (str "land:check ok · " (design/unmodelled-line project)
-                          " — its claims live in its design records alone"))
-            0)
-
-        (let [declared (design/declared-claims head)]
-          (cond
-            (and ws-id (some-> (cws/read-ws p ws-id) standing/deactivated?))
-            (do (println "land:check ok · nido's recipe is deactivated here — no design holds its claims") 0)
-
-            (and (empty? declared) (empty? judged))
-            (do (println "land:check ok · no claim is declared or judged here") 0)
-
-            :else
-            (let [base (if (seq declared) (base-listing project worktree) {:status :unmodelled})]
-              (if (= :undecidable (:status base))
-                (unreadable-claims (:error base))
-                (let [diffs (claim-differences judged declared (design/declared-claims base))]
-                  (if (empty? diffs)
-                    (do (println (str "land:check ok · the declaration carries the "
-                                      (count judged) " claim" (when (not= 1 (count judged)) "s")
-                                      " the design states, and no claim it never judged"))
-                        0)
-                    (do (println (str "land:check REFUSED · the declared claims are not the design's"
-                                      (when-let [s (:seq design)] (str " at entry " s))))
-                        (doseq [d diffs] (println (str "  " d)))
-                        (println "\nHow to clear it:")
-                        (println (str "  A claim lives on in canvas/ as a Claim whose name is its id, whose\n"
-                                      "  docstring is its statement and whose :reads names its subjects. Declare\n"
-                                      "  what the design states — or, if the declaration is right, supersede the\n"
-                                      "  design so it states that, and have it decided again."))
-                        1))))))))))))
+          ws-id     (when (= p project) ws-id)
+          design    (when ws-id (landing-design project ws-id))]
+      (max (implementation-check project ws-id (str worktree) design)
+           (if (:envisioned design) (envisioned-check project ws-id (str worktree) design) 0)))
     0))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}

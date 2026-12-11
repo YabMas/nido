@@ -16,7 +16,7 @@
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
    [nido.platform.jj :as jj]
-   [nido.platform.launch :as launch]
+   [nido.review.implementation :as impl]
    [nido.ui.chat-change :as chat-change]
    [tasks.nido-design :as nido-design]
    [nido.boot.jobs]
@@ -27,7 +27,7 @@
 (defn- run
   "Drive the gate with both halves stubbed. `structure` defaults to nil = the cwd belongs to no
    registered project, which is what every standing-only case wants."
-  [{:keys [session? design standing structure elements base activation owed]}]
+  [{:keys [session? design standing structure activation owed fabric outcome base]}]
   (let [out (java.io.StringWriter.)]
     (binding [*out* out]
       (with-redefs [lifecycle/worktree-from-cwd (fn [g] g)
@@ -44,10 +44,16 @@
                     design/check (constantly (cond-> structure
                                                (and structure (not= :unmodelled (:status structure)))
                                                (assoc :files ["/wt/canvas/bands.clj"])))
-                    ;; `elements` is the branch's listing; `base` stands in for main's
-                    design/elements (constantly (or elements {:status :unmodelled}))]
-        (with-redefs-fn {#'land/base-listing (constantly (or base {:status :unmodelled}))}
-          (fn [] [(land/check ":cwd" "/wt") (str out)]))))))
+                    ;; `fabric` is what the change's reading answers: nothing at stake by default
+                    impl/read-change! (constantly (or fabric {:tip {:status :read :nodes [] :flags {}}
+                                                              :agenda {:claims [] :unaccounted []}}))
+                    ;; what failed at the base already, and the newest review of the change as it is
+                    impl/base-verdicts! (constantly (or base {:pre {} :regress #{} :unknown #{}}))
+                    impl/change (constantly {:base "b" :files []})
+                    impl/change-key (constantly "k")
+                    impl/outcome-of (constantly (if (contains? (or fabric {}) ::no-review) nil
+                                                    (or outcome {:lens :answered :gaps []})))]
+        [(land/check ":cwd" "/wt") (str out)]))))
 
 ;; ── Recording a landing ─────────────────────────────────────────────────────
 
@@ -326,188 +332,78 @@
     (is (str/includes? out "not-cleared") "the standing refusal")
     (is (str/includes? out "from=a.b  to=c.d") "and the structural one, in the same run")))
 
-;; ── The declared claims ─────────────────────────────────────────────────────
+;; ── The fabric, for this change ─────────────────────────────────────────────
 ;;
-;; The third question: does the declaration carry what a round judged? A claim declared and
-;; never judged, or judged and never declared, passes standing and structure untouched.
-
-(def ^:private claimed-design
-  (assoc a-design :model {:elements [{:id "canvas.a/m" :sort :module}]
-                          :claims   [{:id "one-summing-path" :about ["canvas.a/m"]
-                                      :statement "the aggregate is the only summing path"
-                                      :evidence {:by :round}}]}))
-
-(defn- claim-row [nm doc about]
-  {:id (str "canvas.claims/" nm) :name nm :sort :canvas.vocab.claim/Claim
-   :declaration (str (hash [nm doc about])) :doc doc :refs {:reads about}})
-
-(defn- listed [& rows] {:status :listed :elements (vec rows)})
+;; The third question: is what this change put at stake clear on the tree being landed? Read back
+;; from the fabric's ledgers; nothing is judged here.
 
 (def ^:private stands {:cleared? true :cleared-by 5})
 
-(defn- land-claims [over]
-  (run (merge {:session? true :design claimed-design :standing stands
-               :structure {:status :satisfied}}
-              over)))
+(defn- fabric-reading [& rows]
+  {:status :read :nodes (vec rows) :digests {}
+   :flags {:compound [] :unaccounted [] :unformed [] :unresolved []}})
 
-(deftest a-branch-declaring-its-designs-claims-lands
-  (let [[code out] (land-claims
-                    {:elements (listed (claim-row "one-summing-path"
-                                                  "the aggregate is the only\n   summing path"
-                                                  ["canvas.a/m"]))})]
+(defn- land-fabric [fabric]
+  (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+        :fabric fabric}))
+
+(deftest a-change-whose-every-claim-at-stake-is-live-lands
+  (let [[code out] (land-fabric {:tip (fabric-reading {:node "c" :kind :claim :status :live})
+                                 :agenda {:claims ["c"] :unaccounted []}})]
     (is (zero? code) out)
-    (is (str/includes? out "carries the 1 claim the design states")
-        "and a docstring wrapped across lines is the same statement")))
+    (is (str/includes? out "land:check ok · the fabric holds every claim this change put at stake (1 — 0 failing on main already)"))))
 
-(deftest a-project-with-no-canvas-lands-the-claims-its-design-states
-  ;; Its claims live in its records alone — an empty declaration would refuse every one of them.
-  (let [[code out] (land-claims {:structure {:status :unmodelled}})]
-    (is (zero? code) out)
-    (is (not (str/includes? out "REFUSED")) out)
-    (is (str/includes? out "claims live in its design records alone"))))
-
-(deftest a-claim-the-design-states-and-the-declaration-dropped-is-refused
-  (let [[code out] (land-claims {:elements (listed)})]
+(deftest a-claim-at-stake-and-unjudged-on-this-tree-is-refused
+  (let [[code out] (land-fabric {:tip (fabric-reading {:node "c" :kind :claim :status :due :root-cause true
+                                                       :why [{:because :no-valid-evidence}]})
+                                 :agenda {:claims ["c"] :unaccounted []}})]
     (is (= 1 code))
-    (is (str/includes? out "one-summing-path — the design states it, and the declaration does not"))
-    (is (str/includes? out "How to clear it"))))
+    (is (str/includes? out "REFUSED · what this change put at stake is not clear"))
+    (is (str/includes? out "bb nido:review:loop"))))
 
-(deftest a-claim-declared-and-never-judged-is-refused
-  (let [[code out] (land-claims
-                    {:elements (listed (claim-row "one-summing-path" "the aggregate is the only summing path"
-                                                  ["canvas.a/m"])
-                                       (claim-row "rounded-once" "a total is rounded once" ["canvas.a/m"]))})]
+(deftest a-public-function-the-design-does-not-account-for-is-refused
+  (let [[code out] (land-fabric {:tip (fabric-reading) :agenda {:claims [] :unaccounted ["a/stray"]}})]
     (is (= 1 code))
-    (is (str/includes? out "rounded-once — declared on this branch, and no design round judged it"))))
+    (is (str/includes? out "a/stray"))))
 
-(deftest a-claim-declared-differently-is-refused-saying-how
-  (testing "a different statement"
-    (let [[code out] (land-claims {:elements (listed (claim-row "one-summing-path" "totals are summed"
-                                                                ["canvas.a/m"]))})]
+(deftest a-claim-failing-on-main-already-does-not-hold-the-change
+  (let [failing {:node "c" :kind :claim :status :due :root-cause true
+                 :why [{:because :failed} {:because :rebutted :by ["rb"]}]}
+        fabric  {:tip (fabric-reading failing) :agenda {:claims ["c"] :unaccounted []}}]
+    (is (= 1 (first (land-fabric fabric))) "broken by the change: refused")
+    (let [[code out] (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                           :fabric fabric :base {:pre {"c" "it never did"} :regress #{} :unknown #{}}})]
+      (is (zero? code) out)
+      (is (str/includes? out "1 failing on main already")))))
+
+(deftest a-claim-the-review-s-lens-found-broken-holds-the-landing-whatever-moved
+  ;; "c" is off the digest-derived agenda; the review's lens raised it, and it stands refuted
+  (let [broken {:node "c" :kind :claim :status :due :root-cause true
+                :why [{:because :failed} {:because :rebutted :by ["rb"]}]}
+        [code out] (run {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                         :fabric {:tip (fabric-reading broken) :agenda {:claims [] :unaccounted []}}
+                         :outcome {:lens :answered :gaps [] :raised ["c"]}})]
+    (is (= 1 code) out)
+    (is (str/includes? out "  c"))))
+
+(deftest a-change-no-review-saw-or-whose-review-found-a-gap-is-refused
+  (let [fabric {:tip (fabric-reading {:node "c" :kind :claim :status :live}) :agenda {:claims ["c"] :unaccounted []}}
+        land   #(run (merge {:session? true :design a-design :standing stands :structure {:status :satisfied}
+                             :fabric fabric} %))]
+    (let [[code out] (land {:fabric (assoc fabric ::no-review true)})]
       (is (= 1 code))
-      (is (str/includes? out "declared with a statement the design does not make"))))
-  (testing "different subjects"
-    (let [[code out] (land-claims {:elements (listed (claim-row "one-summing-path"
-                                                                "the aggregate is the only summing path"
-                                                                ["canvas.a/n"]))})]
+      (is (str/includes? out "no review has seen the change as it is")))
+    (let [[code out] (land {:outcome {:lens :answered :gaps [{:statement "The board sorts runs by age."}]}})]
       (is (= 1 code))
-      (is (str/includes? out "declared about canvas.a/n; the design's is about canvas.a/m")))))
+      (is (str/includes? out "The board sorts runs by age.")))
+    (let [[code out] (land {:outcome {:lens :silent :gaps []}})]
+      (is (= 1 code))
+      (is (str/includes? out "no defect search was made")))))
 
-(deftest a-merged-design-is-held-to-the-claims-its-two-designs-state
-  ;; A merged design writes out its whole combination, claims it only carries from a baseline
-  ;; included, and holding it to everything it states refused every landing after a merge.
-  (let [claim  (fn [id] {:id id :about ["canvas.a/m"] :statement (str id " holds") :evidence {:by :round}})
-        parent {:format :design :strata [] :seq 7 :model {:elements [] :claims [(claim "parent-claim")]}}
-        child  {:format :design :strata [] :seq 3 :model {:elements [] :claims [(claim "child-claim")]}}
-        merged (assoc a-design :seq 8 :supersedes {:seq 7} :merges {:ws-id "ws-child" :design {:seq 3}}
-                      :model {:elements [{:id "canvas.a/m" :sort :module}]
-                              :claims   [(claim "parent-claim") (claim "child-claim")
-                                         (claim "carried-from-baseline")]})
-        land   (fn [& rows] (run {:session? true :design merged :standing stands
-                                  :structure {:status :satisfied} :elements (apply listed rows)}))]
-    (with-redefs [cws/entry-at-seq (fn [_ ws-id n] (get {["ws-1" 7] parent ["ws-child" 3] child} [ws-id n]))]
-      (let [[code out] (land (claim-row "parent-claim" "parent-claim holds" ["canvas.a/m"])
-                             (claim-row "child-claim" "child-claim holds" ["canvas.a/m"]))]
-        (is (zero? code) out)
-        (is (str/includes? out "carries the 2 claims the design states")
-            "a claim carried from the baseline is not one it is held to"))
-      (let [[code out] (land (claim-row "parent-claim" "parent-claim holds" ["canvas.a/m"]))]
-        (is (= 1 code))
-        (is (str/includes? out "child-claim — the design states it, and the declaration does not")
-            "but a claim its child's design states still is")))
-    (with-redefs [cws/entry-at-seq (fn [_ ws-id n] (get {["ws-1" 7] parent} [ws-id n]))]
-      (let [[code out] (land (claim-row "parent-claim" "parent-claim holds" ["canvas.a/m"]))]
-        (is (= 2 code))
-        (is (str/includes? out "child design it merges at entry 3 on ws-child could not be read")
-            "a design it cites that cannot be read refuses, rather than holding it to fewer claims")))))
-
-(deftest a-claim-carried-unchanged-from-main-is-another-designs
-  (let [earlier (claim-row "an-earlier-claim" "landed with some other design" ["canvas.a/m"])
-        [code out] (run {:session? true :design a-design :standing stands
-                         :structure {:status :satisfied}
-                         :elements (listed earlier) :base (listed earlier)})]
-    (is (zero? code) out))
-  (let [[code out] (run {:session? true :design a-design :standing stands
-                         :structure {:status :satisfied}
-                         :elements (listed (claim-row "an-earlier-claim" "restated here" ["canvas.a/m"]))
-                         :base (listed (claim-row "an-earlier-claim" "landed with some other design"
-                                                  ["canvas.a/m"]))})]
-    (is (= 1 code) "but changing it on this branch makes it this branch's, and no round judged that")
-    (is (str/includes? out "an-earlier-claim — declared on this branch"))))
-
-(deftest mains-declaration-is-read-by-the-fukan-the-worktree-runs
-  ;; Unstubbed down to fukan's command. A `:cmd` that answers only where the project's deps.edn
-  ;; resolves its `:fukan` alias, and only over main's declaration, stands in for fukan.
-  (let [wt      (fs/create-temp-dir)
-        row     (claim-row "an-earlier-claim" "landed with some other design" ["canvas.a/m"])
-        fukan   ["sh" "-c" (str "test -f deps.edn && grep -q as-on-main canvas/claims.clj"
-                                " || { echo ':fukan alias not found' >&2; exit 1; }\n"
-                                "cat <<'EOF'\n" (pr-str {:elements [row]}) "\nEOF")]
-        at-main {["file" "list" "-r" "fork_point(main | @)"]                     "deps.edn\ncanvas/claims.clj\nsrc/a.clj\n"
-                 ["file" "show" "-r" "fork_point(main | @)" "canvas/claims.clj"] ";; as-on-main"}]
-    (doseq [[p content] {"deps.edn" "{:aliases {:fukan {:extra-paths [\".\"]}}}"
-                         "canvas/claims.clj" ";; as-on-branch"
-                         "src/a.clj" "(ns a)"}]
-      (fs/create-dirs (fs/parent (fs/path wt p)))
-      (spit (str (fs/path wt p)) content))
-    (try
-      (with-redefs [project/get-project (constantly {:design {:cmd fukan}})
-                    jj/jj! (fn [_ & args]
-                             (if-let [out (get at-main (vec args))] {:exit 0 :out out} {:exit 1 :out ""}))
-                    launch/sh! (let [sh! launch/sh!]
-                                 (fn [opts & argv]
-                                   (if (= "jj" (first argv))
-                                     (if-let [out (get at-main (vec (rest argv)))] {:exit 0 :out out :err ""} {:exit 1 :out "" :err ""})
-                                     (apply sh! opts argv))))]
-        (is (= {:status :listed :elements [row]} (#'land/base-listing :nido (str wt)))))
-      (testing "and deleting what was read deletes none of the worktree it was linked from"
-        (is (= ";; as-on-branch" (slurp (str (fs/path wt "canvas/claims.clj")))))
-        (is (fs/exists? (fs/path wt "deps.edn")))
-        (is (fs/exists? (fs/path wt "src/a.clj"))))
-      (finally (fs/delete-tree wt)))))
-
-;; A real jj repo: the branch forks while main declares a claim one way, then main rewords it in
-;; a later landing. The branch carries the claim as it was at the fork, which it never changed.
-(deftest the-base-is-where-the-branch-left-main-not-mains-tip
-  (let [root (fs/create-temp-dir {:prefix "land-base-test"})
-        wt   (str (fs/path root "wt"))
-        jj!  (fn [& args]
-               (let [{:keys [exit err out]} (apply babashka.process/shell
-                                                   {:dir wt :out :string :err :string :continue true}
-                                                   "jj" args)]
-                 (when-not (zero? exit) (throw (ex-info (str "jj " (str/join " " args) ": " err) {})))
-                 (str/trim out)))
-        claim (fn [text] (spit (str (fs/path wt "canvas/claims.clj")) text))]
-    (try
-      (babashka.process/shell {:dir (str root) :out :string :err :string} "jj" "git" "init" wt)
-      (fs/create-dirs (fs/path wt "canvas"))
-      (claim ";; as-at-the-fork")
-      (jj! "describe" "-m" "base")
-      (jj! "bookmark" "create" "main" "-r" "@")
-      (jj! "new" "-m" "the branch")
-      (spit (str (fs/path wt "branch.txt")) "work")
-      (let [branch (jj! "log" "--no-graph" "-r" "@" "-T" "change_id")]
-        (jj! "new" "main" "-m" "a later landing rewords the claim")
-        (claim ";; as-main-reworded-it")
-        (jj! "bookmark" "set" "main" "-r" "@")
-        (jj! "edit" branch))
-      (with-redefs [design/design-of (constantly {:spec-dirs ["canvas"]})
-                    design/elements  (fn [_ dir] {:status :listed
-                                                  :elements [(slurp (str (fs/path dir "canvas/claims.clj")))]})]
-        (is (= {:status :listed :elements [";; as-at-the-fork"]} (#'land/base-listing :nido wt))
-            "a claim main changed after the fork is main's, not this branch's"))
-      (finally (fs/delete-tree root)))))
-
-(deftest a-declaration-nobody-could-read-refuses-rather-than-waving-through
-  (let [[code out] (land-claims {:elements {:status :undecidable :error "extraction could not read src/x.clj"}})]
+(deftest a-fabric-nobody-could-read-refuses-rather-than-waving-through
+  (let [[code out] (land-fabric {:error "the liveness reading did not finish within 300s"})]
     (is (= 2 code))
-    (is (str/includes? out "could not be read: extraction could not read src/x.clj")))
-  (let [[code out] (land-claims {:elements (listed (claim-row "one-summing-path"
-                                                              "the aggregate is the only summing path"
-                                                              ["canvas.a/m"]))
-                                 :base {:status :undecidable :error "main names no revision"}})]
-    (is (= 2 code) "a base nobody could read cannot say which declared claims are this branch's")
-    (is (str/includes? out "main names no revision"))))
+    (is (str/includes? out "could not be read on this tree: the liveness reading did not finish"))))
 
 (deftest a-slice-that-may-not-land-is-refused-before-the-push
   (with-redefs [cws/read-ws (fn [_ id] {:id id :entries []})

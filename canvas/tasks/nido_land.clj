@@ -24,15 +24,13 @@
     "The landing gate: every question, and a refusal from any is a refusal."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation claims-check
-    "Whether the claims this branch declares are the claims its cleared design states — by id,
-     statement and subjects. A difference is a refusal naming it, because a declared claim no
-     round judged, or a judged claim the declaration dropped, is a design that did not land. A claim
-     carried unchanged from main is another design's, and an id main gave two Claims carries neither.
-     A claim id two Claims declare, or a declaration nobody could read, refuses. A project with no
-     canvas keeps its claims in its records alone, so there is nothing to hold them to. A merged
-     design writes out its whole combination, so it is asked only for the claims its parent's design
-     and its child's design state, never for one it only carries from a baseline."
-    {:signature [:=> [:catn [:cwd :string]] :int]})
+    "Whether the fabric, read on the tree being landed, is clear for this change: every claim the
+     change put at stake — its code or its text moved since it left main — is live there, judged at
+     what it reads now with no finding open against it, and no public function it added goes
+     unaccounted for; and, when its workstream's design was envisioned on the fabric, that design
+     still clears. It judges nothing: what a review judged is read back from the fabric's ledgers.
+     A reading that cannot be had refuses."
+    {:signature [:=> [:catn [:files :string] [:cwd :string]] :int]})
   (Operation cmd
     "bb entry point: exits non-zero on a refusal, so a recipe that runs it before"
     {:signature [:=> [:catn [:args [:* :any]]] :any]})

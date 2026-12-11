@@ -19,8 +19,8 @@
   "Every claim in a current-era record states exactly one evidence kind — judged by a round, covered by named tests, or checked by a named law — so how many of a design's claims rest on a round is a count over the ledger alone."
   {:evidence "round" :owner report-model :reads [report-model] :kind "guarantee" :source "judged"})
 
-(Claim declared-claims-land-with-the-design
-  "In a project that declares a design, a current-era design's claims are declared in the canvas it lands with, as Claim instances carrying the same ids, statements and subjects. The landing check holds a branch to its cleared design both ways: every claim the design states is declared with that statement and those subjects, wherever the declaration came from, and every Claim new or changed since main is one the design states; a Claim carried unchanged from main is an earlier landing's and is asked of no later design. "
+(Claim landing-holds-what-the-change-put-at-stake
+  "The landing check reads the fabric on the tree being landed and refuses unless every claim the change put at stake — what it moved, and what its review's lens found it broke — is live there or failed at the change's base already, nothing is owed to the judge, the fixer or the workstream's agent, and the newest review of the change as it is ran its lens and found no claim the design is missing; a reading it cannot have refuses. It judges nothing. An assumption the person has not yet accepted is theirs to answer, and does not hold the landing."
   {:evidence "round" :owner nido-land :reads [nido-land] :kind "guarantee" :source "judged"})
 
 (Claim older-eras-stay-readable
