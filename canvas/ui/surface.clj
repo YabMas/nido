@@ -346,6 +346,43 @@
    so its title labels it. The slots — trigger, body, footer — are render functions each handed
    the attrs its part must spread; which control closed it is its one signal, `returned`.")
 
+(Module ui-components-drain
+  "A drain as the person operates it, as four functions over the value `View` reads a drain as:
+   `index`, the open drains one row each; `start-form`, the start of a drain; `tab`, one tab of a
+   drain's page under the header every tab carries; and `signals`, the page state those tabs read.
+
+   HIDES how a drain is laid out — the index's columns, the header, the Needs-you cards, the
+   progress figures and burndown, the slices board, coverage by area, the recipe as a document
+   and the activity ledger — and which page signals hold a tab's folds, filter, selection,
+   confirms and typed reasons, so the poll's morph never resets them. Written in the control
+   set and `ui-components-state`'s drain marks.
+
+   Every link and request it draws is its caller's router's, given an action and its params — a
+   drain's page and a workstream's page as URLs, an act on a drain and the start as whole
+   requests, so it spells no request itself — and the catalog renders it posting nowhere while
+   the dashboard renders it posting to its routes. The element a poll patches, and its id, is
+   the page's. It belongs to no stratum yet: it is a page's composition moved out of `ui-views` so
+   the catalog can show it, reads a clock for how long ago a thing happened, and is not a block
+   value — so it stands with `ui-views`, outside the levels, until its own level is read."
+  (Operation index
+    "The drains index: one row per open drain linking to its page — its progress as a meter, its
+     census as a sparkline, its slices in flight, its exempt figure and the decisions it owes the
+     person — a project whose drains could not be read, with why, and what an act was refused for."
+    {:signature [:=> [:catn [:drains [:vector :map]] [:router fn?] [:notice [:maybe :string]]] :any]})
+  (Operation start-form
+    "The person's start of a drain: its project unless the scope names one, its exit criterion,
+     and what established the pattern — a concluded Establish workstream or a landed commit."
+    {:signature [:=> [:catn [:router fn?] [:ctx :map] [:open? :boolean] [:established [:sequential :map]]] :any]})
+  (Operation tab
+    "One tab of a drain's page under its header: Overview (needs you, progress, the slices board,
+     misfits and residue), Coverage (sites by area), Recipe (the recipe as a document, its versions
+     and proposals) or Activity (its ledger in time order), and what an act was refused for."
+    {:signature [:=> [:catn [:drain :map] [:tab :keyword] [:router fn?] [:notice [:maybe :string]]] :any]})
+  (Operation signals
+    "The page signals a drain's tab holds its folds, filter, selection, confirms and typed reasons
+     in, as a JSON object a page seeds only where it lacks one."
+    {:signature [:=> [:catn [:drain :map]] :string]}))
+
 (Module ui-views
   "The dashboard's pages and fragments, and the twenty per-kind cards a ledger record reads as.
 
@@ -518,35 +555,27 @@
   (Operation not-found-page "The 404."
     {:signature [:=> [:catn] :any] :delegates [shell]})
   (Operation drains-fragment
-    "The drains index, patched by the poll: one row per open drain — its exit criterion, its
-     progress as a meter of drained out of its start, its census as a sparkline, its slices in
-     flight and how many decisions it owes the person — each linking to the drain's own page, and
-     a project whose drains could not be read, with why."
+    "The drains index the poll patches, routed to the dashboard's drain routes."
     {:signature [:=> [:catn [:drains [:vector :map]] [:notice [:? [:maybe :string]]]
-                 [:scope [:? [:maybe :string]]]] :string]})
+                 [:scope [:? [:maybe :string]]]] :string]
+     :delegates [index]})
   (Operation drains-page
     "The Structure slice's Drain tab: the drains index, and below it, folded while any drain is
      open, the start of a drain, whose workstream source is a choice among the focused project's
      established Establish workstreams."
     {:signature [:=> [:catn [:ctx :map] [:drains [:vector :map]] [:established [:vector :map]]] :any]
-     :delegates [shell drains-fragment]})
+     :delegates [shell drains-fragment start-form]})
   (Operation drain-fragment
-    "One tab of one drain's page, patched by the poll: Overview (needs you, progress, the slices
-     board, misfits and residue), Coverage (sites by area), Recipe (the recipe as a document, its
-     versions and proposals) or Activity (its ledger in time order) — and what an act was refused
-     for. Every act it renders posts for this drain and tab, and is answered with this fragment."
-    {:signature [:=> [:catn [:drain :map] [:tab :keyword] [:notice [:? [:maybe :string]]]] :string]})
-  (Operation drain-signals
-    "The page signals a drain's fragment holds its folds, filter, selection, confirms and typed
-     reasons in, as a JSON object: declared on the page's chrome, and sent beside every fragment
-     the poll or an act answers, each time seeded only where the page lacks one."
-    {:signature [:=> [:catn [:drain :map]] :string]})
+    "One tab of one drain's page the poll patches, routed to the dashboard's drain routes. Every
+     act it renders posts for this drain and tab, and is answered with this fragment."
+    {:signature [:=> [:catn [:drain :map] [:tab :keyword] [:notice [:? [:maybe :string]]]] :string]
+     :delegates [tab]})
   (Operation drain-page
     "One drain's page: its header — the exit criterion, what established it, when it was
      chartered, its recipe version, its phase steps and its next move — the tabs, and the tab the
      URL names, with the page signals its folds, filter and typed text are held in."
     {:signature [:=> [:catn [:ctx :map] [:drain [:maybe :map]] [:tab :keyword]] :any]
-     :delegates [shell drain-fragment drain-signals]}))
+     :delegates [shell drain-fragment signals]}))
 
 (Module ui-server
   "The dashboard's HTTP surface.

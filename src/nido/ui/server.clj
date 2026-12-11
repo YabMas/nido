@@ -27,6 +27,7 @@
             [nido.ui.structure :as structure]
             [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
+            [nido.ui.components.drain :as drain]
             [nido.ui.views :as views]
             [nido.ui.view-state :as view-state]
             [nido.coordinator.work :as work]
@@ -47,7 +48,7 @@
   [project ws-id tab notice]
   (if-let [d (work/drain project ws-id)]
     (str (wire/patch-elements-event (views/drain-fragment d tab notice))
-         (wire/patch-signals-event (views/drain-signals d) {:only-if-missing? true}))
+         (wire/patch-signals-event (drain/signals d) {:only-if-missing? true}))
     (wire/patch-elements-event
      "<div id=\"drain-tab\"><p class=\"meta\">No drain here: it is no drain, or it could not be read.</p></div>")))
 

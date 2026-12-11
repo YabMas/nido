@@ -29,7 +29,8 @@
 
 (def ^:private component-namespaces
   ['nido.ui.components.state 'nido.ui.components.row 'nido.ui.components.ask
-   'nido.ui.components.chat 'nido.ui.components.dialog 'nido.ui.components.control])
+   'nido.ui.components.chat 'nido.ui.components.dialog 'nido.ui.components.control
+   'nido.ui.components.drain])
 
 (def ^:private not-a-block
   "Public vars of a component namespace that are not something to render: the control set's
@@ -76,9 +77,11 @@
     (into (set (map #(str "#" (second %)) (re-seq #"\sid=\"([^\"]+)\"" html)))
           (mapcat (fn [v]
                     (if (str/starts-with? v "{&quot;")
-                      (for [[scope ids] (json/parse-string (str/replace v "&quot;" "\""))
-                            [id _] ids]
-                        (str "$" scope "." id))
+                      ;; a block's seed nests its signals under scope and instance; a page's
+                      ;; signals, such as a drain tab's, are flat names
+                      (for [[k ids] (json/parse-string (str/replace v "&quot;" "\""))
+                            n (if (map? ids) (map #(str k "." (key %)) ids) [k])]
+                        (str "$" n))
                       (map #(str "$" (second %)) (re-seq #"(?:\{|, )(\w+): " v)))))
           signal-values)))
 

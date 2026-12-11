@@ -19,6 +19,7 @@
             [nido.ui.components.chat :as chat]
             [nido.ui.components.control :as c]
             [nido.ui.components.dialog :as dialog]
+            [nido.ui.components.drain :as drain]
             [nido.ui.components.row :as row]
             [nido.ui.components.state :as state]))
 
@@ -470,6 +471,186 @@
                              (c/icon-button {:label "Attach a file"} "+"))}]}])
 
 ;; ---------------------------------------------------------------------------
+;; Drains
+;;
+;; Two drains, as nido.coordinator.view.drains reads them: one just chartered, its first recipe
+;; awaiting the person, and one draining under recipe v3 — a slice cleared and awaiting Land, a
+;; slice still building, an exempt site, and a newer recipe proposed. Their times are days old,
+;; so every "… ago" a scene shows reads the same on every render.
+
+(def ^:private drain-recipe
+  {:steps           ["move each caller onto with-conn" "delete the wrap-conn call"]
+   :ready-gates     ["bb test green" "review converged"]
+   :standing-orders ["keep each slice to one area"]
+   :counter         {:command "bb countdown wrap-conn"}})
+
+(def ^:private drain-recipe-diff
+  [[:steps [[:add "move each caller onto with-conn"] [:add "delete the wrap-conn call"]]]
+   [:ready-gates [[:add "bb test green"] [:add "review converged"]]]
+   [:standing-orders [[:add "keep each slice to one area"]]]
+   [:counter [[:add "command: bb countdown wrap-conn"]]]])
+
+(def ^:private chartered-drain
+  (let [proposal {:seq 2 :reason "first cut" :at "2026-12-04T09:20:00Z"
+                  :counts {:steps {:add 2 :del 0} :ready-gates {:add 2 :del 0}
+                           :standing-orders {:add 1 :del 0} :counter {:add 1 :del 0}}
+                  :diff drain-recipe-diff}]
+    {:project "brian" :ws-id "ws-20261204-f6b571" :position :recipe-proposed :closed? false
+     :charter {:exit "no handler opens its own connection"
+               :established-by {:ws-id "ws-20261201-e57ab1"} :at "2026-12-04T09:15:00Z"}
+     :steps {:current :chartered} :mode {:mode :supervised} :version nil :recipe nil
+     :next {:owner :person :why "1 decision owed you"}
+     :needs [(assoc proposal :kind :proposal)]
+     :proposals [(-> proposal (dissoc :counts) (assoc :recipe drain-recipe :standing :pending))]
+     :recipes [] :readings [] :marks [] :start nil :census nil :progress nil
+     :sites [] :slices [] :plans [] :misfits [] :residue [] :escalations []
+     :tally {:exempt :not-reported :residue 0 :in-slice 0 :landed 0 :planned 0 :untouched 0 :total 0}
+     :poll {:at "2026-12-04T10:00:00Z" :outcome {:unchanged 1}}
+     :entries [{:seq 1 :at "2026-12-04T09:15:00Z" :kind :drain :by :person
+                :summary "Drain chartered: no handler opens its own connection"}
+               {:seq 2 :at "2026-12-04T09:20:00Z" :kind :recipe-proposed :by :coordinator
+                :summary "Recipe proposed: first cut"}]}))
+
+(def ^:private draining-drain
+  (let [passed  {:status :converged :findings-remaining 0 :remaining-parked 0 :passed? true}
+        gates   (:ready-gates drain-recipe)
+        cleared {:rests-landed? true :review passed :cleared? true :gates gates}
+        newer   (update drain-recipe :ready-gates conj "lint clean")
+        newer-diff [[:steps [[:same "move each caller onto with-conn"] [:same "delete the wrap-conn call"]]]
+                    [:ready-gates [[:same "bb test green"] [:same "review converged"] [:add "lint clean"]]]
+                    [:standing-orders [[:same "keep each slice to one area"]]]
+                    [:counter [[:same "command: bb countdown wrap-conn"]]]]
+        ledger  "ws-20261206-e116fc"
+        invoice "ws-20261207-2b531f"]
+    {:project "brian" :ws-id "ws-20261201-9d89ff" :position :recipe-proposed :closed? false
+     :charter {:exit "wrap-conn deleted" :established-by {:commit "abcdef1"} :at "2026-12-01T08:00:00Z"}
+     :steps {:current :draining} :mode {:mode :supervised} :version 3 :recipe drain-recipe
+     :next {:owner :person :why "2 decisions owed you"}
+     :needs [{:kind :proposal :seq 11 :reason "count generated code apart" :at "2026-12-08T16:40:00Z"
+              :counts {:steps {:add 0 :del 0} :ready-gates {:add 1 :del 0}
+                       :standing-orders {:add 0 :del 0} :counter {:add 0 :del 0}}
+              :diff newer-diff}
+             {:kind :land :ws-id ledger :checks cleared :sites ["brian.billing.ledger"] :pr nil :residue []}]
+     :proposals [{:seq 2 :reason "first cut" :at "2026-12-01T08:10:00Z" :recipe drain-recipe :standing :approved}
+                 {:seq 11 :reason "count generated code apart" :at "2026-12-08T16:40:00Z" :recipe newer
+                  :standing :pending :diff newer-diff}]
+     :recipes [{:seq 3 :at "2026-12-01T09:00:00Z" :proposal 2 :reason "first cut" :recipe drain-recipe
+                :diff drain-recipe-diff}]
+     :readings [{:seq 4 :at "2026-12-02T10:00:00Z" :remaining 14 :recipe 3 :exempt nil}
+                {:seq 5 :at "2026-12-04T10:00:00Z" :remaining 12 :recipe 3 :exempt nil}
+                {:seq 7 :at "2026-12-06T10:00:00Z" :remaining 12 :recipe 3 :exempt 1}
+                {:seq 9 :at "2026-12-08T10:00:00Z" :remaining 9 :recipe 3 :exempt 1}]
+     :marks [{:kind :recipe :at "2026-12-01T09:00:00Z" :seq 3}]
+     :start {:seq 4 :at "2026-12-02T10:00:00Z" :remaining 14}
+     :census {:seq 9 :remaining 9 :at "2026-12-08T10:00:00Z"
+              :groups [{:group "brian.billing.invoice" :n 4} {:group "brian.billing.ledger" :n 1}
+                       {:group "brian.ui.report" :n 4}]
+              :exempt [{:site "brian.gen.schema" :why "generated code"}]}
+     :progress {:exempt 1 :untouched 4 :rose? false :remaining 9 :drained 5 :start 14 :since-start -5
+                :rise 0 :since-previous -3 :in-flight 5}
+     :sites [{:site "brian.billing.invoice" :area "brian.billing" :n 4 :status :in-slice
+              :by {:plans [8] :slices [invoice] :residue []}}
+             {:site "brian.billing.ledger" :area "brian.billing" :n 1 :status :in-slice
+              :by {:plans [6] :slices [ledger] :residue []}}
+             {:site "brian.ui.report" :area "brian.ui" :n 4 :status :untouched
+              :by {:plans [] :slices [] :residue []}}
+             {:site "brian.gen.schema" :area "brian.gen" :n 0 :status :exempt
+              :by {:plans [] :slices [] :residue []} :why "generated code"}]
+     :slices [{:ws-id ledger :column :awaiting-land :position :slice-cleared :version 3 :plan 6
+               :sites ["brian.billing.ledger"] :started-at "2026-12-06T11:00:00Z" :doing nil
+               :landing? false :misfits 0 :checks cleared :cleared? true :unlandable nil
+               :review passed :rests-on [] :landed-at nil :pr nil :residue []}
+              {:ws-id invoice :column :building :position :slice-started :version 3 :plan 8
+               :sites ["brian.billing.invoice"] :started-at "2026-12-07T11:00:00Z" :doing nil
+               :landing? false :misfits 0 :cleared? false :review nil :rests-on [] :landed-at nil
+               :pr nil :residue []
+               :checks {:rests-landed? false :review nil :cleared? false :gates gates}
+               :unlandable {:reason :not-ready
+                            :message (str invoice " has not passed its newest review under recipe"
+                                          " version 3, the version it runs under")}}]
+     :plans [{:seq 6 :sites ["brian.billing.ledger"] :rests-on [] :start :after-landing :state :started
+              :slice ledger}
+             {:seq 8 :sites ["brian.billing.invoice"] :rests-on [] :start :after-landing :state :started
+              :slice invoice}]
+     :misfits [] :residue [] :escalations []
+     :tally {:exempt 1 :residue 0 :in-slice 2 :landed 0 :planned 0 :untouched 1 :total 4}
+     :poll {:at "2026-12-08T10:00:00Z" :outcome {:unchanged 3}}
+     :entries [{:seq 1 :at "2026-12-01T08:00:00Z" :kind :drain :by :person :summary "Drain chartered: wrap-conn deleted"}
+               {:seq 2 :at "2026-12-01T08:10:00Z" :kind :recipe-proposed :by :coordinator :summary "Recipe proposed: first cut"}
+               {:seq 3 :at "2026-12-01T09:00:00Z" :kind :recipe :by :person :summary "Recipe approved (proposal 2)"}
+               {:seq 4 :at "2026-12-02T10:00:00Z" :kind :census :by :nido :summary "Census: 14 remaining"}
+               {:seq 6 :at "2026-12-05T09:00:00Z" :kind :slice-planned :by :coordinator :summary "Slice planned: brian.billing.ledger"}
+               {:seq 9 :at "2026-12-08T10:00:00Z" :kind :census :by :nido :summary "Census: 9 remaining"}
+               {:seq 10 :at "2026-12-08T15:00:00Z" :kind :slice-cleared :by :coordinator :summary (str "Slice cleared: " ledger)}
+               {:seq 11 :at "2026-12-08T16:40:00Z" :kind :recipe-proposed :by :coordinator
+                :summary "Recipe proposed: count generated code apart"}]}))
+
+(defn- drain-router
+  "A drain's router that goes nowhere: a link to the catalog's dead end, and an act a request
+   posting there — the drain component asks its router for an act's whole request."
+  [action params]
+  (let [url (nowhere-router action params)]
+    (if (#{:drain-act :drain-start} action) (str "@post('" url "')") url)))
+
+(defn- drain-tab-scene [title note d tab & [notice]]
+  {:title title :note note :render #(drain/tab d tab drain-router notice)})
+
+(defn- drain-scenes []
+  [{:name "signals"
+    :note "The page state a drain's tabs read — folds, the coverage filter and text, the selected
+           slice, confirms and typed reasons — as the JSON the page seeds outside the polled tab,
+           only where missing. First in this group, so the tab scenes below it read live signals."
+    :scenes [{:title "both sample drains' signals, seeded here"
+              :note "Seeded for both drains, so every fold and confirm below works on this page."
+              :render #(list [:div {:hidden true "data-signals__ifmissing" (drain/signals chartered-drain)}]
+                             [:div {:hidden true "data-signals__ifmissing" (drain/signals draining-drain)}]
+                             [:pre.mono (drain/signals draining-drain)])}]}
+   {:name "index"
+    :note "The Structure slice's Drain tab: one row per open drain, linking to its page — progress
+           as a meter, the census as a sparkline, slices in flight, the exempt figure and the
+           decisions it owes the person."
+    :scenes [{:title "a chartered drain, and one draining"
+              :note "The chartered drain has no census yet, and says so rather than drawing an
+                     empty meter; its exempt figure is not reported, never zero."
+              :render #(drain/index [chartered-drain draining-drain] drain-router nil)}
+             {:title "a project that could not be read, and a refused act"
+              :render #(drain/index [draining-drain {:project "nido" :unreadable "the ledger is gone"}]
+                                    drain-router "the drain could not be started: no exit criterion")}
+             {:title "none open"
+              :render #(drain/index [] drain-router nil)}]}
+   {:name "start-form"
+    :note "The person's start of a drain, below the index: its exit criterion, and what established
+           the pattern — an Establish workstream that concluded, or a landed commit."
+    :scenes [{:title "open, unscoped, no Establish concluded yet"
+              :note "Open because no drain is; the project is chosen here."
+              :render #(drain/start-form drain-router {:scope "all" :projects [["brian" "brian"] ["nido" "nido"]]}
+                                         true [])}
+             {:title "folded, scoped, with an Establish workstream to choose"
+              :render #(drain/start-form drain-router {:scope "brian"} false
+                                         [{:ws-id "ws-20261201-e57ab1" :candidate "handlers take a connection"}])}]}
+   {:name "tab"
+    :note "One tab of a drain's page, under the header every tab carries: the exit criterion, what
+           established it, the phase steps, the mode with its switch, the next move and the tabs."
+    :scenes [(drain-tab-scene "overview, a recipe to approve and a slice to land"
+                              "Needs you leads while a decision is owed: here a newer recipe's
+                               proposal and a cleared slice. Land is primary only on the cleared
+                               slice; the building one says why it cannot land."
+                              draining-drain :overview)
+             (drain-tab-scene "overview, chartered and awaiting its first recipe"
+                              "No census yet, so no progress; the proposal is the one move."
+                              chartered-drain :overview)
+             (drain-tab-scene "coverage"
+                              "Sites by area, each in its status's hue; exempt is its own status
+                               with its why, never folded into a count."
+                              draining-drain :coverage)
+             (drain-tab-scene "recipe" "The recipe as a document, its versions and its proposals."
+                              draining-drain :recipe)
+             (drain-tab-scene "activity" "The drain's ledger in time order, each entry by who wrote it."
+                              draining-drain :activity)
+             (drain-tab-scene "an act refused" "What an act was refused for, under the header."
+                              draining-drain :overview "Land refused: the slice has not passed its review")]}])
+
+;; ---------------------------------------------------------------------------
 ;; The registry
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
@@ -507,6 +688,10 @@
            choices and the answered-markers work exactly as they do on a real gate; the buttons
            post to a dead end."
     :blocks [(registered "card" ask/card) (registered "bar" ask/bar)]}
+   {:id "drain" :title "Drains"
+    :note "A drain as the person operates it: the index of open drains, the start of one, and a
+           drain's page one tab at a time, over two sample drains. Every act posts to a dead end."
+    :blocks (drain-scenes)}
    {:id "dialog" :title "Dialog"
     :note "A native dialog the platform opens, focuses and closes. Open one and press Escape."
     :blocks [(registered "dialog" dialog/dialog)]}])
