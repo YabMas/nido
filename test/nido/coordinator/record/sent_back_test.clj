@@ -3,14 +3,17 @@
    guarded writer appends, in one core commit with the asks it supersedes and the grant it read;
    it restarts the trail, so the position leaves the landing rungs until a review after it passes."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.pipeline :as p]
    [nido.coordinator.lane.reentry :as reentry]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.work.core :as wcore]
    [nido.platform.core :as core]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -50,7 +53,7 @@
 
 (defn- add! [id kind record]
   (case kind
-    :design-decision (ws/append-decision! :brian id (pr-str record))
+    :design-decision (ws/append-entry! :brian id {:kind :design-decision} (pr-str record))
     :design-cleared  (ws/append-entry-at! :brian id (latest id) {:kind kind} (pr-str record))
     (ws/append-entry! :brian id {:kind kind} (pr-str record)))
   (latest id))

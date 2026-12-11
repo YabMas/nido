@@ -1,5 +1,6 @@
 (ns nido.coordinator.work-test
   (:require
+   [nido.test.old-records :as old-records]
    [nido.test.fake-core :as fake-core]
    [nido.test.units :as units]
    [nido.coordinator.record.history :as history]
@@ -7,7 +8,7 @@
  [babashka.fs :as fs]
    [clojure.set :as set]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.core.client :as client]
    [nido.platform.core :as core]
    [nido.platform.config]
@@ -39,6 +40,8 @@
    [nido.coordinator.work.core]
    [nido.core.buffer]
    [tasks.nido-workstream]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- one-off!
   "A ref-less workstream born a one-off: its ledger holds the :scratch birth entry the
@@ -690,7 +693,7 @@
   []
   (let [w  (workstream/create! :brian {:external-refs []})
         id (:id w)
-        add (fn [kind r] (if (= :design-decision kind) (workstream/append-decision! :brian id (pr-str r)) (workstream/append-entry! :brian id {:kind kind} (pr-str r)))
+        add (fn [kind r] (if (= :design-decision kind) (workstream/append-entry! :brian id {:kind :design-decision} (pr-str r)) (workstream/append-entry! :brian id {:kind kind} (pr-str r)))
               (count (:entries (workstream/read-ws :brian id))))]
     (add :intent {:format :intent :goal "g" :done-when ["d"]})
     (let [b (add :baseline decided-baseline)
@@ -2914,7 +2917,7 @@
    Returns [ws-id baseline-seq design-seq verdict-seq]."
   []
   (let [[id b d _] (decided-design)
-        add (fn [kind r] (if (= :design-decision kind) (workstream/append-decision! :brian id (pr-str r)) (workstream/append-entry! :brian id {:kind kind} (pr-str r)))
+        add (fn [kind r] (if (= :design-decision kind) (workstream/append-entry! :brian id {:kind :design-decision} (pr-str r)) (workstream/append-entry! :brian id {:kind kind} (pr-str r)))
               (count (:entries (workstream/read-ws :brian id))))]
     (workstream/append-entry-at! :brian id (count (:entries (workstream/read-ws :brian id)))
                                  {:kind :design-cleared}
@@ -2943,16 +2946,13 @@
 (deftest a-superseding-design-answers-the-verdict
   (with-tmp
     (fn [_]
-      (let [[id b d _] (invalidated)]
+      (let [[id _ d _] (invalidated)]
         (workstream/append-entry!
          :brian id {:kind :design}
-         (pr-str {:format :design :strata [] :summary "one totalling seam" :shape "sh"
-                  :model {:elements [{:id "m" :sort :module}]
-                          :claims [{:id "one-path" :about ["m"] :statement "one path"
-                                    :falsified-by "a second path" :evidence {:by :round}}]}
-                  :standing {:relation :conforms}
-                  :baseline {:seq b :relation :within} :intent {:seq 1}
-                  :supersedes {:seq d :why "the renderer sums independently"} :effort :S}))
+         (pr-str {:format :design :envisioned true :intent {:seq 1} :summary "one totalling seam"
+                  :scope ["m"] :serves {"m" [1]}
+                  :argue [{:element "m" :part 1 :premises ["one-path"] :because "one path agrees"}]
+                  :supersedes {:seq d :why "the renderer sums independently"}}))
         (let [pos (pipeline/of :brian id)]
           (is (= :designed (:at pos)) "the verdict is answered by the design that replaced it")
           (is (= :decide-design (:stage (:next pos))) "which its own round decides next"))))))
@@ -3026,7 +3026,7 @@
    round, its first phase landed."
   []
   (let [id   (:id (workstream/create! :brian {:external-refs []}))
-        add! #(if (= :design-decision %1) (workstream/append-decision! :brian id (pr-str %2)) (workstream/append-entry! :brian id {:kind %1} (pr-str %2)))]
+        add! #(if (= :design-decision %1) (workstream/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (workstream/append-entry! :brian id {:kind %1} (pr-str %2)))]
     (add! :intent {:format :intent :goal "g" :done-when ["d"]})
     (add! :baseline phase-baseline)
     (add! :baseline-review {:format :baseline-review :verdict :sufficient

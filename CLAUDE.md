@@ -24,7 +24,7 @@ How "land in the session" works depends on the terminal:
 
 A session a person starts is a plain agent session: no conductor, no seat instruction, nothing
 owed — `nido owed` says "not activated". When the work has reached the point where nido's recipe
-(intent → baseline → design → review loops → implementation) should take over, run
+(intent → design → review loops → implementation) should take over, run
 `/nido-pipeline` in the session's chat, `nido activate` from inside the session, or press
 <kbd>A</kbd> on the TUI board. It appends an
 `:activated` entry to the ledger, once, opens the workstream's unit in the core with that session

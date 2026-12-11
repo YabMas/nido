@@ -1,8 +1,9 @@
 (ns tasks.nido-workstream-test
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -10,6 +11,8 @@
    [nido.coordinator.work.core :as wcore]
    [nido.test.fake-core :as fake-core]
    [tasks.nido-workstream :as task]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]

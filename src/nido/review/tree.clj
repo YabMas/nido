@@ -1,89 +1,18 @@
 ;; src/nido/review/tree.clj
 (ns nido.review.tree
-  "The revision a survey describes, and the trees review runs read in jj workspaces of their own.
+  "The trees review runs read in jj workspaces of their own, and the working copies they read.
 
-   A baseline names the commit it was surveyed at (`:surveyed-at`, stamped as it is appended —
-   `surveyed-at` reads it). A tree a run produced as a jj workspace is removed once its run has
-   ended (`reap-ended!`), or by hand (`remove-reading!`); `heal-stale!` heals a working copy jj
-   refuses as stale when healing changes nothing."
+   A tree a run produced as a jj workspace is removed once its run has ended (`reap-ended!`), or
+   by hand (`remove-reading!`); `heal-stale!` heals a working copy jj refuses as stale when healing
+   changes nothing."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.edn :as edn]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
-   [nido.coordinator.record.standing :as standing]
-   [nido.coordinator.record.workstream :as ws]
    [nido.review.layers :as layers]
    [nido.session.lifecycle :as lifecycle]
-   [nido.platform.jj :as jj]
-   [nido.platform.launch :as launch]))
-
-(defn ^{:malli/schema [:=> [:cat :Path] [:maybe :string]]}
-  surveyed-at
-  "The revision a survey written in `dir` describes: the commit its working copy is at — jj's @,
-   which holds its uncommitted edits, or git's HEAD in a plain git checkout — or nil. git is asked
-   only when jj says `dir` is in no jj repository: a jj workspace nested in a git checkout is one
-   git would read as the outer repository."
-  [dir]
-  (try
-    (let [{:keys [exit out]} (jj/jj! dir "log" "-r" "@" "--no-graph" "-T" "commit_id")]
-      (if (zero? (long exit))
-        (not-empty (str/trim out))
-        (when-not (zero? (long (:exit (jj/jj! dir "root"))))
-          (let [{:keys [exit out]} (launch/sh! {:dir dir :timeout-ms 120000}
-                                               "git" "rev-parse" "HEAD")]
-            (when (zero? (long exit)) (not-empty (str/trim out)))))))
-    (catch Throwable _ nil)))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :Path :string] :string]}
-  stamp-survey
-  "`body`, the EDN of a :baseline a verb run at `cwd` appends to `project`'s `ws-id`, naming the
-   revision it describes: as written when it already carries :surveyed-at or :supersedes, else with
-   `surveyed-at` of the worktree `cwd` stands in (or whose session home it is), when that worktree
-   is a session of a unit of `ws-id`. Throws, appending nothing, when neither names one: a survey
-   whose revision nobody recorded is judged at main's fork point, which describes a build's survey
-   falsely. A body that does not read as EDN is handed back for the ledger to refuse.
-
-   A baseline superseding another describes the revision its source does, which the round reads
-   down the :supersedes chain (`nido.review.record/baseline-revision`): the worktree's @ may by
-   then carry the design's declaration, a tree no survey of the area before the change describes.
-
-   Throws too when the workstream's own change merged after the survey `body` supersedes was
-   taken (`standing/survey-predates-merge`): a restatement carries its source's reading of the
-   code, which the merge has changed, whatever revision it is stamped with."
-  [project ws-id cwd body]
-  (let [record (try (edn/read-string body) (catch Exception _ nil))]
-    (when (and (map? record) (:supersedes record))
-      (when-let [w (ws/read-ws (keyword project) ws-id)]
-        (when-let [{:keys [merged surveyed]}
-                   (standing/survey-predates-merge (keyword project) ws-id w
-                                                   (ws/entries-of (keyword project) ws-id :baseline)
-                                                   (dissoc record :seq))]
-          (throw (ex-info (str "this baseline supersedes the survey at entry " surveyed
-                               ", taken before this workstream's own change merged at entry " merged
-                               " — a restatement carries that survey's reading of code the merge has"
-                               " changed. Survey the area again from the session worktree and append"
-                               " it with no :supersedes.")
-                          {:refused :survey-predates-merge :merged merged :surveyed surveyed})))))
-    (if (or (not (map? record)) (:surveyed-at record) (:supersedes record))
-      body
-      (let [worktree (lifecycle/worktree-from-cwd cwd)
-            session  (some-> worktree lifecycle/session-from-cwd)
-            ours?    (and session
-                          (= (name project) (name (:project session)))
-                          (= ws-id (ws/of-session (keyword project) (:session session))))
-            rev      (when ours? (surveyed-at worktree))]
-        (if rev
-          (pr-str (assoc record :surveyed-at rev))
-          (throw (ex-info (str "a baseline names the revision it surveys, and none could be read: "
-                               (cond
-                                 (not worktree) (str cwd " is in no session's worktree")
-                                 (not ours?)    (str worktree " is the worktree of no session of " ws-id)
-                                 :else          (str "jj and git name no commit at " worktree))
-                               " — append it from the session worktree it surveys, or write"
-                               " :surveyed-at <commit> into the record")
-                          {:refused :surveyed-at :cwd cwd :worktree worktree})))))))
+   [nido.platform.jj :as jj]))
 
 (defn- disk-against
   "How many files on disk in `dir` differ from commit `rev`'s tree, read without snapshotting (a

@@ -1,7 +1,8 @@
 (ns nido.coordinator.lane.github-merge-test
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.lane.github-merge :as gm]
    [nido.coordinator.record.state :as cstate]
@@ -9,6 +10,8 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.github.client :as gh]
    [nido.notion.client :as notion]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (def ^:private cfg
   {:repo "brian-study/brian" :poll "5m"
@@ -30,7 +33,7 @@
 (defn- decide-and-clear!
   "A proceeding decision round on the design at `d`, and the clearance it writes at its position."
   [id d]
-  (ws/append-decision! :brian id
+  (ws/append-entry! :brian id {:kind :design-decision}
                     (pr-str {:format :design-decision :recommend :proceed :design-seq d :reason "r"
                              :checks [{:check :relation-honest :status :held :note "n"}]}))
   (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id))) {:kind :design-cleared}

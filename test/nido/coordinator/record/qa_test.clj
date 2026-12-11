@@ -2,9 +2,10 @@
   "The QA plan and the QA walk as ledger records: what the append refuses of each, and the
    screenshot verb that keeps a walk's evidence outside the ledger."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.report :as report]
@@ -17,6 +18,8 @@
    [nido.platform.project :as project]
    [nido.ui.components.state]
    [tasks.nido-workstream :as tw]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -57,7 +60,7 @@
             (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id)))
                                  {:kind kind} (pr-str record))
             (if (= :design-decision kind)
-              (ws/append-decision! :brian id (pr-str record))
+              (ws/append-entry! :brian id {:kind :design-decision} (pr-str record))
               (ws/append-entry! :brian id {:kind kind} (pr-str record))))
           (count (:entries (ws/read-ws :brian id))))]))
 
@@ -443,7 +446,7 @@
       (is (= :blocked (place (assoc base :qa-state :failed :blocker-seq 9)))))
     (testing "a passed review the clamped trail no longer holds — a superseding design since — advances nothing"
       (let [d2 (assoc base :ks #{:intent :design :review :implementation-completed}
-                      :trail-records [{:kind :intent} {:kind :design}])]
+                      :design-envisioned? true :trail-records [{:kind :intent} {:kind :design}])]
         (is (= :designed (place (assoc d2 :qa-state :owed :qa-product? false))))
         (is (= :designed (place (assoc d2 :qa-state :owed :qa-product? true))))
         (is (= :designed (place d2)) "nor makes a working-copy lander a candidate")))))

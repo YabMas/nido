@@ -2,8 +2,9 @@
   "Every status decision a lane or a person makes reaches the ledger as an entry, and the backfill
    records what the records held before they did."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [malli.core :as m]
    [nido.boot.intake :as intake]
    [nido.platform.core :as core]
@@ -17,6 +18,8 @@
    [nido.coordinator.source.queue :as queue]
    [nido.notion.client :as notion-client]
    [tasks.nido-workstream :as t]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -255,7 +258,7 @@
     (fn []
       (let [id   (:id (ws/create! :brian {:stage :in-progress}))
             add! (fn [kind record]
-                   (if (= :design-decision kind) (ws/append-decision! :brian id (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
+                   (if (= :design-decision kind) (ws/append-entry! :brian id {:kind :design-decision} (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
                    (:seq (last (:entries (ws/read-ws :brian id)))))
             done #(select-keys (last (ws/entries-of :brian id :layer-completed))
                                [:design :layer :of :bookmark])]
@@ -283,7 +286,7 @@
     (fn []
       (let [id    (:id (ws/create! :brian {:stage :in-progress}))
             add!  (fn [kind record]
-                    (if (= :design-decision kind) (ws/append-decision! :brian id (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
+                    (if (= :design-decision kind) (ws/append-entry! :brian id {:kind :design-decision} (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
                     (:seq (last (:entries (ws/read-ws :brian id)))))
             _     (add! :intent {:format :intent :goal "g" :done-when ["d"]})
             d     (add! :design (a-design (add! :baseline a-baseline)))

@@ -4,9 +4,10 @@
    the person's standing Land — back to the person only at the third refusal in a row, with Try again
    or Send back, never Land again."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.github-merge :as github-merge]
    [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.pipeline :as p]
@@ -23,6 +24,8 @@
    [nido.review.stages :as stages]
    [tasks.nido-owed :as owed]
    [tasks.nido-workstream :as task]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]

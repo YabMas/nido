@@ -3,11 +3,14 @@
    with the interface its design gives it; tensions open until the addressee accords or the raiser
    withdraws; and what a generation inherited."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.record.seats :as seats]
    [nido.coordinator.record.workstream :as ws]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -48,7 +51,7 @@
   []
   (let [id      (:id (ws/create! :brian {:external-refs []}))
         seq-now #(count (:entries (ws/read-ws :brian id)))
-        add     (fn [kind record] (if (= :design-decision kind) (ws/append-decision! :brian id (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record))) (seq-now))
+        add     (fn [kind record] (if (= :design-decision kind) (ws/append-entry! :brian id {:kind :design-decision} (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record))) (seq-now))
         stamped (fn [record] (ws/append-stamped! :brian id record) (seq-now))]
     (add :intent {:format :intent :goal "g" :done-when ["d"]})
     (add :baseline a-baseline)
@@ -59,7 +62,7 @@
   "A proceeding decision round on the design at `d` of workstream `id`, and the clearance it
    earns, written at the position it compares. Returns the clearance's seq."
   [id d]
-  (ws/append-decision! :brian id
+  (ws/append-entry! :brian id {:kind :design-decision}
                     (pr-str {:format :design-decision :recommend :proceed :design-seq d
                              :reason "r" :asks "worth it?"
                              :checks [{:check :relation-honest :status :held :note "n"}]}))

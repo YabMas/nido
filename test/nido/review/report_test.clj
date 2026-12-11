@@ -1,9 +1,12 @@
 (ns nido.review.report-test
   (:require
+   [nido.test.old-records :as old-records]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [cheshire.core :as json]
    [nido.review.report :as report]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (def clock (constantly (java.time.Instant/parse "2026-06-30T14:00:00Z")))
 

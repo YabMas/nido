@@ -36,8 +36,8 @@ as long as the phase lasts.
 **Invoke this at planning time.** A phase plan authored at ship time is a
 description of what you got away with. And **invoke `/design` before it**: a
 phase plan is part of the design, it lives on the design record as `:phases`, and
-the invariants it is judged against have to say *when* they hold before there is
-anything to phase.
+the claims it is judged against have to say *when* they hold (`:holds`) before
+there is anything to phase.
 
 ## 0. What is being optimised
 
@@ -224,8 +224,9 @@ nothing told anyone it would ever be closed. So the veto now reads:
 Three honest closures, and every seam names one: a **phase** of this record's own
 plan, a **spun-out** follow-up (and then the ref is the deferral — "later" in a
 PR comment is still a wish), or **permanent**, which is a real answer and has to
-carry its reason. The ledger refuses a seam naming a phase that is not in the
-plan, which is also what stops a record with no phase plan from promising one.
+carry its reason. Name the closure where the seam is left — the layer brief's
+`Out of scope:` (§6) — and when it is a phase, name one of the plan's `:phases` by
+its `:claim`: a record with no phase plan has no phase to promise.
 
 ## 5. Reversibility, and where the point of no return goes
 
@@ -246,18 +247,17 @@ delivered in instalments, and it has all of the cost and none of the benefit.
 ## 6. The plan lives on the design record
 
 One design record governs every landing of one story — that is what makes a phase
-different from a follow-up, which resumes cold against nothing. `:phases` sits
-beside `:strata`: the landings and the levels are two claims of one design, both
-stated before either is built — and unlike the vertical cut, which `/stack` draws
-from the strata and `/land` collapses, both survive.
+different from a follow-up, which resumes cold against nothing. `:phases` sits on
+the envisioned `:design` record (`/design` §4) beside `:scope`, `:serves` and
+`:argue`: the landings and what the design claims are two decisions of one design,
+both stated before either is built.
 
 ```clojure
 {:format     :design
- ;; …
- :invariants [{:invariant "no request reads a column no writer maintains"
-               :holds :always}          ; checked at EVERY phase boundary
-              {:invariant "exactly one writer maintains the address"
-               :holds :on-completion}]  ; false during the plan, ON PURPOSE
+ :envisioned true
+ ;; … :intent :summary :scope :serves :argue, as /design writes them
+ :holds  {"no-read-of-an-unmaintained-column" :always          ; checked at EVERY phase boundary
+          "one-address-writer"                :on-completion}  ; false during the plan, ON PURPOSE
  :phases
  [{:claim     "both writers maintain the new column; nothing reads it"
    :habitable "readers are unchanged; the new column is write-only and unobserved"
@@ -271,26 +271,23 @@ from the strata and `/land` collapses, both survive.
   {:claim     "the old column is dropped"
    :habitable "one writer, one reader — the end state"
    :exit      {:kind :completion :criterion "nothing follows; the migration is done"}
-   :undo      {:how :none :why "the column and its data are gone; no backup past 30 days"}}]
- :seams     [{:what        "the old column is still written through phases 1 and 2"
-              :visible-how "both writers sit side by side in one namespace"
-              :closed-by   :phase
-              :phase       "the old column is dropped"}]}
+   :undo      {:how :none :why "the column and its data are gone; no backup past 30 days"}}]}
 ```
 
 **`:holds` is not bookkeeping.** A phase plan creates intermediate states that
-are wrong *by design* — during the middle phase above, "exactly one writer" is
-deliberately untrue — and the verdict pass judges findings against the
-invariants. Without the marker it reads the plan working as the design failing,
-and escalates a decision you already made. With it, an `:on-completion`
-invariant is checked at the last phase and nowhere before.
+are wrong *by design* — during the middle phase above, "one address writer" is
+deliberately untrue — and the review of each landing judges findings against the
+design's claims. Without the marker it reads the plan working as the design
+failing, and escalates a decision you already made. With it, an `:on-completion`
+claim is owed at the last phase and nowhere before.
 
-**An unphased record keeps plain strings.** One landing has exactly one moment
-for an invariant to hold at, so `:holds` there would be ceremony with one legal
-answer. The schema dispatches on `:phases`, and it is a dispatch rather than two
-optional fields on purpose: a record carrying a phase plan and bare-string
-invariants is not a lenient case to wave through, it is a phase plan whose author
-has not said which of its claims survive the middle of it.
+**`:holds` is keyed by claim name**, and names only claims the design rests on — a
+premise its `:argue` names, or a claim its own `:design` delta gives. The append
+refuses a key that is neither, and refuses `:phases` without `:holds` or `:holds`
+without `:phases`: a phase plan whose author has not said which of its claims
+survive the middle of it is not a lenient case to wave through. A claim the plan
+leaves out of `:holds` holds `:always`. An unphased record carries neither field —
+one landing has exactly one moment for a claim to hold at.
 
 ### What a phase's PR says
 
@@ -341,10 +338,8 @@ holds it. Two things make that survivable, and both are cheap:
 
 1. `/design` §2 — affirm what the design already says about your scope, before
    you decide anything.
-2. The `:design` record (`/design` §4), with `:phases`, `:holds` on every invariant, and every
-   seam naming its closure. The append validates and rejects a malformed record
-   with an explain dump; it also refuses a seam naming a phase that is not in
-   the plan.
+2. The envisioned `:design` record (`/design` §4), with `:phases` and `:holds`.
+   The append validates and rejects a malformed record with an explain dump.
 3. Build phase 1 — as a stack if it has dependency cuts (`/stack`), as one plain
    PR if it does not.
 4. Ship it. The workstream closes on merge.
@@ -409,16 +404,14 @@ meanwhile, and its undo — the point of no return in bold.
   time. The gate not opening is the most valuable thing the plan produces (§3).
 - **A phase you would not accept as permanent.** You may be left in it. That is
   the rule, not a caution (§4).
-- **Leaving a seam with nothing scheduled to close it** — the ledger refuses one
-  that names a phantom phase, and "permanent" is a real answer that has to carry
-  its reason (§4).
+- **Leaving a seam with nothing scheduled to close it** — a phase it names is one
+  the plan has, and "permanent" is a real answer that has to carry its reason (§4).
 - **Every phase `:none`.** A big bang in instalments — all the cost, none of the
   benefit (§5).
 - **Putting the irreversible phase early.** It is the one thing the plan exists
   to isolate; it goes as late as the plan allows, behind the strongest gate (§5).
-- **Writing a phase plan with plain-string invariants.** Refused on write, and
-  rightly: without `:holds` the verdict pass reads the middle of your migration
-  as a broken design (§6).
+- **Writing a phase plan without `:holds`.** Refused on write, and rightly:
+  without it the review reads the middle of your migration as a broken design (§6).
 - **More than ~4 phases**, or four phases of five layers each. That is a program
   and a mis-scoped ticket; re-read the design record before re-cutting (§1, §2).
 - **Leaving the next phase's gate only in the ledger.** Nothing sweeps for it

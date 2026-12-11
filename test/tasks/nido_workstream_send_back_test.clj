@@ -3,9 +3,10 @@
    The person's word sending it back for rework reaches the conductor through tell's path, the
    conductor's send_back tool takes it up, and the workstream leaves Needs you as work underway."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.sent-back-test :as fixture]
@@ -20,6 +21,8 @@
    [nido.platform.project :as project]
    [nido.platform.task-args :as task-args]
    [tasks.nido-workstream :as task]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (def ^:private landing-positions #{:release-candidate :published :land-granted})
 

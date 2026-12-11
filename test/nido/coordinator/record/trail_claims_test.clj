@@ -3,11 +3,14 @@
    the append refuses, and the :claims an :implementation-completed is stamped with from its
    layers."
   (:require
-   [clojure.test :refer [deftest is testing]]
+   [nido.test.old-records :as old-records]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [malli.core :as m]
    [nido.coordinator.record.qa-test :as qa]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.report :as report]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- layer [d n of & [claims]]
   (cond-> {:format :layer-completed :design {:seq d} :layer n :of of}

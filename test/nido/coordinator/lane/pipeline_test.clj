@@ -1,8 +1,9 @@
 ;; test/nido/coordinator/lane/pipeline_test.clj
 (ns nido.coordinator.lane.pipeline-test
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.report :as report]
@@ -15,6 +16,8 @@
    [nido.coordinator.lane.pipeline :as p]
    [nido.coordinator.record.establish :as establish]
    [nido.platform.project :as project]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -92,7 +95,7 @@
           (if (= :design-cleared kind)
             (ws/append-entry-at! :brian id (count (:entries (ws/read-ws :brian id)))
                                  {:kind kind} (pr-str (as-the-round-writes id record)))
-            (if (= :design-decision kind) (ws/append-decision! :brian id (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record))))
+            (if (= :design-decision kind) (ws/append-entry! :brian id {:kind :design-decision} (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record))))
           (count (:entries (ws/read-ws :brian id))))]))
 
 (defn- clear!

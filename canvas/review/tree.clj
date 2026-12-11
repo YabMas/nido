@@ -1,18 +1,15 @@
 (ns canvas.review.tree
-  "Self-spec: `nido.review.tree` — the revision a survey describes, and the trees review runs
-   read in jj workspaces of their own."
+  "Self-spec: `nido.review.tree` — the trees review runs read in jj workspaces of their own."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.coordinator.record.state :refer [Path WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]
+            [canvas.coordinator.record.state :refer [Path]]
             [fukan.common.typing.malli]))
 
 (Module review-tree
-  "The revision a survey says it describes, and the trees review runs produced to read in.
+  "The trees review runs produced to read in, and the working copies they read.
 
-   A baseline names the revision it was surveyed against (`:surveyed-at`), stamped as it is
-   appended. A tree a run produced is a jj workspace, removed once the core holds the run's loop
-   stream ended, so a tree is never removed under a run still reading it."
+   A tree a run produced is a jj workspace, removed once the core holds the run's loop stream
+   ended, so a tree is never removed under a run still reading it."
   (Operation heal-stale!
     "Heal a working copy jj refuses as stale, only when the files on disk are both the tree it was
      checked out from and the tree it would move to, so the heal changes and records nothing; else
@@ -31,16 +28,4 @@
      is deleted."
     {:signature [:=> [:catn [:trees-dir Path]]
                  [:map [:reaped [:sequential :string]]
-                       [:failed [:sequential [:tuple :string :string]]]]]})
-  (Operation surveyed-at
-    "The revision a survey written in a directory describes: the commit its working copy is at,
-     uncommitted edits included (jj's @, or git's HEAD in a plain git checkout), or nil when
-     neither will say."
-    {:signature [:=> [:catn [:dir Path]] [:maybe :string]]})
-  (Operation stamp-survey
-    "A baseline's EDN naming the revision it surveys: as written when it names one or supersedes
-     another baseline (whose revision its :supersedes chain names), else the working-copy commit of
-     the session worktree it was appended from, when that worktree is a session of the workstream;
-     throws when neither names one."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:cwd Path] [:body :string]]
-                 :string]}))
+                       [:failed [:sequential [:tuple :string :string]]]]]}))

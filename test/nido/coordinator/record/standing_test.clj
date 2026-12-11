@@ -1,15 +1,18 @@
 ;; test/nido/coordinator/record/standing_test.clj
 (ns nido.coordinator.record.standing-test
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.record.history :as history]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
    [nido.platform.io :as io]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -54,7 +57,7 @@
     ;; The seq comes back from the ledger rather than a counter here, so a test
     ;; that also writes an entry another way cannot get out of step with it.
     [id (fn [kind record]
-          (if (= :design-decision kind) (ws/append-decision! :brian id (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
+          (if (= :design-decision kind) (ws/append-entry! :brian id {:kind :design-decision} (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
           (count (:entries (ws/read-ws :brian id))))]))
 
 (deftest a-design-on-a-verified-baseline-is-decidable-and-not-yet-decided

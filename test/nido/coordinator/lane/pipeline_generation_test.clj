@@ -2,11 +2,14 @@
   "A workstream's position across a re-cut: what the generation before left owed places nothing in
    the new one."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [nido.coordinator.lane.pipeline :as p]
    [nido.coordinator.record.workstream :as ws]
    [nido.platform.core :as core]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (def ^:private a-baseline
   {:format :baseline :strata [] :intent {:seq 1}
@@ -42,7 +45,7 @@
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
         (let [id   (:id (ws/create! :brian {:external-refs []}))
-              add! (fn [kind record] (if (= :design-decision kind) (ws/append-decision! :brian id (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
+              add! (fn [kind record] (if (= :design-decision kind) (ws/append-entry! :brian id {:kind :design-decision} (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
                      (count (:entries (ws/read-ws :brian id))))]
           (add! :intent {:format :intent :goal "g" :done-when ["d"]})
           (add! :baseline a-baseline)
@@ -66,7 +69,7 @@
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
         (let [id   (:id (ws/create! :brian {:external-refs []}))
-              add! (fn [kind record] (if (= :design-decision kind) (ws/append-decision! :brian id (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
+              add! (fn [kind record] (if (= :design-decision kind) (ws/append-entry! :brian id {:kind :design-decision} (pr-str record)) (ws/append-entry! :brian id {:kind kind} (pr-str record)))
                      (count (:entries (ws/read-ws :brian id))))]
           (add! :intent {:format :intent :goal "g" :done-when ["d"]})
           (add! :baseline a-baseline)

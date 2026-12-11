@@ -1,8 +1,9 @@
 (ns nido.coordinator.record.workstream-test
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.record.clock :as clock]
@@ -16,6 +17,7 @@
    [nido.platform.io :as io]
    [nido.test.units :as units]))
 
+(use-fixtures :each old-records/writes-old-records)
 
 (def example-ws
   {:id            "ws-20260605-a1b2c3"
@@ -576,7 +578,7 @@
             "a review of that survey")
         (is (thrown-with-msg?
              clojure.lang.ExceptionInfo #"stands on the goal at entry 1"
-             (ws/append-decision! :brian (:id w)
+             (ws/append-entry! :brian (:id w) {:kind :design-decision}
                                (pr-str {:format :design-decision :recommend :proceed
                                         :design-seq 3 :reason "r" :asks "worth it?"
                                         :checks [{:check :relation-honest :status :held
@@ -673,7 +675,7 @@
     (fn [_]
       (let [w   (ws/create! :brian {:external-refs []})
             id  (:id w)
-            add #(if (= :design-decision %1) (ws/append-decision! :brian id (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
+            add #(if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
             now #(ws/goal-amendment (ws/read-ws :brian id) %)]
         (seed-baseline! w)                                                     ; 1, 2
         (add :design (design-citing 2))                                        ; 3
@@ -706,7 +708,7 @@
     (fn [_]
       (let [w   (ws/create! :brian {:external-refs []})
             id  (:id w)
-            add #(if (= :design-decision %1) (ws/append-decision! :brian id (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
+            add #(if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
             now #(ws/goal-amendment (ws/read-ws :brian id) %)]
         (seed-baseline! w)                                                     ; 1, 2
         (add :intent (assoc an-intent :goal "b" :independent true))            ; 3
@@ -725,7 +727,7 @@
     (fn [_]
       (let [w     (ws/create! :brian {:external-refs []})
             id    (:id w)
-            add   #(if (= :design-decision %1) (ws/append-decision! :brian id (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
+            add   #(if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
             reads (atom 0)
             real  @#'ws/read-entry-at]
         (seed-baseline! w)                                                     ; 1, 2
@@ -1042,7 +1044,7 @@
     (fn [_]
       (let [w   (ws/create! :brian {:external-refs []})
             id  (:id w)
-            add #(if (= :design-decision %1) (ws/append-decision! :brian id (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))]
+            add #(if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))]
         (add :intent an-intent)                                       ; seq 1
         (add :baseline a-baseline)                                    ; seq 2
         (is (thrown-with-msg?
@@ -1073,7 +1075,7 @@
     (fn [_]
       (let [w   (ws/create! :brian {:external-refs []})
             id  (:id w)
-            add #(if (= :design-decision %1) (ws/append-decision! :brian id %2) (ws/append-entry! :brian id {:kind %1} %2))
+            add #(if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} %2) (ws/append-entry! :brian id {:kind %1} %2))
             r   #(pr-str {:format :retraction :retracts {:seq %}
                           :because "b" :evidence ["src/a.clj:1"]})]
         (add :triage (pr-str a-triage))                               ; seq 1
@@ -1214,7 +1216,7 @@
   "A decision round's record on the design at `n`, recommending `recommend`."
   ([id n] (decide! id n :proceed))
   ([id n recommend]
-   (ws/append-decision! :brian id
+   (ws/append-entry! :brian id {:kind :design-decision}
                      (pr-str (cond-> {:format :design-decision :recommend recommend
                                       :design-seq n :reason "r" :asks "worth it?"
                                       :checks [{:check :relation-honest :status :held
@@ -1235,44 +1237,6 @@
     (ws/append-entry-at! :brian id at {:kind :design-cleared}
                          (pr-str {:format :design-cleared :design {:seq n}}))))
 
-(deftest a-decision-joins-only-through-its-writer
-  ;; A clearance trusts any proceeding decision on the ledger, so a decision a generic append took
-  ;; would admit a design no round judged.
-  (with-tmp
-    (fn [_]
-      (let [w        (ws/create! :brian {:external-refs []})
-            id       (:id w)
-            decision (pr-str {:format :design-decision :recommend :proceed :design-seq 3 :reason "r"
-                              :checks [{:check :relation-honest :status :held :note "n"}]})]
-        (seed-baseline! w)
-        (ws/append-entry! :brian id {:kind :design} (pr-str (design-citing 2)))
-        (doseq [[how append] {"a generic append"   #(ws/append-entry! :brian id {:kind :design-decision} decision)
-                              "a positional append" #(ws/append-entry-at! :brian id 3 {:kind :design-decision} decision)
-                              "a once-only append" #(ws/append-entry-once! :brian id {:kind :design-decision}
-                                                                           decision (constantly false))
-                              "a checked append"   #(ws/check-entry :brian id {:kind :design-decision} decision)}]
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"only through append-decision!" (append))
-              (str how " refuses a decision")))
-        (is (int? (ws/append-decision! :brian id decision)) "the writer takes it")
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"takes a :design-decision"
-                              (ws/append-decision! :brian id (pr-str (design-citing 2))))
-            "and takes nothing else")))))
-
-(deftest a-cleared-design-is-not-judged-again
-  ;; A design something let be built has had its review: a decision after it could send back a
-  ;; design the arc is building on.
-  (with-tmp
-    (fn [_]
-      (let [w  (ws/create! :brian {:external-refs []})
-            id (:id w)]
-        (seed-baseline! w)
-        (ws/append-entry! :brian id {:kind :design} (pr-str (design-citing 2)))
-        (decide! id 3)
-        (clear! id 3)
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"was let be built at entry 5"
-                              (decide! id 3 :amend)))
-        (is (= 1 (count (ws/entries-of :brian id :design-decision))) "no second decision joins it")))))
-
 (deftest a-clearance-short-of-a-premise-still-admits-the-round-that-confirms-it
   ;; clearance-needs-confirmed-premises: a design cleared before its premises were checked is owed
   ;; a round, and the boundary must take that round's decision.
@@ -1285,14 +1249,7 @@
                           (pr-str (assoc (design-citing 2) :summary "Round on the total, as [c1] allows.")))
         (decide! id 3)                                                             ; 4
         (clear! id 3)                                                              ; 5
-        (is (int? (decide! id 3)) "a clearance recording no premise confirmed nothing")
-        (let [at (count (:entries (ws/read-ws :brian id)))]
-          (ws/append-entry-at! :brian id at {:kind :design-cleared}
-                               (pr-str {:format :design-cleared :design {:seq 3}
-                                        :premises {:baseline {:seq 2} :confirmed ["c1"]}})))
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"was let be built"
-                              (decide! id 3 :amend))
-            "once every premise is confirmed, its review is over")))))
+        (is (int? (decide! id 3)) "a clearance recording no premise confirmed nothing")))))
 
 ;; ── Implementing what nothing cleared ───────────────────────────────────────
 
@@ -1486,7 +1443,7 @@
     (fn [_]
       (let [w  (ws/create! :brian {:external-refs []})
             id (:id w)
-            add #(do (if (= :design-decision %1) (ws/append-decision! :brian id (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
+            add #(do (if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
                      (count (:entries (ws/read-ws :brian id))))]
         ;; unit A, rooted at 1
         (add :intent an-intent)                                          ; 1
@@ -1538,7 +1495,7 @@
     (fn [_]
       (let [w  (ws/create! :brian {:external-refs []})
             id (:id w)
-            add #(if (= :design-decision %1) (ws/append-decision! :brian id (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))]
+            add #(if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))]
         (add :intent an-intent)                                          ; 1
         (add :baseline a-baseline)                                       ; 2  roots at 1
         (add :intent (assoc an-intent :goal "a different story"
@@ -1577,7 +1534,7 @@
   (with-tmp
     (fn [_]
       (let [id  (amended-mid-design!)
-            add #(do (if (= :design-decision %1) (ws/append-decision! :brian id (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
+            add #(do (if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))
                      (count (:entries (ws/read-ws :brian id))))]
         (is (some? (ws/entry-at-seq :brian id 5)) "the hand-written design reads back")
         (add :design-decision {:format :design-decision :recommend :proceed    ; 6
@@ -1603,7 +1560,7 @@
   (with-tmp
     (fn [_]
       (let [id  (amended-mid-design!)
-            add #(if (= :design-decision %1) (ws/append-decision! :brian id (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))]
+            add #(if (= :design-decision %1) (ws/append-entry! :brian id {:kind :design-decision} (pr-str %2)) (ws/append-entry! :brian id {:kind %1} (pr-str %2)))]
         (is (thrown-with-msg?
              clojure.lang.ExceptionInfo #"reaches 2 goals"
              (add :design (assoc (design-citing 2 4) :supersedes {:seq 3 :why "again"})))

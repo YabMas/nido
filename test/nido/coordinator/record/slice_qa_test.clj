@@ -2,8 +2,9 @@
   "A drain slice's QA: its plan cites the recipe version it runs under, the QA reading counts plans
    by that yardstick, and nothing writes a :design on the slice's ledger to make it so."
   (:require
+   [nido.test.old-records :as old-records]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.qa-test :as qt]
@@ -12,6 +13,8 @@
    [nido.coordinator.report :as report]
    [nido.platform.project :as project]
    [tasks.nido-workstream :as tw]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (def ^:private p :nido)
 

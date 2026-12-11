@@ -219,60 +219,8 @@
       (assoc :invariants [{:invariant "no request reads a column no writer maintains" :holds :always}
                           {:invariant "exactly one writer maintains the address"      :holds :on-completion}])))
 
-(deftest validate-event-accepts-a-design
-  (is (= valid-design (report/validate-event :design valid-design)))
-  (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :design invariants-design))
-      "the invariants shape reads and is never written"))
-
-(deftest a-design-lists-the-claims-a-person-accepted-as-unchecked
-  ;; BR-7085: the person accepted four claims as unchecked until the landing gate, and the record
-  ;; said so only in :open prose, which no review machinery reads.
-  (let [accepted (assoc valid-design :accepted-unchecked
-                        [{:id "rounded-once" :until :landing
-                          :because "\"Proceed, with the test run owed before landing.\""}])]
-    (is (= accepted (report/validate-event :design accepted)))
-    (is (= #{"rounded-once"} (report/accepted-unchecked-ids accepted)))
-    (is (= #{} (report/accepted-unchecked-ids valid-design)))
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event :design (assoc-in accepted [:accepted-unchecked 0 :id] "never-made")))
-        "an acceptance names a claim the model makes")
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event :design (update accepted :accepted-unchecked
-                                                        #(conj % (first %)))))
-        "and names it once")
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event :design (assoc-in accepted [:accepted-unchecked 0 :until] :someday)))
-        "owed to the build or the landing, nothing vaguer")))
-
-(deftest a-design-may-be-written-in-the-shared-model
-  (is (= valid-design (report/validate-event :design valid-design)))
-  (is (= valid-design (report/parse-event :design valid-design)) "and it reads back as written"))
-
-(deftest a-model-design-states-its-invariants-once
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (assoc valid-design :invariants (:invariants invariants-design))))
-      "an invariant beside the model is a claim stated twice"))
-
-(deftest a-decision-may-record-the-claims-its-judge-confirmed
-  (is (report/validate-event :design-decision
-                             {:format :design-decision :recommend :proceed :design-seq 3
-                              :reason "r" :asks "worth it?" :confirmed ["rounded-once"]
-                              :checks [{:check :relation-honest :status :held :note "n"}]})))
-
-(deftest a-phased-model-design-says-when-every-claim-holds
-  (let [phased (assoc valid-design
-                      :phases (:phases phased-design)
-                      :seams  (:seams phased-design)
-                      :holds  {"rounded-once" :always "lines-exact" :on-completion})]
-    (is (= phased (report/validate-event :design phased)))
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event :design (update phased :holds dissoc "lines-exact")))
-        "a claim with no moment named is a plan whose author has not said what survives it")
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event :design (assoc-in phased [:holds "never-made"] :always)))
-        "and a moment for a claim the design does not make names nothing")
-    (is (re-find #"holds on completion" (report/report->markdown phased))
-        "the rendering says which claims are false on purpose mid-plan")))
+(deftest a-design-in-the-shared-model-reads-as-written
+  (is (= valid-design (report/parse-event :design valid-design))))
 
 (deftest report->markdown-renders-a-model
   (let [md (report/report->markdown valid-design)]
@@ -280,33 +228,6 @@
     (is (re-find #"`rounded-once` a total is rounded exactly once" md))
     (is (re-find #"about: `canvas.order/aggregate`" md))
     (is (not (re-find #"## Invariants" md)) "a model design has no invariants section to leave empty")))
-
-(deftest design-requires-at-least-one-invariant
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (assoc-in valid-design [:model :claims] [])))
-      "a model design's invariants are its claims"))
-
-(deftest design-conforms-needs-no-note
-  (is (report/validate-event :design (assoc valid-design :standing {:relation :conforms}))))
-
-(deftest design-extends-and-challenges-require-a-note
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (assoc valid-design :standing {:relation :extends}))))
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (assoc valid-design :standing {:relation :challenges}))))
-  (is (report/validate-event
-       :design (assoc valid-design :standing {:relation :challenges
-                                              :note "money math needs a mutable accumulator here"}))))
-
-(deftest design-rejects-a-step-list
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (assoc valid-design :steps ["do the thing"])))
-      "steps are working memory — the ledger holds what survives the session"))
-
-(deftest design-rejects-squirrel-effort
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (assoc valid-design :effort :squirrel)))
-      "the design is where a triage :squirrel resolves into a concrete size"))
 
 (deftest report->markdown-design-has-its-sections
   (let [md (report/report->markdown invariants-design)]
@@ -342,70 +263,9 @@
   (is (= "One rounding boundary at the order aggregate; line items stay exact."
          (report/report-title valid-design))))
 
-(deftest entry-payload-accepts-design
-  (let [[ext payload] (report/entry-payload :design (pr-str valid-design))]
-    (is (= "edn" ext))
-    (is (str/includes? payload ":design"))
-    (is (= valid-design (edn/read-string payload))))
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/entry-payload :design (pr-str invariants-design)))
-      "an append in the invariants shape is refused before it reaches the ledger"))
-
 ;; ---------------------------------------------------------------------------
 ;; Phasing — the temporal cut. A phase plan makes the record claim things about
 ;; a RUNNING system across several landings, which is why two fields tighten.
-
-(deftest validate-event-accepts-a-phased-design
-  (is (= phased-design (report/validate-event :design phased-design)))
-  (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :design invariants-phased-design))
-      "the phased invariants shape reads and is never written"))
-
-(deftest a-phase-plan-forces-every-invariant-to-say-when-it-holds
-  ;; The whole point: without :holds the verdict pass judges the middle of a
-  ;; migration against the end of it, and reports the plan working as a defect.
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (dissoc phased-design :holds)))))
-
-(deftest an-unphased-design-says-nothing-about-when-its-claims-hold
-  ;; One landing has exactly one moment for a claim to hold at, so :holds there
-  ;; is ceremony with one legal answer.
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (assoc valid-design
-                               :holds {"rounded-once" :always "lines-exact" :always})))))
-
-(deftest one-phase-is-not-a-plan
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (update phased-design :phases (comp vec (partial take 1)))))))
-
-(deftest a-phase-must-carry-its-gate-and-its-undo
-  (doseq [missing [:exit :undo :habitable :claim]]
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event
-                  :design (update phased-design :phases
-                                  (fn [ps] (vec (cons (dissoc (first ps) missing) (rest ps)))))))
-        (str "a phase missing " missing " must be refused"))))
-
-(deftest a-seam-must-name-what-closes-it
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (assoc valid-design
-                               :seams [{:what "the legacy path stays"
-                                        :visible-how "old fn kept, marked deprecated"}])))))
-
-(deftest every-closure-kind-carries-its-own-justification
-  (doseq [seam [{:closed-by :phase     :phase "the old column is dropped"}
-                {:closed-by :spun-out  :ref   "FU-12"}
-                {:closed-by :permanent :why   "the old path is a supported mode, not debt"}]]
-    (is (report/validate-event
-         :design (assoc phased-design
-                        :seams [(merge {:what "w" :visible-how "v"} seam)]))))
-  ;; …and a bare :closed-by with nothing behind it is not one of them.
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (assoc phased-design
-                               :seams [{:what "w" :visible-how "v" :closed-by :permanent}])))))
 
 (deftest a-two-field-seam-fails-on-write-and-survives-on-read
   ;; Strict on write, wide on read: the tightening has teeth going forward and
@@ -1162,11 +1022,6 @@
                              :readings [{:lens :tarpit/state :verdict :derived
                                          :because "computable from the lines by summation"}]}])))
 
-(deftest validate-event-accepts-a-baseline
-  (is (= valid-baseline (report/validate-event :baseline valid-baseline)))
-  (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :baseline survey-baseline))
-      "the survey shape reads and is never written"))
-
 ;; ── the shared model ────────────────────────────────────────────────────────
 
 (def ^:private model-baseline
@@ -1194,56 +1049,21 @@
   (try (report/validate-event kind record) false
        (catch clojure.lang.ExceptionInfo _ true)))
 
-(deftest a-baseline-may-be-written-in-the-shared-model
-  (is (= model-baseline (report/validate-event :baseline model-baseline)))
-  (is (= model-baseline (dissoc (report/parse-event :baseline model-baseline) :seq :at))
-      "and it reads back as written"))
-
-(deftest a-claim-is-about-something-the-model-declares
-  (is (refused? :baseline (assoc-in model-baseline [:model :claims 0 :about] []))
-      "a claim about nothing is prose")
-  (is (refused? :baseline (assoc-in model-baseline [:model :claims 0 :about] ["canvas.order/nowhere"]))
-      "a claim about an element the model does not list names nothing"))
-
-(deftest claim-and-element-ids-are-unique-within-a-model
-  (is (refused? :baseline (assoc-in model-baseline [:model :claims 1 :id] "c1")))
-  (is (refused? :baseline (assoc-in model-baseline [:model :elements 1 :id] "canvas.order/calc"))))
+(deftest a-baseline-in-the-shared-model-reads-as-written
+  (is (= model-baseline (dissoc (report/parse-event :baseline model-baseline) :seq :at))))
 
 (deftest a-role-recorded-without-players-still-reads
   ;; The rule that a role names its players is a tightening, so it binds what is written from here on
   ;; and never what a ledger already holds.
   (let [older (update-in model-baseline [:model :elements] conj {:id "canvas.order/summers" :sort :role})]
-    (is (refused? :baseline older) "it is refused on write")
     (is (= older (dissoc (report/parse-event :baseline older) :seq :at))
         "and a record written before membership was authored reads as it was written")))
-
-(deftest a-role-names-who-plays-it
-  (let [with-role #(update-in model-baseline [:model :elements] conj
-                              (merge {:id "canvas.order/summers" :sort :role} %))]
-    (is (not (refused? :baseline (with-role {:plays ["canvas.order/aggregate"]}))))
-    (is (str/includes? (report/report->markdown (assoc (with-role {:plays ["canvas.order/aggregate"]})
-                                                       :format :baseline))
-                       "`canvas.order/summers` *(role)* played by `canvas.order/aggregate`")
-        "and the ledger shows who plays it")
-    (is (refused? :baseline (with-role {}))
-        "a role with no players binds a claim about it to nothing")
-    (is (refused? :baseline (with-role {:plays ["canvas.order/nowhere"]}))
-        "a player the model does not list names nothing")
-    (is (refused? :baseline (-> (with-role {:plays ["canvas.order/aggregate"]})
-                                (update-in [:model :elements] conj
-                                           {:id "canvas.order/other" :sort :role
-                                            :plays ["canvas.order/summers"]})))
-        "a role is played by modules, operations or kinds, never by another role")
-    (is (refused? :baseline (assoc-in model-baseline [:model :elements 0 :plays] ["canvas.order/aggregate"]))
-        "and only a role names players")))
 
 (deftest a-design-says-what-it-removes-and-a-baseline-removes-nothing
   (let [model (:model model-baseline)]
     (is (m/validate report/Model (assoc model :removed {:claims ["gone"]})))
     (is (not (m/validate report/Model (assoc model :removed {:claims ["c1"]})))
-        "a model never states an id it also states as removed")
-    (is (refused? :baseline (assoc-in model-baseline [:model :removed] {:claims ["gone"]}))
-        "a baseline is laid over nothing, so it removes nothing")))
+        "a model never states an id it also states as removed")))
 
 (deftest a-fork-names-its-parent-and-the-design-it-came-from
   (let [a-fork {:format :fork :parent {:ws-id "ws-1" :design {:seq 4}}}
@@ -1251,96 +1071,9 @@
     (is (= a-fork (report/validate-event :fork a-fork)))
     (is (refused? :fork (update a-fork :parent dissoc :design)) "a fork names the design it came from")
     (is (refused? :fork older) "a fork no longer cites a baseline")
-    (is (= older (report/parse-event :fork older)) "and one that did still reads"))
-  (is (not (refused? :baseline (assoc model-baseline :fork {:seq 2})))))
-
-(deftest evidence-names-what-checks-the-claim
-  (is (refused? :baseline (assoc-in model-baseline [:model :claims 0 :evidence] {:by :test}))
-      "a claim covered by tests names them")
-  (is (refused? :baseline (assoc-in model-baseline [:model :claims 0 :evidence] {:by :law}))
-      "a claim checked by a law names it")
-  (is (not (refused? :baseline (assoc-in model-baseline [:model :claims 0 :evidence]
-                                         {:by :law :law ":correspondence/module-ambiguous"})))))
-
-(deftest a-model-baseline-states-its-structure-once
-  (testing "the survey shape's structural fields are refused beside a model, so a module or a
-            property cannot be stated twice and come to disagree"
-    (is (refused? :baseline (assoc model-baseline :load-bearing (:load-bearing survey-baseline))))
-    (is (refused? :baseline (assoc model-baseline :modules (:modules survey-baseline))))
-    (is (refused? :baseline (assoc model-baseline :composition "the aggregate sums")))))
-
-(deftest baseline-requires-at-least-one-load-bearing-property
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (assoc-in valid-baseline [:model :claims] [])))
-      "a baseline naming nothing load-bearing cannot answer whether a defect is
-       implementation or design — which is the only reason it exists"))
-
-(deftest baseline-requires-a-counterexample-for-every-load-bearing-property
-  ;; The anti-theatre rule, moved. A required file:line meant only claims WITH a
-  ;; coordinate could be made, which excluded every claim about the decomposition
-  ;; — a composition property is true of no single line — and admitted
-  ;; implementation archaeology in their place.
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc-in valid-baseline [:model :claims]
-                                    [{:id "c4" :about ["mod-calc"] :statement "totals are exact"
-                                      :evidence {:by :round}}])))
-      "a property nothing could refute is a guess"))
+    (is (= older (report/parse-event :fork older)) "and one that did still reads")))
 
 ;; ── Readings — borrowed perspectives, each with a closed vocabulary ─────────
-
-(defn- with-reading [r]
-  (assoc-in valid-baseline [:model :claims]
-            [{:id "c5" :about ["mod-calc"] :statement "totals are exact"
-              :falsified-by "a rounded total" :evidence {:by :round}
-              :readings [r]}]))
-
-(deftest a-reading-must-use-a-verdict-its-own-lens-defines
-  ;; The whole point of a closed vocabulary per perspective: `accidental` means
-  ;; something in Out of the Tar Pit's view of state and nothing at all in
-  ;; Ousterhout's view of a module.
-  (is (report/validate-event :baseline
-                             (with-reading {:lens :tarpit/state :verdict :accidental
-                                            :because "a cache of the line sum"})))
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline
-                                      (with-reading {:lens :tarpit/state :verdict :shallow
-                                                     :because "borrowed from another lens"})))))
-
-(deftest a-verdict-without-a-reason-is-a-label
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline
-                                      (with-reading {:lens :tarpit/state :verdict :derived})))))
-
-(deftest a-lens-only-reads-the-subject-it-is-about
-  ;; Module depth says nothing about a claim, and state says nothing about a
-  ;; module. Attaching either to the wrong subject is refused rather than ignored.
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline
-                                      (with-reading {:lens :ousterhout/depth :verdict :deep
-                                                     :because "wrong subject"}))))
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc-in valid-baseline [:model :elements 0 :readings]
-                                    [{:lens :tarpit/state :verdict :essential
-                                      :because "wrong subject"}])))))
-
-(deftest a-module-reads-through-its-own-lenses
-  (is (report/validate-event
-       :baseline (assoc-in valid-baseline [:model :elements 0 :readings]
-                           [{:lens :ousterhout/depth :verdict :deep
-                             :because "one entry point over all the money rules"}]))))
-
-(deftest readings-are-optional-and-plural
-  (is (report/validate-event :baseline valid-baseline))
-  (is (report/validate-event
-       :baseline (assoc-in valid-baseline [:model :claims]
-                           [{:id "c6" :about ["mod-calc"] :statement "p" :falsified-by "q"
-                             :evidence {:by :round}
-                             :readings [{:lens :tarpit/state :verdict :derived
-                                         :because "computable from lines"}
-                                        {:lens :parnas/dependency :verdict :on-interface
-                                         :because "callers take the total"}]}]))))
 
 (deftest every-registered-lens-declares-what-it-reads-and-where-it-came-from
   (doseq [[lens spec] report/lenses]
@@ -1349,38 +1082,13 @@
     (is (string? (:source spec)) (str lens " must say where it was borrowed from"))
     (is (seq (:verdicts spec)) (str lens " must close its vocabulary"))))
 
-(deftest baseline-requires-the-decomposition-and-what-it-buys
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (dissoc valid-baseline :model)))
-      ":model is the level this record exists to operate at")
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (assoc-in valid-baseline [:model :elements] [])))
-      "a baseline with no modules has described an implementation")
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (assoc-in valid-baseline [:model :claims] [])))
-      "and one with no claims has not said what its elements buy"))
-
 (deftest a-module-must-say-what-it-hides
   ;; A module is what it hides; one that hides nothing is a file, and a survey of files has
-  ;; described the implementation. A baseline holds every module it lists to that. An operation, a
-  ;; kind and a role hide nothing of their own, and a design names modules without re-describing them.
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc-in valid-baseline [:model :elements 0]
-                                    {:id "mod-calc" :sort :module :interface "amounts"})))
-      "a module that hides nothing is a file")
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc-in valid-baseline [:model :elements 0]
-                                    {:id "mod-calc" :sort :module :hides "rounding"})))
-      "nor is one that says nothing of what the rest may assume of it")
-  (is (report/validate-event :design valid-design)
-      "a design names the module it is about without re-describing it")
+  ;; described the implementation. A survey read back is held to that.
   (is (thrown? clojure.lang.ExceptionInfo
                (report/parse-event
                 :baseline (assoc survey-baseline
-                                 :modules [{:id "mod-calc" :module "calc" :interface "amounts"}])))
-      "and a survey-era record read back is held to the same rule"))
+                                 :modules [{:id "mod-calc" :module "calc" :interface "amounts"}])))))
 
 (deftest a-baseline-from-the-kind-era-still-reads
   ;; Its era lasted hours and a record was written in it. A schema tightened
@@ -1448,25 +1156,6 @@
         "but still readable")
     (is (str/includes? (report/report->markdown legacy) "the aggregate is the only summing path"))))
 
-(deftest baseline-requires-what-was-read
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (assoc valid-baseline :read [])))
-      "an inference with no sources cannot be checked, only believed"))
-
-(deftest baseline-requires-its-bound
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (dissoc valid-baseline :bounded-by)))
-      "scoping is the first claim the record makes, and the guard against both
-       reading everything and reading three files"))
-
-(deftest baseline-refuses-to-carry-the-change
-  ;; The authoring test, enforced: a field that needs to know the change has
-  ;; crossed from `is` to `ought` and belongs on the design record.
-  (doseq [k [:effort :invariants :standing :summary :relation]]
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event :baseline (assoc valid-baseline k :anything)))
-        (str "closed map rejects " k))))
-
 (deftest report->markdown-baseline-has-its-sections
   (let [md (report/report->markdown survey-baseline)]
     (is (str/includes? md "# Baseline — the current design"))
@@ -1519,64 +1208,6 @@
            :axis        :implementation
            :evidence    ["src/order/import.clj:14"]
            :invisibly-incomplete? true}]))
-
-(deftest validate-event-accepts-a-baseline-with-health
-  (is (= healthy-baseline (report/validate-event :baseline healthy-baseline)))
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (assoc survey-baseline :health (:health healthy-baseline))))
-      "health does not make the survey shape writable"))
-
-(deftest health-is-optional
-  (is (= valid-baseline (report/validate-event :baseline valid-baseline))
-      "a baseline that ran into nothing worth recording is legitimate; the smell
-       lives in the skill, not in the schema"))
-
-(deftest health-observation-requires-an-axis
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc valid-baseline
-                                 :health [{:id "x" :observation "messy"
-                                           :evidence ["src/a.clj:1"]}])))
-      "design health and implementation health route differently — an
-       unaxed observation is the useless 'a bit messy' output"))
-
-(deftest health-observation-requires-evidence
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc valid-baseline
-                                 :health [{:id "x" :observation "shaky"
-                                           :axis :design :evidence []}])))
-      "same rule as a load-bearing property: nothing to point at is a guess"))
-
-(deftest health-observation-rejects-an-unknown-axis
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc valid-baseline
-                                 :health [{:id "x" :observation "shaky"
-                                           :axis :process
-                                           :evidence ["src/a.clj:1"]}])))))
-
-(deftest health-observation-cannot-carry-a-destination
-  (doseq [k [:route :destination :spin-out :fix-here]]
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event
-                  :baseline (assoc valid-baseline
-                                   :health [{:id "x" :observation "shaky"
-                                             :axis :design
-                                             :evidence ["src/a.clj:1"]
-                                             k :anything}])))
-        (str "the baseline never routes — closed map rejects " k))))
-
-(deftest health-ids-must-be-unique-within-a-baseline
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc valid-baseline
-                                 :health [{:id "dup" :observation "a" :axis :design
-                                           :evidence ["src/a.clj:1"]}
-                                          {:id "dup" :observation "b" :axis :design
-                                           :evidence ["src/b.clj:1"]}])))
-      "a duplicate id makes 'routed exactly once' unanswerable for the design
-       record that cites this baseline"))
 
 (deftest report->markdown-baseline-groups-health-by-axis
   (let [md (report/report->markdown healthy-baseline)]
@@ -1645,12 +1276,6 @@
     (is (str/includes? md "no support ticket"))
     (is (str/includes? md "## Context"))))
 
-(deftest design-requires-an-intent-citation
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (dissoc valid-design :intent)))
-      "the last yardstick that was not written down is now required, the same
-       way :baseline is"))
-
 (deftest a-pre-intent-design-is-unwritable-but-still-readable
   (let [pre (dissoc invariants-design :intent)]
     (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :design pre))
@@ -1671,44 +1296,6 @@
 ;; The schema's job here is the asymmetry: doing the work needs no defence,
 ;; every form of not-doing-it-here does.
 
-(deftest design-accepts-routes-for-each-destination
-  (let [routed (assoc valid-design
-                      :routes [{:health-id "a" :to :fix-here}
-                               {:health-id "b" :to :constrains
-                                :why "this change may not leave it half-applied"}
-                               {:health-id "c" :to :spin-out
-                                :why "revealed, not created; cheap to resume cold"
-                                :ref "FU-88"}
-                               {:health-id "d" :to :declined
-                                :why "cold corner, nothing walks through here"}])]
-    (is (= routed (report/validate-event :design routed)))))
-
-(deftest fix-here-needs-no-reason
-  (is (report/validate-event :design (assoc valid-design
-                                            :routes [{:health-id "a" :to :fix-here}]))
-      "the conservative default defends itself — you are doing the work"))
-
-(deftest not-doing-it-here-always-needs-a-reason
-  (doseq [to [:constrains :declined]]
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event :design (assoc valid-design
-                                                       :routes [{:health-id "a" :to to}])))
-        (str (name to) " without a why is a shrug, not a decision"))))
-
-(deftest a-spin-out-needs-a-ref
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (assoc valid-design
-                               :routes [{:health-id "a" :to :spin-out
-                                         :why "cheap to resume cold"}])))
-      "no spin-out without a ref — 'later' in a PR comment is a wish"))
-
-(deftest routes-reject-an-unknown-destination
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (assoc valid-design
-                               :routes [{:health-id "a" :to :maybe-someday}])))))
-
 (deftest report->markdown-design-renders-its-routes
   (let [md (report/report->markdown
             (assoc valid-design
@@ -1724,57 +1311,6 @@
                           "Routed from the baseline's health"))))
 
 ;; ── The baseline relation, and the write/read split ─────────────────────────
-
-(deftest design-requires-a-baseline-relation
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (dissoc valid-design :baseline)))
-      "the requirement is the teeth: a session that skips the baseline cannot
-       file the design record that was supposed to be judged against it"))
-
-(deftest design-no-longer-accepts-assumes
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (assoc valid-design :assumes [{:about "x" :read ["y"]}])))
-      "the inference has exactly one home now, and it is not inside the record
-       that also states the commitment"))
-
-(deftest baseline-revisit-must-name-what-it-breaks
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (assoc valid-design
-                               :baseline {:seq 1 :relation :revisit
-                                          :note "the aggregate has to go"})))
-      "without :breaks, \"the design needs revisiting\" is a feeling")
-  (is (report/validate-event
-       :design (assoc valid-design
-                      :baseline {:seq 1 :relation :revisit
-                                 :breaks ["the aggregate is the only summing path"]
-                                 :note "invoices need their own total"}))))
-
-(deftest baseline-extends-requires-a-note-and-within-does-not
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :design (assoc valid-design :baseline {:seq 1 :relation :extends})))
-      "adding a commitment without saying why is the silent-erosion case")
-  (is (report/validate-event
-       :design (assoc valid-design
-                      :baseline {:seq 1 :relation :extends
-                                 :at "the aggregate's reducer"
-                                 :note "a new money kind adds a case"})))
-  (is (report/validate-event
-       :design (assoc valid-design :baseline {:seq 1 :relation :within}))
-      ":within is the normal case and carries no obligation"))
-
-(deftest baseline-relation-is-not-standing
-  ;; The two questions are independent: this change conforms to the stance and
-  ;; still tears up the current design. A schema that let one stand in for the
-  ;; other would collapse exactly the distinction the field was added for.
-  (is (report/validate-event
-       :design (assoc valid-design
-                      :standing {:relation :conforms}
-                      :baseline {:seq 1 :relation :revisit
-                                 :breaks ["the aggregate is the only summing path"]
-                                 :note "conforming to the stance says nothing about this"}))))
 
 (deftest legacy-design-is-unwritable-but-still-readable
   (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :design legacy-design))
@@ -1925,25 +1461,6 @@
    :checks [{:check :relation-honest :status :held :note "n"}]
    :asks "is this worth doing now, at this cost?"})
 
-(deftest a-decision-may-carry-how-it-was-arrived-at
-  (let [with-t (assoc a-decision
-                      :trajectory [{:round 1 :found ["relation-honest"] :amended true
-                                    :weakened ["effort-lowered — :L → :M"]}
-                                   {:round 2 :amended false :disputed ["the renderer sums"]}])]
-    (is (report/validate-event :design-decision with-t) "the field is writable")
-    (is (report/validate-event :design-decision a-decision)
-        "and optional — a one-shot round has no trajectory")))
-
-(deftest a-decision-may-say-who-judged-it-and-at-which-revision
-  (is (report/validate-event :design-decision
-                             (assoc a-decision
-                                    :judged-by {:reviewer :claude :instead-of :codex :because "quota"}
-                                    :tree {:rev "abc" :overlay ["canvas"] :ahead :unknown}))
-      "a stand-in's decision can clear a design, so the ledger has to be able to say whose it was")
-  (is (thrown? Exception (report/validate-event :design-decision
-                                                (assoc a-decision :judged-by {:reviewer "claude"})))
-      "closed, like the rest of the entry"))
-
 (deftest the-trajectory-reaches-the-reader-before-the-question
   ;; A weakening discovered after you have answered is discovered too late.
   (let [md (report/report->markdown
@@ -1958,19 +1475,6 @@
 ;; Watched (ws-20261013-20d821): rounds 3 and 4 asked and proceeded, and both read "would have ended
 ;; on a first reading; read again", so the person could not see the judges split 2-1 on the very
 ;; question they were asked.
-(deftest a-quiet-round-says-what-it-recommended
-  (let [t   [{:round 3 :quiet true :recommend "ask" :asks "Is that\n  maintenance worth it?"}
-             {:round 4 :quiet true :recommend "proceed"}
-             {:round 5 :quiet true}]
-        d   (assoc a-decision :trajectory t)
-        md  (report/report->markdown d)]
-    (is (report/validate-event :design-decision d) "the ledger takes what a quiet round recommended")
-    (is (str/includes? md "**round 3** — asked: Is that maintenance worth it?; read again")
-        "an ask a later reading did not repeat is still visible as asked")
-    (is (str/includes? md "**round 4** — proceeded; read again")
-        "a proceed reads differently from an ask, so a split shows")
-    (is (str/includes? md "**round 5** — would have ended on a first reading; read again")
-        "an entry from before rounds carried a recommendation still reads")))
 
 (deftest a-decision-with-no-trajectory-renders-no-section
   (let [md (report/report->markdown a-decision)]
@@ -1999,15 +1503,6 @@
     (is (thrown? Exception (report/entry-payload :retraction (pr-str (dissoc ok :evidence)))))
     (is (thrown? Exception (report/entry-payload :retraction (pr-str (dissoc ok :because)))))))
 
-(deftest an-approval-is-never-appended
-  ;; A design is built when its decision round proceeds; no grant is written.
-  (let [ok {:format :design-approved :design {:seq 34} :at-seq 35}]
-    (is (re-find #"no longer written"
-                 (try (report/entry-payload :design-approved (pr-str ok)) ""
-                      (catch clojure.lang.ExceptionInfo e (pr-str (:explain (ex-data e))))))
-        "refused with the reason, which the writer is shown")
-    (is (thrown? Exception (report/validate-event :design-approved ok)))))
-
 (deftest a-stored-approval-reads-as-the-design-and-the-position-it-was-read-at
   ;; :at-seq is what made a grant honest rather than merely durable — a decision
   ;; made against a stale page is not a decision about what is there.
@@ -2015,21 +1510,6 @@
     (is (= ok (report/parse-event :design-approved ok)))
     (is (thrown? Exception (report/parse-event :design-approved (dissoc ok :at-seq))))
     (is (thrown? Exception (report/parse-event :design-approved (dissoc ok :design))))))
-
-(deftest a-baseline-may-name-the-baseline-it-corrects-and-need-not
-  ;; Optional is the load-bearing half: every baseline already written carries
-  ;; none, and that absence is what stops a reader inferring the edge from
-  ;; append order.
-  (let [b {:format :baseline :intent {:seq 1} :area "a" :bounded-by "b" :shape "s"
-           :model {:elements [{:id "m" :sort :module :hides "h" :interface "i"}]
-                   :claims   [{:id "c1" :about ["m"] :statement "p" :falsified-by "f"
-                               :evidence {:by :round} :read-at ["src/a.clj:1"]}]}
-           :read ["src/a.clj"] :strata []}]
-    (is (some? (report/entry-payload :baseline (pr-str b))))
-    (is (some? (report/entry-payload
-                :baseline (pr-str (assoc b :supersedes {:seq 9 :why "corrected"})))))
-    (is (thrown? Exception (report/entry-payload
-                            :baseline (pr-str (assoc b :supersedes {:seq 9})))))))
 
 ;; ── A halt says what was already tried ──────────────────────────────────────
 
@@ -2080,18 +1560,6 @@
             (assoc a-driven-halt :tried [{:stage :design :outcome :recut :rounds 1}]))]
     (is (str/includes? md "after 1 round"))
     (is (not (str/includes? md "after 1 rounds")))))
-
-(deftest a-baseline-may-record-the-scope-it-settled-on
-  ;; The same boundary decision as :bounded-by, made runnable. The baseline round is the one
-  ;; round that reads before it decides, which is why the scope is established here rather than
-  ;; configured somewhere upstream.
-  (is (report/validate-event
-       :baseline (assoc valid-baseline :scope '[(Band ?n) (named ?n "Lane")]))))
-
-(deftest a-baseline-without-a-scope-is-not-deficient
-  ;; Most projects declare no design at all — there is nothing to select from, and a required
-  ;; field would have made every one of their baselines invalid.
-  (is (report/validate-event :baseline (dissoc valid-baseline :scope))))
 
 ;; ── The kinds the improvement sweep writes ──────────────────────────────────
 
@@ -2243,71 +1711,9 @@
       (update-in [:model :elements] conj a-stratum)
       (assoc :strata ["canvas.order.strata/totals"])))
 
-(deftest a-design-states-no-cut
-  (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :design layered-design))
-      "the shape that stated layers is refused on write")
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :design (assoc valid-design :layers (:layers layered-design))))
-      "and so is a design naming strata that also states its cut")
-  (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :design (dissoc valid-design :strata)))
-      "a design names its strata, even when there are none"))
-
 (deftest a-design-written-before-strata-still-reads
   (is (= layered-design (report/parse-event :design layered-design))
       "the cut it stated is read back as it was written"))
-
-(deftest the-strata-a-record-names-are-the-strata-its-model-lists
-  (is (report/validate-event :baseline stratified-baseline))
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (assoc stratified-baseline :strata [])))
-      "a stratum the model lists but :strata leaves out")
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event :baseline (assoc valid-baseline :strata ["canvas.order.strata/totals"])))
-      "a stratum :strata names but the model does not list"))
-
-(deftest a-survey-reads-every-stratum-it-lists
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc-in stratified-baseline [:model :elements 3] (dissoc a-stratum :readings))))
-      "a stratum with no reading of its level")
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc-in stratified-baseline [:model :elements 3] (dissoc a-stratum :interface))))
-      "a stratum that does not say what it provides")
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc-in stratified-baseline [:model :elements 3 :readings 0 :verdict] :fine)))
-      "a verdict outside the lens's closed vocabulary")
-  (is (thrown? clojure.lang.ExceptionInfo
-               (report/validate-event
-                :baseline (assoc-in stratified-baseline [:model :elements 0 :readings]
-                                    [{:lens :stratified/level :verdict :sound :because "b"}])))
-      "a module read as though it were a level"))
-
-(deftest a-health-observation-names-a-stratum-the-baseline-lists
-  (let [h {:id "h1" :axis :design :observation "the invoice reaches past the total"
-           :evidence ["src/order/invoice.clj:88"]}]
-    (is (report/validate-event :baseline (assoc stratified-baseline :health
-                                                [(assoc h :about ["canvas.order.strata/totals"])])))
-    (is (thrown? clojure.lang.ExceptionInfo
-                 (report/validate-event :baseline (assoc stratified-baseline :health
-                                                         [(assoc h :about ["canvas.order.strata/other"])]))))))
-
-(deftest a-tension-a-reading-finds-reaches-health
-  (let [mixed (assoc-in stratified-baseline [:model :elements 3 :readings 0 :verdict] :mixed)
-        h     {:id "h-mixed" :axis :design :observation "the aggregate and the reader are two levels"
-               :evidence ["src/order/invoice.clj:88"]}]
-    (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :baseline mixed))
-        "a tension left in a reading alone is seen and never decided")
-    (is (report/validate-event :baseline (assoc mixed :health [(assoc h :about ["canvas.order.strata/totals"])]))
-        "named by a health observation, the design has to route it")))
-
-(deftest a-stratum-read-as-no-level-reaches-health
-  (let [none (assoc-in stratified-baseline [:model :elements 3 :readings 0 :verdict] :not-a-level)
-        h    {:id "h-none" :axis :design :observation "nothing is written in it" :evidence ["canvas/strata.clj"]}]
-    (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :baseline none))
-        "a stratum that is no level is a tension, and a tension is routed")
-    (is (report/validate-event :baseline (assoc none :health [(assoc h :about ["canvas.order.strata/totals"])])))))
 
 (deftest the-derivations-a-record-is-judged-by-are-read-off-the-record
   (is (= report/strata-derivations (report/derivations-of valid-design)))
@@ -2590,3 +1996,45 @@
     (is (str/includes? md "- `e` meets part 1 on `c` — b"))
     (is (str/includes? md "- `c` (owner `e`) — one")))
   (is (= "one reader" (report/report-title {:format :design :envisioned true :summary "one reader"}))))
+
+(deftest only-the-envisioned-design-is-written
+  ;; The Design stage writes the one shape, and the survey, its review and the decision are no
+  ;; longer written at all — every one a ledger already holds reads.
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid"
+                        (report/entry-payload :design (pr-str valid-design)))
+      "a design in the shared model is refused on append")
+  (doseq [[kind record] {:baseline        model-baseline
+                         :design-decision {:format :design-decision :recommend :proceed :design-seq 3
+                                           :reason "r" :checks [{:check :relation-honest :status :held
+                                                                 :note "n"}]}}]
+    (is (thrown? clojure.lang.ExceptionInfo (report/validate-event kind record))
+        (str kind " is no longer written"))
+    (is (some? (report/parse-event kind record)) (str "and " kind " still reads"))))
+
+(deftest an-envisioned-design-may-carry-a-phase-plan
+  ;; /phase's plan, in the shapes it had: two or more landings, and when each claim the design
+  ;; rests on holds.
+  (let [d      {:format :design :envisioned true :intent {:seq 1} :summary "s" :scope ["a.b"]
+                :serves {"e" [1]} :argue [{:element "e" :part 1 :premises ["c1"] :because "b"}]}
+        phases [{:claim "p1" :habitable "h" :exit {:kind :soak :criterion "a week"}
+                 :undo {:how :revert :by "r"}}
+                {:claim "p2" :habitable "h" :exit {:kind :completion :criterion "done"}
+                 :undo {:how :none :why "gone"}}]
+        phased (assoc d :phases phases :holds {"c1" :on-completion})]
+    (is (= d (report/validate-event :design d)) "an unphased design carries neither")
+    (is (= phased (report/validate-event :design phased)))
+    (is (= phased (dissoc (report/parse-event :design phased) :seq :at)) "and it reads as written")
+    (is (report/validate-event :design (-> phased
+                                           (assoc :design {:claims {"c2" {:statement "s"}}})
+                                           (assoc-in [:holds "c2"] :always)))
+        "a claim the design's own delta gives may be scheduled")
+    (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :design (dissoc phased :holds)))
+        "a plan says when its claims hold")
+    (is (thrown? clojure.lang.ExceptionInfo (report/validate-event :design (dissoc phased :phases)))
+        "and :holds without a plan schedules nothing")
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (report/validate-event :design (assoc-in phased [:holds "elsewhere"] :always)))
+        "a claim the design does not rest on is not its plan's")
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (report/validate-event :design (update phased :phases subvec 0 1)))
+        "one phase is not a plan")))

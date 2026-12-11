@@ -969,18 +969,6 @@
   (let [ids (into #{} (map :id) elements)]
     (every? #(every? ids (:about %)) claims)))
 
-(defn- roles-state-players?
-  "Every role names who plays it, each a module, operation or kind the same model lists, and no
-   element of another sort names any. A role with no players binds a claim about it to nothing,
-   and a player the model does not list is one no reader of the record can find."
-  [{:keys [elements]}]
-  (let [sorts (into {} (map (juxt :id :sort)) elements)]
-    (every? (fn [{:keys [sort plays]}]
-              (if (= :role sort)
-                (and (seq plays) (every? #(#{:module :operation :kind} (sorts %)) plays))
-                (nil? plays)))
-            elements)))
-
 (def Removed
   "The ids a model states as gone from the model it is laid over, elements and claims apart. Only a
    design says it: a design restates nothing it keeps, so an id missing from its model is carried,
@@ -1010,12 +998,6 @@
     subjects-listed?]
    [:fn {:error/message "a model never states an id it also states as removed"}
     removals-not-restated?]])
-
-(def ^:private roles-state-players
-  "The rule that a role names its players, held on the WRITE contracts only. A role recorded
-   before membership was authored carries none, and the read contracts go on reading it."
-  [:fn {:error/message "a role names its players, each a module, operation or kind the model lists, and no other element names any"}
-   #(roles-state-players? (:model %))])
 
 ;; ── Strata ──────────────────────────────────────────────────────────────────
 ;;
@@ -1257,12 +1239,6 @@
                   health-about-listed-strata?]
                  [:fn {:error/message "a stratum read as anything but sound is named by a health observation, so the design has to route it"}
                   tensions-reach-health?]])))
-
-(def BaselineWrite
-  "The WRITE contract for :baseline: the shared model with its strata, in every project. The shapes
-   before it are read and never written — a record in one is refused on append, and one already on
-   a ledger reads through `BaselineAny`. A role it records names its players; reads do not ask."
-  [:and BaselineStrata roles-state-players])
 
 (def LoadBearingLegacy
   "READ SHAPE — a property from before the baseline moved up a level, carrying a
@@ -1583,13 +1559,6 @@
   [design]
   (into #{} (map :id) (:accepted-unchecked design)))
 
-(defn- accepted-unchecked-claims?
-  "Every claim a design accepts as unchecked is one its model makes, and is listed once."
-  [{:keys [accepted-unchecked model]}]
-  (let [ids (map :id accepted-unchecked)]
-    (and (= (count ids) (count (set ids)))
-         (every? (into #{} (map :id) (:claims model)) ids))))
-
 (def HeldChange
   "An amendment's declaration that it changed a clause a person's grant holds, `<claim>#<n>`: as
    keeping the meaning they granted, or as applying their answer at entry :answer. The next round's
@@ -1673,48 +1642,6 @@
                [:unphased UnphasedDesignStrata]]]
         strata-checks))
 
-(def DesignVision
-  "The high-level design one workstream commits to — authored by the impl session
-   before any code, and resolving a triage :squirrel into a concrete effort.
-   Replaces ImplementationPlan, and drops its :steps: a step list is working
-   memory, and the ledger holds what survives the session.
-
-   :model's claims are required and non-empty on purpose. They are what the review
-   warden checks findings against; a design that names none is unfalsifiable, and
-   every finding against it becomes a matter of taste.
-
-   :routes is where the cited baseline's health observations get their
-   destinations. It is not free-form commentary: the ledger checks that every
-   observation the baseline recorded is routed exactly once and that none is
-   invented, because 'nothing is lost and nothing is smuggled' is only true if
-   something counts.
-
-   :baseline is required for the same class of reason and a sharper one. The
-   inference about what was ALREADY there used to live here, as :assumes — a
-   field inside the record that also states the commitment, so it was written by
-   someone who already knew the fix, which is the one condition under which an
-   inference is worth nothing. It now lives in its own :baseline event, authored
-   first, and this field is where the change declares its relation to it. Two
-   questions are being kept apart on purpose: :standing relates the change to the
-   project's stance, :baseline relates it to the current design, and a change can
-   satisfy either while breaking the other.
-
-   It splits on :phases (see DesignModel), and that is a dispatch rather than a
-   pair of optional fields on purpose: the two make DIFFERENT claims about when
-   the design is true, so a record that carries a phase plan and no :holds is not
-   a lenient case to wave through — it is a phase plan whose author has not said
-   which of its claims survive the middle of it.
-
-   THIS IS THE WRITE CONTRACT, in every project, and it is `DesignStrata`: a design
-   names its strata and states no cut. The shapes before it — the shared model with
-   :layers, and the invariants shapes PhasedDesign and UnphasedDesign — are refused
-   on append; records written in them, and records from before :baseline existed,
-   read through DesignVisionAny. A role it records names its players; reads do not
-   ask."
-  [:and DesignStrata roles-state-players
-   [:fn {:error/message "every claim under :accepted-unchecked is one the model makes, listed once"}
-    accepted-unchecked-claims?]])
-
 (def DesignVisionLegacy
   "LEGACY READ SHAPE — a :design record from before the baseline event existed:
    no :baseline, and carrying the :assumes that the baseline replaced.
@@ -1766,6 +1693,16 @@
    reaches both tiers automatically."
   (into DesignVisionRead [[:intent IntentRelation]]))
 
+(defn- envisioned-holds-its-claims?
+  "A phase plan and its :holds come together, and :holds names only claims `design` rests on: a
+   premise of its :argue, or a claim its own :design delta gives."
+  [{:keys [phases holds argue] :as design}]
+  (and (= (some? phases) (some? holds))
+       (every? (into (set (mapcat :premises argue))
+                     (keep (fn [[k v]] (when (some? v) k)))
+                     (get-in design [:design :claims]))
+               (keys holds))))
+
 (def DesignEnvisioned
   "The design one workstream commits to, ENVISIONED on the fabric — the write contract since the
    Design stage became one stage (`nido.review.envision`), in every project.
@@ -1786,7 +1723,13 @@
    rounds judge the rest, and its clearance names the claims it cleared.
 
    `:merges` is present on a design a merge appended (`nido.review.merge`), naming the child design
-   it combined."
+   it combined.
+
+   `:phases` and `:holds` are /phase's plan, in the shapes the shared-model design gave them: two or
+   more landings (`Phase`), and when each claim holds, keyed by claim name. They come together, and
+   `:holds` names only claims the design rests on — a premise it argues, or a claim its own delta
+   gives. The design nido or the canvas holds outside the change is not the plan's to schedule."
+  [:and
   [:map {:closed true}
    [:format     [:= :design]]
    [:envisioned [:= true]]
@@ -1805,7 +1748,11 @@
    [:rejected   {:optional true} [:vector Rejected]]
    [:open       {:optional true} [:vector string?]]
    [:supersedes {:optional true} Supersedes]
-   [:effort     {:optional true} Effort]])
+   [:effort     {:optional true} Effort]
+   [:phases     {:optional true} [:vector {:min 2} Phase]]
+   [:holds      {:optional true} [:map-of [:string {:min 1}] [:enum :always :on-completion]]]]
+  [:fn {:error/message "a phase plan comes with when each claim holds, and :holds names only claims the design argues or gives"}
+   envisioned-holds-its-claims?]])
 
 (def DesignVisionAny
   "The READ contract for :design — anything that was legitimately writable at the
@@ -4139,6 +4086,15 @@
                             " as a blocker's answer")}
    (constantly false)])
 
+(defn- retired-write
+  "The write contract of a kind only the retired record rounds wrote — the survey, its review and
+   the design decision, which the Design stage replaced: nothing is admitted. Every one already on
+   a ledger reads under `read-schemas`."
+  [kind]
+  [:fn {:error/message (str "a " kind " is no longer written: the Design stage envisions a design"
+                            " on the fabric (/design) and `bb nido:review:design` converges it")}
+   (constantly false)])
+
 (def DesignCleared
   "A decision round found this design implementable: it recommended proceeding and
    nothing blocked it.
@@ -5160,13 +5116,10 @@
   {:triage                   TriageReport
    :fork                     Fork
    :intent                   Intent
-   :baseline                 BaselineWrite
-   ;; The envisioned design is what the recipe writes. The previous shape stays writable for what
-   ;; still writes it — a fork's or a merge's combined design, an amendment of a design written
-   ;; before the one-stage Design stage — until those are rebuilt on the fabric.
-   :design                   [:multi {:dispatch #(if (contains? % :envisioned) :envisioned :vision)}
-                              [:envisioned DesignEnvisioned]
-                              [:vision     DesignVision]]
+   :baseline                 (retired-write :baseline)
+   ;; The envisioned design is the one shape written: the Design stage writes it, and a fork's or
+   ;; a merge's design is derived in it. Every earlier shape reads (`read-schemas`).
+   :design                   DesignEnvisioned
    :implementation-plan      ImplementationPlan
    :implementation-completed ImplementationCompleted
    :blocker                  Blocker
@@ -5181,8 +5134,8 @@
    :ship-submitted           ShipSubmitted
    :review                   ReviewReport
    :review-settled           ReviewSettled
-   :baseline-review          BaselineReview
-   :design-decision          DesignDecision
+   :baseline-review          (retired-write :baseline-review)
+   :design-decision          (retired-write :design-decision)
    :design-verdict           DesignVerdict
    :findings                 FindingsRound
    :review-analysis          ReviewAnalysis

@@ -1598,11 +1598,14 @@
   "The invariants of `design` not owed yet, as `held-to-record` compares them: every one holding
    `:on-completion` while `progress` — `record.phase/progress` — names a later phase. Empty on the
    last phase, for an unphased design, and when progress could not be read, since then whether
-   one is owed is not known and it is counted as owed. A claim by its id; a clause from before the
-   shared model by its text, which is what a judge quotes back."
+   one is owed is not known and it is counted as owed. A claim by its id — an envisioned design
+   keys :holds by claim name, the shared model by id; a clause from before the shared model by its
+   text, which is what a judge quotes back."
   [design progress]
-  (if-not (:next progress)
-    #{}
+  (cond
+    (not (:next progress)) #{}
+    (:envisioned design)   (into #{} (keep (fn [[k h]] (when (= :on-completion h) (str k)))) (:holds design))
+    :else
     (if (contains? design :model)
       (into #{} (comp (map :id) (filter #(= :on-completion (get (:holds design) % :always))) (map str))
             (claim-model/claims design))

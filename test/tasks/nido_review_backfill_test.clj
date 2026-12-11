@@ -4,9 +4,10 @@
    its loops held there as loop streams, with its fires dispatched by the intake's own dispatch
    pass as they would be."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.boot.intake :as intake]
    [nido.coordinator.daemon.breakers :as breakers]
    [nido.coordinator.record.records :as records]
@@ -19,6 +20,8 @@
    [nido.test.claims :as claims]
    [nido.test.runs :as test-runs]
    [tasks.nido-review :as t]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (def ^:private since "2026-11-23T00:00:00Z")
 

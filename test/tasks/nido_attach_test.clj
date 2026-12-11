@@ -1,9 +1,10 @@
 ;; test/tasks/nido_attach_test.clj
 (ns tasks.nido-attach-test
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.activity :as activity]
    [nido.coordinator.record.records :as records]
@@ -12,6 +13,8 @@
    [nido.platform.core :as core]
    [nido.review.frontend :as frontend]
    [tasks.nido-attach :as attach]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -139,7 +142,7 @@
                                    :standing {:relation :conforms}
                                    :baseline {:seq 2 :relation :within}
                                    :intent {:seq 1} :effort :S}))
-        (ws/append-decision! :brian id
+        (ws/append-entry! :brian id {:kind :design-decision}
                           (pr-str {:format :design-decision :design-seq 3
                                    :recommend :proceed :reason "r"
                                    :checks [{:check :decomposable :status :held :note "n"}]
@@ -188,13 +191,9 @@
       (let [id (a-ws)]
         (baselined! id)
         (ws/append-entry! :brian id {:kind :design}
-                          (pr-str {:format :design :strata [] :summary "s" :shape "sh"
-                                   :model {:elements [{:id "m" :sort :module}]
-                                           :claims [{:id "i" :about ["m"] :statement "i"
-                                                     :falsified-by "f" :evidence {:by :round}}]}
-                                   :standing {:relation :conforms}
-                                   :baseline {:seq 2 :relation :within}
-                                   :intent {:seq 1} :effort :S}))
+                          (pr-str {:format :design :envisioned true :intent {:seq 1}
+                                   :summary "s" :scope ["m"] :serves {"m" [1]}
+                                   :argue [{:element "m" :part 1 :premises ["i"] :because "b"}]}))
         (with-redefs [activity/read-live (constantly nil)]
           (let [out (with-out-str (is (= :conducted (attach/attach! :brian id "/wt/impl-1"))))]
             (is (str/includes? out "decide-design"))

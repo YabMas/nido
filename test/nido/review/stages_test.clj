@@ -1,11 +1,12 @@
 ;; test/nido/review/stages_test.clj
 (ns nido.review.stages-test
   (:require
+   [nido.test.old-records :as old-records]
    [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.state :as cstate]
@@ -28,6 +29,8 @@
    [nido.platform.process]
    [nido.platform.project]
    [nido.platform.jj :as jj]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (deftest parse-warden-decision-reads-per-finding-rulings
   (let [txt (str "Here is my call.\n\n```json\n"

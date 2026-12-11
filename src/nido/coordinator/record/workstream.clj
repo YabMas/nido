@@ -1552,12 +1552,8 @@
 
 (defn- refuse-unguarded-gate!
   "A `:phase-gate` goes through `open-phase!`, a `:generation` through `open-generation!`, a
-   `:design-decision` through `append-decision!`, a `:sent-back` through `append-sent-back!`, and a
-   stamped kind through `append-stamped!` — none through a generic append.
-
-   A decision is the judgement a decision round reached, and a clearance trusts any proceeding one
-   on the ledger; taken from a generic append, a decision anyone wrote would admit a design no
-   round judged.
+   `:sent-back` through `append-sent-back!`, and a stamped kind through `append-stamped!` — none
+   through a generic append.
 
    A gate opens the next phase and a generation the next cut of the design, and whether either
    may is a question about the workstream that only the writer asking it under the lock can
@@ -1566,8 +1562,6 @@
    writer's word."
   [kind]
   (case kind
-    :design-decision (throw (ex-info "A :design-decision is appended only through append-decision!, which a decision round calls"
-                                     {:kind kind}))
     :phase-gate (throw (ex-info "A :phase-gate is appended only through open-phase!" {:kind kind}))
     :sent-back (throw (ex-info "A :sent-back is appended only through append-sent-back!, which the send-back verb calls"
                                {:kind kind}))
@@ -2182,52 +2176,6 @@
                                           {:project project :ws-id ws-id})))
                       entry content))))
 
-(defn- refuse-judging-a-cleared-design!
-  "No decision joins a design something already let be built and whose premises are confirmed — a
-   round's :design-cleared recording every premise the design rests on (`report-model/premises`)
-   as confirmed, or out of the code's reach, against the survey it cites, or a grant naming a design that rests on none, in the
-   current generation. Its review is over: what is built on it is judged by the diff review, and a
-   design to be revisited is a superseding design, which a round of its own decides. Judged again,
-   it could be sent back while the arc builds on it.
-
-   A design cleared or granted with a premise unconfirmed is admitted: the landing waits on that
-   confirmation, and only a decision round can give it."
-  [w design-seq]
-  (when-let [e (let [design   (read-entry-at w design-seq)
-                     bseq     (get-in design [:baseline :seq])
-                     premises (report-model/premises (when bseq (read-entry-at w bseq)) design)
-                     covers?  (fn [kind r]
-                                (or (empty? premises)
-                                    (and (= :design-cleared kind)
-                                         (= bseq (get-in r [:premises :baseline :seq]))
-                                         (every? (into (set (get-in r [:premises :confirmed]))
-                                                               (get-in r [:premises :out-of-reach]))
-                                                 premises))))]
-                 (some (fn [kind]
-                         (some #(let [r (read-entry-at w (:seq %))]
-                                  (when (and (= design-seq (get-in r [:design :seq])) (covers? kind r)) %))
-                               (span-of w kind)))
-                       [:design-cleared :design-approved]))]
-    (throw (ex-info (str "The design at entry " design-seq " was let be built at entry " (:seq e)
-                         " — write a superseding design to have it decided again")
-                    {:ws-id (:id w) :design design-seq :cleared-by (:seq e)}))))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string] :int]}
-  append-decision!
-  "Append `content`, a `:design-decision`, as every other append's checks allow. The one writer of
-   the kind, which a decision round alone calls: every generic append refuses it
-   (`refuse-unguarded-gate!`). Returns the seq the core committed it at."
-  [project ws-id content]
-  (let [decision (edn/read-string content)]
-    (when-not (= :design-decision (:format decision))
-      (throw (ex-info "append-decision! takes a :design-decision" {:ws-id ws-id})))
-    (locked project ws-id
-      (fn []
-        (let [w (or (read-ws project ws-id)
-                    (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))]
-          (refuse-judging-a-cleared-design! w (:design-seq decision))
-          (append-locked! project ws-id w {:kind :design-decision} content))))))
-
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :int :map :string] [:or :int :map]]}
   append-entry-at!
   "Append only if `expected-seq` is still the ledger's latest entry. Returns the
@@ -2422,7 +2370,6 @@
                   {:phase (:phase gate) :next (inc (:current p))}))
         (append-locked! project ws-id w {:kind :phase-gate} (pr-str gate))
         (read-ws project ws-id)))))
-
 
 (def ^:private falsifications
   "Every kind of entry belonging to a generation that records a claim of its design falsified, and
@@ -2675,7 +2622,6 @@
           (keep #(read-entry-at w (:seq %)))
           (->> (:entries w) (filter #(= kind (:kind %))) (sort-by :seq)))
     []))
-
 
 (def ^:private grant-spent-by
   "The ledger kinds whose append spends each grantable act (report/grantable-kinds): :intent is
@@ -3001,7 +2947,6 @@
    `find-or-mint-by-ref!`. Returns the seq the core committed it at."
   [project external-id entry content]
   (append-entry! project (:id (find-or-mint-by-ref! project external-id)) entry content))
-
 
 ;; ── QA screenshots: a walk's evidence, kept outside the ledger by digest ─────────────────────
 

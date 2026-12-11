@@ -1,11 +1,12 @@
 ;; test/nido/review/verdict_test.clj
 (ns nido.review.verdict-test
   (:require
+   [nido.test.old-records :as old-records]
    [nido.test.launches :as launches]
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.report :as report]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.record.standing :as standing]
@@ -15,6 +16,8 @@
    [nido.review.stages :as stages]
    [nido.review.verdict :as verdict]
    [tasks.nido-review :as nido-review]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (def ^:private design
   {:seq 3
@@ -2029,3 +2032,10 @@
     (is (str/includes? p "[declared-elsewhere] (not stated in the design this worktree holds"))
     (is (str/includes? p "\"claims\": [{\"id\""))
     (is (not (str/includes? p "invariants_held")) "answered by id, not clause by clause")))
+
+(deftest an-envisioned-design-owes-its-on-completion-claims-at-the-last-phase
+  ;; The plan lives on the envisioned design, keyed by claim name.
+  (let [d {:format :design :envisioned true :phases [{:claim "p1"} {:claim "p2"}]
+           :holds {"one-reader" :on-completion "no-loss" :always}}]
+    (is (= #{"one-reader"} ((var verdict/pending-claims) d {:current 1 :of 2 :next {:claim "p2"}})))
+    (is (= #{} ((var verdict/pending-claims) d {:current 2 :of 2 :next nil})))))

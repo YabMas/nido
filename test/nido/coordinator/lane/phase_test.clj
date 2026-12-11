@@ -1,11 +1,16 @@
 (ns nido.coordinator.lane.phase-test
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [nido.platform.core :as core]
    [nido.coordinator.lane.phase :as lphase]
+   [nido.coordinator.record.phase :as phase]
+   [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -100,3 +105,28 @@
         (add! :design a-phased-design)
         (ws/close! :brian id :between-phases 3)
         (is (= 2 (:phase (lphase/advance! :brian id {:evidence "a quiet week"}))))))))
+
+(def ^:private an-envisioned-phased-design
+  {:format :design :envisioned true :intent {:seq 1} :summary "move the read path"
+   :scope ["shop.read"] :serves {"read-path" [1]}
+   :argue [{:element "read-path" :part 1 :premises ["one-reader"] :because "one reader agrees"}]
+   :holds {"one-reader" :on-completion}
+   :phases (:phases a-phased-design)})
+
+(deftest an-envisioned-design-carries-the-plan-it-is-advanced-through
+  ;; /phase writes its plan on the design the Design stage writes; every reader of the plan reads
+  ;; it there as it read the shape before.
+  (with-tmp
+    (fn []
+      (let [id   (:id (ws/create! :brian {:external-refs []}))
+            add! #(ws/append-entry! :brian id {:kind %1} (pr-str %2))]
+        (add! :intent {:format :intent :goal "g" :done-when ["d"]})
+        (add! :design an-envisioned-phased-design)
+        (let [d (standing/governing-design :brian id)]
+          (is (= {:current 1 :of 2} (select-keys (phase/progress d (:entries (ws/read-ws :brian id)))
+                                                 [:current :of]))
+              "the governing design's plan is the one progress reads"))
+        (add! :merged {:format :merged :pr "o/r#1" :url "u" :title "t" :design {:seq 2}})
+        (ws/close! :brian id :between-phases 2)
+        (is (= {:opened "the old path is removed" :phase 2 :of 2}
+               (lphase/advance! :brian id {:evidence "error rate flat for a week"})))))))

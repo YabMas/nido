@@ -1,5 +1,6 @@
 (ns nido.ui.views-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [nido.test.old-records :as old-records]
+            [clojure.test :refer [deftest is testing use-fixtures]]
             [clojure.string :as str]
             [hiccup2.core :as h]
             [nido.coordinator.report.ask :as ask]
@@ -11,6 +12,8 @@
             [nido.ui.registry :as registry]
             [nido.ui.stylesheet :as stylesheet]
             [nido.ui.views :as views]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (def ^:private sample-gate
   {:ws-id "ws-1" :project "brian" :origin :notion :stage :triage

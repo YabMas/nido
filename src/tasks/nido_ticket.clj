@@ -7,7 +7,6 @@
    [nido.coordinator.record.tickets :as tickets]
    [nido.coordinator.view.tickets :as tickets-view]
    [nido.coordinator.record.workstream :as workstream]
-   [nido.review.tree :as tree]
    [nido.platform.task-args :as task-args]
    [nido.coordinator.work :as work]))
 
@@ -75,8 +74,7 @@
    Reads entry body from :file. A :triage body must be valid TriageReport EDN —
    a malformed report is rejected (non-zero exit + explain) so the skill retries.
    Writes land on the workstream's ledger (the one canonical store), found-or-
-   created by the BR-#### ref. A :baseline is stamped with the revision it surveys
-   (`nido.review.tree/stamp-survey`), and rejected when none can be read."
+   created by the BR-#### ref."
   [& args]
   (let [[_ o] (task-args/split-args args)]
     (try
@@ -84,12 +82,7 @@
             kind    (keyword (:kind o))
             entry   {:kind kind :session (str (:session o)) :run-id (str (:run-id o))}
             body    (slurp (str (:file o)))
-            path    (if (= :baseline kind)
-                      ;; A survey names the revision it describes, read where it was written.
-                      (let [ws-id (:id (workstream/find-or-mint-by-ref! project (str (:br o))))]
-                        (workstream/append-entry! project ws-id entry
-                                                  (tree/stamp-survey project ws-id (System/getProperty "user.dir") body)))
-                      (workstream/append-to-ref! project (str (:br o)) entry body))]
+            path    (workstream/append-to-ref! project (str (:br o)) entry body)]
         (println "appended at seq" path))
       (catch Exception e
         (binding [*out* *err*]

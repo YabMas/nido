@@ -4,8 +4,9 @@
    applied mark did not — completes what the first left undone and commits nothing twice
    ([applied-once-per-identity], [lane-replay-tested])."
   (:require
+   [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
-   [clojure.test :refer [deftest is testing]]
+   [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.boot.intake :as intake]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as ws]
@@ -19,6 +20,8 @@
    [nido.platform.io :as io]
    [nido.platform.project :as project]
    [nido.test.fake-core :as fake-core]))
+
+(use-fixtures :each old-records/writes-old-records)
 
 (defn- with-home [f]
   (let [tmp (fs/create-temp-dir)]
