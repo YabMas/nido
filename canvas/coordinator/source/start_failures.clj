@@ -84,10 +84,26 @@
     "The ids of every failure settled — recorded restored or withdrawn by a recovery run, or named
      by a recovery that closed — known without opening a record."
     {:signature [:=> [:catn [:recoveries [:vector :map]]] [:set :string]]})
+  (Operation kept-index
+    "Every start failure the core holds for the clutch's projects, oldest first: the index a reader
+     that must be told when one is kept reads, instead of the kept failures' files."
+    {:signature [:=> [:catn] [:vector :map]]})
+  (Operation observe!
+    "Record in the core, once each, every kept failure it does not hold yet, on its project's
+     recovery journal: the process whose start failed may not reach the core, so the one watching
+     what is kept records it. Answers the ids it recorded."
+    {:signature [:=> [:catn] [:vector :string]]
+     :delegates [kept-index]})
   (Operation undischarged-failures
-    "Every kept failure not settled, read from disk; settled records stay unopened."
+    "Every kept failure the core holds and no recovery settled, each read whole from where it was
+     kept; settled records stay unopened."
     {:signature [:=> [:catn [:recoveries [:vector :map]]] [:vector :map]]
-     :delegates [discharged-ids]})
+     :delegates [discharged-ids kept-index]})
+  (Operation owed-index
+    "The core's records of the failures still owed a recovery — what `owed` keeps, read from the
+     core alone, so a surface reading it is told when one is kept or settled."
+    {:signature [:=> [:catn [:recoveries [:vector :map]]] [:vector :map]]
+     :delegates [discharged-ids kept-index]})
   (Operation owed-failures "The failures the current clutch's recoveries still owe, read now."
     {:signature [:=> [:catn] [:vector :map]]
      :delegates [recoveries undischarged-failures owed]})

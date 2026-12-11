@@ -26,6 +26,11 @@
   (Operation of
     "A stream's records in append order, each parsed against its kind."
     {:signature [:=> [:catn [:k :string]] [:vector :map]]})
+  (Operation journal-records
+    "A project's journal's records, read again only once it moved, so a reader deriving from them
+     is told when one is appended."
+    {:signature [:=> [:catn [:project :any] [:jname :string]] [:vector :map]]
+     :delegates [journal of]})
   (Operation runs
     "Every run of a project with its records, read again only once a run of it moved."
     {:signature [:=> [:catn [:project :any]] [:vector :map]]

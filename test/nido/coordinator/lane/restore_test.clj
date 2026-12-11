@@ -5,6 +5,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.lane.restore :as restore]
    [nido.coordinator.record.records :as records]
+   [nido.core.replica :as replica]
    [nido.coordinator.record.session-events :as session-events]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.triggers :as triggers]
@@ -45,13 +46,18 @@
     (spit (str (fs/path home "CLAUDE.md")) "briefing")
     (session-events/append! (str "conv-" n) {:event :prompt :cwd home :prompt "bring it up"})))
 
-(defn- keep-failure! [attempt message]
+(defn- keep-failure!
+  "Keep a failed start as the session band does, and record it in the core as the intake host
+   would on its next pass (`start-failures/observe!`)."
+  [attempt message]
   (binding [*err* (java.io.StringWriter.)]
-    (failure/record! (merge {:verb :up :session "feat" :project "brian"
-                             :instance-id "brian--feat" :opts {:project "brian"}
-                             :origin {:kind :person}}
-                            attempt)
-                     (ex-info message {}))))
+    (let [f (failure/record! (merge {:verb :up :session "feat" :project "brian"
+                                     :instance-id "brian--feat" :opts {:project "brian"}
+                                     :origin {:kind :person}}
+                                    attempt)
+                             (ex-info message {}))]
+      (start-failures/observe!)
+      f)))
 
 (defn- recovery-run!
   "A recovery run for `f`'s cause, running, as the source's fire would start it; diagnosed unless
@@ -251,7 +257,7 @@
             w    (recovery-run! f :diagnosed? false)
             sent (atom [])]
         (with-redefs [start-failures/running-release (constantly "r1")
-                      start-failures/clutch-projects (constantly [:nido])
+                      start-failures/clutch-projects (constantly [:nido :brian])
                       phonehome/send! (fn [m] (swap! sent conj m) (select-keys m [:id :kind]))]
           (is (= :not-a-nido-defect
                  (try (phone-home-in! w "boom") nil (catch clojure.lang.ExceptionInfo e (:reason (ex-data e)))))
@@ -287,7 +293,7 @@
                                    :cause "a race in up!" :evidence ["lifecycle.clj:1"]
                                    :remedy "phone it home"})
         (with-redefs [start-failures/running-release (constantly "r1")
-                      start-failures/clutch-projects (constantly [:nido])]
+                      start-failures/clutch-projects (constantly [:nido :brian])]
           (with-redefs [phonehome/send! (fn [_] (throw (ex-info "disk full" {})))]
             (is (thrown? Exception (phone-home-in! w "boom"))))
           (with-redefs [phonehome/send! (fn [m] (swap! sent conj m) (select-keys m [:id :kind]))]
@@ -309,7 +315,7 @@
                                    :cause "a race in up!" :evidence ["lifecycle.clj:1"]
                                    :remedy "phone it home"})
         (with-redefs [start-failures/running-release (constantly "r1")
-                      start-failures/clutch-projects (constantly [:nido])
+                      start-failures/clutch-projects (constantly [:nido :brian])
                       phonehome/send! (fn [m] (select-keys m [:id :kind]))
                       lifecycle/up! (fn [n _] (swap! ups conj n) :up)]
           (phone-home-in! w "boom")
@@ -329,7 +335,7 @@
                                    :cause "a race in up!" :evidence ["lifecycle.clj:1"]
                                    :remedy "phone it home"})
         (with-redefs [start-failures/running-release (constantly "r1")
-                      start-failures/clutch-projects (constantly [:nido])
+                      start-failures/clutch-projects (constantly [:nido :brian])
                       phonehome/send! (fn [m] (select-keys m [:id :kind]))
                       lifecycle/up! (fn [_ _] :up)]
           (phone-home-in! w "boom")
@@ -376,7 +382,7 @@
         (records/append-to-run! w {:kind :session-phoned-home :failures [(:id f)] :release "20261101-000000-abc"
                                    :defect {:id "defect-recorded-earlier" :body "boom"}})
         (with-redefs [start-failures/running-release (constantly "20261102-000000-abc")
-                      start-failures/clutch-projects (constantly [:nido])
+                      start-failures/clutch-projects (constantly [:nido :brian])
                       phonehome/send! (fn [m] (swap! sent conj m) (select-keys m [:id :kind]))]
           (phone-home-in! w "boom"))
         (is (= ["defect-recorded-earlier"] (map :id @sent)))
@@ -392,3 +398,59 @@
         "the same clutch and source: one message, however often the release is reinstalled")
     (is (not= (id "brian" "20261201-093336-abc") (id "mothership" "20261201-093336-abc"))
         "another clutch: a message of its own")))
+
+(deftest a-kept-failure-is-recorded-in-the-core-once
+  ;; The session band keeps a failed start in a file; the intake host records it in the core, so
+  ;; the surfaces reading the core are told of it — once, whoever sees it first.
+  (with-tmp
+    (fn [_]
+      (with-redefs [start-failures/clutch-projects (constantly [:brian])]
+        (let [f (binding [*err* (java.io.StringWriter.)]
+                  (failure/record! {:verb :up :session "feat" :project "brian" :instance-id "brian--feat"
+                                    :opts {:project "brian"} :origin {:kind :unit :ws "brian/ws-1" :unit "u1"}}
+                                   (ex-info "Timed out waiting for .nrepl-port" {})))]
+          (is (empty? (start-failures/kept-index)) "kept, but not yet recorded")
+          (is (= [(:id f)] (start-failures/observe!)))
+          (is (= [] (start-failures/observe!)) "a second look records nothing")
+          (reset! @#'start-failures/recorded #{})
+          (is (= [] (start-failures/observe!)) "nor does another process that has seen none of it")
+          (let [[r :as rs] (start-failures/kept-index)]
+            (is (= 1 (count rs)))
+            (is (= {:id (:id f) :project "brian" :session "feat" :verb :up
+                    :origin {:kind :unit :ws "brian/ws-1" :unit "u1"}
+                    :message "Timed out waiting for .nrepl-port"}
+                   (select-keys r [:id :project :session :verb :origin :message])))
+            (is (= (failure/cause f) (:cause r)) "under the cause it is recovered by")
+            (is (= [(:id f)] (map :id (start-failures/owed-index (start-failures/recoveries))))
+                "and owed, as the core holds it")))))))
+
+(deftest a-reader-of-the-kept-failures-is-told-when-one-is-recorded-or-settled
+  ;; The core's index replaces listing the kept files: a reading of it is in its trace, so a
+  ;; failure recorded — and a recovery dismissed — moves it.
+  (with-tmp
+    (fn [_]
+      (with-redefs [start-failures/clutch-projects (constantly [:brian])]
+        (let [[_ reads] (replica/traced #(start-failures/kept-index))]
+          (is (not (replica/moved? reads)))
+          (keep-failure! {} "Timed out waiting for .nrepl-port")
+          (is (replica/moved? reads) "a failure recorded moves it"))))))
+
+(deftest a-failure-that-cannot-be-recorded-is-said-once-and-passed-over
+  (with-tmp
+    (fn [_]
+      (with-redefs [start-failures/clutch-projects (constantly [:brian])]
+        (let [err  (java.io.StringWriter.)
+              mine (binding [*err* (java.io.StringWriter.)]
+                     (failure/record! {:verb :up :session "s" :project "brian" :opts {}} (ex-info "x" {})))
+              away (binding [*err* (java.io.StringWriter.)]
+                     (failure/record! {:verb :up :session "s" :project "elsewhere" :opts {}} (ex-info "y" {})))]
+          (with-redefs [records/decide-and-append! (fn [_ _] (throw (ex-info "journal record refused" {:refused :stale})))]
+            (binding [*err* err]
+              (is (= [] (start-failures/observe!)))
+              (is (= [] (start-failures/observe!)))))
+          (is (= 1 (count (re-seq #"could not record" (str err))))
+              "a refusal for now is said once; another clutch's project's passed over in silence")
+          (is (not (re-find (re-pattern (:id away)) (str err))))
+          (is (empty? (start-failures/kept-index)))
+          (is (= [(:id mine)] (start-failures/observe!))
+              "and tried again: once the core takes it, it is recorded"))))))

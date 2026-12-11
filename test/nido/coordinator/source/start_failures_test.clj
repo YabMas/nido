@@ -125,7 +125,7 @@
 
 (deftest settled-failures-are-never-opened
   (let [opened (atom [])]
-    (with-redefs [failure/ids     (constantly ["F1" "F2" "F3"])
+    (with-redefs [sf/kept-index   (constantly (mapv (fn [id] {:kind :start-failure :id id}) ["F1" "F2" "F3"]))
                   failure/failure (fn [id] (swap! opened conj id) (kept id))]
       (is (= ["F3"] (mapv :id (sf/undischarged-failures
                                [(recovery "c" :closed {:at "t"} :named ["F1" "F2"] :settled ["F1" "F2"])]))))

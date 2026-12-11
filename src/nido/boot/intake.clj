@@ -89,7 +89,10 @@
    :drain-wakes-interval-ms 60000
    ;; A defect a recovery recorded phoned home is handed off again from its record this often, so
    ;; a send a crash cut off is made; one already handed off is not handed again.
-   :phoned-home-interval-ms 60000})
+   :phoned-home-interval-ms 60000
+   ;; A start failure kept in a file is recorded in the core this soon after it is kept, so the
+   ;; surfaces reading the core are told of it (start-failures/observe!).
+   :start-failures-interval-ms 3000})
 
 (defn- warn [& parts]
   (binding [*out* *err*] (println (apply str "nido intake: " parts))))
@@ -1014,6 +1017,9 @@
         tbp    (load-all-triggers)]
     (heartbeat! (boolean (halt/read-halt-info)))
     (off-the-loop :attention #(notify-attention! now-ms))
+    ;; Not intake: a failure nido kept is its own fact, recorded halted or not.
+    (off-the-loop :start-failures #(when (due? :start-failures now-ms (:start-failures-interval-ms defaults))
+                                     (start-failures-source/observe!)))
     ;; Halted, no instance observes anything; each catches up from its cursor once resumed.
     (when (halt/read-halt-info)
       (doseq [k (keys @!sources)] (stop-source! k))

@@ -56,7 +56,8 @@
   "The `:adapter` a recovery fire's payload carries, which is what makes a run a recovery."
   :session-recovery)
 
-(def ^{:doc "The name of a project's recovery journal: what people decided about recovery runs that are over."}
+(def ^{:doc "The name of a project's recovery journal: the start failures the clutch kept for it
+             (:start-failure), and what people decided about recovery runs that are over."}
   journal-name "recovery")
 
 (defn- clutch-projects
@@ -68,7 +69,7 @@
   "The recovery runs a person dismissed, in the recovery journal of any of the clutch's projects —
    the one each run is filed under."
   []
-  (into #{} (comp (mapcat #(records/of (records/journal % journal-name)))
+  (into #{} (comp (mapcat #(records/journal-records % journal-name))
                   (keep #(when (= :recovery-dismissed (:kind %)) (:recovery %))))
         (clutch-projects)))
 
@@ -272,6 +273,107 @@
     (when (fs/sym-link? cur)
       (str (fs/file-name (fs/read-link cur))))))
 
+(declare innermost-message)
+
+(defn- client-unavailable?
+  "Whether `e` says the core could not be reached — a pass to try again, not a refusal."
+  [e]
+  (boolean (some #(= :unreachable (:core (ex-data %))) (take-while some? (iterate ex-cause e)))))
+
+(defn- start-failure-record
+  "Kept failure `f` as the :start-failure record the core holds of it (report/StartFailure), or nil
+   when it names no project to file it under."
+  [f]
+  (when-let [p (some-> (:project f) name not-empty)]
+    (cond-> {:kind :start-failure :id (:id f) :failed-at (str (:at f)) :project p}
+      (:session f)          (assoc :session (str (:session f)))
+      (keyword? (:verb f))  (assoc :verb (:verb f))
+      (map? (:origin f))    (assoc :origin (:origin f))
+      :always               (assoc :cause (failure/cause f) :message (innermost-message f)))))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  kept-index
+  "Every start failure the core holds for the clutch's projects (:start-failure records), oldest
+   first: what a reader that must be told when one is kept reads, instead of listing the kept
+   failures' files."
+  []
+  (->> (clutch-projects)
+       (mapcat #(records/journal-records % journal-name))
+       (filter #(= :start-failure (:kind %)))
+       (sort-by :id)
+       vec))
+
+(defonce ^{:private true :doc "The kept failures this process has seen the core hold."} recorded (atom #{}))
+
+(defonce ^{:private true
+           :doc "The kept failures this process will never record — unreadable, of no project of
+                 the clutch's, or refused by their kind's schema — each passed over until it
+                 restarts."}
+  unrecordable
+  (atom #{}))
+
+(defonce ^{:private true :doc "The kept failures the core refused for now, said once each."}
+  refused
+  (atom #{}))
+
+(defn- unrecordable! [id why]
+  (swap! unrecordable conj id)
+  (binding [*out* *err*] (println "nido start-failures: not recording" id "—" why)))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :string]]}
+  observe!
+  "Record in the core every kept failure it does not hold yet, each once, on its project's recovery
+   journal; answers the ids it recorded. The process whose start failed keeps the failure in a
+   file, and may not reach the core (a session band reaches no core); this one, which watches
+   what is kept, records it. While the core is away nothing is recorded and the next call tries
+   again; one the core refuses for now is tried again on every call and said once; a failure that
+   does not read, or that its kind's schema refuses, is said once and not tried again by this
+   process, and one of a project the clutch does not hold is passed over. Cheap when
+   nothing is new: the kept ids are listed, and only an id this process has not seen recorded or
+   passed over reads anything more."
+  []
+  (let [fresh (remove #(or (@recorded %) (@unrecordable %)) (failure/ids))]
+    (if (empty? fresh)
+      []
+      (if-let [held (try (into #{} (map :id) (kept-index))
+                         (catch Exception e (when-not (client-unavailable? e) (throw e))))]
+       (let [mine? (into #{} (map name) (clutch-projects))]
+        (swap! recorded into held)
+        (into []
+              (keep (fn [id]
+                      (when-not (held id)
+                        (let [r (some-> (failure/failure id) start-failure-record)]
+                          (cond
+                            (nil? r)                (unrecordable! id "it does not read, or names no project")
+                            ;; left behind by a split, settled: another clutch's to recover
+                            (not (mine? (:project r))) (do (swap! unrecordable conj id) nil)
+                            :else
+                            (try
+                              (let [appended (records/decide-and-append!
+                                              (records/journal (keyword (:project r)) journal-name)
+                                              (fn [rs] (if (some #(and (= :start-failure (:kind %)) (= id (:id %))) rs)
+                                                         {:answer nil}
+                                                         {:append r :then id})))]
+                                (swap! recorded conj id)
+                                appended)
+                              (catch Exception e
+                                (cond
+                                  ;; the core is away: tried again on the next pass
+                                  (client-unavailable? e) nil
+                                  ;; its kind's schema refuses it: no pass will do otherwise
+                                  (:explain (ex-data e)) (unrecordable! id (ex-message e))
+                                  ;; refused for now (a writer timing out, appends racing): tried
+                                  ;; again on every pass, said once
+                                  :else (do (when-not (@refused id)
+                                              (swap! refused conj id)
+                                              (binding [*out* *err*]
+                                                (println "nido start-failures: could not record" id
+                                                         "yet —" (ex-message e) "— trying again")))
+                                            nil)))))))))
+              fresh))
+       ;; the core is away (a release swapping): looked at again on the next pass
+       []))))
+
 (defn- fired-by-this-source? [f]
   (= :session-failure (-> f :origin :source-type)))
 
@@ -294,11 +396,21 @@
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map]] [:vector :map]]}
   undischarged-failures
-  "Every kept failure not settled, read from disk — the only records `owed` can keep. Settled
-   failures, which are nearly all of them once recovery has run a while, are never opened."
+  "Every kept failure the core holds and no recovery settled, each read whole from where it was
+   kept — the only records `owed` can keep. Settled failures, which are nearly all of them once
+   recovery has run a while, are never opened."
   [recoveries]
   (let [discharged (discharged-ids recoveries)]
-    (vec (keep failure/failure (remove discharged (failure/ids))))))
+    (vec (keep failure/failure (remove discharged (map :id (kept-index)))))))
+
+(defn ^{:malli/schema [:=> [:cat [:vector :map]] [:vector :map]]}
+  owed-index
+  "The :start-failure records of the failures still owed a recovery, as the core holds them — what
+   `owed` keeps, read from the core alone: a surface reading it is told when one is kept or
+   settled."
+  [recoveries]
+  (let [discharged (discharged-ids recoveries)]
+    (vec (remove #(or (discharged (:id %)) (fired-by-this-source? %)) (kept-index)))))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :map] :string] :boolean]}
   in-flight?

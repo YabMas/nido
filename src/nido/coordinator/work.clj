@@ -985,7 +985,9 @@
   ([{:keys [now feed-from]}]
    (let [recs (start-failures/recoveries)]
      (let [now   (or now (java.time.Instant/now))
-           index (mapv (fn [id] {:id id :ms (failure/id-ms id)}) (failure/ids))
+           ;; the core's index of what was kept, so the page is told when one is; each record
+           ;; itself is read from where it was kept, which never changes once written
+           index (mapv (fn [{:keys [id]}] {:id id :ms (failure/id-ms id)}) (start-failures/kept-index))
            gone  (start-failures/discharged-ids recs)
            need  (-> #{}
                      (into (comp (map :id) (remove gone)) index)
@@ -2074,13 +2076,6 @@
               "Ready to land.")
             (gate-actions (:stage row) false nil {:awaiting :land :landable? true})))))
 
-(replica/outside! ::held-start
-  (fn [project session]
-    (let [ids (->> (start-failures/owed-failures)
-                   (filter #(and (= project (str (:project %))) (= session (str (:session %)))))
-                   (map :id))]
-      (boolean (seq (start-failures/held (start-failures/recoveries) ids (start-failures/running-release)))))))
-
 (defn- held-start?
   "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
    defect phoned home under the release the clutch runs (`start-failures/held`): its sessions stay
@@ -2088,8 +2083,13 @@
   [project session]
   (boolean
    (when session
-     ;; kept files, read outside the core: a row reading it reads it again to know it moved
-     (replica/observed [::held-start (name project) session]))))
+     ;; the core's records of what was kept and what recoveries did with it, so a row reading it is
+     ;; told when either moves
+     (let [recs (start-failures/recoveries)
+           ids  (->> (start-failures/owed-index recs)
+                     (filter #(and (= (name project) (:project %)) (= session (:session %))))
+                     (map :id))]
+       (seq (start-failures/held recs ids (start-failures/running-release)))))))
 
 (defn- failure-gate
   "The :system-error card of spine row `row` whose failure is not an ask: a unit's session that

@@ -4316,6 +4316,27 @@
                 [:why          {:optional true} [:enum :no-person]]
                 [:note         {:optional true} string?]]]]])
 
+(def StartFailure
+  "A session start that failed, as the core knows it: the index of a kept failure, appended to the
+   project's recovery journal by the intake host when it sees the failure kept
+   (`start-failures/observe!`) — the process whose start failed may not reach the core, so the one
+   that watches what it keeps records it, once per :id. What the failure was is here; what it left
+   behind (the error chain, its log tails, the options to start it again with) stays in the kept
+   failure under the same :id, read only by what restores or diagnoses it.
+
+   :failed-at is when it failed, :origin on whose behalf the start ran (as kept), :cause the cause
+   it is recovered under (`failure/cause`) and :message its innermost error."
+  [:map {:closed true}
+   [:format    [:= :start-failure]]
+   [:id        string?]
+   [:failed-at string?]
+   [:project   string?]
+   [:session   {:optional true} [:maybe string?]]
+   [:verb      {:optional true} [:maybe keyword?]]
+   [:origin    {:optional true} [:maybe :map]]
+   [:cause     {:optional true} [:maybe string?]]
+   [:message   {:optional true} [:maybe string?]]])
+
 (def RecoveryDismissed
   "A person dismissed a recovery run that ended leaving its cause owed — stopped for a person, or
    failed — so that what it named is settled without being restored. Appended to the project's
@@ -5152,6 +5173,7 @@
    :session-phoned-home      SessionPhonedHome
    :session-restored         SessionRestored
    :recovery-dismissed       RecoveryDismissed
+   :start-failure            StartFailure
    :closed                   Closed
    :reopened                 Reopened
    :stage-set                StageSet

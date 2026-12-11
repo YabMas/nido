@@ -60,6 +60,17 @@
   [project jname]
   (client/journal-key project jname))
 
+(declare of)
+
+(defn ^{:malli/schema [:=> [:cat :any :string] [:vector :map]]} journal-records
+  "`of` project's journal `jname`, read again only once it moved (`replica/derived`): a reader
+   that derives from it is told, by the trace it reads in, when a record is appended. `derived`
+   watches a key prefix, so a journal whose name extends `jname` moves it too — a read again,
+   never a miss."
+  [project jname]
+  (let [k (journal project jname)]
+    (replica/derived k #(of k))))
+
 (defn ^{:malli/schema [:=> [:cat :any] :any]} awaiting-core-restart
   "Call `f` with every core read and append made inside it waiting out a core restart rather than
    throwing on it (`nido.core.client/awaiting-restart`)."
