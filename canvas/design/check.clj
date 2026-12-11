@@ -105,6 +105,15 @@
         [:facts [:map-of :string [:vector :string]]]
         [:src {:optional true} [:vector :string]]])
 
+(Kind ReadingScope
+  "What a reading's code is drawn from: the files a change touches (relative to the tree, deleted
+   ones included), the namespaces a design's scope names, the namespaces a held design names
+   as code, and where the project's namespaces live when the tree's deps.edn does not say."
+  [:map [:changed {:optional true} [:vector :string]]
+        [:scope {:optional true} [:vector :string]]
+        [:held {:optional true} [:vector :string]]
+        [:roots {:optional true} [:vector :string]]])
+
 (Kind LivenessReading
   "The fabric's liveness reading: per claim, live, due or moot and why, what it serves and what it
    reads; the justifications; the flags; the counts; the elements each piece of code realizes; and
@@ -163,7 +172,7 @@
    for its process's life; the wait for that lease is the Job's queue wait, and spends none of its
    budget [budget-counts-admitted-time]."
   {:child [DesignConfig FukanRevision CheckResult DesignDocument Refusal DesignDiff DeclaredElements
-           LivenessInputs LivenessReading]}
+           LivenessInputs ReadingScope LivenessReading]}
   (Operation design-of
     "A project's design configuration, or nil when it declares none."
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]] [:maybe DesignConfig]]
@@ -210,6 +219,12 @@
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string] [:inputs LivenessInputs]]
                  LivenessReading]
      :delegates [design-of fukan-argv fukan-revision]})
+  (Operation reading-src
+    "The code a reading extracts, relative to the tree: the source files a change touches that
+     still exist, then the files of the scope's and the held design's namespaces, each once, under
+     the project's own source roots (given, else its deps.edn :paths). What implementation review's
+     base reading extracts, over a tree that holds only the change's files and the spec dirs."
+    {:signature [:=> [:catn [:worktree :string] [:scope ReadingScope]] [:vector :string]]})
   (Operation offender-line
     "One offender row as a line, its columns labelled by the law's own variable names — which is
      what makes a four-name row readable instead of leaving the reader to guess which is which."

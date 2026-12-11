@@ -438,6 +438,56 @@
       (catch IllegalStateException _ (.close ch) nil)
       (catch Throwable t (.close ch) (throw t)))))
 
+;; What a reading reads of the code, when it is not the whole tree: the base reading of an
+;; implementation review, made over a tree holding only the change's files and the spec dirs.
+
+(def ^:private source-exts [".clj" ".cljc" ".cljs"])
+
+(defn- source-roots
+  "Where `worktree`'s Clojure namespaces live, relative to it: `roots` when given, else the
+   `:paths` its `deps.edn` declares, else the default design's `:src`."
+  [worktree roots]
+  (or (seq roots)
+      (let [f (fs/path worktree "deps.edn")]
+        (when (fs/regular-file? f)
+          (try (seq (filter string? (:paths (edn/read-string (slurp (fs/file f))))))
+               (catch Exception _ nil))))
+      [(:src default-design)]))
+
+(defn- source-file?
+  "Whether `rel` names a Clojure source file under one of `roots`."
+  [roots rel]
+  (and (some #(str/ends-with? rel %) source-exts)
+       (some #(str/starts-with? rel (str (str/replace % #"/+$" "") "/")) roots)))
+
+(defn- ns-file
+  "The source file of namespace `n` under one of `roots` in `worktree`, relative to it, or nil."
+  [worktree roots n]
+  (let [rel (-> (str n) (str/replace "-" "_") (str/replace "." "/"))]
+    (some (fn [root]
+            (some #(let [p (str (str/replace root #"/+$" "") "/" rel %)]
+                     (when (fs/regular-file? (fs/path worktree p)) p))
+                  source-exts))
+          roots)))
+
+(defn ^{:malli/schema [:=> [:cat :string :ReadingScope] [:vector :string]]}
+  reading-src
+  "The `--src` a reading of `worktree` names — the code it extracts, relative to `worktree`: the
+   Clojure source files of the change (`:changed`, relative paths — a deleted one, absent from the
+   tree, is dropped, and so is one that is not source under a source root: a canvas, a test
+   resource, a README), then the files of the design's `:scope` namespaces and of the namespaces a
+   held design names as code (`:held`), each once, every one existing.
+
+   The source roots are the project's own: `:roots` when the caller names them, else the
+   `:paths` the tree's `deps.edn` declares, else the default design's `:src`. `worktree` need not
+   be a jj workspace: any directory holding the tree is read the same. Empty when none of it is
+   code: the reading is then built without code."
+  [worktree {:keys [changed scope held roots]}]
+  (let [roots (source-roots worktree roots)]
+    (vec (distinct
+          (concat (filter #(and (source-file? roots %) (fs/regular-file? (fs/path worktree %))) changed)
+                  (keep #(ns-file worktree roots %) (concat scope held)))))))
+
 (defn- with-any-lock
   "Call `(f)` holding the lock of the first of `files` that can be taken, waiting until one can;
    `::busy` when none could by `deadline` (epoch ms)."

@@ -635,3 +635,33 @@
           (spit facts "[{:id \"n\"}]")
           (is (not= k1 (key)) "and so is a facts file a plane names")))
       (finally (fs/delete-tree wt) (fs/delete-if-exists ledger) (fs/delete-if-exists facts)))))
+
+(deftest a-reading-extracts-what-the-change-and-the-scope-reach
+  (let [wt (str (worktree-with {"deps.edn"           "{:paths [\"src\" \"dev\" \"resources\"]}"
+                                "src/nido/a.clj"     "(ns nido.a)"
+                                "src/nido/b_c.clj"   "(ns nido.b-c)"
+                                "src/nido/d.cljc"    "(ns nido.d)"
+                                "dev/user.clj"       "(ns user)"
+                                "test/nido/a_test.clj" "(ns nido.a-test)"
+                                "canvas/bands.clj"   "(ns canvas.bands)"
+                                "README.md"          "hi"}))]
+    (testing "changed source files that exist, then scope and held namespaces' files, each once"
+      (is (= ["src/nido/a.clj" "src/nido/b_c.clj" "src/nido/d.cljc"]
+             (design/reading-src wt {:changed ["src/nido/a.clj" "src/nido/gone.clj" "README.md"
+                                              "canvas/bands.clj" "test/nido/a_test.clj"]
+                                     :scope   ["nido.b-c" "nido.a" "nido.absent"]
+                                     :held    ["nido.d" "nido.b-c"]}))))
+    (testing "the roots are the ones deps.edn declares"
+      (is (= ["dev/user.clj"] (design/reading-src wt {:scope ["user"]})))
+      (is (= [] (design/reading-src wt {:scope ["nido.a-test"]}))))
+    (testing "roots a caller names win over deps.edn"
+      (is (= ["test/nido/a_test.clj"]
+             (design/reading-src wt {:changed ["src/nido/a.clj" "test/nido/a_test.clj"] :roots ["test"]}))))
+    (testing "nothing that is code: no code to read"
+      (is (= [] (design/reading-src wt {})))
+      (is (= [] (design/reading-src wt {:changed ["README.md"]}))))))
+
+(deftest a-reading-of-a-tree-with-no-deps-edn-reads-the-default-source-root
+  (let [wt (str (worktree-with {"src/main/app/x.clj" "(ns app.x)" "src/app/y.clj" "(ns app.y)"}))]
+    (is (= ["src/app/y.clj"] (design/reading-src wt {:scope ["app.x" "app.y"]})))
+    (is (= ["src/main/app/x.clj"] (design/reading-src wt {:scope ["app.x"] :roots ["src/main"]})))))
