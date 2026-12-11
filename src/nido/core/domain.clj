@@ -626,6 +626,12 @@
   ;; down it finds committed [reap-converges].
   (update state :chat-enclosures (fnil conj []) {:enclosure enclosure :at at}))
 
+(defmethod evolve :session-member-joined [state {:keys [name member at]}]
+  (assoc-in state [:members name] (assoc member :at at)))
+
+(defmethod evolve :session-member-left [state {:keys [name]}]
+  (update state :members dissoc name))
+
 (defmethod evolve :chat-conversation-recorded [state {:keys [conversation at]}]
   ;; conversation id -> when it was last recorded: a chat records its conversation at each start
   ;; of its agent, so a conversation resumed after a down is recorded after it again.
@@ -1310,6 +1316,32 @@
       (session-chat-enclosure state)
       (refuse :chat-enclosure-open :enclosure (session-chat-enclosure state))
       :else (accept {:event :chat-enclosure-opened :enclosure enclosure :at now}))))
+
+(def ^:private member-keys
+  "What a Session records of each session it carries: nido's own decisions about it — its
+   worktree, the workstream whose runtime it is on, the ports and URL nido gave it, whether it
+   runs no services — never whether any of them answers now."
+  [:worktree :runtime-key :app-port :nrepl-port :url :lite? :registered-at])
+
+(defmethod decide :record-session-member [state {:keys [name member now]}]
+  ;; A session nido brought up on this runtime, as its registry holds it [session-members].
+  (cond
+    (not (:session-stream state))               (refuse :not-a-session)
+    (nil? now)                                  (refuse :member-needs-a-clock)
+    (not (and (string? name) (seq name)))       (refuse :member-needs-a-name)
+    (not (map? member))                         (refuse :member-needs-a-record)
+    :else
+    (let [m (select-keys member member-keys)]
+      (if (= m (some-> (get-in state [:members name]) (dissoc :at)))
+        (refuse :member-recorded :name name)
+        (accept {:event :session-member-joined :name name :member m :at now})))))
+
+(defmethod decide :record-session-member-left [state {:keys [name now]}]
+  (cond
+    (not (:session-stream state))               (refuse :not-a-session)
+    (nil? now)                                  (refuse :member-needs-a-clock)
+    (not (contains? (:members state) name))     (refuse :not-a-member :name name)
+    :else (accept {:event :session-member-left :name name :at now})))
 
 (defmethod decide :record-chat-conversation [state {:keys [conversation now]}]
   ;; A chat's conversation, recorded on the Session or the operator it runs for, which is how its
@@ -2774,7 +2806,7 @@
    ended, its chat's Enclosure and conversations recorded, and its downs — and its opening again,
    which it refuses as already recorded."
   #{:open-session :open-job :record-attempt :record-outcome :commit-session-down
-    :open-chat-enclosure :record-chat-conversation})
+    :open-chat-enclosure :record-chat-conversation :record-session-member :record-session-member-left})
 
 (def operator-commands
   "The commands a clutch's operator stream admits: its opening, the Jobs a person's verb opens

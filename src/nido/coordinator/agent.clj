@@ -761,6 +761,27 @@
           {:answer :opened :enclosure (get-in o [:refused :enclosure])}
           (or (not-reached o) {:answer :opened :enclosure enc})))))
 
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  record-session-member!
+  "Record that Session `(:session opts)` carries the session named `(:name opts)` as `(:member
+   opts)` says — opening the Session first when it is not yet, as a runtime that runs no service
+   opens none otherwise. Answers, a value and never thrown, :recorded, the core's refusal (the same
+   member recorded already among them), or that it was not reached."
+  [{:keys [session name member] :as opts}]
+  (or (not-reached (open-session! opts))
+      (not-reached (client/command! session (str "member/" session "/" name "/" (random-uuid))
+                                    {:command :record-session-member :name (str name) :member member}))
+      {:answer :recorded}))
+
+(defn ^{:malli/schema [:=> [:cat :map] :any]}
+  record-session-member-left!
+  "Record that Session `(:session opts)` no longer carries the session named `(:name opts)`.
+   Answers as `record-session-member!` does."
+  [{:keys [session name]}]
+  (or (not-reached (client/command! session (str "member-left/" session "/" name "/" (random-uuid))
+                                    {:command :record-session-member-left :name (str name)}))
+      {:answer :recorded}))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:or [:map {:closed true} [:answer [:= :recorded]]]
                                        [:map {:closed true} [:answer [:= :core-refused]] [:reason :keyword]]
                                        [:map {:closed true} [:answer [:= :unreachable]] [:cause :string]]]]}

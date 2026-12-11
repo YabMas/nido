@@ -152,6 +152,9 @@
       :session-down      [(ev :session-down {:at (:at r)})]
       :chat-enclosure    [(ev :chat-enclosure-opened {:enclosure (:enclosure r) :at (:at r)})]
       :chat-conversation [(ev :chat-conversation-recorded {:conversation (:conversation r) :at (:at r)})]
+      :session-member    [(case (:op r)
+                            :joined (ev :session-member-joined {:name (:name r) :member (:member r) :at (:at r)})
+                            :left   (ev :session-member-left {:name (:name r) :at (:at r)}))]
       :operator-day      [(ev :operator-day-accounted {:day (:day r) :at (:at r) :row (:row r)})]
       ;; A family a newer release recorded: what it says, this release does not know, and folds
       ;; to nothing — so a release rolled back to, or a store carried to a machine running an

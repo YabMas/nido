@@ -55,6 +55,7 @@
    [nido.coordinator.source.slack-events :as slack-events-source]
    [nido.coordinator.source.daily-report :as daily-report-source]
    [nido.coordinator.source.phonehome :as phonehome-source]
+   [nido.coordinator.lane.session-members :as session-members]
    [nido.coordinator.source.start-failures :as start-failures-source]
    [nido.coordinator.source.sweep :as sweep-source]
    [nido.coordinator.work :as work]
@@ -92,7 +93,10 @@
    :phoned-home-interval-ms 60000
    ;; A start failure kept in a file is recorded in the core this soon after it is kept, so the
    ;; surfaces reading the core are told of it (start-failures/observe!).
-   :start-failures-interval-ms 3000})
+   :start-failures-interval-ms 3000
+   ;; Which sessions each runtime carries is recorded in the core this soon after the registry
+   ;; says so (session-members/observe!).
+   :session-members-interval-ms 3000})
 
 (defn- warn [& parts]
   (binding [*out* *err*] (println (apply str "nido intake: " parts))))
@@ -1020,6 +1024,8 @@
     ;; Not intake: a failure nido kept is its own fact, recorded halted or not.
     (off-the-loop :start-failures #(when (due? :start-failures now-ms (:start-failures-interval-ms defaults))
                                      (start-failures-source/observe!)))
+    (off-the-loop :session-members #(when (due? :session-members now-ms (:session-members-interval-ms defaults))
+                                      (session-members/observe!)))
     ;; Halted, no instance observes anything; each catches up from its cursor once resumed.
     (when (halt/read-halt-info)
       (doseq [k (keys @!sources)] (stop-source! k))

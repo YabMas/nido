@@ -449,3 +449,13 @@
     (is (= [] (look! 1980 2000)) "passed long ago, but control woke 20ms ago")
     (is (= ["lapse-claim/p/a/r1/1000"] (look! 1900 2000)) "the grace after the wake is over")
     (is (= [] (look! 0 1040)) "within the grace of the lease itself; a lease naming no time is skipped")))
+
+(deftest a-session-that-only-records-its-members-owes-no-down
+  ;; A runtime that runs no service opens a Session only to record which sessions it carries:
+  ;; nothing it started needs a down, so its unit is cleared as one with no Session was.
+  (let [hold #(#'nido.core.reconcile/session-hold % "session:p/p--a" (constantly false))]
+    (is (= :clear (hold {"session:p/p--a" {:session-stream {:id "session:p/p--a"}
+                                           :members {"a" {:worktree "/wt/a" :lite? true}}}})))
+    (is (= :owes-down (hold {"session:p/p--a" {:session-stream {:id "session:p/p--a"}
+                                               :jobs {"j" {:machine {:opened-at 5}}}}}))
+        "one that ran a service still owes its down")))

@@ -1,0 +1,74 @@
+(ns nido.coordinator.lane.session-members-test
+  (:require [babashka.fs :as fs]
+            [clojure.test :refer [deftest is testing]]
+            [nido.coordinator.lane.session-members :as members]
+            [nido.core.client :as client]
+            [nido.platform.core :as core]
+            [nido.session.state :as sstate]))
+
+(defn- with-tmp [f]
+  (let [tmp (fs/create-temp-dir)]
+    (try (with-redefs [core/nido-root (constantly (str tmp))]
+           (reset! @#'members/last-held nil)
+           (reset! @#'members/refused #{})
+           (f))
+         (finally (reset! @#'members/last-held nil) (reset! @#'members/refused #{}) (fs/delete-tree tmp)))))
+
+(defn- entry [session instance & {:as more}]
+  (merge {:project-name "p" :instance-id instance :session-name session :created-at (str (java.time.Instant/now))}
+         more))
+
+(defn- members-of [project instance]
+  (update-vals (:members (client/value! (client/state (client/session-key project instance)) :state))
+               #(dissoc % :at)))
+
+(deftest the-registry-s-membership-is-recorded-on-each-runtime
+  (with-tmp
+    (fn []
+      (let [registry (atom {"/wt/a" (entry "a" "p--a" :nrepl-port 7001 :url "http://localhost:3101")
+                            "/wt/b" (entry "b" "p--a" :runtime-key "ws-1")
+                            "/wt/c" (entry "c" "p--c" :boot-pid 99)
+                            "/wt/old" (entry "old" "p--o" :nrepl-port 7009 :created-at "2000-01-01T00:00:00Z")})]
+        (with-redefs [sstate/read-registry (fn [] @registry)]
+          (is (= #{["a" :joined] ["b" :joined]} (set (map (juxt :name :op) (members/observe!)))))
+          (is (= {"a" {:worktree "/wt/a" :lite? false :nrepl-port 7001 :url "http://localhost:3101"
+                       :registered-at (get-in @registry ["/wt/a" :created-at])}
+                  "b" {:worktree "/wt/b" :lite? true :runtime-key "ws-1"
+                       :registered-at (get-in @registry ["/wt/b" :created-at])}}
+                 (members-of "p" "p--a"))
+              "a serving session and a lite one on one runtime; a boot still starting and one from before
+               this host boot are no members")
+          (is (= [] (members/observe!)) "nothing moved, nothing recorded")
+          (testing "a member that leaves, and one whose ports move"
+            (swap! registry dissoc "/wt/b")
+            (swap! registry assoc-in ["/wt/a" :nrepl-port] 7002)
+            (is (= #{["a" :joined] ["b" :left]} (set (map (juxt :name :op) (members/observe!)))))
+            (is (= #{"a"} (set (keys (members-of "p" "p--a")))))
+            (is (= 7002 (get-in (members-of "p" "p--a") ["a" :nrepl-port]))))
+          (testing "another process that has seen nothing records nothing the core already holds"
+            (reset! @#'members/last-held nil)
+            (is (= [] (members/observe!)))))))))
+
+(deftest a-change-the-core-refuses-for-good-is-said-once-and-not-sent-again
+  (with-tmp
+    (fn []
+      (let [sent (atom 0)
+            err  (java.io.StringWriter.)]
+        (with-redefs [sstate/read-registry (constantly {"/wt/a" (entry "a" "p--a" :nrepl-port 7001)})
+                      nido.coordinator.agent/record-session-member!
+                      (fn [_] (swap! sent inc) {:answer :core-refused :reason :not-a-session})]
+          (binding [*err* err]
+            (is (= [] (members/observe!)))
+            (is (= [] (members/observe!)))))
+        (is (= 1 @sent) "sent once")
+        (is (= 1 (count (re-seq #"refused" (str err)))) "and said once")))))
+
+(deftest a-change-the-core-did-not-answer-is-made-on-the-next-pass
+  (with-tmp
+    (fn []
+      (let [answer (atom {:answer :unreachable :cause "away"})]
+        (with-redefs [sstate/read-registry (constantly {"/wt/a" (entry "a" "p--a" :nrepl-port 7001)})
+                      nido.coordinator.agent/record-session-member! (fn [_] @answer)]
+          (is (= [] (members/observe!)))
+          (reset! answer {:answer :recorded})
+          (is (= ["a"] (map :name (members/observe!)))))))))

@@ -220,6 +220,8 @@
       :session-accounted nil
       :chat-enclosure-opened [[:chat-enclosure {:enclosure (:enclosure e) :at (:at e)}]]
       :chat-conversation-recorded [[:chat-conversation {:conversation (:conversation e) :at (:at e)}]]
+      :session-member-joined [[:session-member {:op :joined :name (:name e) :member (:member e) :at (:at e)}]]
+      :session-member-left   [[:session-member {:op :left :name (:name e) :member nil :at (:at e)}]]
       :operator-day-accounted [[:operator-day {:day (:day e) :at (:at e) :row (:row e)}]]
 
       (throw (ex-info (str "no translation for event kind " k) {:event k})))))

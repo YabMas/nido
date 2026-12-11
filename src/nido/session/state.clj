@@ -438,7 +438,8 @@
   "The instant this host boot began, read once: a process outlives no boot. Nil when unreadable."
   (delay (some-> (proc/host-boot) :began-at java.time.Instant/parse)))
 
-(defn- registered-before-boot?
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]}
+  registered-before-boot?
   "Whether registry entry `s` was registered before this host boot began. False when either
    instant cannot be read."
   [s]

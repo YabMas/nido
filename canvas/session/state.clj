@@ -186,6 +186,10 @@
      :booting for a placeholder naming a background boot and no port, :lite for one naming an
      instance and no port; nil for none. The one reading of it every reader makes."
     {:signature [:=> [:catn [:entry [:maybe RegistryEntry]]] [:maybe [:enum :serving :booting :lite]]]})
+  (Operation registered-before-boot?
+    "Whether a registry entry was registered before this host boot began: one a reboot stopped,
+     with no word to the registry. False when either instant cannot be read."
+    {:signature [:=> [:catn [:s :map]] :boolean]})
   (Operation session-live?
     "Whether the session a registry entry records is up RIGHT NOW: one that recorded an app or nREPL
      port while one answers — the registry records what was started, the port says it is still

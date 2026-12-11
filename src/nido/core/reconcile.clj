@@ -246,6 +246,9 @@
     (cond
       (nil? sk) :unresolved
       (not (:session-stream st)) :clear
+      ;; a Session that only records which sessions it carries — a runtime that runs no service —
+      ;; started nothing a down would end
+      (and (empty? (:jobs st)) (empty? (:chat-enclosures st))) :clear
       :else
       (let [down   (:down-at st)
             latest (reduce max 0 (concat (keep #(get-in % [:machine :opened-at]) (vals (:jobs st)))

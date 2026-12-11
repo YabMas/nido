@@ -125,6 +125,14 @@
                  [:or [:map {:closed true} [:answer [:= :opened]] [:enclosure :map]]
                   [:map {:closed true} [:answer [:= :core-refused]] [:reason :keyword]]
                   [:map {:closed true} [:answer [:= :unreachable]] [:cause :string]]]]})
+  (Operation record-session-member!
+    "Record on a Session one session it carries, as nido brought it up there — opening the Session
+     first when it is not yet. Answered as a value: recorded, the core's refusal, or that it was
+     not reached."
+    {:signature [:=> [:catn [:opts :map]] :any]})
+  (Operation record-session-member-left!
+    "Record that a Session no longer carries a session. Answered as record-session-member! is."
+    {:signature [:=> [:catn [:opts :map]] :any]})
   (Operation record-chat-conversation!
     "Record a chat's conversation on the Session it runs for, else on its clutch's operator: the
      conversations a Session's row, or an operator day's, is metered from [session-row]
