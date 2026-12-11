@@ -70,7 +70,10 @@
    next sweep."
   ([project] (refresh-project! project generate))
   ([project gen]
-   (->> (ws/project-records project {:open? true})
+   ;; one read of the project answers every workstream's sessions below (`ws/over-project`)
+   (ws/over-project project
+    (fn [_]
+     (->> (ws/project-records project {:open? true})
         (remove ws/closure)
         (keep (fn [w]
                 (let [basis (wsv/title-basis w (ws/sessions project (:id w)))]
@@ -83,7 +86,7 @@
                                                        :id (client/ws-key project (:id w))}]
                                       (gen basis))]
                       (ws/set-title! project (:id w) text basis))))))
-        count)))
+        count)))))
 
 ;; ---------------------------------------------------------------------------
 ;; Terminal tab titles
@@ -107,7 +110,9 @@
   (let [worktrees (into {} (for [[dir {:keys [project-name session-name]}] (session-state/read-registry)
                                  :when session-name]
                              [[project-name session-name] dir]))]
-    (into []
+    (ws/over-project project
+     (fn [_]
+      (into []
           (for [w     (ws/project-records project {:open? true})
                 :when (not (ws/closure w))
                 :let  [sessions (ws/sessions project (:id w))
@@ -117,7 +122,7 @@
                 :when (seq sname)
                 dir   (cons (session-state/session-home-dir (name project) sname)
                             (some-> (get worktrees [(name project) sname]) list))]
-            [(str dir) title]))))
+            [(str dir) title]))))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :ProjectName]] :boolean]}
   write-tab-titles!

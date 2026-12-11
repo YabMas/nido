@@ -883,7 +883,7 @@
                 nido.coordinator.work/workstream (fn [_ _ & _] {:ws-id "ws-1" :project "brian" :origin :scratch
                                                                 :stage :in-progress :label "Page-label" :ledger nil
                                                                 :sessions []})
-                nido.coordinator.work.core/held (fn [] {"brian/ws-1" {:state {} :awaiting []}})
+                nido.coordinator.work.core/held-ws (fn [_ _] {:state {} :awaiting []})
                 nido.session.chat/transcript (fn [_] {:items [] :busy? false})
                 nido.ui.server/read-rail-daemon (fn [] {:state :up})]
     (let [body (:body (server/handle-request {:request-method :get :uri "/workstreams/brian/ws-1"}))]

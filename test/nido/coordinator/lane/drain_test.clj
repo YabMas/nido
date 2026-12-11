@@ -649,7 +649,7 @@
 (defn- grants-of [d s] (drain/landing-grants p (ws/read-ws p d) s))
 
 (defn- slice-cmd! [s k c]
-  (let [o (client/command! (client/ws-key p s) k c)] (#'ws/forget! p s) o))
+  (client/command! (client/ws-key p s) k c))
 
 (defn- refuse-landing-step! [s]
   (ws/append-entry! p s {:kind :landing} (pr-str {:format :landing :step :refused :words "conflict"})))
@@ -734,7 +734,6 @@
             s     (cleared-slice d c)]
         (is (= :granted (:granted (lane/land! *core* p s))))
         (units/open-unit! p s "zz-second" {:session "zz-second"})
-        (#'ws/forget! p s)
         (is (= 2 (count (filter :granted? (ws/units p s)))) "the grant is held over both units")
         (slice-cmd! s "t2" {:command :start-job :job "t2" :unit "zz-second"
                             :spec {:executor :fake :instructions "land"}})

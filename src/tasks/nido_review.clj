@@ -12,6 +12,7 @@
 
    See docs/superpowers/specs/2026-06-30-review-tui-frontend-design.md."
   (:require
+   [nido.core.replica :as replica]
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
@@ -3096,12 +3097,13 @@
          :ref     {:run-id run-id}
          :kind    ({"baseline-round" :baseline "design-round" :design}
                    (some-> (get-in sm [:loop :kind]) name))})
-      (try (first (for [p   (map keyword (keys (config/read-projects)))
+      (try (replica/within
+            #(first (for [p   (map keyword (keys (config/read-projects)))
                         id  (ws/list-ids p)
                         [fmt kind] [[:baseline-review :baseline] [:design-decision :design]]
                         e   (ws/entries-of p id fmt)
                         :when (= run-id (some-> (:run-id e) str))]
-                    {:project p :ref (select-keys e [:run-id :within-run]) :kind kind}))
+                    {:project p :ref (select-keys e [:run-id :within-run]) :kind kind})))
            (catch Exception _ nil))))
 
 (defn- stopped-answer
@@ -3190,12 +3192,13 @@
    Each group is in ledger order, kind by kind, which is all `record/run-figures` reads order from.
    Each entry carries the workstream it was read from as `::ws` metadata, for `final-subjects`."
   [project]
-  (group-by #(or (:within-run %) (:run-id %))
-            (for [id   (ws/list-ids project)
-                  kind [:design-decision :baseline-review]
-                  e    (ws/entries-of project id kind)
-                  :when (:run-id e)]
-              (vary-meta e assoc ::ws id))))
+  (replica/within
+   #(group-by (fn [e] (or (:within-run e) (:run-id e)))
+              (for [id   (ws/list-ids project)
+                    kind [:design-decision :baseline-review]
+                    e    (ws/entries-of project id kind)
+                    :when (:run-id e)]
+                (vary-meta e assoc ::ws id)))))
 
 (defn- final-subjects
   "The ids of every subject of the records one run's entries `es` last judged — the design its last

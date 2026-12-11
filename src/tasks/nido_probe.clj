@@ -3,6 +3,7 @@
 
    Conventions: kwargs are `:keyword value`."
   (:require
+   [nido.core.replica :as replica]
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.pprint :as pp]
@@ -114,14 +115,15 @@
    oldest first."
   []
   (let [root (fs/path (cstate/nido-root) "projects")]
-    (->> (for [p  (when (fs/exists? root) (fs/list-dir root))
+    (replica/within
+     #(->> (for [p  (when (fs/exists? root) (fs/list-dir root))
                :let [project (keyword (str (fs/file-name p)))]
                id (try (ws/list-ids project) (catch Exception _ []))
                d  (ws/entries-of project id :design-decision)
                :when (:run-id d)]
            {:project project :ws-id id :decision d})
          (sort-by (comp :seq :decision))
-         (group-by (comp :run-id :decision)))))
+         (group-by (comp :run-id :decision))))))
 
 (defn- hot-round
   "Recorded round `prompt` of run `run-id` as a probe round with its hot-area section, or nil when

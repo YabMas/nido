@@ -30,6 +30,7 @@
             [canvas.core.feed :refer [core-feed]]
             [canvas.core.read :refer [core-read]]
             [canvas.core.client :refer [core-client]]
+            [canvas.core.replica :refer [core-replica]]
             [canvas.core.local :refer [core-local]]
             [canvas.core.turn :refer [core-turn]]
             [canvas.core.ask-tool :refer [core-ask-tool]]
@@ -233,9 +234,10 @@
 (Stratum core-commit
   "Commands in, committed changes out: a keyed command submitted and answered with its committed
    outcome, committed state read, and the change feed subscribed to from a position. A process
-   outside the daemon reaches it through core-client; core-local answers the same requests from
+   outside the daemon reaches it through core-client and keeps one copy of what it read in
+   core-replica; core-local answers the same requests from
    memory for the bb test suite and the surface bench's measuring child."
-  {:provided-by [core-writer core-api core-feed core-read core-client core-local]
+  {:provided-by [core-writer core-api core-feed core-read core-client core-replica core-local]
    :rests-on    [core-persistence core-rules]})
 
 (Stratum core-outside

@@ -16,7 +16,7 @@
   (atom {}))
 
 (def ^:private empty-core
-  {:states {} :entries {} :records {} :accounting [] :outcomes {} :pos 0 :leases {}})
+  {:states {} :stamps {} :entries {} :records {} :accounting [] :outcomes {} :pos 0 :leases {}})
 
 (defn- with-lease
   "`leases` with what events `evs` of stream `ws`, whose claim was `claim`, leave of its lease —
@@ -80,11 +80,17 @@
                                   [s' (into es more)])
                                 [s es]))
                             [st' (vec evs)] evs)
-          o (if refused {:refused refused} {:events (vec evs)})]
+          ;; a command that changed the stream is one commit, at the next position, which is the
+          ;; stream's stamp from then on and the position its outcome answers — as the store's are
+          pos (inc (:pos c))
+          o (cond refused   {:refused refused}
+                  (seq evs) {:events (vec evs) :position pos}
+                  :else     {:events []})]
       [(cond-> (assoc-in c [:outcomes key] o)
          (seq evs) (-> (update :leases with-lease ws (:review-claim st) evs)
                        (assoc-in [:states ws] st')
-                       (update :pos + (count evs))
+                       (assoc :pos pos)
+                       (assoc-in [:stamps ws] pos)
                        (update :entries into (for [{:keys [event row content]} evs
                                                    :when (= :entry-appended event)]
                                                [[ws (:seq row)] content]))
@@ -127,11 +133,11 @@
       :summaries   {:summaries (into {} (for [[k st] (:states (c))
                                                   :when (str/starts-with? k (str (:project req) "/"))]
                                               [k (d/summary st)]))}
-      ;; A state's hash stands in for the store's event position: it moves whenever the state does.
-      :stamp       {:stamp (some-> (get-in (c) [:states (:ws req)]) hash)}
-      :stamps      {:stamps (into {} (for [[k st] (:states (c))
+      :stamp       {:stamp (get-in (c) [:stamps (:ws req)])}
+      :stamps      {:stamps (into {} (for [[k _] (:states (c))
                                            :when (str/starts-with? k (str (:project req) "/"))]
-                                       [k (hash st)]))}
+                                       [k (get-in (c) [:stamps k])]))}
+      :position    {:position (:pos (c))}
       :asking      {:asking (into {} (for [[k st] (:states (c))
                                             :when (and (str/starts-with? k (str (:project req) "/"))
                                                        (:asking? (d/summary st)))]
@@ -180,6 +186,9 @@
    (swap! cores update (str (core/nido-root))
           (fn [c] (-> (or c empty-core)
                       (update-in [:states k] #(f (or % d/empty-state)))
+                      ;; a planted state is a commit of its own, so whatever read the stream before reads it again
+                      (update :pos inc)
+                      (as-> c' (assoc-in c' [:stamps k] (:pos c')))
                       ;; A planted stream's records are what its state carries, kept by seq beside
                       ;; it as the store keeps them, and the state then carries none (`d/without-records`).
                       (as-> c' (if-let [rs (seq (get-in c' [:states k :records]))]

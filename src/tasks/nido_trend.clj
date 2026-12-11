@@ -4,6 +4,7 @@
 
    Conventions: kwargs are `:keyword value`."
   (:require
+   [nido.core.replica :as replica]
    [babashka.fs :as fs]
    [clojure.string :as str]
    [nido.coordinator.record.state :as cstate]
@@ -24,12 +25,13 @@
    ledgers, one vector per workstream: what `record/hot-figures` reads."
   []
   (let [root (fs/path (cstate/nido-root) "projects")]
-    (vec (for [p    (when (fs/exists? root) (fs/list-dir root))
+    (replica/within
+     #(vec (for [p    (when (fs/exists? root) (fs/list-dir root))
                :let [project (keyword (str (fs/file-name p)))]
                id   (try (ws/list-ids project) (catch Exception _ []))
-               :let [es (mapcat #(ws/entries-of project id %) [:design :design-decision :design-approved :intent])]
-               :when (some #(= :design-decision (:format %)) es)]
-           (vec (sort-by :seq es))))))
+               :let [es (mapcat (fn [k] (ws/entries-of project id k)) [:design :design-decision :design-approved :intent])]
+               :when (some (fn [e] (= :design-decision (:format e))) es)]
+           (vec (sort-by :seq es)))))))
 
 (defn- hot-lines
   "The hot-area figures over the last two weeks up to `today` and the two before, as lines."

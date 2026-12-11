@@ -27,6 +27,7 @@
    [nido.coordinator.record.state :as cstate]
    [nido.core.provision :as provision]
    [nido.core.client :as client]
+   [nido.core.replica :as replica]
    [nido.core.images :as images]
    [nido.platform.core :as core]
    [nido.platform.io :as io]))
@@ -104,69 +105,12 @@
    ledger the append will join."
   false)
 
-(defonce ^:private swept
-  (atom {}))
-
-(def ^:private sweep-ms
-  "How long a workstream's state read in a sweep of its project (`list-ids`) answers `read-ws`
-   outside the append lock. A sweep reads thousands of workstreams in one request rather than one
-   each; a reader that needs the ledger as it stands now takes the lock."
-  2000)
-
-(defn- sweep-key [project ws-id]
-  [(str (core/nido-root)) (client/ws-key project ws-id)])
-
-(def ^:dynamic ^:private *pass*
-  "While a pass over projects runs (`over-project`), an atom of what their reads answered:
-   {:read {[root project] [ws-id …]} :states {[root key] state}}. Every `read-ws` in the pass's
-   extent of a workstream it read answers from it, outside the append lock, however long the
-   pass takes. Nil outside a pass."
-  nil)
-
-(defn- forget!
-  "Drop what a sweep or a pass held of workstream `ws-id`, so this process reads its own writes."
-  [project ws-id]
-  (swap! swept dissoc (sweep-key project ws-id))
-  (when-let [p *pass*] (swap! p update :states dissoc (sweep-key project ws-id))))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
-  forget-state!
-  "Drop what a sweep or a pass held of workstream `ws-id` (`forget!`): for a caller that wrote to
-   the core by a command of its own, never an append, and reads the workstream again after it."
-  [project ws-id]
-  (forget! project ws-id))
-
-(defonce ^:private by-stamp
-  ;; {[root key] [stamp state]}: the last state this process read of each workstream, beside the
-  ;; stamp it was read under. Readers call `read-ws` on the same workstream many times over (one
-  ;; `workstream:show` asked for one 1MB state eight times); a stamp is one small row.
-  (atom {}))
-
-(defn- stamped-state
-  "Workstream `ws-id`'s committed state as the core holds it now: the copy this process keeps when
-   its stamp has not moved, else read again. A state read after its stamp is at least as new; one
-   newer than its stamp is read again next time."
-  [project ws-id]
-  (let [k     (client/ws-key project ws-id)
-        sk    (sweep-key project ws-id)
-        stamp (client/value! (client/stamp k) :stamp)
-        [s st] (get @by-stamp sk)]
-    (if (and st (some? stamp) (= s stamp))
-      st
-      (let [st (client/value! (client/state k) :state)]
-        (when (some? stamp) (swap! by-stamp assoc sk [stamp st]))
-        st))))
-
 (defn- core-state
-  "Workstream `ws-id`'s committed state in the core."
+  "Workstream `ws-id`'s committed state in the core, through this process's copy of it
+   (`replica/state`): asked of the core under the append lock, so a decision made there is made
+   from the ledger the append will join."
   [project ws-id]
-  (let [k    (sweep-key project ws-id)
-        pass (when-not *under-lock* (some-> *pass* deref :states))
-        hit  (when-not *under-lock* (get @swept k))]
-    (cond
-      (contains? pass k)                                                     (get pass k)
-      (and hit (< (- (System/currentTimeMillis) (:at hit)) sweep-ms))        (:state hit)
-      :else (stamped-state project ws-id))))
+  (replica/state (client/ws-key project ws-id) {:fresh? *under-lock*}))
 
 (defn- record-of
   "The workstream record a committed core `state` holds for `ws-id`, or nil when it holds none."
@@ -398,7 +342,6 @@
   (let [k  (client/ws-key project ws-id)
         ck (command-key k (:command command) ws-id key)
         o  (client/command! k (:key ck) command)]
-    (forget! project ws-id)
     (when (client/unavailable? o) (client/value! o :events))
     (when-not (contains? o :events)
       ;; Only a refusal is an answer to count: an {:error} — a timeout among them — recorded
@@ -2170,7 +2113,6 @@
         o     (client/command! k (:key ck)
                                (merge {:command :append-entry :after after :row row :content payload}
                                       how))]
-    (forget! project ws-id)
     (when (client/unavailable? o) (client/value! o :events))
     (if (contains? o :events)
       (:seq (:row (first (:events o))))
@@ -2397,8 +2339,7 @@
                                         :asks             (vec asks)
                                         :reason           reason
                                         :merge-occurrence merge-occurrence})]
-            (forget! project ws-id)
-            (when (client/unavailable? o) (client/value! o :events))
+                    (when (client/unavailable? o) (client/value! o :events))
             (cond
               (contains? o :events) (:seq (:row (first (:events o))))
               (:refused o)          {:refused (:refused o)}
@@ -2801,43 +2742,29 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :WorkstreamId]]}
   list-ids
-  "The ids of every workstream of `project` the core holds, in id order; [] if none. Reads them
-   all in one request, and each read answers `read-ws` for a moment after (`sweep-ms`), so a
-   sweep over the ids does not ask the core once per workstream."
+  "The ids of every workstream of `project` the core holds, in id order; [] if none. Read in one
+   request through this process's copy of the core; a sweep that reads each of them after runs in
+   `over-project`, so it asks nothing more."
   [project]
-  (let [prefix (client/ws-key project "")
-        sts    (client/value! (client/states prefix) :states)
-        now    (System/currentTimeMillis)
-        root   (str (core/nido-root))]
-    (swap! swept into (for [[k st] sts] [[root k] {:state st :at now}]))
-    (->> sts
+  (let [prefix (client/ws-key project "")]
+    (->> (:states (replica/project project []))
          (keep (fn [[k st]] (when (record-of k st) (subs k (count prefix)))))
          sort
          vec)))
 
-(defn- cached-project
-  "{:states {key state} :contents {key {seq content}}} for every workstream of `project`, through
-   the client's stamp-keyed cache (`client/cached-project-states`), with each refreshed one's
-   newest closure entry."
-  [_root project]
-  (client/cached-project-states project closure-kinds))
-
 (defn- read-project
-  "Every workstream of `project` the core holds, read in one request (`client/project-states`)
-   with the content of each one's newest closure entry: [[ws-id state] …] in id order, the
-   discarded left out. Each state is kept as `list-ids` keeps it and each closure entry primed
-   (`entry/prime!`), so neither `read-ws` nor `closure` asks the core again for them. `opts` may
-   ask for the open ones only (`:open? true`, closed and discarded as the core's summary says)."
+  "Every workstream of `project` the core holds, through this process's copy of the core
+   (`replica/project`) with the content of each one's newest closure entry: [[ws-id state] …] in id
+   order, the discarded left out. Each closure entry is primed (`entry/prime!`), so `closure` asks
+   the core nothing more for it. `opts` may ask for the open ones only (`:open? true`, closed and
+   discarded as the core's summary says)."
   [project opts]
-  (let [root    (str (core/nido-root))
-        {:keys [states contents]} (cached-project root project)
+  (let [{:keys [states contents]} (replica/project project closure-kinds)
         sts     (cond->> states
                   (:open? opts) (into {} (remove (fn [[_ st]] (or (:closed? st) (:discarded? st))))))
         prefix  (client/ws-key project "")
-        now     (System/currentTimeMillis)
         pairs   (into [] (keep (fn [[k st]] (when (record-of k st) [(subs k (count prefix)) st])))
                       (sort-by key sts))]
-    (swap! swept into (for [[k st] sts] [[root k] {:state st :at now}]))
     (doseq [[k c] contents
             :when (contains? sts k)
             :let [id (subs k (count prefix))]]
@@ -2848,16 +2775,11 @@
   project-records
   "Every workstream record of `project` the core holds — what `read-ws` answers for each — in id
    order, read in one request. `{:open? true}` keeps those the core's summary says are neither
-   closed nor discarded. Each read answers `read-ws` for a moment after (`sweep-ms`), and every
-   `closure` read is fetched with it; a pass longer than that runs in `over-project`."
+   closed nor discarded. Every `closure` read is fetched with it; a pass that reads each record
+   again runs in `over-project`."
   ([project] (project-records project {}))
   ([project opts]
-   (if-let [ids (when-not (:open? opts)
-                  (some-> *pass* deref (get-in [:read [(str (core/nido-root)) project]])))]
-     (let [sts (:states @*pass*)]
-       (vec (keep #(let [k (sweep-key project %)] (when (contains? sts k) (record-of % (get sts k))))
-                  ids)))
-     (mapv (fn [[id st]] (record-of id st)) (read-project project opts)))))
+   (mapv (fn [[id st]] (record-of id st)) (read-project project opts))))
 
 (defn- turns-of
   "The turns committed core `state` holds, in id order: each its id, its unit (nil for the
@@ -2882,27 +2804,13 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName fn?] :any]}
   over-project
-  "Call `(f records)` with every workstream record of `project` read in one request
-   (`project-records`), and answer what it answers. Every `read-ws` of one of them in `f`'s extent
-   — however deep, and on any thread conveying the binding — answers from that one read, outside
-   the append lock, which reads the core as ever; this process's own writes are read back. Nested,
-   a project already read is not read again."
+  "Call `(f records)` with every workstream record of `project` (`project-records`), inside a view
+   of this process's copy of the core (`replica/within`): every `read-ws` of one of them in `f`'s
+   extent — however deep, and on any thread conveying the binding — answers from that one read,
+   outside the append lock, which asks the core as ever; what this process writes meanwhile is read
+   back. Nested, the enclosing view goes on."
   [project f]
-  (let [root (str (core/nido-root))
-        take! (fn [p]
-                (let [pairs  (read-project project {})
-                      prefix (client/ws-key project "")]
-                  (swap! p (fn [m] (-> m
-                                       (assoc-in [:read [root project]] (mapv first pairs))
-                                       (update :states into (for [[id st] pairs]
-                                                              [[root (str prefix id)] st])))))))]
-    (if-let [p *pass*]
-      (do (when-not (get-in @p [:read [root project]]) (take! p))
-          (f (project-records project)))
-      (let [p (atom {:read {} :states {}})]
-        (binding [*pass* p]
-          (take! p)
-          (f (project-records project)))))))
+  (replica/within #(f (project-records project))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector [:tuple :WorkstreamId :any]]]}
   ledger-stamps
@@ -2916,14 +2824,6 @@
          (remove (fn [[_ sm]] (:discarded? sm)))
          (sort-by key)
          (mapv (fn [[k sm]] [(subs k (count prefix)) [(:last-seq sm) (hash (dissoc sm :last-seq :last-at))]])))))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
-  pass-state
-  "The committed state of workstream `ws-id` the enclosing `over-project` read, or nil outside
-   one or for a workstream it did not read — for a reader of the core's coordination of many
-   workstreams that would otherwise read every state again."
-  [project ws-id]
-  (some-> *pass* deref :states (get (sweep-key project ws-id))))
 
 (defn- published-design
   "The design the work a PR publishes was done under: what the publisher names,

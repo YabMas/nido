@@ -351,7 +351,7 @@
                              :by :conductor :now 1000}])
           (is (= {:live false :stalled false :paused false} (dissoc (status) :owed-by)))
           (is (not (:needs-you (row))))
-          (let [cw  (get (wcore/held) (wcore/ws-key :brian ws-id))
+          (let [cw  (wcore/held-ws :brian ws-id)
                 obs (#'work/observation :brian ws-id cw false :in-progress nil)]
             (is (= :watch (:waits-on obs)))
             (is (= "the review lets go" (:watching obs))))
@@ -744,33 +744,12 @@
             (is (false? (:needs-you row)))
             (is (not= :parked-at-gate (:engagement row)))))))))
 
-(deftest a-catch-up-is-applied-whole-before-anything-refreshes
-  (with-redefs [wcore/mirror (atom {:pos 0 :ws {} :following? true :caught-up (promise)})]
-    (let [changed (atom []) caught (atom 0)
-          opts    {:on-change #(swap! changed conj %) :on-caught-up #(swap! caught inc)}
-          msg     (fn [ws pos] {:ws ws :pos pos :state {:units {}} :awaiting []})]
-      (is (false? (wcore/receive! (msg "p/a" 1) opts false)))
-      (is (false? (wcore/receive! (msg "p/b" 2) opts false)))
-      (is (= [] @changed) "nothing refreshes a workstream at a time during the catch-up")
-      (is (not (realized? (:caught-up @wcore/mirror))))
-      (is (true? (wcore/receive! {:caught-up true :pos 2} opts false)))
-      (is (= 1 @caught) "the end of the catch-up refreshes once")
-      (is (realized? (:caught-up @wcore/mirror)) "and releases a read waiting for it")
-      (is (= #{"p/a" "p/b"} (set (keys (:ws @wcore/mirror)))))
-      (is (true? (wcore/receive! (msg "p/a" 3) opts true)))
-      (is (= ["p/a"] @changed) "a live message refreshes the workstream it changed"))))
-
-(deftest the-mirror-holds-no-run
-  (with-redefs [wcore/mirror (atom {:pos 0 :ws {} :following? true :caught-up (promise)})]
-    (let [changed (atom [])
-          opts    {:on-change #(swap! changed conj %)}
-          msg     (fn [ws pos] {:ws ws :pos pos :state {:units {}} :awaiting []})]
-      (wcore/receive! (msg "work:p/review-queue-1" 1) opts false)
-      (wcore/receive! {:caught-up true :pos 1} opts false)
-      (wcore/receive! (msg "work:p/review-queue-1" 2) opts true)
-      (is (= {} (:ws @wcore/mirror)) "a run is no workstream, caught up or live")
-      (is (= 2 (:pos @wcore/mirror)) "and the mirror moves past it all the same")
-      (is (= [] @changed)))))
+(deftest a-feed-message-moves-the-workstream-it-names-or-its-loop-claimed
+  (let [moved #'wcore/changed-workstream]
+    (is (= "p/a" (moved {:ws "p/a" :pos 1 :state {}})))
+    (is (= "p/a" (moved {:ws "loop:p/run-1" :pos 2 :state {:loop {:ws "p/a"}}}))
+        "a loop's message moves the workstream the loop claimed")
+    (is (nil? (moved {:ws "work:p/review-queue-1" :pos 3 :state {}})) "a run is no workstream")))
 
 (deftest the-core-working-a-stage-runs-on-its-stage-row
   (with-ws

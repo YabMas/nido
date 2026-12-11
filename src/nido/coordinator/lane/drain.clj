@@ -720,14 +720,6 @@
 
 (defn- admitted? [o] (contains? o :events))
 
-(defn- wrote!
-  "Answer `outcome`, a command `core` ran on slice `slice-id`, once what a sweep or a pass held of
-   the slice is dropped: its units are read again after it, and a held copy would answer them as
-   before the command — a grant just given read as none, and requested again."
-  [project slice-id outcome]
-  (ws/forget-state! project slice-id)
-  outcome)
-
 (defn- request-landing!
   "One landing request of slice `slice-id`, by `by`, keyed by `key` (nil: unkeyed, as the person's
    Land is): the held :merge grant spent first when its landing failed (`g`, record-drain's
@@ -736,8 +728,8 @@
    Answers the give's outcome."
   [core project slice-id by key g]
   (when (and (:granted? g) (:failed? g))
-    (wrote! project slice-id ((:spend! core) project slice-id (some-> key (str "/spend")))))
-  (wrote! project slice-id ((:grant! core) project slice-id by (some-> key (str "/give")))))
+    ((:spend! core) project slice-id (some-> key (str "/spend"))))
+  ((:grant! core) project slice-id by (some-> key (str "/give"))))
 
 (defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId] :map]}
   land!
@@ -805,8 +797,8 @@
         replay (when (and r (not (and spend? (:turn-running? g0))))
                  (let [k (request-key project drain-id (:seq r))]
                    (when spend?
-                     (wrote! project slice-id ((:spend! core) project slice-id (str k "/spend"))))
-                   (wrote! project slice-id ((:grant! core) project slice-id "nido" (str k "/give")))))
+                     ((:spend! core) project slice-id (str k "/spend")))
+                   ((:grant! core) project slice-id "nido" (str k "/give"))))
         g1     (if r (g) g0)
         owed?  (and (< (count (:requests g1)) drain/landing-request-cap)
                     (or (not (:granted? g1))

@@ -19,7 +19,6 @@
          os   (doall (map-indexed (fn [i c] (client/command! (client/ws-key project ws-id)
                                                              (str "open-" ws-id "-" unit "-" i) c))
                                   cmds))]
-     (#'cws/forget! project ws-id)
      (when-let [o (some #(when (:refused %) %) os)] (throw (ex-info "open-unit refused" {:outcome o})))
      (first os))))
 
@@ -35,6 +34,5 @@
   [project ws-id unit]
   (let [o (client/command! (client/ws-key project ws-id) (str "retract-" ws-id "-" unit)
                            {:command :retract-unit-goal :unit unit})]
-    (#'cws/forget! project ws-id)
     (when (:refused o) (throw (ex-info "retract refused" {:outcome o})))
     o))

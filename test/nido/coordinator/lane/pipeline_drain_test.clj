@@ -144,7 +144,6 @@
         (testing "under way, under either mode: no person's move"
           (units/open-unit! p s "u1" {:session "s1"})
           (client/command! (client/ws-key p s) "grant" {:command :give-grant :grant :merge :by "nido"})
-          (#'ws/forget! p s)
           (is (= :slice-landing (at s)))
           (is (not= :human (mode s)))
           (drain/revoke-autonomy! p d)

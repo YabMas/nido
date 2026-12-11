@@ -75,7 +75,6 @@
         (testing "a landing granted on its unit is :landing while under way"
           (units/open-unit! p s1 "land-me")
           (client/command! (client/ws-key p s1) (str "land-" s1) {:command :give-grant :grant :merge :by "person"})
-          (#'ws/forget! p s1)
           (is (= :landing (col (view/drain p d) s1)))
           (is (empty? (filter #(= :land (:kind %)) (:needs (view/drain p d))))
               "a landing under way is no decision of the person's")

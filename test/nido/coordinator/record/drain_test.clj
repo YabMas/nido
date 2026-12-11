@@ -436,7 +436,6 @@
         (units/open-unit! p s "u1" {:session "s1"})
         (is (false? (:under-way? (g))))
         (client/command! (client/ws-key p s) "grant-1" {:command :give-grant :grant :merge :by "person"})
-        (#'ws/forget! p s)
         (is (= {:granted? true :grant-by "person" :under-way? true :failed? false}
                (select-keys (g) [:granted? :grant-by :under-way? :failed?])))
         (ws/append-entry! p s {:kind :landing} (pr-str {:format :landing :step :refused :words "conflict"}))

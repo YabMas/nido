@@ -68,6 +68,8 @@
   "The ledger kinds a loop writes about itself, naming its run."
   [:review :review-settled :design-decision :baseline-review])
 
+(declare cited-runs*)
+
 (defn ^{:malli/schema [:=> [:cat :keyword] [:map-of :string :string]]}
   cited-runs
   "Every run the ledgers of `project` cite, by run id or by report path, to the workstream whose
@@ -76,6 +78,9 @@
    `ws/entries-of` drops an entry it could not read as it drops one that does not parse, and a
    citation dropped that way would import its run under no workstream for good."
   [project]
+  (ws/over-project project (fn [_] (cited-runs* project))))
+
+(defn- cited-runs* [project]
   (doseq [id  (ws/list-ids project)
           :let [w (ws/read-ws project id)]
           row (:entries w)

@@ -128,12 +128,22 @@
     "The daemon's command socket."
     {:signature [:=> [:catn] :string]})
   (Operation read-socket
-    "The read model's socket, which answers every read and the feed."
+    "The core's read socket, which answers every read and the feed."
     {:signature [:=> [:catn] :string]})
   (Operation core-identity
     "Which core this process's next request would reach — the daemon by its socket, or the
      in-process core of a nido home — so a value read from one is never taken for another's."
     {:signature [:=> [:catn] [:tuple :keyword :string]]})
+  (Operation writes
+    "Every stream this process sent a command on, to the position its newest one was answered with,
+     for the core it speaks to now."
+    {:signature [:=> [:catn] [:map-of :string :int]]
+     :delegates [core-identity]})
+  (Operation wrote
+    "The position the newest command this process sent on a stream was answered with, 0 for none:
+     a copy of the stream held at a lower stamp is older than what this process wrote."
+    {:signature [:=> [:catn [:k :string]] :int]
+     :delegates [core-identity]})
   (Operation use-local!
     "Answer every request of this process from an in-process core. For the test suite and the surface
      bench's measuring child only."
@@ -185,12 +195,6 @@
      keeping a state checks before reading it again."
     {:signature [:=> [:catn [:k :string]] ReadReply]
      :delegates [request!]})
-  (Operation cached-project-states
-    "Every workstream of a project as the core holds it now, through this process's copy: one
-     stamps request, then only the states whose stamp moved (one bulk read past a bound), and the
-     newest entry of named kinds of each one refreshed."
-    {:signature [:=> [:catn [:project :any] [:newest-of [:sequential :keyword]]] :map]
-     :delegates [stamps state project-states entry-contents socket value!]})
   (Operation stamps
     "A value per workstream of a project that moves whenever its state does, by key, as a
      ReadReply — what a reader keeping states re-reads only the moved ones by."

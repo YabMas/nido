@@ -306,9 +306,8 @@
           (is (empty? (work/gates :p)) "nothing is asked yet")
           (doseq [c (sessions/expand fake-core/asking)]
             (is (wcore/admitted? (wcore/act! :p a c)) (str "the core admits " (:command c))))
-          ;; The feed delivers the commit before it calls the refresh; this process reads the
-          ;; in-process core instead, through a two-second cache the feed would have bypassed.
-          (reset! @#'work/core-held-cache {:at 0 :h {}})
+          ;; The feed delivers the commit before it calls the refresh; this process follows none,
+          ;; and reads its own commands back because it sent them.
           (work/refresh-selected! :p a)
           (is (= [a] (mapv :ws-id (work/gates :p)))
               "the core's ask is a gate after the selection refresh the feed makes")

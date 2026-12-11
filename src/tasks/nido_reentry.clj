@@ -14,6 +14,7 @@
    re-decide, or re-survey — and a task that did any of them in bulk would be
    making that judgement in bulk."
   (:require
+   [nido.core.replica :as replica]
    [clojure.string :as str]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.workstream :as ws]
@@ -25,11 +26,12 @@
    [] for a project with no workstreams dir, which is the ordinary case for a
    fresh registry entry rather than something to report."
   [p]
-  (->> (ws/list-ids p)
+  (replica/within
+   #(->> (ws/list-ids p)
        sort
        ;; NOT some->: the closure is nil on exactly the workstreams this wants, so
        ;; threading through it short-circuits and the filter keeps nothing.
-       (filter (fn [id] (when-let [w (ws/read-ws p id)] (nil? (ws/closure w)))))))
+       (filterv (fn [id] (when-let [w (ws/read-ws p id)] (nil? (ws/closure w))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:? :any]] [:vector :map]]}
   rows

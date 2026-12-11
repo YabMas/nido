@@ -52,6 +52,7 @@
    [nido.coordinator.work.core :as wcore]
    [nido.core.provision :as provision]
    [nido.core.client :as core-client]
+   [nido.core.replica :as replica]
    [nido.core.domain :as domain]
    [nido.notion.client :as notion]
    [nido.notion.views :as views]
@@ -587,29 +588,11 @@
                                                        :triage)
       :else                                          :in-progress)))
 
-(def ^:private core-held-cache (atom {:at 0 :h {}}))
-
-(defn- core-held
-  "Every workstream's committed state in the core, as the feed delivered it. A process that does
-   not follow the feed reads it at most every two seconds, so a board of a thousand rows reads it
-   once."
-  []
-  (if (:following? @wcore/mirror)
-    (wcore/held)
-    (let [{:keys [at h]} @core-held-cache
-          now (System/currentTimeMillis)]
-      (if (< (- now at) 2000)
-        h
-        (:h (reset! core-held-cache {:at now :h (wcore/held)}))))))
-
 (defn- core-of
-  "Workstream `ws-id`'s entry in the core, as `wcore/held` holds it, or nil when the core holds
-   none. Inside a pass over its project (`cws/over-project`) a process that does not follow the
-   feed reads it from the pass's one read rather than reading every project's states again."
+  "Workstream `ws-id`'s coordination in the core (`wcore/held-ws`), or nil when the core holds
+   none. Inside a pass over its project (`cws/over-project`) it answers from the pass's one read."
   [project ws-id]
-  (if-let [st (when-not (:following? @wcore/mirror) (cws/pass-state project ws-id))]
-    (wcore/of-state st)
-    (wcore/held-ws (core-held) project ws-id)))
+  (wcore/held-ws project ws-id))
 
 ;; What a row says about its coordination — its band, who owes it, whether anything runs, whether
 ;; it needs the person — is one reading: `act/of` over the row's observation, built here because
@@ -2312,10 +2295,10 @@
   ([project asked] (stall-gates project asked nil))
   ([project asked only]
    (let [facts (delay (notion-cache/project-page-facts project))
-         ;; The project's open workstreams as the core holds them now: the stamp-keyed copy re-reads
-         ;; every state that moved, so a stall is never read from a state a moment old.
+         ;; The project's open workstreams as the core holds them now: the process's copy of the
+         ;; core re-reads every state that moved, so a stall is never read from a state a moment old.
          open  (into {} (remove (fn [[_ st]] (or (:closed? st) (:discarded? st))))
-                     (:states (core-client/cached-project-states project [])))]
+                     (:states (replica/project project [])))]
      (into []
            (keep (fn [[k st]]
                    (when-let [[_ ws-id] (core-client/split-key k)]
@@ -2525,17 +2508,12 @@
 
 (defn- loop-stamp
   "Where the review loop holding workstream state `st`'s claim has got, and whether that claim's
-   holds — true while the core holds it — nil when no claim is held. The loop's position is what
-   the feed delivered of its stream (`wcore/loop-position`), read from the core when nothing
-   follows the feed here."
+   holds — true while the core holds it — nil when no claim is held. The loop's position is read
+   off its stream (`wcore/loop-position`) through this process's copy of the core."
   [project st]
   (when-let [{:keys [run-id]} (:review-claim st)]
     (let [k (core-client/loop-key project run-id)]
-      [true
-       (if (:following? @wcore/mirror)
-         (get-in @wcore/mirror [:loops k])
-         (try (wcore/loop-position (core-client/value! (core-client/state k) :state))
-              (catch Exception _ nil)))])))
+      [true (try (some-> (replica/state k) wcore/loop-position) (catch Exception _ nil))])))
 
 (defn- entry-stamp
   "Everything a held row is derived from, as a value: the workstream's own files, the event logs
@@ -4643,7 +4621,9 @@
    :renewed. What one workstream's post throws is said, and stops no other."
   [project]
   (let [p (keyword (name project))]
-    (doseq [w (cws/project-records p {:open? true})
+    ;; inside one read of the project (`cws/over-project`), so each workstream read below asks nothing more
+    (cws/over-project p (fn [_]
+     (doseq [w (cws/project-records p {:open? true})
             :let [id (:id w)]
             :when (some #(= :renewed (:step %)) (cws/entries-of p id :landing))
             :let [refusal (:refusal (pipeline/of p id))
@@ -4654,7 +4634,7 @@
                        (not (contains? (:notices st) (str "landing-renewed/" n))))]
       (try (wcore/committed! (renewal-notice! p id n))
            (catch Exception e
-             (println "nido: the Try again notice of" (str (name p) "/" id) "was not posted —" (ex-message e)))))))
+             (println "nido: the Try again notice of" (str (name p) "/" id) "was not posted —" (ex-message e)))))))))
 
 (defn- answer-refusal!
   "The person's answer to a landing their Land granted and nido could not land three times in a

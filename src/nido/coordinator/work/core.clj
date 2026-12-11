@@ -6,9 +6,8 @@
    no table of projects. Which core answers is core-client's to decide: the key, the socket and
    every request come from there.
 
-   READS. A long-lived surface `follow!`s the feed: one connection, subscribed from the last
-   position it rendered, holding each workstream's state at its latest commit in `mirror`. A
-   one-shot reader (a bb verb) asks for one workstream's state with `state`. Nothing here reads a
+   READS. Through this process's copy of the core (`nido.core.replica`): a long-lived surface
+   `follow!`s the feed into it, and every other reader brings it to the core's stamps as it reads. Nothing here reads a
    ledger file to decide what awaits a person or what runs.
 
    ACTS. `act!` sends one command for a person, marked as input so the writer takes it ahead of
@@ -24,6 +23,7 @@
             [nido.core.domain :as d]
             [nido.core.images :as images]
             [nido.core.release :as release]
+            [nido.core.replica :as replica]
             [nido.platform.core :as platform]))
 
 ;; ── addressing ───────────────────────────────────────────────────────────────
@@ -105,12 +105,8 @@
   (contains? outcome :events))
 
 ;; ── following the feed ───────────────────────────────────────────────────────
-
-(defonce ^{:doc "What the feed has delivered: {:pos n :ws {ws-key {:state :awaiting :pos}}
-  :loops {loop-key position} :following? bool :connected? bool :caught-up promise}. :caught-up is delivered once the first
-  catch-up has been applied whole."}
-  mirror
-  (atom {:pos 0 :ws {} :following? false :connected? false :caught-up (promise)}))
+;; What the feed delivers is held in the process's copy of the core (`nido.core.replica`), which
+;; every reader here reads through; this namespace only says which workstream a message moves.
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :map]} loop-position
   "Where loop stream state `st` has got, as a board row reads it: the workstream it claimed
@@ -122,14 +118,6 @@
    :newest       (:record-newest st {})
    :ended?       (some? (:loop-end st))})
 
-(defn- apply-message
-  "`m` with feed message's stream held: a workstream's state whole, a loop's position
-   (`loop-position`) under :loops, and nothing of a run, which the mirror moves past."
-  [m {:keys [ws pos state awaiting]}]
-  (cond-> (update m :pos max pos)
-    (client/workstream-key? ws) (assoc-in [:ws ws] {:state state :awaiting (vec awaiting) :pos pos})
-    (client/loop-key? ws)       (assoc-in [:loops ws] (loop-position state))))
-
 (defn- changed-workstream
   "The workstream feed message `m` moves a row of: its own stream, or the one the loop it is
    names, or nil."
@@ -138,132 +126,44 @@
     (client/workstream-key? (:ws m)) (:ws m)
     (client/loop-key? (:ws m))       (get-in m [:state :loop :ws])))
 
-(def ^:private caught-up-wait-ms
-  "How long after following starts a read may wait for the first catch-up before answering what
-   it has — a deadline, not a wait per read, so a core that is down costs a surface ten seconds
-   once rather than on every render. The catch-up of a few thousand workstreams applies in about
-   a second."
-  10000)
-
-(defn ^{:malli/schema [:=> [:cat :map :map :boolean] :boolean]} receive!
-  "Apply feed message `m` to `mirror`, given whether this connection's catch-up is over, and call
-   what it owes: during a catch-up nothing per workstream, and once it ends `:on-caught-up`,
-   once; after it `:on-change` with each workstream a live message changes — a loop's message
-   changes the workstream that loop claimed. Answers whether the
-   connection is caught up after `m`.
-
-   A catch-up is applied whole before anything refreshes: refreshing each of a few thousand
-   workstreams as it arrived took the follower minutes behind a board rebuilding, and every row
-   built meanwhile read the core as holding nothing of a workstream it had not reached — the
-   newest last, which are the ones a person is looking at."
-  [m {:keys [on-change on-caught-up]} caught-up?]
-  (cond
-    (:caught-up m)
-    (do (deliver (:caught-up @mirror) true)
-        (when on-caught-up (try (on-caught-up) (catch Exception _ nil)))
-        true)
-
-    (not caught-up?)
-    (do (swap! mirror apply-message m) false)
-
-    :else
-    (do (swap! mirror apply-message m)
-        (when-let [ws (and on-change (changed-workstream m))]
-          (try (on-change ws) (catch Exception _ nil)))
-        true)))
-
 (defn ^{:malli/schema [:=> [:cat [:? :map]] :nil]} follow!
-  "Follow the core's feed into `mirror` on a background thread, reconnecting from the last
-   position held whenever the connection ends or is cut off. Idempotent. Options: :on-change,
-   (fn [ws-key]) called after each live message is applied; :on-caught-up, (fn []) called once
-   each connection's catch-up has been applied whole (`receive!`)."
+  "Follow the core's feed into this process's copy of the core (`replica/follow!`), on the read
+   socket (`socket`). Idempotent. Options: :on-change, (fn [ws-key]) called with the workstream
+   each live message moves — a loop's moves the workstream that loop claimed; :on-caught-up, (fn [])
+   called once each connection's catch-up has been applied whole."
   ([] (follow! {}))
-  ([opts]
-   (when-not (or (client/local?)
-                 (:following? (first (swap-vals! mirror assoc :following? true
-                                                  :wait-until (+ (System/currentTimeMillis)
-                                                                 caught-up-wait-ms)))))
-     (doto (Thread.
-            (fn []
-              (loop []
-                (try
-                  (let [c (api/connect (socket))]
-                    (swap! mirror assoc :connected? true)
-                    (try
-                      (api/subscribe c (:pos @mirror))
-                      (loop [caught-up? false]
-                        (when-let [m (api/next-message c)]
-                          (when-not (:cut-off m)
-                            (recur (receive! m opts caught-up?)))))
-                      (finally (api/disconnect c))))
-                  (catch Exception _ nil))
-                (swap! mirror assoc :connected? false)
-                (Thread/sleep 1000)
-                (recur))))
-       (.setDaemon true)
-       (.setName "nido-core-feed")
-       (.start)))
-   nil))
+  ([{:keys [on-change on-caught-up]}]
+   (replica/follow! {:socket       socket
+                     :on-caught-up on-caught-up
+                     :on-message   (fn [m] (when-let [ws (and on-change (changed-workstream m))]
+                                             (on-change ws)))})))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} of-state
-  "Committed state `st` as `held` keeps a workstream's entry: {:state :awaiting :pos}."
+  "Committed state `st` as a surface reads a workstream's coordination: {:state :awaiting}."
   [st]
-  {:state st :awaiting (vec (d/awaiting-person st)) :pos 0})
+  {:state st :awaiting (vec (d/awaiting-person st))})
 
-(defn ^{:malli/schema [:=> [:cat] :map]} held
-  "Every workstream's state the feed has delivered: {ws-key {:state :awaiting :pos}}. Read once
-   from the daemon when nothing follows the feed in this process, so a one-shot surface renders the
-   same committed state a following one does. A process whose core-client answers in-process has
-   no feed; it reads what that core holds from core-client."
-  []
-  (cond
-    (client/local?)
-    (into {} (for [[k st] (client/value! (client/states "") :states)
-                   :when (client/workstream-key? k)]
-               [k (of-state st)]))
-
-    (:following? @mirror)
-    (let [{:keys [caught-up wait-until]} @mirror]
-      (deref caught-up (max 0 (- (or wait-until 0) (System/currentTimeMillis))) nil)
-      (:ws @mirror))
-
-    :else
-    (try
-      (let [c (api/connect (socket))]
-        (try
-          (api/subscribe c 0)
-          ;; The catch-up arrives first and is everything committed, and says where it ends; a
-          ;; core that says nothing for a while is taken as having said all it has.
-          (loop [acc {}]
-            (let [m (deref (future (api/next-message c)) 2000 ::quiet)]
-              (if (or (= ::quiet m) (nil? m) (:cut-off m) (:caught-up m))
-                acc
-                (recur (cond-> acc
-                         (client/workstream-key? (:ws m))
-                         (assoc (:ws m) {:state (:state m) :awaiting (vec (:awaiting m)) :pos (:pos m)}))))))
-          (finally (api/disconnect c))))
-      (catch Exception _ {}))))
+(defn ^{:malli/schema [:=> [:cat :any :string] [:maybe :map]]} held-ws
+  "Workstream `ws-id`'s coordination as the core holds it (`of-state`), read through this
+   process's copy of the core, or nil when the core holds no such workstream."
+  [project ws-id]
+  (some-> (replica/state (ws-key project ws-id)) of-state))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:map-of :string :map]]} asking
   "Every workstream of `project` a person owes a move now, as the core answers it in one request:
-   {ws-id {:state :awaiting}}, the same shape `held` keeps. Read from the core's summaries, never
-   from the feed or a ledger, so it answers as soon as the core does. Throws ex-info
+   {ws-id {:state :awaiting}}, the shape `of-state` reads, through this process's copy of the core
+   — never a ledger. Throws ex-info
    {:core :unreachable} when no core answers, and {:core :error} when it answers an error."
   [project]
-  ;; Off the stamp-keyed copy (`client/cached-project-states`), not the core's `:asking`, which
+  ;; Off this process's copy of the core (`replica/project`), not the core's `:asking`, which
   ;; sent every asking state whole on every dashboard poll. The same reading as the summary's
   ;; :asking?: an open ask on a workstream that is not closed.
   (into {}
-        (for [[k st] (:states (client/cached-project-states project []))
+        (for [[k st] (:states (replica/project project []))
               :let  [[_ ws-id] (split-key k)
                      awaiting (when-not (:closed? st) (seq (d/awaiting-person st)))]
               :when (and ws-id awaiting)]
           [ws-id {:state st :awaiting (vec awaiting)}])))
-
-(defn ^{:malli/schema [:=> [:cat :map :any :string] [:maybe :map]]} held-ws
-  "Workstream `ws-id`'s entry in `held` map `h`, or nil."
-  [h project ws-id]
-  (get h (ws-key project ws-id)))
 
 ;; ── what a surface shows ─────────────────────────────────────────────────────
 

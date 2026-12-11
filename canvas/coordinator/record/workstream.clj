@@ -11,6 +11,7 @@
             [canvas.coordinator.record.entry :as entry]
             [canvas.coordinator.report :as report]
             [canvas.core.client :as client]
+            [canvas.core.replica :as replica]
             [canvas.core.images :as images]
             [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
@@ -149,21 +150,16 @@
     {:signature [:=> [:catn [:project ProjectName] [:session-name state/SessionName]] [:maybe WorkstreamId]]})
   (Operation read-ws
     "One workstream by id, or nil: its identity and its ledger's index as the core holds them,
-     without the stored status fields older records carry. A project's sweep reads every
-     workstream of it in one request and serves reads from that for a moment; a read under the
-     workstream's lock always asks the core."
+     without the stored status fields older records carry — read through this process's copy of
+     the core; a read under the workstream's lock always asks the core."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe Workstream]]
-     :delegates [client/state client/states]})
-  (Operation forget-state!
-    "Drop what a project's sweep or an enclosing pass holds of one workstream, so a caller that
-     wrote to the core by a command of its own, not an append, reads its own write next."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
+     :delegates [replica/state]})
   (Operation project-records
     "Every workstream record of a project the core holds, in id order, read in one request — the
      open ones only on request, as the core's summary says — with every closure's entry fetched
      beside it."
     {:signature [:=> [:catn [:project ProjectName] [:opts [:? :map]]] [:vector Workstream]]
-     :delegates [client/project-states entry/prime!]})
+     :delegates [replica/project entry/prime!]})
   (Operation project-work
     "Every workstream of a project the core holds, in id order, read in one request: each its
      record, its units' sessions and its turns, each turn's id, unit and status — the work a
@@ -171,15 +167,13 @@
     {:signature [:=> [:catn [:project ProjectName]] [:vector [:map [:record Workstream]
                                                               [:sessions [:vector UnitSession]]
                                                               [:turns [:vector :map]]]]]
-     :delegates [client/project-states entry/prime!]})
+     :delegates [replica/project entry/prime!]})
   (Operation over-project
-    "Call a function with a project's records read in one request, every read-ws of one of them in
-     its extent answered from that read outside the append lock."
+    "Call a function with a project's records read in one request, inside a view of this process's
+     copy of the core: every read-ws of one of them in its extent answers from that read outside
+     the append lock."
     {:signature [:=> [:catn [:project ProjectName] [:f fn?]] :any]
-     :delegates [project-records client/project-states entry/prime!]})
-  (Operation pass-state
-    "The committed state of a workstream the enclosing over-project read, or nil."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]})
+     :delegates [project-records replica/within]})
   (Operation ledger-stamps
     "A stamp for every workstream of a project, read off its summaries in one request: a value
      that moves whenever its ledger, identity or coordination does."
@@ -437,7 +431,7 @@
   (Operation list-ids
     "Every workstream id a project has in the core, from one read of every workstream of it."
     {:signature [:=> [:catn [:project ProjectName]] [:vector WorkstreamId]]
-     :delegates [client/states]})
+     :delegates [replica/project]})
   (Operation delete!
     "Discard a workstream in the core, then remove its directory and everything in it — its
      sessions and Runs. Idempotent. An open unit or a turn still running on it stops the

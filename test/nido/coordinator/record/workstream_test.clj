@@ -2052,9 +2052,7 @@
   (with-tmp
     (fn [_]
       (let [id   (:id (ws/create! :brian {:external-refs []}))
-            cmd! (fn [k c] (let [o (client/command! (client/ws-key :brian id) k c)]
-                             (#'ws/forget! :brian id)
-                             o))
+            cmd! (fn [k c] (client/command! (client/ws-key :brian id) k c))
             u    #(first (ws/units :brian id))]
         (units/open-unit! :brian id "u1" {:session "s1"})
         (is (= {:granted? false :landing-failed? false :merged? false}

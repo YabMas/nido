@@ -33,11 +33,11 @@
    {:states (atom {ws-key state}) :sent (atom [requests])}."
   [f]
   (let [core {:states (atom {}) :outcomes (atom {}) :sent (atom [])}]
+    ;; what a surface reads of coordination is what the fake holds, as a followed feed would have
+    ;; delivered it; records are read from the in-process core as ever
     (with-redefs [wcore/request! #(answer core %)
-                  wcore/held     (fn [] (into {} (map (fn [[k s]] [k {:state s :pos 0
-                                                                     :awaiting (vec (d/awaiting-person s))}]))
-                                              @(:states core)))
-                  wcore/mirror   (atom {:pos 0 :ws {} :following? true :connected? true})]
+                  wcore/held-ws  (fn [project ws-id]
+                                   (some-> (get @(:states core) (wcore/ws-key project ws-id)) wcore/of-state))]
       (f core))))
 
 (defn ^{:malli/schema [:=> [:cat :map :any :string [:sequential :map]] :map]} seed!

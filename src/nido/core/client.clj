@@ -132,6 +132,12 @@
   written
   (atom 0))
 
+(defonce ^{:private true
+           :doc "{[core-identity stream-key] position}: the position each stream's newest command from this
+  process was answered with — what `wrote` answers."}
+  wrote-on
+  (atom {}))
+
 ;; ── the core this process speaks to ──────────────────────────────────────────
 
 (defonce ^:private local-core
@@ -295,6 +301,19 @@
          (catch Exception _ (unavailable s))
          (finally (api/disconnect c)))))
 
+(defn ^{:malli/schema [:=> [:cat] [:map-of :string :int]]} writes
+  "Every stream this process sent a command on, to the position its newest one was answered with
+   (`wrote`), for the core it speaks to now."
+  []
+  (let [c (core-identity)]
+    (into {} (keep (fn [[[c' k] pos]] (when (= c c') [k pos]))) @wrote-on)))
+
+(defn ^{:malli/schema [:=> [:cat :string] :int]} wrote
+  "The position the newest command this process sent on stream `k` was answered with, 0 for none:
+   a copy of `k` held at a lower stamp is older than what this process wrote."
+  [k]
+  (get @wrote-on [(core-identity) k] 0))
+
 (defn- ask!
   "One attempt at `req`: its reply, or `Unavailable` when the daemon does not answer. A command goes
    to the command socket and keeps the position it was answered with; a read goes to the read
@@ -304,11 +323,16 @@
    holding what this process wrote."
   [req]
   (if-not (daemon-answers?)
-    (local/answer req)
+    (let [r (local/answer req)]
+      (when (and (= :command (:op req)) (int? (:position r)))
+        (swap! wrote-on update [(core-identity) (:ws req)] (fnil max 0) (:position r)))
+      r)
     (if (= :command (:op req))
       (let [s (socket)
             r (or (ask-at s req) (unavailable s))]
-        (when (int? (:position r)) (swap! written max (:position r)))
+        (when (int? (:position r))
+          (swap! written max (:position r))
+          (swap! wrote-on update [(core-identity) (:ws req)] (fnil max 0) (:position r)))
         r)
       (let [rs (read-socket)
             req (cond-> req (pos? @written) (assoc :at-least @written))
@@ -447,64 +471,6 @@
     (let [r (request! {:op :entries :ws k :seqs (vec seqs)})]
       (if (unavailable? r) r (update r :entries #(or % {}))))))
 
-
-;; ── a long-lived reader's copy of whole projects ─────────────────────────────
-
-(defonce ^:private project-cache
-  ;; {[socket project] {:stamps {key stamp} :states {key state} :contents {key {seq content}}}}:
-  ;; what this process last read of each project, each state beside the stamp it was read under.
-  ;; Long-lived readers (the intake host, the dashboard) poll whole projects in loops; re-reading
-  ;; every state, closed ones included, cost the core a second and 15MB a call.
-  (atom {}))
-
-(def ^:private refetch-whole-at
-  "More stale workstreams than this and one bulk request beats one request each."
-  100)
-
-(defn- newest-contents
-  "{seq content} of state `st`'s newest entry of a kind in `kinds`, for workstream key `k`, or nil."
-  [k st kinds]
-  (when-let [row (and (seq kinds) (last (filter #(kinds (:kind %)) (:ledger st))))]
-    (not-empty (value! (entry-contents k [(:seq row)]) :entries))))
-
-(defn ^{:malli/schema [:=> [:cat :any [:sequential :keyword]] :map]} cached-project-states
-  "{:states {key state} :contents {key {seq content}}} for every workstream of `project`, as the
-   core holds them now: one stamps request, then only the states whose stamp moved since this
-   process last read them (one bulk read past `refetch-whole-at`). `:contents` holds, for a state
-   refreshed by this call, its newest entry of a kind in `newest-of`; entries are never rewritten,
-   so one kept from before still reads true. A state read after its stamp is at least as new; one
-   newer than its stamp is read again next time. Throws when the core does not answer."
-  [project newest-of]
-  (let [kinds  (set newest-of)
-        ck     [(socket) (name project)]
-        r      (stamps project)
-        _      (when (contains? r :error)
-                 (throw (ex-info (str "the core could not read " (name project) "'s stamps: " (pr-str (:error r)))
-                                 {:core :error :error (:error r)})))
-        stamps (value! r :stamps)
-        cached (get @project-cache ck)
-        stale  (into [] (remove #(and (contains? (:states cached) %)
-                                      (= (get stamps %) (get-in cached [:stamps %]))))
-                     (keys stamps))
-        fresh  (cond
-                 (empty? stale) nil
-                 (> (count stale) refetch-whole-at)
-                 (let [reply (project-states project {:newest-of (vec kinds)})]
-                   {:states (value! reply :states) :contents (:contents reply)})
-                 :else
-                 (let [sts (into {} (for [k stale] [k (value! (state k) :state)]))]
-                   {:states   sts
-                    :contents (into {} (keep (fn [[k st]] (some->> (newest-contents k st kinds) (vector k))))
-                                    sts)}))
-        live   (set (keys stamps))
-        entry  {:stamps   (merge (select-keys (:stamps cached) (keys (:states cached)))
-                                 (select-keys stamps (keys (:states fresh))))
-                :states   (select-keys (merge (:states cached) (:states fresh)) live)
-                :contents (select-keys (merge (apply dissoc (:contents cached) (keys (:states fresh)))
-                                              (:contents fresh))
-                                       live)}]
-    (swap! project-cache assoc ck entry)
-    (select-keys entry [:states :contents])))
 
 (defn ^{:malli/schema [:=> [:cat :string :string :map] CommandOutcome]} command!
   "Send `command` on workstream `k` under `key` and answer its outcome: {:events [...]},
