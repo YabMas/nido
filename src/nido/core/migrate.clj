@@ -344,6 +344,13 @@
                                                 (get-in u [:session :cwd]) (update-in [:session :cwd] facts/kept)
                                                 (get-in u [:session :writable]) (update-in [:session :writable] #(mapv facts/kept %))))))))
 
+(defn- as-read
+  "Old state `st` as a reader of this home reads it: a path an earlier home wrote rebased by the
+   rehomer the translation used, as the store reads it back."
+  [st]
+  (let [{:keys [home rehome]} facts/*home*]
+    (clutch/resolve-home-refs home st rehome)))
+
 (defn- relative
   "Value `x` with every string naming a path under the home the translation read under
    (`facts/*home*`) named relative to it, as the log keeps it: the store reads them back under its
@@ -387,7 +394,7 @@
                    (let [r (live/open-reader (str from))]
                      (try {:differ (into (sorted-map)
                                          (keep (fn [ws]
-                                                 (let [[a b] (data/diff (comparable (relative (as-kept (get olds ws domain/empty-state))))
+                                                 (let [[a b] (data/diff (comparable (relative (as-kept (as-read (get olds ws domain/empty-state)))))
                                                                         (comparable (relative (as-kept (live/state r ws)))))]
                                                    (when (or a b) [ws [a b]]))))
                                          wss)}
