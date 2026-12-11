@@ -261,7 +261,9 @@
     (is (replica/touches? reads #{"r/x-1"}) "a stream under a prefix it derived over")
     (is (not (replica/touches? reads #{"p/b" "r/y" "s/a"})) "streams it never read")
     (is (not (replica/touches? reads #{})) "nothing committed")
-    (is (replica/touches? {"p/a" :nido.core.replica/unread} #{"z/z"}) "a read that never answered")))
+    (is (replica/touches? {"p/a" :nido.core.replica/unread} #{"z/z"}) "a read that never answered")
+    (is (replica/touches? reads #{[:outside :k]}) "an outside input of a kind it read, announced")
+    (is (not (replica/touches? reads #{[:outside :other]})) "another kind")))
 
 (deftest the-feed-tells-each-live-commit-and-each-end-of-a-catch-up
   (let [told (atom [])]

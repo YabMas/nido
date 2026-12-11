@@ -366,3 +366,43 @@
             (swap! facts assoc "pg-a" {:status "In progress" :title "t"})
             (is (contains? (set (reads-of #(work/refresh-list! :p))) a) "its page's facts moved: read again")
             (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "and kept after")))))))
+
+(deftest a-render-of-the-rows-is-touched-when-a-row-moves-and-no-row-reads-the-rows
+  ;; A render reading the held rows notes their version, which every row change moves and
+  ;; announces; a row's own reading never reads the rows, or every change would recompute all.
+  (let [live (atom #{})]
+    (with-store live
+      (fn []
+        (let [a (open-one! "a")
+              _ (open-one! "b")
+              told (atom [])]
+          (work/hold! {:sweep? false})
+          (replica/on-commit! ::told #(swap! told conj %))
+          (try
+            (let [[_ reads] (replica/traced #(work/grouped :p))]
+              (is (contains? reads [:outside [:nido.coordinator.work/held-version "p"]])
+                  "the render noted the rows' version")
+              (is (not-any? (fn [[id e]] (some #(and (vector? %) (= :outside (first %))
+                                                     (= :nido.coordinator.work/held-version (first (second %))))
+                                               (keys (:reads e))))
+                            (get-in @@#'work/model [:projects "p" :entries]))
+                  "no row's reading read the rows")
+              (workstream/close! :p a :done)
+              (work/refresh-list! :p)
+              (is (some #{[:outside :nido.coordinator.work/held-version]} @told)
+                  "a row change is announced")
+              (is (replica/touches? reads #{[:outside :nido.coordinator.work/held-version]})
+                  "and touches the render"))
+            (finally (replica/on-commit! ::told nil))))))))
+
+(deftest a-render-drawn-before-the-rows-are-built-is-touched-by-the-build
+  (let [live (atom #{})]
+    (with-store live
+      (fn []
+        (open-one! "a")
+        (work/hold! {:sweep? false})
+        (let [[_ reads] (replica/traced #(#'work/held-value :p))]
+          (is (contains? reads [:outside [:nido.coordinator.work/held-version "p"]])
+              "noted though nothing is held yet")
+          (work/grouped :p)
+          (is (replica/moved? reads) "and the build moves it"))))))

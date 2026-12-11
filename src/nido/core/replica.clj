@@ -82,8 +82,9 @@
   (atom {}))
 
 (defn ^{:malli/schema [:=> [:cat :any [:maybe ifn?]] :any]} on-commit!
-  "Call `(f k)` with the stream key `k` of every commit the followed feed delivers as it lands, and
-   `(f nil)` once each catch-up has been applied — after a reconnect, when anything may have moved.
+  "Call `(f k)` with the stream key `k` of every commit the followed feed delivers as it lands,
+   `(f [:outside kind])` when outside inputs of `kind` changed (`outside-changed!`), and `(f nil)`
+   once each catch-up has been applied — after a reconnect, when anything may have moved.
    Under `id`, replacing what was named under it; nil `f` removes it. Called on the feed's thread,
    after the copy holds the commit: `f` must return at once, and what it throws is dropped."
   [id f]
@@ -93,20 +94,32 @@
 (defn- tell-commit! [k]
   (doseq [f (vals @commit-listeners)] (try (f k) (catch Exception _ nil))))
 
-(defn ^{:malli/schema [:=> [:cat :map [:set :string]] :boolean]} touches?
-  "Whether a commit to any of the stream keys `ks` can have moved what a `traced` call read: a
-   stream it read, the project of one it read whole, or a prefix it derived over. A read that never
-   answered (`::unread`) is touched by anything. Outside inputs and the core's identity no commit
-   moves: `moved?` answers for those."
+(defn ^{:malli/schema [:=> [:cat :keyword] :any]} outside-changed!
+  "Tell what `on-commit!` named that outside inputs of `kind` may read otherwise now — as
+   `[:outside kind]`, beside the stream keys of commits — so a reader that read one learns of it
+   without asking. Called by what changes them, in the process that holds them."
+  [kind]
+  (tell-commit! [:outside kind])
+  nil)
+
+(defn ^{:malli/schema [:=> [:cat :map [:set :any]] :boolean]} touches?
+  "Whether what `ks` names can have moved what a `traced` call read: each a stream key committed —
+   touching a stream it read, the project of one it read whole, or a prefix it derived over — or
+   `[:outside kind]` (`outside-changed!`), touching every outside input of that kind it read. A read
+   that never answered (`::unread`) is touched by anything. The core's identity nothing here moves:
+   `moved?` answers for it."
   [reads ks]
-  (let [ps (into #{} (keep project-of) ks)]
+  (let [streams (into #{} (filter string?) ks)
+        kinds   (into #{} (keep #(when (vector? %) (second %))) ks)
+        ps      (into #{} (keep project-of) streams)]
     (boolean
      (some (fn [[k v]]
              (cond
-               (= ::unread v)          true
-               (string? k)             (contains? ks k)
+               (= ::unread v)          (boolean (seq ks))
+               (string? k)             (contains? streams k)
                (= :project (first k))  (contains? ps (second k))
-               (= :prefix (first k))   (let [^String x (second k)] (some #(.startsWith ^String % x) ks))
+               (= :prefix (first k))   (let [^String x (second k)] (some #(.startsWith ^String % x) streams))
+               (= :outside (first k))  (contains? kinds (first (second k)))
                :else                   false))
            reads))))
 

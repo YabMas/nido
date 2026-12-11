@@ -95,7 +95,7 @@
     {:signature [:=> [:catn [:id :any] [:f [:maybe ifn?]]] :any]})
   (Operation touches?
     "Whether a commit to any of some keys can change a render that read what a trace holds."
-    {:signature [:=> [:catn [:reads :map] [:ks [:set :string]]] :boolean]})
+    {:signature [:=> [:catn [:reads :map] [:ks [:set :any]]] :boolean]})
   (Operation with-request-read
     "Run one render with one request read open across it: every history derivation inside it —
      proposals, improvement holds, session recovery and the reads within each — asks the core once

@@ -565,9 +565,10 @@
   [id f]
   (replica/on-commit! id f))
 
-(defn ^{:malli/schema [:=> [:cat :map [:set :string]] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :map [:set :any]] :boolean]}
   touches?
-  "Whether a commit to any of the keys `ks` can change a render that read `reads`."
+  "Whether what `ks` names — committed stream keys, or `[:outside kind]` — can change a render that
+   read `reads` (`replica/touches?`)."
   [reads ks]
   (replica/touches? reads ks))
 
@@ -2706,6 +2707,13 @@
 
       :else p)))
 
+(defn- shown
+  "What a render reads of a held value: the rows, the gates, which sessions are live (the
+   winding-down band filters by them), and which workstream covers each page and finished in each
+   session. Its `:version` moves exactly when this does."
+  [p]
+  (select-keys p [:rows :gates :live :covered-by :finished-by-session]))
+
 (defn- swap-project!
   "Replace `project`'s held value with `(f project old)` under the project's lock; answers the
    new value. A no-op answering nil when this process holds nothing."
@@ -2715,9 +2723,13 @@
       (locking (project-lock pname)
         (let [p  (get-in @model [:projects pname])
               p' (f project p)
-              ;; What `board-stamp` reads while holding: it moves only when a row did.
-              p' (assoc p' :version (if (and p (= (:rows p) (:rows p'))) (:version p 0) (inc (:version p 0))))]
+              ;; What `board-stamp` and every render read while holding: it moves only when
+              ;; something they show did (`shown`).
+              p' (assoc p' :version (if (and p (= (shown p) (shown p'))) (:version p 0) (inc (:version p 0))))]
           (swap! model #(when % (assoc-in % [:projects pname] p')))
+          ;; a render that read the rows learns they moved (`held-version`)
+          (when (not= (:version p) (:version p'))
+            (replica/outside-changed! ::held-version))
           p')))))
 
 (def ^:private snapshot-schema-version 2)
@@ -2809,11 +2821,23 @@
           (do (try (fs/delete-if-exists path) (catch Throwable _ nil))
               nil))))))
 
+(replica/outside! ::held-version
+  (fn [pname] (:version (get-in @model [:projects pname]))))
+
+(defn- noted
+  "`p`, the held value for `project` (nil while it is not built), noted in the trace of a render
+   reading it as its version (`::held-version`): every change to what a render shows of it moves
+   that (`swap-project!`), so a render that read it is touched when one does."
+  [project p]
+  ;; nil too: a render drawn while the rows are still being built is touched by the build
+  (replica/saw! [::held-version (name project)] (:version p))
+  p)
+
 (defn- held-value
   "The held value for `project` as it is — nil when this process holds nothing or has not built
    it yet. Builds nothing and takes no lock: what a render reads."
   [project]
-  (get-in @model [:projects (name project)]))
+  (noted project (get-in @model [:projects (name project)])))
 
 (defn- held-project
   "The held value for `project`, seeding it from its snapshot or else building it — one full
@@ -2821,8 +2845,9 @@
    holds nothing."
   [project]
   (when-let [m @model]
-    (or (get-in m [:projects (name project)])
-        (swap-project! project (fn [pr p] (or p (read-snapshot pr) (refresh-project pr nil :list)))))))
+    (noted project
+           (or (get-in m [:projects (name project)])
+               (swap-project! project (fn [pr p] (or p (read-snapshot pr) (refresh-project pr nil :list))))))))
 
 (defn ^{:malli/schema [:=> [:cat] :boolean]}
   holding?

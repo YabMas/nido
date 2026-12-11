@@ -55,7 +55,10 @@
     {:signature [:=> [:catn [:id :any] [:f [:maybe ifn?]]] :any]})
   (Operation touches?
     "Whether a commit to any of some stream keys can have moved what a trace read."
-    {:signature [:=> [:catn [:reads :map] [:ks [:set :string]]] :boolean]})
+    {:signature [:=> [:catn [:reads :map] [:ks [:set :any]]] :boolean]})
+  (Operation outside-changed!
+    "Tell the commit listeners that outside inputs of one kind may read otherwise now."
+    {:signature [:=> [:catn [:kind :keyword]] :any]})
   (Operation saw!
     "Note in a trace an outside input a call was handed rather than read, so moved? reads it again."
     {:signature [:=> [:catn [:k [:vector :any]] [:v :any]] :any]})
