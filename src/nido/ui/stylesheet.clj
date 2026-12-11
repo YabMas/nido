@@ -729,7 +729,7 @@
            under the bar says what a click does and how to stop. */
         .catc { position:relative; display:grid; grid-template-columns:1fr 58px; height:100%; min-height:0;
                 transition:grid-template-columns var(--dur-180) ease-out; }
-        .catc.open { grid-template-columns:1fr 420px; }
+        .catc:has(> .chat-side.open) { grid-template-columns:1fr 420px; }
         .catc-frame { border:0; width:100%; height:100%; background:var(--bg); }
         .catc > .chat-side { height:100%; }
         .catc-pick { flex:none; }
@@ -738,7 +738,7 @@
                      border:1px solid var(--accent-border); border-radius:var(--radius-4); padding:var(--space-5) var(--space-8); }
         .catc-hint kbd { font-family:var(--font-mono); }
         .catc.picking .catc-hint { display:block; }
-        @media (max-width: 999px) { .catc.open { grid-template-columns:1fr 58px; } }
+        @media (max-width: 999px) { .catc:has(> .chat-side.open) { grid-template-columns:1fr 58px; } }
         @media (prefers-reduced-motion: reduce) { .catc { transition:none; } }
         /* The catalog scenes' own layout, for a scene that sets several calls of one function
            side by side or pairs an input with what it renders as. */

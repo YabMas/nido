@@ -58,7 +58,8 @@
   var input = document.getElementById('catc-picks');
   var at = null, picking = false, marks = [];
   function post(m){ frame.contentWindow && frame.contentWindow.postMessage(m, '*'); }
-  function isOpen(){ return root.classList.contains('open'); }
+  var side = root.querySelector('.chat-side'), opened = !!side && side.classList.contains('open');
+  function isOpen(){ return opened; }
   function setPicking(v){ picking = v; btn.setAttribute('aria-pressed', v);
     root.classList.toggle('picking', v); post({type: 'nido-pick', on: v}); }
   function sendMarks(){ post({type: 'nido-marks', marks: isOpen() ? marks : []}); }
@@ -85,6 +86,7 @@
   });
   window.nidoChat = {
     open: function(v){
+      opened = !!v;
       var u = new URL(location.href);
       if (v) u.searchParams.set('chat', '1'); else u.searchParams.delete('chat');
       history.replaceState(null, '', u.toString());
@@ -121,9 +123,10 @@
         picks ((:signal kit) :picks)
         open  ((:signal kit) :open)]
     (list
-        [:div.catc {:class (when open? "open")
-                    "data-signals" "{catcFrame: ''}"
-                    "data-class:open" (str "$" open)
+        ;; The root reads no signal of the panel's: the panel's signals are seeded just before
+        ;; the panel, inside this element, so an expression here would run before they exist and
+        ;; stop Datastar on the whole page. Its columns follow the panel's own open class instead.
+        [:div.catc {"data-signals" "{catcFrame: ''}"
                     "data-effect" "$catcFrame && window.nidoReloadFrame($catcFrame)"}
          [:iframe#catc-frame.catc-frame {:src frame-src :title "Components"}]
          (block/render chat/panel (:id view)

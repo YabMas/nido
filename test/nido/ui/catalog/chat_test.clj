@@ -67,13 +67,13 @@
     (let [closed (catalog-chat/page nil chrome)
           open   (catalog-chat/page "chat=1" chrome)]
       (is (str/includes? closed "&quot;open&quot;:false"))
-      (is (not (str/includes? closed "class=\"catc open\"")))
+      (is (not (str/includes? closed "class=\"chat-side open\"")))
       (is (str/includes? closed "id=\"chat:catalog-chat:toggle\"") "one toggle opens the chat")
       (is (str/includes? closed "aria-expanded=\"false\""))
       (is (not (str/includes? closed "catc-close")) "and nothing else closes it")
       (is (str/includes? open "aria-expanded=\"true\""))
       (is (str/includes? open "&quot;open&quot;:true"))
-      (is (str/includes? open "class=\"catc open\"")))))
+      (is (str/includes? open "class=\"chat-side open\"")))))
 
 (deftest picks-become-chips-and-a-chip-removes-its-pick
   (let [picks [{"block" "position-chip" "scene" "every position" "path" "div.scene-rail:0 > span:3"
