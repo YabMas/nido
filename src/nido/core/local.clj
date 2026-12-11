@@ -98,8 +98,20 @@
                        (update :accounting kept-rows ws evs)))
        o])))
 
+(declare answer*)
+
 (defn ^{:malli/schema [:=> [:cat :map] :any]} answer
-  "Answer `req` as core-api would, against the core of the current nido home."
+  "Answer `req` as core-api would, against the core of the current nido home: every state as a
+   reader is served it (`d/served`)."
+  [req]
+  (let [r (answer* req)]
+    (case (:op req)
+      :state                   (update r :state d/served)
+      (:states :asking)        (update r (:op req) update-vals d/served)
+      :project-states          (update r :states update-vals d/served)
+      r)))
+
+(defn- answer*
   [req]
   (let [root (str (core/nido-root))
         c    #(get @cores root empty-core)]

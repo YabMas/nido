@@ -267,6 +267,21 @@
                    (not (owes-rebase? state (:id u))))]
     {:unit (:id u) :job (str (:id u) " first") :spec (get-in u [:first-job :spec])}))
 
+(def ^:private executor-payload
+  "What a Job's spec hands its executor to run — the prompt, the command line, the MCP servers. The
+   executor reads it in the core; no reader outside the core does, and it is most of what a
+   stream's state weighs."
+  [:instructions :argv :mcp-servers])
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]} served
+  "Stream state `st` as a reader outside the core is served it: each Job's spec without the
+   executor's payload (`executor-payload`), every other field as the core holds it."
+  [st]
+  (if (seq (:jobs st))
+    (update st :jobs update-vals
+            (fn [j] (if (map? (:spec j)) (update j :spec #(apply dissoc % executor-payload)) j)))
+    st))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} awaiting-person
   "The asks awaiting the person: exactly the open operator asks. A unit's call is never among
    them except through an open operator ask that binds it, so this is all a surface may show as

@@ -1586,3 +1586,18 @@
     (is (= :aborted (get-in s2 [:jobs "t1" :machine :state]))
         "the launcher's clock Outcome reaches the machine of a Job the core executes too")
     (is (empty? (d/violations s2)))))
+
+(deftest a-reader-is-served-every-job-without-what-its-executor-runs
+  (let [st {:jobs {"j" {:id "j" :status :running
+                        :spec {:executor :claude :cwd "/w" :rebase-onto "main" :job-type :agent
+                               :instructions "a long prompt" :argv ["claude" "-p"] :mcp-servers {:x 1}}}
+                   "k" {:id "k" :status :completed}}
+            :units {"u" {:id "u" :first-job {:spec {:instructions "kept"}}}}}
+        s  (d/served st)]
+    (is (= {:executor :claude :cwd "/w" :rebase-onto "main" :job-type :agent}
+           (get-in s [:jobs "j" :spec])))
+    (is (= (get-in st [:jobs "k"]) (get-in s [:jobs "k"])) "a job with no spec is as it was")
+    (is (= (:units st) (:units s)) "every other field is as the core holds it")
+    (is (= {} (d/served {})) "a state with no jobs is itself")
+    (is (= {:jobs {"n" {:id "n" :spec nil}}} (d/served {:jobs {"n" {:id "n" :spec nil}}}))
+        "a job with no spec map is as it was")))

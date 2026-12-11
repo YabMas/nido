@@ -88,6 +88,10 @@
   (Operation attempt-unknown-key
     "The unknown an Attempt leaves on its UnitOfWork when what it did cannot be known."
     {:signature [:=> [:catn [:job :string] [:attempt :int]] :string]})
+  (Operation served
+    "Stream state as a reader outside the core is served it: each Job's spec without what its
+     executor runs (instructions, argv, MCP servers), every other field as the core holds it."
+    {:signature [:=> [:catn [:st [:maybe :map]]] [:maybe :map]]})
   (Operation awaiting-person
     "The asks awaiting the person: exactly the open operator asks."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})

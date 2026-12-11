@@ -2,7 +2,8 @@
   "The change feed: what each commit changed, delivered to subscribers in commit order, keyed by
    commit position.
 
-   A message is {:ws :pos :state :awaiting}: a workstream's whole state at its commit, and the
+   A message is {:ws :pos :state :awaiting}: a workstream's state at its commit as a reader is
+   served it (`nido.core.domain/served`), and the
    asks awaiting the person in it (`nido.core.domain/awaiting-person`). A message replaces what
    its subscriber held for that workstream, so a surface renders committed state and derives
    nothing.
@@ -27,7 +28,7 @@
   {:subs (atom #{})})
 
 (defn- message [{:keys [ws pos state]}]
-  {:ws ws :pos pos :state state :awaiting (vec (d/awaiting-person state))})
+  {:ws ws :pos pos :state (d/served state) :awaiting (vec (d/awaiting-person state))})
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] :nil]} publish!
   "Offer `changes` [{:ws :pos :state} ...], in commit order, to every subscriber. Never blocks;
@@ -98,13 +99,14 @@
    a handle opened for it alone."
   [feed reader & [{:keys [owned?]}]]
   (let [snap #(assoc reader :db (atom @(:db reader)))]
-    {:state       #(store/state (snap) %)
-     :states      #(store/states (snap) %)
+    ;; every state leaves as a reader is served it (`d/served`)
+    {:state       #(d/served (store/state (snap) %))
+     :states      #(update-vals (store/states (snap) %) d/served)
      :summaries   #(store/summaries (snap) %)
      :stamps      #(store/stamps (snap) %)
      :stamp       #(store/stamp (snap) %)
-     :asking      #(store/asking (snap) %)
-     :project-states #(store/project-states (snap) %1 %2)
+     :asking      #(update-vals (store/asking (snap) %) d/served)
+     :project-states #(update (store/project-states (snap) %1 %2) :states update-vals d/served)
      :entries     #(store/entry-contents (snap) %1 %2)
      :records     #(store/records (snap) %1 %2)
      :prefix-records #(store/prefix-records (snap) %1 %2)

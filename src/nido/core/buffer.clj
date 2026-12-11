@@ -994,7 +994,7 @@
 (def ^:private tools
   "Each tool: its input schema, and the command its arguments become. A description that is a fn is
    read when the tools are listed, so it carries the asking briefing as it is on disk then."
-  {"state"                 {:description "The workstream's committed state, as EDN."
+  {"state"                 {:description "The workstream's committed state, as EDN, as a reader is served it: each turn without the prompt, command line and MCP servers it ran (a unit's :first-job keeps its brief)."
                             :properties {} :required []}
    "answer_call"           {:description "Answer a unit job's pending call; the job resumes with the answer."
                             :properties {:job {:type "string"} :answer {:type "string"}} :required ["job" "answer"]
