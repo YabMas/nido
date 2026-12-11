@@ -1601,3 +1601,21 @@
     (is (= {} (d/served {})) "a state with no jobs is itself")
     (is (= {:jobs {"n" {:id "n" :spec nil}}} (d/served {:jobs {"n" {:id "n" :spec nil}}}))
         "a job with no spec map is as it was")))
+
+(deftest a-conductor-reads-live-jobs-what-its-inbox-names-and-the-newest-ended-of-each-unit
+  (let [ended (fn [id unit n] [id {:id id :unit unit :status :completed :started n :detail {:summary id}}])
+        st    {:jobs  (into {} (concat (for [n (range 6)] (ended (str "u-" n) "u" n))
+                                       (for [n (range 5)] (ended (str "c-" n) nil (+ 10 n)))
+                                       (for [n (range 4)] [(str "k-" n) {:id (str "k-" n) :owner {:kind :review} :status :completed :started (+ 30 n)}])
+                                       [["u-run" {:id "u-run" :unit "u" :status :running :started 20}]
+                                        ["v-0" {:id "v-0" :unit "v" :status :failed :started 21}]
+                                        ["c-now" {:id "c-now" :status :running :started 40 :hears [{:kind :job-ended :job "u-1"}]}]]))
+               :inbox {"i1" {:kind :job-ended :unit "u" :job "u-0" :outcome :completed}}}
+        v     (d/conductor-view st)]
+    (is (= #{"u-run" "u-0" "u-1" "u-5" "u-4" "u-3" "c-4" "c-3" "c-2" "v-0" "c-now" "k-3" "k-2" "k-1"}
+           (set (keys (:jobs v))))
+        "a client job never crowds out the conductor's own; what the running turn hears is kept")
+    (is (= {"u" 1 nil 2 :clients 1} (:earlier-jobs v)) "what it leaves out it counts, by unit")
+    (is (= (d/served {:jobs {"a" {:id "a" :status :completed :started 0}}})
+           (d/conductor-view {:jobs {"a" {:id "a" :status :completed :started 0}}}))
+        "a state with nothing to cut is the served state, no count")))

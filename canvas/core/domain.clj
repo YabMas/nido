@@ -88,6 +88,11 @@
   (Operation attempt-unknown-key
     "The unknown an Attempt leaves on its UnitOfWork when what it did cannot be known."
     {:signature [:=> [:catn [:job :string] [:attempt :int]] :string]})
+  (Operation conductor-view
+    "Stream state as its conductor reads it: served, its Jobs cut to those not ended, those its
+     inbox names or a running conductor Job hears, and the newest ended of each unit, of the client
+     Jobs and of the conductor; the rest counted by whose they are."
+    {:signature [:=> [:catn [:st [:maybe :map]]] [:maybe :map]]})
   (Operation served
     "Stream state as a reader outside the core is served it: each Job's spec without what its
      executor runs (instructions, argv, MCP servers), every other field as the core holds it."

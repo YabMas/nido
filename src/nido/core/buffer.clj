@@ -994,8 +994,14 @@
 (def ^:private tools
   "Each tool: its input schema, and the command its arguments become. A description that is a fn is
    read when the tools are listed, so it carries the asking briefing as it is on disk then."
-  {"state"                 {:description "The workstream's committed state, as EDN, as a reader is served it: each turn without the prompt, command line and MCP servers it ran (a unit's :first-job keeps its brief)."
+  {"state"                 {:description (str "The workstream's committed state, as EDN: each job without the prompt, command line and MCP servers it ran "
+                                               "(a unit's :first-job keeps its brief); of the jobs that ended, those your inbox names and the newest "
+                                               d/conductor-recent-jobs " of each unit, of the client jobs (review judges, services) and of your own — "
+                                               ":earlier-jobs counts the rest, by unit id, :clients, or nil for yours. "
+                                               "Read one of them whole with the job tool.")
                             :properties {} :required []}
+   "job"                   {:description "One job of the workstream as EDN, by id — its status, outcome and final summary, without the prompt it ran."
+                            :properties {:job {:type "string"}} :required ["job"]}
    "answer_call"           {:description "Answer a unit job's pending call; the job resumes with the answer."
                             :properties {:job {:type "string"} :answer {:type "string"}} :required ["job" "answer"]
                             :command (fn [{:keys [job answer]}] {:command :answer-call :job job :answer answer})}
@@ -1095,6 +1101,17 @@
     (let [{:keys [exit out]} (run-argv (send-back-argv opts ws args) 120000)]
       (str (if (= 0 exit) "ok: " "refused: ") (str/trim (str out))))))
 
+(defn ^{:malli/schema [:=> [:cat :string :map :map] :any]} read-back
+  "What read tool `tool` (state or job) answers its conductor from read answer `r`: the
+   workstream as its conductor reads it (`d/conductor-view`), or the one job `args` names, served
+   whole; an answer with no state is read back as it is."
+  [tool args r]
+  (cond
+    (not (contains? r :state)) r
+    (= "job" tool) (let [j (str (:job args))]
+                     (or (get-in (d/served (:state r)) [:jobs j]) {:error :no-such-job :job j}))
+    :else (d/conductor-view (:state r))))
+
 (defn ^{:malli/schema [:=> [:cat :any :string :string :string :map [:? :map]] :string]} call-tool
   "Run conductor tool `tool` with `args` for conductor job `job` of `ws`, through `conn` (an
    `nido.core.api` connection to the core). `opts` {:nido-dir :bb-bin} is where send_back runs
@@ -1105,14 +1122,14 @@
     (cond
       ;; read from the read socket, once it holds everything committed when the tool was called;
       ;; an answer with no state — behind, or nothing serving — is read back as it is
-      (= "state" tool) (pr-str (let [p (:position (api/request conn {:op :position}))
+      (#{"state" "job"} tool) (pr-str (let [p (:position (api/request conn {:op :position}))
                                      rc (try (api/connect (api/read-socket-of (:socket opts))) (catch Exception _ nil))
                                      r (if-not rc
                                          (or (api/request conn {:op :state :ws ws}) {:error :no-reply})
                                          (try (or (api/request rc (cond-> {:op :state :ws ws} (int? p) (assoc :at-least p)))
                                                   {:error :no-reply})
                                               (finally (api/disconnect rc))))]
-                                 (if (contains? r :state) (:state r) r)))
+                                 (read-back tool args r)))
       (= "send_back" tool) (send-back! opts ws args)
       command (pr-str (api/request conn {:op :command :ws ws
                                          :key (str "conductor/" job "/" (random-uuid))

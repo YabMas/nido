@@ -41,6 +41,10 @@
     "What the recipe owes a workstream, asked of nido's own owed verb: the pipeline that places it
      is not the core's to require."
     {:signature [:=> [:catn [:opts :map]] fn?]})
+  (Operation read-back
+    "What a conductor's read tool answers from a read: the workstream as its conductor reads it,
+     or one job by id, served whole."
+    {:signature [:=> [:catn [:tool :string] [:args :map] [:r :map]] :any]})
   (Operation call-tool
     "Run one conductor tool for a Dispose Job; answers what the agent reads back. Each is a core
      command or a read of core state, through core-api, but send_back, which runs nido's send-back

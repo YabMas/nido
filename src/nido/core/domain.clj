@@ -282,6 +282,41 @@
             (fn [j] (if (map? (:spec j)) (update j :spec #(apply dissoc % executor-payload)) j)))
     st))
 
+(def ^:private ended-job? #{:completed :failed :cancelled})
+
+(def conductor-recent-jobs
+  "How many of each unit's ended Jobs — and of the conductor's own — `conductor-view` keeps: the
+   newest, by the order they started."
+  3)
+
+(defn- conductor-group
+  "Whose a Job is, as `conductor-view` keeps them: its unit's id; :clients for a client Job (one
+   that names an :owner — a review judge, a service), which holds no unit either; nil for the
+   conductor's own."
+  [j]
+  (if (:owner j) :clients (:unit j)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] [:maybe :map]]} conductor-view
+  "Stream state `st` as its conductor reads it (`served`), its Jobs cut to what the conductor acts
+   on: every Job that has not ended, every Job its inbox names — or a running conductor Job hears —
+   and the newest `conductor-recent-jobs` ended Jobs of each unit, of the client Jobs and of the
+   conductor. What the cut leaves out it counts under :earlier-jobs, by unit id, :clients, or nil
+   for the conductor's own; each is read whole by id."
+  [st]
+  (let [st     (served st)
+        jobs   (vals (:jobs st))
+        named  (into (into #{} (keep :job) (vals (:inbox st)))
+                     (comp (remove #(ended-job? (:status %))) (mapcat :hears) (keep :job))
+                     jobs)
+        ended  (filter #(and (ended-job? (:status %)) (not (named (:id %)))) jobs)
+        older  (mapcat (fn [[_ js]] (drop conductor-recent-jobs (sort-by #(- (:started % 0)) js)))
+                       (group-by conductor-group ended))]
+    (if (empty? older)
+      st
+      (-> st
+          (update :jobs #(apply dissoc % (map :id older)))
+          (assoc :earlier-jobs (update-vals (group-by conductor-group older) count))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} awaiting-person
   "The asks awaiting the person: exactly the open operator asks. A unit's call is never among
    them except through an open operator ask that binds it, so this is all a surface may show as
