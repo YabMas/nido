@@ -208,6 +208,18 @@
                     :slice (or (cleared (:from %)) (answered (:from %))))
           (entries-in w :residue))))
 
+(defn ^{:malli/schema [:=> [:cat :any :any :any] :any]}
+  sites-held
+  "The sites of `plan` that slice `slice-ws-id` of drain `w` still answers for: the plan's sites,
+   in its order, less every site its drain's coordinator took off that slice as residue — carved
+   from its misfit or named at its clearance, whatever the disposition. A residue item takes a site
+   off only when it names it exactly; one naming a part of it leaves the site held. The one reading
+   of a slice's scope: its brief and its review's yardstick both read it, so a carved site stops
+   being asked of the slice everywhere at once."
+  [w slice-ws-id plan]
+  (let [left (into #{} (keep #(when (= slice-ws-id (:slice %)) (:site %))) (residue w))]
+    (filterv (complement left) (:sites plan))))
+
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   exit-observed
   "The :exit-observed entry that stands for the drain's current opening — the newest, when it is

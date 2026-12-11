@@ -860,3 +860,26 @@
               _      (deliver-wakes! d)
               s      (:slice (start-slice! d plan))]
           (is (str/includes? (lane/slice-brief! p s) "Landing is never yours to start")))))))
+
+(deftest a-slice-is-briefed-without-the-sites-taken-off-it
+  ;; A slice resumed after its coordinator carved a site out is not sent back to drain it.
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+              v (drain/approve-recipe!
+                 p d (drain/propose-recipe!
+                      p d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"] :standing-orders []
+                                                :counter {:command "bb countdown"}}}))
+              c (drain/record-census! p d {:recipe v :remaining 3 :groups []})
+              s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a" "b" "c"] :rests-on []
+                                                                :census c})
+                                    :nido)]
+          (is (str/includes? (lane/slice-brief! p s) "- sites: a, b, c\n"))
+          (is (not (str/includes? (lane/slice-brief! p s) "taken off this slice")))
+          (let [m (drain/record-misfit! p d {:slice s :site "c" :note "n"})]
+            (drain/answer-misfit! p d m {:as :carved :site "c" :disposition {:to :closing}}))
+          (let [b (lane/slice-brief! p s)]
+            (is (str/includes? b "- sites: a, b\n"))
+            (is (str/includes? b "taken off this slice by the drain's coordinator, as residue: c")))))
+      (finally (fs/delete-tree tmp)))))

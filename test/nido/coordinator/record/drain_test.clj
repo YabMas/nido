@@ -140,6 +140,26 @@
             (drain/dispose-residue! p d (:seq item) {:to :follow-up :plan f})
             (is (= {:to :follow-up :plan f} (:disposition (second (drain/residue (ws/read-ws p d))))))))))))
 
+(deftest a-site-the-coordinator-takes-off-a-slice-is-no-longer-its
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            n (drain/plan-slice! p d {:sites ["a" "b" "c" "d"] :rests-on [] :census census})
+            s (drain/start-slice! p d n :nido)
+            o (drain/start-slice! p d (drain/plan-slice! p d {:sites ["x"] :rests-on [] :census census}) :nido)
+            plan #(first (filter (fn [q] (= n (:seq q))) (drain/plans %)))
+            held #(let [w (ws/read-ws p d)] (drain/sites-held w s (plan w)))]
+        (is (= ["a" "b" "c" "d"] (held)) "nothing taken off: every site of its plan")
+        (let [m (drain/record-misfit! p d {:slice s :site "c" :note "only its callers can drain it"})]
+          (drain/answer-misfit! p d m {:as :carved :site "c" :disposition {:to :closing}}))
+        (is (= ["a" "b" "d"] (held)) "a site carved from its misfit")
+        (drain/clear-slice! p d s [{:site "d" :disposition {:to :closing}}
+                                   {:site "a:12" :disposition {:to :closing}}])
+        (is (= ["a" "b"] (held)) "a site named at its clearance; a part of a site leaves it held")
+        (drain/clear-slice! p d o [{:site "b" :disposition {:to :closing}}])
+        (is (= ["a" "b"] (held)) "residue another slice left takes nothing off this one")))))
+
 (deftest the-exit-needs-zero-and-covered-residue
   (with-tmp
     (fn [_]

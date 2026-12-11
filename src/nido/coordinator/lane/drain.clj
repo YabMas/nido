@@ -148,12 +148,18 @@
         sw   (ws/read-ws project slice-id)
         d    (drain/drain-of sw)
         dw   (ws/read-ws project d)
-        plan (first (filter #(= (:plan (drain/slice-birth sw)) (:seq %)) (drain/plans dw)))]
+        plan (first (filter #(= (:plan (drain/slice-birth sw)) (:seq %)) (drain/plans dw)))
+        held (drain/sites-held dw slice-id plan)
+        off  (remove (set held) (:sites plan))]
     (str "You are slice " slice-id " of drain " d ", under its recipe version " v ". "
          "The drain's pattern is established; your job is to apply its recipe to the sites your plan "
          "names — no more — and to write no design of your own.\n\n"
          "Your plan (entry " (:seq plan) " on the drain):\n"
-         "- sites: " (str/join ", " (:sites plan)) "\n"
+         "- sites: " (str/join ", " held) "\n"
+         (when (seq off)
+           (str "- taken off this slice by the drain's coordinator, as residue: " (str/join ", " off)
+                " — not yours; where the recipe speaks of every site in the plan, it means the sites"
+                " above\n"))
          (when (seq (:rests-on plan))
            (str "- rests on plans " (str/join ", " (:rests-on plan)) " (" (name (:start plan)) ")\n"))
          (when (:note plan) (str "- note: " (:note plan) "\n"))

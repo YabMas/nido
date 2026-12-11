@@ -8,6 +8,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.agent :as agent]
+   [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.phase :as phase]
@@ -7624,3 +7625,36 @@
            :argue [{:element "e" :part 1 :premises ["one-reader"] :because "b"}]}]
     (is (= [] (#'stages/undeclared-strata d [{:label "L1" :brief {:stratum "core"}}]))
         "an envisioned design decides no strata, so a brief's stratum is held to none")))
+
+(deftest a-slice-is-not-judged-on-a-site-its-coordinator-carved-off
+  ;; A ready gate over "every site in the plan" held a slice to a site its coordinator had carved
+  ;; out as a misfit, so its review could never pass and an autonomous drain stalled on it.
+  (let [tmp (fs/create-temp-dir)]
+    (try
+      (with-redefs [core/nido-root (constantly (str tmp))]
+        (let [p :nido
+              d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+              v (drain/approve-recipe!
+                 p d (drain/propose-recipe!
+                      p d {:reason "r"
+                           :recipe {:steps ["s"] :standing-orders []
+                                    :ready-gates ["design:check --focus <site> for every site in the plan"]
+                                    :counter {:command "bb countdown"}}}))
+              c (drain/record-census! p d {:recipe v :remaining 3 :groups []})
+              s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["reorder" "visibility" "mcp.change"]
+                                                                :rests-on [] :census c})
+                                    :nido)
+              shape #(:shape (#'stages/slice-yardstick p s))]
+          (is (str/includes? (shape) "reorder, visibility, mcp.change") "nothing carved: the whole plan")
+          (let [m (drain/record-misfit! p d {:slice s :site "mcp.change" :note "callers outside the plan"})]
+            (drain/answer-misfit! p d m {:as :carved :site "mcp.change" :disposition {:to :closing}}))
+          (let [y (#'stages/slice-yardstick p s)]
+            (is (str/includes? (:shape y) "on the drain): reorder, visibility. ")
+                "the sites it is judged on leave the carved one out")
+            (is (str/includes? (:shape y) "took mcp.change off this slice")
+                "and name it, so a gate over every site in the plan reads without it")
+            (is (= {:seq v} (:recipe y)))
+            (is (= ["Step: s" "Ready gate: design:check --focus <site> for every site in the plan"]
+                   (:invariants y))
+                "the recipe stays verbatim"))))
+      (finally (fs/delete-tree tmp)))))

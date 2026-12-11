@@ -2498,10 +2498,16 @@
 (defn- slice-yardstick
   "A drain slice's yardstick: the recipe version it runs under and the plan it was started from,
    in the shape a design record is rendered from — the recipe's steps, ready gates and standing
-   orders as its invariants, verbatim, and the plan's sites as its shape — carrying
-   `{:recipe {:seq v}}` and no `:seq`, since it is no design record. nil for a workstream that is
-   no slice, or a slice whose recipe version or plan cannot be read. A slice writes no design of
-   its own (its recipe is its drain's), so this is the only yardstick a review of one has."
+   orders as its invariants, verbatim, and the sites of the plan the slice still holds
+   (`drain/sites-held`) as its shape — carrying `{:recipe {:seq v}}` and no `:seq`, since it is no
+   design record. nil for a workstream that is no slice, or a slice whose recipe version or plan
+   cannot be read. A slice writes no design of its own (its recipe is its drain's), so this is the
+   only yardstick a review of one has.
+
+   The recipe's text is verbatim, so a gate reading \"every site in the plan\" still says so; the
+   shape is what narrows it, naming the sites the coordinator took off the slice as none of its.
+   Judged against the whole plan, a slice whose site was carved out could never pass, and nothing
+   but a new recipe version — which lapses an autonomous drain's autonomy — would free it."
   [project ws-id]
   ;; An unreadable ledger reads as no slice, as `ledger-rows` reads it as no landing: the design
   ;; it may hold is still offered.
@@ -2513,16 +2519,25 @@
             n    (:plan (drain/slice-birth w))
             plan (some->> n (ws/entry-at-seq project d))]
         (when (and r plan)
-          {:shape      (str "Slice " ws-id " of drain " d " applies recipe version " v
-                            " to the sites of its plan (entry " n " on the drain): "
-                            (str/join ", " (:sites plan))
-                            ". It applies the recipe to those sites and no others, and writes no"
-                            " design of its own: a site the recipe does not cover is a misfit for"
-                            " the drain's coordinator, not something to resolve here.")
-           :invariants (vec (concat (map #(str "Step: " %) (:steps r))
-                                    (map #(str "Ready gate: " %) (:ready-gates r))
-                                    (map #(str "Standing order: " %) (:standing-orders r))))
-           :recipe     {:seq v}})))))
+          (let [held (drain/sites-held (ws/read-ws project d) ws-id plan)
+                off  (remove (set held) (:sites plan))]
+            {:shape      (str "Slice " ws-id " of drain " d " applies recipe version " v
+                              " to the sites of its plan (entry " n " on the drain): "
+                              (str/join ", " held)
+                              ". It applies the recipe to those sites and no others, and writes no"
+                              " design of its own: a site the recipe does not cover is a misfit for"
+                              " the drain's coordinator, not something to resolve here."
+                              (when (seq off)
+                                (str " The drain's coordinator took " (str/join ", " off)
+                                     " off this slice as residue — carved from its misfit or left"
+                                     " at its clearance — so " (if (next off) "they are" "it is")
+                                     " not of its plan here: a step, ready gate or standing order"
+                                     " that speaks of every site in the plan asks nothing of "
+                                     (if (next off) "them" "it") " on this slice.")))
+             :invariants (vec (concat (map #(str "Step: " %) (:steps r))
+                                      (map #(str "Ready gate: " %) (:ready-gates r))
+                                      (map #(str "Standing order: " %) (:standing-orders r))))
+             :recipe     {:seq v}}))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :map]]}
   discover-design-record

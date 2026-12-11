@@ -99,6 +99,9 @@
   (Operation residue
     "The drain's residue items, oldest first, each with its newest `:disposition`."
     {:signature [:=> [:catn [:w :any]] :any]})
+  (Operation sites-held
+    "The sites of `plan` that slice `slice-ws-id` of drain `w` still answers for: the plan's sites, in its order, less every site its drain's coordinator took off that slice as residue — carved from its misfit or named at its clearance, whatever the disposition. A residue item takes a site off only when it names it exactly. The one reading of a slice's scope: lane-drain's slice brief and the slice review's yardstick both read it."
+    {:signature [:=> [:catn [:w :any] [:slice-ws-id :any] [:plan :any]] :any]})
   (Operation slice-birth
     "The slice's :slice birth entry — its drain, starting recipe version and plan — or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
