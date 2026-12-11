@@ -584,25 +584,6 @@
     (let [[s2] (d/step s {:command :record-outcome :job "tx" :attempt 1 :outcome :cancelled})]
       (is (= {:kind :asking} (d/activity s2)) "until its exit is recorded"))))
 
-(deftest a-run-waiting-for-memory-reads-waiting-not-working
-  (let [ready  {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
-        unit-t {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}
-        on     {:command :record-waiting :job "t" :attempt 1 :waiting? true}
-        off    {:command :record-waiting :job "t" :attempt 1 :waiting? false}
-        [s]    (run [ready unit-t on])]
-    (is (= {:kind :waiting-memory :job "t" :unit "u"} (d/activity s)) "launched, not yet admitted")
-    (is (= :stale-attempt (refusal s (assoc on :attempt 2))))
-    (let [[s] (run [ready unit-t on off])]
-      (is (= :working (:kind (d/activity s))) "admitted: its agent works"))
-    (testing "a conductor's job waits the same way"
-      (let [[s] (run [{:command :start-job :job "c" :spec {:executor :fake :instructions "i"}}
-                      {:command :record-waiting :job "c" :attempt 1 :waiting? true}])]
-        (is (= :waiting-memory (:kind (d/activity s))))))
-    (testing "a run that ended waiting is not waiting"
-      (let [[s] (run [ready unit-t on {:command :record-outcome :job "t" :attempt 1 :outcome :failed}])]
-        (is (not= :waiting-memory (:kind (d/activity s))))
-        (is (= :job-not-running (refusal s off)))))))
-
 (deftest a-run-that-will-not-end-reads-stuck-until-it-does
   (let [ready {:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
         unit-t {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"}}

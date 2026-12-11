@@ -25,6 +25,7 @@
 
    Idle, the thread blocks on the queue and executes nothing."
   (:require [nido.core.domain :as d]
+            [nido.core.policy :as policy]
             [nido.core.store :as store])
   (:import [java.util.concurrent PriorityBlockingQueue]
            [java.util.concurrent.atomic AtomicLong]))
@@ -134,14 +135,14 @@
   "Start the writer over `store` (one `nido.core.store/open` handle, which it alone then uses).
 
    Options:
-     :max-batch  commands per batch, at least 1 (default 64)
+     :max-batch  commands per batch, at least 1 (default the policy's [:writer :max-batch])
      :publish    called on the writer thread after each durable commit with the batch's
                  changes, [{:ws :pos :state} ...] in commit order; it must not block (default no-op)
      :decide     (fn [state command]) -> [state events refusal] (default `nido.core.domain/step`)
      :clock      (fn []) -> epoch ms, stamped as :now on each command as it is decided
                  (default `System/currentTimeMillis`)"
   [store {:keys [max-batch publish decide clock]
-          :or {max-batch 64 publish (fn [_]) decide d/step clock #(System/currentTimeMillis)}}]
+          :or {max-batch (policy/of [:writer :max-batch]) publish (fn [_]) decide d/step clock #(System/currentTimeMillis)}}]
   (let [w {:store     store
            :decide    decide
            :clock     clock

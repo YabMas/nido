@@ -41,6 +41,7 @@
             [nido.core.api :as api]
             [nido.core.domain :as d]
             [nido.core.job :as job]
+            [nido.core.policy :as policy]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]))
 
@@ -146,7 +147,7 @@
    last run resources, and a person's message does not give them back. A wake whose spec could not
    be made is answered `:withheld?`, for the caller to leave unsent and decide again; it takes no
    place under the cap, which passes to the next workstream in `owed-order`."
-  [{:keys [max-failures wake-cap now] :or {wake-cap 4} :as opts} states owed-order]
+  [{:keys [max-failures wake-cap now] :or {wake-cap (policy/of [:conductor :wake-cap])} :as opts} states owed-order]
   (let [owed (filter #(and (wake-owed? (:state (states %)) max-failures)
                            (not (and now (backing-off? (:state (states %)) now))))
                      owed-order)
@@ -349,7 +350,7 @@
 
 (def ^:private memory-retry-ms
   "How soon the dispatcher asks the machine's gate again while a Job waits on its memory or CPU."
-  5000)
+  (policy/of [:machine :gate-retry-ms]))
 
 (defn- dispatch
   "The admissions, starvations and expiries to issue at `now` over `states` ({ws {:state :pos}}):
@@ -1238,9 +1239,10 @@
   "Start the rules over committed changes. Options:
      :submit        (fn [envelope]) a command to the writer
      :spec-fn       (fn [ws job state items]) -> the spec of a conductor job hearing `items`
-     :max-failures  consecutive conductor failures that raise the stop ask (default 3)
-     :wake-cap      conductor jobs hearing no person's input that may run at once (default 4)
-     :withheld-retry-ms  how soon wakes are decided again after one was withheld (default 30s)
+     :max-failures  consecutive conductor failures that raise the stop ask
+     :wake-cap      conductor jobs hearing no person's input that may run at once
+     :withheld-retry-ms  how soon wakes are decided again after one was withheld
+                    (each defaulting to the policy's [:conductor …])
      :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key
                     {:kind :type :cpu :declared? :parent}]) -> whether the machine's gate leased
                     that start at once, nested in the :parent's lease where one is named, :sync!
@@ -1250,7 +1252,9 @@
    Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every
    workstream not closed the same way."
   [{:keys [submit spec-fn max-failures wake-cap withheld-retry-ms machine]
-    :or {max-failures 3 wake-cap 4 withheld-retry-ms 30000}}]
+    :or {max-failures      (policy/of [:conductor :max-failures])
+         wake-cap          (policy/of [:conductor :wake-cap])
+         withheld-retry-ms (policy/of [:conductor :withheld-retry-ms])}}]
   (let [q (java.util.concurrent.LinkedBlockingQueue.)
         opts {:spec-fn spec-fn :max-failures max-failures :wake-cap wake-cap}
         states (atom {})          ; ws -> {:state :pos}, as last committed

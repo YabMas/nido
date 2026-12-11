@@ -67,7 +67,8 @@
   (:require [clojure.edn :as edn]
             [clojure.set :as set]
             [clojure.string :as str]
-            [nido.core.job :as job]))
+            [nido.core.job :as job]
+            [nido.core.policy :as policy]))
 
 ;; ── the state ────────────────────────────────────────────────────────────────
 
@@ -311,12 +312,6 @@
   [t]
   (boolean (and (attempt-awaited? t) (= (:attempt t) (get-in t [:stuck :attempt])))))
 
-(defn- waiting-memory?
-  "Whether job `t`'s current Attempt is waiting for memory: launched, and not yet admitted by the
-   host's memory gate (`:record-waiting`), so its agent has not started."
-  [t]
-  (boolean (and (:waiting-memory t) (= (:attempt t) (:waiting-memory t)) (attempt-awaited? t))))
-
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} stuck-attempt
   "The workstream's stuck Attempt (`stuck?`) as {:job :attempt :reason}, with the :unit when it has one,
    or nil. The one reading every surface's stuck mark comes from, through `activity`."
@@ -336,9 +331,6 @@
      :stuck     a job's Attempt was ended — it gave its final answer, passed its deadline or was
                 cancelled — and its process lives on regardless (`stuck?`): nothing it does is
                 read until it exits, so it is neither working nor deciding
-     :waiting-memory
-                a unit's job, or the conductor's, has been launched and waits for the host's
-                memory gate to admit it (`:record-waiting`): nothing of its agent runs yet
      :working   a unit's job runs, or resumes with its call answered
      :deciding  the conductor runs or resumes, a unit's job waits on the conductor's answer to
                 its call, or the conductor is owed a wake: its inbox holds items
@@ -372,11 +364,11 @@
 
         (job #(and (:unit %) (#{:running :resolved} (:status %))))
         (let [t (job #(and (:unit %) (#{:running :resolved} (:status %))))]
-          (of (if (waiting-memory? t) :waiting-memory :working) t))
+          (of :working t))
 
         (job #(and (conductor-job? %) (#{:running :resolved} (:status %))))
         (let [t (job #(and (conductor-job? %) (#{:running :resolved} (:status %))))]
-          (of (if (waiting-memory? t) :waiting-memory :deciding) t))
+          (of :deciding t))
 
         (job #(and (:unit %) (= :asked (:status %))))
         (of :deciding (job #(and (:unit %) (= :asked (:status %)))))
@@ -665,11 +657,10 @@
   (= :resource-exhausted (:reason detail)))
 
 (defn ^{:malli/schema [:=> [:cat :int] :int]} exhaustion-backoff-ms
-  "How long the conductor waits before its next wake after its `n`th consecutive exhausted job:
-   30s doubling, at most 15 minutes. The host's limit is shared, so waking at once only adds to
-   what exhausted it."
+  "How long the conductor waits before its next wake after its `n`th consecutive exhausted job,
+   under the policy's [:conductor :exhaustion-backoff]."
   [n]
-  (min (* 15 60 1000) (* 30 1000 (bit-shift-left 1 (min 10 (max 0 (dec n)))))))
+  (policy/backoff-ms (policy/of [:conductor :exhaustion-backoff]) n))
 
 (defn- conductor-settled [state]
   (assoc state :conductor-failures 0 :conductor-exhaustions 0 :conductor-retry-at nil))
@@ -888,10 +879,10 @@
 (defmethod evolve :attempt-stuck [state {:keys [job attempt reason]}]
   (assoc-in state [:jobs job :stuck] {:attempt attempt :reason reason}))
 
-(defmethod evolve :attempt-waiting [state {:keys [job attempt waiting?]}]
-  (if waiting?
-    (assoc-in state [:jobs job :waiting-memory] attempt)
-    (update-in state [:jobs job] dissoc :waiting-memory)))
+(defmethod evolve :attempt-waiting [state _]
+  ;; History only: a waiting mark was the memory gate's, which no longer records one. The old
+  ;; store's events still name it, and they change nothing.
+  state)
 
 (defmethod evolve :attempt-exited [state {:keys [job attempt]}]
   ;; A store-cancelled job's Attempt ended: its exit is recorded, and it stays cancelled.
@@ -1414,16 +1405,16 @@
 ;; against `watch-kinds`; nothing after that checks its shape again.
 
 (def ^{:malli/schema :int} max-watches
-  "How many watches one workstream may hold open at once."
-  8)
+  "How many watches one workstream may hold open at once (policy [:watch :max-open])."
+  (policy/of [:watch :max-open]))
 
 (def ^{:malli/schema :int} default-lapse-ms
-  "How long after it is set a watch lapses when its setter names no lapse."
-  (* 24 60 60 1000))
+  "How long after it is set a watch lapses when its setter names no lapse (policy)."
+  (policy/of [:watch :default-lapse-ms]))
 
 (def ^{:malli/schema :int} max-lapse-ms
-  "The longest a watch may wait before it lapses."
-  (* 7 24 60 60 1000))
+  "The longest a watch may wait before it lapses (policy)."
+  (policy/of [:watch :max-lapse-ms]))
 
 (def ^{:malli/schema :string} sources-stream
   "The core's name for its own record of the source instances the intake host runs: a stream
@@ -1956,14 +1947,6 @@
       (and attempt (not= attempt (:attempt t)))  (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
       (stuck? t)                     (refuse :already-stuck :job job :attempt (:attempt t))
       :else (accept {:event :attempt-stuck :job job :attempt (:attempt t) :reason reason}))))
-
-(defmethod decide :record-waiting [state {:keys [job attempt waiting?]}]
-  (let [t (get-in state [:jobs job])]
-    (cond
-      (nil? t)                      (refuse :no-such-job :job job)
-      (not (attempt-awaited? t))        (refuse :job-not-running :job job :status (:status t))
-      (and attempt (not= attempt (:attempt t))) (refuse :stale-attempt :job job :attempt attempt :current (:attempt t))
-      :else (accept {:event :attempt-waiting :job job :attempt (:attempt t) :waiting? (boolean waiting?)}))))
 
 (defn- resumed
   "Job `t` resumed at `now`, admitted in the same commit when it requests nothing."
@@ -2717,7 +2700,7 @@
    other command is a workstream's."
   #{:record-provision-attempt :record-provision-outcome :record-session-lost :record-session-runtime
     :start-job :record-outcome :append-record :admit-job :starve-job :expire-job
-    :record-attempt :record-stuck :record-waiting :open-job})
+    :record-attempt :record-stuck :open-job})
 
 (def loop-commands
   "The commands a loop admits: the records of what it emits, and its end."
@@ -2735,7 +2718,7 @@
    under it — each admitted, starved or expired by the dispatcher, its Attempt recorded and ended —
    the conversations of the chats run in its Enclosure, and its days' rows."
   #{:open-operator :open-job :admit-job :starve-job :expire-job :record-attempt :record-stuck
-    :record-waiting :record-outcome :account-operator-day :record-chat-conversation})
+    :record-outcome :account-operator-day :record-chat-conversation})
 
 (defn- not-on-a-unit-of-work
   "Why `command` is refused on UnitOfWork state `state`, or nil when it admits it."

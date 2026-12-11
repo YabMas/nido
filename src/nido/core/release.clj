@@ -32,6 +32,7 @@
    it runs."
   (:refer-clojure :exclude [run!])
   (:require [clojure.edn :as edn]
+            [nido.core.policy :as policy]
             [clojure.java.io :as io]
             [clojure.set :as set]
             [clojure.string :as str]
@@ -380,8 +381,8 @@
   [cpu-of]
   (let [req     #(requiring-resolve %)
         leases  (atom {})
-        grace   60000
-        cover-ms 30000
+        grace   (policy/of [:machine :lease-grace-ms])
+        cover-ms (policy/of [:machine :lease-cover-ms])
         ;; Nested only in the lease of the Job that owns it, never in whatever lease this process
         ;; happens to hold: independent Jobs reserve side by side.
         take!   (fn [k {:keys [kind parent cpu type declared?]}]
@@ -513,7 +514,7 @@
                   {:root (:turns ps) :executors executors :submit submit
                    :default-executor ((req 'nido.executor.registry/default-executor))})
           buffer ((req 'nido.core.buffer/start)
-                  {:submit submit :wake-cap (or wake-cap 4)
+                  {:submit submit :wake-cap (or wake-cap (policy/of [:conductor :wake-cap]))
                    :machine (machine-port (measured-cpu #((req 'nido.core.store/accounting) s %1 %2)))
                    :spec-fn ((req 'nido.core.buffer/conductor-spec-fn)
                              ;; No :src: the conductor's tools speak this daemon's wire, so they run
@@ -562,7 +563,7 @@
                                            :stop? #(deref stopping)}))
       (swap! parts assoc :reaper
              ((req 'nido.core.reconcile/start)
-              {:name "nido-reaper" :resync-ms 60000
+              {:name "nido-reaper" :resync-ms (policy/of [:reaper :resync-ms])
                :converge (fn [_] ((req 'nido.core.reconcile/reap!) {:states #(deref reaped) :submit submit
                                                                     :remove! remove! :stop! stop!}))}))
       ;; Read again: the reaper's pass committed, and published, newer states than the read

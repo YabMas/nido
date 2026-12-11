@@ -74,26 +74,22 @@
 
 (defn- control-of
   "What control keeps of state `st`: each unit's open provision attempt, the review claim's lease,
-   each Job's waiting mark, and the running sources — nil keys left out."
+   and the running sources — nil keys left out."
   [st]
   (let [attempts (into {} (keep (fn [[u x]] (when-let [a (get-in x [:session :attempt])] [u a]))) (:units st))
-        waiting (into {} (keep (fn [[j t]] (when (contains? t :waiting-memory) [j (:waiting-memory t)]))) (:jobs st))
         lease (get-in st [:review-claim :lease-until])]
     (cond-> {}
       (seq attempts) (assoc :attempts attempts)
       (some? lease) (assoc :lease-until lease)
-      (seq waiting) (assoc :waiting waiting)
       (contains? st :running-sources) (assoc :running-sources (:running-sources st)))))
 
 (defn- overlaid
   "Folded state `st` with control's overlay `ov` laid over it."
-  [st {:keys [attempts lease-until waiting] :as ov}]
+  [st {:keys [attempts lease-until] :as ov}]
   (cond-> st
     attempts (update :units (fn [us] (reduce-kv (fn [us u a] (if (contains? us u) (assoc-in us [u :session :attempt] a) us))
                                                 us attempts)))
     (and (some? lease-until) (:review-claim st)) (assoc-in [:review-claim :lease-until] lease-until)
-    waiting (update :jobs (fn [js] (reduce-kv (fn [js j w] (if (contains? js j) (assoc-in js [j :waiting-memory] w) js))
-                                              js waiting)))
     (contains? ov :running-sources) (assoc :running-sources (:running-sources ov))))
 
 (def ^:private control-schema

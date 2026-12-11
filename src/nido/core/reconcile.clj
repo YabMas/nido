@@ -14,9 +14,10 @@
    processes only through the Enclosure port and platform-launch, whose bounded call is every
    command it makes.
 
-   A reconciler converges on events and resyncs at most once a `:resync-ms` (default a minute),
+   A reconciler converges on events and resyncs at most once a `:resync-ms` (default the policy's [:reaper :resync-ms]),
    so a fact an event delivers is never polled for. Idle, its thread blocks."
   (:require [nido.core.domain :as d]
+            [nido.core.policy :as policy]
             [nido.core.turn :as turn]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch])
@@ -319,7 +320,7 @@
                 bounded call)
      :end!      (fn [enclosure-id]) -> the port's Ended (default likewise)
      :sample    (fn [enclosure-id]) -> the port's usage reading (default likewise)
-     :retry-ms  how long to wait before making again a reading or an end not answered (default 2s)
+     :retry-ms  how long to wait before making again a reading or an end not answered (default the policy's [:reaper :retry-ms])
      :stop?     (fn []) -> whether the reaper is stopping, which alone cuts a pass short
      :exit-of   (fn [stream job attempt]) -> how a service Attempt's process ended, platform-launch's
                 Exit (default: `launch/exit-of` of its run directory)
@@ -327,7 +328,8 @@
                 platform-launch's KeptRecord (default `launch/kept-record`)
      :now       (fn []) -> epoch ms (default the wall clock)
      :start-grace-ms how long after its record a service Attempt with no member and no exit
-                written is taken as still starting rather than gone (default 60s)
+                written is taken as still starting rather than gone (default the policy's
+                [:reaper :start-grace-ms])
      :remove!   (fn [attempt]) -> the keyed command recording that removal attempt's outcome: the
                 removal port, which removes a unit's session — its worktree, state directory and
                 database clone — as attempt `{:ws :unit :attempt :want :project :cwd}` names it,
@@ -370,8 +372,9 @@
    nothing again, one a kill cut short is made again under the same attempt, and one that failed
    is made again on the next pass."
   [{:keys [states submit alive? live members end! sample retry-ms stop? exit-of kept now start-grace-ms remove! stop!]
-    :or {alive? launcher-alive? kept launch/kept-record retry-ms 2000 stop? (constantly false)
-         now #(System/currentTimeMillis) start-grace-ms 60000}}]
+    :or {alive? launcher-alive? kept launch/kept-record retry-ms (policy/of [:reaper :retry-ms])
+         stop? (constantly false) now #(System/currentTimeMillis)
+         start-grace-ms (policy/of [:reaper :start-grace-ms])}}]
   (let [live    (or live #(enclosure/live launch/call!))
         ended   (atom #{})
         end!    (let [end! (or end! #(enclosure/end! launch/call! %))]
@@ -488,12 +491,12 @@
 (defn ^{:malli/schema [:=> [:cat :map] :map]} start
   "Start a reconciler: `:converge` (fn [events]) is called on its thread with the events that
    arrived since the last call, or with [] on a resync when none did for `:resync-ms`."
-  [{:keys [converge resync-ms name] :or {resync-ms 60000 name "nido-reconcile"}}]
+  [{:keys [converge resync-ms name] :or {resync-ms (policy/of [:reaper :resync-ms]) name "nido-reconcile"}}]
   (let [q (LinkedBlockingQueue.)
         t (doto (Thread. ^Runnable
                          (fn []
                            (loop []
-                             (let [first-e (.poll q (long (max resync-ms 60000)) TimeUnit/MILLISECONDS)]
+                             (let [first-e (.poll q (long (max 1 resync-ms)) TimeUnit/MILLISECONDS)]
                                (when-not (= ::stop first-e)
                                  (let [more (java.util.ArrayList.)]
                                    (.drainTo q more)

@@ -22,13 +22,14 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.core.domain :as d]
+            [nido.core.policy :as policy]
             [nido.platform.clutch :as clutch]
             [nido.platform.launch :as launch]))
 
 (def ^:private default-timeout-ms
   "How long one call of the session verb may take before the attempt is recorded failed. A cold
    bring-up clones a database and boots a JVM."
-  (* 20 60 1000))
+  (policy/of [:provision :verb-timeout-ms]))
 
 (defn ^{:malli/schema [:=> [:cat :map] :string]} session-name
   "The session attempt `a` ({:unit :cwd}) works on."
@@ -118,7 +119,7 @@
      :submit      (fn [envelope]) a command to the writer
      :nido-dir    the nido checkout whose bb.edn holds the session verb
      :bb-bin      bb's path (default `bb`)
-     :timeout-ms  one call's bound (default 20 minutes)
+     :timeout-ms  one call's bound (default the policy's [:provision :verb-timeout-ms])
      :run-verb    (fn [argv timeout-ms]) -> {:exit :out}; a test's stand-in for the verb
    Feed it committed changes [{:ws :state} ...] with `changed!`; a start hands it every
    workstream not closed the same way, which is how an attempt a kill left is made again. It

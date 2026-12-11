@@ -51,6 +51,7 @@
             [clojure.string :as str]
             [clojure.edn :as edn]
             [nido.core.domain :as d]
+            [nido.core.policy :as policy]
             [nido.platform.clutch :as clutch]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch])
@@ -389,12 +390,15 @@
      :executors            {executor-kw executor}
      :default-executor     the executor-kw a Job whose spec names none runs on
      :submit               (fn [envelope]) -> a promise of its outcome (`nido.core.writer/submit!`)
-     :default-deadline-ms  an Attempt's start-to-close when its spec names none (default 2 hours)
-     :settle-ms            how long an Attempt reads settled before it is ended (default 2 minutes)
-     :check-ms             how often Attempts are checked for that (default 15 seconds)
+     :default-deadline-ms  an Attempt's start-to-close when its spec names none
+     :settle-ms            how long an Attempt reads settled before it is ended
+     :check-ms             how often Attempts are checked for that
+                           (each defaulting to the policy's [:turn …])
    Feed it committed changes with `changed!`; a starting core hands it every open stream so."
   [{:keys [root executors default-executor submit default-deadline-ms settle-ms check-ms]
-    :or {default-deadline-ms (* 2 60 60 1000) settle-ms (* 2 60 1000) check-ms 15000}}]
+    :or {default-deadline-ms (policy/of [:turn :default-deadline-ms])
+         settle-ms           (policy/of [:turn :settle-ms])
+         check-ms            (policy/of [:turn :check-ms])}}]
   (let [runner {:root root :executors executors :default-executor default-executor :submit submit
                 :default-deadline-ms default-deadline-ms :settle-ms settle-ms
                 :live (atom {})
