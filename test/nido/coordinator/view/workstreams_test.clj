@@ -325,23 +325,6 @@
   (assoc autonomy-running :phase :parked
          :phase-history [{:at "2026-06-01T00:00:00Z" :phase :parked}]))
 
-(deftest by-notion-priority-orders-lowest-rank-first
-  (let [rows [{:ws-id "a" :notion-priority 2 :priority 0 :last-activity "t"}
-              {:ws-id "b" :notion-priority nil :priority 0 :last-activity "t"}
-              {:ws-id "c" :notion-priority 0 :priority 0 :last-activity "t"}
-              {:ws-id "d" :notion-priority 1 :priority 0 :last-activity "t"}]]
-    (is (= ["c" "d" "a" "b"]
-           (mapv :ws-id (#'wsv/by-notion-priority rows)))
-        "0 first, nils last")))
-
-(deftest workstream-row-stamps-notion-priority-from-facts
-  (with-tmp
-    (fn [_tmp]
-      (let [w     (make-ws! :brian {:external-refs [{:adapter :notion :id "BR-1"
-                                                     :page-id "pg-1"}]})
-            facts {"pg-1" {:status "Not started" :priority 2 :ball-ids #{}}}
-            row   (wsv/workstream-row :brian w facts)]
-        (is (= 2 (:notion-priority row)))))))
 
 (deftest grouped-by-stage-includes-shipping-band
   (let [rows [{:ws-id "s1" :stage :shipping :needs-you true  :last-activity "2026-06-05T00:00:00Z"}
@@ -365,42 +348,6 @@
              (map :ws-id (get (wsv/grouped-by-stage swapped) stage)))
           (str stage ": needs-you has no effect on position")))))
 
-;; ---------------------------------------------------------------------------
-;; Notion-driven rows — stage/engagement derive from the Notion cache, not
-;; nido's stored :closed/:stage, when the row is Notion-backed AND either the
-;; page is cached or nido stored an open :shipping stage.
-;; ---------------------------------------------------------------------------
-
-(defn- notion-ws! [project overrides]
-  (make-ws! project (merge {:external-refs [{:adapter :notion :id "BR-1" :page-id "pg-1"}]}
-                           overrides)))
-
-
-;; ---------------------------------------------------------------------------
-;; workstream-rows — bare rows for uncovered watched-view pages
-;; ---------------------------------------------------------------------------
-
-(deftest workstream-rows-materializes-bare-rows-for-uncovered-pages
-  (with-tmp
-    (fn [_]
-      ;; Cache has two pages; only pg-cov is covered by a workstream.
-      (nido.coordinator.source.state/write-state! "v1"
-        {:type :notion-view :source-config {:project :brian}
-         :pages {"pg-cov"  {:status "Not started" :priority 2 :ball-ids #{} :title "Covered" :br "BR-1"}
-                 "pg-bare" {:status "Not started" :priority 1 :ball-ids #{} :title "Orphan" :br "BR-9"}}})
-      (make-ws! :brian {:external-refs [{:adapter :notion :id "BR-1" :page-id "pg-cov"}]})
-      (let [rows (wsv/workstream-rows :brian)
-            bare (first (filter :bare? rows))]
-        (is (= 1 (count (filter :bare? rows))) "exactly one bare row (pg-bare)")
-        (is (= "pg-bare" (:ws-id bare)) "bare ws-id is the page-id")
-        (is (= "BR-9" (:br-id bare)))
-        (is (= "Orphan" (:label bare)))
-        (is (= :notion (:source bare)))
-        (is (= :triage (:stage bare)) "untriaged Not-started → triage")
-        (is (= 1 (:notion-priority bare)))
-        (is (false? (:needs-you bare)))
-        (is (nil? (first (filter #(= "pg-cov" (:ws-id %)) rows)))
-            "covered page does NOT get a bare row (real ws row instead)")))))
 
 (deftest grouped-by-stage-omits-ready-band
   (let [rows [{:stage :ready :last-activity "t" :needs-you false}
@@ -471,13 +418,3 @@
                                     :url "https://app.notion.com/p/x"}]})
             row (wsv/workstream-row :brian (workstream/read-ws :brian (:id w)))]
         (is (= ["https://app.notion.com/p/x"] (map :url (:links row))))))))
-
-(deftest bare-row-links-to-its-notion-page
-  (with-tmp
-    (fn [_]
-      (let [row (wsv/bare-row :brian "31efca9f-403c-80a3-9401-c534aaaabbbb"
-                              {:status "Not started" :priority 1
-                               :title "Orphan ticket" :br "BR-9"})]
-        (is (= ["https://www.notion.so/31efca9f403c80a39401c534aaaabbbb"]
-               (map :url (:links row))))
-        (is (= ["BR-9"] (map :id (:links row))))))))

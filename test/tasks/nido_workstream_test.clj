@@ -275,14 +275,13 @@
     (is (= ["ws-you" "ws-new" "ws-old"] (mapv #(first (str/split % #"\s+")) (butlast lines))))
     (is (= "3 workstream(s), 1 waiting on a person" (last lines)))))
 
-(deftest list-leaves-out-settled-work-and-uncovered-tickets-unless-asked
+(deftest list-leaves-out-settled-work-unless-asked
   (let [rows [{:ws-id "ws-live" :stage :in-progress :label "l" :needs-you false}
-              {:ws-id "ws-done" :stage :done :label "d" :needs-you false}
-              {:ws-id nil :bare? true :stage :incoming :label "a ticket" :needs-you false}]]
+              {:ws-id "ws-done" :stage :done :label "d" :needs-you false}]]
     (is (= ["ws-live" "1"] (mapv #(first (str/split % #"\s+")) (list-out rows))))
     (is (= ["ws-live" "ws-done" "2"]
            (mapv #(first (str/split % #"\s+")) (list-out rows {:all true})))
-        ":all adds settled work; a ticket no workstream covers has no id and is never listed")))
+        ":all adds settled work")))
 
 (deftest pr-land-lands-only-the-workstreams-own-pr
   (with-tmp

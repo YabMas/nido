@@ -289,7 +289,7 @@
       (#'server/gate-resolve! "brian" "pg-orphan" :restore nil)
       (settled!)
       (is (= {:state :failed
-              :error-msg "Nothing happened — no workstream or ticket behind this row."}
+              :error-msg "Nothing happened — no workstream behind this row."}
              (dev/current-app-state "brian/pg-orphan")))
       (finally (dev/clear-app-state! "brian/pg-orphan")))))
 
@@ -716,36 +716,15 @@
         (is (= [["brian" "ws-1" :reply "do the fix"]] @calls)
             "pane Reply resumes the parked agent with the textarea input")))))
 
-(deftest pane-fragment-renders-a-bare-pane
-  ;; Pins the /_fragment/workstream route (ws-pane-fragment-response, which calls
-  ;; work/workstream directly, not derive-screen): given a bare-shaped
-  ;; work/workstream result it renders the bare pane body instead of blanking.
-  ;; It stubs work/workstream itself, so it would pass identically whether the
-  ;; bare fallback lived here or in derive-screen — that seam (the page-id →
-  ;; bare-pane fallback in work/workstream) is covered instead by
-  ;; nido.coordinator.work-test/workstream-falls-back-to-a-bare-pane-for-an-uncovered-page.
-  (with-redefs [nido.coordinator.work/workstream
-                (fn [_ _ & _] {:project "brian" :ws-id "pg-bare" :origin :notion
-                               :bare? true :stage :triage :label "Move Licences"
-                               :br-id "BR-5569" :notion-status "Needs verification"
-                               :ledger nil :entries nil :report nil
-                               :environment nil :sessions [] :on-latest? true})
-                nido.ui.dev/failed-ws-errors (fn [] {})]
-    (let [resp (server/handle-request
-                {:request-method :get :uri "/_fragment/workstream/brian/pg-bare"})]
-      (is (= 200 (:status resp)))
-      (is (str/includes? (:body resp) "No nido workstream yet"))
-      (is (str/includes? (:body resp) "/workstreams/brian/pg-bare/gate/start-triage")))))
 
 (deftest gate-resolve-drops-a-key-already-in-flight
-  ;; The double-click guard. Task 3's ref-dedup cannot fire on a bare row's first
-  ;; click, so this is what prevents two triage sessions on one ticket.
+  ;; The double-click guard: a second click while the first is in flight resolves nothing.
   (let [calls (atom 0)]
-    (with-redefs [nido.ui.dev/pending-resolve-keys (fn [] #{"brian/pg-bare"})
-                  nido.coordinator.work/resolve-gate! (fn [& _] (swap! calls inc) {:decision :triaging})]
+    (with-redefs [nido.ui.dev/pending-resolve-keys (fn [] #{"brian/ws-1"})
+                  nido.coordinator.work/resolve-gate! (fn [& _] (swap! calls inc) {:decision :dismissed})]
       (let [resp (server/handle-request
                   {:request-method :post
-                   :uri "/workstreams/brian/pg-bare/gate/start-triage"})]
+                   :uri "/workstreams/brian/ws-1/gate/dismiss"})]
         (settled!)
         (is (= 200 (:status resp)) "still answers the POST")
         (is (zero? @calls) "but does not resolve a second time while one is in flight")))))
@@ -754,9 +733,9 @@
   ;; The guard must not deadlock the normal path.
   (let [calls (atom 0)]
     (with-redefs [nido.ui.dev/pending-resolve-keys (fn [] #{})
-                  nido.coordinator.work/resolve-gate! (fn [& _] (swap! calls inc) {:decision :triaging})]
+                  nido.coordinator.work/resolve-gate! (fn [& _] (swap! calls inc) {:decision :dismissed})]
       (server/handle-request {:request-method :post
-                              :uri "/workstreams/brian/pg-bare/gate/start-triage"})
+                              :uri "/workstreams/brian/ws-1/gate/dismiss"})
       (settled!)
       (is (= 1 @calls)))))
 
@@ -766,11 +745,11 @@
 ;; regardless of whether gate-resolve! actually started anything, so the click
 ;; looked like it worked when it did nothing at all.
 (deftest post-gate-action-while-another-is-in-flight-shows-skip-not-success
-  (with-redefs [nido.ui.dev/pending-resolve-keys (fn [] #{"brian/pg-bare"})
+  (with-redefs [nido.ui.dev/pending-resolve-keys (fn [] #{"brian/ws-1"})
                 nido.coordinator.work/resolve-gate! (fn [& _] {:decision :dismissed})]
     (let [resp (server/handle-request
                 {:request-method :post
-                 :uri "/workstreams/brian/pg-bare/gate/dismiss"})]
+                 :uri "/workstreams/brian/ws-1/gate/dismiss"})]
       (is (= 200 (:status resp)))
       (is (str/includes? (:body resp) "already in flight")
           "the honest already-in-flight copy, not the per-action success toast")
@@ -782,15 +761,13 @@
                 nido.coordinator.work/resolve-gate! (fn [& _] {:decision :dismissed})]
     (let [resp (server/handle-request
                 {:request-method :post
-                 :uri "/workstreams/brian/pg-bare/gate/dismiss"})]
+                 :uri "/workstreams/brian/ws-1/gate/dismiss"})]
       (settled!)
       (is (= 200 (:status resp)))
       (is (str/includes? (:body resp) "Dismissed — off your radar")
           "the normal path still shows the success confirmation"))))
 
-(deftest resolve-failure-msg-covers-the-start-triage-decisions
-  (is (nil? (server/resolve-failure-msg {:decision :triaging})))
-  (is (str/includes? (server/resolve-failure-msg {:decision :no-trigger}) "trigger"))
+(deftest resolve-failure-msg-covers-a-skipped-and-an-unresolved-action
   (is (str/includes? (server/resolve-failure-msg {:decision :already-in-flight})
                      "already"))
   (is (str/includes? (server/resolve-failure-msg {:decision :unresolved :error :no-token})

@@ -656,11 +656,9 @@
   list*
   "Print where each workstream of :project stands — its id, band, who owes the next move
    (`person` first: those wait on a person), what is underway and its title — one line each,
-   and the count. Shows work that is not over; `:all true` adds the settled bands. A ticket no
-   workstream covers has no id to act on and is never listed."
+   and the count. Shows work that is not over; `:all true` adds the settled bands."
   [{:keys [project all]}]
   (let [rows (->> (work/list-workstreams (keyword project))
-                  (remove :bare?)
                   (remove #(and (not all) (settled-bands (:stage %))))
                   (sort-by (juxt #(if (:needs-you %) 0 1) #(or (:last-activity %) "")))
                   (partition-by :needs-you)

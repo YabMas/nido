@@ -11,7 +11,6 @@
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.record.workstream :as workstream]
-   [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.work :as work]
    [nido.notion.client :as notion]
    [nido.platform.core :as core]
@@ -31,7 +30,6 @@
     (try
       (with-redefs [core/nido-root                  (constantly (str tmp))
                     project/list-projects           (fn [] {:brian {:directory (str tmp)}})
-                    notion-cache/project-page-facts (constantly {})
                     work/live-session-names         (constantly #{})
                     pipeline/of                     (fn [& _] @position)
                     standing/activated?             (constantly true)
@@ -268,28 +266,26 @@
 (deftest a-selection-refresh-installs-its-workstream-s-own-liveness
   ;; [acting-post-refreshes]: a wind-down's refresh, made before its pending mark clears, takes the
   ;; workstream's stopped sessions out of the winding-down band — and only that workstream's.
-  (let [held {:order ["w" "x"] :facts {} :live #{"w-s" "x-s"}
+  (let [held {:order ["w" "x"] :live #{"w-s" "x-s"}
               :entries {"w" (wind-entry "w" ["w-s"]) "x" (wind-entry "x" ["x-s"])}}]
-    (with-redefs [notion-cache/project-page-facts (constantly {})
-                  work/live-session-names         (constantly #{})
-                  nido.coordinator.work/refresh-entry (fn [_ _ e _] e)]
+    (with-redefs [work/live-session-names         (constantly #{})
+                  nido.coordinator.work/refresh-entry (fn [_ _ e] e)]
       (let [p (#'work/refresh-one :brian (#'work/index-project :brian held) "w")]
         (is (= #{"x-s"} (:live p)) "the acted workstream's session reads down; the other's is kept as held")
         (is (= ["x"] (map :ws-id (#'work/held-winding-down p))))))))
 
 (defn- sweeping
-  "Run one sweep of brian over held value `p0`, reading `facts` and `live` (atoms) as the
-   project's page facts and live session names, with `meanwhile` run after the run has read
+  "Run one sweep of brian over held value `p0`, reading `live` (an atom) as the project's live
+   session names, with `meanwhile` run after the run has read
    everything and before it installs — a refresh made while the sweep computes. The rows' records
    never move (`refresh-entry` keeps each held row). Answers the held value the sweep leaves."
-  [p0 facts live meanwhile]
+  [p0 live meanwhile]
   (let [model  @#'work/model
         before @model]
     (try
       (reset! model {:projects {"brian" p0}})
-      (with-redefs [notion-cache/project-page-facts      (fn [_] @facts)
-                    work/live-session-names              (fn [_] @live)
-                    nido.coordinator.work/refresh-entry  (fn [_ _ e _] e)
+      (with-redefs [work/live-session-names              (fn [_] @live)
+                    nido.coordinator.work/refresh-entry  (fn [_ _ e] e)
                     workstream/ledger-stamp              (fn [_ id] (when (contains? (:entries p0) id) "s"))
                     workstream/over-project              (fn [_ f]
                                                            (let [r (f (map (fn [id] {:id id}) (:order p0)))]
@@ -299,31 +295,29 @@
       (get-in @model [:projects "brian"])
       (finally (reset! model before)))))
 
-(deftest a-sweep-install-carries-its-own-facts-and-liveness-past-a-concurrent-refresh
-  ;; [refresh-paths]: a sweep run whose project moved under it installs its page facts and live
-  ;; session names all the same; a row something else refreshed meanwhile keeps that reading.
-  (let [p0    (#'work/index-project :brian {:order ["w" "x"] :facts {"old" {:br "BR-1"}} :live #{"w-s" "x-s"}
+(deftest a-sweep-install-carries-its-own-liveness-past-a-concurrent-refresh
+  ;; [refresh-paths]: a sweep run whose project moved under it installs its live session names
+  ;; all the same; a row something else refreshed meanwhile keeps that reading.
+  (let [p0    (#'work/index-project :brian {:order ["w" "x"] :live #{"w-s" "x-s"}
                                             :entries {"w" (wind-entry "w" ["w-s"]) "x" (wind-entry "x" [])}})
-        facts (atom {})
         live  (atom #{})
-        p     (sweeping p0 facts live
+        p     (sweeping p0 live
                         (fn []
                           (let [model @#'work/model]
                             (swap! model update-in [:projects "brian"]
                                    #(#'work/index-project :brian (-> %
                                                                       (assoc-in [:entries "x" :row :note] "refreshed")
                                                                       (assoc-in [:read [:entry "x"]] (#'work/next-read!))))))))]
-    (is (= {} (:facts p)) "the run's page facts are installed: the bare row it no longer reads is gone")
     (is (= #{} (:live p)) "the run's liveness: nothing re-read any session after it")
     (is (= "refreshed" (get-in p [:entries "x" :row :note])) "the moved row keeps its reading")))
 
 (deftest a-sweep-install-keeps-a-liveness-only-refresh-made-meanwhile
   ;; [acting-post-refreshes] past a sweep: a wind-down's refresh that moves only the live session
   ;; names — its row's stamp unchanged — is not undone by a sweep run that read them before it.
-  (let [p0   (#'work/index-project :brian {:order ["w"] :facts {} :live #{"w-s"}
+  (let [p0   (#'work/index-project :brian {:order ["w"] :live #{"w-s"}
                                            :entries {"w" (wind-entry "w" ["w-s"])}})
         live (atom #{"w-s"})
-        p    (sweeping p0 (atom {}) live
+        p    (sweeping p0 live
                        (fn [] (reset! live #{}) (work/refresh-selected! :brian "w")))]
     (is (= #{} (:live p)) "w-s stays down as the wind-down's refresh read it")
     (is (= [] (#'work/held-winding-down p)))))
@@ -332,107 +326,14 @@
   ;; [acting-post-refreshes] past a sweep: S came up outside the dashboard and the sweep read it
   ;; up; a wind-down then stopped it and its refresh read it down — the value already held. That
   ;; reading is newer than the run's, so the install keeps it.
-  (let [p0   (#'work/index-project :brian {:order ["w"] :facts {} :live #{}
+  (let [p0   (#'work/index-project :brian {:order ["w"] :live #{}
                                            :entries {"w" (wind-entry "w" ["w-s"])}})
         live (atom #{"w-s"})
-        p    (sweeping p0 (atom {}) live
+        p    (sweeping p0 live
                        (fn [] (reset! live #{}) (work/refresh-selected! :brian "w")))]
     (is (= #{} (:live p)) "the refresh's reading, equal to what was held, is not overwritten")
-    (is (= [] (#'work/held-winding-down p))))
-  (testing "and a page's facts re-read unchanged by a selection refresh likewise"
-    (let [e     (assoc (wind-entry "w" []) :page-id "pg" :covers #{"pg"})
-          p0    (#'work/index-project :brian {:order ["w"] :facts {"pg" {:br "BR-1"}} :live #{}
-                                              :entries {"w" e}})
-          facts (atom {"pg" {:br "BR-1" :status "moved"}})
-          p     (sweeping p0 facts (atom #{})
-                          (fn [] (reset! facts {"pg" {:br "BR-1"}}) (work/refresh-selected! :brian "w")))]
-      (is (= {"pg" {:br "BR-1"}} (:facts p)) "the selection refresh's newer reading of its page stands"))))
+    (is (= [] (#'work/held-winding-down p)))))
 
-(deftest a-bare-row-act-refreshes-the-workstream-that-covers-its-page
-  ;; [acting-post-refreshes] for a bare row: its acts are made on the page-id, and what they
-  ;; change is the workstream that covers the page — minted by a dismissal or a triage.
-  (let [model  @#'work/model
-        before @model
-        e      (assoc (wind-entry "w" []) :page-id "pg" :covers #{"pg"} :row {:ws-id "w" :stage :triage})
-        p0     (#'work/index-project :brian {:order [] :facts {"pg" {:br "BR-1"}} :live #{} :entries {}})]
-    (try
-      (reset! model {:projects {"brian" p0}})
-      (is (= ["pg"] (map :ws-id (:rows p0))) "the page is a bare row")
-      (with-redefs [notion-cache/project-page-facts     (constantly {"pg" {:br "BR-1"}})
-                    work/live-session-names             (constantly #{})
-                    nido.coordinator.work/refresh-entry (fn [_ id e* _] (or e* (when (= "w" id) e)))
-                    workstream/ledger-stamp             (fn [_ id] (when (= "w" id) "s"))
-                    workstream/find-by-ref-id           (fn [_ br] (when (= "BR-1" br) {:id "w"}))]
-        (work/refresh-selected! :brian "pg"))
-      (let [p (get-in @model [:projects "brian"])]
-        (is (contains? (:entries p) "w") "the covering workstream is held")
-        (is (= ["w"] (map :ws-id (:rows p))) "and the bare row it covers is gone"))
-      (finally (reset! model before)))))
-
-(def ^:private bare-page
-  "A Notion page as the API answers it, untriaged: no workstream covers it."
-  {:id         "01234567-89ab-cdef-0123-456789abcdef"
-   :url        "https://www.notion.so/bare"
-   :properties {"ID"          {:type "unique_id" :unique_id {:prefix "BR" :number 9}}
-                "Task result" {:type "title" :title [{:plain_text "Move Licences"}]}
-                "Status"      {:type "status" :status {:name "Needs verification"}}}})
-
-(deftest a-bare-row-s-start-triage-is-drawn-on-the-workstream-it-mints
-  ;; [acting-post-refreshes] for Start triage on a bare row, with no ref lookup stubbed: the act
-  ;; mints the workstream through the core's fire, its ref is the page's ID as normalise-page reads
-  ;; it, and the page fact's :br is that same value — so the act's refresh finds the workstream that
-  ;; now covers the page and the bare row leaves before the pending mark clears.
-  (with-held
-    (fn [_ _ _]
-      (let [page-id (:id bare-page)
-            facts   (notion-cache/pages-snapshot [(notion/normalise-page bare-page)])]
-        (with-redefs [notion-cache/project-page-facts (constantly facts)
-                      triggers/load-for-project       (fn [_] [{:name :triage-new :skill :triage-bug
-                                                                :session-profile :full
-                                                                :payload "Triage {{event/title}} {{event/url}}"}])
-                      nido.notion.views/facet-properties (constantly nil)
-                      notion/keychain-token           (constantly "token")
-                      notion/retrieve-page            (fn [_ _] bare-page)
-                      server/*run-resolve*            (fn [g] (g))]
-          (work/grouped :brian)
-          (is (some #(= page-id (:ws-id %)) (work/list-workstreams :brian)) "the page is a bare row")
-          (let [refresh  work/refresh-selected!
-                pending? (atom ::unseen)]
-            (with-redefs [work/refresh-selected! (fn [p id]
-                                                   (reset! pending? (contains? (dev/pending-resolve-keys) (str p "/" id)))
-                                                   (refresh p id))]
-              (server/handle-request {:request-method :post
-                                      :uri            (str "/workstreams/brian/" page-id "/gate/start-triage")
-                                      :body           (java.io.ByteArrayInputStream. (.getBytes "{}" "UTF-8"))}))
-            (is (true? @pending?) "the refresh is made while the act is still pending")
-            (is (nil? (dev/current-app-state (str "brian/" page-id))) "and the act settled"))
-          (let [minted (workstream/find-by-ref-id :brian "BR-9")
-                rows   (work/list-workstreams :brian)]
-            (is (some? minted) "the act minted the page's workstream")
-            (is (some #(= (:id minted) (:ws-id %)) rows) "the held rows draw it")
-            (is (not-any? #(= page-id (:ws-id %)) rows) "and the bare row it covers is gone")))))))
-
-(deftest a-selection-refresh-leaves-other-uncovered-pages-as-held
-  ;; [refresh-paths]: a selection refresh made on a bare row's page reaches that page's facts and
-  ;; the workstream covering it — no other watched page's bare row, and no other session's liveness.
-  (let [model  @#'work/model
-        before @model
-        e      (assoc (wind-entry "w" ["w-s"]) :page-id "pg" :covers #{"pg"} :row {:ws-id "w" :stage :triage})
-        p0     (#'work/index-project :brian {:order [] :facts {"pg" {:br "BR-1"} "other" {:br "BR-2"}}
-                                             :live #{"w-s" "x-s"} :entries {}})]
-    (try
-      (reset! model {:projects {"brian" p0}})
-      (with-redefs [notion-cache/project-page-facts     (constantly {"pg" {:br "BR-1"} "other" {:br "BR-2" :status "moved"}})
-                    work/live-session-names             (constantly #{})
-                    nido.coordinator.work/refresh-entry (fn [_ id e* _] (or e* (when (= "w" id) e)))
-                    workstream/ledger-stamp             (fn [_ id] (when (= "w" id) "s"))
-                    workstream/find-by-ref-id           (fn [_ br] (when (= "BR-1" br) {:id "w"}))]
-        (work/refresh-selected! :brian "pg"))
-      (let [p (get-in @model [:projects "brian"])]
-        (is (= #{"w" "other"} (set (map :ws-id (:rows p)))) "only the acted page's bare row leaves")
-        (is (= {:br "BR-2"} (get-in p [:facts "other"])) "another page's facts stay as held")
-        (is (= #{"x-s"} (:live p)) "only the covering workstream's own session is re-read"))
-      (finally (reset! model before)))))
 
 (deftest no-refresh-builds-a-project-s-rows
   ;; [render-never-builds]: the first build is the sweep's. A feed delivery or an acting POST on a

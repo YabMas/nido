@@ -135,8 +135,8 @@
                                                    :next {:stage :answer-blocker :mode :human}}
                                                   "waiting since Tuesday" :ask))}
              {:title "no position"
-              :note "A bare watched page, or a band the projection is not computed for. It must
-                     render nothing at all rather than an empty chip."
+              :note "A band the projection is not computed for. It must render nothing at all
+                     rather than an empty chip."
               :render #(or (state/position-chip nil) [:span.scene-empty "renders nothing"])}]}
    {:name "phase-chip"
     :note "Which landing of a phased plan this is. Beside the position chip, not inside it."

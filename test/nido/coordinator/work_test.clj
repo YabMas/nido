@@ -675,11 +675,6 @@
     (is (= [:M false] ((juxt effort #(str/includes? (note %) "Effort left open")) (of sized nil)))
         "a sized report deferred lands its own size")))
 
-(deftest option-actions-are-not-workstream-less
-  (is (empty? (set/intersection @#'work/workstream-less-actions
-                                (set work/option-action-ids)))
-      "answering resumes a parked agent, so it needs a workstream — the two-way
-       membership hazard documented on that set is why this is pinned"))
 
 (def ^:private decided-baseline
   ;; :intent names entry 1 — the goal is appended before the survey it scopes.
@@ -713,7 +708,6 @@
                                     :checks [{:check :goal-served :status :held :note "n"}]
                                     :asks "worth doing now?"})]
       [id b d dd])))
-
 
 
 (deftest an-option-may-not-say-it-approves-a-design
@@ -2472,27 +2466,6 @@
     (fn [_]
       (is (= {:decision :no-workstream} (work/restore! :brian "nope"))))))
 
-(deftest restore-by-page-id-restores-the-workstream-a-ticket-dismissal-minted
-  ;; A ticket dismissed via `bb nido:ticket:dismiss` with no workstream gets one, which lands in
-  ;; the band and renders Restore. A click carrying the page's id — a bare row's synthetic ws-id
-  ;; IS its Notion page-id — has to actually restore it: reporting "✓ Restored" while nothing
-  ;; happened is the band lying about the one guarantee it exists to make. The BR is recoverable
-  ;; from the watched-view cache the row was synthesized from.
-  (with-tmp
-    (fn [_]
-      (nido.coordinator.source.state/write-state! "v1"
-        {:type :notion-view :source-config {:project :brian}
-         :pages {"pg-orphan" {:status "Needs verification" :priority nil :ball-ids #{}
-                              :title "t" :br "BR-500"}}})
-      (tickets/open! :brian "BR-500" {:title "t"})
-      (tickets/dismiss! :brian "BR-500")
-      (is (= [:dismissed] (map :stage (work/list-workstreams :brian)))
-          "the orphan ticket is visible in the band")
-      (is (= {:decision :restored} (work/resolve-gate! :brian "pg-orphan" :restore)))
-      (is (nil? (tickets/status :brian "BR-500"))
-          "re-triable, which is the whole undo")
-      (is (= [:triage] (map :stage (work/list-workstreams :brian)))
-          "and the row leaves the band"))))
 
 (deftest resolve-gate-dispatches-restore
   (with-tmp
@@ -2503,161 +2476,6 @@
         (tickets/open! :brian "BR-78" {:title "t"})
         (work/dismiss! :brian (:id w))
         (is (= {:decision :restored} (work/resolve-gate! :brian (:id w) :restore)))))))
-
-;; ---------------------------------------------------------------------------
-;; Bare watched-view rows — a Notion page with no workstream of its own.
-;; Its synthetic ws-id IS the page-id (wsv/bare-row), so read-ws always misses.
-;; ---------------------------------------------------------------------------
-
-(defn- seed-page! [pages]
-  (nido.coordinator.source.state/write-state! "v1"
-    {:type :notion-view :source-config {:project :brian} :pages pages}))
-
-(deftest workstream-falls-back-to-a-bare-pane-for-an-uncovered-page
-  (with-tmp
-    (fn [_]
-      (seed-page! {"pg-bare" {:status "Needs verification" :priority 1 :ball-ids #{}
-                              :title "Move Licences" :br "BR-9"}})
-      (let [d (work/workstream :brian "pg-bare")]
-        (is (true? (:bare? d)))
-        (is (= "pg-bare" (:ws-id d)))
-        (is (= "BR-9" (:br-id d)))
-        (is (= "Move Licences" (:label d)))
-        (is (= :triage (:stage d)) "untriaged Needs-verification → triage")
-        (is (= :notion (:origin d)))
-        (is (= "Needs verification" (:notion-status d)))
-        (is (nil? (:report d)))
-        (is (nil? (:environment d)))
-        (is (nil? (:ledger d)))
-        (is (empty? (:sessions d)))))))
-
-(deftest workstream-is-nil-for-a-page-id-that-is-not-in-the-cache
-  (with-tmp
-    (fn [_]
-      (seed-page! {"pg-other" {:status "Not started" :priority nil :ball-ids #{}
-                               :title "Other" :br "BR-1"}})
-      (is (nil? (work/workstream :brian "pg-unknown"))
-          "an unknown id is still nil — the bare branch must not invent a pane"))))
-
-(deftest workstream-follows-the-handoff-once-the-page-has-a-workstream
-  (with-tmp
-    (fn [_]
-      ;; Start triage mints a workstream under a FRESH nido ws-id while the URL
-      ;; still says ?sel=brian:pg-bare. Selecting by page-id must resolve to it.
-      (seed-page! {"pg-bare" {:status "Needs verification" :priority 1 :ball-ids #{}
-                              :title "Move Licences" :br "BR-9"}})
-      (let [w (workstream/create! :brian
-                {:stage :triaging
-                 :external-refs [{:adapter :notion :id "BR-9" :page-id "pg-bare"}]})
-            d (work/workstream :brian "pg-bare")]
-        (is (= (:id w) (:ws-id d)) "resolves to the real workstream, not the page-id")
-        (is (not (:bare? d)) "and it is no longer a bare pane")))))
-
-(deftest dismiss-a-bare-row-dismisses-its-ticket
-  (with-tmp
-    (fn [_]
-      ;; No workstream to close, so dismissing the ticket mints the one that carries the veto;
-      ;; it covers the page, which moves the row to the Dismissed band where Restore undoes it.
-      (seed-page! {"pg-bare" {:status "Needs verification" :priority 1 :ball-ids #{}
-                              :title "Move Licences" :br "BR-9"}})
-      (is (= {:decision :dismissed} (work/dismiss! :brian "pg-bare")))
-      (is (= :dismissed (tickets/status :brian "BR-9"))
-          "the ticket is dismissed, though it had no record and no workstream before"))))
-
-(deftest dismiss-refuses-a-page-with-no-br
-  (with-tmp
-    (fn [_]
-      (seed-page! {"pg-nobr" {:status "Needs verification" :priority nil
-                              :ball-ids #{} :title "No id" :br nil}})
-      (is (= {:decision :no-workstream} (work/dismiss! :brian "pg-nobr"))
-          "nothing to stamp and nothing to close — a genuine no-op"))))
-
-(deftest dismiss-round-trips-through-restore-on-a-bare-row
-  (with-tmp
-    (fn [_]
-      (seed-page! {"pg-bare" {:status "Needs verification" :priority 1 :ball-ids #{}
-                              :title "Move Licences" :br "BR-9"}})
-      (work/dismiss! :brian "pg-bare")
-      (is (= {:decision :restored} (work/restore! :brian "pg-bare")))
-      (is (nil? (tickets/status :brian "BR-9")) "re-triable again"))))
-
-(deftest resolve-gate-lets-dismiss-past-the-workstream-less-guard
-  (with-tmp
-    (fn [_]
-      (seed-page! {"pg-bare" {:status "Needs verification" :priority 1 :ball-ids #{}
-                              :title "Move Licences" :br "BR-9"}})
-      (is (= {:decision :dismissed} (work/resolve-gate! :brian "pg-bare" :dismiss))
-          "the nil-read-ws guard must not swallow :dismiss")
-      (is (= {:decision :no-workstream} (work/resolve-gate! :brian "pg-bare" :done))
-          "an action with no bare meaning is still refused"))))
-
-(deftest gate-actions-offers-start-triage-only-on-a-bare-triage-row
-  (is (= [:start-triage :dismiss]
-         (mapv :id (work/gate-actions :triage false nil {:bare? true})))
-      "bare :triage → force-start plus the off-radar veto")
-  (is (= [:apply :dismiss] (mapv :id (work/gate-actions :triage false nil {:bare? false})))
-      "a real unparked triage row can be accepted; only the bare one cannot, and
-       the filter is why — :apply is not workstream-less, so there is no ledger
-       behind it to cite an acceptance against")
-  (is (= [:apply :dismiss] (mapv :id (work/gate-actions :triage false nil)))
-      "3-arity call sites see the same set")
-  (is (= [] (mapv :id (work/gate-actions :in-progress false nil {:bare? true})))
-      "a bare :in-progress row gets no Start triage — it is not a triage"))
-
-;; Review finding: a bare row's :stage is not always :triage — session/notion-stage
-;; also yields :ready, and gate-actions' :ready branch (Promote/Drop) assumes a
-;; workstream to promote or drop, which a bare row does not have. Without this
-;; filter those buttons render and can only ever return {:decision :no-workstream}.
-(deftest gate-actions-narrows-a-bare-ready-row-to-nothing
-  (is (= [] (mapv :id (work/gate-actions :ready false nil {:bare? true})))
-      "Promote/Drop would only ever no-op with no workstream behind the row")
-  (is (= [:promote :drop] (mapv :id (work/gate-actions :ready false nil)))
-      "the non-bare 3-arity is unaffected — this narrows only the bare path"))
-
-(deftest a-dismissed-bare-row-becomes-a-dismissed-workstream-pane-and-list-agree-on
-  ;; Dismissing a bare row mints the workstream that carries its ticket's dismissal, and that
-  ;; workstream covers the page by its BR — so the page is no longer bare, and selecting it by
-  ;; page-id resolves to the workstream. Pane and list must agree it is dismissed, and the pane
-  ;; offers Restore rather than a re-hidden Dismiss/Start-triage.
-  (with-tmp
-    (fn [_]
-      (seed-page! {"pg-bare" {:status "Needs verification" :priority 1 :ball-ids #{}
-                              :title "Move Licences" :br "BR-9"}})
-      (work/dismiss! :brian "pg-bare")
-      (let [pane     (work/workstream :brian "pg-bare")
-            list-row (first (filter #(= (:ws-id pane) (:ws-id %))
-                                    (work/list-workstreams :brian)))]
-        (is (not (:bare? pane)))
-        (is (= :dismissed (:stage pane))
-            "the pane must show the same :dismissed the board list shows")
-        (is (= (:stage list-row) (:stage pane))
-            "pane and list must never disagree about stage")
-        (is (empty? (filter #(= "pg-bare" (:ws-id %)) (work/list-workstreams :brian)))
-            "and no bare row stands beside it")))))
-
-(deftest start-triage-page-refuses-a-project-with-no-triage-trigger
-  (with-tmp
-    (fn [_]
-      (with-redefs [nido.coordinator.record.triggers/load-for-project (fn [_] [])]
-        (is (= {:decision :no-trigger} (work/start-triage-page! :brian "pg-bare")))))))
-
-(deftest start-triage-page-reports-an-unresolvable-page
-  (with-tmp
-    (fn [_]
-      (with-redefs [nido.coordinator.record.triggers/load-for-project
-                    (fn [_] [{:name :triage-new :skill :triage-bug}])
-                    nido.notion.client/keychain-token (constantly "")
-                    nido.coordinator.work/resolve-ref (fn [_ _ _] {:error :no-token})]
-        (is (= {:decision :unresolved :error :no-token}
-               (work/start-triage-page! :brian "pg-bare")))))))
-
-(deftest resolve-gate-lets-start-triage-past-the-workstream-less-guard
-  (with-tmp
-    (fn [_]
-      (with-redefs [nido.coordinator.record.triggers/load-for-project (fn [_] [])]
-        (is (= {:decision :no-trigger}
-               (work/resolve-gate! :brian "pg-bare" :start-triage))
-            "reaches start-triage-page! rather than the guard's :no-workstream")))))
 
 ;; ── Proposals ───────────────────────────────────────────────────────────────
 

@@ -441,9 +441,10 @@
 (defn- sources-and-secrets
   "The Slack sources intake would start for `projects` in a home of their own — the mothership's
    when `mothership?` — and the credential services the sources it would start read: every source
-   boot-intake's sources-for answers, the Notion board views no trigger polls among them. Every
-   declared trigger counts as enabled — what a split hands over — unless `enabled-only?`, which
-   answers only the sources those projects would start today."
+   boot-intake's sources-for answers, and Notion's for a project that declares Notion views
+   (`notion-views.edn`), which it reads on demand. Every declared trigger counts as enabled — what
+   a split hands over — unless `enabled-only?`, which answers only the sources those projects
+   would start today."
   ([projects mothership?] (sources-and-secrets projects mothership? false))
   ([projects mothership? enabled-only?]
    (reduce (fn [acc {:keys [type channel]}]
@@ -453,8 +454,12 @@
                :slack-events  (-> acc (update :sources into (some-> (slack-app-key) vector))
                                   (update :secrets into ["nido-slack" "nido-slack-app"]))
                :notion-view   (update acc :secrets conj "nido-notion")
+               :notion-pages  (update acc :secrets conj "nido-notion")
                acc))
-           {:sources #{} :secrets #{}}
+           {:sources #{}
+            :secrets (if (some #(fs/exists? (core/project-file % "notion-views.edn")) projects)
+                       #{"nido-notion"}
+                       #{})}
            (intake/sources-for (mapv keyword projects) mothership? enabled-only?))))
 
 (defn- refuse! [why] (throw (ex-info why {:refused :clutch})))

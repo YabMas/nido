@@ -901,22 +901,22 @@ is applied (`nido:ticket:complete`), and re-syncable on demand with
 `bb nido:facets:refresh :project <p> [:ws <id>]`. They are a pure organizational
 lens; the stage spine is unchanged.
 
-### Board views (`:board-views`)
+### What the board shows
 
-`:board-views` in `notion-views.edn` names the views whose cached pages the board
-reads live Notion status from — and nido **polls them itself**, at `:board-poll`
-(default 5m), for any view no trigger already covers. Such a source emits like any
-other and routes to nothing (no trigger declares it), so nothing spawns: the
-poll's page snapshot is the whole point.
+The board shows only workstreams nido holds, and reads only nido's own state: no
+Notion page facts, no rows for tickets no workstream covers, no Notion status or
+priority. Whatever nido makes of an outside system reaches it as a core command
+(a merge seen, a fire, a closure), so intake and the dashboard meet only through
+the core. Notion is consulted on demand (pickup, a ticket's own verbs); a trigger
+that declares a `:notion-view` source still polls its view.
 
-This is what makes Notion's own lifecycle visible to nido. A ticket whose status
-reaches a terminal value projects to the `:done` stage and leaves the Active band
-— **"Review" included**, since that is the handoff where nido's involvement ends.
-The projection is stateless (`nido.coordinator.record.session/notion-stage`): it writes
-nothing, so a ticket bounced back to In progress simply returns to the board.
-Keep the view narrow. Widening it to "Code Review" would put every merged-and-
-closed workstream back on the Active band, because a Notion-driven row ignores
-nido's own `:closed`.
+A ticket's status still reaches the workstream that tracks it. For every project
+that declares Notion views (`notion-views.edn`) or has `notion-sync` on, intake runs the `:notion-pages`
+adapter over the pages linked to its open workstreams (every 10m) and records each
+status a person sets on that workstream (`notion-sync/on-page-status!`). The
+pipeline reads Done, Not Done and Review as the person having settled it, so the
+row leaves the Active band. Acting on a status (closing, dropping, re-staging)
+still needs the project's `notion-sync.edn`.
 
 **Retrying a failed reaction (`:retry`).** Intake admits each event once, so a reaction that
 failed — a triage whose turn failed and left no verdict — is never re-fired by its source. A

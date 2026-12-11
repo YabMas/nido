@@ -363,26 +363,13 @@
   (nido.coordinator.source.github/register!)
   (let [configs (fn [repo]
                   (with-redefs [nido.github.config/load-config (fn [_] {:repo repo})
-                                nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
-                                nido.notion.views/board-views (fn [_] [])]
+                                nido.coordinator.lane.notion-sync/load-config (fn [_] nil)]
                     (filter #(= :github (:type %)) (#'intake/source-configs {:brian []}))))
         [a] (configs "o/a")
         [b] (configs "o/b")]
     (is (= "o/a" (:repo a)))
     (is (not= (sources/state-key a) (sources/state-key b)))))
 
-(deftest a-board-view-covered-only-by-a-disabled-trigger-is-still-polled
-  ;; A disabled trigger starts no instance, so its view is no trigger's poll: the board's own
-  ;; poll of it must still run, or the view's snapshot stops updating.
-  (let [configs (with-redefs [nido.github.config/load-config (fn [_] nil)
-                              nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
-                              nido.notion.views/board-views (fn [_] ["Bugs"])
-                              nido.notion.views/board-poll (fn [_] "5m")
-                              sources/lookup (fn [t] (when (= :notion-view t) {:start! identity}))]
-                  (#'intake/source-configs
-                   {:brian [{:name :t :enabled? false :source {:type :notion-view :view "Bugs" :poll "1m"}}]}))]
-    (is (= [{:type :notion-view :view "Bugs" :project :brian :poll "5m"}]
-           (filter #(= :notion-view (:type %)) configs)))))
 
 ;; ── a drain fire ─────────────────────────────────────────────────────────────
 
@@ -587,13 +574,26 @@
               "a stopped instance is recorded as no longer running")
           (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k)))))))
 
+(deftest a-project-that-works-with-notion-has-its-workstreams-tickets-followed
+  ;; A ticket's status reaches its workstream through the linked pages it follows — for every
+  ;; project that declares Notion views, sync on or not; a project without Notion has none.
+  (nido.coordinator.source.notion-pages/register!)
+  (let [views   (str (babashka.fs/create-temp-file))
+        configs (with-redefs [nido.github.config/load-config (fn [_] nil)
+                              nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
+                              nido.platform.core/project-file (fn [p f] (if (and (= "brian" (name p)) (= "notion-views.edn" f))
+                                                                          views
+                                                                          (str views "-none")))
+                              project/get-project (fn [_] nil)]
+                  (filter #(= :notion-pages (:type %)) (#'intake/source-configs {:brian [] :lexicon []})))]
+    (is (= [{:type :notion-pages :project :brian :poll "10m"}] configs))))
+
 ;; ── a moved main [main-move-observed] [every-open-workstream-noted] ──────────
 
 (deftest every-project-with-a-checkout-has-its-main-watched
   (nido.coordinator.source.main/register!)
   (let [configs (with-redefs [nido.github.config/load-config (fn [_] nil)
                               nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
-                              nido.notion.views/board-views (fn [_] [])
                               project/get-project (fn [p] (when (#{"brian" "lexicon"} p) {:directory (str "/c/" p)}))]
                   (filter #(= :main (:type %)) (#'intake/source-configs {:brian [] :lexicon [] :gone []})))]
     (is (= #{:brian :lexicon} (set (map :project configs)))
@@ -604,7 +604,6 @@
   (let [own     {:type :main :poll "30s"}
         configs (with-redefs [nido.github.config/load-config (fn [_] nil)
                               nido.coordinator.lane.notion-sync/load-config (fn [_] nil)
-                              nido.notion.views/board-views (fn [_] [])
                               project/get-project (fn [_] {:directory "/c/brian"})]
                   (filter #(= :main (:type %))
                           (#'intake/source-configs {:brian [{:name :t :source own :skill :s}]})))]

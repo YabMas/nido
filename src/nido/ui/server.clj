@@ -654,15 +654,14 @@
    resolvers signal failure by VALUE (a :decision), not by throwing, so this is
    the only place the difference is drawn.
 
-   :no-workstream counts as a failure: the resolver matched no workstream and no
-   recoverable ticket, so the click did literally nothing — clearing the state on
+   :no-workstream counts as a failure: the resolver matched no workstream, so the
+   click did literally nothing — clearing the state on
    that leaves the '✓ Restored'/'✓ Dismissed' toast standing as the last word.
    :already-in-flight counts as a failure for the same reason — the click added
    nothing, so the '✓' toast must not stand as the last word."
   [{:keys [decision error status because]}]
   (case decision
-    :no-workstream          "Nothing happened — no workstream or ticket behind this row."
-    :no-trigger             "No triage trigger configured for this project."
+    :no-workstream          "Nothing happened — no workstream behind this row."
     :already-in-flight      "Skipped — a session for this ticket is already in flight."
     :option-stale           (str "That option is no longer on the table — the report "
                                  "moved on since this page rendered. Re-read the gate.")
@@ -715,13 +714,8 @@
    (project,ws-id) so the inbox/pane reflect 'working…' until it settles.
    Returns true if it actually started a resolve, false if the guard dropped it.
 
-   A key already mid-flight is dropped rather than resolved again. This is what
-   stops a double-clicked Start triage from spawning two triage sessions on one
-   ticket: work/start-triage-page!'s own ref-dedup guard cannot fire on a bare
-   row's first click (it resolves through ws/find-by-ref, and a bare row has no
-   workstream), and spawn-records! persists the workstream before the session, so
-   a second click inside that window would spawn again. Note the honest limit —
-   set-app-state! is a plain atom write, not a lock, so this closes the
+   A key already mid-flight is dropped rather than resolved again, so a double click acts once.
+   Note the honest limit — set-app-state! is a plain atom write, not a lock, so this closes the
    human-double-click window (tens of ms), not a genuine concurrent race.
 
    The guard is keyed per WORKSTREAM, not per action — deliberately, since the

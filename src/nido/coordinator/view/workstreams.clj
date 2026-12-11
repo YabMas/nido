@@ -6,9 +6,7 @@
    coordination overview."
   (:require
    [clojure.string :as str]
-   [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.record.phase :as phase]
-   [nido.coordinator.record.session :as session]
    [nido.coordinator.record.drain :as drain]
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as workstream]))
@@ -183,43 +181,38 @@
                (:buildable? (standing/of-design project ws-id d)))
       d)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :Workstream [:? :any]] :WorkstreamRow]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :Workstream] :WorkstreamRow]}
   workstream-row
   "One display row for a workstream: what it is and where it came from — label, links, source,
    priorities, activity, open findings. Where it sits on the board, whether it needs a person and
-   what is underway are status's to answer, and the board adds them (`work/list-workstreams`).
-   `facts` is the project's Notion page-id → {:status :priority :ball-ids} cache
-   (nido.coordinator.source.notion-cache); nil ⇒ no Notion priority is stamped."
-  ([project ws] (workstream-row project ws nil))
-  ([project ws facts]
-   (let [sessions (workstream/sessions project (:id ws))
-         page-id  (:page-id (notion-ref ws))]
-     {:ws-id           (:id ws)
-      :project         project
-      :br-id           (:id (ledger-ref ws))
-      ;; promote-id stays Notion-or-GitHub. A Slack inbox workstream IS promotable
-      ;; (promote → start-triage!), but its promote decisions (:triaging etc.) are
-      ;; reported br-independently, so it needs no promote-id.
-      :promote-id      (or (:id (notion-ref ws))
-                           (some #(when (= :github-issue (:adapter %)) (:id %)) (:external-refs ws)))
-      :label           (label ws sessions)
-      :tag             (tag ws sessions)
-      :links           (ref-links ws)
-      :source          (ws-source ws)
-      :priority        0
-      :notion-priority (get-in facts [page-id :priority])
-      :session-count   (count sessions)
-      :last-activity   (last-activity ws)
-      :facets          (:facets ws)
-      ;; Standing's answer, read off the ledger — the one placement asks. Asked only of a ledger
-      ;; holding a findings round that is not settled: nearly none are, a board reads thousands
-      ;; of rows, and only the board draws the count, never on a settled row — while a settled
-      ;; review's findings are the costliest ledgers to read.
-      :open-findings   (if (and (some #(= :findings (:kind %)) (:entries ws))
-                                (let [c (workstream/closure ws)]
-                                  (or (nil? c) (= :between-phases (:outcome c)))))
-                         (count (standing/open-findings project (:id ws)))
-                         0)})))
+   what is underway are status's to answer, and the board adds them (`work/list-workstreams`)."
+  [project ws]
+  (let [sessions (workstream/sessions project (:id ws))]
+    {:ws-id           (:id ws)
+     :project         project
+     :br-id           (:id (ledger-ref ws))
+     ;; promote-id stays Notion-or-GitHub. A Slack inbox workstream IS promotable,
+     ;; but its promote decisions (:triaging etc.) are reported br-independently,
+     ;; so it needs no promote-id.
+     :promote-id      (or (:id (notion-ref ws))
+                          (some #(when (= :github-issue (:adapter %)) (:id %)) (:external-refs ws)))
+     :label           (label ws sessions)
+     :tag             (tag ws sessions)
+     :links           (ref-links ws)
+     :source          (ws-source ws)
+     :priority        0
+     :session-count   (count sessions)
+     :last-activity   (last-activity ws)
+     :facets          (:facets ws)
+     ;; Standing's answer, read off the ledger — the one placement asks. Asked only of a ledger
+     ;; holding a findings round that is not settled: nearly none are, a board reads thousands
+     ;; of rows, and only the board draws the count, never on a settled row — while a settled
+     ;; review's findings are the costliest ledgers to read.
+     :open-findings   (if (and (some #(= :findings (:kind %)) (:entries ws))
+                               (let [c (workstream/closure ws)]
+                                 (or (nil? c) (= :between-phases (:outcome c)))))
+                        (count (standing/open-findings project (:id ws)))
+                        0)}))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
   phase-progress
@@ -233,55 +226,11 @@
   (when-let [ws (workstream/read-ws project ws-id)]
     (phase/progress (standing-design project ws-id) (:entries ws))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :WorkstreamRow]}
-  bare-row
-  "A display row for a watched-view Notion page with NO nido workstream, so an
-   orphan / never-provisioned ticket is visible on the board. Synthetic :ws-id is
-   the Notion page-id (stable + unique). Its band is the Notion status's: a ticket with
-   no workstream holds no triage, so nothing on it is promotable yet. No sessions →
-   engagement :idle, needs-you false. Read-only: mutations guard on the missing workstream."
-  [project page-id {:keys [status priority title br]}]
-  {:ws-id           page-id
-   :project         project
-   :br-id           br
-   :promote-id      br
-   :label           (or title br "(untitled)")
-   :tag             (or br page-id)
-   :links           (ref-links {:external-refs [{:adapter :notion
-                                                 :id      (or br page-id)
-                                                 :title   title
-                                                 :page-id page-id}]})
-   :source          :notion
-   :stage           (session/notion-stage status false)
-   :needs-you       false
-   :engagement      :idle
-   :priority        0
-   :notion-priority priority
-   :session-count   0
-   :last-activity   nil
-   :facets          nil
-   ;; No workstream exists, so nothing can hold a claim against it.
-   :doing           nil
-   :open-findings   0
-   :bare?           true})
-
 (defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :WorkstreamRow]]}
   workstream-rows
-  "All display rows for a project: one per workstream, PLUS a synthesized bare row
-   for each watched-view page (from the Notion cache) that no workstream covers — so
-   orphan / never-provisioned tickets are visible. Builds the page-facts cache once."
+  "All display rows for a project: one per workstream."
   [project]
-  (let [facts   (notion-cache/project-page-facts project)
-        wss     (workstream/project-records project)
-        ws-rows (mapv #(workstream-row project % facts) wss)
-        covered (into #{} (mapcat (fn [w] (remove nil? [(:page-id (notion-ref w))
-                                                         (:id (ledger-ref w))]))) wss)
-        bare    (->> facts
-                     (remove (fn [[page-id fct]]
-                               (or (contains? covered page-id)
-                                   (contains? covered (:br fct)))))
-                     (mapv (fn [[page-id fct]] (bare-row project page-id fct))))]
-    (into ws-rows bare)))
+  (mapv #(workstream-row project %) (workstream/project-records project)))
 
 (defn- by-newest
   "Newest-activity first. ISO strings sort lexically = chronologically; a nil
@@ -295,17 +244,6 @@
    most-recently-touched."
   [rows]
   (vec (sort-by (juxt (comp - (fnil :priority 0)) #(or (:last-activity %) "")) rows)))
-
-(defn- by-notion-priority
-  "Notion Priority ascending (0 = Release Blocker first); rows without a Notion
-   priority sort last; ties broken by severity (autonomy :priority desc) then
-   longest-waiting (oldest activity first). Used for the pull queues where the
-   human picks what to work next."
-  [rows]
-  (vec (sort-by (juxt #(or (:notion-priority %) 9999)
-                      (comp - (fnil :priority 0))
-                      #(or (:last-activity %) ""))
-                rows)))
 
 (def triage-in-flight-engagements
   "Engagement states that occupy a triage slot: waiting at the gate for you, or
@@ -321,7 +259,7 @@
   [rows]
   (let [in-flight? #(contains? triage-in-flight-engagements (:engagement %))]
     {:in-flight (by-severity (filter in-flight? rows))
-     :queued    (by-notion-priority (remove in-flight? rows))}))
+     :queued    (by-severity (remove in-flight? rows))}))
 
 (defn ^{:malli/schema [:=> [:cat [:vector :WorkstreamRow]] :map]}
   grouped-by-stage

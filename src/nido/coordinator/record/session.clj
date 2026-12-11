@@ -434,31 +434,6 @@
    pen's name before it was :incoming — is absent by design: nothing may choose it."
   (into lifecycle-stages marker-stages))
 
-(def notion-terminal-statuses
-  "Notion statuses that are done from nido's side → off the board. 'Review' is a
-   human-review handoff: nido's active involvement is over (self-heals if bounced
-   back to In progress, since this projection is stateless)."
-  #{"Done" "Not Done" "Review"})
-
-(def notion-in-progress-statuses
-  "Notion statuses that map to the :in-progress band."
-  #{"In progress" "Code Review"})
-
-(defn ^{:malli/schema [:=> [:cat :any :boolean] :keyword]}
-  notion-stage
-  "Board stage from a Notion ticket's live status + the local triage disposition.
-   Pre-implementation statuses (e.g. Needs verification / Not started / On Hold /
-   nil / other) split on `triaged?` — ticket status :triaged, the ONLY disposition
-   promote accepts — so :ready on the board means promotable. A ticket with an old
-   triage report but a non-:triaged status (re-opened → :investigating, or dismissed)
-   is :triage, not :ready: it isn't promotable yet."
-  [notion-status triaged?]
-  (cond
-    (contains? notion-terminal-statuses notion-status)    :done
-    (contains? notion-in-progress-statuses notion-status) :in-progress
-    triaged?                                              :ready
-    :else                                                 :triage))
-
 (defn ^{:malli/schema [:=> [:cat :ProjectName :SessionName] [:maybe :WorkstreamId]]}
   workstream-id-for
   "The workstream holding the session named `session-name` in `project`, or nil when none does.

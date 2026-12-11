@@ -111,7 +111,6 @@
      :drop         "Drops the workstream off the queue."
      :promote      "Starts implementing the workstream in a session of its own."
      :restore      "Puts the workstream back on the triage queue."
-     :start-triage "Starts the triage that never ran."
      :try-again    (str "Keeps your Land: nido clears the refusal — rebasing onto main, re-running the "
                         "tests and checks — and lands again, asking you once more only after three more refusals.")
      :send-back    (str "Sends the work back for rework: your Land is spent, and the workstream goes back "

@@ -919,9 +919,9 @@
     [(assoc state :status "(no workstream selected)") nil]))
 
 (defn- done-selected
-  "Mark the highlighted workstream done via work/set-stage! :done. A bare
-   (workstream-less) row no-ops, and a refused close (a slice, or a drain whose exit is not
-   observed) names why — surface both honestly rather than claiming success."
+  "Mark the highlighted workstream done via work/set-stage! :done. A workstream-less id no-ops,
+   and a refused close (a slice, or a drain whose exit is not observed) names why — surface both
+   honestly rather than claiming success."
   [state]
   (if-let [ws (selected-workstream state)]
     (let [{:keys [decision message because]} (work/set-stage! (:project state) (:ws-id ws) :done)

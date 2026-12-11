@@ -20,7 +20,6 @@
    [nido.coordinator.lane.facets :as facets]
    [nido.coordinator.lane.findings :as findings]
    [nido.coordinator.lane.phase :as lphase]
-   [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.source.start-failures :as start-failures]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.report :as report]
@@ -106,26 +105,6 @@
          [:awaiting-gate (:awaiting-gate grouped)]
          [:triage        (get-in grouped [:triage :in-flight])]
          [:winding-down  (:winding-down grouped)]]))
-
-(def ^:private workstream-less-actions
-  "Gate actions that are meaningful on a bare watched-view row — one with no
-   workstream of its own, only a Notion page and a ticket record. Each carries its
-   own workstream-less branch AND its own :no-workstream refusal, so the read-ws
-   guard in resolve-gate! must route them BEFORE it, or the only actions such a
-   row offers become silent no-ops.
-   :start-triage — the Notion page is exactly what it spawns from.
-
-   Also the filter gate-actions applies to a bare row's per-stage action set:
-   anything outside this set (:promote, :drop, :done, :apply, :reply) routes to
-   set-stage!/apply!/resume! and hits resolve-gate!'s read-ws guard, so offering
-   it would be a button that can only ever no-op.
-
-   The membership is read in both directions, so adding an id here has TWO
-   effects at once: it lets resolve-gate! route the action before the guard,
-   AND it silently starts OFFERING that action on every bare-row stage whose
-   per-stage case emits it (gate-actions' filter) — so it needs its own
-   workstream-less branch and :no-workstream refusal before it is added."
-  #{:restore :dismiss :start-triage})
 
 (defn- lettered-ids
   "One action id per letter, `prefix`-<letter>. The vector IS the letter->position
@@ -262,23 +241,10 @@
 
    `{:reply-to :conductor}` says a Reply answers a conductor's open escalation rather than resuming
    a parked agent; the reply descriptors then carry `:answers :conductor`, as the free-text Answer
-   offered with nobody parked carries `:answers :ledger`.
-
-   `{:bare? true}` marks a row with no workstream behind it (wsv/bare-row). On
-   :triage that swaps the accept and Reply — which need a ledger and an agent
-   respectively — for :start-triage. Then,
-   for EVERY stage, a bare row's action set is filtered down to
-   workstream-less-actions — the ids resolve-gate! can actually act on without a
-   workstream. A bare row reaches :triage, :ready, :in-progress or :done
-   (session/notion-stage's range) — OR :dismissed, folded in ahead of that range
-   by to-spine's :dismissed? check (not by notion-stage) once the ticket is
-   vetoed; without this filter a bare :ready row would offer Promote/Drop, both
-   of which can only return {:decision :no-workstream}. Filtering the existing
-   per-stage result (rather than adding a bare branch to every stage) keeps this
-   correct automatically if the action sets change."
+   offered with nobody parked carries `:answers :ledger`."
   ([stage parked?] (gate-actions stage parked? nil nil))
   ([stage parked? origin] (gate-actions stage parked? origin nil))
-  ([stage parked? _origin {:keys [bare? report-format options questions awaiting
+  ([stage parked? _origin {:keys [report-format options questions awaiting
                                   gate-criterion reply-to several? landable?]
                            entry-seq :seq}]
    (let [;; The branches of the CURRENT blocker, or [] — offered whether or not a
@@ -385,25 +351,19 @@
                                         entry-seq (assoc :seq entry-seq))]
                           ;; Reply (free-text overrides/redo) resumes the agent; Dismiss takes it
                           ;; off the radar nido-side, writing nothing to Notion.
-                          (cond
-                            ;; A bare row has no workstream and therefore no ledger to accept a
-                            ;; verdict from and no agent to Reply to — the only forward move is to
-                            ;; start the triage that never ran.
-                            bare?   [{:id :start-triage :label "Start triage"
-                                      :kind :mutation :style :primary}
-                                     dismiss]
-                            ;; The accept is NOT gated on parked?, and neither is the defer.
-                            ;; apply! writes the verdict itself and resumes nobody, so tying them
-                            ;; to a live session ordered two things nothing orders — and left the
-                            ;; ticket unappliable in exactly the case it was stuck in already, a
-                            ;; triage whose run failed or was budget-killed after writing its
-                            ;; report. Reply is gated, because it is the one that reaches for an
-                            ;; agent.
-                            :else   (cond-> answers
-                                      true    (conj accept)
-                                      asking? (conj defer)
-                                      true    (conj dismiss)
-                                      parked? (conj reply-action))))
+                          ;;
+                          ;; The accept is NOT gated on parked?, and neither is the defer.
+                          ;; apply! writes the verdict itself and resumes nobody, so tying them
+                          ;; to a live session ordered two things nothing orders — and left the
+                          ;; ticket unappliable in exactly the case it was stuck in already, a
+                          ;; triage whose run failed or was budget-killed after writing its
+                          ;; report. Reply is gated, because it is the one that reaches for an
+                          ;; agent.
+                          (cond-> answers
+                            true    (conj accept)
+                            asking? (conj defer)
+                            true    (conj dismiss)
+                            parked? (conj reply-action)))
            ;; The nido-side veto, reversible: Restore clears the ticket status so the row
            ;; rejoins the triage queue and the auto-triage gate can pick it up again.
            :dismissed   [{:id :restore :label "Restore" :kind :mutation :style :default}]
@@ -463,9 +423,7 @@
                           :notes? true}
                    entry-seq (assoc :seq entry-seq)))
            actions)]
-     (if bare?
-       (filterv #(contains? workstream-less-actions (:id %)) actions)
-       actions))))
+     actions)))
 
 (defn ^{:malli/schema [:=> [:cat :Workstream] :keyword]}
   classify-origin
@@ -480,7 +438,7 @@
 
    The one function BOTH row paths pass through — list-workstreams (the board list) and
    work/workstream (the detail pane). Where a workstream's row sits is status's answer and is
-   added by `with-status`; a bare row's band is its Notion status's, set by the view."
+   added by `with-status`."
   [row]
   (-> row
       (assoc :origin (:source row))
@@ -768,68 +726,66 @@
   ([project row] (with-status project row false))
   ([project row whole?] (with-status project row whole? nil))
   ([project row whole? held]
-   (if (:bare? row)
-     (to-spine row)
-     (let [ws-id   (:ws-id row)
-           w       (cws/read-ws project ws-id)
-           closed  (cws/closure w)
-           outcome (:outcome closed)
-           spine   (to-spine row)
-           ;; `held`, the core's entry as a caller already read it, else the one held here.
-           cw      (or held (core-of project ws-id))
-           obs     #(act/of (observation project ws-id cw %1 %2 %3))
-           settled (and closed (not= :between-phases outcome))
-           stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))
-           ;; An Establish workstream its own landing closed while its proposal awaits the person
-           ;; is theirs to decide, not finished: status places it at :establish-proposed, and the
-           ;; board shows it there, in progress and owed by the person.
-           proposed? (proposed? w)]
-       (if (finished? w closed nil stuck?)
-         (let [stage  (if (= :dismissed outcome) :dismissed :done)
-               shown? (or whole? (= :dismissed outcome))
-               st     (when shown? (pipeline/status project ws-id))]
-           (cond-> (merge (assoc spine :stage stage :dismissed? (= :dismissed outcome))
-                          (coordination (obs true stage st)))
-             (not st) (dissoc :status)
-             st       (assoc :position (:position st))))
-         (let [st       (pipeline/status project ws-id)
-               pos      (:position st)
-               core-at  (when (= :intake (:at pos)) (wcore/position cw))
-               core-closed? (get-in cw [:state :closed?])
-               ;; The person's Land is a grant the core holds until a merge spends it, never a
-               ;; ledger record: until then the candidate is landing, the seat's move on nido's
-               ;; instruction. Never a slice's: record-drain's `slice-position` places a slice
-               ;; whose grant is held — :slice-landing while its landing is under way, its owner's
-               ;; position once it failed — so grant presence alone must not re-place it.
-               granted? (contains? (get-in cw [:state :grants]) :merge)
-               landing? (and granted? (landing-positions (:at pos)))
-               band     (cond
-                          stuck?                                 :in-progress
-                          proposed?                              :in-progress
-                          core-closed?                           :done
-                          closed                                 :awaiting-gate
-                          :else (let [b (band-of project ws-id (:origin spine) pos)]
-                                  (if (and core-at (#{:triage :ready} b)) :in-progress b)))
-               ;; The one position the row is placed at: the observation's owed-by and landing
-               ;; are read off it, never off the unplaced status.
-               placed   (cond-> (or core-at pos)
-                          landing? (assoc :at :land-granted
-                                          :next {:stage :land :mode :working-copy})
-                          ;; A refused landing nobody's Land is held for — one the person ran
-                          ;; themselves — is theirs to land again, with Land. Held, it is nido's to
-                          ;; clear, or theirs from the third refusal in a row: the pipeline's next.
-                          (and (= :landing-refused (:at pos)) (not granted?))
-                          (assoc :next {:stage :land :mode :release}))
-               facts    (assoc st :position placed :owed-by (pipeline/owed-by placed))]
-           (cond-> (merge (assoc spine
-                                 :stage      band
-                                 :dismissed? false
-                                 :position   placed)
-                          (coordination (obs (boolean (and (not proposed?)
-                                                           (or (= :done band) settled core-closed?)))
-                                             band facts)))
-             (not (contains? unrendered-bands band))
-             (assoc :phase (wsv/phase-progress project ws-id)))))))))
+   (let [ws-id   (:ws-id row)
+         w       (cws/read-ws project ws-id)
+         closed  (cws/closure w)
+         outcome (:outcome closed)
+         spine   (to-spine row)
+         ;; `held`, the core's entry as a caller already read it, else the one held here.
+         cw      (or held (core-of project ws-id))
+         obs     #(act/of (observation project ws-id cw %1 %2 %3))
+         settled (and closed (not= :between-phases outcome))
+         stuck?  (let [a (wcore/activity cw)] (boolean (or (= :stuck (:kind a)) (:stuck a))))
+         ;; An Establish workstream its own landing closed while its proposal awaits the person
+         ;; is theirs to decide, not finished: status places it at :establish-proposed, and the
+         ;; board shows it there, in progress and owed by the person.
+         proposed? (proposed? w)]
+     (if (finished? w closed nil stuck?)
+       (let [stage  (if (= :dismissed outcome) :dismissed :done)
+             shown? (or whole? (= :dismissed outcome))
+             st     (when shown? (pipeline/status project ws-id))]
+         (cond-> (merge (assoc spine :stage stage :dismissed? (= :dismissed outcome))
+                        (coordination (obs true stage st)))
+           (not st) (dissoc :status)
+           st       (assoc :position (:position st))))
+       (let [st       (pipeline/status project ws-id)
+             pos      (:position st)
+             core-at  (when (= :intake (:at pos)) (wcore/position cw))
+             core-closed? (get-in cw [:state :closed?])
+             ;; The person's Land is a grant the core holds until a merge spends it, never a
+             ;; ledger record: until then the candidate is landing, the seat's move on nido's
+             ;; instruction. Never a slice's: record-drain's `slice-position` places a slice
+             ;; whose grant is held — :slice-landing while its landing is under way, its owner's
+             ;; position once it failed — so grant presence alone must not re-place it.
+             granted? (contains? (get-in cw [:state :grants]) :merge)
+             landing? (and granted? (landing-positions (:at pos)))
+             band     (cond
+                        stuck?                                 :in-progress
+                        proposed?                              :in-progress
+                        core-closed?                           :done
+                        closed                                 :awaiting-gate
+                        :else (let [b (band-of project ws-id (:origin spine) pos)]
+                                (if (and core-at (#{:triage :ready} b)) :in-progress b)))
+             ;; The one position the row is placed at: the observation's owed-by and landing
+             ;; are read off it, never off the unplaced status.
+             placed   (cond-> (or core-at pos)
+                        landing? (assoc :at :land-granted
+                                        :next {:stage :land :mode :working-copy})
+                        ;; A refused landing nobody's Land is held for — one the person ran
+                        ;; themselves — is theirs to land again, with Land. Held, it is nido's to
+                        ;; clear, or theirs from the third refusal in a row: the pipeline's next.
+                        (and (= :landing-refused (:at pos)) (not granted?))
+                        (assoc :next {:stage :land :mode :release}))
+             facts    (assoc st :position placed :owed-by (pipeline/owed-by placed))]
+         (cond-> (merge (assoc spine
+                               :stage      band
+                               :dismissed? false
+                               :position   placed)
+                        (coordination (obs (boolean (and (not proposed?)
+                                                         (or (= :done band) settled core-closed?)))
+                                           band facts)))
+           (not (contains? unrendered-bands band))
+           (assoc :phase (wsv/phase-progress project ws-id))))))))
 
 (defn- par-mapv
   "`(mapv f xs)`, folded in chunks across the processors. Each row's status is its own ledger's
@@ -975,16 +931,10 @@
 
 ;; What a held row reads outside the core, each by a reader any process can call again
 ;; (`replica/outside!`), so a row's trace says when it moved: its sessions/ and every session's —
-;; directory mtimes stand for the files in them, which every writer creates or renames into place —
-;; and its own page's Notion facts.
+;; directory mtimes stand for the files in them, which every writer creates or renames into place.
 (replica/outside! ::sessions-dir
   (fn [project ws-id]
     (dir-stamps (java.io.File. (str (cstate/workstream-dir project ws-id)) "sessions"))))
-
-(replica/outside! ::page-facts
-  (fn [project page-id]
-    (get (replica/once [::project-page-facts project] #(notion-cache/project-page-facts project))
-         page-id)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
   board-stamp
@@ -1343,36 +1293,6 @@
        (filter #(and (:open? %) (= :ready (:status %))))
        last))
 
-(defn- bare-pane
-  "Pane detail for a bare watched-view row — a page in the project's Notion cache
-   that no workstream covers (wsv/bare-row). Routes the row through to-spine —
-   the same fold list-workstreams and work/workstream apply to every other
-   row — so the pane's :stage can never disagree with the board list's band,
-   including the :dismissed fold a raw bare-row read would miss.
-
-   Carries explicit nils for the ledger/report/environment keys the full pane
-   renders: there is nothing behind any of them, and the pane's :bare? branch
-   skips those blocks outright. `fct` is the cache entry, passed in so the caller
-   reads project-page-facts once."
-  [project page-id fct]
-  (let [row (to-spine (wsv/bare-row project page-id fct))]
-    {:ws-id         page-id
-     :project       project
-     :origin        (:origin row)
-     :bare?         true
-     :label         (:label row)
-     :tag           (:tag row)
-     :br-id         (:br-id row)
-     :stage         (:stage row)
-     :notion-status (:status fct)
-     :ledger        nil
-     :entries       nil
-     :selected-seq  nil
-     :on-latest?    true
-     :report        nil
-     :environment   nil
-     :sessions      []}))
-
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
   holds
   "The three records that CURRENTLY hold — what this workstream is for, what it
@@ -1694,9 +1614,7 @@
      (let [sessions (cws/sessions project ws-id)
            ;; The same row the board list builds, with the same status over it, so the pane and
            ;; the list cannot place one workstream two ways.
-           row      (with-status project
-                                 (wsv/workstream-row project w (notion-cache/project-page-facts project))
-                                 true)
+           row      (with-status project (wsv/workstream-row project w) true)
            {:keys [ledger entries]} (active-ledger project ws-id)
            sel      ((set (map :seq entries)) selected-seq)
            index    (when (seq entries)
@@ -1807,28 +1725,7 @@
         :environment  (environment project ws-id)
         ;; Whether :reply reaches anyone — a conductor's open escalation counts with a parked agent.
         :replyable?   (replyable? project ws-id)
-        :sessions     (mapv session-facet sessions)})
-     ;; No workstream at this id. For a bare watched-view row the ws-id IS the
-     ;; Notion page-id, so read-ws always misses and there are two live cases:
-     ;;   1. a workstream now covers the page — Start triage minted one under a
-     ;;      FRESH nido ws-id while the URL still names the page-id. Resolve to it,
-     ;;      or the pane stays bare forever after starting a triage.
-     ;;   2. still uncovered — render the bare pane.
-     ;; A genuinely unknown ws-id falls through both and stays nil.
-     ;; find-by-ref-id is O(workstreams), but only runs on a read-ws miss — i.e.
-     ;; only for a bare-row selection, never on the hot path.
-     (let [fct (get (notion-cache/project-page-facts project) ws-id)
-           ;; Held, the coverage the rows keep answers which workstream took the page,
-           ;; without reading every workstream to find it. Never a first build: a render
-           ;; reads this, and a project not held yet is looked up on its records.
-           now (when-let [br (:br fct)]
-                 (if-let [p (held-value project)]
-                   (some-> (or (get (:covered-by p) ws-id) (get (:covered-by p) br)) (#(cws/read-ws project %)))
-                   (cws/find-by-ref-id project br)))]
-       (cond
-         now (workstream project (:id now) selected-seq)
-         fct (bare-pane project ws-id fct)
-         :else nil)))))
+        :sessions     (mapv session-facet sessions)}))))
 
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
@@ -2281,8 +2178,7 @@
    workstream but that one."
   ([project asked] (stall-gates project asked nil))
   ([project asked only]
-   (let [facts (delay (notion-cache/project-page-facts project))
-         ;; The project's open workstreams as the core holds them now: the process's copy of the
+   (let [;; The project's open workstreams as the core holds them now: the process's copy of the
          ;; core re-reads every state that moved, so a stall is never read from a state a moment old.
          open  (into {} (remove (fn [[_ st]] (or (:closed? st) (:discarded? st))))
                      (:states (replica/project project [])))]
@@ -2292,7 +2188,7 @@
                      (when (and (or (nil? only) (= only ws-id))
                                 (not (contains? asked ws-id)) (stall-candidate? {:state st}))
                        (when-let [w (cws/read-ws project ws-id)]
-                         (let [row (with-status project (wsv/workstream-row project w @facts) false
+                         (let [row (with-status project (wsv/workstream-row project w) false
                                                 (wcore/of-state st))]
                            (when (not= :dismissed (:stage row))
                              (some-> (stall-gate project row) (assoc :needs :system-error)))))))))
@@ -2389,7 +2285,7 @@
   [project ws-id row]
   (when-let [row (or row
                      (some->> (cws/read-ws project ws-id)
-                              (#(wsv/workstream-row project % (notion-cache/project-page-facts project)))
+                              (wsv/workstream-row project)
                               (with-status project)))]
     (let [settled? (and (= :settled (:engagement row)) (not (get-in row [:status :stuck])))]
       (when (owes-card? row settled?)
@@ -2510,10 +2406,10 @@
    Carries what the passes answer from, and under :reads everything it was derived from
    (`replica/traced`): every stream of the core at the stamp it read it at — the workstream's own,
    its loop's, its drain's or slices' and any other — and every input outside the core, its
-   sessions' directories and its own page's Notion facts among them. Nothing is listed by hand,
+   sessions' directories among them. Nothing is listed by hand,
    so nothing the row reads can be left out; `replica/moved?` over :reads says when it would
    read otherwise."
-  [project ws-id facts]
+  [project ws-id]
   (let [p (name project)
         [e reads]
         ;; a commit landing during the read moves a stamp past the one first read, and the row
@@ -2524,20 +2420,15 @@
                          (replica/observed [::sessions-dir p ws-id])
                          (cws/read-ws project ws-id))]
     (let [sessions  (cws/sessions project ws-id)
-          row       (with-status project (wsv/workstream-row project w facts))
+          row       (with-status project (wsv/workstream-row project w))
           ;; A stuck run is read apart from the engagement, which reads a closed workstream
           ;; :settled whatever runs on it; a row whose process will not exit is never at rest.
           settled?  (and (= :settled (:engagement row)) (not (get-in row [:status :stuck])))
-          page-id   (:page-id (wsv/notion-ref w))
-          ;; the facts it was handed for its own page, read again by `moved?`
-          _         (replica/saw! [::page-facts p page-id] (get facts page-id))
           gate?     (owes-card? row settled?)
           closed    (cws/closure w)
           ;; Not finished while stuck: a listing refresh reaches the row, so its exit is seen.
           done?     (finished? w closed (:stage row) (get-in row [:status :stuck]))
           e         {:row       row
-                     :page-id   page-id
-                     :covers    (set (remove nil? [page-id (:id (wsv/ledger-ref w))]))
                      :sessions  (set (map :name sessions))
                      :settled?  settled?
                      ;; At rest: only the sweep reaches it — settled history, as the core's
@@ -2562,31 +2453,25 @@
   "`e`, the held row for `ws-id`, as a refresh that reaches it leaves it: recomputed when
    anything it read moved (`replica/moved?`), kept otherwise — so a kept row is what recomputing
    it would answer. nil when the workstream is gone: the core no longer holds it."
-  [project ws-id e facts]
+  [project ws-id e]
   (if (and e (not (replica/moved? (:reads e))))
     e
-    (compute-entry project ws-id facts)))
+    (compute-entry project ws-id)))
 
 (defn- index-project
-  "The selections the passes answer from, over `p`'s entries and the bare rows its page facts
-   leave uncovered: every row in listing order, each band's rows, the gates, and the finished
-   workstreams by session name — so a pass visits only the rows it returns."
+  "The selections the passes answer from, over `p`'s entries: every row in listing order, each
+   band's rows, the gates, and the finished workstreams by session name — so a pass visits only
+   the rows it returns."
   [project p]
   (let [entries (:entries p)
         order   (filterv #(contains? entries %) (:order p))
-        covered (into #{} (mapcat :covers) (vals entries))
-        bare    (into [] (keep (fn [[page-id fct]]
-                                 (when-not (or (contains? covered page-id) (contains? covered (:br fct)))
-                                   (to-spine (wsv/bare-row project page-id fct)))))
-                      (:facts p))
-        rows    (into (mapv #(:row (get entries %)) order) bare)]
+        rows    (mapv #(:row (get entries %)) order)]
     (assoc p
            :order    order
            :rows     rows
            :by-stage (reduce (fn [m r] (if (= :done (:stage r)) m (update m (:stage r) (fnil conj []) r)))
                              {} rows)
            :gates    (inbox-gates project (for [id order :let [e (get entries id)]] [(:row e) (:gate e)]))
-           :covered-by (into {} (for [[id e] entries c (:covers e)] [c id]))
            :finished-by-session (into {} (for [[id e] entries :when (:wind e) s (:workers (:wind e))] [s id])))))
 
 (def ^:private read-seq
@@ -2599,62 +2484,56 @@
 (defn- next-read! [] (.incrementAndGet ^java.util.concurrent.atomic.AtomicLong read-seq))
 
 (defn- read-at
-  "The number of the refresh that last re-read held key `k` of `p` — [:entry id], [:page id] or
-   [:session name] — counting a refresh that re-read every key of its kind (`:facts`, `:live`)
-   as having re-read `k`. 0 for a key no refresh of this process read."
+  "The number of the refresh that last re-read held key `k` of `p` — [:entry id] or
+   [:session name] — counting a refresh that re-read every session's liveness (`:live`) as having
+   re-read `k`. 0 for a key no refresh of this process read."
   [p k]
   (max (get-in p [:read k] 0)
-       (case (first k) :page (get-in p [:read :facts] 0) :session (get-in p [:read :live] 0) 0)))
+       (case (first k) :session (get-in p [:read :live] 0) 0)))
 
 (defn- read-whole
-  "`read`, a held value's read stamps, after a refresh numbered `at` re-read every page's facts,
-   every session's liveness and the rows of `reached`: those stamped `at`, and every
-   per-page and per-session stamp it subsumes dropped, as are the rows no longer held."
+  "`read`, a held value's read stamps, after a refresh numbered `at` re-read every session's
+   liveness and the rows of `reached`: those stamped `at`, and every per-session stamp it
+   subsumes dropped, as are the rows no longer held."
   [read at entries reached]
   (-> (into {} (remove (fn [[k v]] (and (vector? k)
                                         (case (first k)
-                                          (:page :session) (<= v at)
-                                          :entry           (not (contains? entries (second k)))
+                                          :session (<= v at)
+                                          :entry   (not (contains? entries (second k)))
                                           false))))
             read)
-      (assoc :facts at :live at)
+      (assoc :live at)
       (into (map (fn [id] [[:entry id] at])) reached)))
 
 (declare refresh-project*)
 
 (defn- refresh-project
   "`p`, a project's held value (nil for none), refreshed as `mode` says:
-     :list   every row not :at-rest? and the rows whose own page's facts moved, plus a workstream
-             new to the core;
+     :list   every row not :at-rest?, plus a workstream new to the core;
      :sweep  every row.
    Both take the project's membership and every state from one request to the core
    (`cws/over-project`), which every row's fold answers from — so one the core newly holds is
-   reached at once — and the project's page facts as a value."
+   reached at once."
   [project p mode]
   (let [at (next-read!)]
     (cws/over-project project (fn [records] (refresh-project* project p mode (mapv :id records) at)))))
 
 (defn- refresh-project*
   [project p mode order at]
-  (let [;; one read per refresh, shared with every row's page-facts reader (`::page-facts`)
-        facts      (replica/once [::project-page-facts (name project)]
-                                 #(notion-cache/project-page-facts project))
-        live       (live-session-names project)
-        old-facts  (:facts p)
+  (let [live       (live-session-names project)
         reach?     (fn [e]
                      (or (nil? e)
                          (= :sweep mode)
-                         (not (:at-rest? e))
-                         (not= (get facts (:page-id e)) (get old-facts (:page-id e)))))
+                         (not (:at-rest? e))))
         reached    (volatile! [])
         entries    (reduce (fn [m id]
                              (let [e     (get (:entries p) id)
                                    e'    (if (reach? e)
-                                           (do (vswap! reached conj id) (refresh-entry project id e facts))
+                                           (do (vswap! reached conj id) (refresh-entry project id e))
                                            e)]
                                (if e' (assoc m id e') m)))
                            {} order)]
-    (index-project project (assoc p :order order :facts facts :live live
+    (index-project project (assoc p :order order :live live
                                     :entries entries
                                     :read (read-whole (:read p) at entries @reached)))))
 
@@ -2670,49 +2549,31 @@
         (into (reduce disj (or live #{}) names) (filter fresh) names)))))
 
 (defn- refresh-one
-  "`p` with the row for `ws-id` alone refreshed against its own page's facts and its own
-   sessions' liveness — the selection refresh, so a wind-down's stopped sessions leave the
-   winding-down band — each key it re-read stamped (`read-seq`), its own page's facts installed.
-   A workstream not yet held is read and added. A `ws-id` that is a bare row's page-id — what a
-   bare row's acts are made on — refreshes that page's facts and the workstream that covers it
-   now, held or new, so an act that minted or settled it is drawn on it."
+  "`p` with the row for `ws-id` alone refreshed against its own sessions' liveness — the selection
+   refresh, so a wind-down's stopped sessions leave the winding-down band — each key it re-read
+   stamped (`read-seq`). A workstream not yet held is read and added."
   [project p ws-id]
-  (let [at    (next-read!)
-        facts (replica/once [::project-page-facts (name project)]
-                            #(notion-cache/project-page-facts project))
-        e     (get (:entries p) ws-id)
-        page! (fn [p pid]
-                (-> (if-let [[_ f] (find facts pid)] (assoc-in p [:facts pid] f) (update p :facts dissoc pid))
-                    (assoc-in [:read [:page pid]] at)))]
-    (cond
-      (or e (cws/ledger-stamp project ws-id))
-      (let [e'    (refresh-entry project ws-id e (cond-> (:facts p)
-                                                   (:page-id e) (assoc (:page-id e) (get facts (:page-id e)))))
+  (let [at (next-read!)
+        e  (get (:entries p) ws-id)]
+    (if (or e (cws/ledger-stamp project ws-id))
+      (let [e'    (refresh-entry project ws-id e)
             own   (remove nil? [e e'])
-            names (into #{} (mapcat #(concat (:sessions %) (:workers (:wind %)))) own)
-            p'    (reduce page! p (distinct (keep :page-id own)))]
+            names (into #{} (mapcat #(concat (:sessions %) (:workers (:wind %)))) own)]
         (index-project project
-                       (cond-> (assoc p'
+                       (cond-> (assoc p
                                       :live    (with-own-liveness (:live p) #(live-session-names project) own)
                                       :entries (if e' (assoc (:entries p) ws-id e') (dissoc (:entries p) ws-id))
-                                      :read    (into (assoc (:read p') [:entry ws-id] at)
+                                      :read    (into (assoc (:read p) [:entry ws-id] at)
                                                      (map (fn [n] [[:session n] at])) names))
                          (and e' (not (some #{ws-id} (:order p)))) (update :order conj ws-id))))
-
-      (or (contains? facts ws-id) (contains? (:facts p) ws-id))
-      (let [covering (or (get (:covered-by p) ws-id)
-                         (some->> (get-in facts [ws-id :br]) (cws/find-by-ref-id project) :id))
-            p'       (index-project project (page! p ws-id))]
-        (if (and covering (not= covering ws-id)) (refresh-one project p' covering) p'))
-
-      :else p)))
+      p)))
 
 (defn- shown
   "What a render reads of a held value: the rows, the gates, which sessions are live (the
-   winding-down band filters by them), and which workstream covers each page and finished in each
-   session. Its `:version` moves exactly when this does."
+   winding-down band filters by them), and which workstream finished in each session. Its
+   `:version` moves exactly when this does."
   [p]
-  (select-keys p [:rows :gates :live :covered-by :finished-by-session]))
+  (select-keys p [:rows :gates :live :finished-by-session]))
 
 (defn- swap-project!
   "Replace `project`'s held value with `(f project old)` under the project's lock; answers the
@@ -2732,15 +2593,13 @@
             (replica/outside-changed! ::held-version))
           p')))))
 
-(def ^:private snapshot-schema-version 2)
+(def ^:private snapshot-schema-version 3)
 
 (def HeldEntry
   "One held row as the snapshot carries it: the row the board draws, what a refresh compares
    it by, and what the passes answer from."
   [:map
    [:row :map]
-   [:page-id [:maybe :string]]
-   [:covers [:set :string]]
    [:sessions [:set :string]]
    [:settled? :boolean]
    [:at-rest? :boolean]
@@ -2758,7 +2617,6 @@
    [:project :string]
    [:held [:map
            [:order [:vector :string]]
-           [:facts [:maybe :map]]
            [:live [:set :string]]
            [:entries [:map-of :string HeldEntry]]]]])
 
@@ -2780,7 +2638,7 @@
   [project]
   (fs/path (core/nido-root) "cache" (name project) "held-rows.transit.json"))
 
-(def ^:private snapshot-keys [:order :facts :live :entries])
+(def ^:private snapshot-keys [:order :live :entries])
 
 (defn- write-snapshot!
   "Write `p`, `project`'s held value, as its snapshot: the rows as they were last computed.
@@ -2868,8 +2726,7 @@
   refresh-list!
   "The list refresh, for `project` or every registered project: what the feed makes after a
    catch-up and the TUI board makes before it renders; no dashboard render makes it. Reaches
-   every workstream not at rest, the rows whose own page's Notion facts moved and any workstream
-   new to the core, and recomputes the ones where something they read moved. At rest is settled history and finished review-loop
+   every workstream not at rest and any workstream new to the core, and recomputes the ones where something they read moved. At rest is settled history and finished review-loop
    analyses; only the sweep reaches those. A no-op when this process does not hold `project`'s
    rows yet: their first build is the sweep's, and it reads every workstream as it is then.
 
@@ -2890,7 +2747,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
   refresh-selected!
-  "The selection refresh: that workstream's row alone, against its own page's facts; every other
+  "The selection refresh: that workstream's row alone, against its own sessions; every other
    row stays as held. The feed makes one for each workstream a core commit changes, and a
    dashboard POST that acted on a workstream makes one of it; no render does. A no-op when this
    process does not hold `project`'s rows yet: their first build is the sweep's, made on its
@@ -2905,7 +2762,7 @@
    the part as held now: each of `ks` that no refresh re-read after the run's own read
    (`newer?` false) takes the run's value — dropped when the run has none — and each that one
    did keeps `cur`'s, whatever it found. The one rule every part of a sweep's install follows:
-   the rows, the page facts, and each session name's liveness."
+   the rows and each session name's liveness."
   [newer? ks run cur]
   (reduce (fn [m k]
             (if (newer? k)
@@ -2915,8 +2772,8 @@
 
 (defn- sweep-project!
   "The sweep's refresh of `project`, read outside the project's lock so no render waits on it,
-   then installed under it. Whatever a refresh re-read after the run read it — a row, a page's
-   facts, a session's liveness — keeps that refresh's reading (`read-seq`); the run's stands for
+   then installed under it. Whatever a refresh re-read after the run read it — a row or a
+   session's liveness — keeps that refresh's reading (`read-seq`); the run's stands for
    everything else (`install-over`). A project not yet built is built under the lock, as a
    render's first read would."
   [project]
@@ -2937,8 +2794,6 @@
                               pr (assoc cur
                                         :entries (install-over (newer? :entry) (keys (:entries p0))
                                                                (:entries p1) (:entries cur))
-                                        :facts   (install-over (newer? :page) (ks (:facts p1) (:facts cur))
-                                                               (:facts p1) (:facts cur))
                                         :live    (set (keys (install-over (newer? :session)
                                                                           (ks (by-name p1) (by-name cur))
                                                                           (by-name p1) (by-name cur))))
@@ -3095,8 +2950,8 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :any]}
   set-stage!
   "Move a workstream to `target` stage — the single mutation behind the
-   new/promote/done surface verbs. A workstream-less ws-id (e.g. a bare
-   watched-view row) is a no-op: {:decision :no-workstream}. Dispatch:
+   new/promote/done surface verbs. A workstream-less ws-id is a no-op: {:decision
+   :no-workstream}. Dispatch:
      :in-progress → the person's start, opening its unit in the core (`core-resolve!` :promote)
      :done        → close it in the core (`core-resolve!` :done); a drain through lane-drain's
                     close, and a slice is refused, since it is done only by landing
@@ -3127,22 +2982,13 @@
           {:decision :advanced}))
     {:decision :no-workstream}))
 
-(defn- bare-row-br
-  "The BR-#### behind a bare watched-view row, whose synthetic ws-id IS the Notion
-   page-id (workstreams-view/bare-row). nil when the page is not in the project's
-   watched-view cache, or carries no unique-id."
-  [project page-id]
-  (get-in (notion-cache/project-page-facts project) [page-id :br]))
-
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
   dismiss!
   "Take a workstream off the triage radar: settle it :dismissed — which frees its trigger's
    in-flight slot, removes it from the queue and is what makes its ticket read :dismissed, so
    auto-re-triage skips it — then dismiss its ticket, if it has one.
 
-   A workstream-less ws-id is a bare watched-view row: dismissing its ticket mints the workstream
-   that carries the dismissal, and only a page with no BR is a genuine no-op
-   ({:decision :no-workstream}). Returns {:decision :dismissed} otherwise."
+   Returns {:decision :dismissed}, or {:decision :no-workstream} for a workstream-less ws-id."
   [project ws-id]
   (if-let [w (cws/read-ws project ws-id)]
     (do
@@ -3150,9 +2996,7 @@
       (when-let [br (:id (wsv/ledger-ref w))]
         (tickets/dismiss! project br))
       {:decision :dismissed})
-    (if-let [br (bare-row-br project ws-id)]
-      (do (tickets/dismiss! project br) {:decision :dismissed})
-      {:decision :no-workstream})))
+    {:decision :no-workstream}))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
   restore!
@@ -3166,9 +3010,7 @@
    Reopens at :triaging, which names no board stage, so the reopen chooses none and the row's band
    comes from where its ledger places it.
 
-   A ws-id with no workstream is a bare watched-view row's page-id: dismissing one minted the
-   workstream that carries its ticket, so the restore is that workstream's. A page whose ticket no
-   workstream carries has nothing to restore: {:decision :no-workstream}.
+   A ws-id with no workstream has nothing to restore: {:decision :no-workstream}.
 
    A workstream closed :between-phases is refused, {:decision :between-phases}: it was never
    dismissed, and reopening it would start its next phase with no gate asserted. Its ways back
@@ -3180,9 +3022,7 @@
       (do
         (cws/reopen! project ws-id :triaging :person)
         {:decision :restored}))
-    (if-let [covering (some->> (bare-row-br project ws-id) (cws/find-by-ref-id project))]
-      (restore! project (:id covering))
-      {:decision :no-workstream})))
+    {:decision :no-workstream}))
 
 (defn- slack-ref-of
   "The workstream's :slack-message external-ref map, or nil."
@@ -3720,46 +3560,6 @@
   ([project ws-id] (accept! project ws-id nil nil false))
   ([project ws-id {:keys [at-seq answers]}]
    (accept! project ws-id at-seq answers true)))
-
-(defn- triage-trigger
-  "The project's triage trigger: the first in triggers.edn whose :skill is
-   :triage-bug, or nil. On brian that is :triage-new — :smoke-new-reports watches
-   the same Notion view but carries :skill :investigate-bug, so it is never
-   selected. First-wins if a project ever configures two."
-  [project]
-  (->> (triggers/load-for-project project)
-       (filter #(= :triage-bug (:skill %)))
-       first))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
-  start-triage-page!
-  "Start a triage for a bare watched-view row, whose ws-id IS the Notion page-id: the triage
-   that should have run never did, so there is no workstream yet. The page is resolved fresh from
-   Notion, so the payload is what a poll would have emitted, and the fire is opened in the core as
-   intake opens one (`open-fire!`) — past the trigger's filter, breaker, dry run, queue mode and
-   ticket gate, which one deliberate click is. Does network I/O; callers run it off the render
-   thread. Returns {:decision :triaging} | {:decision :no-trigger} | {:decision
-   :already-in-flight} | {:decision :unresolved :error <kw>}."
-  [project ws-id]
-  (if-let [t (triage-trigger project)]
-    (let [ref (resolve-ref project ws-id (notion/keychain-token))]
-      (if (:error ref)
-        {:decision :unresolved :error (:error ref)}
-        ;; The dashboard names the project by its URL segment, a string; the fire mints the
-        ;; page's workstream, whose record holds the project as a keyword.
-        (case (open-fire! {:project (keyword (name project)) :trigger t :payload ref})
-          :opened  {:decision :triaging}
-          :running {:decision :already-in-flight}
-          {:decision :unresolved :error :core-refused})))
-    {:decision :no-trigger}))
-
-
-
-
-
-
-
-
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string]] :map]}
   advance-phase!
@@ -4646,10 +4446,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:? :any]] :map]}
   resolve-gate!
-  "Apply a gate follow-action, dispatching on `action-id`. A workstream-less ws-id
-   (e.g. a bare watched-view row) is a no-op — {:decision :no-workstream} — for
-   every action but :restore, :dismiss and :start-triage, which such a row
-   legitimately offers (see workstream-less-actions).
+  "Apply a gate follow-action, dispatching on `action-id`. A workstream-less ws-id is a no-op —
+   {:decision :no-workstream}.
      :promote -> set-stage! :in-progress   :dismiss -> off-radar (ticket + ws :dismissed)
      :drop    -> close! :dropped            :done    -> set-stage! :done
      :apply   -> apply! the verdict with the answers `payload` carries and record the
@@ -4669,7 +4467,6 @@
    A lettered option, :reply or :answer-questions with no question the core asks, on a workstream
    the ledger holds owed a blocker, records the answer on the ledger (`answer-blocker!`).
      :restore -> restore! (clear ticket status + reopen at :triaging)
-     :start-triage -> start-triage-page! (force-spawn the triage trigger)
 
    `payload` is whatever the click carried besides its id, and what that is
    depends on the action: the reply text for :reply, the evidence for :assert-gate,
@@ -4681,13 +4478,6 @@
   ([project ws-id action-id] (resolve-gate! project ws-id action-id nil))
   ([project ws-id action-id payload]
    (cond
-     ;; Bare-row-capable actions run before the guard (see workstream-less-actions).
-     (contains? workstream-less-actions action-id)
-     (case action-id
-       :restore      (restore! project ws-id)
-       :dismiss      (dismiss! project ws-id)
-       :start-triage (start-triage-page! project ws-id))
-
      (nil? (cws/read-ws project ws-id)) {:decision :no-workstream}
 
      ;; An answer is resolved at the source its card was built from, which the click carries —
@@ -4731,6 +4521,8 @@
                                         {:at-seq payload :answers []}))
        :defer   (apply! project ws-id {:at-seq payload})
        :assert-gate  (advance-phase! project ws-id payload)
+       :restore      (restore! project ws-id)
+       :dismiss      (dismiss! project ws-id)
        (throw (ex-info "Unknown gate action" {:action-id action-id :ws-id ws-id}))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:? [:map [:brief {:optional true} [:maybe :string]]

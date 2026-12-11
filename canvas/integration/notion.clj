@@ -127,10 +127,6 @@
    all. That makes drift possible, which is why the checker below is not optional politeness."
   (Operation load-registry "A project's raw view registry."
     {:signature [:=> [:catn [:project ProjectName]] [:maybe :map]]})
-  (Operation board-views "The views that feed the board."
-    {:signature [:=> [:catn [:project ProjectName]] :any]})
-  (Operation board-poll "How often nido polls the board views on its own behalf."
-    {:signature [:=> [:catn [:project ProjectName]] [:maybe :any]]})
   (Operation resolve-view "The database and filter behind a view keyword."
     {:signature [:=> [:catn [:project ProjectName] [:view-kw :keyword]] [:maybe NotionView]]
      :delegates [load-registry]})

@@ -789,7 +789,6 @@
         :defer   "Applying the routing with every question left open for whoever builds it."
         :dismiss "✓ Dismissed — off your radar. Nothing written to Notion."
         :restore "✓ Restored — back in the triage queue."
-        :start-triage "Starting triage… spawning the agent to investigate."
         :drop    "✓ Dropped — not pursued."
         :done    "✓ Marked done."
         :reply   (str "Resuming the session if one is listening… With nobody listening, your "
@@ -2034,10 +2033,6 @@
    ledger entry — callers gate on :on-latest?. Renders nothing when the stage offers
    no actions.
 
-   Only ever called for a real (non-bare) workstream — bare-pane-body computes its
-   own action set via work/gate-actions directly and calls action-bar itself, so
-   its copy and its buttons read off the same value and can never disagree.
-
    `report` is the workstream's CURRENT report (ws :action-report), NOT the entry
    the viewer has open — the resting pane has nothing open and still acts on the
    workstream as it stands. It reaches gate-actions because a parked :in-progress
@@ -2110,59 +2105,12 @@
     [:div (c/button {"data-on:click" (str "@post('/workstreams/" project "/" ws-id "/findings')")}
                     "File findings & reopen")])])
 
-(defn- bare-pane-body
-  "The pane for a bare watched-view row: a page in a watched Notion view that no
-   nido workstream covers, so there is no ledger, report, session or environment
-   to render. A bare row's :stage can be :triage, :ready, :in-progress, :done —
-   session/notion-stage's range — OR :dismissed, the nido-side veto to-spine
-   folds in ahead of that range (work/bare-pane). Not just :triage, the only
-   stage the board ever offers Start-triage/Dismiss for, and not just :dismissed,
-   the only stage that offers Restore. work/gate-actions is computed ONCE here
-   and threaded to both the copy and the action bar, so the two can never
-   disagree: a stage with no workstream-less action (e.g. bare :ready, whose
-   normal Promote/Drop would only ever no-op — see workstream-less-actions) gets
-   an explicit 'nothing to do' line instead of a card that promises an action no
-   button beneath it can perform, while a stage with a live action set outside
-   Start-triage/Dismiss (:dismissed's [:restore]) gets neither canned line —
-   just the action bar itself.
-
-   Keeps the 3s poll for two reasons: it is what carries :error-msg back from a
-   failed action, and it is what upgrades this pane to the full one once Start
-   triage's workstream exists (work/workstream resolves the page to it)."
-  [{:keys [project ws-id origin label tag stage br-id notion-status error-msg]}]
-  (let [actions       (work/gate-actions stage false origin {:bare? true})
-        start-triage? (some #(= :start-triage (:id %)) actions)]
-    [:div (into {:id "ws-pane"} (live/site 3 (str "/_fragment/workstream/" project "/" ws-id)))
-     [:h1 (state/origin-badge origin) " " label]
-     (when-let [t (or tag br-id)] [:p.pane-tag t])
-     [:p.meta (str/join " · " (keep identity [(name stage)
-                                              (when notion-status
-                                                (str "notion: " notion-status))]))]
-     [:div.card
-      [:strong "No nido workstream yet"]
-      (if (= :triage stage)
-        [:p "This ticket is in the watched Notion view but nido has never triaged it."]
-        [:p (str "Notion has this ticket at " (or notion-status "an unrecorded status")
-                 " — nido never picked it up.")])
-      ;; Gated separately: start-triage? describes the Start-triage/Dismiss buttons
-      ;; specifically, while "nothing to do" must describe the action set as a
-      ;; whole — else a non-empty, non-start-triage set (e.g. :dismissed's
-      ;; [:restore]) reads as "nothing to do" while a live button sits right below.
-      (cond
-        start-triage?    [:p.meta "Start triage spawns the triage agent now. Dismiss takes it off the "
-                           "board without writing anything to Notion."]
-        (empty? actions) [:p.meta "Nothing to do from here — the ticket is tracked in Notion, not nido."]
-        :else            nil)]
-     (when error-msg [:div.action-err "⚠ " error-msg])
-     (ask-bar project ws-id actions nil)]))
-
 (defn ^{:malli/schema [:=> [:cat :map [:? :any]] :any]}
   workstream-pane
   "Read-only ledger pane: header · stage · ledger summary · report · the one
    ENVIRONMENT block (the workstream's `:environment` session — dev-env controls,
-   URL, ports, mem/heap facts), or 'no runnable version yet'. A `:bare?` ws (a
-   watched Notion page with no workstream) renders bare-pane-body instead; a
-   label-less ws renders the empty placeholder. `session-dev-states`
+   URL, ports, mem/heap facts), or 'no runnable version yet'. A label-less ws
+   renders the empty placeholder. `session-dev-states`
    is a map of session-name → {:state … :url :error-msg} (the view does no IO).
    `machine-facts` is a map of session-name → {:pg-port :nrepl-port :app-port
    :repl-rss :pg-rss :heap-max} (also no IO — a projection the caller injects).
@@ -2175,7 +2123,7 @@
    — see pane-fragment), so transient dev-env states (starting…) self-advance
    without the refresh closing whatever the reader has open."
   ([ws session-dev-states] (workstream-pane ws session-dev-states {}))
-  ([{:keys [project ws-id origin stage label tag links ledger report action-report entries selected-seq open-rounds open-stage history? sessions environment on-latest? error-msg bare? br-id notion-status position holds arc doing plan status replyable? gate pending? pause]
+  ([{:keys [project ws-id origin stage label tag links ledger report action-report entries selected-seq open-rounds open-stage history? sessions environment on-latest? error-msg position holds arc doing plan status replyable? gate pending? pause]
      :or {on-latest? true}} session-dev-states machine-facts]
    (let [pos  {:project project :ws-id ws-id :entry selected-seq :rounds open-rounds
                :stage open-stage :history? history?}
@@ -2191,100 +2139,96 @@
       (h/html
        (if-not label
          [:div {:id "ws-pane"} [:p.empty "Select a workstream."]]
-         (if bare?
-           (bare-pane-body {:project project :ws-id ws-id :origin origin :label label :tag tag
-                            :stage stage :br-id br-id :notion-status notion-status
-                            :error-msg error-msg})
-           [:div (into {:id "ws-pane"
-                        ;; Re-run by Datastar whenever a patch changes it: the position moved.
-                        :data-init (pane-location pos)}
-                       (live/site 3 (pane-fragment-url pos)))
-            (pane-heading project ws-id origin label links tag)
-            (links-row links)
+         [:div (into {:id "ws-pane"
+                      ;; Re-run by Datastar whenever a patch changes it: the position moved.
+                      :data-init (pane-location pos)}
+                     (live/site 3 (pane-fragment-url pos)))
+          (pane-heading project ws-id origin label links tag)
+          (links-row links)
 
-            ;; Two sections, and the split is the pane's whole claim: what is
-            ;; TRUE of this workstream, and what HAPPENED to it. They were one
-            ;; stream, so the standing records and the log of every superseded
-            ;; revision of them read as the same kind of thing — which is exactly
-            ;; the confusion the standing records were added to end.
-            [:h2 (state/status-heading position doing status) " " (state/state-mark status doing)]
-            (when-not (= :done stage) (pause-line project ws-id pause))
-            ;; The arc leads. The heading above states where the workstream is;
-            ;; this states how it got there, and it is the one thing on the page
-            ;; that can show the work having been sent back to an earlier stage.
-            (when plan (plan-block plan))
-            (when (seq (:stages arc))
-              (arc-block pos arc entries report in-stage? (state/round-label doing)))
-            (when (seq holds) (holds-block holds))
-            ;; A gate that asks nothing — a stopped conductor, a failed start, a landing — says
-            ;; what it is: what failed and why, or the card's note. Its controls are the action
-            ;; bar's below, never a question card.
-            (when (and gate (not (:ask gate)))
-              (if (:what gate)
-                (error-block gate)
-                (when-let [n (not-empty (str (:note gate)))] [:p.meta.gate-note n])))
-            ;; What waits on the person comes after the context that orients them,
-            ;; and above the log. A card over an Ask owns the gate's error line and every
-            ;; control, so the pane offers neither of its own beside it.
-            (when (:ask gate)
-              (block/render ask/card ws-id
-                            {:project project :ws-id ws-id :ask (:ask gate) :actions (vec (:actions gate))
-                             :pending? (boolean (or (:working? gate) pending?))
-                             :error-msg error-msg :session (:session gate)}
-                            {} gate-router))
-            ;; The actions belong HERE and not under the log, because they act on
-            ;; the workstream as it stands — pane-action-bar reads :action-report,
-            ;; the CURRENT report, never the entry a reader happens to have open.
-            ;; Left below the ledger they read as actions on the thing being read,
-            ;; which is the one thing they are not.
-            (when (and error-msg (or (and gate (not (:ask gate))) (and on-latest? (not gate))))
-              [:div.action-err "⚠ " error-msg])
-            (cond
-              ;; A gate asking nothing offers its own actions — the ones its card was built with.
-              (and gate (not (:ask gate)))
-              (if (or (:working? gate) pending?)
-                [:p.meta (state/gate-standing {:pending? true :needs (:needs gate)})]
-                (pane-action-bar project ws-id origin stage sessions action-report position plan replyable?
-                                 (:needs status) (:actions gate)))
-              (and on-latest? (not gate))
-              (pane-action-bar project ws-id origin stage sessions action-report position plan replyable? (:needs status)))
-            (when (= :done stage) (file-findings-form project ws-id))
+          ;; Two sections, and the split is the pane's whole claim: what is
+          ;; TRUE of this workstream, and what HAPPENED to it. They were one
+          ;; stream, so the standing records and the log of every superseded
+          ;; revision of them read as the same kind of thing — which is exactly
+          ;; the confusion the standing records were added to end.
+          [:h2 (state/status-heading position doing status) " " (state/state-mark status doing)]
+          (when-not (= :done stage) (pause-line project ws-id pause))
+          ;; The arc leads. The heading above states where the workstream is;
+          ;; this states how it got there, and it is the one thing on the page
+          ;; that can show the work having been sent back to an earlier stage.
+          (when plan (plan-block plan))
+          (when (seq (:stages arc))
+            (arc-block pos arc entries report in-stage? (state/round-label doing)))
+          (when (seq holds) (holds-block holds))
+          ;; A gate that asks nothing — a stopped conductor, a failed start, a landing — says
+          ;; what it is: what failed and why, or the card's note. Its controls are the action
+          ;; bar's below, never a question card.
+          (when (and gate (not (:ask gate)))
+            (if (:what gate)
+              (error-block gate)
+              (when-let [n (not-empty (str (:note gate)))] [:p.meta.gate-note n])))
+          ;; What waits on the person comes after the context that orients them,
+          ;; and above the log. A card over an Ask owns the gate's error line and every
+          ;; control, so the pane offers neither of its own beside it.
+          (when (:ask gate)
+            (block/render ask/card ws-id
+                          {:project project :ws-id ws-id :ask (:ask gate) :actions (vec (:actions gate))
+                           :pending? (boolean (or (:working? gate) pending?))
+                           :error-msg error-msg :session (:session gate)}
+                          {} gate-router))
+          ;; The actions belong HERE and not under the log, because they act on
+          ;; the workstream as it stands — pane-action-bar reads :action-report,
+          ;; the CURRENT report, never the entry a reader happens to have open.
+          ;; Left below the ledger they read as actions on the thing being read,
+          ;; which is the one thing they are not.
+          (when (and error-msg (or (and gate (not (:ask gate))) (and on-latest? (not gate))))
+            [:div.action-err "⚠ " error-msg])
+          (cond
+            ;; A gate asking nothing offers its own actions — the ones its card was built with.
+            (and gate (not (:ask gate)))
+            (if (or (:working? gate) pending?)
+              [:p.meta (state/gate-standing {:pending? true :needs (:needs gate)})]
+              (pane-action-bar project ws-id origin stage sessions action-report position plan replyable?
+                               (:needs status) (:actions gate)))
+            (and on-latest? (not gate))
+            (pane-action-bar project ws-id origin stage sessions action-report position plan replyable? (:needs status)))
+          (when (= :done stage) (file-findings-form project ws-id))
 
-            ;; Collapsed by default. The arc above is the reading a driver
-            ;; wants — the raw log is one row per append, which is the ledger's
-            ;; own order rather than the work's, and it is what you open when the
-            ;; arc is not enough rather than what you scroll past to reach it.
-            [:h2 "History"]
-            [:span.hist-head {"data-on:click" (pane-fragment (toggle-history pos))}
-             (if history? "▾" "▸")
-             [:span.hc (str (count entries) " ledger entr"
-                            (if (= 1 (count entries)) "y" "ies"))]
-             (when ledger [:span.hc (str "· " (:report-count ledger) " report(s)")])]
-            (when history?
-              [:div
-               (when ledger
-                 [:div.card [:strong "ledger "] (:key ledger) " · " (some-> ledger :status name)])
-               (when (seq entries) (ledger-index pos entries))])
-            ;; Reached from the raw index rather than from a stage — the arc
-            ;; showed it already when it could.
-            (when (and report (not in-stage?))
-              (report-viewer pos (first (filter #(= (:entry pos) (:seq %)) entries)) report))
+          ;; Collapsed by default. The arc above is the reading a driver
+          ;; wants — the raw log is one row per append, which is the ledger's
+          ;; own order rather than the work's, and it is what you open when the
+          ;; arc is not enough rather than what you scroll past to reach it.
+          [:h2 "History"]
+          [:span.hist-head {"data-on:click" (pane-fragment (toggle-history pos))}
+           (if history? "▾" "▸")
+           [:span.hc (str (count entries) " ledger entr"
+                          (if (= 1 (count entries)) "y" "ies"))]
+           (when ledger [:span.hc (str "· " (:report-count ledger) " report(s)")])]
+          (when history?
+            [:div
+             (when ledger
+               [:div.card [:strong "ledger "] (:key ledger) " · " (some-> ledger :status name)])
+             (when (seq entries) (ledger-index pos entries))])
+          ;; Reached from the raw index rather than from a stage — the arc
+          ;; showed it already when it could.
+          (when (and report (not in-stage?))
+            (report-viewer pos (first (filter #(= (:entry pos) (:seq %)) entries)) report))
 
-            [:h2 "Environment"]
-            (if-let [env-name (:name environment)]
-              (let [dev (get session-dev-states env-name)
-                    {:keys [pg-port nrepl-port app-port repl-rss pg-rss heap-max]}
-                    (get machine-facts env-name)]
-                [:div.card.env
-                 [:div.env-head [:strong env-name] " " (session-dev-cell project ws-id env-name dev)]
-                 (when-let [url (:url dev)]
-                   [:div [:a {:href url :target "_blank"} url]])
-                 [:div.mono (str/join " · " (keep (fn [[l p]] (when p (str l " " p)))
-                                                  [["pg" pg-port] ["repl" nrepl-port] ["app" app-port]]))]
-                 [:div.meta (list (when repl-rss (str "jvm " (process/human-bytes repl-rss) " "))
-                                  (when pg-rss (str "pg " (process/human-bytes pg-rss) " "))
-                                  (when heap-max (str "max " heap-max)))]])
-              [:p.empty "no runnable version yet"])])))))))
+          [:h2 "Environment"]
+          (if-let [env-name (:name environment)]
+            (let [dev (get session-dev-states env-name)
+                  {:keys [pg-port nrepl-port app-port repl-rss pg-rss heap-max]}
+                  (get machine-facts env-name)]
+              [:div.card.env
+               [:div.env-head [:strong env-name] " " (session-dev-cell project ws-id env-name dev)]
+               (when-let [url (:url dev)]
+                 [:div [:a {:href url :target "_blank"} url]])
+               [:div.mono (str/join " · " (keep (fn [[l p]] (when p (str l " " p)))
+                                                [["pg" pg-port] ["repl" nrepl-port] ["app" app-port]]))]
+               [:div.meta (list (when repl-rss (str "jvm " (process/human-bytes repl-rss) " "))
+                                (when pg-rss (str "pg " (process/human-bytes pg-rss) " "))
+                                (when heap-max (str "max " heap-max)))]])
+            [:p.empty "no runnable version yet"])]))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
   pickup-bar

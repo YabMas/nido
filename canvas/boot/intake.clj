@@ -17,7 +17,7 @@
    It reads no external system on a timer: every source is started on deliver! and stopped,
    and polls, where it must, inside its own adapter.
 
-   HIDES which source instances run — for the enabled triggers, the board views, and each project
+   HIDES which source instances run — for the enabled triggers and each project
    whose GitHub or notion-sync config is on — and how a routed envelope becomes core commands and
    Lane consumer calls, how a due retry attempt is dispatched, how a fire its trigger's breaker
    holds back is stored and a person's Fire of one released, and its applied store: the applied
@@ -99,7 +99,7 @@
     {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]})
   (Operation sources-for
     "The source configs intake would start in a home holding the named projects alone, the
-     built-ins and board views included: by default every declared trigger enabled — what moves
+     built-ins included: by default every declared trigger enabled — what moves
      with the group — or, asked for enabled ones only, the sources those projects would start today."
     {:signature [:function
                  [:=> [:catn [:projects [:sequential :keyword]] [:mothership? :boolean]] [:sequential :map]]

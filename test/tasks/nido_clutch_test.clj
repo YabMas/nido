@@ -574,7 +574,7 @@
           (git "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-q" "-m" "base")
           (fs/create-dirs (fs/path h "run-checkouts" "a"))
           (git "worktree" "add" "-q" "--detach" (str (fs/path h "run-checkouts" "a" "r1"))))
-        (put-file! h "projects" "a" "notion-views.edn" (pr-str {:board-views [:review]}))
+        (put-file! h "projects" "a" "notion-views.edn" (pr-str {:database "db"}))
         (put-file! h "coordinator" "sources" "s-a.edn" (pr-str {:source-config {:type :slack-channel :channel "C9" :project :a}}))
         (put-file! h "coordinator" "sources" "s-n.edn" (pr-str {:source-config {:type :drain :project :nido}}))
         (put-file! h "coordinator" "queue" "e-a.edn" (pr-str {:target {:project :a :trigger :t}}))
@@ -657,7 +657,7 @@
               (is (= ["a--s1"] (map :instance-id (:casualties (edn-at x "casualties" "1.edn")))))
               (is (not (fs/exists? (fs/path h "casualties" "1.edn"))))
               (is (= {"nido-slack" "tok" "nido-notion" "ntok"} @stored)
-                  "credentials passed, never on disk — the Notion one for the board view intake polls on its own")
+                  "credentials passed, never on disk — the Notion one for the project that declares Notion views")
               (is (= #{"shared-pg:a" "test-pg:a" "template-pg:a" "a--s1"} (set @ported))))
             (testing "whole files and directories move; the source keeps the rest"
               (doseq [d [["projects" "a"] ["templates" "a"] ["shared" "a"] ["sessions" "a"] ["chats" "a"]

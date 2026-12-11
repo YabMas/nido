@@ -1,12 +1,7 @@
 (ns nido.coordinator.source.notion-cache
-  "Read model over the :notion-view intake-source snapshots. The source poller
-   (sources/notion) persists a per-page {:status :priority :ball-ids :title :br}
-   map under :pages in each source snapshot; this ns parses the Notion Priority
-   select and merges the per-project view snapshots into one page-id → facts
-   lookup the board reads. Read-only; no Notion I/O."
-  (:require
-   [nido.coordinator.source.state :as sstate]
-   [nido.notion.views :as views]))
+  "What the :notion-view source keeps of each page it polls: a per-page
+   {:status :priority :ball-ids :title :br} map under :pages in its snapshot, with
+   the Notion Priority select parsed to a rank. Pure; no Notion I/O.")
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :string]] :int]}
   parse-priority-rank
@@ -41,21 +36,3 @@
    title (or nil), :br the promoted \"ID\" unique_id (e.g. \"BR-4659\", or nil)."
   [pages]
   (into {} (map (fn [p] [(:page-id p) (page-facts p)])) pages))
-
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :map]}
-  project-page-facts
-  "Merge the :pages maps of the project's :notion-view snapshots into one
-   page-id → {:status :priority :ball-ids :title :br} lookup. Restricted to the
-   registry's :board-views when set (else every watched view). Empty map when
-   the project has no matching snapshots."
-  [project]
-  (let [pk    (keyword (name project))
-        board (views/board-views project)]
-    (->> (sstate/list-state-hashes)
-         (keep sstate/read-state)
-         (filter #(and (= :notion-view (:type %))
-                       (= pk (some-> (get-in % [:source-config :project]) name keyword))
-                       (or (nil? board)
-                           (contains? board (get-in % [:source-config :view])))))
-         (map :pages)
-         (reduce merge {}))))

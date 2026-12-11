@@ -63,12 +63,8 @@
   (Operation workstream-row
     "One display row: what the workstream is and where it came from. Where it sits on the board is
      status's answer, added above this."
-    {:signature [:=> [:catn [:project ProjectName] [:ws Workstream] [:facts [:? :any]]] WorkstreamRow]
+    {:signature [:=> [:catn [:project ProjectName] [:ws Workstream]] WorkstreamRow]
      :delegates [label tag last-activity ws-source workstream/sessions]})
-  (Operation bare-row
-    "A display row for a watched Notion page that has no workstream yet — what the board shows
-     before anything local exists."
-    {:signature [:=> [:catn [:project ProjectName] [:page-id :string] [:page :map]] WorkstreamRow]})
   (Operation phase-progress
     "Where a workstream is in its standing design's phase plan — asked apart from the row
      because it reads the design's standing, which only a drawn row needs."

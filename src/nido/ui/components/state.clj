@@ -108,8 +108,8 @@
    pause holds, needs nobody. The category, in needs-words, leads the title, before
    what would move it and the caller's `tip`.
 
-   Renders nothing for a row with no position — a bare watched page, or a band
-   the projection is not computed for."
+   Renders nothing for a row with no position: one in a band the projection is not
+   computed for."
   ([position] (position-chip position nil nil))
   ([position tip] (position-chip position tip nil))
   ([{:keys [at next] :as position} tip needs]

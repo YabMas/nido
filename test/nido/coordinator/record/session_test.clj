@@ -225,16 +225,6 @@
           (is (= :name-held-twice (:reason (ex-data e))))
           (is (= #{(:id ws1) (:id ws2)} (set (:holders (ex-data e))))))))))
 
-(deftest notion-stage-maps-status-to-band
-  (is (= :done        (sess/notion-stage "Done" false)))
-  (is (= :done        (sess/notion-stage "Not Done" true)))
-  (is (= :done        (sess/notion-stage "Review" true)) "Review is done from nido's side")
-  (is (= :in-progress (sess/notion-stage "In progress" false)))
-  (is (= :in-progress (sess/notion-stage "Code Review" false)))
-  (is (= :ready       (sess/notion-stage "Not started" true)) "pre-impl + triaged → ready")
-  (is (= :triage      (sess/notion-stage "Not started" false)) "pre-impl + untriaged → triage")
-  (is (= :triage      (sess/notion-stage nil false)) "no status + untriaged → triage")
-  (is (= :ready       (sess/notion-stage "On Hold" true))))
 
 (def a-facet
   {:session-id "c-1" :bg-id "c-1" :origin :person :driver :nobody :hold nil :pending nil

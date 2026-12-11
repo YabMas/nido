@@ -63,8 +63,8 @@
    [nido.core.domain :as d]
    [nido.core.provision :as provision]
    [nido.github.config :as gh-config]
-   [nido.notion.views :as views]
    [nido.platform.clutch :as clutch]
+   [nido.platform.core :as core]
    [nido.platform.desk :as desk]
    [nido.platform.io :as io]
    [nido.platform.project :as project]
@@ -790,10 +790,9 @@
 (defonce ^:private !sources (atom {}))
 
 (defn- source-configs
-  "The sources to run: every enabled trigger's registered source, each project's board views no
-   trigger polls (their page snapshot is what the board reads), one drain census and, for each
-   project with a checkout, one main watcher per project — a trigger's own before the default — and, for each project whose github.edn names a repo or
-   whose notion-sync is on, its :github or :notion-pages adapter."
+  "The sources to run: every enabled trigger's registered source, one drain census and, for each
+   project with a checkout, one main watcher per project — a trigger's own before the default — and, for each project whose github.edn names a repo, its :github adapter, and for each that
+   works with Notion (notion-views.edn, or notion-sync on), its :notion-pages adapter."
   [triggers-by-project]
   (let [trigger-sources (for [[p ts] triggers-by-project, t ts
                               ;; a reserved source is the clutch's, started once whatever project
@@ -804,16 +803,9 @@
                               :when (and (not= :manual (:type src)) (not (false? (:enabled? t)))
                                          (sources/lookup (:type src)))]
                           src)
-        ;; A view counts as polled only by an instance this host starts — the same sources as
-        ;; `trigger-sources` — so a disabled trigger's view still gets its board poll.
-        polled (into #{} (for [src trigger-sources :when (= :notion-view (:type src))]
-                           [(:project src) (:view src)]))
         configs (distinct
                  (concat
                   trigger-sources
-                  (for [p (keys triggers-by-project), v (sort (views/board-views p))
-                        :when (not (polled [p v]))]
-                    {:type :notion-view :view v :project p :poll (views/board-poll p)})
                   (when (sources/lookup :drain)
                     (for [p (keys triggers-by-project)] {:type :drain :project p :poll "2m"}))
                   (when (sources/lookup :github)
@@ -827,11 +819,14 @@
                     (for [p (keys triggers-by-project)
                           :when (:directory (project/get-project (name p)))]
                       {:type :main :project p :poll "2m"}))
+                  ;; The tickets of a project's own workstreams, followed for every project that
+                  ;; works with Notion: each status a person sets reaches its workstream's records
+                  ;; (notion-sync records it everywhere; it acts on it only where sync is on).
                   (when (sources/lookup :notion-pages)
                     (for [p (keys triggers-by-project)
                           :let [c (try (notion-sync/load-config p)
                                        (catch Throwable t (warn "notion-sync config for " p " — " (ex-message t))))]
-                          :when c]
+                          :when (or c (fs/exists? (core/project-file p "notion-views.edn")))]
                       {:type :notion-pages :project p :poll (or (:poll c) "10m")}))))
         ;; one drain census and one main watcher per project: a trigger's own before the default
         one-per-project #{:drain :main}
@@ -866,7 +861,7 @@
                        [:=> [:cat [:sequential :keyword] :boolean :boolean] [:sequential :map]]]}
   sources-for
   "The source configs intake would start in a home whose registry holds `projects` alone — the
-   mothership's when `mothership?` — over those triggers and the built-ins, board views included.
+   mothership's when `mothership?` — over those triggers and the built-ins.
    By default with every declared trigger enabled: what moves with a project group, and what its
    credentials are for, a trigger switched off today included. With `enabled-only?` a trigger
    switched off stays off: the sources those projects would start today."

@@ -9,7 +9,6 @@
    [nido.coordinator.record.session :as session]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.workstream :as workstream]
-   [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.core.local :as local]
@@ -28,8 +27,7 @@
     (try
       (with-redefs [core/nido-root                    (constantly (str tmp))
                     project/list-projects             (constantly {:p {}})
-                    work/live-session-names           (fn [_] @live)
-                    notion-cache/project-page-facts   (constantly {})]
+                    work/live-session-names           (fn [_] @live)]
         (cstate/ensure-dirs!)
         (try
           (f)
@@ -47,7 +45,6 @@
     (workstream/close! :p id :done)
     id))
 
-(defn- held-entry [id] (get-in @@#'work/model [:projects "p" :entries id]))
 
 (defn- reads-of
   "The workstream ids `f` reads the records of, in order."
@@ -344,28 +341,22 @@
             (is (contains? (set (reads-of #(work/refresh-list! :p))) a)
                 "an outside input it read reads otherwise: read again")))))))
 
-(deftest a-held-row-is-read-again-when-its-sessions-or-its-page-facts-move
+(deftest a-held-row-is-read-again-when-its-sessions-move
   ;; What a row reads outside the core is in its trace like any stream: a session written under
-  ;; the workstream, and its own page's Notion facts.
+  ;; the workstream.
   (let [live (atom #{})]
     (with-store live
       (fn []
         (let [a     (let [w (workstream/create! :p {:external-refs [{:adapter :notion :id "BR-1" :page-id "pg-a"}]})]
                       (session/create! :p (:id w) {:name "a-s" :weight :light :autonomy nil})
-                      (:id w))
-              facts (atom {})]
-          (with-redefs [notion-cache/project-page-facts (fn [_] @facts)]
-            (work/hold! {:sweep? false})
-            (work/grouped :p)
-            (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "nothing moved: kept")
-            (Thread/sleep 15)
-            (.mkdirs (java.io.File. (str (cstate/workstream-dir :p a)) "sessions/s1"))
-            (is (contains? (set (reads-of #(work/refresh-list! :p))) a) "a session written: read again")
-            (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "and kept after")
-            (is (= "pg-a" (:page-id (held-entry a))))
-            (swap! facts assoc "pg-a" {:status "In progress" :title "t"})
-            (is (contains? (set (reads-of #(work/refresh-list! :p))) a) "its page's facts moved: read again")
-            (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "and kept after")))))))
+                      (:id w))]
+          (work/hold! {:sweep? false})
+          (work/grouped :p)
+          (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "nothing moved: kept")
+          (Thread/sleep 15)
+          (.mkdirs (java.io.File. (str (cstate/workstream-dir :p a)) "sessions/s1"))
+          (is (contains? (set (reads-of #(work/refresh-list! :p))) a) "a session written: read again")
+          (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "and kept after"))))))
 
 (deftest a-render-of-the-rows-is-touched-when-a-row-moves-and-no-row-reads-the-rows
   ;; A render reading the held rows notes their version, which every row change moves and

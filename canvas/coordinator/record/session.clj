@@ -27,8 +27,7 @@
 (Module record-session
   "The work episode: minting one and reading it back. Where a workstream stands is not a session's
    to say — status derives it from the ledger, run records and held locks — so nothing here
-   projects one; `notion-stage` is the one pure reading left, the band a watched Notion page with
-   no workstream shows by its live status."
+   projects one."
 
   {:child [Session]}
   (Operation validate
@@ -95,10 +94,6 @@
     "The Claude Code background session a record is about, and who drives it — nil for a
      conversation from before the substrate."
     {:signature [:=> [:catn [:s Session]] [:maybe :map]]})
-  (Operation notion-stage
-    "Board stage for a Notion-driven workstream, from the ticket's live status and whether it
-     has been triaged locally. Pure."
-    {:signature [:=> [:catn [:notion-status :any] [:triaged? :boolean]] :keyword]})
   (Operation workstream-id-for
     "Which workstream holds the session with this name, or nil. A name two workstreams hold is
      refused naming both, never answered with one of them."

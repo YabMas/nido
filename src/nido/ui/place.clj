@@ -21,23 +21,20 @@
 (defn- workstream-subject
   "The selected workstream as a subject: what it is, where it stands, the gate open on it and
    the ledger entry open in its pane. Every part, its project and id included, is the workstream
-   the work plane resolved — a page id in the location reads as the workstream that took the
-   page. nil when there is none nido can read: an id it does not know, or a ticket no workstream
-   covers yet."
+   the work plane resolved. nil when there is none nido can read: an id it does not know."
   [{:keys [selection entry]}]
   (when-let [{:keys [project ws-id]} selection]
     (when-let [ws (work/workstream project ws-id entry)]
-      (when-not (:bare? ws)
-        (let [open (when-let [s (:selected-seq ws)] (some #(when (= s (:seq %)) %) (:entries ws)))]
-          {:kind    :workstream
-           :project (:project ws)
-           :ws-id   (:ws-id ws)
-           :title   (:label ws)
-           :stage   (:stage ws)
-           :gate    (when-let [g (:gate ws)]
-                      {:question (get-in g [:ask :question])
-                       :actions  (vec (keep :label (:actions g)))})
-           :entry   (when open {:seq (:seq open) :kind (:kind open) :title (:title open)})})))))
+      (let [open (when-let [s (:selected-seq ws)] (some #(when (= s (:seq %)) %) (:entries ws)))]
+        {:kind    :workstream
+         :project (:project ws)
+         :ws-id   (:ws-id ws)
+         :title   (:label ws)
+         :stage   (:stage ws)
+         :gate    (when-let [g (:gate ws)]
+                    {:question (get-in g [:ask :question])
+                     :actions  (vec (keep :label (:actions g)))})
+         :entry   (when open {:seq (:seq open) :kind (:kind open) :title (:title open)})}))))
 
 (defn- operations-title [path]
   (case (second (remove str/blank? (str/split path #"/")))

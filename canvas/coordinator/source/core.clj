@@ -330,11 +330,8 @@
     {:signature [:=> [:catn [:filter-map :map] [:event :map]] :boolean]}))
 
 (Module source-notion-cache
-  "A read model over the Notion source's own snapshots.
-
-   The poller already persists what each page looked like; this reads those snapshots so the
-   board can show a page's status without asking Notion again. Reading the source's state rather
-   than re-querying is what keeps a board render off the network."
+  "What the Notion source keeps of each page it polls: the per-page facts its snapshot holds,
+   which its delivery cursor compares from one poll to the next."
   (Operation parse-priority-rank
     "The leading integer of a priority label, for ordering. A label without one sorts last."
     {:signature [:=> [:catn [:s [:maybe :string]]] :int]})
@@ -343,7 +340,4 @@
      people, title, ticket number and the edit time Notion stamped on it."
     {:signature [:=> [:catn [:p :map]] :map] :delegates [parse-priority-rank]})
   (Operation pages-snapshot "The per-page facts a poll observed."
-    {:signature [:=> [:catn [:pages :any]] :map] :delegates [page-facts]})
-  (Operation project-page-facts
-    "Every page fact across a project's Notion sources, merged."
-    {:signature [:=> [:catn [:project ProjectName]] :map]}))
+    {:signature [:=> [:catn [:pages :any]] :map] :delegates [page-facts]}))

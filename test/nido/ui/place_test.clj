@@ -85,14 +85,6 @@
       (is (:known? p))
       (is (nil? (:subject p))))))
 
-(deftest a-ticket-with-no-workstream-is-a-page-with-nothing-open
-  ;; A bare pane says "No nido workstream yet": the place is the known page, and names none.
-  (with-redefs [work/workstream (fn [p w _] {:project p :ws-id w :bare? true :label "Move Licences"
-                                             :stage :intake})]
-    (let [p (place/place (sent-from "/workstreams?sel=brian:pg-bare"))]
-      (is (:known? p))
-      (is (nil? (:subject p)))
-      (is (= ["page · Workstreams"] (map :label (place/references p)))))))
 
 (deftest a-page-with-nothing-open-is-known-and-says-so
   (let [p (place/place (sent-from "/operations/recovery?feed=3"))]

@@ -246,8 +246,6 @@
      several tickets is carried out by giving each its own workstream and concluding that. Never
      starts a drive."
     {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]})
-  (Operation start-triage-page! "Force a triage for a watched row that has no workstream yet."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
   (Operation resolve-gate!
     "Apply a gate follow-action. Position-carrying actions check the ledger has not moved, which
      is what makes two people clicking the same button safe. An action the core answers — an
