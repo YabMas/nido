@@ -18,7 +18,7 @@
    from that file, or, for a postmaster nido found running with no such file, from what PostgreSQL
    applied: the max_connections postgresql.auto.conf sets, else the one the cluster's own
    postgresql.conf sets, else PostgreSQL's stock 100."
-  {:evidence "round" :reads [session-shared-pg ensure-up!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-shared-pg :reads [session-shared-pg ensure-up!] :kind "guarantee" :source "judged"})
 
 (Claim no-restart-to-apply
   "nido never stops or restarts a serving shared cluster to apply a changed :max-connections; a

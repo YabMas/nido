@@ -9,8 +9,8 @@
             [canvas.coordinator.lane.notion-sync :refer [lane-notion-sync]]
             [canvas.coordinator.record.records :refer [record-records]]
             [canvas.coordinator.record.session :refer [record-session]]
-            [canvas.coordinator.record.standing :refer [open-findings]]
-            [canvas.coordinator.record.tickets :refer [status-of]]
+            [canvas.coordinator.record.standing :refer [record-standing open-findings]]
+            [canvas.coordinator.record.tickets :refer [record-tickets status-of]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.view.activity :as activity]
@@ -23,7 +23,7 @@
 
 (Claim owed-by-from-mode
   "Owed-by is read off the mode of the next move status names, the action of's answer carries as :next, and off nothing else: :person when that move runs in :human mode — :published among the positions owing one, whose next move is landing — :machine for :mechanical, :agent for :authoring or :working-copy, :nobody when the position is terminal and no move is owed."
-  {:evidence "round" :owner status :reads [status] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lane-pipeline :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim answers-are-recorded
   "An open workstream holding any blocker that no answer entry names is placed at :blocked, ahead of open findings and every arc position, and only closure outranks it; the question it waits on is the newest such blocker. Each blocker is cleared by an answer entry naming its seq and by nothing else: not a later entry of any kind, and not an answer naming another blocker — so answering a newer halt leaves an older unanswered one still holding the workstream at :blocked."
@@ -43,7 +43,7 @@
 
 (Claim findings-from-ledger
   "Open findings are the items of the newest findings entry of the current generation's span that no later resolution entry names, answered by record-standing at the record-status level; the position and the board's count both ask it and compute neither themselves."
-  {:evidence "round" :owner open-findings :reads [open-findings] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-standing :reads [open-findings] :kind "guarantee" :source "judged"})
 
 (Claim no-stored-status
   "No mutable record holds a value status derives: a session has no autonomy phase, a workstream no stored :stage, findings tracker or :closed, and a ticket no :status; close, reopen, a person's choice of stage, and a ticket's acceptance or dismissal are entries. The one fact the stored :stage carried that status does not derive — that a one-off was born disposable — is the :scratch entry its birth appends, so retiring the field loses no answer the record gave."
@@ -59,7 +59,7 @@
 
 (Claim ticket-status-derived
   "A ticket's triage status is derived, never stored: status-of reads the workstream carrying it — dismissed while a dismissal stands; planning while a plan run is open or a choice to put it in progress holds; implementing once it is closed otherwise or records work past its triage; triaged once a person accepted its newest verdict, or the ticket as reported; investigating while an investigating run is open; awaiting input while a verdict waits — and nil otherwise, which is what makes it re-triable. A reopen that undoes a dismissal sets aside everything recorded before it."
-  {:evidence "round" :owner status-of :reads [status-of] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-tickets :reads [status-of] :kind "guarantee" :source "judged"})
 
 (Claim board-stage-from-records
   "A non-bare board row's needs-you, the category it needs the person in, engagement, live and what is underway are fields of one activity, `of` over the row's one observation. A row whose ledger closure settles it — any outcome but :between-phases — or that the core closed has needs-you off and engagement :settled; on any other non-bare row needs-you is whether that activity names a category the person is needed in — an ask, a landing or a system error — and engagement is read off that same activity."

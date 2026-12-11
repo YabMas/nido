@@ -14,7 +14,7 @@
    is absent from main@origin as admitted — the main@origin commit pinned when that tree was
    examined — or differs from that commit's file at the same path; such a refresh is refused
    before the checkout's files change, and the checkout keeps the files it had."
-  {:evidence "round" :reads [session-engine start-session! sync-runtime!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-engine :reads [session-engine start-session! sync-runtime!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-routed-like-conflict
   "The migration refusal carries :refused :migration-on-shared-db. A cold start throws it before
@@ -22,7 +22,7 @@
    throws it before the joining member is recorded on the runtime and before any service is
    stopped; sync-runtime! throws it to its caller. A member's departure logs it as a warning and
    keeps the checkout unchanged."
-  {:evidence "round" :reads [session-engine start-session! sync-runtime!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-engine :reads [session-engine start-session! sync-runtime!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-says-how-to-isolate
   "The refusal's message names every offending migration path and the runtime's sessions, gives

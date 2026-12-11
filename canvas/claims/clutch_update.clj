@@ -17,15 +17,15 @@
 
 (Claim release-knows-its-base
   "A release installed from a jj checkout records, at install, the newest commit of origin's main its tree contains, as the checkout then knew main@origin; release-base answers that commit, and nil for a release that recorded none."
-  {:evidence "round" :reads [release/install-release! release/release-base] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner release/core-release :reads [release/install-release! release/release-base] :kind "guarantee" :source "judged"})
 
 (Claim standing-is-derived
   "standing derives the current clutch's ReleaseStanding when asked and stores none of it. It reads the release, the base it records, the checkout it records as its source and main@origin there, in that order; at the first it cannot read it answers unreadable naming that part and why (with the release when it was read), never a count. Otherwise behind is the number of commits in base..main@origin, counted by jj in that checkout, and the reading is fresh only when that checkout last fetched origin successfully within ten minutes, so 0 means current only while fresh. When no fetch of origin in that checkout was started within the last ten minutes, whether or not it succeeded, it starts one in the background and answers without waiting for it."
-  {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner control-release/control-release :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim release-card-and-page
   "The Operations home shows a nido release card — current only for a fresh reading 0 behind [standing-is-derived], otherwise N behind main, as of when origin was last fetched while the reading is not fresh, or could not be read — linking to /operations/release, whose fragment shows the release, its base, origin's main and when it was fetched, the newest update's outcome, and the Update action only while the release is behind and no update runs."
-  {:evidence "round" :reads [surface/operations-home-cards surface/release-page surface/release-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner surface/ui-views :reads [surface/operations-home-cards surface/release-page surface/release-fragment] :kind "guarantee" :source "judged"})
 
 (Claim update-only-when-the-person-asks
   "update! is called only from ui-server's POST /operations/release/update, the route the Update action sends; no landing, daemon or intake pass, trigger or timer calls update! or runs bb nido:core:update."

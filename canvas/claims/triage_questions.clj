@@ -7,20 +7,20 @@
             [canvas.coordinator.record.tickets :refer [complete!]]
             [canvas.coordinator.report :refer [accepted-answers blocker-parts coordinator-report parse-event triage-questions validate-event]]
             [canvas.coordinator.report.ask :refer [Ask ask report-ask]]
-            [canvas.coordinator.work :refer [apply! gate-actions gates resolve-gate! workstream]]
+            [canvas.coordinator.work :refer [coordinator-work apply! gate-actions gates resolve-gate! workstream]]
             [canvas.ui.surface :refer [needs-fragment ui-components-ask ui-server workstream-pane]]))
 
 (Claim questions-write-shape
   "The write contract for :triage accepts :questions, each a :question, a :context, an :after, one to authoring-branch-cap :directions and an optional :recommendation, which a triager gives only when it genuinely holds a view on which fix is right. It refuses a new report carrying :directions; a report with no questions writes :questions []."
-  {:evidence "test" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
 
 (Claim legacy-reads-as-one-question
   "report/triage-questions returns a report's questions in either era. A stored report with non-empty :directions is one question with no words of its own and those directions; one with none is no question. The Ask, the gate's actions, the accept, the report's markdown and the gate pane's triage record card read a report's questions only through it."
-  {:evidence "test" :reads [triage-questions parse-event] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-report :reads [triage-questions parse-event] :kind "guarantee" :source "judged"})
 
 (Claim blocker-parts-required
   "The write contract refuses a new :blocker whose :needs is not one line of at most 240 characters ending in '?', whose :summary is blank or the escalation headline, or which has no :after; :recommendation is optional. The refusal's message names the missing or malformed parts and says where each belongs, as the prose-options refusal does, and carries no schema dump."
-  {:evidence "test" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
 
 (Claim legacy-blocker-is-body-text
   "report/blocker-parts reads a blocker in either era as {:question :context :recommendation? :after?}. A stored blocker with :after gives its :needs as the question. One without is legacy: its question is the fixed line 'This work is waiting on your answer.' and its :needs leads the context. A :summary that only says where the blocker came from — the escalation headline, or one starting 'Raised by the workstream's conductor' — is dropped from the context."
@@ -28,7 +28,7 @@
 
 (Claim ask-is-typed
   "An Ask is {:kind :question :questions :answer-does} plus optional :submit, :goal and :note. :question is its one-line headline. Each question is {:question :context [strings] :options} with an optional :recommendation and :after. Each option is letter, label, summary, an optional consequence and recommended?, and an optional :action. An Ask answers in one mode: without :submit, every option carries an :action and answers by itself; with :submit, no option carries one, there is at least one option, and :submit names the gate action that sends the choices. `ask` constructs no other Ask, and none whose :action or :submit names an action the gate does not offer."
-  {:evidence "test" :reads [Ask ask] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner report-ask :reads [Ask ask] :kind "guarantee" :source "judged"})
 
 (Claim answer-is-its-button
   "On a card that is not pending, each Ask option carrying an :action is the one button that gives it, labelled as the option, beside its summary and consequence. When the Ask has no :submit, the recommended option is the primary button. Every other action the gate offers is a row of its control beside the Ask's :does for it, so the reply says whom it reaches and the evidence what it opens. No option action is rendered as a button anywhere else. A pending card renders no control for any action: it shows its options without buttons and the working message in place of every other row."
@@ -48,7 +48,7 @@
 
 (Claim no-letter-actions
   "A triage gate with at least one question offers Accept (:apply, the one primary), Defer decision (:defer) and Dismiss, plus Reply when parked. With none it offers Apply and Dismiss. No gate offers a :direction-<letter> action, and resolve-gate! knows none."
-  {:evidence "test" :reads [gate-actions resolve-gate!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-work :reads [gate-actions resolve-gate!] :kind "guarantee" :source "judged"})
 
 (Claim accept-once-checked
   "A gate Accept carries the :seq it was rendered at and one letter or blank per question. apply! writes nothing and answers :triage-stale unless the :seq names the report the gate answers, no acceptance of that report already stands, the answer count equals that report's question count, and each letter names a direction of its question. Defer accepts with every question left open. A choice made before Accept stays page state and reaches no record."
@@ -60,7 +60,7 @@
 
 (Claim effort-is-largest
   "The Notion Effort an accept writes is the largest concrete effort (XS < S < M < L < XL) among the chosen directions. When every chosen direction defers its size, no Effort is written and the deferred-size note is added. When none is chosen, the report's own effort is used. When the chosen efforts differ, the callout says the effort is the largest of the chosen fixes and lists their sizes, naming no branch."
-  {:evidence "test" :owner apply! :reads [apply!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-work :reads [apply!] :kind "guarantee" :source "judged"})
 
 (Claim card-is-self-contained
   "nido.ui.components.ask/card is a block registration rendered over props {:project :ws-id :ask :actions :pending? :error-msg :session}, the context and the page's router. It renders every control the Ask's gate offers — the questions with their choices, Previous/Next, and each action the gate offers beside the Ask's :does for it — and reads nothing but its props, context and router: no orientation band, no :holding, no position or doing line. Every POST it renders goes to the path the router builds; the card adds only the reading position, as ?entry=<seq>, for an action descriptor that carries :seq."
@@ -80,11 +80,11 @@
 
 (Claim skill-splits-defects
   "The triage-bug skill's report template writes :questions. It tells the agent to write one question per independent defect, each with its question, context and after and a recommendation only when it genuinely holds one; to list within a question only alternatives that exclude one another; and that a question may carry a single direction."
-  {:evidence "round" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
 
 (Claim continue-ticket-reads-answers
   "The continue-ticket skill's stage table has a :triage-accepted row. It tells the implementing session to read the acceptance's answers and the report it cites, to proceed on every chosen direction as a decision already made, and to settle each question left open in its own design."
-  {:evidence "round" :owner accepted-answers :reads [accepted-answers] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-report :reads [accepted-answers] :kind "guarantee" :source "judged"})
 
 (Claim principles-say-questions
   "docs/reference/ui-principles.md §1 makes the question line the focal point by place and weight rather than by being the largest text. §2 states the type scale as four steps, the question at the titles' step. §4 says an Ask of several questions is answered in one card, a question at a time, each answer a choice within its question, with the one submitting action as the primary button."

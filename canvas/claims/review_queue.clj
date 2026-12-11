@@ -7,7 +7,7 @@
             [canvas.coordinator.control :refer [fire!]]
             [canvas.coordinator.source.core :refer [source-queue]]
             [canvas.coordinator.source.review-queue-nightly :refer [due-day poll-once!]]
-            [canvas.coordinator.work :refer [begin-review-apply! decide-review-item! review-queues]]
+            [canvas.coordinator.work :refer [coordinator-work begin-review-apply! decide-review-item! review-queues]]
             [canvas.ui.surface :refer [handle-request review-queue-fragment]]))
 
 (Claim review-apply-fires-once-on-frozen-decisions
@@ -24,7 +24,7 @@
 
 (Claim grooming-writes-approved-priority
   "A grooming's plan proposes at most one :priority item per ticket, naming one of brian's six Priority options, above or below the ticket's current Priority, with its reason; sorting the Review view by Priority is a numbered item too. The grooming's apply leg sets a ticket's Priority to exactly the option an approved :priority item names, refusing none for being a lowering, and writes no Priority and no view sort that is not a numbered item recorded :approved — decided by a person through decide-review-item!, or for a nightly grooming by the nightly source."
-  {:evidence "round" :owner decide-review-item! :reads [decide-review-item!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [decide-review-item!] :kind "guarantee" :source "judged"})
 
 (Claim nightly-plan-once-a-day
   "The nightly source queues a project's plan trigger at most once per calendar day in its zone — the configured :zone, or the daemon's system default zone when none is configured — on its first poll at or after :at that day, under a key naming the project and that day; a daemon down at :at queues it on its first poll later the same day, and none before :at. brian's :review-queue trigger declares this source with :at \"00:00\"."

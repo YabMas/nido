@@ -13,7 +13,7 @@
 
 (Claim one-door-for-image-bytes
   "parse-image is the only place bytes a browser uploads become an Image: it decides the media type from the bytes' signature, accepts only PNG, JPEG, GIF and WebP up to 5 MB decoded, and answers either an Image or a refusal naming why. The images a host hands send! are Images parse-image made."
-  {:evidence "round" :reads [parse-image ui-chat-host] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-chat-host :reads [parse-image ui-chat-host] :kind "guarantee" :source "judged"})
 
 (Claim staged-images-belong-to-the-conversation
   "A host's staged images are held per path prefix beside its streams, not in any page: every panel showing the conversation shows the same staged images, a stage or unstage reaches all of them, and a send takes and clears exactly the images staged when it was accepted."
@@ -29,7 +29,7 @@
 
 (Claim transcript-holds-a-message-s-images
   "A :user item carries :images, a vector of Images in order, empty when it has none. Folding the local :user event sets it to the images the message was sent with. Folding a replayed user_message_chunk whose content is of type image appends an Image of that chunk's data and media type to the user item a text chunk with the same messageId would join, starting a user item when there is none; that image does not pass through parse-image. The transcript writes no image to disk."
-  {:evidence "round" :reads [acp-transcript Item] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner acp-transcript :reads [acp-transcript Item] :kind "guarantee" :source "judged"})
 
 (Claim log-stays-text-sized
   "The panel never inlines image bytes in markup: a transcript image and a staged image's chip are each an <img> whose src is the host's image route by digest, and the host answers that route from the transcript or its staged images with the image's media type and an immutable cache header. A stream's opening log therefore grows with the number of images, not their size."

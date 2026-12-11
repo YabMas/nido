@@ -164,6 +164,7 @@
 
    gather is where untrusted shape becomes trusted; model is a pure function of what it read;
    the task and the dashboard render what model answers and compute nothing of their own."
+  {:child [SpendFigure Stage Role WorkRole SpendOwner Unreadable TokenKind Span SpendInput FlowSnapshot JobFigures SpendTokens WallClock SpendSide SpendModel]}
   (Operation gather
     "Read the AccountingRows that ended in a window through record-accounting, parsing each into
      the model's input and listing, with its source and why, what could not be read or parsed."

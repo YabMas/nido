@@ -8,7 +8,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.boot.intake :refer [boot-intake]]
-            [canvas.coordinator.lane.drain :refer [close! coordinator-brief propose! wakes!]]
+            [canvas.coordinator.lane.drain :refer [lane-drain close! coordinator-brief propose! wakes!]]
             [canvas.coordinator.record.drain :refer [record-drain]]
             [canvas.coordinator.work :refer [drain-act! drain-wakes!]]
             [canvas.core.buffer :refer [brief conductor-spec-fn core-buffer person-input? wake-owed?]]
@@ -29,7 +29,7 @@
 
 (Claim landing-turn-marked
   "A unit turn that ends other than completed while its workstream holds the :merge grant and its unit has not merged is marked in state as having ended under the grant, by whichever fold ends it — :turn-ended, :operator-ask-raised cancelling a concerned unit's running turns, or :unit-held cancelling a held unit's active turn — and no other unit turn is; whether a turn was a failed landing is read off that mark, never inferred later from the grants state holds then."
-  {:evidence "round" :owner evolve :reads [evolve] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [evolve] :kind "guarantee" :source "judged"})
 
 (Claim wakes-posted-as-keyed-chat
   "A drain wake reaches the core as a :post-notice command whose notice id is the event's key, sent through the drain-core map. The core keeps every notice id posted to a workstream in its state's :notices for the workstream's life, refuses a :post-notice whose id :notices already holds, and folds a notice into :notices and into an inbox item of kind :notice, which is not a person's input, and never into :chat. The notice carries the event, not the coordinator brief. lane-drain reads :notices through the drain-core map's state read, and counts an event posted when its key is in :notices or is the id of a chat message posted as a wake before notices existed."
@@ -41,7 +41,7 @@
 
 (Claim brief-states-runnable-levers
   "The coordinator brief prints each lever as `bb --config ~/Code/nido/bb.edn nido:drain:…`, which resolves from the core's workstream directory; it says that what is the person's to decide is asked of the person, leaving how an ask is made to the Rules its turn is told beside it, and says nothing about which tools the turn may act through; it states a failed landing among its wakes."
-  {:evidence "round" :owner coordinator-brief :reads [coordinator-brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lane-drain :reads [coordinator-brief] :kind "guarantee" :source "judged"})
 
 (Claim escalations-read-through-record-drain
   "The coordinator brief reads a drain's open escalations through a record-drain reading, not off the ledger's :blocker and :blocker-answered entries itself."
@@ -53,7 +53,7 @@
 
 (Claim slice-landing-heard-by-slice
   "A slice lands by a :merge grant on the slice's own workstream — the person's, or nido's on an autonomous drain — whose conductor directs the landing; the drain's conductor hears of that landing's outcome as a notice — once for the slice when it lands, once for each of its unit turns [landing-turn-marked] marks, and once for each refused :landing step of it [landing-refusal-marked] marks."
-  {:evidence "round" :owner wakes! :reads [wakes!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lane-drain :reads [wakes!] :kind "guarantee" :source "judged"})
 
 (Claim core-carries-conduct-duties
   "Of the deleted conduct pass's duties, the drain coordinator's start is carried by the charter notice; answers! by the core's asks, whose answers reach the conductor as inbox items; reseat! by core-provision re-provisioning a unit's session; and of stops!'s, answer-moot! by the conductor's withdraw_operator_ask, dialogs! by the executor's hook-held ask, and dead-turns! by the core's take-back at start of the turns recorded running, heard as each turn's end. Two stay with no counterpart, deliberately: close-unanswered!'s re-offer and escalation of a hand-back a completed turn heard without deciding, and stops!'s stall hand-back of work idle after a turn end — the core runs a conductor only for something in its inbox."
@@ -61,4 +61,4 @@
 
 (Claim only-observed-events-wake
   "A notice wakes a conductor as any inbox item does, under the cap on turns hearing no person's input; a drain conductor turn is never owed to anything but an item in its inbox."
-  {:evidence "round" :reads [wake-owed? person-input?] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-buffer :reads [wake-owed? person-input?] :kind "guarantee" :source "judged"})

@@ -15,11 +15,11 @@
 
 (Claim a-start-takes-only-an-offered-role
   "Every start reads its role one way, on New chat (/_chat/new) and on the empty panel's first message (/_chat/new/send) alike: ?role= when the request carries it, else the posted choice, else none, which is the operator. A request the start paths already turn away — a first message with neither words nor staged images, or a body the panel's decoder refuses — starts nothing, as today. Any other start appends a started entry in its role exactly when the role is among those the panel offers at the anchor it starts at, and starts nothing otherwise. So UI specialist starts where nido lands, Operator (or no role) starts in every clutch, and Explorer starts where a place shows one project. A role=ui posted where UI specialist is not offered, or an Explorer where no one project is shown, starts nothing."
-  {:evidence "round" :reads [ui-side-chat handle!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [ui-side-chat handle!] :kind "guarantee" :source "judged"})
 
 (Claim refused-start-redraws-and-logs
   "A start refused because its role is not offered answers as a refused start does today, with the panel redrawn for the place the request names and no chat added, and writes one line to the dashboard's error log naming the role refused and the clutch it was refused in."
-  {:evidence "round" :reads [ui-side-chat handle!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [ui-side-chat handle!] :kind "guarantee" :source "judged"})
 
 (Claim started-ui-chats-unchanged
   "Whether UI specialist is offered decides only whether one starts: a UI specialist chat whose started entry already names :ui is listed, sent to, published from and closed as before, whichever clutch the dashboard serves."

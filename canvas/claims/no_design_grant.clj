@@ -10,12 +10,12 @@
             [canvas.coordinator.lane.reentry :refer [lane-reentry]]
             [canvas.coordinator.record.standing :refer [of-design]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
-            [canvas.tasks.nido-design :as nido-design]
-            [canvas.tasks.nido-land :as nido-land]
-            [canvas.tasks.nido-test :as nido-test]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.report.ask :refer [ask]]
-            [canvas.coordinator.work :refer [coordinator-work]]))
+            [canvas.coordinator.work :refer [coordinator-work]]
+            [canvas.tasks.nido-design :as nido-design]
+            [canvas.tasks.nido-land :as nido-land]
+            [canvas.tasks.nido-test :as nido-test]))
 
 (Claim no-grant-is-written
   "The ledger refuses every new :design-approved append, and no verb, gate action or round offers to write one; nor does any verb's output or way-out — nido:land:check, nido:review:design and nido:attach among them — or any skill's text tell a person to approve, accept or grant a design, or name bb nido:design:approve."

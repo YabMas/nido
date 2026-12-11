@@ -7,7 +7,7 @@
             [canvas.core.domain :refer [code-held core-domain decide]]
             [canvas.core.executor-claude :refer [executor-claude]]
             [canvas.core.provision :refer [core-provision]]
-            [canvas.design.check :refer [design-check elements]]))
+            [canvas.design.check :refer [design-check]]))
 
 (Claim load-error-names-its-cause
   "When a listing fails because a canvas namespace does not load, the error design-check hands its caller names the namespace and form that does not load (for a duplicate, that the module authors two instances of one name), not only the first namespace whose load failed."

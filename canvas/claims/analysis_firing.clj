@@ -8,7 +8,7 @@
             [canvas.boot.intake :refer [dispatch-claims!]]
             [canvas.coordinator.source.core :refer [source-queue]]
             [canvas.review.core :refer [enqueue! worth-analysing?]]
-            [canvas.tasks.nido-review :refer [analysis-backfill*]]))
+            [canvas.tasks.nido-review :refer [nido-review analysis-backfill*]]))
 
 (Claim a-fire-outlives-an-unreachable-core
   "An analysis envelope a dispatch pass claims while the core is unreachable stays claimed, and every later pass dispatches it again until a dispatch of it returns, when it is retired, whether or not that dispatch started a run; every dispatch of it carries the one identity the queue gave it, so once the core admits a run of it, it has started exactly one analysis run, and a dispatch whose answer was lost after the core admitted the run is answered with that run rather than starting another. Nothing is put back into the queue for it."
@@ -20,4 +20,4 @@
 
 (Claim backfill-accounts-for-every-loop
   "For every loop it considered, the backfill prints one line saying it is analysed, naming the run, archived holder or workstream ledger that holds its :review-analysis record; in flight, naming the open analysis run of it, the key its backfill fire is still pending or claimed under, the identity of an analysis envelope of it still pending or claimed in the queue, the identity of a fire of it a breaker holds for a person, that it terminated less than ten minutes before the invocation began, or, for a loop this invocation fired, the key it fired under; skipped, with one reason from a closed set — the core holds no report of it, the worth-analysing? clause that refused it, two backfill runs ended without a record, naming each run and how it ended, or its fire retired without becoming an analysis run, naming the key; or, in a dry run, that it would fire, naming the key it would fire under. A loop's line is the first of these that is true of it: analysed; in flight naming its open analysis run, else its pending or claimed backfill key, else a pending or claimed analysis envelope of it, else a held fire of it, else its recent termination; skipped; fired, or would fire. So no loop with an envelope still pending or claimed reads as skipped, and one held analysed reads as analysed whatever still waits, since an envelope dispatched again is answered by the run its identity started. The account appended to this workstream as its backfill and skip record is printed by an invocation that is not a dry run, and every line of it says analysed or skipped."
-  {:evidence "round" :owner analysis-backfill* :reads [analysis-backfill*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-review :reads [analysis-backfill*] :kind "guarantee" :source "judged"})

@@ -20,7 +20,7 @@
 
 (Claim structure-three-tabs
   "The Structure slice draws exactly three tabs through the house tabs control, in this order: Explore (/structure), Establish (/structure/establish) and Drain (/structure/drains). The declared-design explorer is the Explore tab's body; the drains index and every drain's page are under Drain."
-  {:evidence "round" :reads [ui-views structure-page establish-page drains-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-views :reads [ui-views structure-page establish-page drains-page] :kind "guarantee" :source "judged"})
 
 (Claim explorer-reads-main-only
   "An explorer side chat names, in its started entry, the project focused where it was started. Its agent runs in a read-only copy of that project's main that session-snapshot makes for that chat alone and deletes when the chat closes, a copy holding no repository, workspace or link into one; it is denied Bash and every file-editing tool on top of the deny list every chat has, so it can read the project's code and change nothing; it is not confined to the copy, and reads any path named outright; and it is told the Explore guideline."

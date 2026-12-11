@@ -14,7 +14,7 @@
 
 (Claim role-fixed-at-start
   "A side chat's role is operator or ui, chosen by the person when the chat starts — by New chat, or by the first message written in the empty panel — and written in its started AnchorEntry; a started entry that names no role is an operator. No later entry names a role, so a chat's role never changes."
-  {:evidence "round" :reads [AnchorEntry ui-side-chat] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [AnchorEntry ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim role-decides-the-agent
   "A side chat's role alone decides its conversation: an operator is told the operator's instructions and runs in the nido operator session's home; a ui chat is told the UI specialist's instructions — change nido's dashboard code in its worktree, following the UI principles — and runs, with no :dir, in its own session's worktree. Every side chat of either role is a session-chat conversation, started under session-chat's one deny list."

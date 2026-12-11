@@ -5,25 +5,25 @@
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.session.chat :refer [session-change onto-main!]]
-            [canvas.tasks.nido-land :refer [gate! land]]
+            [canvas.tasks.nido-land :refer [nido-land gate! land]]
             [canvas.ui.chat-host :refer [ui-chat-host]]
             [canvas.ui.catalog-chat :refer [ui-catalog-chat]]))
 
 (Claim landing-names-its-revision
   "A landing lands one revision fixed when it starts — named by its caller, or the cwd's tip read once. Its tests run over that revision's arc duplicated onto origin's main, less each copy main's content empties, in a jj workspace the gate creates for the landing and forgets after it; when no copy is left the gate refuses, as there is nothing to land. The gate runs bb nido:test and bb nido:land:check each as a process in that workspace, so each runs the code and reads the files of that tree; the check takes its workstream from the landing's cwd. The landing's own code is what bb loads from the cwd's tree when bb nido:land starts, before it prints its first `land ·` line. Nothing written to any worktree after the start reaches the tested tree, the checking code, the checked files or the pushed commit, and nothing written after that first line reaches the landing's own code."
-  {:evidence "round" :reads [gate! land] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-land :reads [gate! land] :kind "guarantee" :source "judged"})
 
 (Claim landing-rewrites-only-its-own
   "The gate rewrites commits outside its own workspace in two ways, each leaving the cwd's workspace current: the snapshot jj records of the cwd's working copy when the gate runs jj there, and, for a landing its caller named no revision for, bringing the cwd onto origin's main once origin's main has taken the push — a rebase of the cwd's arc onto it that drops each commit main's content empties, so a later landing from that cwd does not carry again what this one landed; a rebase that conflicts stays in the cwd with its conflicts, and the gate names the paths. A landing told its revision, as Publish is, leaves the cwd's commits where they were. It undoes a conflicting duplicate by abandoning the commits it made. No step of a landing runs `jj op restore`: the restart step undoes a failed rebase of the daemon's checkout by reverting that one operation."
-  {:evidence "round" :reads [gate! land] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-land :reads [gate! land] :kind "guarantee" :source "judged"})
 
 (Claim one-landing-gate
   "bb nido:land (the catalog's Publish runs it) pushes main only through gate!, which records nothing."
-  {:evidence "round" :reads [gate! land] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-land :reads [gate! land] :kind "guarantee" :source "judged"})
 
 (Claim landing-recorded-as-the-gates-commit
   "land records on its cwd's workstream, and the :merged it appends names the commit the gate returned, not the worktree's tip."
-  {:evidence "round" :owner land :reads [land] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-land :reads [land] :kind "guarantee" :source "judged"})
 
 (Claim chat-open-while-publishing
   "A publish never refuses a send: the catalog host's :holds? does not read the publish state. The catalog chat accepts a send, seals for a Publish and rejoins main each under one lock of its own, the worktree lock, and under it seals or rejoins only when no turn and no publish runs; a send that finds the lock held waits for it. A Publish keeps the lock from its seal until bb nido:land has printed its first `land ·` line or exited, so the verb loads its code from the sealed revision's tree [landing-names-its-revision]. Publish carries the revision of the change the bar rendered, and seals exactly that revision, so the agent's next edits live on a change above it; when the worktree's change is another revision by then, it seals nothing and the bar is rendered again."

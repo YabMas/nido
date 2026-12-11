@@ -6,24 +6,24 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.platform.admission :as admission]
             [canvas.coordinator.agent :as agent]
+            [canvas.coordinator.record.triggers :as triggers]
+            [canvas.coordinator.record.workstream :as record-ws]
+            [canvas.coordinator.view.machine :as machine]
+            [canvas.coordinator.view.spend :as spend]
             [canvas.core.buffer :as buffer]
             [canvas.core.domain :as domain]
-            [canvas.platform.enclosure :as enclosure]
             [canvas.core.job :as job]
-            [canvas.platform.launch :as launch]
-            [canvas.coordinator.view.machine :as machine]
             [canvas.core.reconcile :as reconcile]
+            [canvas.core.store :as store]
             [canvas.core.turn :as turn]
             [canvas.metrology.sample :as sample]
-            [canvas.session.service :as service]
-            [canvas.coordinator.view.spend :as spend]
-            [canvas.core.store :as store]
-            [canvas.platform.kept-run :as kept-run]
+            [canvas.platform.admission :as admission]
             [canvas.platform.desk :as desk]
-            [canvas.coordinator.record.triggers :as triggers]
-            [canvas.coordinator.record.workstream :as record-ws]))
+            [canvas.platform.enclosure :as enclosure]
+            [canvas.platform.kept-run :as kept-run]
+            [canvas.platform.launch :as launch]
+            [canvas.session.service :as service]))
 
 (Claim one-spawn-seam
   "Only nido.platform.launch starts an operating-system process; every other namespace that needs one has it started through it, whoever owns the process and whatever ends it — a Job's Attempt, an owned process, a bounded call or the desk's tethered process [desk-owned-by-its-lifetime] — and the SpawnSeam law job-launch is the only seam declared."
@@ -47,7 +47,7 @@
 
 (Claim one-job-machine
   "Every Job type moves through the one JobState machine, in which Held (waiting on the person), Starved (waiting on capacity) and Aborted (a budget, deadline or heartbeat ran out) are distinct states, and a terminal Job never leaves its state."
-  {:evidence "round" :reads [job/core-job job/JobState] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner job/core-job :reads [job/core-job job/JobState] :kind "guarantee" :source "judged"})
 
 (Claim held-releases-execution
   "A Held Job holds no execution resource — no memory, WIP or in-flight count — and keeps its Enclosure's environment, so its next Attempt resumes where it stopped."
@@ -67,7 +67,7 @@
 
 (Claim tokens-metered-only
   "Tokens are recorded on every AccountingRow and never requested: no admission, dispatch or abort decision reads a token count."
-  {:evidence "round" :reads [job/core-job job/AccountingRow] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner job/core-job :reads [job/core-job job/AccountingRow] :kind "guarantee" :source "judged"})
 
 (Claim trigger-budget-bounds-jobs
   "A trigger's :limits :budget is the :budget Timeout of every Job its fire starts to do its work — every one but the service Jobs of a Session it brings up — so such a Job is Aborted once it has been admitted for that long."
@@ -179,7 +179,7 @@
 
 (Claim budget-counts-admitted-time
   "A Job's :budget runs only while the Job is admitted — from the commit time of each event admitting it to that of the event that Holds or ends it, summed — so time it spends Pending, Starved or Held spends none of it; that wait is bounded only by a schedule-to-start its JobType declares, and is recorded as queue-ms, starved-ms and held-ms on its AccountingRow. A Job is admitted only after the event opening it under its Owner is committed, and an Attempt's start-to-close counts from the Attempt's start, committed through the recorder port before its process begins; a core or launcher that restarts arms each clock again from those committed times, and no clock is counted from a launcher's own reading of the time or from a process's first output."
-  {:evidence "round" :reads [job/core-job job/Timeouts] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner job/core-job :reads [job/core-job job/Timeouts] :kind "guarantee" :source "judged"})
 
 (Claim service-launch-unawaited
   "start-service! starts a session service Job's Attempt only once that Job is committed under its Session's Owner and admitted and the recorder port has committed the Attempt, in an Enclosure of its own under the exit-keeping wrapper, and returns without awaiting it or arming any clock. The reconciler ends it from committed state [reap-converges]: on the pass that finds a down of its Session committed since the Job was opened it ends the Enclosure, whatever it still holds, and, once end! has answered it ended, commits the Job :succeeded; on a pass whose reading of its Enclosure's members answers none while no such down is committed it commits the Job :failed, its Attempt carrying the exit exit-of reads, or none where the process went without one. The Job's one AccountingRow is folded when that terminal event is committed, from what its Enclosure's samples measured. A Session's down is an event the composition-root program bringing it down commits on the Session's :session Owner through job-client, without ending that Owner, before it stops any of the Session's service processes."

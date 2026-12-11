@@ -27,19 +27,19 @@
 
 (Claim the-conductor-decides-and-records
   "The conductor that hears the person's word decides whether it sends the work back, and records that through its send_back tool before it directs any unit to the rework. Every brief says so, among its rules beside the rule never to ask the person whether to land, for a workstream at :release-candidate, :published or :land-granted, and says that a word which only asks a question or says to land sends nothing back. tell* and person-says! still append nothing to the ledger."
-  {:evidence "round" :reads [buffer/core-buffer buffer/brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/brief] :kind "guarantee" :source "judged"})
 
 (Claim conductor-acts-through-core-commands
   "Each nido-conductor tool is a core command or a read of core state, except send_back, which runs nido-workstream's send-back verb as a subprocess and is the one nido-conductor tool that reaches the ledger. The brief still tells the conductor to act only through its tools and that units write every other record."
-  {:evidence "round" :reads [buffer/core-buffer buffer/call-tool] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/call-tool] :kind "guarantee" :source "judged"})
 
 (Claim restart-makes-the-trail-history
   "A :phase-gate, a :findings or a :sent-back entry is a restart for the position's trail clauses: trail records written before the newest one no longer place :implemented, :reviewed or :published, nor does a :pr-opened before it make a PR project landable."
-  {:evidence "round" :reads [reentry/lane-reentry reentry/standing-trail-records] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reentry/lane-reentry :reads [reentry/lane-reentry reentry/standing-trail-records] :kind "guarantee" :source "judged"})
 
 (Claim candidate-again-only-after-new-review
   "implementation-review-passed? reads only the :review entries written after the newest restart, its other conditions unchanged: the newest such review is :clean or :converged and no implementation was recorded after it. So after a :sent-back the workstream is placed off the landing rungs, and is placed :release-candidate again only once a passing :review is written after the :sent-back, on a project that lands a PR and on one that lands its working copy alike; it is placed :published again, as after any restart, by a :pr-opened written after the newest restart. A :findings or :phase-gate restart is read the same way, so a fixed findings round whose rerun review loop passes reaches the candidate as it does now."
-  {:evidence "round" :reads [drive/implementation-review-passed? drive/of] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drive/lane-pipeline :reads [drive/implementation-review-passed? drive/of] :kind "guarantee" :source "judged"})
 
 (Claim send-back-spends-the-grant
   "A :sent-back spends the person's :merge grant in both its homes, in the commit that appends it [send-back-withdraws-the-asks]. In the ledger, unspent-grants counts a :sent-back beside a :merged as spending each :merge grant older than it, and spends no other act's grant, so the pipeline reads merge-granted? after a send-back only on a :merge grant given after the newest :sent-back. In the core, each grant held carries the occurrence the core numbered it with when it was given; the :send-back command names the :merge occurrence the verb read held, and its commit spends the held :merge grant only when it is that occurrence, so a :merge grant given after the verb read the core stands."

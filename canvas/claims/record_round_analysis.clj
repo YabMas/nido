@@ -4,9 +4,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the modules
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.review.core :refer [payload]]))
+            [canvas.review.core :refer [review-analysis payload]]))
 
 (Claim headline-rendered-in-code
   "Every envelope carries a headline payload renders for its kind of run, and the :review-analysis template renders that line rather than naming a diff run's fields one by one; a diff run's envelope still carries every field it carries today, so a template not yet changed renders a diff run as before."
-  {:evidence "round" :owner payload :reads [payload] :kind "guarantee" :source "judged"})
-
+  {:evidence "round" :owner review-analysis :reads [payload] :kind "guarantee" :source "judged"})

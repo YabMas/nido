@@ -4,13 +4,13 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.view.workstreams :refer [grouped-by-stage format-row]]
-            [canvas.coordinator.work :refer [gates all-gates]]
+            [canvas.coordinator.view.workstreams :refer [view-workstreams grouped-by-stage format-row]]
+            [canvas.coordinator.work :refer [coordinator-work gates all-gates]]
             [canvas.ui.surface :refer [ui-tui ui-views]]))
 
 (Claim newest-first-within-band
   "grouped-by-stage orders the Incoming, Awaiting gate, In progress, Shipping and Dismissed bands by :last-activity alone, newest first, with a nil :last-activity last; a row's :needs-you has no effect on its position in any band."
-  {:evidence "round" :owner grouped-by-stage :reads [grouped-by-stage] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner view-workstreams :reads [grouped-by-stage] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-still-shown
   "A row that needs a person is still identifiable on both surfaces, by format-row's ⏸ prefix in the TUI and the needs span in the dashboard row, and the set of gates is unchanged, because neither reads a row's position."
@@ -22,4 +22,4 @@
 
 (Claim all-gates-docstring-true
   "all-gates' docstring states the order gates come in as the code produces it, and claims no order nothing produces."
-  {:evidence "round" :owner all-gates :reads [all-gates] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [all-gates] :kind "guarantee" :source "judged"})

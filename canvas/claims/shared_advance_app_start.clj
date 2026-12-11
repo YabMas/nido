@@ -22,7 +22,7 @@
 
 (Claim private-runtimes-not-advanced
   "For a runtime whose :postgresql service is in :clone or :isolated mode, or which declares no :postgresql service, ready-shared-for-app! does nothing. It starts no cluster, takes no shared lock and runs no jj or psql."
-  {:evidence "round" :owner ready-shared-for-app! :reads [ready-shared-for-app!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner services-postgresql :reads [ready-shared-for-app!] :kind "guarantee" :source "judged"})
 
 (Claim app-start-advance-verified-by-tests
   "With this change, tests run by `bb nido:test` include one in which a :shared runtime is up, main restamps a migration the shared cluster already applied, and the runtime's on-demand JVM then starts again. The start succeeds, and the shared history holds exactly one row for that migration, under main's new version. Further tests show reconcile-app! advancing before it starts a down app on a :shared runtime, an advance failure failing the on-demand start with that cause, and a private-mode runtime running no advance. `bb nido:test` and `bb nido:design:check` pass."

@@ -12,12 +12,12 @@
             [canvas.coordinator.record.drain :refer [drain-position drain-standing misfits proposals recipes record-census! reject-proposal! slice-position]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable]]
             [canvas.coordinator.report :refer [coordinator-report]]
-            [canvas.coordinator.source.drain :refer [Reading last-poll next-start read-counter take-census!]]
+            [canvas.coordinator.source.drain :refer [source-drain Reading last-poll next-start read-counter take-census!]]
             [canvas.coordinator.view.activity :refer [of]]
             [canvas.coordinator.view.drains :refer [view-drains]]
             [canvas.coordinator.work :refer [coordinator-work drain drain-act! drain-census! drains]]
             [canvas.tasks.nido-commit-gate :refer [nido-commit-gate]]
-            [canvas.ui.surface :refer [drain-fragment drain-page drain-phase-steps drains-fragment drains-page structure-page ui-catalog-scenes ui-components-control ui-components-state]]))
+            [canvas.ui.surface :refer [ui-views drain-fragment drain-page drain-phase-steps drains-fragment drains-page structure-page ui-catalog-scenes ui-components-control ui-components-state]]))
 
 (Claim one-reading-of-drain-and-slice-positions
   "record-drain's drain-position, drain-standing and slice-position are the one reading of where a drain and a slice stand on their recipes: lane-pipeline places a drain and a slice by them, view-drains shows them, and neither holds a condition of its own over drain or slice records that decides a position."
@@ -65,7 +65,7 @@
 
 (Claim tab-in-the-url-folds-in-signals
   "A drain page's tab is named by its URL (?tab=overview|coverage|recipe|activity, overview when none) and each tab is a link; its poll fetches that tab's fragment, so a refresh never changes the tab. Every fold, filter, selection, open confirm and typed reason inside the polled fragment is held in a page signal declared on chrome outside it and seeded only when missing; the fragment holds no details element and no dialog whose open state lives in the DOM."
-  {:evidence "round" :reads [drain-page drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-views :reads [drain-page drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim coverage-sites-by-area
   "view-drains' :sites holds every site the drain knows — the newest reading's groups, the sites of its exempt list, every plan's sites and every residue item's site — each once, with its count in the newest reading (zero when absent), its area (the first two dot-separated segments of its name, for display only), and one status, the first that holds of: exempt (the newest reading's exempt list names it; it carries that entry's why), residue (an item names it and no landed slice covers it), in a slice (a slice in flight plans it), landed (a landed slice planned it), planned (an open plan names it), untouched — so an exempt site is shown exempt with its why even where an older plan, slice or residue item names it, and those still show on their slice and in the misfits-and-residue table, with no marker of them on its Coverage cell; a closed slice covers no site. Its :tally counts the sites by status, each once, so total = draining (planned + in a slice) + done (landed) + residue + exempt + untouched. Coverage groups sites by area, each area folded to its counts by status, opening to its sites coloured by status, residue and exempt in marks of their own; it filters by status and by text, and a selected site shows the plan, slice or residue item that covers it, and an exempt site its why. While the newest reading carries no exempt list no site is exempt, and Coverage says \"exemptions not reported\" where the exempt tally would stand — never an exempt figure of zero."
@@ -97,11 +97,11 @@
 
 (Claim screenshots-show-the-live-surface
   "Before the change lands, screenshots taken against the live dashboard show /structure/drains and each of the Overview, Coverage, Recipe and Activity tabs of brian's drain ws-20261126-815f7b, and one tab again after a 5-second refresh still on that tab; the index row, the progress figures and Coverage each show the drain's exemptions as its newest reading has them — exempt sites with their why, or \"exemptions not reported\"."
-  {:evidence "round" :reads [drains-page drain-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-views :reads [drains-page drain-page] :kind "guarantee" :source "judged"})
 
 (Claim counter-reports-its-exemptions
   "read-counter reads a counter's output as a Reading: :remaining and :groups as before, and an optional :exempt, a vector of {:site s :why w} with both non-empty strings, each site named once and none of them counted in :groups — a site is either in the counter's scope or exempt from it. Output whose :exempt is not that is :invalid, like any other malformed reading. A reading whose output has no :exempt carries none, and an empty :exempt is kept as reporting no exempt site. take-census! compares a fresh reading with the newest on :remaining, :groups and :exempt, whether present included."
-  {:evidence "round" :reads [read-counter Reading take-census!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner source-drain :reads [read-counter Reading take-census!] :kind "guarantee" :source "judged"})
 
 (Claim census-keeps-the-exempt-list
   "A :census entry may carry :exempt in the Reading's shape, and record-census! writes it exactly when the reading carries one; an entry without it — every reading taken before this change among them — reads back without it and is never given one. view-drains' :readings carry each reading's exempt count, or nil for one with no list, which every perspective words as not reported."
@@ -113,4 +113,4 @@
 
 (Claim brians-counter-proposed-with-exemptions
   "brian's drain ws-20261126-815f7b is offered a recipe proposal whose counter prints a reading read-counter keeps with an :exempt list: each namespace its exemption takes wholly out of scope, with why; a namespace its current exempt set names that another of its rules still counts stays counted and is not listed. Approving it remains the person's act."
-  {:evidence "round" :owner read-counter :reads [read-counter] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner source-drain :reads [read-counter] :kind "guarantee" :source "judged"})

@@ -5,23 +5,23 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.lane.drive :refer [next-action of]]
+            [canvas.coordinator.lane.drive :refer [lane-pipeline next-action of]]
             [canvas.coordinator.lane.github :refer [on-merged!]]
             [canvas.coordinator.lane.reentry :refer [lane-reentry]]
             [canvas.coordinator.lane.work :refer [advance! file! resolve!]]
-            [canvas.coordinator.record.phase :refer [landing-outcome progress]]
+            [canvas.coordinator.record.phase :refer [record-phase landing-outcome progress]]
             [canvas.coordinator.record.generation :refer [current-design]]
             [canvas.coordinator.record.standing :refer [governing-design]]
             [canvas.coordinator.record.workstream :refer [append-entry! open-phase! reopen!]]
             [canvas.coordinator.view.workstreams :refer [workstream-rows]]
             [canvas.coordinator.work :refer [advance-phase! board-bands restore!]]
-            [canvas.review.passes :refer [build-prompt]]
+            [canvas.review.passes :refer [review-verdict build-prompt]]
             [canvas.tasks.nido-land :refer [record]]
             [canvas.ui.surface :refer [ui-tui ui-views]]))
 
 (Claim phase-read-from-gates
   "record-phase/progress answers, for a workstream whose standing design carries :phases, that the current phase is the furthest phase of that plan a :phase-gate entry opens, the first when none does, and that it has landed when a :merged was appended after the newest :phase-gate; the number of :merged entries never decides which phase is current."
-  {:evidence "round" :owner progress :reads [progress] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-phase :reads [progress] :kind "guarantee" :source "judged"})
 
 (Claim gate-checked-on-append
   "record-workstream's three public generic appends — append-entry!, append-entry-at! and append-entry-once! — each refuse a :phase-gate outright on entry, so entry:add and every other caller of them cannot write one; open-phase! is the kind's only writer, writing through the private append-locked! under the lock it takes itself, and under that lock it refuses unless the workstream is closed :between-phases, the evidence is not blank, and record-phase/progress over the design that close names says the gate opens the phase immediately after the current one; otherwise it appends the gate and reopens the workstream. Whether the landing's :merged is on the ledger is not asked: the close is the landing's record for the gate."
@@ -37,7 +37,7 @@
 
 (Claim awaiting-gate-owed-by-person
   "lane-pipeline places a workstream closed :between-phases at :awaiting-gate, whose next action is a person's :assert-gate, and there is no :phase-landed position."
-  {:evidence "round" :reads [of next-action] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lane-pipeline :reads [of next-action] :kind "guarantee" :source "judged"})
 
 (Claim trail-restarts-at-gate
   "A trail record appended before the newest :phase-gate or :findings entry does not stand. A workstream that has just opened a phase owes that phase's implementation again, and one reopened by a findings round, once the round's items resolve, is placed only by what was written since the round was filed — :published by its fix's own PR, and with no implementation since, owing :implement — so the route back to implementation that :phase-landed gave a reopened workstream survives its removal. That route is for a round on a workstream with no phase still to come: one whose round was filed between phases is closed :between-phases by resolve! before the fold can read it as owing implementation, so it reads :awaiting-gate."
@@ -53,7 +53,7 @@
 
 (Claim verdict-told-current-phase
   "The verdict prompt for a phased design names the current phase and whether it is the last, and asks that an :on-completion claim be judged as required on the last phase and excused before it."
-  {:evidence "round" :owner build-prompt :reads [build-prompt] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner review-verdict :reads [build-prompt] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close
   "record-generation/current-design answers which design's plan governs a workstream, over its current generation's span: the one its :between-phases close names while it waits on a gate; once a gate opens, the one that :phase-gate cites, until a :design is appended after it; and the span's newest design when no gate or close applies. record-standing/governing-design reads the design it names. The ledger refuses to append a :design to a workstream closed :between-phases, so no design is written while it waits, and a design written before the gate governs only if the gate cites it. advance!, the rows the board draws, the facade's gate and the verdict prompt read phase progress over that design and no other, so the gate a person is shown is the gate that opens, and the phase it opens is the phase every reader then reports as current."

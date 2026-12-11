@@ -8,7 +8,7 @@
             [canvas.coordinator.report.ask :refer [guidance]]
             [canvas.core.ask-tool :refer [core-ask-tool]]
             [canvas.core.buffer :refer [core-buffer brief]]
-            [canvas.core.domain :refer [decide ask-problems]]
+            [canvas.core.domain :refer [core-domain decide ask-problems]]
             [canvas.core.executor-claude :refer [hook-decision]]))
 
 (Claim one-asking-source
@@ -49,7 +49,7 @@
    with them in its detail; and it refuses :raise-operator-ask and :raise-conductor-stop whose
    content has any such problem, or is missing explored, or has neither options nor questions,
    naming each under :problems."
-  {:evidence "round" :reads [ask-problems decide] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [ask-problems decide] :kind "guarantee" :source "judged"})
 
 (Claim hook-denies-malformed
   "hook-decision answers an unanswered ask call whose content has problems under ask-problems with
@@ -63,7 +63,7 @@
    carrying its text over, while keeping each decision as its own question with its options; it
    points at ask.md for those rules rather than restating them, and no longer says to carry the ask
    over as the unit wrote it."
-  {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim one-question-cap
   "The question cap the ledger's write contract enforces and the one ask-problems enforces are the

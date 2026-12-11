@@ -37,19 +37,19 @@
 
 (Claim slot-reentrant-for-holder
   "with-slot runs its function at once, without a record of its own, when the environment's NIDO_TEST_SLOT_LEASE names a live holding record in the same slot directory; hold-env is the one place that variable is set, and a name that is not a live hold there is ignored, the start queueing like any other."
-  {:evidence "round" :reads [test-slot/with-slot test-slot/hold-env] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/with-slot test-slot/hold-env] :kind "guarantee" :source "judged"})
 
 (Claim waiter-says-whom
   "A waiting start prints, when it first waits, whenever whom it waits behind changes, and at least once a minute until admitted, the holder's workstream, worktree, command and since, its own place in line and how long it has waited; it never waits silently, and it sets no bound of its own on the wait."
-  {:evidence "round" :reads [test-slot/with-slot test-slot/SlotHold] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/with-slot test-slot/SlotHold] :kind "guarantee" :source "judged"})
 
 (Claim test-command-declared
   "A project's :test-command is read only through platform-project's test-command, which answers an argv vector, {:project-command <ref>}, nil when the entry declares none, and any other value as {:error :undeclared-test-command :value v}."
-  {:evidence "round" :reads [project/test-command project/TestCommand] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner project/platform-project :reads [project/test-command project/TestCommand] :kind "guarantee" :source "judged"})
 
 (Claim full-run-sized-for-machine
   "Unless :shards says otherwise, a full nido suite run, which holds the slot, splits its bb suite across processors − 1 shards (one processor left to the JVM suite), and a narrowed run, which does not, across min(10, processors − 2); neither ever more shards than namespaces nor fewer than one."
-  {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim suite-children-isolated-from-slot
   "Every child a nido suite run starts runs in the whole environment isolated-env answers for it — the environment it would otherwise start with, less NIDO_TEST_SLOT_LEASE and with NIDO_TEST_SLOT_ROOT naming a slot directory inside its own machine directory — so nothing a test runs — a suite, a hold, a wait — reaches the machine's slot or the run's own hold."
@@ -57,15 +57,15 @@
 
 (Claim test-gate-env-unchanged
   "This change leaves test-gate-env — the admission gate directory and declared reading the runner gives each suite child — as it is; the slot reaches each child through isolated-env beside it, never through test-gate-env."
-  {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim test-verb-dispatch
   "`bb nido:test` does exactly one of six things, in order: in a suite child, run its shard; given `--`, run the argv after it holding the slot, with hold-env's environment added to its own, and exit with its exit code; given :only or :namespaces, run that narrowed selection of nido's own suite of the loaded tree without the slot; given :suite :own, run nido's own full suite of the loaded tree holding the slot; run from a session worktree or session home of any project, nido's own included, run that session's project's :test-command for that session holding the slot, with hold-env's environment added to its own — an argv as a process in the session's worktree, a project-command by run-command-in-session! for that session, with its declared :checkout and with hold-env's environment handed to it to add — refusing by name, with exit 2 and running nothing, when the project declares none or test-command answers an error; otherwise, outside every session, run nido's own full suite of the loaded tree holding the slot. Whether a hold is live decides only whether the run waits, never which of these it does."
-  {:evidence "round" :reads [nido-test/nido-test nido-test/run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-test/nido-test :reads [nido-test/nido-test nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim land-holds-slot
   "gate! takes the slot after its mothership check and before it fetches, prints `land · queued for the test slot …` while it waits, and holds it until origin has answered its push or it refuses, releasing it before the landing is recorded and the services are put onto it; its inner bb nido:test runs with hold-env's environment, so it runs under that hold and never waits on it. No other bb nido:land on the machine pushes main between a landing's fetch and its push."
-  {:evidence "round" :reads [nido-land/nido-land nido-land/gate!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/nido-land nido-land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim local-ci-through-test-verb
   "The /local-ci skill, which lives in nido's tree at .claude/skills/local-ci/SKILL.md, starts brian's full CI from the session home with `nido test` instead of `bb nido:run … ci`, so the slot is held for the whole Docker CI run; brian's registry entry declares :test-command {:project-command :ci}, its existing :ci project-command; the skill edit lands with this change through `bb nido:land`; and the change edits nothing in brian's main checkout."

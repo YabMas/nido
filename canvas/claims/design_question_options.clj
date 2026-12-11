@@ -11,4 +11,3 @@
 (Claim several-gate-comments-every-question
   "A ledger blocker asking several questions is answered by a Send answers that records notes: the card offers each question its options as choices and a field for the person's own words beside them, so each question is answered by a choice, by words, both, or left open. A blocker asking one question with options is offered a button per option and a free-text Answer or Reply beside them."
   {:evidence "round" :reads [work/gate-actions surface/ui-components-ask] :kind "guarantee" :source "judged"})
-

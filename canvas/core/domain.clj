@@ -57,6 +57,7 @@
 
    It publishes ask-problems, the question-form problems of an ask's content, which its admission
    applies and the ask tool's hook applies before the ask reaches decide."
+  {:child [Watch]}
   (Operation decide
     "Decide a command against the whole workstream: the events it yields, or a refusal naming
      why, which changes nothing."

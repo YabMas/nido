@@ -9,8 +9,8 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.platform.launch :as launch]
-            [canvas.session.service :refer [start-service! stop-service! stop-recorded!]]
-            [canvas.session.provisioning :refer [stop-session!]]
+            [canvas.session.service :refer [session-service start-service! stop-service! stop-recorded!]]
+            [canvas.session.provisioning :refer [session-engine stop-session!]]
             [canvas.session.lifecycle :refer [destroy!]]
             [canvas.session.state :refer [pid-file pid-files]]))
 
@@ -24,7 +24,7 @@
 
 (Claim ownership-before-signal
   "In the :process service's methods, a process known only through a pid file is signalled only when it started no later than the file's last write; a later-started process is left running and only the stale file is removed; a process whose start instant cannot be read is left running, its file is kept, and the call throws."
-  {:evidence "test" :reads [start-service! stop-service!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner session-service :reads [start-service! stop-service!] :kind "guarantee" :source "judged"})
 
 (Claim record-goes-with-its-process
   "The :process service's methods delete its pid file only when the process it names is not running or is shown not to be this instance's; a process that survives its stop keeps its file and the stop throws."
@@ -32,7 +32,7 @@
 
 (Claim down-reaches-the-record
   "stop-session! is run for a Session's down only once that down is committed [service-launch-unawaited], and stops each process a declared :process service's pid file names that is shown to be this instance's own, whether or not session.edn exists and whether or not session.edn's saved pid is the one the file names; a named process whose ownership cannot be shown, or that survives its stop, is left running with its pid file kept and the failure reported."
-  {:evidence "test" :owner stop-session! :reads [stop-session!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner session-engine :reads [stop-session!] :kind "guarantee" :source "judged"})
 
 (Claim destroy-keeps-a-live-record
   "destroy! deletes an instance's state dir only when its stop left no pid file in it; a pid file left names a process the stop could not show was gone, and the dir stays as its record."

@@ -9,4 +9,3 @@
 (Claim record-schemas-carry-step-back
   "The record kinds gain two optional fields: a design decision's :step-back, whose entries carry an area id, a step among :restate, :recut, :resurvey and :ask, and the classes of finding that made the area hot as strings; and a :rejected entry's :area, an element or claim id. Entries written before carry neither and validate and parse as they did."
   {:evidence "round" :owner record-vocabulary :reads [record-vocabulary] :kind "guarantee" :source "judged"})
-

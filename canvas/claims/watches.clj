@@ -13,11 +13,11 @@
             [canvas.core.buffer :refer [core-buffer call-tool brief]]
             [canvas.core.domain :refer [core-domain Watch watch-fires watch-next-due]]
             [canvas.core.writer :refer [core-writer]]
-            [canvas.tasks.nido-workstream :refer [watch*]]))
+            [canvas.tasks.nido-workstream :refer [nido-workstream watch*]]))
 
 (Claim watch-is-core-state
   "A workstream's open watches are part of its core state, each a Watch numbered by the fold; one is added only by :set-watch (or by a command whose events include :watch-set) and removed only by firing, by :withdraw-watch, by a :set-watch that takes over the open readiness watch on the same unit's session ([conductor-watch-replaces-core-watch]), or by the workstream closing. A workstream holds at most eight open watches; a ninth is refused."
-  {:evidence "round" :reads [core-domain Watch] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [core-domain Watch] :kind "guarantee" :source "judged"})
 
 (Claim condition-parsed-at-set
   "The domain holds one registry of watch kinds, each naming whether the core decides it (over a workstream's state and the time) or an observer attests it, and :set-watch refuses a condition whose kind the registry lacks or whose fields do not parse; nothing downstream re-checks a condition's shape. Seed kinds: :review-claim-free, :session (a unit's session in a named status), :entry (a ledger entry of a kind after a seq), :time (a moment) — each optionally naming another workstream — and :event (an admitted event of a named running source passing a filter), attested by the intake host. An :event condition names its source by the opaque id nido already gives a configured source instance, never by a source config, so the core parses no plugin's config ([event-names-running-source])."
@@ -25,11 +25,11 @@
 
 (Claim every-watch-lapses
   "Every watch carries a lapse, defaulting to 24 hours after it is set and refused beyond seven days; at its lapse it fires as lapsed, so its waiter is woken whether or not X happened."
-  {:evidence "round" :reads [core-domain Watch] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [core-domain Watch] :kind "guarantee" :source "judged"})
 
 (Claim one-fire-command
   "A watch ends with delivery only through :fire-watch, whoever decided it. For a condition the core decides over the watching workstream's own state or the time, and for a lapse, decide refuses :fire-watch unless watch-fires holds at the writer's :now; for any other condition decide refuses it unless the watch is open and the command names the observer its kind names, and it carries what was observed."
-  {:evidence "round" :reads [core-domain watch-fires] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [core-domain watch-fires] :kind "guarantee" :source "judged"})
 
 (Claim fire-is-heard
   ":watch-fired removes the watch and puts exactly one :watch-fired item in the conductor's inbox, naming the watch, its why, and what was observed or that it lapsed; it is not a person's input, so its wake is under the cap. The brief renders it in those words, never as its raw kind."
@@ -45,11 +45,11 @@
 
 (Claim conductor-can-watch
   "The conductor's tools include watch (a condition, a why and an optional lapse, sent as :set-watch) and unwatch (:withdraw-watch). The brief tells the conductor that a turn which ends waiting on anything ends by setting a watch on it, never by saying it will check again, and, where a run holds the workstream, to watch the review claim being free instead of looking again later."
-  {:evidence "round" :reads [call-tool brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-buffer :reads [call-tool brief] :kind "guarantee" :source "judged"})
 
 (Claim verb-sets-watch
   "A nido verb sets, lists and withdraws watches on the workstream resolved from cwd or named, through the same core commands the conductor's tools send, so a unit's process or a person sets a watch as the conductor does."
-  {:evidence "round" :owner watch* :reads [watch*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-workstream :reads [watch*] :kind "guarantee" :source "judged"})
 
 (Claim retry-sets-watch
   ":retry-provision yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the conductor is woken once when the session comes up; a session's failure is already heard as :session-failed. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."
@@ -61,7 +61,7 @@
 
 (Claim conductor-watch-replaces-core-watch
   "A unit's session holds at most one open watch waiting for it to be ready, whoever set it. A :set-watch from anyone other than the core waiting for a unit's session to be ready, when a readiness watch on that session is already open, removes the open one and adds the new one in the same events, so the session coming up is heard once, in the newest setter's words, in one slot of the eight; the core's own retry defers to an open one ([retry-sets-watch]). A :session watch on any other status of that session neither removes the readiness watch nor is removed by it."
-  {:evidence "round" :reads [core-domain Watch] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [core-domain Watch] :kind "guarantee" :source "judged"})
 
 (Claim withdraw-is-silent
   ":withdraw-watch, whoever sends it — the conductor's unwatch, the verb, or a person's control on the dashboard — removes the watch and puts nothing in the conductor's inbox, so a withdrawal starts no conductor turn; the workstream is then read by the watches it still holds, or by [watched-is-not-stalled]'s stall reading when it holds none."

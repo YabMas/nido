@@ -10,15 +10,15 @@
 
 (Claim board-labelled-from-slices-table
   "The board's name, Legacy, is stated only in the slices table; the sidebar link, workstreams-page's title and slice-page's pointer link read it from there. Its path stays /workstreams and the :scratch workstream origin is untouched."
-  {:evidence "round" :reads [surface/ui-views surface/workstreams-page surface/slice-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner surface/ui-views :reads [surface/ui-views surface/workstreams-page surface/slice-page] :kind "guarantee" :source "judged"})
 
 (Claim sidebar-starts-collapsed
   "A dashboard page loaded in a browser holding no stored choice renders the sidebar collapsed: no slice label shows, and the content column takes the width the open sidebar would have used."
-  {:evidence "round" :owner surface/shell :reads [surface/shell] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner surface/ui-views :reads [surface/shell] :kind "guarantee" :source "judged"})
 
 (Claim one-sidebar-open-signal
   "Whether the sidebar is open is one signal shell declares on <body> with data-signals__ifmissing, seeded from one localStorage key and written back to it by the toggle and nothing else; no fragment a poll replaces declares or resets it, and the server reads no preference."
-  {:evidence "round" :reads [surface/shell surface/ui-views] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner surface/ui-views :reads [surface/shell surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim collapsed-rail-keeps-health
   "Collapsed, the rail still shows the toggle and the daemon-health button, which still opens the ops panel; collapse is a class on chrome outside #rail-health, so rail-status-fragment renders the same markup open or closed."

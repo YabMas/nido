@@ -11,7 +11,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.report :refer [coordinator-report]]
-            [canvas.core.buffer :refer [brief]]
+            [canvas.core.buffer :refer [core-buffer brief]]
             [canvas.tasks.nido-workstream :refer [entry-add* show*]]))
 
 (Claim plan-declares-roles
@@ -28,7 +28,7 @@
 
 (Claim walker-casts-before-walking
   "The :plan-qa direction tells the planner to declare the plan's roles with the state each needs and to give every step its role, naming roles as the project's docs/reference/qa-roles.md does where the project has one. The :walk-qa direction tells the walker to cast every role before walking — with the accounts and setup helpers that reference names, against the session's own app and database — to record the cast, and, when a role cannot be cast with an account in its declared state, to record no walk and ask the person, naming the role and the state, rather than play it with another account."
-  {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim ownership-documented
   "docs/reference/qa-brief.md says what a plan's roles and a walk's cast are, that Before you start names each role and its state, and that nido owns the plan and walk schema, the planner's and walker's directions and the brief, while each project owns docs/reference/qa-roles.md — its roles, the seed accounts for them per environment (session dev database, staging) and the helpers that make an account and its fixtures meet a stated state."

@@ -32,15 +32,15 @@
 
 (Claim samplers-read-fixtures
   "host-points, unit-points, jvm-points, pg-points and dir-points are pure functions of a root directory or a captured tool output and a time; only sample! reads the live host or runs a tool. A figure with no source at all (a JVM without hsperfdata, a cluster that refuses the login) yields no point, never a zero."
-  {:evidence "round" :reads [sample/metrology-sample sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
 
 (Claim the-catalog-covers-the-survey
   "metric-catalog names, and the samplers read: host CPU time, load, PSI (cpu, memory, io), MemAvailable, swap, disk I/O and free space, open fds, and whether the io controller is present; per unit memory current and peak, CPU time, pids, PSI and I/O bytes; per JVM — each JVM its own series — heap, GC time, threads and metaspace, and the live-JVM count; per Postgres cluster each database's size, a series per database, and its connections; and the size of each named nido directory."
-  {:evidence "round" :reads [sample/metric-catalog sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/metric-catalog sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points] :kind "guarantee" :source "judged"})
 
 (Claim every-sampler-has-a-fixture-test
   "Every figure metric-catalog names is read in a test by its sampler from a fixture /proc or /sys/fs/cgroup tree or a recorded tool output, with no live host, and the test states the value it expects; unit I/O is tested both from io.stat and from the /proc/<pid>/io fallback; and the Postgres tests cover a test-pg cluster — pg-points reads its recorded output, and the login sample! uses for a :pg scope is tested for each of the four homes, test-pg's included."
-  {:evidence "round" :reads [sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/host-points sample/unit-points sample/jvm-points sample/pg-points sample/dir-points sample/sample!] :kind "guarantee" :source "judged"})
 
 (Claim unit-io-from-io-stat
   "A unit's I/O bytes are read from its cgroup's io.stat. Where the unit's cgroup has no io.stat (the io controller is not delegated to the user manager), they are the sum of /proc/<pid>/io over the unit's live member processes, and every such point carries :partial true, because the I/O of members that already exited is not in it; a unit's I/O comes from one source per pass, never both. host-points reports io-controller as 1 when io is listed in the cgroup.controllers of nido.slice and 0 when it is not, read from the root like any other figure. The systemd driver places every Enclosure's scope with IOAccounting=yes, so where io is delegated, systemd enables it down to each scope. nido's docs give the person's one-time root step: the drop-in /etc/systemd/system/user@.service.d/50-nido-io-delegate.conf holding [Service] Delegate=cpu cpuset io memory pids, then systemctl daemon-reload, then a restart of the user manager — logging out of every session and back in, or, where lingering keeps the manager running, a reboot."
@@ -60,7 +60,7 @@
 
 (Claim the-store-only-appends
   "The store appends raw points and, once a bucket closes, one aggregate per series — unit, metric and label — and bucket — min, max, sum, count, last — for each coarser tier (1 minute, 1 hour); it never rewrites what it wrote, and retention removes whole expired segments, each tier keeping its own span (raw 48 hours, 1 minute 14 days, 1 hour 400 days)."
-  {:evidence "round" :reads [store/append! store/downsample! store/metrology-store] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner store/metrology-store :reads [store/append! store/downsample! store/metrology-store] :kind "guarantee" :source "judged"})
 
 (Claim a-window-says-its-tier
   "read-window answers one series — a unit, a metric and a label, or none — from the finest tier whose retention covers the window and says which; window-stats over a coarse tier's buckets is computed over the bucket aggregates (p50 and p95 of the bucket means, max of the bucket maxima) and is labelled with that tier, never presented as raw."
@@ -68,11 +68,11 @@
 
 (Claim spikes-are-median-and-mad
   "spikes flags a point when its distance from the trailing window's median exceeds a threshold: 3 x 1.4826 x the window's median absolute deviation; where that MAD is 0, 3 x 1.2533 x the window's mean absolute deviation from its median; and where both are 0 — every value in the window equal, the median 0 included — a point is flagged exactly when it differs from that common value."
-  {:evidence "round" :owner series/spikes :reads [series/spikes] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner series/metrology-series :reads [series/spikes] :kind "guarantee" :source "judged"})
 
 (Claim series-math-on-known-inputs
   "window-stats, rates and spikes are each tested against series whose p50, p95, max, per-second rates and spike flags are known in advance, a counter reset, a zero-MAD window and a constant window among them."
-  {:evidence "round" :reads [series/window-stats series/rates series/spikes] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner series/metrology-series :reads [series/window-stats series/rates series/spikes] :kind "guarantee" :source "judged"})
 
 (Claim units-appear-and-vanish
   "Every pass reaches the store as one append! of {:kind :at :covered :points}: the pass kind (:fast, :jvm, :pg or :dirs), its time, what it covered and the points it read. A :fast pass covers every unit directly under nido-jobs.slice and nido-sessions.slice and each of nido's service units that its walk of the cgroup tree found, the empty set included; a walk that does not complete fails the pass, which then appends nothing. The store derives lifecycle events from :fast passes alone: each unit a :fast pass covers that the newest :fast pass before it, across collector restarts, did not cover is recorded as appeared, each unit that one covered and this one does not as vanished, each event carrying the unit name and this pass's :at; the first :fast pass the store ever holds records every unit it covers as appeared. A :jvm, :pg or :dirs pass, whatever it covered, records no lifecycle event. events reads them back."
@@ -92,7 +92,7 @@
 
 (Claim the-fleet-reads-linux-memory
   "On a host with /proc/meminfo, machine-bytes is its MemTotal and in-use-bytes is MemTotal minus MemAvailable; sysctl and vm_stat are read only where there is no /proc."
-  {:evidence "round" :reads [fleet/machine-bytes fleet/in-use-bytes] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner fleet/session-fleet :reads [fleet/machine-bytes fleet/in-use-bytes] :kind "guarantee" :source "judged"})
 
 (Claim each-jvm-and-database-is-a-series
   "A series is a unit, a metric and a label: a Point carries a :label exactly where its unit holds several of what its metric measures — each JVM's figures (heap used and capacity, metaspace, GC time, threads) labelled with that JVM's pid, each database's size (:pg/db-size-bytes) with that database's name — and carries none otherwise. jvm-points answers one point per JVM per figure, never a sum over a unit's JVMs, and pg-points one :pg/db-size-bytes point per database. The store appends the label with the point, aggregates per series (two labels of one unit and metric are never folded together, at any tier), and read-window and latest answer one series by its label, so a JVM that exits ends its own series and is never read as a reset of another's."
@@ -100,4 +100,4 @@
 
 (Claim a-catalog-entry-says-its-source
   "Each metric in metric-catalog states its layer (host, unit, jvm, pg or dir), whether it is a counter or a gauge, its unit of measure, what its label names where its points carry one, and the source it is read from — the /proc or cgroup file, jstat column, catalog query, du line or captured df/statvfs line its sampler reads it from."
-  {:evidence "round" :owner sample/metric-catalog :reads [sample/metric-catalog] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/metric-catalog] :kind "guarantee" :source "judged"})

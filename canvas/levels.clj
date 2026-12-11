@@ -9,12 +9,13 @@
      owner is at some level refuses one that is not — so a claim given a new owner adds it.
    - `implementation`: the code, produced on the \"code\" plane."
   (:require [fukan.fabric.level :refer [Level]]
-[canvas.boot.attention :as boot-attention]
+            [canvas.boot.attention :as boot-attention]
             [canvas.boot.intake :as boot-intake]
             [canvas.coordinator.agent :as coordinator-agent]
-            [canvas.coordinator.control.release :as coordinator-control-release]
             [canvas.coordinator.control :as coordinator-control]
+            [canvas.coordinator.control.release :as coordinator-control-release]
             [canvas.coordinator.daemon.collector :as coordinator-daemon-collector]
+            [canvas.coordinator.daemon.lifecycle :as coordinator-daemon-lifecycle]
             [canvas.coordinator.lane.drain :as coordinator-lane-drain]
             [canvas.coordinator.lane.drive :as coordinator-lane-drive]
             [canvas.coordinator.lane.establish :as coordinator-lane-establish]
@@ -29,9 +30,9 @@
             [canvas.coordinator.record.standing :as coordinator-record-standing]
             [canvas.coordinator.record.tickets :as coordinator-record-tickets]
             [canvas.coordinator.record.workstream :as coordinator-record-workstream]
+            [canvas.coordinator.report :as coordinator-report]
             [canvas.coordinator.report.ask :as coordinator-report-ask]
             [canvas.coordinator.report.model :as coordinator-report-model]
-            [canvas.coordinator.report :as coordinator-report]
             [canvas.coordinator.source.drain :as coordinator-source-drain]
             [canvas.coordinator.source.main :as coordinator-source-main]
             [canvas.coordinator.source.slack-events :as coordinator-source-slack-events]
@@ -57,11 +58,14 @@
             [canvas.core.store :as core-store]
             [canvas.core.turn :as core-turn]
             [canvas.design.check :as design-check]
+            [canvas.design.footprint :as design-footprint]
             [canvas.integration.acp :as integration-acp]
             [canvas.integration.github :as integration-github]
             [canvas.integration.notion :as integration-notion]
+            [canvas.libraries.murmur :as libraries-murmur]
             [canvas.metrology.sample :as metrology-sample]
             [canvas.metrology.series :as metrology-series]
+            [canvas.metrology.store :as metrology-store]
             [canvas.platform.admission :as platform-admission]
             [canvas.platform.core :as platform-core]
             [canvas.platform.desk :as platform-desk]
@@ -82,6 +86,7 @@
             [canvas.session.chat :as session-chat]
             [canvas.session.commit-gate :as session-commit-gate]
             [canvas.session.failure :as session-failure]
+            [canvas.session.fleet :as session-fleet]
             [canvas.session.lifecycle :as session-lifecycle]
             [canvas.session.misc :as session-misc]
             [canvas.session.postgres :as session-postgres]
@@ -117,102 +122,107 @@
   {:above  intent
    :member [boot-attention/boot-attention
             boot-intake/boot-intake
-            coordinator-agent/coordinator-agent coordinator-agent/launch!
-            coordinator-control-release/standing
-            coordinator-control/coordinator-control coordinator-control/coordinator-pid
+            coordinator-agent/coordinator-agent
+            coordinator-control/coordinator-control
+            coordinator-control-release/control-release
             coordinator-daemon-collector/daemon-collector
-            coordinator-lane-drain/coordinator-brief coordinator-lane-drain/land! coordinator-lane-drain/lane-drain coordinator-lane-drain/wakes!
-            coordinator-lane-drive/lane-pipeline coordinator-lane-drive/of coordinator-lane-drive/status
+            coordinator-daemon-lifecycle/daemon-supervisor
+            coordinator-lane-drain/lane-drain
+            coordinator-lane-drive/lane-pipeline
             coordinator-lane-establish/lane-establish
             coordinator-lane-reentry/lane-reentry
-            coordinator-lane-restore/continuation coordinator-lane-restore/lane-restore
-            coordinator-lane-start/lane-start coordinator-lane-start/start-ticket!
-            coordinator-record-drain/autonomy coordinator-record-drain/record-drain
+            coordinator-lane-restore/lane-restore
+            coordinator-lane-start/lane-start
+            coordinator-record-drain/record-drain
             coordinator-record-generation/record-generation
-            coordinator-record-phase/progress
+            coordinator-record-phase/record-phase
             coordinator-record-seats/record-seats
-            coordinator-record-session/person-prompt? coordinator-record-session/prompted-sessions coordinator-record-session/work-session?
-            coordinator-record-standing/of-design coordinator-record-standing/open-findings coordinator-record-standing/qa* coordinator-record-standing/record-standing
-            coordinator-record-tickets/status-of
-            coordinator-record-workstream/add-ref! coordinator-record-workstream/append-entry! coordinator-record-workstream/delete! coordinator-record-workstream/record-workstream coordinator-record-workstream/unit-of
-            coordinator-report-ask/guidance coordinator-report-ask/report-ask
+            coordinator-record-session/record-session
+            coordinator-record-standing/record-standing
+            coordinator-record-tickets/record-tickets
+            coordinator-record-workstream/record-workstream
+            coordinator-report/coordinator-report
+            coordinator-report-ask/report-ask
             coordinator-report-model/report-model
-            coordinator-report/accepted-answers coordinator-report/blocker-questions coordinator-report/coordinator-report coordinator-report/validate-event
-            coordinator-source-drain/read-counter
+            coordinator-source-drain/source-drain
             coordinator-source-main/source-main
             coordinator-source-slack-events/source-slack-events
             coordinator-source-start-failures/source-start-failures
-            coordinator-source-sweep/poll-once!
-            coordinator-view-activity/of
+            coordinator-source-sweep/source-sweep
+            coordinator-view-activity/view-activity
             coordinator-view-drains/view-drains
-            coordinator-view-host/host-model coordinator-view-host/process-kind coordinator-view-host/view-host
-            coordinator-view-machine/model coordinator-view-machine/owner-of coordinator-view-machine/view-machine
+            coordinator-view-host/view-host
+            coordinator-view-machine/view-machine
             coordinator-view-recoveries/view-recoveries
-            coordinator-view-spend/model coordinator-view-spend/view-spend
-            coordinator-view-workstreams/grouped-by-stage
-            coordinator-work/activate! coordinator-work/all-gates coordinator-work/apply! coordinator-work/conclude! coordinator-work/coordinator-work coordinator-work/core-ask-card coordinator-work/core-resolve! coordinator-work/deactivate! coordinator-work/decide-review-item! coordinator-work/gate coordinator-work/gates coordinator-work/improvement-holds coordinator-work/list-workstreams coordinator-work/resolve-gate!
+            coordinator-view-spend/view-spend
+            coordinator-view-workstreams/view-workstreams
+            coordinator-work/coordinator-work
             core-ask-tool/core-ask-tool
-            core-buffer/brief core-buffer/core-buffer
-            core-domain/core-domain core-domain/decide core-domain/evolve core-domain/first-jobs-owed core-domain/sessions-owed
+            core-buffer/core-buffer
+            core-domain/core-domain
             core-executor-claude/executor-claude
             core-executor-codex/executor-codex
             core-job/core-job
-            core-provision/session-name
+            core-provision/core-provision
             core-reconcile/core-reconcile
             core-release/core-release
-            core-store/asking
-            core-turn/classify-exhaustion
-            design-check/design-check design-check/fukan-revision
-            integration-acp/acp-client
-            integration-github/land-pr!
+            core-store/core-store
+            core-turn/core-turn
+            design-check/design-check
+            design-footprint/design-footprint
+            integration-acp/acp-client integration-acp/acp-transcript
+            integration-github/github-client
             integration-notion/notion-client
-            metrology-sample/metric-catalog
-            metrology-series/spikes
-            platform-admission/platform-admission platform-admission/wrap-command
+            libraries-murmur/murmur-client libraries-murmur/murmur-store libraries-murmur/murmur-trace libraries-murmur/murmur-vocab
+            metrology-sample/metrology-sample
+            metrology-series/metrology-series
+            metrology-store/metrology-store
+            platform-admission/platform-admission
             platform-core/platform-core
             platform-desk/platform-desk
             platform-desktop/platform-desktop
             platform-enclosure/enclosure-container
-            platform-host/read-host
-            platform-io/update-edn!
+            platform-host/platform-host
+            platform-io/platform-io
             platform-jj/platform-jj
             platform-launch/platform-launch
             platform-process/platform-process
-            platform-project/landing platform-project/platform-project
+            platform-project/platform-project
             platform-secrets/platform-secrets
             platform-test-slot/platform-test-slot
-            review-core/payload review-core/review-prompts review-core/review-report
-            review-passes/build-prompt review-passes/read-stance
-            review-tree/reap-ended!
+            review-core/review-analysis review-core/review-prompts review-core/review-report
+            review-passes/review-stages review-passes/review-verdict
+            review-tree/review-tree
             session-briefing/session-launcher
-            session-chat/publish! session-chat/reset! session-chat/session-chat
-            session-commit-gate/commit-msg-hook session-commit-gate/session-commit-gate
+            session-chat/session-change session-chat/session-chat
+            session-commit-gate/session-commit-gate
             session-failure/session-failure
-            session-lifecycle/destroy! session-lifecycle/session-lifecycle session-lifecycle/up!
-            session-misc/forget-dangling-workspaces!
-            session-postgres/ready-shared-for-app! session-postgres/services-postgresql session-postgres/session-shared-pg
-            session-provisioning/session-engine session-provisioning/stop-session!
+            session-fleet/session-fleet
+            session-lifecycle/session-lifecycle
+            session-misc/session-reclaim
+            session-postgres/services-postgresql session-postgres/session-shared-pg
+            session-provisioning/session-engine
             session-service/session-service
             session-support/session-commands
             session-test-pg/session-test-pg
             strata/record-status strata/record-vocabulary strata/ui-visual-language
             tasks-nido-bench/nido-bench
-            tasks-nido-clutch/adopt tasks-nido-clutch/phonehome-cmd tasks-nido-clutch/split
-            tasks-nido-design/check
-            tasks-nido-land/check tasks-nido-land/land tasks-nido-land/nido-land
-            tasks-nido-machine-cmd/show-cmd
-            tasks-nido-review/analysis-backfill*
-            tasks-nido-session/nido-session tasks-nido-session/start
-            tasks-nido-spend-cmd/show-cmd
-            tasks-nido-test/home-refusal tasks-nido-test/nido-test tasks-nido-test/run tasks-nido-test/shard-plan
-            tasks-nido-workstream/layer-complete* tasks-nido-workstream/nido-workstream tasks-nido-workstream/rebase* tasks-nido-workstream/watch*
+            tasks-nido-clutch/nido-clutch
+            tasks-nido-design/nido-design
+            tasks-nido-land/nido-land
+            tasks-nido-machine-cmd/nido-machine-cmd
+            tasks-nido-review/nido-review
+            tasks-nido-session/nido-session
+            tasks-nido-spend-cmd/nido-spend-cmd
+            tasks-nido-test/nido-test
+            tasks-nido-workstream/nido-workstream
             ui-catalog-chat/ui-catalog-chat
-            ui-chat-change/publish!
-            ui-chat-host/changed-events ui-chat-host/ui-chat-host
+            ui-chat-change/ui-chat-change
+            ui-chat-host/ui-chat-host
             ui-place/ui-place
             ui-reload/ui-reload
             ui-side-chat/ui-side-chat
-            ui-surface/derive-screen ui-surface/dev-state-for ui-surface/shell ui-surface/ui-catalog ui-surface/ui-catalog-scenes ui-surface/ui-components-ask ui-surface/ui-components-chat ui-surface/ui-components-dialog ui-surface/ui-components-state ui-surface/ui-server ui-surface/ui-stylesheet ui-surface/ui-tui ui-surface/ui-view-state ui-surface/ui-views ui-surface/workstream-page ui-surface/workstream-pane]})
+            ui-surface/ui-catalog ui-surface/ui-catalog-scenes ui-surface/ui-components-ask ui-surface/ui-components-chat ui-surface/ui-components-dialog ui-surface/ui-components-state ui-surface/ui-dev ui-surface/ui-server ui-surface/ui-stylesheet ui-surface/ui-tui ui-surface/ui-view-state ui-surface/ui-views]})
 
 (Level implementation
   "The code the design is realized in."

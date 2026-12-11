@@ -4,7 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.work :refer [improvement-holds]]
+            [canvas.coordinator.work :refer [coordinator-work improvement-holds]]
             [canvas.ui.surface :refer [handle-request improvements-page sweep-fragment]]))
 
 (Claim operations-shows-the-hold
@@ -13,4 +13,4 @@
 
 (Claim holds-are-open-attempts
   "improvement-holds answers, for each project whose triggers declare an :improvement-sweep source, one hold per improvement attempt run not yet over, read from the core on every call, each in state :working."
-  {:evidence "round" :owner improvement-holds :reads [improvement-holds] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [improvement-holds] :kind "guarantee" :source "judged"})

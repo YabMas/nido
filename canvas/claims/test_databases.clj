@@ -11,11 +11,11 @@
 
 (Claim test-db-per-session
   "Every session whose project declares a test database is handed, in its service context, exactly one test database, and no two sessions of a project are ever handed the same one."
-  {:evidence "round" :reads [ensure-session-db! session-db-name] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner tpg/session-test-pg :reads [ensure-session-db! session-db-name] :kind "guarantee" :source "judged"})
 
 (Claim one-test-cluster-per-project
   "Every test database nido creates for a project lives in that project's one test cluster; starting a session never starts a test postmaster when the project's test cluster is already running, so a project runs at most one test postmaster however many sessions it has. A session on a private dev cluster still runs its own dev postmaster; that is the dev side's cost, not the test side's."
-  {:evidence "round" :reads [ensure-ready! session-test-pg] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner tpg/session-test-pg :reads [ensure-ready! session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim test-cluster-is-disposable
   "The test cluster runs with fsync, full_page_writes and synchronous_commit off, trading its databases' survival across a crash for speed."
@@ -27,7 +27,7 @@
 
 (Claim test-cluster-rebuilt-only-when-down
   "A session start never deletes or reinitializes the project's test cluster while a postmaster is running over it; the operator's reset! is the only thing that rebuilds a running test cluster."
-  {:evidence "round" :reads [ensure-ready! tpg/reset!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner tpg/session-test-pg :reads [ensure-ready! tpg/reset!] :kind "guarantee" :source "judged"})
 
 (Claim dev-cluster-untouched
   "Nothing in nido creates a test database in the shared cluster, and nothing changes the shared cluster's durability settings."
@@ -35,7 +35,7 @@
 
 (Claim template-is-nidos-alone
   "The template database every session's test database is cloned from is migrated by nido to main@origin only, and no session's service context names it."
-  {:evidence "round" :reads [ensure-ready! session-test-pg] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner tpg/session-test-pg :reads [ensure-ready! session-test-pg] :kind "guarantee" :source "judged"})
 
 (Claim test-connections-bounded-apart
   "Test database connections count only against the test cluster's own max_connections, which the project's service definition declares; none count against the shared cluster's."
@@ -43,7 +43,7 @@
 
 (Claim test-db-ends-with-its-session
   "The session destroy verb drops the session's test database, bringing the project's test cluster up to do so when it is down; stopping a session keeps it, unless the test cluster itself is reset or rebuilt meanwhile, which takes every session's test database with it. A session that ends without the destroy verb leaves its test database in the test cluster until the cluster is reset or rebuilt."
-  {:evidence "round" :reads [drop-session-db! ensure-session-db!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner tpg/session-test-pg :reads [drop-session-db! ensure-session-db!] :kind "guarantee" :source "judged"})
 
 (Claim test-run-uses-only-its-own-db
   "Every connection a session's test run opens or uses goes to the test database its session's service context names; none goes to the dev database the session's :postgresql service names, nor to another session's test database."

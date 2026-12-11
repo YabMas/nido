@@ -9,4 +9,3 @@
 (Claim refusals-on-the-report
   "An amend phase in the run report carries :refusals — every refusal its round was repaired over, oldest first — whenever there was at least one, and no :refusals when the ledger took the amendment first time."
   {:evidence "test" :owner review-report :reads [review-report] :kind "guarantee" :source "judged"})
-

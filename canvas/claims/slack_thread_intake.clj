@@ -4,10 +4,10 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [canvas.coordinator.report :as report]
             [canvas.coordinator.source.slack-events :as events]
-            [canvas.integration.slack :as slack]
             [canvas.coordinator.work :as work]
-            [canvas.coordinator.report :as report]))
+            [canvas.integration.slack :as slack]))
 
 (Claim owl-anywhere-the-bot-is
   "The :slack-events source's config names no channel: it emits for a reaction of its :emoji on any message — top-level or reply — in any conversation whose events reach the bot, and it never joins a conversation or invites itself."
@@ -27,17 +27,16 @@
 
 (Claim thread-triage-writes-many
   "The skill the documented :slack-events trigger stanza names appends its verdict as one :proposed-tickets under the event's :id, never as a :proposed-ticket. A thread workstream is one holding a run whose :source :type is :slack-events — read off how it came to exist, since by fire-dedups-on-ref such a run lands only on a workstream its own fire minted. conclude! and apply! on a thread workstream whose verdict is a :proposed-ticket answer {:decision :error :error :wrong-kind}, and file, link and accept nothing."
-  {:evidence "round" :reads [work/conclude! work/apply!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner work/coordinator-work :reads [work/conclude! work/apply!] :kind "guarantee" :source "judged"})
 
 (Claim conclude-fans-out
   "conclude! on a thread workstream whose verdict proposes tickets brings every ticket key to an initialised ticket workstream: it finds the key's workstream by its ticket-scoped slack id, minting one only when none exists, opens its ticket record and appends that ticket as its :proposed-ticket wherever either is missing, and concludes it. The thread workstream files nothing itself and holds no :notion ref, and is closed only once every key's workstream holds its ticket record and its :proposed-ticket. Re-running it mints no second workstream for a key and completes what an interrupted run left undone."
-  {:evidence "round" :owner work/conclude! :reads [work/conclude!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner work/coordinator-work :reads [work/conclude!] :kind "guarantee" :source "judged"})
 
 (Claim doubt-stays-on-the-thread
   "conclude! on a thread verdict that is a doubt posts it in the thread mentioning the owner and mints nothing; the thread workstream stays at the gate, where a Reply resumes its session to revise."
-  {:evidence "round" :owner work/conclude! :reads [work/conclude!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner work/coordinator-work :reads [work/conclude!] :kind "guarantee" :source "judged"})
 
 (Claim thread-verdict-is-never-accepted
   "apply! on a thread workstream records no acceptance there: on a doubt it answers {:decision :error :error :doubted}, and on proposed tickets it carries out conclude!'s fan-out, each ticket being accepted only on its own workstream."
-  {:evidence "round" :owner work/apply! :reads [work/apply!] :kind "guarantee" :source "judged"})
-
+  {:evidence "round" :owner work/coordinator-work :reads [work/apply!] :kind "guarantee" :source "judged"})

@@ -7,7 +7,7 @@
    stand as canvas.claims.qa-walk-supersede restates them, a superseded walk shown. Each Claim's name is the claim's id, its docstring
    the statement, and its :reads the elements it is about."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.record.standing :refer [qa*]]
+            [canvas.coordinator.record.standing :refer [record-standing qa*]]
             [canvas.coordinator.record.workstream :refer [record-workstream]]
             [canvas.coordinator.work :refer [coordinator-work]]
             [canvas.core.images :refer [core-images]]
@@ -16,11 +16,11 @@
 
 (Claim reading-names-earlier
   "The QA reading also names, as :earlier, the seqs of its plan's walks recorded before the newest build; they never enter its state, which stays exactly as one-qa-reading states it."
-  {:evidence "round" :owner qa* :reads [qa*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-standing :reads [qa*] :kind "guarantee" :source "judged"})
 
 (Claim one-report-two-forms
   "The brief's text that show* prints and the Notion callout body a nido-workstream verb prints for /land are both rendered in nido-workstream from the same brief and QA report, so the two say the same steps, outcomes, notes and caveats; /land sends the verb's body and composes no brief text of its own."
-  {:evidence "round" :reads [show* nido-workstream] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-workstream :reads [show* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim screenshots-owned-by-record
   "The QA screenshot root is named in record-workstream alone, which keeps and fetches screenshots through core-images; the task layer's keeping, its pre-append digest check and the work plane's fetch for the dashboard all go through it."

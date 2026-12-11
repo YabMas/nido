@@ -35,7 +35,7 @@
 
 (Claim units-rewritten-on-upgrade
   "Both bb nido:core:install and bb nido:core:upgrade write the core's, the intake's and the dashboard's unit files as render-unit renders them and reload the user manager before (re)starting each, so an installed unit never lags the checkout that last installed or upgraded it."
-  {:evidence "test" :reads [lifecycle/daemon-supervisor lifecycle/install!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner lifecycle/daemon-supervisor :reads [lifecycle/daemon-supervisor lifecycle/install!] :kind "guarantee" :source "judged"})
 
 (Claim a-run-is-memory-capped-and-ranked-first
   "Where the systemd driver encloses (a systemd user manager that starts nido's scopes), the Enclosure of each Attempt the core executes sits in nido-jobs.slice and carries MemoryMax=12G, MemorySwapMax=0 and OOMPolicy=kill beside TasksMax, and the driver's probe starts its scope with the same properties. The argv the driver's wrap builds sets oom_score_adj 900 on the process it starts, the launcher's wrapper, before the wrapper forks the Attempt's process. So every process of the Attempt that does not set its own has 900. Under the darwin driver the cap is its watchdog's [darwin-is-honest] and no rank is set."

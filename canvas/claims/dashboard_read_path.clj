@@ -28,4 +28,4 @@
 
 (Claim history-read-once-per-request
   "Within the request read a surface opens around one render, every history derivation of a project — proposals, improvement holds, session recovery, and the reads within each — answers from one read of that project's runs. A runs read is never answered from a value an earlier request read: nothing live is held between requests."
-  {:evidence "round" :reads [coordinator-work proposals improvement-holds session-recovery] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [coordinator-work proposals improvement-holds session-recovery] :kind "guarantee" :source "judged"})

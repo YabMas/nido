@@ -7,7 +7,7 @@
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.platform.launch :refer [kept-record]]
-            [canvas.coordinator.work :refer [gate resolve-gate! person-says!]]))
+            [canvas.coordinator.work :refer [coordinator-work gate resolve-gate! person-says!]]))
 
 (Claim an-error-says-what-failed
   "A stopped conductor's :system-error card names what failed, says why from its Dispose Job's Attempts that failed since one last did not — each Attempt's recorded reason in words and, when the core kept it, the last its process wrote to stderr — and offers one action, :wake, and no question. A Dispose Attempt that ends without an outcome has that stderr tail recorded on its :detail."
@@ -15,4 +15,4 @@
 
 (Claim wake-is-the-only-way-through-a-stop
   "resolve-gate! :wake answers the open machine failure and nothing else; an option, a reply or a withdrawal answers the oldest open question and never a machine failure. person-says! words on a workstream holding only a stop are posted to the conductor's chat and then wake it."
-  {:evidence "test" :reads [resolve-gate! person-says!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-work :reads [resolve-gate! person-says!] :kind "guarantee" :source "judged"})

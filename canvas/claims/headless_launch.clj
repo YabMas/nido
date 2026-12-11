@@ -4,7 +4,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.agent :refer [launch! parse-budget-ms]]
+            [canvas.coordinator.agent :refer [coordinator-agent launch! parse-budget-ms]]
             [canvas.core.executor-claude :refer [executor-claude]]))
 
 (Claim headless-agents-run-in-the-foreground
@@ -17,4 +17,4 @@
 
 (Claim interactive-sessions-keep-claudes-defaults
   "A session a person drives never passes through launch! and is started with none of the headless settings."
-  {:evidence "round" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-agent :reads [launch!] :kind "guarantee" :source "judged"})

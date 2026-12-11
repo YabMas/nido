@@ -4,9 +4,9 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.report :refer [validate-event]]
+            [canvas.coordinator.report :refer [coordinator-report validate-event]]
             [canvas.coordinator.report.ask :refer [report-ask ask guidance Ask]]
-            [canvas.coordinator.work :refer [gates Gate]]
+            [canvas.coordinator.work :refer [coordinator-work gates Gate]]
             [canvas.ui.surface :refer [needs-fragment ui-server]]))
 
 (Claim every-gate-carries-an-ask
@@ -19,11 +19,11 @@
 
 (Claim prose-choices-refused
   "The write contract refuses a blocker without :options whose :needs enumerates two distinct branches as 'option a/b/1/2', '(a)/(b)', '(1)/(2)' or 'a)/b)'; a single such marker is not refused."
-  {:evidence "round" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
 
 (Claim worked-example-re-asked
   "Once the change lands, brian ws-20261105-275c8d owes one question about where students see interactive elements: blockers 6, 7 and 9 each carry nido's own :blocker-answered saying the question was re-asked, and one new blocker asks the web-only-versus-brian-mobile choice in words readable without the ledger, with that choice as :options; its gate's Ask meets the card claims above."
-  {:evidence "round" :owner gates :reads [gates] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [gates] :kind "guarantee" :source "judged"})
 
 (Claim list-is-owed-moves
   "The needs-you list renders the gates and nothing else: no casualty card and no workstream whose only claim on the person is a recorded permission denial."

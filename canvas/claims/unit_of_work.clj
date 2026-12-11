@@ -31,11 +31,10 @@
   "Forking a unit writes nothing on its parent: the parent's ledger and workstream record are identical before and after, and a fork is always a separate workstream."
   {:evidence "round" :reads [record-fork record-workstream] :kind "guarantee" :source "judged"})
 
-(Claim child-envisions-over-its-fork
-  "A child unit is born with its goal and a :fork entry citing the parent's governing design, and nothing else: it envisions its own design, and that design's delta is laid over the delta of the design it was forked from, so its reading of the design nido holds includes what its parent established."
-  {:evidence "round" :reads [record-fork record-workstream] :kind "guarantee" :source "judged"})
-
 (Claim merge-combines-by-id
   "A merge appends to the parent only an envisioned design that is the parent's current design with both scopes and, as its design delta, the three-way combination by name of the delta the child was forked from, the parent's current delta and the child's, only when no conflict stands; it names every conflict, and the ledger refuses a merged design that is not that combination."
   {:evidence "round" :reads [review-merge record-workstream] :kind "guarantee" :source "judged"})
 
+(Claim child-envisions-over-its-fork
+  "A child unit is born with its goal and a :fork entry citing the parent's governing design, and nothing else: it envisions its own design, and that design's delta is laid over the delta of the design it was forked from, so its reading of the design nido holds includes what its parent established."
+  {:evidence "round" :reads [record-fork record-workstream] :kind "guarantee" :source "judged"})

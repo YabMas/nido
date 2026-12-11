@@ -16,7 +16,7 @@
             [canvas.coordinator.record.workstream :refer [append-landing-refused!]]
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.coordinator.work :refer [coordinator-work]]
-            [canvas.core.buffer :refer [brief]]
+            [canvas.core.buffer :refer [core-buffer brief]]
             [canvas.tasks.nido-land :as nido-land]
             [canvas.tasks.nido-workstream :refer [pr-land* send-back*]]))
 
@@ -38,7 +38,7 @@
 
 (Claim conductor-told-the-refusal
   "At :landing-refused, a conductor's brief quotes the refusal's words [refusal-words] verbatim and never tells the conductor the workstream is a release candidate or that nothing is owed. With the core holding the :merge grant and fewer than three refusals in a row, it directs, without asking the person, the unit whose working copy holds the change to fetch, rebase onto main@origin — for a PR, rebase its branch onto its base and push it — resolve the conflicts, run bb nido:test and bb nido:land:check (for a PR project, the project's own checks), then run nido:workstream:pr:land again and report what it printed; and to ask the person through the core instead of landing only when it can name the intent's done-when condition or the design claim, by id, that clearing the refusal would break, naming it in the ask. From the third refusal in a row, or with no grant held, it says the move is the person's and directs no unit, save the rebase onto a noted main that [conductor-directs-the-rebase] directs. While the recipe runs and its design is not cleared — every unit turn but the owed main rebase read-only on the code — it says the refusal is worked only once the design clears, and directs no unit to clear or land it, whatever the grant and the count. A brief that tells the conductor of the person's Land at :landing-refused directs nothing of its own: the direction is this claim's alone."
-  {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim person-sees-the-refusal
   "coordinator-work places a refused workstream's row at :landing-refused, never :land-granted or :release-candidate, carrying the refusal's words [refusal-words] verbatim, and never offers Land on it while the core holds the :merge grant. With the grant held and fewer than three refusals in a row the row reads as nido clearing the refusal and does not need the person. From the third, with the grant held, it needs the person, quoting the words of each refusal in the row, and offers Try again — which appends a :landing :renewed, the person's act, leaving the grant held, so the refusals in a row start again — and Send back. With no grant held — a landing the person ran without pressing Land — the person owes the move and is offered Land, which at :landing-refused first appends a :landing :renewed, as Try again does, so the refusals in a row start again, and then gives the core the :merge grant; the conductor hears that Land and, under [conductor-told-the-refusal], directs the unit to clear the refusal."

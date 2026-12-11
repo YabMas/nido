@@ -30,7 +30,7 @@
 
 (Claim desk-parses-every-request
   "The desk performs an effect only after it parses as an Effect — a closed map of the terminal, url or notify kind, a url effect's URL being http or https — and drops, logging, any request that does not. A terminal effect's command runs on nido's host: in place when nido's host is the person's machine, inside the ssh session the desk opens otherwise; a desk never runs a requested command in a local shell of a machine that is not nido's host."
-  {:evidence "round" :reads [platform-desk Effect] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner platform-desk :reads [platform-desk Effect] :kind "guarantee" :source "judged"})
 
 (Claim no-stale-tabs
   "A desk performs terminal and URL effects requested after it connected, never older ones; notifications missed while no desk was connected are not replayed one by one."

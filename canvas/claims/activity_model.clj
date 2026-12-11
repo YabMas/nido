@@ -31,7 +31,7 @@
 
 (Claim one-mark
   "state-mark is the one mark a workstream's activity is said in, on the board row and in the pane's status heading alike, read off the activity alone: the needs-you dot while :needs-you, titled with its category, and the merge badge while a merge is underway — both, side by side, when both hold; where neither holds, the pause, else the working dot while :live, else nothing. A stall needs the person as a :system-error, so it carries that category's dot, its title saying it is stalled. The position chip lights for the person on that same :needs-you, never on its position's mode, and is titled with the category; the pane's status heading says the person is needed, with the category, whenever that :needs-you holds, and says what a merge is doing in the merge badge's words; and the mark, the chip, the heading, the arc's awaiting mark and the Needs you card all word the category through needs-words. The rows say no state in words of their own: a needs-you card's standing (working…, parked on a session, or its category) and a winding-down row's (closed and how, stopping…) are worded by ui-components-state."
-  {:evidence "round" :reads [state-mark position-chip status-heading needs-words ui-components-state] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-components-state :reads [state-mark position-chip status-heading needs-words ui-components-state] :kind "guarantee" :source "judged"})
 
 (Claim facets-cannot-disagree
   "Over every combination of closure, activation, pause, owed-by, whether the core holds it, core activity, band, open unit, deliberate wait, landing, failure and claim, `of`'s answer is an Activity — a shape that admits only consistent facets, one closed variant per engagement — and keeps the model's invariants: underway exactly when live, except a merge waiting its turn or a pause; a merge is underway only while the core does nothing; owed-by :person exactly when needs-you exactly when :needs names a category, with no exception; a landing is said only of a :land move and a system error only of a failure or a stall; waiting on the person with the core idle lights no working dot; a stall runs nothing, has nothing underway, is unpaused, rests on no deliberate wait and is an agent's or the machine's move, and needs the person as a :system-error; nothing not activated needs the person but the core — an ask, a failed start or a stall of an open unit nobody holds; settled is settled; engagement is read off the rest. So a blocker at an idle workstream reads owed by the person, not live and needing the person as an ask, and is awaited in the arc and carded on Needs you as [needs-you-list-is-the-activity] says of every row that needs the person."
@@ -43,7 +43,7 @@
 
 (Claim the-person-lands-it
   "This change is accepted on a working copy where bb nido:test and bb nido:design:check both pass, and it reaches main only by the person's Land — the grant core-resolve! records — never by its own agent running bb nido:land or pushing main."
-  {:evidence "round" :owner core-resolve! :reads [core-resolve!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [core-resolve!] :kind "guarantee" :source "judged"})
 
 (Claim terminal-rows-say-the-category
   "The CLI board's line for a row and the TUI board's status for it say, beside who owes the next move, the category the row's activity names as :needs while its :needs-you holds — read off the row, re-derived from nothing — and name none while it does not."

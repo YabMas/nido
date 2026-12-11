@@ -4,8 +4,8 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.work :refer [board-stamp grouped]]
-            [canvas.platform.io :refer [update-edn!]]
+            [canvas.coordinator.work :refer [coordinator-work board-stamp grouped]]
+            [canvas.platform.io :refer [platform-io update-edn!]]
             [canvas.ui.surface :refer [ui-tui]]))
 
 (Claim tick-rebuilds-only-on-change
@@ -14,4 +14,4 @@
 
 (Claim update-edn-writes-only-change
   "update-edn! leaves an existing file untouched when f returns a value equal to the one it read, and writes it otherwise."
-  {:evidence "test" :owner update-edn! :reads [update-edn!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner platform-io :reads [update-edn!] :kind "guarantee" :source "judged"})

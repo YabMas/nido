@@ -8,9 +8,9 @@
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drain :refer [land!]]
-            [canvas.coordinator.lane.drive :refer [status]]
+            [canvas.coordinator.lane.drive :refer [lane-pipeline status]]
             [canvas.coordinator.record.drain :refer [slice-position]]
-            [canvas.coordinator.view.activity :refer [of]]
+            [canvas.coordinator.view.activity :refer [view-activity of]]
             [canvas.coordinator.work :refer [coordinator-work core-resolve! read-gates]]))
 
 (Claim reviewed-slice-owes-the-persons-land
@@ -19,7 +19,7 @@
 
 (Claim a-slice-runs-a-recipe
   "status reads a slice :activated? true unless its own ledger's newer :activated/:deactivated entry is :deactivated: the slice recipe runs on it from its start. Any other workstream reads :activated? exactly as its own ledger's newer :activated/:deactivated entry says."
-  {:evidence "test" :owner status :reads [status] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner lane-pipeline :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim stall-candidate-reads-slice-activation
   "stall-candidate? reads whether a held workstream is activated as status's :activated? does under [a-slice-runs-a-recipe], so a slice the core holds open and idle is a stall candidate whether or not an open unit nobody holds remains."
@@ -39,7 +39,7 @@
 
 (Claim slice-own-work-still-stalls
   "A slice at :slice-started, :implementing or :slice-implemented — its own unit open, nobody holding it, the core idle, no pause, failure or deliberate wait — still reads :stalled, :needs :system-error."
-  {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner view-activity :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-is-verified
   "The change lands with tests that bb nido:test runs: one of [slice-landing-reads-as-landing] that fails on main before the change, one of [slice-landing-card-lands-through-its-drain], and one of [slice-own-work-still-stalls]; and bb nido:test and bb nido:design:check pass on the landed tree."

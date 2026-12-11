@@ -34,7 +34,7 @@
 
 (Claim fold-retraction-declared
   "Declaring a fold whose input can retract — any input but a base relation declared append-only — without :retract is refused at definition time with an error naming the relation, whether or not it declares :needs-rows; so is a group function over a slice neither declared bounded nor derived by a fold. Tests assert each refusal, that a retraction on a fold's input is undone by its :retract, and that a :needs-rows fold stays correct under retraction."
-  {:evidence "round" :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/murmur-vocab :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
 
 (Claim early-cutoff
   "A repaired group whose output equals its previous output emits no delta, keeps its changed-at, and dirties nothing downstream; a test asserts it."
@@ -54,7 +54,7 @@
 
 (Claim traces-are-group-level
   "Each derived group keeps one trace — the position of every input slice it read, its definition hash, changed-at and verified-at — and is stale exactly when a slice it read has moved past that position or its hash changed; explain answers why a row holds by re-running that group's derivation with read-recording on, returning the rows of each slice it read."
-  {:evidence "round" :reads [lib/murmur-trace] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/murmur-trace :reads [lib/murmur-trace] :kind "guarantee" :source "judged"})
 
 (Claim cold-groups-skip-broadcasts
   "A read declared :broadcast is withheld from a group the relation's tier predicate reads as cold: its derivation is handed that slice as absent, in maintenance and in recomputation alike, and the group's trace records no position for it. A broadcast's change therefore dirties only hot groups and cannot change a cold group's output, which moves only when one of its own keyed inputs — its tier among them — does; a relation that needs a broadcast's value while cold reads it as an ordinary keyed input and is repaired by it. Tests show a broadcast skipping a cold group, and a fact of a cold group's own waking it to the broadcast's current value."
@@ -62,11 +62,11 @@
 
 (Claim materialization-declared-apart
   "Each derived relation's policy is declared apart from the vocabulary and never changes a definition hash: :eager groups, and every group of a relation another relation reads whatever its policy, are maintained at every step; on a relation nothing reads, :lazy groups are filled on first read and evictable by group count, and :none is computed on read and never kept; a lazy group absent from the materialization is unknown and computed when read, never read as empty."
-  {:evidence "round" :reads [lib/murmur-store] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/murmur-store :reads [lib/murmur-store] :kind "guarantee" :source "judged"})
 
 (Claim snapshots-and-blue-green
   "Snapshots are plain data keyed by the vocabulary's definition hashes, base relations' included, and position, written and read by the library with no eval, and written only when they read back holding every value as the engine holds it — a state that would come back merely = to it is refused before anything is written, naming its relations. A cold start loads the newest snapshot whose hashes all match and folds only the log after it as one batch, and steps as the engine that wrote it would; a derived relation whose hash changed in a running engine is rebuilt beside the old one, which keeps serving, computed whole from the state the engine held and caught up before the two are swapped atomically; a base relation whose hash changed is refused there and needs a cold start."
-  {:evidence "round" :reads [lib/murmur-store] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/murmur-store :reads [lib/murmur-store] :kind "guarantee" :source "judged"})
 
 (Claim subscription-contract
   "A subscription answers a snapshot at a position, then the deltas of each step that changed its slice stamped with that step's position, and progress markers between; it resumes from any position within retained history and otherwise sends a fresh snapshot; every N steps it sends the digest of the subscribed set, and a client whose view disagrees resyncs. Snapshot builds are bounded, and identical snapshot builds — same relation, slice, position and definition hash — are coalesced into one; live subscriptions are served each apart; a subscriber whose bounded queue fills is cut off with the position to resume from."
@@ -74,7 +74,7 @@
 
 (Claim client-is-portable
   "The client namespace is .cljc, defines no records, protocols or deftypes, requires nothing babashka does not bundle, and holds the one canonical serialization the server's digest is computed by; a test runs it under babashka over messages a JVM engine produced and checks the view and digest equal the server's."
-  {:evidence "round" :reads [lib/murmur-client] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/murmur-client :reads [lib/murmur-client] :kind "guarantee" :source "judged"})
 
 (Claim replay-is-read-only
   "The replay harness opens the foreign SQLite store it is pointed at read-only, so it can never write it, steps an engine over the rows a caller's query and translator give, and reports each step's cost by position; it ships no translator."
@@ -82,7 +82,7 @@
 
 (Claim broadcast-reads-need-a-tier
   "A read declared :broadcast is accepted only on a relation that names a tier predicate — a derived relation over the same group key, below it in height, that reads no :broadcast input itself; any other :broadcast read is refused at definition time with an error naming the relation, and a test asserts it. Whether a read is :broadcast, and which predicate tiers it, are part of the declaration its definition hash is computed from."
-  {:evidence "round" :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/murmur-vocab :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
 
 (Claim murmur-lands-with-its-design
   "Murmur lands on main together with relational-lib-design.md, core-relational-lib-prior-art.md and core-architecture-overview.md under docs/; wherever building found the design wrong, the landed relational-lib-design.md says what building found instead; and `bb nido:test` and `bb nido:land:check` are green on the landed commit."

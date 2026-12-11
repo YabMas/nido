@@ -13,15 +13,15 @@
 
 (Claim anchor-log-is-the-record
   "Where a side chat belongs is read only by folding its anchor log, which is appended to and never rewritten: its first entry is where it was started and never changes, its last says where it is now. The log is kept apart from the transcript, so a restart or a reset of the conversation leaves it whole."
-  {:evidence "test" :reads [ui-side-chat AnchorEntry] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner ui-side-chat :reads [ui-side-chat AnchorEntry] :kind "guarantee" :source "judged"})
 
 (Claim anchor-store-is-parsed-once
   "A stored chat becomes a trusted anchor log only through ui-side-chat's one parse, which admits it when every entry is an AnchorEntry and the log is legal — started first and only first, nothing after closed — and otherwise refuses it naming the chat and why; a refused chat is shown in no panel and its stored record is never rewritten. An append that fails to persist fails the action that asked for it and leaves the stored log as it was."
-  {:evidence "round" :reads [ui-side-chat AnchorEntry] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [ui-side-chat AnchorEntry] :kind "guarantee" :source "judged"})
 
 (Claim pinned-by-default
   "A side chat's log begins with a started entry naming the anchor of the place it was begun from — by New chat, or by a first message written where no chat was visible — so a new chat is pinned there; one begun from an unknown place names no anchor and follows the person."
-  {:evidence "round" :reads [ui-side-chat AnchorEntry] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [ui-side-chat AnchorEntry] :kind "guarantee" :source "judged"})
 
 (Claim anchor-is-the-places-subject
   "A place's anchor is its workstream by project and id when it has one open, else its page's path without the query, and is read from ui-place's place alone: a chat pinned to a workstream is visible wherever that workstream is the place's subject, and the entry or gate open on it is no part of the anchor."
