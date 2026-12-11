@@ -205,9 +205,13 @@
      replaced by their count and each kind's newest seq — what a stream's state keeps now."
     {:signature [:=> [:catn [:state :map]] :map]})
   (Operation review-claim
-    "The review claim that holds on a workstream's state at a moment: its lease while unexpired,
-     else nothing. A claim is a lease, so a dead holder's lapses with it."
-    {:signature [:=> [:catn [:state :map] [:now :int]] [:maybe :map]]})
+    "The review claim that holds on a workstream's state: one taken and neither released nor
+     lapsed, else nothing. Its lease is control's, which lapses a dead holder's claim by a fact."
+    {:signature [:=> [:catn [:state :map]] [:maybe :map]]})
+  (Operation claims-lapsing
+    "The keyed commands lapsing every review claim whose lease passed more than a grace ago,
+     keyed by the lease so one posted twice is decided once."
+    {:signature [:=> [:catn [:leases [:map-of :string :map]] [:now :int] [:grace :int]] [:sequential :map]]})
   (Operation watch-fires
     "Whether an open watch fires on a workstream's state at a moment, and how: :lapsed once its
      lapse has come, else :fired when its condition is one the core decides over that state and
@@ -215,7 +219,6 @@
     {:signature [:=> [:catn [:state :map] [:watch Watch] [:now :int]] [:maybe :map]]})
   (Operation watch-next-due
     "The earliest moment after now at which an open watch of any of the given workstreams' states
-     can come to fire with no commit to say so — its lapse, a time condition's moment, the end of
-     the review claim's lease it waits on, read in the state of the workstream the condition names
-     — or nothing."
+     can come to fire with no commit to say so — its lapse or a time condition's moment — or
+     nothing. A review claim ends by a commit."
     {:signature [:=> [:catn [:states [:map-of :string :map]] [:now :int]] [:maybe :int]]}))

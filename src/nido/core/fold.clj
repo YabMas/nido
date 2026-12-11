@@ -141,7 +141,9 @@
       :notice       [(ev :notice-posted {:notice (:notice r) :text (:text r)})]
       :review-claim [(case (:op r)
                        :taken    (ev :review-claim-taken {:claim (:claim r)})
-                       :released (ev :review-claim-released {}))]
+                       :released (ev :review-claim-released {})
+                       :lapsed   (ev :review-claim-lapsed {:loop (get-in r [:claim :loop])
+                                                           :lease-until (get-in r [:claim :lease-until])}))]
       :watch        [(case (:op r)
                        :set       (ev :watch-set {:watch (:spec r) :replaces (:replaces r)})
                        :withdrawn (ev :watch-withdrawn {:watch (:watch r)})

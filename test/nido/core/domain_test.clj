@@ -13,9 +13,15 @@
 
 (defn resolve-command
   "A generated command as it is sent against `state`: a conductor job's :whole-inbox becomes the
-   inbox's items."
+   inbox's items; a :lapse-review-claim's :until :held becomes the lease the claim `state` holds was
+   taken with, and one not already stamped is stamped with that lease, as control would hold it
+   had nothing renewed it."
   [state c]
-  (cond-> c (= :whole-inbox (:hears c)) (assoc :hears (vec (keys (:inbox state))))))
+  (let [lease (when-let [{l :loop u :lease-until} (:review-claim state)] {:loop l :until u})]
+    (cond-> c
+      (= :whole-inbox (:hears c)) (assoc :hears (vec (keys (:inbox state))))
+      (= :held (:until c)) (assoc :until (:until lease))
+      (and (= :lapse-review-claim (:command c)) (not (contains? c :lease))) (assoc :lease lease))))
 
 
 (defn- run
@@ -287,8 +293,10 @@
                 (gen/tuple unit (gen/elements ["c1" "c2" "c3"])))
       (gen/fmap (fn [[u c]] {:command :record-rebase-failed :unit u :onto c :at "t" :reason "checks failed"})
                 (gen/tuple unit (gen/elements ["c1" "c2" "c3"])))
-      (gen/fmap (fn [[t n]] {:command :resume-review-claim :stopped-at t :now n})
-                (gen/tuple (gen/choose 0 200) (gen/choose 0 200)))])))
+      ;; control's lease is stamped by `resolve-command`, as the writer stamps it
+      (gen/fmap (fn [[r u n]] {:command :lapse-review-claim :loop r :until u :now n})
+                (gen/tuple (gen/elements ["r1" "r2"]) (gen/one-of [(gen/return :held) (gen/choose 0 250)])
+                           (gen/choose 0 300)))])))
 
 (def no-admitted-command-breaks-an-invariant
   (prop/for-all [commands (gen/vector gen-command 0 60)]
@@ -1199,44 +1207,72 @@
 
 (defn- claimable [] (first (run [{:command :create-workstream :identity id*}])))
 
-(deftest a-review-claim-is-held-by-one-unexpired-lease
+(deftest a-review-claim-holds-until-it-is-released-or-lapses
   (let [take (fn [run-id kind target now]
                {:command :take-review-claim :loop run-id :kind kind :target target :now now :lease-ms 100})
-        [s] (d/step (claimable) (take "r1" :diff-review {:base "main"} 1000))]
-    (is (= {:loop "r1" :kind :diff-review :target {:base "main"} :lease-until 1100} (d/review-claim s 1050)))
-    (is (= (d/review-claim s 1050) (:review-claim (d/summary s))))
+        [s] (d/step (claimable) (take "r1" :diff-review {:base "main"} 1000))
+        claim {:loop "r1" :kind :diff-review :target {:base "main"} :lease-until 1100}]
+    (is (= claim (d/review-claim s)))
+    (is (= (d/review-claim s) (:review-claim (d/summary s))))
     (testing "a taker of the same work is answered with the holder; any other is refused"
-      (is (= {:reason :claim-held :holder (d/review-claim s 1050) :same-work? true}
+      (is (= {:reason :claim-held :holder claim :same-work? true}
              (nth (d/step s (take "r2" :diff-review {:base "main"} 1050)) 2)))
       (is (false? (:same-work? (nth (d/step s (take "r2" :diff-review {:base "other"} 1050)) 2))))
       (is (false? (:same-work? (nth (d/step s (take "r2" :design-round {:base "main"} 1050)) 2)))))
-    (testing "the holder taking it again renews it"
-      (is (= 1150 (:lease-until (d/review-claim (first (d/step s (take "r1" :diff-review {:base "main"} 1050))) 1050)))))
-    (testing "renewal extends only the holder's lease"
-      (let [[s2] (d/step s {:command :renew-review-claim :loop "r1" :now 1090 :lease-ms 100})]
-        (is (= 1190 (:lease-until (d/review-claim s2 1150)))))
+    (testing "the holder taking it again is granted it, as a renewal"
+      (is (= [{:event :review-claim-renewed :lease-until 1150}]
+             (second (d/step s (take "r1" :diff-review {:base "main"} 1050))))))
+    (testing "a renewal is granted only its holder, and leaves the claim as it was taken: the lease is control's"
+      (let [[s2 es] (d/step s {:command :renew-review-claim :loop "r1" :now 1090 :lease-ms 100})]
+        (is (= [{:event :review-claim-renewed :lease-until 1190}] es))
+        (is (= claim (d/review-claim s2))))
       (is (= :claim-not-held (refusal s {:command :renew-review-claim :loop "r2" :now 1090 :lease-ms 100}))))
-    (testing "a holder whose lease ran out with nobody taking the claim is granted it again"
-      (let [[s2] (d/step s {:command :renew-review-claim :loop "r1" :now 5000 :lease-ms 100})]
-        (is (= 5100 (:lease-until (d/review-claim s2 5000)))))
-      (let [[s2] (d/step s (take "r2" :design-round {:seq 4} 1100))]
-        (is (= :claim-not-held (refusal s2 {:command :renew-review-claim :loop "r1" :now 1110 :lease-ms 100}))
-            "but not once another run took it")))
-    (testing "a claim not renewed before its lease ends no longer holds"
-      (is (nil? (d/review-claim s 1100)))
-      (is (nil? (refusal s (take "r2" :design-round {:seq 4} 1100)))))
-    (testing "a start resumes a claim that held at the core's stop with the lease it had left then"
-      (let [[s2] (d/step s {:command :resume-review-claim :stopped-at 1060 :now 5000})]
-        (is (= {:loop "r1" :kind :diff-review :target {:base "main"} :lease-until 5040}
-               (d/review-claim s2 5000))))
-      (is (= :claim-not-held-at-stop (refusal s {:command :resume-review-claim :stopped-at 1100 :now 5000}))
-          "a lease that had ended before the stop is not resumed")
-      (is (= :claim-not-held-at-stop (refusal (claimable) {:command :resume-review-claim :stopped-at 1 :now 5}))))
+    (testing "no time ends it: past its lease it still holds, its holder is granted it again and no other takes it"
+      (is (= claim (d/review-claim s)))
+      (is (= [{:event :review-claim-renewed :lease-until 5100}]
+             (second (d/step s {:command :renew-review-claim :loop "r1" :now 5000 :lease-ms 100}))))
+      (is (= :claim-held (refusal s (take "r2" :design-round {:seq 4} 5000)))))
     (testing "only its holder releases it"
       (is (= :claim-not-held (refusal s {:command :release-review-claim :loop "r2"})))
       (is (nil? (:review-claim (first (d/step s {:command :release-review-claim :loop "r1"}))))))
     (is (= :no-such-workstream (refusal d/empty-state (take "r1" :diff-review nil 1))))
     (is (= :claim-needs-the-time (refusal (claimable) (dissoc (take "r1" :diff-review nil 1) :now))))))
+
+(deftest a-claim-lapses-by-the-lease-control-stamps-once-it-has-passed
+  (let [[s] (d/step (claimable) {:command :take-review-claim :loop "r1" :kind :diff-review :target nil
+                                 :now 1000 :lease-ms 100})
+        lapse (fn [& {:as more}]
+                (merge {:command :lapse-review-claim :loop "r1" :until 1100
+                        :lease {:loop "r1" :until 1100} :now 1200}
+                       more))]
+    (testing "accepted for the holder's lease, once passed"
+      (let [[s2 es refused] (d/step s (lapse))]
+        (is (nil? refused))
+        (is (= [{:event :review-claim-lapsed :loop "r1" :lease-until 1100}] es))
+        (is (nil? (d/review-claim s2)) "the claim is gone")
+        (is (nil? (refusal s2 {:command :take-review-claim :loop "r2" :kind :diff-review :target nil
+                               :now 1200 :lease-ms 100}))
+            "and another run may take it")
+        (is (= s2 (d/fold (into (second (run [{:command :create-workstream :identity id*}
+                                               {:command :take-review-claim :loop "r1" :kind :diff-review
+                                                :target nil :now 1000 :lease-ms 100}]))
+                                es)))
+            "what it emits folds to the state it decided")))
+    (testing "refused"
+      (is (= :lapse-needs-a-loop-and-lease (refusal s (lapse :loop nil))))
+      (is (= :lapse-needs-a-loop-and-lease (refusal s (lapse :until nil))))
+      (is (= :lapse-needs-a-loop-and-lease (refusal s (lapse :now nil))))
+      (is (= :claim-not-held (refusal s (lapse :loop "r2" :lease {:loop "r2" :until 1100})))
+          "a lease of another run than the one holding it")
+      (is (= :claim-not-held (refusal (claimable) (lapse))) "no claim held")
+      (is (= :claim-not-held (refusal (first (d/step s {:command :release-review-claim :loop "r1"})) (lapse)))
+          "a claim released meanwhile")
+      (is (= {:reason :lease-renewed :lease {:loop "r1" :until 1190}}
+             (nth (d/step s (lapse :lease {:loop "r1" :until 1190})) 2))
+          "a lease renewed after the lapse was posted")
+      (is (= :lease-renewed (refusal s (lapse :lease nil))) "control holding no lease for it")
+      (is (= {:reason :lease-not-passed :until 1100} (nth (d/step s (lapse :now 1099)) 2)))
+      (is (nil? (refusal s (lapse :now 1100))) "a lease ends at its until"))))
 
 (deftest a-generation-opens-only-while-no-claim-holds
   (let [gen-row {:kind :generation :at "a" :ext "edn"}
@@ -1244,11 +1280,13 @@
         [s]     (d/step (claimable) {:command :take-review-claim :loop "r1" :kind :design-round
                                      :target {:seq 2} :now 1000 :lease-ms 100})]
     (is (= :review-claim-held (refusal s (open 1050))))
-    (is (nil? (refusal s (open 1100))) "once the lease ended, the generation opens")
-    (is (= :claim-not-held
-           (refusal (first (d/step s (open 1100)))
-                    {:command :renew-review-claim :loop "r1" :now 1110 :lease-ms 100}))
-        "and the holder of the lease that ran out is not granted it again over the generation")
+    (is (= :review-claim-held (refusal s (open 5000))) "past its lease the claim still holds until it lapses")
+    (let [[lapsed] (d/step s {:command :lapse-review-claim :loop "r1" :until 1100 :lease {:loop "r1" :until 1100}
+                              :now 1200})
+          [s2 es] (d/step lapsed (open 1200))]
+      (is (= [:entry-appended] (map :event es)) "once it lapsed the generation opens, releasing nothing")
+      (is (= :claim-not-held (refusal s2 {:command :renew-review-claim :loop "r1" :now 1210 :lease-ms 100}))
+          "and the holder of the lapsed claim is not granted it again over the generation"))
     (is (= :a-generation-opens-by-its-own-command
            (refusal (claimable) {:command :append-entry :after 0 :row gen-row :content "{}"})))
     (is (= :open-generation-appends-a-generation

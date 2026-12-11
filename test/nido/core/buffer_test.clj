@@ -558,10 +558,13 @@
           (let [text (b/brief "p/ws" fired (sort-by :id items))]
             (is (str/includes? text "the review lets go"))
             (is (not (str/includes? text ":watch-fired")))))))
-    (testing "a lease that ends fires it with no commit, keyed by the moment it ended"
-      (let [[f] (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 60000))]
-        (is (= "buffer/watch/p/ws/w1/fired/4/1060000" (:key f)))
-        (is (= 60001 (#'b/next-watch-in {"p/ws" {:state s :pos 4}} t0)))))))
+    (testing "a lease that ends fires nothing by itself; the claim's lapse, a commit, fires it"
+      (is (empty? (#'b/fires-due {"p/ws" {:state s :pos 4}} (+ t0 120000))))
+      (is (not= 60001 (#'b/next-watch-in {"p/ws" {:state s :pos 4}} t0)) "nor is its end a moment to look again")
+      (let [lapsed (step s {:command :lapse-review-claim :loop "r" :until (+ t0 60000)
+                            :lease {:loop "r" :until (+ t0 60000)} :now (+ t0 120000)})
+            [f] (#'b/fires-due {"p/ws" {:state lapsed :pos 5}} (+ t0 120000))]
+        (is (= "buffer/watch/p/ws/w1/fired/5" (:key f)))))))
 
 (deftest a-retried-session-coming-up-wakes-the-conductor
   (let [failed (-> unit-ws

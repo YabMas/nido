@@ -1,11 +1,14 @@
 (ns nido.coordinator.record.activity-test
   "The review claim is a lease in the core: these take it, refuse a second taker, renew and
-   release it against a temp core store, and let a dead holder's lapse."
+   release it against a temp core store, and let a dead holder's lapse. The in-process core keeps
+   no control, so these stand in for it where a claim lapses (`control-lapses!`)."
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.record.activity :as activity]
    [nido.core.client :as client]
+   [nido.core.local]
+   [nido.core.reconcile :as reconcile]
    [nido.platform.core :as core]))
 
 (use-fixtures :each
@@ -35,6 +38,20 @@
   [pred ms]
   (let [end (+ (System/currentTimeMillis) ms)]
     (loop [] (or (pred) (when (< (System/currentTimeMillis) end) (Thread/sleep 10) (recur))))))
+
+(defn- core-claim-of [ws-id]
+  (:review-claim (:state (client/state (client/ws-key :nido ws-id)))))
+
+(defn- control-lapses!
+  "Lapse the claim of each of `ws-ids` whose lease has passed, as the core's control does
+   (`nido.core.reconcile/lapse-claims!`), with no grace, over the leases the in-process core keeps
+   (`nido.core.local`), which stamps each lapse with its own."
+  [& ws-ids]
+  (let [ks (set (map #(client/ws-key :nido %) ws-ids))]
+    (reconcile/lapse-claims!
+     {:leases #(select-keys (get-in @@#'nido.core.local/cores [(str (core/nido-root)) :leases]) ks)
+      :submit (fn [{:keys [key ws command]}] (client/command! ws key command))
+      :grace 0})))
 
 (deftest absent-when-nothing-holds-it
   (is (nil? (activity/read-live :nido "ws-1")))
@@ -94,9 +111,6 @@
 
 ;; ── the lease in the core ────────────────────────────────────────────────────
 
-(defn- core-claim-of [ws-id]
-  (:review-claim (:state (client/state (client/ws-key :nido ws-id)))))
-
 (deftest the-claim-is-a-lease-the-core-holds-while-the-work-runs
   (let [seen (activity/with-claim :nido "ws-7" (assoc base :target {:base "main"})
                (fn [] (core-claim-of "ws-7")))]
@@ -128,11 +142,12 @@
     (fn [k key c]
       (if (= :renew-review-claim (:command c)) (answer) (real k key c)))))
 
-(deftest a-claim-is-kept-while-the-core-does-not-answer-and-resumed-by-its-start
+(deftest a-claim-is-kept-while-the-core-does-not-answer
+  ;; Nothing lapses a claim while the core is stopped, and its start resumes the leases that held
+  ;; at its stop (`nido.core.store/resume-leases!`), so a holder renews it once the core serves.
   (let [stopped (promise)
         down?   (atom true)
-        real    client/command!
-        k       (client/ws-key :nido "ws-3")]
+        real    client/command!]
     (binding [activity/*lease-ms* 400 activity/*renew-ms* 100]
       (with-redefs [client/command! (fn [k key c]
                                       (if (and @down? (= :renew-review-claim (:command c)))
@@ -140,18 +155,15 @@
                                         (real k key c)))]
         (activity/with-claim :nido "ws-3" base
           (fn []
-            (let [stop-at (System/currentTimeMillis)]
-              (activity/on-lapse! #(deliver stopped :ended))
-              (is (= :still-running (deref stopped 1200 :still-running))
-                  "three leases without an answer stop nothing")
-              (is (false? (activity/lapsed?)))
-              ;; What the core's start does for every claim that held at its stop.
-              (client/command! k "resume" {:command :resume-review-claim :stopped-at stop-at
-                                           :now (System/currentTimeMillis)})
-              (reset! down? false)
-              (Thread/sleep 1200)
-              (is (false? (activity/lapsed?)) "renewed once the core serves again")
-              (is (= :still-running (deref stopped 0 :still-running))))))))))
+            (activity/on-lapse! #(deliver stopped :ended))
+            (is (= :still-running (deref stopped 1200 :still-running))
+                "three leases without an answer stop nothing")
+            (is (false? (activity/lapsed?)))
+            (reset! down? false)
+            (Thread/sleep 1200)
+            (is (false? (activity/lapsed?)) "renewed once the core serves again")
+            (is (= "review-abc" (:loop (core-claim-of "ws-3"))))
+            (is (= :still-running (deref stopped 0 :still-running)))))))))
 
 (deftest a-renewal-the-core-takes-and-never-answers-keeps-the-claim
   ;; The stuck renewal is held until the test ends, not for a fixed minute: a thread left sleeping
@@ -183,7 +195,9 @@
           (fn []
             (activity/on-lapse! #(deliver stopped :ended))
             (Thread/sleep 600)
-            ;; Its lease ran out, no start resumed it, and another run took the workstream.
+            ;; Its lease ran out, no start resumed it, the core lapsed it, and another run took
+            ;; the workstream.
+            (control-lapses! "ws-4")
             (held-elsewhere! "ws-4" "other")
             (reset! down? false)
             (is (= :ended (deref stopped 5000 :still-running)))
@@ -209,7 +223,7 @@
             (reset! busy? false)
             (Thread/sleep 600)
             (is (false? (activity/lapsed?)) "granted again once the core commits")
-            (is (> (:lease-until (core-claim-of "ws-2")) (System/currentTimeMillis)))))))))
+            (is (= "review-abc" (:loop (core-claim-of "ws-2"))) "and the core still holds it for the run")))))))
 
 (deftest a-refusal-names-the-error-the-core-last-answered
   (let [stopped (promise)
@@ -262,7 +276,8 @@
               (activity/on-lapse! #(deliver stopped :ended))
               (Thread/sleep 300)
               (suspend! 1500)
-              (is (nil? (activity/read-live :nido "ws-1")) "the lease ran out while it slept")
+              (is (= "review-abc" (:run-id (activity/read-live :nido "ws-1")))
+                  "the lease ran out while it slept, and the claim holds until the core lapses it")
               (is (= :still-running (deref stopped 1000 :still-running))
                   "a lease run out while the host slept is no lapse")
               (is (false? (activity/lapsed?)))
@@ -278,7 +293,7 @@
             (fn []
               (activity/on-lapse! #(deliver stopped :ended))
               (Thread/sleep 300)
-              (let [taker (future (Thread/sleep 1000) (held-elsewhere! "ws-3" "other"))]
+              (let [taker (future (Thread/sleep 1000) (control-lapses! "ws-3") (held-elsewhere! "ws-3" "other"))]
                 (suspend! 1500)
                 @taker)
               (is (= :ended (deref stopped 5000 :still-running)))
@@ -290,7 +305,9 @@
     (client/command! k "dead" {:command :take-review-claim :loop "dead" :kind :diff-review
                                :now (System/currentTimeMillis) :lease-ms 300})
     (is (activity/refused? (activity/with-claim :nido "ws-5" base (constantly :ran))))
-    (is (wait-until #(nil? (activity/read-live :nido "ws-5")) 5000))
+    (control-lapses! "ws-5")
+    (is (some? (activity/read-live :nido "ws-5")) "not before its lease has passed")
+    (is (wait-until #(do (control-lapses! "ws-5") (nil? (activity/read-live :nido "ws-5"))) 5000))
     (is (nil? (activity/read-live :nido "ws-5")))
     (is (= :ran (activity/with-claim :nido "ws-5" base (constantly :ran))))))
 

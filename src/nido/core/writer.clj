@@ -19,9 +19,11 @@
    Time. Every command is decided with :now set to the writer's own clock at the moment it is
    decided, whatever its sender put there: a command that judges a lease (a review claim's take or
    renewal, a generation's opening) is judged at the time it is decided, not the time it was sent,
-   so one that waited in the queue past a lease's end cannot revive it. A `:set-watch` is likewise
-   decided with the ids of the source instances the core holds as running (`stamped`), so a
-   watch on an event names only a source the intake host recorded running when it was set.
+   so one that waited in the queue past a lease's end cannot revive it. What control keeps is
+   stamped on the commands that read it (`stamped`): a `:set-watch` is decided with the ids of the
+   source instances the intake host last recorded running, so a watch on an event names only a
+   source running when it was set, and a `:lapse-review-claim` with the claim's lease as control
+   holds it then, so a lapse a renewal overtook is refused.
 
    Idle, the thread blocks on the queue and executes nothing."
   (:require [nido.core.domain :as d]
@@ -51,13 +53,16 @@
 (defn- stamped
   "`command` as it is decided: with `:now` the writer's own clock, whatever its sender put there,
    `:stream` the key of the stream `ws` it is decided on (what an AccountingRow names its owner by),
-   and a `:set-watch` with `:running-sources`, the ids `sources-state` (the core's
-   `d/sources-stream`) holds as running, and `:watcher`, the workstream `ws` it is for — a
-   sender's own list or name is never read."
-  [command now sources-state ws]
+   a `:set-watch` with `:running-sources`, the ids `sources-state` (the core's
+   `d/sources-stream`) holds as running, and `:watcher`, the workstream `ws` it is for, and a
+   `:lapse-review-claim` with `:lease`, control's lease of `ws`'s claim — a sender's own list,
+   name or lease is never read."
+  [command now sources-state lease ws]
   (cond-> (assoc command :now now :stream ws)
     (= :set-watch (:command command))
-    (assoc :running-sources (vec (sort (:running-sources sources-state))) :watcher ws)))
+    (assoc :running-sources (vec (sort (:running-sources sources-state))) :watcher ws)
+    (= :lapse-review-claim (:command command))
+    (assoc :lease lease)))
 
 (defn- report! [what ^Throwable t]
   (binding [*out* *err*]
@@ -76,7 +81,8 @@
       (do (deliver answer o) nil)
       (let [st (store/state store ws)
             srcs (when (= :set-watch (:command command)) (store/state store d/sources-stream))
-            [st' evs refused] (decide st (stamped command (clock) srcs ws))
+            lease (when (= :lapse-review-claim (:command command)) (store/lease store ws))
+            [st' evs refused] (decide st (stamped command (clock) srcs lease ws))
             o (if refused {:refused refused} {:events (vec evs)})
             [pos] (store/commit! store [{:key key :ws ws :events (vec evs) :outcome o :state st'}])
             o (cond-> o pos (assoc :position pos))]

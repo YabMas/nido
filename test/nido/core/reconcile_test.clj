@@ -410,3 +410,42 @@
     (is (= [[:stop "u"]] @log) "and nothing is removed while its chat runs")
     (pass!)
     (is (= [[:stop "u"] [:end "chat-a"] [:remove "u"]] @log))))
+
+;; ── review-claim lapses ─────────────────────────────────────────────────────
+
+(deftest a-lease-passed-by-more-than-the-grace-is-lapsed-keyed-by-the-lease
+  (let [leases {"p/b" {:loop "r2" :until 1000}
+                "p/a" {:loop "r1" :until 900}
+                "p/c" {:loop "r3" :until 1050}}]
+    (is (= [{:key "lapse-claim/p/a/r1/900" :ws "p/a"
+             :command {:command :lapse-review-claim :loop "r1" :until 900}}]
+           (d/claims-lapsing leases 1000 50))
+        "a lease that passed within the grace, or has not passed, is left alone")
+    (is (= ["p/a" "p/b"] (map :ws (d/claims-lapsing leases 1051 50))) "every one past the grace, by stream")
+    (is (= ["p/a"] (map :ws (d/claims-lapsing leases 1050 50))) "at exactly the grace's end, not yet")
+    (is (= [] (d/claims-lapsing {} 5000 0)))
+    (testing "a renewed lease is another lease, posted under another key"
+      (is (= ["lapse-claim/p/a/r1/2000"]
+             (map :key (d/claims-lapsing {"p/a" {:loop "r1" :until 2000}} 3000 50)))))))
+
+(deftest lapse-claims-posts-each-passed-lease-and-waits-for-none
+  (let [sent (atom [])]
+    (is (nil? (reconcile/lapse-claims! {:leases (constantly {"p/a" {:loop "r1" :until 900}
+                                                             "p/b" {:loop "r2" :until 5000}})
+                                        :submit #(swap! sent conj %) :now (constantly 1000) :grace 50})))
+    (is (= ["lapse-claim/p/a/r1/900"] (map :key @sent)))))
+
+(deftest nothing-lapses-in-the-grace-after-control-starts-or-wakes
+  ;; a holder that could not renew while the core was stopped or the host slept renews first
+  (let [posted (atom [])
+        look! (fn [floor now]
+                (reset! posted [])
+                (reconcile/lapse-claims! {:leases (constantly {"p/a" {:loop "r1" :until 1000}
+                                                               "p/b" {:loop "r2" :until nil}})
+                                          :submit #(swap! posted conj (:key %))
+                                          :now (constantly now) :grace 50 :floor floor})
+                @posted)]
+    (is (= ["lapse-claim/p/a/r1/1000"] (look! 0 2000)) "long passed, no floor: lapsed")
+    (is (= [] (look! 1980 2000)) "passed long ago, but control woke 20ms ago")
+    (is (= ["lapse-claim/p/a/r1/1000"] (look! 1900 2000)) "the grace after the wake is over")
+    (is (= [] (look! 0 1040)) "within the grace of the lease itself; a lease naming no time is skipped")))

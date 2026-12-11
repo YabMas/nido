@@ -57,11 +57,11 @@
    an import may name no workstream, since a loop that ran without one cannot be given one now.
 
    A workstream's review claim is part of its state: {:loop :kind :target :lease-until}, the
-   loop that holds the workstream's review. It holds while its lease is unexpired against the time
-   the writer stamps on the command reading it, so a dead loop's claim lapses without anyone
-   releasing it, and a claim that held when the core stopped resumes, at its start, with the lease
-   it had left (`:resume-review-claim`), so it survives the core's own restarts. Opening a generation of the design
-   is decided against the same state, and refused while a claim holds.
+   loop that holds the workstream's review, with the lease it was taken with. It holds until it is
+   released or lapses: its lease — renewed by its holder — is control's, which ends a dead loop's
+   claim with `:lapse-review-claim` once the lease has passed, stamped by the writer with the lease
+   control holds then. Opening a generation of the design is decided against the same state, and
+   refused while a claim holds.
 
    Pure: no clock, no ids minted, no I/O. Ids and times arrive in commands."
   (:require [clojure.edn :as edn]
@@ -146,7 +146,8 @@
                         ; A loop's carries :loop {:id :project :ws :kind :target :started-at
                         ; :imported?} and, once ended, :loop-end {:status :at :rounds}.
                         ; A workstream's :review-claim {:loop :kind :target :lease-until} is the
-                        ; loop that last took its review claim; it holds only while unexpired.
+                        ; loop that holds its review claim, with the lease it was taken with;
+                        ; absent once released or lapsed.
                         ; A workstream's :watches {id watch} are its open watches, each
                         ; {:id :on :why :by :set-at :lapses-at} (`parse-condition`), numbered by
                         ; :watch-seq, how many it has ever been set; absent until the first is set.
@@ -577,8 +578,12 @@
 (defmethod evolve :review-claim-taken [state {:keys [claim]}]
   (assoc state :review-claim claim))
 
-(defmethod evolve :review-claim-renewed [state {:keys [lease-until]}]
-  (assoc-in state [:review-claim :lease-until] lease-until))
+;; The lease is control's: a renewal changes nothing the log holds.
+(defmethod evolve :review-claim-renewed [state _]
+  state)
+
+(defmethod evolve :review-claim-lapsed [state _]
+  (dissoc state :review-claim))
 
 (defmethod evolve :review-claim-released [state _]
   (dissoc state :review-claim))
@@ -1337,12 +1342,11 @@
                   [(cond-> {:event :loop-ended :status status}
                      at (assoc :at at) rounds (assoc :rounds rounds))]))))
 
-(defn ^{:malli/schema [:=> [:cat :map :int] [:maybe :map]]} review-claim
-  "The review claim that holds on workstream `state` at epoch ms `now`: its :review-claim while
-   the lease is unexpired, else nil."
-  [state now]
-  (when-let [c (:review-claim state)]
-    (when (> (:lease-until c) now) c)))
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} review-claim
+  "The review claim that holds on workstream `state`, or nil: one taken and neither released nor
+   lapsed."
+  [state]
+  (:review-claim state))
 
 (defn- claim-command-malformed [{loop-id :loop :keys [now lease-ms]} lease?]
   (cond
@@ -1351,7 +1355,7 @@
     (and lease? (not (pos-int? lease-ms)))      :claim-needs-a-lease))
 
 (defmethod decide :take-review-claim [state {loop-id :loop :keys [kind target now lease-ms] :as cmd}]
-  (let [held (when (int? now) (review-claim state now))]
+  (let [held (review-claim state)]
     (cond
       (not (recorded? state))                    (refuse :no-such-workstream)
       (claim-command-malformed cmd true)         (refuse (claim-command-malformed cmd true))
@@ -1367,25 +1371,34 @@
                              :lease-until (+ now lease-ms)}}))))
 
 ;; The holder the state still names is granted its renewal even after its lease ran out: nobody
-;; took the claim meanwhile, and a holder whose host slept through its lease is alive. A dead
-;; holder never renews, so the lease still frees the workstream from it.
+;; took the claim meanwhile and it has not lapsed, so its holder is alive after all. A dead holder
+;; never renews, so control's lapse still frees the workstream from it. Control lapses nothing in
+;; the grace after it starts or wakes, so a holder that slept with it renews first.
 (defmethod decide :renew-review-claim [state {loop-id :loop :keys [now lease-ms] :as cmd}]
   (cond
     (claim-command-malformed cmd true)           (refuse (claim-command-malformed cmd true))
     (not= loop-id (get-in state [:review-claim :loop]))
-    (refuse :claim-not-held :holder (review-claim state now))
+    (refuse :claim-not-held :holder (review-claim state))
     :else (accept {:event :review-claim-renewed :lease-until (+ now lease-ms)})))
 
-;; The core cannot hear a renewal while it is stopped, so a stop would otherwise end every claim
-;; whose lease ran out before the core served again, holder alive or not. Its start resumes each
-;; claim that held at the stop with the lease it had left then, before anything else can be decided.
-(defmethod decide :resume-review-claim [state {:keys [stopped-at now]}]
-  (let [c (:review-claim state)]
-    (cond
-      (not (and (int? stopped-at) (int? now)))   (refuse :claim-needs-the-time)
-      (not (and c (> (:lease-until c) stopped-at))) (refuse :claim-not-held-at-stop)
-      :else (accept {:event :review-claim-renewed
-                     :lease-until (+ now (- (:lease-until c) stopped-at))}))))
+(defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int :int] [:sequential :map]]} claims-lapsing
+  "The keyed commands lapsing every lease of `leases` ({ws {:loop :until}}) that passed more than
+   `grace` ms before epoch ms `now`. Keyed by the lease, so one posted twice is decided once."
+  [leases now grace]
+  (for [[ws {:keys [until] loop-id :loop}] (sort-by key leases)
+        :when (and (int? until) (< (+ until grace) now))]
+    {:key (str "lapse-claim/" ws "/" loop-id "/" until) :ws ws
+     :command {:command :lapse-review-claim :loop loop-id :until until}}))
+
+;; Control posts it once the claim's lease has passed; the writer stamps `lease`, the lease control
+;; holds when it is decided, so a renewal committed after it was posted refuses it.
+(defmethod decide :lapse-review-claim [state {loop-id :loop :keys [until lease now]}]
+  (cond
+    (not (and (string? loop-id) (int? until) (int? now))) (refuse :lapse-needs-a-loop-and-lease)
+    (not= loop-id (get-in state [:review-claim :loop]))    (refuse :claim-not-held)
+    (not= {:loop loop-id :until until} lease)               (refuse :lease-renewed :lease lease)
+    (> until now)                                           (refuse :lease-not-passed :until until)
+    :else (accept {:event :review-claim-lapsed :loop loop-id :lease-until until})))
 
 (defmethod decide :release-review-claim [state {loop-id :loop}]
   (cond
@@ -1511,10 +1524,7 @@
    decided over."
   [state on now]
   (case (:kind on)
-    :review-claim-free (when-not (review-claim state now)
-                         (if-let [c (:review-claim state)]
-                           {:review-claim :lapsed :loop (:loop c) :lease-until (:lease-until c)}
-                           {:review-claim :free}))
+    :review-claim-free (when-not (review-claim state) {:review-claim :free})
     :session (let [s (get-in state [:units (:unit on) :session :status] :none)]
                (when (= (:status on) s) {:unit (:unit on) :session s}))
     :entry (when-let [row (first (filter #(and (= (:entry-kind on) (:kind %)) (> (:seq %) (:after on)))
@@ -1555,17 +1565,14 @@
 
 (defn ^{:malli/schema [:=> [:cat [:map-of :string :map] :int] [:maybe :int]]} watch-next-due
   "The earliest moment after `now` at which an open watch of any workstream in `states`
-   ({ws state}) can come to fire with no commit to say so — its lapse, a :time condition's moment,
-   the end of the review claim's lease a :review-claim-free waits on, read in the state of the
-   workstream it names (its own when it names none) — or nil."
+   ({ws state}) can come to fire with no commit to say so — its lapse or a :time condition's
+   moment — or nil. A review claim ends by a commit, its release or its lapse."
   [states now]
   (some->> (for [[_ st] states
                  w (vals (:watches st))
                  :let [on (:on w)]
                  t (concat [(:lapses-at w)]
-                           (when (= :time (:kind on)) [(:at on)])
-                           (when (= :review-claim-free (:kind on))
-                             [(get-in (if (:ws on) (get states (:ws on)) st) [:review-claim :lease-until])]))
+                           (when (= :time (:kind on)) [(:at on)]))
                  :when (and (int? t) (> t now))]
              t)
            seq
@@ -1667,9 +1674,11 @@
       (not (map? observed))            (refuse :fire-needs-an-observation :watch watch)
       :else (accept {:event :watch-fired :watch watch :how :fired :observed observed}))))
 
-(defmethod decide :record-running-sources [state {:keys [sources]}]
+(defmethod decide :record-running-sources [state {:keys [sources stream]}]
   (cond
-    (not (or (contains? state :running-sources) (= state empty-state)))
+    ;; control keeps the running sources of the sources stream alone
+    (or (not= sources-stream stream)
+        (not (or (contains? state :running-sources) (= state empty-state))))
     (refuse :not-the-sources-stream)
     (not (and (sequential? sources) (every? #(and (string? %) (not (str/blank? %))) sources)))
     (refuse :sources-need-ids)
@@ -2501,17 +2510,13 @@
     (decide-append state command)))
 
 ;; A review reading a generation that closes under it judges the wrong record, so the generation
-;; is opened against the same state the claim is held in, at the time the opener stamps on it —
-;; and it ends a claim whose lease ran out, which its holder could otherwise renew on waking.
+;; is opened against the same state the claim is held in.
 (defmethod decide :open-generation [state {:keys [row now] :as command}]
   (cond
     (not= :generation (:kind row)) (refuse :open-generation-appends-a-generation)
     (not (int? now))               (refuse :open-generation-needs-the-time)
-    (review-claim state now)       (refuse :review-claim-held :holder (review-claim state now))
-    :else (let [o (decide-append state command)]
-            (cond-> o
-              (and (:events o) (:review-claim state))
-              (update :events conj {:event :review-claim-released})))))
+    (review-claim state)           (refuse :review-claim-held :holder (review-claim state))
+    :else (decide-append state command)))
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:sequential :map]]} owner-ended-events
   "The events ending every client Job of `state` whose Owner `events` end — a Job active in

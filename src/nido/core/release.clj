@@ -309,28 +309,17 @@
           (doseq [p (mapv submit cs)] (deref p 60000 nil))))
       (spit boot-file (pr-str {:id boot})))))
 
-(defn ^{:malli/schema [:=> [:cat :int :int [:sequential :map]] [:sequential :map]]} claims-resumed
-  "The keyed commands resuming, at epoch ms `now`, the review claim of every workstream of `wss`
-   ([{:ws :state}]) whose lease was unexpired at `stopped-at`. Keyed by the stop, so a daemon
-   started again after the same stop resumes nothing twice."
-  [stopped-at now wss]
-  (for [{:keys [ws state]} wss
-        :let [c (:review-claim state)]
-        :when (and c (> (:lease-until c) stopped-at))]
-    {:key (str "resume-claim/" stopped-at "/" ws) :ws ws
-     :command {:command :resume-review-claim :stopped-at stopped-at :now now}}))
-
 (defn- resume-claims!
-  "Resume every review claim that held when the daemon last stopped, as `stopped-file` records it,
-   then remove the record. Removed only once those commands are answered, so a daemon killed
-   before then resumes them at its next start. A stop that left no record — a crash, or a kill —
-   resumes nothing: when it happened is not known, so neither is which claims held."
-  [stopped-file submit wss]
+  "Resume every review claim's lease that held when the daemon last stopped, as `stopped-file`
+   records it, then remove the record: the core heard no renewal while it was stopped. Removed
+   first, so a daemon killed meanwhile never resumes a lease twice; one that resumed none, like a
+   stop that left no record — a crash, or a kill — still lapses no lease in the grace after its
+   start, which its holder renews within."
+  [stopped-file store]
   (when-let [at (try (:at (edn/read-string (slurp stopped-file))) (catch Exception _ nil))]
-    (let [cs (claims-resumed at (System/currentTimeMillis) wss)]
-      (when (seq cs) (log "resuming" (count cs) "review claims that held at the last stop"))
-      (doseq [p (mapv submit cs)] (deref p 60000 nil)))
-    (io/delete-file stopped-file true)))
+    (io/delete-file stopped-file true)
+    (let [n ((requiring-resolve 'nido.core.store/resume-leases!) store at (System/currentTimeMillis))]
+      (when (pos? n) (log "resuming" n "review claims that held at the last stop")))))
 
 (defn- parent-depth
   "How many owning Jobs' leases lie above `k` in `desired` ({lease-key {:parent …}}): a lease is
@@ -579,7 +568,24 @@
         ;; The executor is handed every open stream as a commit would: an admitted Attempt not yet
         ;; started starts, and one a core before the factory design left running is ended.
         ((req 'nido.core.turn/changed!) runner (with-awaited-attempts all-wss))
-        (resume-claims! (io/file (:stopped-file ps)) submit all-wss)
+        (resume-claims! (io/file (:stopped-file ps)) s)
+        ;; a claim whose lease passed lapses by a fact control posts — never in the grace after
+        ;; this start, or after a look that came long after the one before (the host slept), so
+        ;; a holder that could not renew meanwhile renews first
+        (let [floor (atom (System/currentTimeMillis))
+              last-look (atom @floor)
+              ex (java.util.concurrent.Executors/newSingleThreadScheduledExecutor
+                  (reify java.util.concurrent.ThreadFactory
+                    (newThread [_ r] (doto (Thread. ^Runnable r "nido-claim-lapses") (.setDaemon true)))))
+              every (policy/of [:claim :check-ms])]
+          (.scheduleWithFixedDelay ex ^Runnable (fn [] (try (let [t (System/currentTimeMillis)]
+                                                                  (when (> (- t @last-look) (* 3 every)) (reset! floor t))
+                                                                  (reset! last-look t)
+                                                                  ((req 'nido.core.reconcile/lapse-claims!)
+                                                                   {:leases #((req 'nido.core.store/leases) s) :submit submit
+                                                                    :floor @floor}))
+                                                                (catch Throwable t (log "lapsing claims failed:" (.getMessage t)))))
+                                   every every java.util.concurrent.TimeUnit/MILLISECONDS))
         ((req 'nido.core.buffer/changed!) buffer open-wss)
         ((req 'nido.core.provision/changed!) prov open-wss)
         ((req 'nido.core.api/serve!) {:socket (:socket ps) :submit submit

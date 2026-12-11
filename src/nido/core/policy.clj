@@ -39,6 +39,9 @@
                  :max-attempts 8
                  ;; a unit skipped while another attempt at it was made is looked at again after
                  :in-flight-recheck-ms (* 5 second-ms)}
+   ;; Review claims' leases, control's (`nido.core.reconcile/lapse-claims!`).
+   :claim       {:lapse-grace-ms (* 30 second-ms)  ; a lease is lapsed this long after it passed
+                 :check-ms       (* 10 second-ms)} ; how often the leases are looked over
    ;; The reaper (`nido.core.reconcile`).
    :reaper      {:resync-ms      minute-ms         ; a pass at least this often with nothing heard
                  :retry-ms       (* 2 second-ms)   ; an unanswered command sent again

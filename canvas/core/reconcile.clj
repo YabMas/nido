@@ -64,6 +64,9 @@
     {:signature [:=> [:catn [:opts :map]] :nil]
      :delegates [enclosure/live enclosure/members enclosure/end! enclosure/sample launch/exit-of
                  launch/kept-record launch/call! turn/classify-exhaustion]})
+  (Operation lapse-claims!
+    "Post the lapse of every review claim whose lease has passed, from control's leases."
+    {:signature [:=> [:catn [:opts :map]] :nil]})
   (Operation start
     "Start a reconciler converging on events, resyncing at most once a minute."
     {:signature [:=> [:catn [:opts :map]] :map]})

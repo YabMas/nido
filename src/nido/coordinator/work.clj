@@ -982,19 +982,19 @@
 
 (defn- loop-stamps
   "Where every review loop of `project` that has not ended has got — its run id and record count —
-   and, of every claim the core holds there, whether its lease still holds: what moves a row's
-   working label and progress, and the lease is read against the clock, since a lease ends
-   without any commit. Nil when the core cannot answer, which the ledger stamps beside it already
-   say."
+   and every claim the core holds there: what moves a row's working label and progress. A claim
+   ends by a commit, its release or its lapse. Nil when the core cannot answer, which the ledger
+   stamps beside it already say."
   [project]
   (try
-    (let [now (System/currentTimeMillis)]
+    (do
       [(->> (records/loops project)
             (remove (comp :closed? val))
             (map (fn [[id sm]] [id (:record-count sm)]))
             sort vec)
        (->> (core-client/value! (core-client/summaries project) :summaries)
-            (keep (fn [[k sm]] (when-let [c (:review-claim sm)] [k (> (:lease-until c) now)])))
+            ;; a claim the core holds holds until it is released or lapses
+            (keep (fn [[k sm]] (when (:review-claim sm) [k true])))
             sort vec)])
     (catch Exception _ nil)))
 
@@ -2525,13 +2525,13 @@
 
 (defn- loop-stamp
   "Where the review loop holding workstream state `st`'s claim has got, and whether that claim's
-   lease still holds — nil when no claim is held. The loop's position is what the feed delivered
-   of its stream (`wcore/loop-position`), read from the core when nothing follows the feed here;
-   the lease is read against the clock, since a lease ends without any commit."
+   holds — true while the core holds it — nil when no claim is held. The loop's position is what
+   the feed delivered of its stream (`wcore/loop-position`), read from the core when nothing
+   follows the feed here."
   [project st]
-  (when-let [{:keys [run-id lease-until]} (:review-claim st)]
+  (when-let [{:keys [run-id]} (:review-claim st)]
     (let [k (core-client/loop-key project run-id)]
-      [(> lease-until (System/currentTimeMillis))
+      [true
        (if (:following? @wcore/mirror)
          (get-in @wcore/mirror [:loops k])
          (try (wcore/loop-position (core-client/value! (core-client/state k) :state))

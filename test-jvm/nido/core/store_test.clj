@@ -1,6 +1,7 @@
 (ns nido.core.store-test
   "The core's store over its Murmur log: what a commit leaves is what a replay of the log folds to,
-   what control keeps outlives a reopening, and history a migration has not carried is refused."
+   what control keeps — leases, running sources, refusals — outlives a reopening, and history a
+   migration has not carried is refused."
   (:require [clojure.java.io :as io]
             [clojure.test :refer [deftest is testing]]
             [clojure.test.check :as tc]
@@ -10,7 +11,8 @@
             [nido.core.domain-test :as dt]
             [nido.core.store :as store]
             [nido.libraries.murmur.log :as mlog]
-            [next.jdbc :as jdbc])
+            [next.jdbc :as jdbc]
+            [next.jdbc.result-set :as rs])
   (:import [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]))
 
@@ -20,10 +22,13 @@
 
 (defn- commit!
   "Decide `command` against the stored state of `ws` and commit it under `key`, as the writer
-   does. Answers [state-step-folded position refusal]."
-  [s ws key command]
+   does: at epoch ms `now` (1000 unless given), a :lapse-review-claim stamped with control's lease.
+   Answers [state-step-folded position refusal]."
+  [s ws key command & {:keys [now] :or {now 1000}}]
   (let [before (store/state s ws)
-        [state events refused] (d/step before (assoc (dt/resolve-command before command) :now 1000 :stream ws))
+        command (cond-> command
+                  (= :lapse-review-claim (:command command)) (assoc :lease (store/lease s ws)))
+        [state events refused] (d/step before (assoc (dt/resolve-command before command) :now now :stream ws))
         [pos] (store/commit! s [{:key key :ws ws :events (or events []) :state state
                                  :outcome (if refused {:refused refused} {:events (vec events)})}])]
     [state pos refused]))
@@ -58,9 +63,10 @@
                      (let [[st _ refused] (commit! s "w" (str "k" i) c)]
                        (or refused
                            ;; the state the log folds to is the one `step` folded, but for the
-                           ;; names the rows give the items, and keeps what control keeps
+                           ;; names the rows give the items; control keeps a lease for the claim
+                           ;; it holds, and for no other
                            (and (= (comparable st) (comparable (store/state s "w")))
-                                (= (#'store/control-of st) (#'store/control-of (store/state s "w")))))))
+                                (= (some-> (:review-claim st) :loop) (:loop (store/lease s "w")))))))
               ok (every? identity (doall each))
               r (store/open-reader (db-of home))]
           (try (and ok (= (store/state s "w") (store/state r "w")))
@@ -99,13 +105,13 @@
 (deftest what-control-keeps-outlives-a-reopening-and-the-log-never-holds-it
   (with-store [s home]
     (let [n (count (txs home))
-          [st pos] (commit! s "sources" "k1" {:command :record-running-sources :sources ["a" "b"]})]
+          [st pos] (commit! s d/sources-stream "k1" {:command :record-running-sources :sources ["a" "b"]})]
       (is (= #{"a" "b"} (:running-sources st)) "step recorded them")
       (is (int? pos) "a change control alone keeps is published like any other")
       (is (= n (count (txs home))) "and written to no transaction")
-      (is (= #{"a" "b"} (:running-sources (store/state s "sources"))))
+      (is (= #{"a" "b"} (:running-sources (store/state s d/sources-stream))))
       (let [r (store/open-reader (db-of home))]
-        (try (is (= (store/state s "sources") (store/state r "sources")) "read again with control's overlay")
+        (try (is (= (store/state s d/sources-stream) (store/state r d/sources-stream)) "read again from control")
              (finally (store/close r)))))))
 
 (deftest a-provision-outcome-carries-its-own-want-into-the-log
@@ -213,8 +219,8 @@
 
 (deftest history-the-migration-wrote-reads-with-what-it-kept-beside-the-log
   ;; A transaction the migration wrote carries :src-pos on its :tx-meta: its AccountingRows are
-  ;; those `accounting.edn` kept, never folded again, and a claim's lease comes from `control.edn`
-  ;; while control holds no overlay.
+  ;; those `accounting.edn` kept, never folded again, and a claim it took holds with the lease it
+  ;; was taken with.
   (let [src (temp-home)
         _ (with-store [s h] (commit! s "p/w" "k0" {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})
             (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
@@ -230,17 +236,17 @@
            (finally (mlog/close! lg))))
     (spit (io/file dir "accounting.edn")
           (pr-str [{:ws "p/w" :ref "j1" :type "agent" :ended-at 5000 :row {:type :agent :cpu-ms 3}}]))
-    (spit (io/file dir "control.edn") (pr-str {:review-claims {"p/w" {:lease-until 99999}}}))
     (let [s (store/open (db-of home))]
       (try (is (= :open (get-in (store/state s "p/w") [:units "u" :status])))
-           (is (= 99999 (get-in (store/state s "p/w") [:review-claim :lease-until])) "the lease control.edn kept")
+           (is (= 61000 (get-in (store/state s "p/w") [:review-claim :lease-until])))
+           (is (= {:loop "r" :until 61000} (store/lease s "p/w")) "control's lease, made from the claim")
            (is (= [{:ws "p/w" :cpu-ms 3}] (map #(select-keys % [:ws :cpu-ms]) (store/accounting s 0 10000)))
                "the rows accounting.edn kept, and no other")
            (finally (store/close s))))))
 
 (deftest a-change-only-control-keeps-is-answered-again-by-its-key
   (with-store [s home]
-    (let [[_ pos] (commit! s "sources" "k2" {:command :record-running-sources :sources ["a"]})
+    (let [[_ pos] (commit! s d/sources-stream "k2" {:command :record-running-sources :sources ["a"]})
           outcome (store/command-outcome s "k2")]
       (is (= [:running-sources-recorded] (map :event (:events outcome))))
       (is (= pos (store/command-position s "k2")))
@@ -249,14 +255,132 @@
              (is (= pos (store/command-position r "k2")))
              (finally (store/close r)))))))
 
-(deftest an-overlay-written-ahead-of-a-transaction-the-log-never-took-reads-as-before
-  (let [home (temp-home)
-        s (store/open (db-of home))]
-    (try
-      (commit! s "sources" "k2" {:command :record-running-sources :sources ["a"]})
-      ;; as a commit killed between control's write and the log's append leaves it
-      (jdbc/execute! (:control s) ["UPDATE overlay SET prev = data, data = '{}', cmd = 'never-appended' WHERE ws = 'sources'"])
-      (finally (store/close s)))
+;; ── review-claim leases and running sources, control's ──────────────────────
+
+(defn- claimed!
+  "Create workstream `ws` in `s` and take its review claim for `run` at `now`, leased `lease-ms`."
+  [s ws run now lease-ms]
+  (commit! s ws (str "create/" ws) {:command :create-workstream :identity {:project :p :created-at "2026-12-11"}})
+  (let [[_ _ refused] (commit! s ws (str "take/" ws "/" run)
+                               {:command :take-review-claim :loop run :kind :diff-review :target nil :lease-ms lease-ms}
+                               :now now)]
+    (is (nil? refused) (pr-str refused))))
+
+(defn- tables [s]
+  (set (map :name (jdbc/execute! (:control s) ["SELECT name FROM sqlite_master WHERE type = 'table'"]
+                                 {:builder-fn rs/as-unqualified-lower-maps}))))
+
+(deftest a-renewal-keeps-the-lease-in-control-and-leaves-the-claim-as-taken
+  (let [home (temp-home)]
+    (let [s (store/open (db-of home))]
+      (try
+        (claimed! s "p/w" "r" 1000 100)
+        (is (= {:loop "r" :until 1100} (store/lease s "p/w")) "taking it writes its lease")
+        (let [n (count (txs home))
+              [_ pos refused] (commit! s "p/w" "renew" {:command :renew-review-claim :loop "r" :lease-ms 100} :now 1090)]
+          (is (nil? refused))
+          (is (int? pos) "a renewal is answered with a position")
+          (is (= n (count (txs home))) "and written to no transaction of the log"))
+        (is (= {:loop "r" :until 1190} (store/lease s "p/w")))
+        (is (= {"p/w" {:loop "r" :until 1190}} (store/leases s)))
+        (is (= 1100 (get-in (store/state s "p/w") [:review-claim :lease-until])) "the claim keeps the lease it was taken with")
+        (is (= {:events [{:event :review-claim-renewed :lease-until 1190}]} (store/command-outcome s "renew"))
+            "and the renewal's key is answered again as it was")
+        (finally (store/close s))))
+    (let [s (store/open (db-of home))]
+      (try
+        (is (= {:loop "r" :until 1190} (store/lease s "p/w")) "a reopened store holds the renewed lease")
+        (commit! s "p/w" "release" {:command :release-review-claim :loop "r"})
+        (is (nil? (store/lease s "p/w")) "a released claim has no lease")
+        (is (= {} (store/leases s)))
+        (finally (store/close s))))
     (let [r (store/open-reader (db-of home))]
-      (try (is (= #{"a"} (:running-sources (store/state r "sources"))))
+      (try (is (nil? (store/lease r "p/w")) "nor once read again")
            (finally (store/close r))))))
+
+(deftest a-lapse-is-stamped-with-controls-lease-and-ends-it
+  (with-store [s home]
+    (claimed! s "p/w" "r" 1000 100)
+    (commit! s "p/w" "renew" {:command :renew-review-claim :loop "r" :lease-ms 100} :now 1090)
+    (is (= :lease-renewed (:reason (last (commit! s "p/w" "lapse-old" {:command :lapse-review-claim :loop "r" :until 1100}
+                                                  :now 1500))))
+        "a lapse posted for the lease the renewal replaced is refused")
+    (let [[st pos refused] (commit! s "p/w" "lapse" {:command :lapse-review-claim :loop "r" :until 1190} :now 1500)]
+      (is (nil? refused))
+      (is (int? pos))
+      (is (nil? (:review-claim st)))
+      (is (nil? (store/lease s "p/w")) "the lapse ends control's lease")
+      (is (= [{:op :lapsed :claim {:loop "r" :lease-until 1190}}]
+             (for [{:keys [rel row]} (:changes (last (txs home))) :when (= :review-claim rel)]
+               (select-keys row [:op :claim])))
+          "and is a fact of the log"))
+    (let [r (store/open-reader (db-of home))]
+      (try (is (nil? (:review-claim (store/state r "p/w"))) "a replay folds the lapse")
+           (is (= (store/state s "p/w") (store/state r "p/w")) "to the state the commit published")
+           (finally (store/close r))))))
+
+(deftest a-lease-a-crash-left-unwritten-is-made-again-from-the-claim
+  (let [home (temp-home)]
+    (let [s (store/open (db-of home))]
+      (try
+        (claimed! s "p/w" "r" 1000 100)
+        (claimed! s "p/v" "q" 1000 100)
+        ;; as a crash between the log's append and control's lease write leaves it, plus a row a
+        ;; claim since ended left, and one naming a run that no longer holds its claim
+        (jdbc/execute! (:control s) ["DELETE FROM leases WHERE ws = 'p/w'"])
+        (jdbc/execute! (:control s) ["INSERT INTO leases(ws, loop, until) VALUES ('p/gone', 'x', 9)"])
+        (jdbc/execute! (:control s) ["UPDATE leases SET loop = 'other', until = 7 WHERE ws = 'p/v'"])
+        (finally (store/close s))))
+    (let [s (store/open (db-of home))]
+      (try
+        (is (= {"p/w" {:loop "r" :until 1100} "p/v" {:loop "q" :until 1100}} (store/leases s))
+            "every held claim has its lease, the one it was taken with; none is kept for a claim not held")
+        (finally (store/close s))))
+    (let [s (store/open (db-of home))]
+      (try (is (= {"p/w" {:loop "r" :until 1100} "p/v" {:loop "q" :until 1100}} (store/leases s)) "and they were written")
+           (finally (store/close s))))))
+
+(deftest a-store-with-the-old-overlay-carries-its-leases-and-sources-and-drops-it
+  (let [home (temp-home)]
+    (let [s (store/open (db-of home))]
+      (try
+        (claimed! s "p/w" "r" 1000 100)
+        (claimed! s "p/v" "q" 1000 100)
+        ;; as a release before leases left control: every mark in the overlay table
+        (jdbc/execute! (:control s) ["DELETE FROM leases"])
+        (jdbc/execute! (:control s) ["DELETE FROM sources"])
+        (jdbc/execute! (:control s) ["CREATE TABLE overlay(ws TEXT PRIMARY KEY, data TEXT NOT NULL, prev TEXT, cmd TEXT)"])
+        (jdbc/execute! (:control s) ["INSERT INTO overlay(ws, data) VALUES (?, ?)" "p/w" (pr-str {:lease-until 5000})])
+        (jdbc/execute! (:control s) ["INSERT INTO overlay(ws, data) VALUES (?, ?)" d/sources-stream
+                                     (pr-str {:running-sources #{"a" "b"}})])
+        ;; one written ahead of a log transaction that never happened reads as the one before it
+        (jdbc/execute! (:control s) ["INSERT INTO overlay(ws, data, prev, cmd) VALUES (?, ?, ?, ?)" "p/v"
+                                     (pr-str {:lease-until 9000}) (pr-str {:lease-until 4000}) "never-appended"])
+        (finally (store/close s))))
+    (let [s (store/open (db-of home))]
+      (try
+        (is (= {"p/w" {:loop "r" :until 5000} "p/v" {:loop "q" :until 4000}} (store/leases s)) "the overlay's leases")
+        (is (= #{"a" "b"} (:running-sources (store/state s d/sources-stream))) "and its running sources")
+        (is (not (contains? (tables s) "overlay")) "and the overlay table is gone")
+        (finally (store/close s))))
+    (let [s (store/open (db-of home))]
+      (try
+        (is (= {"p/w" {:loop "r" :until 5000} "p/v" {:loop "q" :until 4000}} (store/leases s)) "carried into control's tables")
+        (is (= #{"a" "b"} (:running-sources (store/state s d/sources-stream))))
+        (finally (store/close s))))))
+
+(deftest resuming-extends-only-the-leases-unexpired-at-the-stop
+  (let [home (temp-home)]
+    (let [s (store/open (db-of home))]
+      (try
+        (claimed! s "p/live" "r1" 1000 100)
+        (claimed! s "p/ended" "r2" 1000 30)
+        (is (= 1 (store/resume-leases! s 1050 5000)))
+        (is (= {"p/live" {:loop "r1" :until 5050} "p/ended" {:loop "r2" :until 1030}} (store/leases s))
+            "the lease unexpired at the stop gets the time it had left; the other is left to lapse")
+        (is (= 1100 (get-in (store/state s "p/live") [:review-claim :lease-until])) "the log is not written")
+        (finally (store/close s))))
+    (let [s (store/open (db-of home))]
+      (try (is (= {:loop "r1" :until 5050} (store/lease s "p/live")) "control keeps the resumed lease")
+           (is (= 0 (store/resume-leases! s 6000 7000)) "a stop after every lease ended resumes none")
+           (finally (store/close s))))))

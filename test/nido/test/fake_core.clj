@@ -14,7 +14,7 @@
                  (or (get @outcomes key)
                      (let [[s2 evs r] (d/step (get @states ws d/empty-state)
                                               ;; stamped as the writer stamps a command it decides
-                                              (cond-> (assoc command :now (System/currentTimeMillis))
+                                              (cond-> (assoc command :now (System/currentTimeMillis) :stream ws)
                                                 (= :set-watch (:command command))
                                                 (assoc :watcher ws
                                                        :running-sources

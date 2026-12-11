@@ -1,7 +1,7 @@
 (ns nido.core.store
   "Where committed state lives: the clutch's Murmur log (`murmur.db`) and its blob store (`blobs/`)
    beside the path the core names its store by (`<home>/core/core.db`), and what control keeps
-   (`control.db`). HIDES the log's layout, the states read from it, and the control overlay.
+   (`control.db`). HIDES the log's layout, the states read from it, and what control keeps.
 
    The log is the one truth. Every committed command is one transaction of facts, translated from
    the events `step` answered by `nido.core.facts` — the translation the migration wrote history
@@ -11,11 +11,12 @@
    from the facts it wrote. So the state the writer decides the next command on is the state a
    replay of the log gives, item ids and all, never the one `step` folded for itself.
 
-   What control keeps and the log does not — a review claim's renewed lease and the intake host's
-   running sources — is an overlay per
-   stream, kept in `control.db` and laid over the folded state: taken from `step`'s state after
-   each command, as the writer commits it. Losing it loses those marks and nothing else. A
-   refusal is kept there too, by command key, so a refused key repeated is answered as it was.
+   What control keeps and the log does not is kept in `control.db`, never laid over a folded
+   state: each review claim's lease as its holder renews it (`lease`), the sources the intake host
+   runs (the state of `d/sources-stream`, which the log holds nothing of), each unit's failed
+   provision attempts (`attempt`), and every refusal, by command key, so a refused key repeated is
+   answered as it was. A lease is written once the commit that takes or ends its claim is in the
+   log; one a crash left unwritten is made again from the claim when the store opens.
 
    What a reader asks beyond a state is read from the facts: an entry's content and a record's
    body from the blobs their rows name, AccountingRows as each transaction's end folds them by
@@ -70,28 +71,36 @@
   (let [r (mvocab/vocabulary vocab/declaration)]
     (or (:ok r) (throw (ex-info "nido's vocabulary is refused" r)))))
 
-;; ── the control overlay ──────────────────────────────────────────────────────
+;; ── what control keeps ──────────────────────────────────────────────────────
 
-(defn- control-of
-  "What control keeps of state `st`: the review claim's lease and the running sources — nil keys
-   left out."
-  [st]
-  (let [lease (get-in st [:review-claim :lease-until])]
-    (cond-> {}
-      (some? lease) (assoc :lease-until lease)
-      (contains? st :running-sources) (assoc :running-sources (:running-sources st)))))
+(defn- lease-of
+  "What events `evs` committed on a stream whose state held claim `claim` leave of its review
+   claim's lease: {:loop :until}, :none when they end the claim, nil when they leave it alone."
+  [claim evs]
+  (reduce (fn [l {:keys [event] :as e}]
+            (case event
+              :review-claim-taken   {:loop (get-in e [:claim :loop]) :until (get-in e [:claim :lease-until])}
+              :review-claim-renewed {:loop (or (when (map? l) (:loop l)) (:loop claim)) :until (:lease-until e)}
+              (:review-claim-released :review-claim-lapsed) :none
+              l))
+          nil evs))
 
-(defn- overlaid
-  "Folded state `st` with control's overlay `ov` laid over it."
-  [st {:keys [lease-until] :as ov}]
-  (cond-> st
-    (and (some? lease-until) (:review-claim st)) (assoc-in [:review-claim :lease-until] lease-until)
-    (contains? ov :running-sources) (assoc :running-sources (:running-sources ov))))
+(defn- lease! [c ws l]
+  (if (map? l)
+    (jdbc/execute! c ["INSERT OR REPLACE INTO leases(ws, loop, until) VALUES (?,?,?)" ws (:loop l) (:until l)])
+    (jdbc/execute! c ["DELETE FROM leases WHERE ws = ?" ws])))
+
+(defn- sources! [c ids]
+  (jdbc/execute! c ["INSERT OR REPLACE INTO sources(id, ids) VALUES (1, ?)" (pr-str (vec (sort ids)))]))
+
+(defn- with-lease [leases ws l]
+  (cond (map? l) (assoc leases ws l) (= :none l) (dissoc leases ws) :else leases))
 
 (def ^:private control-schema
-  [;; `cmd` names the command whose log transaction this overlay is written ahead of, and `prev`
-   ;; the overlay before it: read as `prev` while the log holds no such command
-   "CREATE TABLE IF NOT EXISTS overlay(ws TEXT PRIMARY KEY, data TEXT NOT NULL, prev TEXT, cmd TEXT)"
+  [;; each held review claim's lease, as its holder last renewed it
+   "CREATE TABLE IF NOT EXISTS leases(ws TEXT PRIMARY KEY, loop TEXT NOT NULL, until INTEGER NOT NULL)"
+   ;; the source instances the intake host last recorded running
+   "CREATE TABLE IF NOT EXISTS sources(id INTEGER PRIMARY KEY CHECK (id = 1), ids TEXT NOT NULL)"
    ;; every command answered without a transaction of the log: refused (no position), yielding
    ;; nothing, or changing only what control keeps
    "CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, ws TEXT NOT NULL, outcome TEXT NOT NULL, pos INTEGER)"
@@ -119,23 +128,41 @@
               (doseq [s control-schema] (jdbc/execute! c [s]))))
         c))))
 
-(defn- read-overlays
-  "Each stream's overlay as control keeps it, by key: the one written ahead of a log transaction
-   that `applied?` (a command key) says the log does not hold read as the one before it."
+(defn- overlays
+  "What the overlay table a release before leases kept holds, by stream — read once, to carry its
+   leases and sources into their tables; one written ahead of a log transaction `applied?` (a
+   command key) says the log does not hold is read as the one before it. Nil without the table."
   [^Connection c applied?]
-  (into {} (keep (fn [{:keys [ws data prev cmd]}]
-                   (let [ov (if (or (nil? cmd) (applied? cmd)) data prev)]
-                     (when-let [ov (some-> ov edn/read-string not-empty)] [ws ov]))))
-        (when c (jdbc/execute! c ["SELECT ws, data, prev, cmd FROM overlay"] {:builder-fn rs/as-unqualified-lower-maps}))))
+  (when (and c (jdbc/execute-one! c ["SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'overlay'"]))
+    (into {} (keep (fn [{:keys [ws data prev cmd]}]
+                     (let [ov (if (or (nil? cmd) (applied? cmd)) data prev)]
+                       (when-let [ov (some-> ov edn/read-string not-empty)] [ws ov]))))
+          (jdbc/execute! c ["SELECT ws, data, prev, cmd FROM overlay"] {:builder-fn rs/as-unqualified-lower-maps}))))
 
-(defn- seed-claims
-  "The overlay `control.edn` — what the migration wrote of each review claim still taken — gives a
-   control store that holds none: each claim's lease."
-  [^java.io.File dir]
-  (let [f (io/file dir "control.edn")]
-    (when (.exists f)
-      (into {} (keep (fn [[ws c]] (when-let [l (:lease-until c)] [ws {:lease-until l}])))
-            (:review-claims (edn/read-string (slurp f)))))))
+(defn- kept-control
+  "Leases and running sources as control keeps them over replayed `db`: a lease for every held
+   claim — the one kept when it is that claim's, else the old overlay's, else the one it was taken
+   with — and none for a claim not held; the sources kept, else the old overlay's."
+  [^Connection c db]
+  (let [has? (fn [t] (and c (some? (jdbc/execute-one! c ["SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?" t]))))
+        ;; a reader opens a control store a release before leases wrote, as it stands
+        rows (when (has? "leases") (into {} (map (fn [{:keys [ws loop until]}] [ws {:loop loop :until until}]))
+                           (jdbc/execute! c ["SELECT ws, loop, until FROM leases"] {:builder-fn rs/as-unqualified-lower-maps})))
+        ovs (overlays c #(contains? (:cmds db) %))
+        leases (into {} (for [[ws st] (:states db)
+                              :let [claim (:review-claim st)]
+                              ;; a claim naming no loop is one no holder can renew or release
+                              :when (:loop claim)
+                              :let [row (get rows ws)]]
+                          [ws (if (= (:loop row) (:loop claim))
+                                row
+                                {:loop (:loop claim)
+                                 ;; a claim that names no lease lapses at the first look
+                                 :until (or (get-in ovs [ws :lease-until]) (:lease-until claim) 0)})]))
+        kept (some-> (when (has? "sources") c) (jdbc/execute-one! ["SELECT ids FROM sources WHERE id = 1"] {:builder-fn rs/as-unqualified-lower-maps})
+                     :ids edn/read-string)
+        sources (or kept (get-in ovs [d/sources-stream :running-sources]))]
+    {:leases leases :sources sources :changed? (or (not= rows leases) (some? ovs) (and sources (nil? kept)))}))
 
 ;; ── reading the log ──────────────────────────────────────────────────────────
 
@@ -181,10 +208,10 @@
 
 (defn- fold-tx
   "Store value `db` with transaction `tx` — its `changes`, as appended — folded in: the stream's
-   accumulator and state (under overlay `ov`), its entries', records' and AccountingRows' indexes,
+   accumulator and state, its entries', records' and AccountingRows' indexes,
    the want each unit's last written provision outcome answered, and the command its :tx-meta
    names."
-  [db store tx changes ov]
+  [db store tx changes]
   (let [meta (some #(when (= :tx-meta (:rel %)) (:row %)) changes)
         rows (remove #(= :tx-meta (:rel %)) changes)
         ws (or (:ws meta) (get-in (first rows) [:row :ws]))
@@ -196,7 +223,7 @@
         [events accounted] (if (:src-pos meta) [[] []] [events accounted])]
     (-> db
         (assoc-in [:accs ws] acc)
-        (assoc-in [:states ws] (overlaid (:state acc) ov))
+        (assoc-in [:states ws] (:state acc))
         (update-in [:entries ws] (fnil into {}) (for [{:keys [rel row]} rows :when (= :ledger-entry rel)]
                                                   [(:seq row) (:content row)]))
         (update-in [:records ws] (fnil into (sorted-map)) (for [{:keys [rel row]} rows :when (= :record rel)]
@@ -210,10 +237,10 @@
 
 (defn- replay
   "Every transaction of the log folded, from the AccountingRows `kept` — what the old store kept,
-   which later transactions may amend — with no overlay laid on."
+   which later transactions may amend."
   [store kept]
   (binding [fold/*fetch* (fetcher store)]
-    (reduce (fn [db {:keys [pos changes]}] (fold-tx db store pos changes nil))
+    (reduce (fn [db {:keys [pos changes]}] (fold-tx db store pos changes))
             {:accs {} :states {} :entries {} :records {} :accounting (or kept {}) :cmds {} :wants {}
              :last 0 :src-pos 0}
             (mlog/read-from (:log store) 0))))
@@ -260,6 +287,8 @@
                     (str "a release from before the log wrote to it; the log does not hold what it "
                          "wrote. Restore the core.db the migration read, or run that release again"))))))
 
+(declare in-control!)
+
 (defn- open* [path read-only?]
   (let [dir (dir-of path)
         home (home-of path)
@@ -278,20 +307,19 @@
       (let [store {:path (str path) :home home :dir dir :vocab v :blobs blobs :log log :control conn
                    :rehome (clutch/rehomer) :read-only read-only? :lock (Object.)}
             db (replay store (kept-accounting dir home (:rehome store)))
-            stored (read-overlays conn #(contains? (:cmds db) %))
-            ovs (merge (when (empty? stored) (seed-claims dir)) stored)
-            ;; each overlay laid over its stream's fold; a stream control alone holds — the
-            ;; sources stream — read as its overlay
-            db (reduce-kv (fn [db ws ov]
-                            (assoc-in db [:states ws] (overlaid (or (get-in db [:accs ws :state]) d/empty-state) ov)))
-                          db ovs)
+            {:keys [leases sources changed?]} (kept-control conn db)
+            ;; the sources stream, which the log holds nothing of, is what control keeps of it
+            db (cond-> db sources (assoc-in [:states d/sources-stream] (assoc d/empty-state :running-sources (set sources))))
             ;; after every position given before, by the clock or, opened again within a moment,
             ;; by what control kept
             p (max (now-pos) (inc (last-given conn)))]
-        (when (and (empty? stored) (seq ovs) (not read-only?))
-          (doseq [[ws ov] ovs]
-            (jdbc/execute! conn ["INSERT OR REPLACE INTO overlay(ws, data) VALUES (?,?)" ws (pr-str ov)])))
-        (assoc store :db (atom (assoc db :ovs ovs :p p :stamps (zipmap (keys (:states db)) (repeat p))))
+        (when (and changed? (not read-only?))
+          (in-control! conn (fn [c]
+                              (jdbc/execute! c ["DELETE FROM leases"])
+                              (doseq [[ws l] leases] (lease! c ws l))
+                              (when sources (sources! c sources))
+                              (jdbc/execute! c ["DROP TABLE IF EXISTS overlay"]))))
+        (assoc store :db (atom (assoc db :leases leases :p p :stamps (zipmap (keys (:states db)) (repeat p))))
                :summaries (atom {})))
       (catch Throwable t
         (try (some-> conn .close) (catch Throwable c (.addSuppressed t c)))
@@ -351,25 +379,21 @@
   [c key ws outcome pos]
   (jdbc/execute! c ["INSERT OR REPLACE INTO answers(key, ws, outcome, pos) VALUES (?,?,?,?)" key ws (pr-str outcome) pos]))
 
-(defn- overlay! [c ws ov prev cmd]
-  (if (or (seq ov) cmd)
-    (jdbc/execute! c ["INSERT OR REPLACE INTO overlay(ws, data, prev, cmd) VALUES (?,?,?,?)"
-                      ws (pr-str (or ov {})) (some-> prev pr-str) cmd])
-    (jdbc/execute! c ["DELETE FROM overlay WHERE ws = ?" ws])))
-
 (defn- given! [c p] (jdbc/execute! c ["INSERT OR REPLACE INTO positions(id, last) VALUES (1, ?)" p]))
 
 (defn- commit-one!
-  ;; Control is written first, in one transaction of its own: an overlay written ahead of the log
-  ;; transaction it belongs to names that transaction's command and keeps the one before it, so a
-  ;; log append that never happened leaves control read as it was. The in-memory store moves only
-  ;; once everything is durable.
+  ;; Control is written first, in one transaction of its own, with the position a log transaction
+  ;; will be given; a lease that transaction takes or ends is written once it is in the log, and
+  ;; one a crash left unwritten is made again when the store opens (`kept-control`). What changes
+  ;; only what control keeps — a renewal, the running sources — is written in one control
+  ;; transaction with its answer. The in-memory store moves only once everything is durable.
   [{:keys [home blobs log ^Connection control db] :as store} {:keys [key ws events outcome state]}]
   (let [ws (current-key ws)
         cur @db
-        old (get-in cur [:ovs ws])
-        publish! (fn [db' ov p]
-                   (reset! db (-> db' (assoc :p p) (assoc-in [:stamps ws] p) (assoc-in [:ovs ws] ov)))
+        st (get-in cur [:states ws] d/empty-state)
+        lease (lease-of (:review-claim st) events)
+        publish! (fn [db' p]
+                   (reset! db (-> db' (assoc :p p) (assoc-in [:stamps ws] p) (update :leases with-lease ws lease)))
                    p)]
     (cond
       (:refused outcome)
@@ -379,39 +403,44 @@
       (do (in-control! control #(answered! % key ws outcome nil)) nil)
 
       :else
-      (let [st (get-in cur [:states ws] d/empty-state)
-            tx (inc (:last cur))
+      (let [tx (inc (:last cur))
             put (fn [v] (blob/put! blobs (vocab/blob-bytes (clutch/home-refs home v))))
             {:keys [rows]} (binding [facts/*home* {:home home :rehome identity}]
                              (facts/translate {:states {ws st} :wants {ws (get-in cur [:wants ws])}
                                                :known (constantly true)}
                                               ws tx (vec events) put))
-            ov (not-empty (control-of (or state st)))
+            sources? (= d/sources-stream ws)
             p (next-pos cur)]
         (if (empty? rows)
           ;; nothing but what control keeps changed
-          (do (in-control! control (fn [c] (given! c p) (overlay! c ws ov nil nil) (answered! c key ws outcome p)))
-              (publish! (assoc-in cur [:states ws] (overlaid (or (get-in cur [:accs ws :state]) d/empty-state) ov)) ov p))
+          (do (in-control! control (fn [c]
+                                     (given! c p)
+                                     (when lease (lease! c ws lease))
+                                     (when sources? (sources! c (:running-sources state)))
+                                     (answered! c key ws outcome p)))
+              (publish! (cond-> cur sources? (assoc-in [:states ws] state)) p))
           (let [changes (conj (vec (map-indexed (fn [i [rel row]]
                                                   {:op :assert :rel rel :key [ws tx i]
                                                    :row (assoc (encoded home row) :ws ws :tx tx :i i :f rel)})
                                                 rows))
                               {:op :assert :rel :tx-meta :key [key]
                                :row {:cmd key :tx tx :ws ws :at (System/currentTimeMillis)}})
-                db' (binding [fold/*fetch* (fetcher store)] (fold-tx cur store tx changes ov))]
+                db' (binding [fold/*fetch* (fetcher store)] (fold-tx cur store tx changes))]
             (when-let [v (seq (filter (comp constrained :violation) (d/violations (get-in db' [:states ws]))))]
               (throw (ex-info "commit breaks a store constraint" {:violations (vec v)})))
-            (in-control! control (fn [c] (given! c p) (overlay! c ws ov old key)))
+            (in-control! control #(given! % p))
             (let [r (try (mlog/append! log changes) (catch Throwable t {:thrown t}))]
               (when-not (= tx (:ok r))
-                ;; put control back as it was; were this lost too, the overlay names a command the
-                ;; log does not hold, and is read as the one before it
-                (try (in-control! control #(overlay! % ws old nil nil)) (catch Throwable _))
                 (cond (:thrown r) (throw (:thrown r))
                       (:failed r) (throw (ex-info (str "the log refused command " key ": " (get-in r [:failed :why]))
                                                   {:failed (:failed r) :key key}))
                       :else (throw (ex-info "the log appended at an unexpected position" {:want tx :got r})))))
-            (publish! db' ov p)))))))
+            (when lease
+              (try (in-control! control #(lease! % ws lease))
+                   (catch Throwable t
+                     (binding [*out* *err*]
+                       (println "nido.core.store: lease of" ws "not kept; made again at the next open -" (.getMessage t))))))
+            (publish! db' p)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:vector [:maybe :int]]]} commit!
   "Make `batch` durable, entry by entry, and answer each entry's position (nil for one that
@@ -419,7 +448,7 @@
 
    Each entry of `batch` is {:key :ws :events :outcome :state}: a command's key, the stream it was
    decided against, the events it yielded, the outcome to answer a repeat of its key with, and the
-   state `step` folded them to — read only for what control keeps. Each entry is one transaction
+   state `step` folded them to — read only for the running sources, which control alone keeps. Each entry is one transaction
    of the log, decided against the state the log folds to; an entry whose state breaks an
    invariant the store holds (`constrained`) or that the log refuses writes nothing of itself and
    throws,
@@ -448,6 +477,31 @@
                                        ws unit (name (:want a)) (:n a) (:next-at a) (:reason a)])
       (jdbc/execute! (:control store) ["DELETE FROM attempts WHERE ws = ? AND unit = ?" ws unit])))
   nil)
+
+;; ── review-claim leases, control's ─────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :map]]} lease
+  "The lease of stream `ws`'s held review claim as control keeps it, {:loop :until}, or nil."
+  [store ws]
+  (get-in @(:db store) [:leases (current-key ws)]))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:map-of :string :map]]} leases
+  "Every held review claim's lease as control keeps it, by stream."
+  [store]
+  (:leases @(:db store)))
+
+(defn ^{:malli/schema [:=> [:cat :map :int :int] :int]} resume-leases!
+  "Give every lease that was unexpired at `stopped-at`, when the core last stopped, the time it
+   had left then, from epoch ms `now`: the core heard no renewal while it was stopped. Answers how
+   many it resumed."
+  [store stopped-at now]
+  (locking (:lock store)
+    (let [resumed (into {} (for [[ws l] (leases store) :when (> (:until l) stopped-at)]
+                             [ws (assoc l :until (+ now (- (:until l) stopped-at)))]))]
+      (when (seq resumed)
+        (in-control! (:control store) (fn [c] (doseq [[ws l] resumed] (lease! c ws l))))
+        (swap! (:db store) update :leases merge resumed))
+      (count resumed))))
 
 ;; ── reads ────────────────────────────────────────────────────────────────────
 

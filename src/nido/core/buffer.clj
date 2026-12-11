@@ -526,14 +526,12 @@
 (defn- watch-due-at
   "The moment the time decided `fired` ({:how …}) of `watch` on `state`, read in `read-state` (the
    state its condition is decided over), or nil when a commit, not the time, made it fire: a
-   lapse's moment, a :time condition's, or the end of the lease a freed review claim had."
-  [watch fired read-state now]
+   lapse's moment or a :time condition's. A review claim is freed by a commit."
+  [watch fired _read-state _now]
   (let [on (:on watch)]
     (cond
       (= :lapsed (:how fired)) (:lapses-at watch)
-      (= :time (:kind on)) (:at on)
-      (= :review-claim-free (:kind on))
-      (some-> (get-in read-state [:review-claim :lease-until]) (#(when (<= % now) %))))))
+      (= :time (:kind on)) (:at on))))
 
 (defn- watch-fire
   "The keyed :fire-watch for open `watch` of workstream `ws` (committed `state` at `pos`) at `now`,
@@ -601,6 +599,7 @@
         saw   (or (:saw observed) observed)]
     (case (:kind on)
       :review-claim-free (str "the review claim" where " is free"
+                              ;; a watch fired before claims lapsed by a fact saw a lease end
                               (when (= :lapsed (:review-claim saw))
                                 (str " (run " (:loop saw) "'s lease ended without a release)")))
       :session (str "unit " (:unit on) "'s session" where " is " (name (:status on)))
@@ -1048,7 +1047,7 @@
    "watch"                 {:description (str "Wait for something without ending on 'I'll check again': nido wakes you when `condition` holds, "
                                                "or when the watch lapses (`lapse_minutes`, default 24h, at most 7 days). `why` says what you wait for, "
                                                "in words you will read when it fires. `condition` is one of: "
-                                               "{kind: review-claim-free} — the review claim on this workstream is released or its lease ends; "
+                                               "{kind: review-claim-free} — the review claim on this workstream is released, or lapses once its holder stops renewing it; "
                                                "{kind: session, unit, status} — a unit's session reaches a status (ready, failed, stopped, …); "
                                                "{kind: entry, entry_kind, after} — a ledger entry of that kind is appended after seq `after`; "
                                                "{kind: time, at} — a moment, epoch ms; "

@@ -10,15 +10,16 @@
   "Where committed state lives: the clutch's Murmur log and blob store, and what control keeps
    beside them.
 
-   HIDES the log's layout, the states read from it and the control overlay. Every committed
+   HIDES the log's layout, the states read from it and what control keeps. Every committed
    command is one transaction of facts, translated from the events step answered by the
    translation the migration wrote history with (core-facts), with a row naming the command's key,
    its stream and when it committed. A stream's state is its facts folded in order: each stream's
    accumulator is held in memory, replayed from the log when the store opens and moved forward by
    each commit from the facts it wrote, so the state the writer decides on is the state a replay
-   gives. What control keeps and the log does not — a unit's open provision attempt, a review
-   claim's renewed lease, a Job's waiting mark, the running sources — is an overlay per stream in
-   its own SQLite store, laid over the fold; a refusal is kept there by its key.
+   gives. What control keeps and the log does not — each held review claim's lease as its holder
+   renews it, the running sources, each unit's failed provision attempts, every refusal by its key
+   — is kept in its own SQLite store and never laid over a fold; a lease a crash left unwritten is
+   made again from its claim when the store opens.
 
    An entry's content and a record's body are read from the blobs their rows name; AccountingRows
    are folded at each transaction's end by the domain's own rule, and those the old store kept
@@ -50,6 +51,16 @@
   (Operation attempt!
     "Keep a unit's failed provision attempts in control, or forget them for nil."
     {:signature [:=> [:catn [:store :map] [:ws :string] [:unit :string] [:a [:maybe :map]]] :nil]})
+  (Operation lease
+    "The lease of a workstream's held review claim as control keeps it, or nil."
+    {:signature [:=> [:catn [:store :map] [:ws :string]] [:maybe :map]]})
+  (Operation leases
+    "Every held review claim's lease as control keeps it, by workstream."
+    {:signature [:=> [:catn [:store :map]] [:map-of :string :map]]})
+  (Operation resume-leases!
+    "Give every lease unexpired when the core last stopped the time it had left then: the core
+     heard no renewal while it was stopped."
+    {:signature [:=> [:catn [:store :map] [:stopped-at :int] [:now :int]] :int]})
   (Operation command-outcome
     "The outcome a command key was answered with, or nil if none committed."
     {:signature [:=> [:catn [:store :map] [:key :string]] [:maybe :any]]})

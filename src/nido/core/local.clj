@@ -9,13 +9,26 @@
   (:require [clojure.string :as str]
             [nido.core.domain :as d]
             [nido.core.job :as job]
+            [nido.core.policy :as policy]
             [nido.platform.core :as core]))
 
 (defonce ^:private cores
   (atom {}))
 
 (def ^:private empty-core
-  {:states {} :entries {} :records {} :accounting [] :outcomes {} :pos 0})
+  {:states {} :entries {} :records {} :accounting [] :outcomes {} :pos 0 :leases {}})
+
+(defn- with-lease
+  "`leases` with what events `evs` of stream `ws`, whose claim was `claim`, leave of its lease —
+   as the store keeps them in control (`nido.core.store`)."
+  [leases ws claim evs]
+  (reduce (fn [ls {:keys [event] :as e}]
+            (case event
+              :review-claim-taken   (assoc ls ws {:loop (get-in e [:claim :loop]) :until (get-in e [:claim :lease-until])})
+              :review-claim-renewed (assoc ls ws {:loop (or (get-in ls [ws :loop]) (:loop claim)) :until (:lease-until e)})
+              (:review-claim-released :review-claim-lapsed) (dissoc ls ws)
+              ls))
+          leases evs))
 
 (defn- kept-records
   "The records `evs` append, with their seqs, as the store keeps them (`nido.core.store/records`)."
@@ -54,7 +67,10 @@
                                          (= :set-watch (:command command))
                                          (assoc :watcher ws
                                                 :running-sources
-                                                (vec (sort (get-in c [:states d/sources-stream :running-sources]))))))
+                                                (vec (sort (get-in c [:states d/sources-stream :running-sources]))))
+                                         ;; and a lapse with the lease control keeps, never its sender's
+                                         (= :lapse-review-claim (:command command))
+                                         (assoc :lease (get-in c [:leases ws]))))
           ;; It runs no dispatcher and holds no catalogue, so a client Job it opens is admitted in
           ;; the same commit — the daemon's dispatcher would admit it once its Requests fit, and
           ;; its opener waits on that.
@@ -66,7 +82,8 @@
                             [st' (vec evs)] evs)
           o (if refused {:refused refused} {:events (vec evs)})]
       [(cond-> (assoc-in c [:outcomes key] o)
-         (seq evs) (-> (assoc-in [:states ws] st')
+         (seq evs) (-> (update :leases with-lease ws (:review-claim st) evs)
+                       (assoc-in [:states ws] st')
                        (update :pos + (count evs))
                        (update :entries into (for [{:keys [event row content]} evs
                                                    :when (= :entry-appended event)]
@@ -83,7 +100,13 @@
     (case (:op req)
       :command (let [res (volatile! nil)]
                  (swap! cores update root
-                        (fn [x] (let [[x' o] (decide-command (or x empty-core) req)]
+                        (fn [x] (let [x (or x empty-core)
+                                      ;; It runs no lapse loop, so a lease that passed lapses here,
+                                      ;; before the next command is decided, as control lapses it.
+                                      x (reduce (fn [x l] (first (decide-command x l))) x
+                                                (d/claims-lapsing (:leases x) (System/currentTimeMillis)
+                                                                          (policy/of [:claim :lapse-grace-ms])))
+                                      [x' o] (decide-command x req)]
                                   (vreset! res o) x')))
                  @res)
       :state       {:state (get-in (c) [:states (:ws req)] d/empty-state)}

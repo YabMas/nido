@@ -4,12 +4,13 @@
    THE CLAIM IS A LEASE IN THE CORE. A workstream's review claim is a fact of its core state
    (`nido.core.domain/review-claim`): `with-claim` takes it with :take-review-claim, renews it on a
    heartbeat while the work runs, and releases it when the work returns or throws. A holder that
-   dies stops renewing, and its claim lapses once its lease ends, so a dead loop holds its
-   workstream for at most one lease.
+   dies stops renewing, and the core lapses its claim once its lease has passed (a fact control
+   posts), so a dead loop holds its workstream for about one lease.
 
    A core that does not answer is a restart to wait out, not a lost claim: while it is stopped
-   nobody can be granted the claim, and its start resumes every claim that held at its stop
-   (`nido.core.domain`'s :resume-review-claim). So the claim lapses only on the core's answer —
+   nobody can be granted the claim, and its start resumes every lease that held at its stop
+   (`nido.core.store/resume-leases!`) and lapses none in the grace after it starts or its host
+   wakes. So the claim lapses only on the core's answer —
    a renewal it refuses (`:claim-not-held` when another run took it) — never on the holder's own
    clock: a renewal that goes unanswered or is answered with an error is asked again, and so is
    one owed across a pause of the holder itself (a host suspend, a freeze), which the core grants
@@ -79,33 +80,31 @@
   (when c (-> c (dissoc :loop) (assoc :run-id (:loop c)))))
 
 (defn- core-claim
-  "The review claim the core holds unexpired on this workstream now, or nil. Throws when the core
-   cannot be reached."
+  "The review claim the core holds on this workstream now, or nil. Throws when the core cannot be
+   reached."
   [project ws-id]
   (let [st (client/value! (client/state (client/ws-key project ws-id)) :state)]
-    (when-let [c (:review-claim st)]
-      (when (> (:lease-until c) (now-ms)) (as-run-claim c)))))
+    (some-> (:review-claim st) as-run-claim)))
 
 (defn ^{:malli/schema [:=> [:cat] [:set :string]]} live-run-ids
-  "The run id of every review claim the core holds unexpired now, on any workstream of any
-   project. Throws when the core cannot be reached."
+  "The run id of every review claim the core holds now, on any workstream of any project. Throws
+   when the core cannot be reached."
   []
-  (let [now (now-ms)
-        ps  (->> (client/value! (client/workstreams) :workstreams)
+  (let [ps  (->> (client/value! (client/workstreams) :workstreams)
                  (filter client/workstream-key?)
                  (keep #(first (client/split-key %)))
                  distinct)]
     (into #{} (for [p ps
                     [_ sm] (client/value! (client/summaries p) :summaries)
                     :let [c (:review-claim sm)]
-                    :when (and c (> (:lease-until c) now))]
+                    :when c]
                 (:loop c)))))
 
 (declare refused? refused)
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
   read-live
-  "The claim held against this workstream right now — the core's unexpired review claim,
+  "The claim held against this workstream right now — the core's review claim,
    {:run-id :kind :target :lease-until} — or nil when none is. Throws when the core cannot be
    reached."
   [project ws-id]

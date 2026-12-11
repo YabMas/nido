@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.core.api :as api]
             [nido.core.buffer :as buffer]
+            [nido.core.domain :as d]
             [nido.core.feed :as feed]
             [nido.core.provision :as provision]
             [nido.core.release :as release]
@@ -250,3 +251,33 @@
     (let [s (store/open (:db (release/paths home)))]
       (try (is (= "operator:clutch" (get-in (store/state s "operator:clutch") [:operator-stream :id])))
            (finally (store/close s))))))
+
+(deftest a-start-resumes-the-leases-that-held-at-the-last-stop-once
+  (let [dir (tmp)
+        f   (io/file dir "stopped.edn")
+        s   (store/open (str dir "/core.db"))
+        commit! (fn [ws key c]
+                  (let [st (store/state s ws)
+                        [st' evs refused] (d/step st (assoc c :stream ws))]
+                    (is (nil? refused) (pr-str refused))
+                    (store/commit! s [{:key key :ws ws :events evs :outcome {:events evs} :state st'}])))
+        now (System/currentTimeMillis)]
+    (try
+      ;; the stop came 10s ago: one lease then had 10 minutes left, the other had ended
+      (doseq [[ws at lease-ms] [["p/live" now 600000] ["p/expired" (- now 20000) 1]]]
+        (commit! ws (str "create/" ws) {:command :create-workstream :identity {:project :p :created-at "t"}})
+        (commit! ws (str "take/" ws) {:command :take-review-claim :loop ws :kind :diff-review :target nil
+                                      :now at :lease-ms lease-ms}))
+      (let [before (store/leases s)]
+        (#'release/resume-claims! f s)
+        (is (= before (store/leases s)) "a stop that left no record — a crash — resumes nothing")
+        (spit f (pr-str {:at (- now 10000)}))
+        (#'release/resume-claims! f s)
+        (is (> (:until (store/lease s "p/live")) (+ now 600000))
+            "a lease unexpired at the stop is given the time it had left then")
+        (is (= (get before "p/expired") (store/lease s "p/expired")) "one that had ended is not")
+        (is (not (.exists f)) "the record is read once")
+        (let [resumed (store/leases s)]
+          (#'release/resume-claims! f s)
+          (is (= resumed (store/leases s)))))
+      (finally (store/close s)))))

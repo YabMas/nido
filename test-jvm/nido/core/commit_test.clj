@@ -248,15 +248,41 @@
           (reset! clock 1010)
           (is (= 1110 (get-in (cmd "take" {:command :take-review-claim :loop "r1" :kind :diff-review
                                             :target nil :now 1000 :lease-ms 100})
-                              [:events 0 :claim :lease-until]))))
+                              [:events 0 :claim :lease-until])))
+          (is (= {:loop "r1" :until 1110} (store/lease s "ws"))))
         (reset! clock 1200)
-        (testing "a stale time does not keep refusing another taker"
+        (testing "a renewal is leased from the time it is decided, and the lease is control's"
+          (is (= 1300 (get-in (cmd "renew" {:command :renew-review-claim :loop "r1" :now 1000 :lease-ms 100})
+                              [:events 0 :lease-until])))
+          (is (= {:loop "r1" :until 1300} (store/lease s "ws"))))
+        (testing "no time frees the claim: another taker is refused until it lapses"
+          (reset! clock 5000)
+          (is (= :claim-held (get-in (cmd "take2" {:command :take-review-claim :loop "r2" :kind :design-round
+                                                   :target nil :now 5000 :lease-ms 100})
+                                     [:refused :reason]))))))))
+
+(deftest a-lapse-is-decided-with-the-lease-control-holds
+  (let [clock (atom 1000)]
+    (with-writer [w s db {:clock #(deref clock)}]
+      (let [cmd (fn [key c] (answer (writer/submit! w {:key key :ws "ws" :command c})))]
+        (cmd "create" {:command :create-workstream
+                       :identity {:project :nido :external-refs [] :created-at "2026-11-30T00:00:00Z"}})
+        (cmd "take" {:command :take-review-claim :loop "r1" :kind :diff-review :target nil :lease-ms 100})
+        (reset! clock 1050)
+        (cmd "renew" {:command :renew-review-claim :loop "r1" :lease-ms 100})
+        (reset! clock 2000)
+        (testing "a lapse of the lease a renewal replaced is refused, whatever lease its sender names"
+          (is (= {:reason :lease-renewed :lease {:loop "r1" :until 1150}}
+                 (:refused (cmd "lapse1" {:command :lapse-review-claim :loop "r1" :until 1100
+                                          :lease {:loop "r1" :until 1100}})))))
+        (testing "one of the lease control holds, once passed, ends the claim"
+          (is (= [{:event :review-claim-lapsed :loop "r1" :lease-until 1150}]
+                 (:events (cmd "lapse2" {:command :lapse-review-claim :loop "r1" :until 1150}))))
+          (is (nil? (:review-claim (store/state s "ws"))))
+          (is (nil? (store/lease s "ws"))))
+        (testing "and the workstream is free to take"
           (is (:events (cmd "take2" {:command :take-review-claim :loop "r2" :kind :design-round
-                                     :target nil :now 1050 :lease-ms 100}))))
-        (testing "a renewal sent before the lease ended but decided after another took it is refused"
-          (is (= :claim-not-held
-                 (get-in (cmd "renew" {:command :renew-review-claim :loop "r1" :now 1050 :lease-ms 100})
-                         [:refused :reason]))))))))
+                                     :target nil :lease-ms 100}))))))))
 
 (deftest a-set-watch-is-decided-with-the-sources-the-core-holds-running
   (with-writer [w s db {}]

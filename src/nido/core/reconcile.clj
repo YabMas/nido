@@ -500,6 +500,22 @@
               (finally (swap! (:in-flight control) disj [k (:unit a)])))))))
     nil))
 
+;; ── review-claim lapses ───────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map] :nil]} lapse-claims!
+  "Post the lapse of every review claim whose lease has passed (`d/claims-lapsing`): `:leases`
+   (fn []) control's, `:submit` the writer's. A lease is read as passed no earlier than `:floor`
+   (epoch ms; default none) — when control last started or woke — so a holder that could not renew
+   while the core was stopped or the host slept renews within the grace before it lapses. Not
+   waited for: the next look posts again any not decided."
+  [{:keys [leases submit now grace floor] :or {now #(System/currentTimeMillis)
+                                               grace (policy/of [:claim :lapse-grace-ms])
+                                               floor 0}}]
+  (let [t (now)
+        ls (into {} (filter (fn [[_ l]] (and (int? (:until l)) (< (+ (max (:until l) floor) grace) t)))) (leases))]
+    (doseq [c (d/claims-lapsing ls t grace)] (submit c)))
+  nil)
+
 ;; ── reconcilers ──────────────────────────────────────────────────────────────
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]} start

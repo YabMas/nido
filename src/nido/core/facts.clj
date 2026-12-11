@@ -208,6 +208,7 @@
       ;; review claim and watches
       :review-claim-taken    [[:review-claim {:op :taken :claim (:claim e)}]]
       :review-claim-released [[:review-claim {:op :released}]]
+      :review-claim-lapsed   [[:review-claim {:op :lapsed :claim {:loop (:loop e) :lease-until (:lease-until e)}}]]
       :review-claim-renewed  nil
       :watch-set       [[:watch {:watch (str "w" (:watch-seq s')) :op :set :spec (:watch e)
                                  :replaces (:replaces e)}]]

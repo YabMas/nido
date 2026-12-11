@@ -89,8 +89,11 @@
           (is (= 1 (count (filter #(= :watch-fired (:kind %)) (vals (:inbox s3))))))
           (is (= :no-such-watch (refusal s3 {:command :fire-watch :watch "w1" :how :fired :now (+ t0 3)}))
               "its retirement is once only"))))
-    (testing "the lease's end frees it too"
-      (is (= :fired (:how (d/watch-fires s w (+ t0 1000))))))))
+    (testing "the lease's end alone frees nothing; the claim's lapse does"
+      (is (nil? (d/watch-fires s w (+ t0 5000))))
+      (let [s2 (step! s {:command :lapse-review-claim :loop "r" :until (+ t0 1000)
+                         :lease {:loop "r" :until (+ t0 1000)} :now (+ t0 5000)})]
+        (is (= {:how :fired :observed {:review-claim :free}} (d/watch-fires s2 w (+ t0 5000))))))))
 
 (deftest a-watch-on-another-workstream-or-an-event-is-attested
   (let [s (watch ws {:kind :entry :entry-kind :design-cleared :after 3 :ws "nido/ws-other"})]
@@ -137,11 +140,14 @@
         "no attestation fires it while its own claim holds")))
 
 (deftest the-sources-stream-holds-only-the-running-set
-  (let [s (step! d/empty-state {:command :record-running-sources :sources ["b" "a" "a"]})]
+  (let [src {:stream d/sources-stream}
+        s (step! d/empty-state (merge src {:command :record-running-sources :sources ["b" "a" "a"]}))]
     (is (= #{"a" "b"} (:running-sources s)))
-    (is (= #{"c"} (:running-sources (step! s {:command :record-running-sources :sources ["c"]})))))
-  (is (= :not-the-sources-stream (refusal ws {:command :record-running-sources :sources []})))
-  (is (= :not-a-workstream (refusal (step! d/empty-state {:command :record-running-sources :sources []})
+    (is (= #{"c"} (:running-sources (step! s (merge src {:command :record-running-sources :sources ["c"]}))))))
+  (is (= :not-the-sources-stream (refusal ws {:command :record-running-sources :sources [] :stream d/sources-stream})))
+  (is (= :not-the-sources-stream (refusal d/empty-state {:command :record-running-sources :sources [] :stream "nido/ws-1"}))
+      "control keeps the running sources of the sources stream alone")
+  (is (= :not-a-workstream (refusal (step! d/empty-state {:command :record-running-sources :sources [] :stream d/sources-stream})
                                     {:command :set-watch :on {:kind :review-claim-free} :why "w" :by :person :now t0}))))
 
 (deftest withdrawing-wakes-nobody
@@ -209,7 +215,8 @@
                  (watch {:kind :time :at (+ t0 300)} :lapse-ms 10000))
         other (watch ws {:kind :review-claim-free :ws "nido/a"} :lapse-ms 100000)]
     (is (= (+ t0 300) (d/watch-next-due {"nido/b" s} t0)))
-    (is (= (+ t0 500) (d/watch-next-due {"nido/b" s} (+ t0 300))))
-    (is (= (+ t0 500) (d/watch-next-due {"nido/a" held "nido/c" other} (+ t0 300)))
-        "a claim on another workstream is read in that workstream's state")
+    (is (= (+ t0 10000) (d/watch-next-due {"nido/b" s} (+ t0 300)))
+        "past the :time condition, the earliest lapse — never the claim's lease end, which a commit announces")
+    (is (= (+ t0 100000) (d/watch-next-due {"nido/a" held "nido/c" other} (+ t0 300)))
+        "a claim on another workstream is no moment either: only the watch's own lapse")
     (is (nil? (d/watch-next-due {"nido/x" ws} t0)))))
