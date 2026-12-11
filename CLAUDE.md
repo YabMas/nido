@@ -643,7 +643,7 @@ turn is an agent run the core starts and watches; an agent asks the person
 through the core, and the ask halts its turn until it is answered. Nothing runs
 while idle: a conductor turn is woken only by something in its inbox. Work
 records — the ledger — stay in the workstream files; the core keeps its own
-state in `~/.nido/core/core.db`.
+state in its log, `<home>/core/murmur.db` (with `control.db` and `blobs/` beside it).
 
 Three supervised services per clutch (launchd on macOS, systemd `--user` on
 Linux), named `nido-<clutch>-<role>` / `dev.nido.<clutch>.<role>` — the legacy

@@ -88,11 +88,6 @@
     "`bb nido:core:status`: which release runs, and whether it answers on its socket."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [release/paths release/current-release release/serving? lifecycle/status]})
-  (Operation migrate
-    "`bb nido:core:migrate`: translate the clutch's core store into Murmur's log and blob store
-     beside it, continuing after what an earlier run wrote."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/paths launch/sh!]})
   (Operation start
     "`bb nido:core:start`."
     {:signature [:=> [:catn [:args [:* :any]]] :any]

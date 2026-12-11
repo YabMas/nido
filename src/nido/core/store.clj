@@ -24,8 +24,8 @@
    `clutch/resolve-home-refs`; written, a value names its home's files home-relatively
    (`clutch/home-refs`) and a `:path` keeps them relative.
 
-   A store whose `core.db` holds history its log does not — no migration run, or one that did not
-   reach its end — is refused when opened, naming the migration; a home with no `core.db` starts
+   A store whose `core.db` holds history its log does not — no migration run, one that did not
+   reach its end, or a core.db written after it finished — is refused when opened; a home with no `core.db` starts
    an empty log.
 
    Positions. Each commit is given the next position of the store's publication counter, floored
@@ -35,13 +35,13 @@
    stream when the position predates this opening."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [clojure.string :as str]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs]
             [nido.core.domain :as d]
             [nido.core.facts :as facts]
             [nido.core.fold :as fold]
             [nido.core.job :as job]
-            [nido.core.legacy-store :as legacy]
             [nido.core.vocab :as vocab]
             [nido.libraries.murmur.blob :as blob]
             [nido.libraries.murmur.log :as mlog]
@@ -100,22 +100,7 @@
    ;; nothing, or changing only what control keeps
    "CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, ws TEXT NOT NULL, outcome TEXT NOT NULL, pos INTEGER)"
    "CREATE TABLE IF NOT EXISTS positions(id INTEGER PRIMARY KEY CHECK (id = 1), last INTEGER NOT NULL)"
-   ;; what control took from the migration's files, once each
-   "CREATE TABLE IF NOT EXISTS seeded(what TEXT PRIMARY KEY)"])
-
-(defn- seed-answers!
-  "Take into control, once for each file the migration writes, the answers it carried (`answers.edn`): each command the
-   old store answered without a transaction the log keeps, kept where neither the log
-   (`committed?`) nor control holds an answer of its own for its key."
-  [^Connection c ^java.io.File dir committed?]
-  (let [f (io/file dir "answers.edn")
-        ;; each file the migration writes is taken once: a later run writes another
-        what (str "answers:" (.lastModified f) ":" (.length f))]
-    (when (and (.exists f) (not (jdbc/execute-one! c ["SELECT 1 FROM seeded WHERE what = ?" what])))
-      (jdbc/with-transaction [t c]
-        (doseq [{:keys [key ws outcome]} (edn/read-string (slurp f)) :when (not (committed? key))]
-          (jdbc/execute! t ["INSERT OR IGNORE INTO answers(key, ws, outcome, pos) VALUES (?,?,?,NULL)" key ws (pr-str outcome)]))
-        (jdbc/execute! t ["INSERT INTO seeded(what) VALUES (?)" what])))))
+])
 
 (defn- last-given
   "The last position a commit was given, as control keeps it; 0 with none kept."
@@ -234,34 +219,54 @@
              :last 0 :src-pos 0}
             (mlog/read-from (:log store) 0))))
 
+(def ^:private legacy-names
+  (delay (edn/read-string (slurp (io/resource "nido/core/legacy-names.edn")))))
+
+(defn- current-key
+  "Stream key `k` in today's form: a prefix it had under a legacy name replaced by the one it became."
+  [k]
+  (or (some (fn [[old new]] (when (str/starts-with? k old) (str new (subs k (count old)))))
+            (:stream-prefixes @legacy-names))
+      k))
+
 (defn- now-pos [] (* 1000 (System/currentTimeMillis)))
 
+(def ^:private migrating-release
+  "The last release that carries an old store onto its log; this one only refuses one."
+  "a4b3a2fb")
+
 (defn- refuse-unmigrated!
-  "Refuse a store whose `core.db` at `path` holds history its log does not: positions past `src-pos`,
-   the last the log's migration read, or a migration recorded as not finished — or never run."
-  [path ^java.io.File dir src-pos]
-  (let [run (let [f (io/file dir "migrate.edn")] (when (.exists f) (edn/read-string (slurp f))))
-        src-pos (max src-pos (:src-pos run 0))]
-    (when (and (nil? run) (.exists (io/file (str path))))
-      (throw (ex-info (str "the core store at " path " was never carried onto its log: run bb nido:core:migrate, then start the core again")
-                      {:refused :unmigrated :store (str path)})))
-    (when (and run (not (:finished? run)))
-      (throw (ex-info (str "the migration of the core store at " path " did not finish: run bb nido:core:migrate :fresh true")
-                      {:refused :unmigrated :store (str path)})))
-    (when (.exists (io/file (str path)))
-      (let [r (legacy/open-reader (str path))
-            pos (try (legacy/position r) (finally (legacy/close r)))]
-        (when (> pos src-pos)
-          (throw (ex-info (str "the core store at " path " holds history its log does not (to position " pos
-                               ", the log to " src-pos "): run bb nido:core:migrate, then start the core again")
-                          {:refused :unmigrated :store (str path) :store-position pos :migrated-to src-pos})))))))
+  "Refuse a home whose old `core.db` at `path` holds history its log does not: one never carried
+   onto the log, one whose migration did not finish, or one written after its migration finished
+   (a release from before the log ran on it since). Its file's time is what says so: nothing of
+   this release opens it."
+  [path ^java.io.File dir]
+  (let [old (io/file (str path))
+        mf (io/file dir "migrate.edn")
+        run (when (.exists mf) (edn/read-string (slurp mf)))
+        wal (io/file (str path "-wal"))
+        ;; a WAL holding frames was written; one holding only its 32-byte header, or nothing, is
+        ;; what a reader left (Apple's sqlite3 keeps it), and says nothing was
+        written (when (.exists old)
+                  (max (.lastModified old) (if (> (.length wal) 32) (.lastModified wal) 0)))
+        refuse (fn [why way-out] (throw (ex-info (str "the core store at " path " " why ": " way-out)
+                                                 {:refused :unmigrated :store (str path)})))
+        migrate (str "carry it onto its log with bb nido:core:migrate under release " migrating-release
+                     ", then start the core again")]
+    (when (.exists old)
+      (cond (nil? run)             (refuse "was never carried onto its log" migrate)
+            (not (:finished? run)) (refuse "was carried onto its log by a migration that did not finish" migrate)
+            (> written (.lastModified mf))
+            (refuse "was written after its migration finished"
+                    (str "a release from before the log wrote to it; the log does not hold what it "
+                         "wrote. Restore the core.db the migration read, or run that release again"))))))
 
 (defn- open* [path read-only?]
   (let [dir (dir-of path)
         home (home-of path)
         ;; a store never migrated is refused before anything is made beside it, so the migration
         ;; finds its target as it left it
-        _ (when-not (.exists (io/file dir "migrate.edn")) (refuse-unmigrated! path dir 0))
+        _ (refuse-unmigrated! path dir)
         _ (when-not read-only? (.mkdirs dir))
         _ (when (and read-only? (not (.exists (io/file dir "murmur.db"))))
             (throw (ex-info (str "no core store at " path ": the core has never run here")
@@ -274,7 +279,6 @@
       (let [store {:path (str path) :home home :dir dir :vocab v :blobs blobs :log log :control conn
                    :rehome (clutch/rehomer) :read-only read-only? :lock (Object.)}
             db (replay store (kept-accounting dir home (:rehome store)))
-            _ (refuse-unmigrated! path dir (:src-pos db))
             stored (read-overlays conn #(contains? (:cmds db) %))
             ovs (merge (when (empty? stored) (seed-claims dir)) stored)
             ;; each overlay laid over its stream's fold; a stream control alone holds — the
@@ -285,7 +289,6 @@
             ;; after every position given before, by the clock or, opened again within a moment,
             ;; by what control kept
             p (max (now-pos) (inc (last-given conn)))]
-        (when-not read-only? (seed-answers! conn dir #(contains? (:cmds db) %)))
         (when (and (empty? stored) (seq ovs) (not read-only?))
           (doseq [[ws ov] ovs]
             (jdbc/execute! conn ["INSERT OR REPLACE INTO overlay(ws, data) VALUES (?,?)" ws (pr-str ov)])))
@@ -363,7 +366,7 @@
   ;; log append that never happened leaves control read as it was. The in-memory store moves only
   ;; once everything is durable.
   [{:keys [home blobs log ^Connection control db] :as store} {:keys [key ws events outcome state]}]
-  (let [ws (legacy/current-key ws)
+  (let [ws (current-key ws)
         cur @db
         old (get-in cur [:ovs ws])
         publish! (fn [db' ov p]
@@ -473,7 +476,7 @@
 (defn ^{:malli/schema [:=> [:cat :map :string] :map]} state
   "Stream `ws`'s committed state; the empty state for a stream with none."
   [store ws]
-  (get-in @(:db store) [:states (legacy/current-key ws)] d/empty-state))
+  (get-in @(:db store) [:states (current-key ws)] d/empty-state))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :string]]} workstreams
   "The key of every stream with committed state."
@@ -494,7 +497,7 @@
   "The position of stream `ws`'s last commit — moving whenever its state does — or nil when it has
    none."
   [store ws]
-  (get-in @(:db store) [:stamps (legacy/current-key ws)]))
+  (get-in @(:db store) [:stamps (current-key ws)]))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] [:map-of :string :int]]} stamps
   "Every stream of `project`'s stamp, by key, so a reader that keeps states re-reads only those
@@ -515,7 +518,7 @@
   "The content of each entry of workstream `ws` named in `seqs`, by seq, its paths resolved under
    the store's home; a seq the ledger does not hold is left out."
   [store ws seqs]
-  (let [es (get-in @(:db store) [:entries (legacy/current-key ws)])
+  (let [es (get-in @(:db store) [:entries (current-key ws)])
         fetch (fetcher store)]
     (into {} (keep (fn [n] (when-let [dig (get es n)] [n (fetch dig)]))) (distinct seqs))))
 
@@ -556,7 +559,7 @@
    only those whose seq lies in [from, to], and with `:kinds` only those of those kinds."
   ([store ws] (records store ws {}))
   ([store ws opts]
-   (let [ws (legacy/current-key ws)]
+   (let [ws (current-key ws)]
      (read-records store ws (get-in @(:db store) [:records ws]) opts))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string [:? :map]] [:map-of :string [:vector :map]]]} prefix-records

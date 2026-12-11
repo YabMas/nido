@@ -89,8 +89,7 @@
    Metrology still knows no Job: the core hands it a conversation and a start, nothing else.
 
    It reaches `Library` for Murmur: the core's log is Murmur's, its vocabulary
-   (`nido.core.vocab`) is declared against Murmur's, and the one-time translation of the old
-   store into it (`nido.core.migrate`) writes Murmur's log and blob store."
+   (`nido.core.vocab`) is declared against Murmur's."
   {:prefix ["nido.core." "nido.executor."]
    :may-depend [Platform Metrology Library]})
 

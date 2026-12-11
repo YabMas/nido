@@ -4,9 +4,9 @@
 ;; workstream, and a review claim's :run-id the loop it names.
 ;;
 ;; Kept here, as data outside src/nido/core, so no namespace of the core names any of it.
-;; nido.core.store applies it to every event as it reads one (`upcast`), and to the stream keys
-;; and projection tables a store written before the change holds. No stored event is rewritten:
-;; the events table keeps what was committed, under the key it was committed under.
+;; Since the core's history moved onto its log, only :stream-prefixes is read: by nido.core.store
+;; for the stream keys it is asked for, and nido.core.turn for a Job's directory. The rest records
+;; what the old store's events were called.
 {;; Stream keys: a stored key starting with a legacy prefix is read as the same key under the new
  ;; one. New streams are committed under the new prefix only.
  :stream-prefixes {"run:" "work:"}

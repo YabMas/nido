@@ -145,11 +145,6 @@
    :doc "Which core release runs, and whether it answers on its socket."
    :task (nido-core/status)}
 
-  nido:core:migrate
-  {:requires ([tasks.nido-core :as nido-core])
-   :doc "Translate the current clutch's core store into Murmur's log and blob store beside it (nido.core.migrate). [:from <core.db>] [:to <dir>], by default <home>/core/core.db into <home>/core/. Reads the store only; a run continues after what an earlier one wrote."
-   :task (apply nido-core/migrate *command-line-args*)}
-
   nido:core:start
   {:requires ([tasks.nido-core :as nido-core])
    :doc "Start the core's supervised service."

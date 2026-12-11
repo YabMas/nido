@@ -8,8 +8,6 @@
             [clojure.test.check.properties :as prop]
             [nido.core.domain :as d]
             [nido.core.domain-test :as dt]
-            [nido.core.legacy-store :as legacy]
-            [nido.core.migrate :as migrate]
             [nido.core.store :as store]
             [nido.libraries.murmur.log :as mlog]
             [next.jdbc :as jdbc])
@@ -39,6 +37,16 @@
   (let [lg (mlog/open (str home "/core/murmur.db") (#'store/vocabulary) {:read-only true})]
     (try (vec (mlog/read-from lg 0)) (finally (mlog/close! lg)))))
 
+(defn- comparable
+  "Stream state `st` with its inbox items and the items a Job heard counted without their ids,
+   which the row they were heard from renames, and without the inbox counter."
+  [st]
+  (let [items (fn [m] (frequencies (map #(dissoc % :id) (vals m))))]
+    (-> st
+        (update :inbox items)
+        (dissoc :inbox-seq)
+        (update :jobs (fn [js] (update-vals js #(cond-> % (:hears %) (update :hears items))))))))
+
 ;; ── the property ─────────────────────────────────────────────────────────────
 
 (def every-commit-is-what-step-folds-and-a-replay-reads
@@ -51,7 +59,7 @@
                        (or refused
                            ;; the state the log folds to is the one `step` folded, but for the
                            ;; names the rows give the items, and keeps what control keeps
-                           (and (= (#'migrate/comparable st) (#'migrate/comparable (store/state s "w")))
+                           (and (= (comparable st) (comparable (store/state s "w")))
                                 (= (#'store/control-of st) (#'store/control-of (store/state s "w")))))))
               ok (every? identity (doall each))
               r (store/open-reader (db-of home))]
@@ -151,25 +159,59 @@
 
 ;; ── a store the log does not hold whole ──────────────────────────────────────
 
-(deftest a-store-the-log-does-not-hold-is-refused-until-it-is-migrated
+(deftest an-old-store-the-log-does-not-hold-is-refused
   (let [home (temp-home)
         db (db-of home)
-        old (legacy/open db)]
-    (try
-      (let [before (legacy/state old "p/w")
-            [st evs] (d/step before {:command :open-unit :unit "u" :project "p" :goal "g" :now 1})]
-        (legacy/commit! old [{:key "k1" :ws "p/w" :events evs :state st :outcome {:events evs}}]))
-      (finally (legacy/close old)))
-    (is (= :unmigrated (:refused (try (store/open db) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))))
-    (migrate/migrate! {:from db :to (str home "/core")})
-    (let [s (store/open db)]
+        dir (io/file home "core")
+        refused #(:refused (try (store/close (store/open db)) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))]
+    (.mkdirs dir)
+    (spit db "old")
+    (.setLastModified (io/file db) 1000000)
+    (is (= :unmigrated (refused)) "never carried onto its log")
+    (spit (io/file dir "migrate.edn") (pr-str {:finished? false}))
+    (is (= :unmigrated (refused)) "carried by a migration that did not finish")
+    (spit (io/file dir "migrate.edn") (pr-str {:finished? true}))
+    (is (nil? (refused)) "carried whole: the old store is never read again")
+    (let [wal (io/file (str db "-wal")) later (+ 60000 (.lastModified (io/file dir "migrate.edn")))]
+      (spit wal "")
+      (.setLastModified wal later)
+      (is (nil? (refused)) "a WAL a reader left, holding no frames, says nothing was written")
+      (spit wal (apply str (repeat 64 "x")))
+      (.setLastModified wal later)
+      (is (= :unmigrated (refused)) "a WAL holding frames past the migration was written")
+      (.delete wal))
+    (.setLastModified (io/file db) (+ 60000 (.lastModified (io/file dir "migrate.edn"))))
+    (is (= :unmigrated (refused)) "written after its migration finished")
+    (is (= :unmigrated (:refused (try (store/close (store/open-reader db)) nil
+                                      (catch clojure.lang.ExceptionInfo e (ex-data e)))))
+        "a reader is refused alike")))
+
+(deftest history-the-migration-wrote-reads-with-what-it-kept-beside-the-log
+  ;; A transaction the migration wrote carries :src-pos on its :tx-meta: its AccountingRows are
+  ;; those `accounting.edn` kept, never folded again, and a claim's lease comes from `control.edn`
+  ;; while control holds no overlay.
+  (let [src (temp-home)
+        _ (with-store [s h] (commit! s "p/w" "k0" {:command :create-workstream :identity {:project :p :created-at "2026-12-05"}})
+            (commit! s "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
+            (let [[_ _ refused] (commit! s "p/w" "k2" {:command :take-review-claim :loop "r" :kind :diff-review :target nil :lease-ms 60000})]
+              (is (nil? refused) (pr-str refused)))
+            (spit (str src "/changes.edn") (pr-str (mapv :changes (txs h)))))
+        home (temp-home)
+        dir (io/file home "core")]
+    (.mkdirs dir)
+    (let [lg (mlog/open (str dir "/murmur.db") (#'store/vocabulary) {})]
+      (try (doseq [cs (read-string (slurp (str src "/changes.edn")))]
+             (mlog/append! lg (mapv #(cond-> % (= :tx-meta (:rel %)) (assoc-in [:row :src-pos] 7)) cs)))
+           (finally (mlog/close! lg))))
+    (spit (io/file dir "accounting.edn")
+          (pr-str [{:ws "p/w" :ref "j1" :type "agent" :ended-at 5000 :row {:type :agent :cpu-ms 3}}]))
+    (spit (io/file dir "control.edn") (pr-str {:review-claims {"p/w" {:lease-until 99999}}}))
+    (let [s (store/open (db-of home))]
       (try (is (= :open (get-in (store/state s "p/w") [:units "u" :status])))
-           (testing "and once it runs on the log, what the old store holds is never read again"
-             (commit! s "p/w" "k2" {:command :open-unit :unit "v" :project "p" :goal "g"})
-             (is (= 2 (count (:units (store/state s "p/w"))))))
-           (finally (store/close s))))
-    (let [s (store/open db)]
-      (try (is (= 2 (count (:units (store/state s "p/w"))))) (finally (store/close s))))))
+           (is (= 99999 (get-in (store/state s "p/w") [:review-claim :lease-until])) "the lease control.edn kept")
+           (is (= [{:ws "p/w" :cpu-ms 3}] (map #(select-keys % [:ws :cpu-ms]) (store/accounting s 0 10000)))
+               "the rows accounting.edn kept, and no other")
+           (finally (store/close s))))))
 
 (deftest a-change-only-control-keeps-is-answered-again-by-its-key
   (with-store [s home]
@@ -195,89 +237,3 @@
     (let [r (store/open-reader (db-of home))]
       (try (is (= {:id "a1" :want :up} (get-in (store/state r "p/w") [:units "u" :session :attempt])))
            (finally (store/close r))))))
-
-(defn- legacy-commit! [db ws key command]
-  (let [old (legacy/open db)]
-    (try (let [before (legacy/state old ws)
-               [st evs refused] (d/step before (assoc command :now 1 :stream ws))]
-           (when-not refused
-             (legacy/commit! old [{:key key :ws ws :events evs :state st :outcome {:events evs}}])))
-         (finally (legacy/close old)))))
-
-(deftest a-history-ending-in-commands-the-log-keeps-nothing-of-opens-once-carried
-  (let [home (temp-home)
-        db (db-of home)]
-    (legacy-commit! db "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
-    (legacy-commit! db "p/w" "k2" {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
-    (migrate/migrate! {:from db :to (str home "/core")})
-    (let [s (store/open db)]
-      (try (is (= :open (get-in (store/state s "p/w") [:units "u" :status])))
-           (finally (store/close s))))
-    (let [{:keys [differ opened]} (migrate/verify {:from db :to (str home "/core")})]
-      (is (empty? differ))
-      (is (= {:differ {}} opened) "and the core opens it to the states the old store held"))))
-
-(deftest a-log-the-core-already-commits-to-is-never-translated-onto-again
-  (let [home (temp-home)
-        db (db-of home)]
-    (legacy-commit! db "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
-    (migrate/migrate! {:from db :to (str home "/core")})
-    (let [s (store/open db)]
-      (try (commit! s "p/w" "k2" {:command :open-unit :unit "v" :project "p" :goal "g"})
-           (finally (store/close s))))
-    (doseq [fresh [false true]]
-      (is (= :live-log (:refused (try (migrate/migrate! {:from db :to (str home "/core") :fresh fresh}) nil
-                                      (catch clojure.lang.ExceptionInfo e (ex-data e)))))
-          (str "refused, :fresh " fresh)))
-    (let [s (store/open db)]
-      (try (is (= 2 (count (:units (store/state s "p/w")))) "and the log is as the core left it")
-           (finally (store/close s))))))
-
-(deftest what-the-old-store-answered-without-a-transaction-is-answered-again-after-the-migration
-  (let [home (temp-home)
-        db (db-of home)
-        old (legacy/open db)
-        put! (fn [ws key command]
-               (let [before (legacy/state old ws)
-                     [st evs refused] (d/step before (assoc command :now 1 :stream ws))]
-                 (legacy/commit! old [{:key key :ws ws :events (or evs []) :state st
-                                       :outcome (if refused {:refused refused} {:events evs})}])))]
-    (try
-      (put! "p/w" "k1" {:command :open-unit :unit "u" :project "p" :goal "g"})
-      (put! "p/w" "k2" {:command :open-unit :unit "u" :project "p" :goal "g"})
-      (put! "p/w" "k3" {:command :record-provision-attempt :unit "u" :attempt "a1" :want :up})
-      (finally (legacy/close old)))
-    (let [r (legacy/open-reader db)
-          answers (try (mapv #(legacy/command-outcome r %) ["k2" "k3"]) (finally (legacy/close r)))]
-      (migrate/migrate! {:from db :to (str home "/core")})
-      (let [s (store/open db)]
-        (try (is (= answers (mapv #(store/command-outcome s %) ["k2" "k3"])))
-             (is (:refused (store/command-outcome s "k2")))
-             (finally (store/close s)))))))
-
-(deftest answers-written-after-the-cutover-never-shadow-what-the-log-committed
-  (let [home (temp-home)
-        db (db-of home)
-        old (legacy/open db)
-        put! (fn [ws key command]
-               (let [before (legacy/state old ws)
-                     [st evs refused] (d/step before (assoc command :now 1 :stream ws))]
-                 (legacy/commit! old [{:key key :ws ws :events (or evs []) :state st
-                                       :outcome (if refused {:refused refused} {:events evs})}])))]
-    (try
-      (put! "p/w" "k1" {:command :open-unit :unit "v" :project "p" :goal "g"})
-      ;; refused by the old store: no such unit yet
-      (put! "p/w" "k2" {:command :hold-unit :unit "u"})
-      (put! "p/w" "k3" {:command :hold-unit :unit "v"})
-      (finally (legacy/close old)))
-    (migrate/migrate! {:from db :to (str home "/core")})
-    ;; as a store cut over before migrations carried answers: none taken yet
-    (.delete (io/file home "core" "answers.edn"))
-    (let [s (store/open db)]
-      (try (commit! s "p/w" "k4" {:command :open-unit :unit "u" :project "p" :goal "g"})
-           (finally (store/close s))))
-    (migrate/write-answers! {:from db :to (str home "/core")})
-    (let [s (store/open db)]
-      (try (is (:refused (store/command-outcome s "k2")) "the old refusal is answered again")
-           (is (:events (store/command-outcome s "k4")) "and what the log committed is answered from the log")
-           (finally (store/close s))))))
