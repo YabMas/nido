@@ -1994,7 +1994,9 @@
    one per commit, so a layer two of whose commits name one is two rows. A brief
    naming no stratum is not a row — most stacks are cut
    without one. A nil `design`, or one declaring no strata, declares none, so
-   every stratum a layer names is a row.
+   every stratum a layer names is a row. An envisioned design makes no decision about strata —
+   it names the namespaces it touches (`:scope`), and the fabric's reading holds the code to the
+   project's design — so there is nothing to hold a brief's stratum to, and no row.
 
    A seat's layer is written in its stratum, so a layer naming one the governing
    design never declared is either work the design did not decide or a design
@@ -2002,15 +2004,17 @@
    judge it on a yardstick it was not built to. The ids are split on commas and
    whitespace."
   [design targets]
-  (let [declared (set (:strata design))]
-    (into []
-          (keep (fn [{:keys [label brief]}]
-                  (let [named (some->> (:stratum brief)
-                                       (re-seq #"[^,\s]+")
-                                       distinct)
-                        off   (vec (remove declared named))]
-                    (when (seq off) {:layer label :strata off}))))
-          targets)))
+  (if (:envisioned design)
+    []
+    (let [declared (set (:strata design))]
+      (into []
+            (keep (fn [{:keys [label brief]}]
+                    (let [named (some->> (:stratum brief)
+                                         (re-seq #"[^,\s]+")
+                                         distinct)
+                          off   (vec (remove declared named))]
+                      (when (seq off) {:layer label :strata off}))))
+            targets))))
 
 (defn- layer-briefs
   "Every commit this round reviews with its brief, `{:label :brief}` bottom→top, labelled by the

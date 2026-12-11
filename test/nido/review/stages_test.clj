@@ -7618,3 +7618,9 @@
     (is (= [{:title "t" :contradicts "one-reader"} {:title "u" :miscited "another"}]
            (#'stages/cite-invariants [{:title "t" :contradicts "one-reader"}
                                       {:title "u" :contradicts "another"}] d)))))
+
+(deftest an-envisioned-design-holds-no-brief-to-strata
+  (let [d {:format :design :envisioned true :summary "s"
+           :argue [{:element "e" :part 1 :premises ["one-reader"] :because "b"}]}]
+    (is (= [] (#'stages/undeclared-strata d [{:label "L1" :brief {:stratum "core"}}]))
+        "an envisioned design decides no strata, so a brief's stratum is held to none")))
