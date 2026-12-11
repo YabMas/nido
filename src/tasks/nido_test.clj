@@ -667,7 +667,13 @@
             (println)
             (println (str "══ bb nido:test · " (:tests total) " tests, " (:assertions total)
                           " assertions, " (:failures total) " failures, " (:errors total)
-                          " errors · wall " (secs wall) " ══"))
+                          " errors"
+                          ;; a child that died before reporting — a namespace that does not load —
+                          ;; counts no failure, so the headline names it rather than read clean
+                          (let [failed (filter #(not= 0 (:exit %)) outputs)]
+                            (when (seq failed)
+                              (str ", nonzero exit: " (str/join ", " (map :label failed)))))
+                          " · wall " (secs wall) " ══"))
             (doseq [{:keys [label ms exit]} outputs]
               (println (str "  " label " · " (secs ms) " · exit " exit)))
             (worst-exit (map :exit outputs))))))))
