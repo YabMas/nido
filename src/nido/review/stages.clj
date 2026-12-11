@@ -23,6 +23,7 @@
    [nido.review.pass :as pass]
    [nido.review.conformance :as conformance]
    [nido.review.digest :as digest]
+   [nido.review.envision :as envision]
    [nido.review.layers :as layers]
    [nido.review.loop :as loop]
    [nido.review.prompts :as prompts]
@@ -299,7 +300,8 @@
           (some #(when (str/includes? % q) %) clauses)))))
 
 (defn- design-invariants
-  "What a citation of `design` may name. For a design in the shared model,
+  "What a citation of `design` may name. For a design whose claims are named by id — the shared
+   model, or an envisioned design (`report.model/by-id?`) —
    `{:ids :statements}`: its claims' ids as the record spells them, and each id's
    statement as `citation-text` compares it, so `cites?` can resolve copied
    wording to the claim it came from. Before it, `{:clauses}`, every invariant
@@ -310,7 +312,7 @@
    on as that claim's name."
   [design]
   (let [claims (claim-model/claims design)]
-    (if (contains? design :model)
+    (if (claim-model/by-id? design)
       {:ids        (into #{} (keep :id) claims)
        :statements (into {}
                          (comp (filter :id)
@@ -381,7 +383,7 @@
                                         (:contradicts f) (conj (citation-text (:contradicts f))))))
                             (keep #(cites? inv %)))
                       history)
-          model? (contains? design :model)]
+          model? (claim-model/by-id? design)]
       (into []
             (keep (fn [{:keys [id statement]}]
                     (when (if model?
@@ -2534,13 +2536,19 @@
    gate as a workstream holding none: its code is on main, so a diff reviewed on
    this workstream afterwards is other work reusing the branch. Judged against it,
    every invariant it names holds vacuously over files it never mentions, and the
-   verdict comes back :sound for a change nobody designed."
+   verdict comes back :sound for a change nobody designed.
+
+   An envisioned design names its claims and states them in the project's design, so it is
+   offered with what each says under `:rested-on` (`envision/rested-on`, read in `cwd`): every
+   reader takes its claims through `report.model/claims`, and a reviewer shown only the names
+   is shown no design."
   [cwd]
   (when-let [[project ws-id] (project+ws-from-cwd cwd)]
     (or (slice-yardstick project ws-id)
         (when-let [d (standing/governing-design project ws-id)]
           (when-not (phase/delivered? d (ledger-rows project ws-id))
-            d)))))
+            (cond-> d
+              (:envisioned d) (assoc :rested-on (envision/rested-on project ws-id cwd d))))))))
 
 (defn ^{:malli/schema [:=> [:cat :Path] [:maybe :map]]}
   delivered-design

@@ -7,6 +7,12 @@
    a design's invariants. This reads them AS elements and claims, so a consumer asks for claims
    and never for which era wrote the record.
 
+   An envisioned design states its claims elsewhere — in the project's canvas, or the design nido
+   holds — and names them: the premises its :argue rests on, and the claims its own :design delta
+   gives. Its claims are read by those names, each with what its delta says of it, or — where a
+   reader resolved them (`nido.review.envision/rested-on`, under `:rested-on`) — what the project's
+   design says. A claim stated nowhere the reader looked carries `unstated` as its statement.
+
    What an older record cannot supply stays missing rather than invented. A load-bearing property
    is about no named element, so its claim's :about is empty; an invariant has no id, so its
    claim's :id is nil. A reading of an older record is therefore not a valid Claim, and nothing
@@ -55,6 +61,35 @@
                  :evidence {:by :round}})
         invariants))
 
+(def ^:private unstated
+  "The statement an envisioned design's claim carries where no design a reader looked in states it."
+  "(not stated in the design this worktree holds — read it there)")
+
+(defn- envisioned-claims
+  "An envisioned design's claims, by the names it gives them: `:rested-on` where a reader resolved
+   them, else its :argue premises then its own delta's claims, each once — the statement and owner
+   its delta gives, `unstated` where it gives none. Each claim's :about is its owner, when known."
+  [{:keys [argue design rested-on]}]
+  (let [given (into {} (remove (comp nil? val)) (:claims design))
+        rows  (or rested-on
+                  (mapv (fn [n] (let [{:keys [doc owner]} (get given n)]
+                                  (cond-> {:id n}
+                                    doc   (assoc :statement doc)
+                                    owner (assoc :owner owner))))
+                        (distinct (concat (mapcat :premises argue) (sort (keys given))))))]
+    (mapv (fn [{:keys [id statement owner]}]
+            {:id id :about (if owner [(str owner)] []) :statement (or statement unstated)
+             :evidence {:by :round}})
+          rows)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]}
+  by-id?
+  "Whether `record`'s claims are named by id — a record in the shared model, or an envisioned
+   design — so a reader answers and cites each by its id. False for an older record, whose
+   invariants are clauses."
+  [record]
+  (boolean (or (contains? record :model) (:envisioned record))))
+
 (defn ^{:malli/schema [:=> [:cat [:maybe :LedgerEvent]] [:maybe :Model]]}
   model
   "The model a baseline or design states: `{:elements :claims}`. The record's own model when it
@@ -67,6 +102,8 @@
   [record]
   (cond
     (contains? record :model) (:model record)
+
+    (:envisioned record) {:elements [] :claims (envisioned-claims record)}
 
     (or (contains? record :load-bearing) (contains? record :modules))
     (let [elements (survey-elements (:modules record))]

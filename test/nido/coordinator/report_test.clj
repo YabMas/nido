@@ -2576,3 +2576,14 @@
          (report/landing-refusal-words {:format :landing :step :ejected :pr "o/r#5" :event-id "e" :event-at "t"})))
   (is (nil? (report/landing-refusal-words {:format :landing :step :submitted :pr "o/r#5" :via :auto})))
   (is (m/validate report/Landing {:format :landing :step :renewed}) "Try again is a landing step"))
+
+(deftest an-envisioned-design-renders-as-markdown
+  ;; Its record shares no field with the shapes before it but :summary; read as one of them it threw.
+  (let [md (report/report->markdown
+            {:format :design :envisioned true :intent {:seq 1} :summary "one reader" :scope ["a.b"]
+             :serves {"e" [1]} :argue [{:element "e" :part 1 :premises ["c"] :because "b"}]
+             :design {:claims {"c" {:doc "one" :owner "e" :reads ["e"]}}}})]
+    (is (str/includes? md "# Design (envisioned)"))
+    (is (str/includes? md "- `e` meets part 1 on `c` — b"))
+    (is (str/includes? md "- `c` (owner `e`) — one")))
+  (is (= "one reader" (report/report-title {:format :design :envisioned true :summary "one reader"}))))

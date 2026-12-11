@@ -268,3 +268,24 @@
   (is (= [] (model/premises nil premise-design)) "no survey cited, no premise")
   (is (= ["c1"] (model/premises survey-baseline {:format :design :shape "keeps [c1]"}))
       "an older survey's claim, about nothing named, is a premise once cited"))
+
+(def ^:private an-envisioned-design
+  {:format :design :envisioned true :intent {:seq 1} :summary "s" :scope ["shop.address"]
+   :serves {"address-read" [1]}
+   :argue [{:element "address-read" :part 1 :premises ["one-reader"] :because "b"}]
+   :design {:claims {"no-loss" {:doc "No address is lost." :owner "address-read" :reads ["address-read"]}
+                     "gone" nil}}})
+
+(deftest an-envisioned-design-names-its-claims-by-id
+  ;; Its claims are the premises it argues and the claims its delta gives — readable from the record
+  ;; alone, statements where the delta gives them, and what a reader resolved where it did.
+  (is (model/by-id? an-envisioned-design))
+  (is (not (model/by-id? {:format :design :invariants ["x"]})))
+  (is (= ["one-reader" "no-loss"] (mapv :id (model/claims an-envisioned-design))))
+  (is (= {:id "no-loss" :about ["address-read"] :statement "No address is lost." :evidence {:by :round}}
+         (second (model/claims an-envisioned-design))))
+  (is (re-find #"not stated" (:statement (first (model/claims an-envisioned-design))))
+      "a claim the record only names is said to be stated elsewhere")
+  (is (= [{:id "one-reader" :about [] :statement "Exactly one reader." :evidence {:by :round}}]
+         (model/claims (assoc an-envisioned-design :rested-on [{:id "one-reader" :statement "Exactly one reader."}])))
+      "what a reader resolved is what the claims are"))

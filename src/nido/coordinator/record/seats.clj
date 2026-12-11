@@ -85,10 +85,12 @@
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:sequential :map]]}
   seats
   "The current generation's seats, sorted by id, each as {:id :interface :tensions}: :interface
-   is what the governing design, laid over the baseline it cites, says that element offers — nil
-   while no design of the generation states the element — and :tensions are the open ones
+   is what the governing design, laid over the baseline it cites, says that element offers — an
+   envisioned design's own delta, which cites no baseline — nil while no design of the generation
+   states the element — and :tensions are the open ones
    addressed to the seat. While the generation fixes no ids, its whole seat alone, :whole true, its
-   id the generation's number and its interface the governing design's shape — nil before a
+   id the generation's number and its interface the governing design's shape (an envisioned one's
+   summary) — nil before a
    design. Empty only for a workstream that is not there."
   [project ws-id]
   (if-let [w (ws/read-ws project ws-id)]
@@ -97,9 +99,13 @@
           open   (group-by :to (filter #(= :open (:state %)) (read-tensions project ws-id w ids)))]
       (if (whole? w)
         (let [id (first ids)]
-          [{:id id :whole true :interface (:shape design) :tensions (get open id [])}])
+          [{:id id :whole true :interface (if (:envisioned design) (:summary design) (:shape design))
+            :tensions (get open id [])}])
         (let [baseline (some->> (get-in design [:baseline :seq]) (ws/entry-at-seq project ws-id))
-              elements (when design
+              elements (cond
+                         (:envisioned design)
+                         (update-vals (get-in design [:design :elements]) #(some->> (:doc %) (hash-map :interface)))
+                         design
                          (into {} (map (juxt :id identity))
                                (:elements (model/overlay (:model baseline) (:model design)))))]
           (mapv (fn [id] {:id id :interface (get-in elements [id :interface]) :tensions (get open id [])})

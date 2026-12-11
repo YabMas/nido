@@ -952,7 +952,8 @@
   "Curated render of a typed design record: stance + effort chips, the shape and
    its invariants (always shown — they are what review checks against), then the
    optional sections. `assumes` is collapsed: it is the captured inference, useful
-   when a design is questioned and noise the rest of the time."
+   when a design is questioned and noise the rest of the time. A design from before the
+   Design stage: an envisioned one carries none of this and renders as its markdown."
   [{:keys [summary shape invariants standing baseline intent assumes routes
            rejected layers phases seams open supersedes effort]}]
   [:div.md
@@ -1608,7 +1609,9 @@
      :triage-report            (triage-report-card report)
      :intent                   (intent-card report)
      :baseline                 (baseline-card report)
-     :design                   (design-card report)
+     :design                   (if (:envisioned report)
+                                 (md/render (report/report->markdown report))
+                                 (design-card report))
      :implementation-plan      (plan-card report)
      :implementation-completed (completed-card report)
      :blocker                  (blocker-card report)

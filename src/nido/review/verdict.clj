@@ -603,7 +603,9 @@
    see `amended-section`. `drift` is the run's `:drift` when it ended on the working copy moving,
    see `drift-section`. `toc` is the stack's table of contents, see
    `out-of-scope-section`, `set-aside` what reviewers set aside, see
-   `set-aside-section`, and `repl` the run's `stages/session-repl`, see `repl-clause`."
+   `set-aside-section`, and `repl` the run's `stages/session-repl`, see `repl-clause`. An
+   envisioned design's claims are what `report.model/claims` reads of it: what it rests on, with
+   what each says where `stages/discover-design-record` resolved it."
   [{:keys [design baseline stance findings inherited repaired-unread closed history rounds prior status
            fix-outcomes progress standing moved parks amended drift toc set-aside repl]}]
   (str
@@ -612,15 +614,29 @@
    "answered from the diff summary alone.\n\n"
    (drift-section drift)
    "THE DESIGN THIS CHANGE COMMITTED TO:\n"
-   "Shape: " (:shape design) "\n"
+   (if (:envisioned design)
+     (str "Summary: " (:summary design) "\n")
+     (str "Shape: " (:shape design) "\n"))
    ;; A design in the shared model names its claims, and the judge answers each by its id in
-   ;; claims; the shape before it lists bare clauses.
-   (if (contains? design :model)
+   ;; claims; an envisioned one names the claims it rests on, which the project's design states;
+   ;; the shape before both lists bare clauses.
+   (cond
+     (:envisioned design)
+     (str "Claims the design rests on — answer each by its id in claims:\n"
+          (bullets (map (fn [{:keys [id statement about]}]
+                          (str "[" id "] " statement
+                               (when (seq about) (str " (owner: " (first about) ")"))
+                               " [holds " (name (get (:holds design) id :always)) "]"))
+                        (claim-model/claims design))))
+
+     (contains? design :model)
      (str "Claims — answer each by its id in claims:\n"
           (bullets (map (fn [{:keys [id statement]}]
                           (str "[" id "] " statement
                                " [holds " (name (get (:holds design) id :always)) "]"))
                         (claim-model/claims design))))
+
+     :else
      (str "Invariants:\n"
           (bullets (map (fn [i]
                           (let [{t :invariant h :holds} (report/invariant i)]
@@ -679,9 +695,9 @@
    "Return EXACTLY one fenced ```json block, nothing after it:\n"
    "{\"verdict\": \"sound|strained|invalidated|standing_challenged\",\n"
    " \"reason\": \"...\",\n"
-   (when (or (contains? design :model) (contains? baseline :model))
+   (when (or (claim-model/by-id? design) (contains? baseline :model))
      " \"claims\": [{\"id\": \"...\", \"status\": \"held|broken|unverified\", \"because\": \"...\"}],\n")
-   (when-not (contains? design :model)
+   (when-not (claim-model/by-id? design)
      (str " \"invariants_held\": [\"...\"],\n"
           " \"invariants_unverified\": [{\"invariant\": \"...\", \"missing\": \"...\"}],\n"
           " \"invariants_broken\": [{\"invariant\": \"...\", \"finding\": \"...\"}],\n"))
@@ -698,7 +714,7 @@
    " \"pressure\": \"...\",\n"
    " \"needs\": \"...\",\n"
    " \"advice_kept\": [0]}\n\n"
-   (when (or (contains? design :model) (contains? baseline :model))
+   (when (or (claim-model/by-id? design) (contains? baseline :model))
      (str "- claims: one row per bracketed id listed above, by that id. broken\n"
           "  needs because to name the finding or the code that breaks it;\n"
           "  unverified needs because to name what is missing, as below.\n"))
@@ -2075,7 +2091,7 @@
 
             (pos? (or num-turns 0))
             (some-> (parse result-text rounds (:seq design))
-                    (held-to-record (when (contains? design :model)
+                    (held-to-record (when (claim-model/by-id? design)
                                       (into #{} (map :id) (claim-model/claims design)))
                                     (when (contains? baseline :model)
                                       (into #{} (keep :id) (claim-model/claims baseline)))

@@ -40,7 +40,8 @@
    A design CLEARS when nothing is routed to the judge or the designer, every obligation of the
    workstream is live, and no assumption it rests on is rebutted. An assumption the person has not
    yet accepted does not hold clearance back."
-  (:require [babashka.fs :as fs]
+  (:require [clojure.java.io :as io]
+            [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]
             [nido.coordinator.record.fabric :as rf]
@@ -181,6 +182,46 @@
                     (keep (fn [[_ {:keys [code]}]] (when code (first (str/split code #"/")))))
                     (:elements store))]
       (vec (sort (distinct (keep #(ns->path worktree %) nss)))))))
+
+(defn- canvas-claims
+  "The Claim instances the canvas `files` declare, by name, as {:doc :owner}. A file the reader
+   cannot read contributes none: its claims read as stated nowhere, and a reader is told to look."
+  [files]
+  (into {}
+        (for [f     files
+              form  (try
+                      (with-open [r (java.io.PushbackReader. (io/reader (str f)))]
+                        (binding [*read-eval* false]
+                          (doall (take-while #(not= ::eof %)
+                                             (repeatedly #(read {:eof ::eof :read-cond :allow} r))))))
+                      (catch Exception _ nil))
+              :when (and (seq? form) (= 'Claim (first form)) (symbol? (second form)))
+              :let  [[_ nm doc opts] form]
+              :when (string? doc)]
+          [(str nm) {:doc doc :owner (when (map? opts) (some-> (:owner opts) str))}])))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName [:maybe :WorkstreamId] :string :map] [:vector :map]]}
+  rested-on
+  "The claims envisioned `design` rests on, each {:id :statement :owner}: the premises its :argue
+   names, then the claims its own :design delta gives, in that order and each once. What each
+   says comes from that delta, else from the design the project holds: its canvas in `worktree`,
+   or the facts nido holds (`home`). A claim stated in neither carries no :statement. `_ws-id` is
+   the workstream whose design it is — unread until a forked workstream carries a delta it
+   inherited, which is when its claims stop being the record's alone."
+  [project _ws-id worktree design]
+  (let [delta (:design design)
+        given (into {} (remove (comp nil? val)) (:claims delta))
+        held  (try
+                (if-let [cfg (design/design-of project worktree)]
+                  (canvas-claims (:files cfg))
+                  (:claims (rf/read-design project)))
+                (catch Exception _ nil))]
+    (mapv (fn [n]
+            (let [{:keys [doc owner]} (or (get given n) (get held n))]
+              (cond-> {:id n}
+                doc   (assoc :statement (design/claim-text doc))
+                owner (assoc :owner (str owner)))))
+          (distinct (concat (mapcat :premises (:argue design)) (sort (keys given)))))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string :map [:maybe :map]] :LivenessReading]}
   read!

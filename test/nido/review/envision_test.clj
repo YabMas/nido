@@ -1,7 +1,9 @@
 (ns nido.review.envision-test
   "The Design stage on the fabric: the workstream's facts, who a reading routes each item to, and
    the records a judgement writes."
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [babashka.fs :as fs]
+            [clojure.test :refer [deftest is testing]]
+            [nido.design.check]
             [nido.review.envision :as ev]))
 
 (def ^:private ws "ws-1")
@@ -123,3 +125,28 @@
          (ev/coverage {:realized {"sim.store/runs" ["design:store-runs"] "sim.store/add" ["design:store-add"]}}
                       ["sim.store"]))
       "a namespace its functions realize elements of is covered by those"))
+
+(deftest what-an-envisioned-design-rests-on-is-read-from-the-design-the-project-holds
+  ;; The record names its claims; what each says is in its delta, else the project's canvas.
+  (let [dir    (fs/create-temp-dir)
+        canvas (str (fs/path dir "canvas" "address.clj"))
+        design {:format :design :envisioned true :intent {:seq 1} :summary "s" :scope ["shop.address"]
+                :serves {"address-read" [1]}
+                :argue [{:element "address-read" :part 1 :premises ["one-reader" "declared-elsewhere"]
+                         :because "b"}]
+                :design {:claims {"no-loss" {:doc "No address\n   is lost." :owner "address-read"
+                                             :reads ["address-read"]}
+                                  "gone" nil}}}]
+    (try
+      (fs/create-dirs (fs/parent canvas))
+      (spit canvas (str "(ns canvas.address (:require [fukan.canvas.core :refer [Claim]]))\n"
+                        "(Claim one-reader\n  \"Exactly one reader\n   reads the address.\"\n"
+                        "  {:evidence \"test\" :owner address-read :reads [address-read]})\n"))
+      (with-redefs [nido.design.check/design-of (constantly {:files [canvas]})]
+        (is (= [{:id "one-reader" :statement "Exactly one reader reads the address." :owner "address-read"}
+                {:id "declared-elsewhere"}
+                {:id "no-loss" :statement "No address is lost." :owner "address-read"}]
+               (ev/rested-on :brian nil (str dir) design))
+            "argued premises first, then the delta's own claims — a removal is none — the delta's
+             statement before the canvas's"))
+      (finally (fs/delete-tree dir)))))

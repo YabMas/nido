@@ -7607,3 +7607,11 @@
                 lifecycle/session-from-cwd (fn [& _] (throw (ex-info "the worktree is not read" {})))]
     (is (= [:nido "ws-turn"] (stages/project+ws-from-cwd "/any/where"))
         "a unit's session the core provisioned names no workstream; the turn's environment does")))
+
+(deftest a-finding-cites-an-envisioned-design-s-claim-by-its-id
+  (let [d {:format :design :envisioned true :summary "s"
+           :argue [{:element "e" :part 1 :premises ["one-reader"] :because "b"}]
+           :rested-on [{:id "one-reader" :statement "Exactly one reader reads the address."}]}]
+    (is (= [{:title "t" :contradicts "one-reader"} {:title "u" :miscited "another"}]
+           (#'stages/cite-invariants [{:title "t" :contradicts "one-reader"}
+                                      {:title "u" :contradicts "another"}] d)))))

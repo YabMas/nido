@@ -2080,3 +2080,15 @@
         (is (= open-id (ws/of-session :brian "fix-drift")))
         (is (nil? (ws/of-session :brian "old-work")) "a closed workstream's sessions are torn down")
         (is (nil? (ws/of-session :brian "my-exploration")) "a person's own session is no workstream's")))))
+
+(deftest an-envisioned-design-s-claims-are-the-ones-a-trail-record-may-name
+  (with-tmp
+    (fn [_]
+      (let [id (:id (ws/create! :brian {:external-refs []}))]
+        (ws/append-entry! :brian id {:kind :intent} (pr-str {:format :intent :goal "g" :done-when ["d"]}))
+        (ws/append-entry! :brian id {:kind :design}
+                          (pr-str {:format :design :envisioned true :intent {:seq 1} :summary "s"
+                                   :scope ["a.b"] :serves {"e" [1]}
+                                   :argue [{:element "e" :part 1 :premises ["one-reader"] :because "b"}]
+                                   :design {:claims {"no-loss" {:doc "d" :owner "e" :reads ["e"]}}}}))
+        (is (= #{"one-reader" "no-loss"} (ws/design-claim-ids (ws/read-ws :brian id) 2)))))))

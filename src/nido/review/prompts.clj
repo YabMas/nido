@@ -1937,17 +1937,26 @@
                 invariants)))
 
 (defn- claim-lines
-  "A design's claims for a reader holding code against them. In the shared model each
-   one by its bracketed id, because the id is what a citation names and what the loop
-   checks it against; before it, the invariant clauses `invariant-lines` renders."
+  "A design's claims for a reader holding code against them. Where they are named by id — the
+   shared model, an envisioned design — each one by its bracketed id, because the id is what a
+   citation names and what the loop checks it against, an envisioned design's with the element
+   that owns it; before them, the invariant clauses `invariant-lines` renders."
   [design]
-  (if (contains? design :model)
-    (bullets (map (fn [{:keys [id statement]}]
+  (if (claim-model/by-id? design)
+    (bullets (map (fn [{:keys [id statement about]}]
                     (str "[" id "] " statement
+                         (when (and (:envisioned design) (seq about)) (str " (owner: " (first about) ")"))
                          (when (= :on-completion (get (:holds design) id))
                            "  [holds ON COMPLETION — not yet true mid-plan]")))
                   (claim-model/claims design)))
     (invariant-lines (:invariants design))))
+
+(defn- shape-line
+  "The design's one-line account of itself: an envisioned design's :summary, an earlier one's
+   :shape. nil when it states neither."
+  [{:keys [envisioned summary shape]}]
+  (let [[label text] (if envisioned ["Summary" summary] ["Shape" shape])]
+    (when-not (str/blank? (str text)) (str label ": " text "\n"))))
 
 (defn- seam-lines
   "The gaps the design noticed and left, each with how a reader is supposed to
@@ -2016,8 +2025,8 @@
 
    What is here and why:
 
-   `:shape` and the claims — `:invariants`, or a shared-model design's claims by
-   id — the yardstick itself. Without them a reviewer
+   `:shape` (an envisioned design's `:summary`) and the claims — `:invariants`, or a
+   shared-model or envisioned design's claims by id — the yardstick itself. Without them a reviewer
    judges the code against the surrounding code, which is how the intended shape
    gets inferred from the very lines that depart from it.
 
@@ -2065,16 +2074,16 @@
    a run outright, so this is the second reader of the same fact rather than the
    one that has to cope with it."
   ([design] (design-yardstick-block design nil))
-  ([{:keys [shape invariants seams model strata] :as design} swept]
-  (when (or (seq invariants) (seq model) (not (str/blank? (str shape))))
+  ([{:keys [seams strata] :as design} swept]
+  (when (or (seq (claim-model/claims design)) (shape-line design))
     (str
      "THE DESIGN THIS CHANGE COMMITTED TO — your job is to validate the\n"
      "implementation against it.\n\n"
-     (when-not (str/blank? (str shape)) (str "Shape: " shape "\n\n"))
-     (when (or (seq invariants) (seq model))
+     (some-> (shape-line design) (str "\n"))
+     (when (seq (claim-model/claims design))
        (str "MUST REMAIN TRUE — the design states each of these:\n"
             (claim-lines design) "\n\n"
-            (if model
+            (if (claim-model/by-id? design)
               (str "Where the code departs from one, put THAT claim's id in the finding's\n"
                    "`contradicts` field — the bracketed slug, without the brackets. The\n"
                    "field is checked against these ids, and an id cannot be restated wider\n"
@@ -2144,13 +2153,13 @@
    cannot see the seams rules `fix` on a gap the record argued for, and the fixer
    builds the machinery the record decided against, which the next round then
    reviews as new code."
-  [{:keys [shape rejected standing layers seams model strata] :as design}]
+  [{:keys [rejected standing layers seams strata] :as design}]
   (str "THE DESIGN THIS CHANGE COMMITTED TO — judge the findings against this:\n"
-       "Shape: " shape "\n"
-       (if model "Claims:\n" "Invariants:\n") (claim-lines design) "\n"
+       (or (shape-line design) "Shape: \n")
+       (if (claim-model/by-id? design) "Claims:\n" "Invariants:\n") (claim-lines design) "\n"
        "QUOTE ONE, DO NOT RESTATE IT. A `because` using the word \""
        invariant-citation-cue "\"\n"
-       (if model
+       (if (claim-model/by-id? design)
          (str "must cite the claim it leans on by its [bracketed id] from the list\n"
               "above, in backticks — `the-claim-id` — and nothing more: the id is\n"
               "the clause. The loop checks that span against the list and, when it\n"

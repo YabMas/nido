@@ -2004,3 +2004,28 @@
 (deftest a-ledger-row-keeps-the-claims-its-finding-named
   (is (= ["c1"] (:claims (first (verdict/ledger-findings #{} [{:id "f" :title "t" :claims ["c1"]}])))))
   (is (not (contains? (first (verdict/ledger-findings #{} [{:id "f" :title "t"}])) :claims))))
+
+(def ^:private an-envisioned-design
+  {:seq 4 :format :design :envisioned true :intent {:seq 1} :summary "one reader of the address"
+   :scope ["shop.address"] :serves {"address-read" [1]}
+   :argue [{:element "address-read" :part 1 :premises ["one-reader" "declared-elsewhere"]
+            :because "one reader agrees with itself"}]
+   :design {:claims {"no-loss" {:doc "No address\n   is lost." :owner "address-read"
+                                :reads ["address-read"]}}}})
+
+(deftest the-judge-is-shown-the-claims-an-envisioned-design-rests-on
+  ;; An envisioned record names its claims and does not state them, so the judge would be shown no
+  ;; design at all: the prompt carries each claim, its statement and its owner, as the design
+  ;; record was offered with them (`stages/discover-design-record`).
+  (let [d (assoc an-envisioned-design
+                 :rested-on [{:id "one-reader" :statement "Exactly one reader reads the address."
+                              :owner "address-read"}
+                             {:id "declared-elsewhere"}
+                             {:id "no-loss" :statement "No address is lost." :owner "address-read"}])
+        p (verdict/build-prompt {:design d :findings [] :history [] :rounds 1})]
+    (is (str/includes? p "Summary: one reader of the address"))
+    (is (str/includes? p "[one-reader] Exactly one reader reads the address. (owner: address-read) [holds always]"))
+    (is (str/includes? p "[no-loss] No address is lost. (owner: address-read)"))
+    (is (str/includes? p "[declared-elsewhere] (not stated in the design this worktree holds"))
+    (is (str/includes? p "\"claims\": [{\"id\""))
+    (is (not (str/includes? p "invariants_held")) "answered by id, not clause by clause")))

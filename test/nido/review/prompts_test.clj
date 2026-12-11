@@ -1898,3 +1898,26 @@ layers, it is not yours"))
                                                     :design design})
                             "A BRIEF THAT DEFERS"))
         "a flat branch has no brief to defer anything")))
+
+(def ^:private an-envisioned-design
+  {:format :design :envisioned true :intent {:seq 1} :summary "one reader of the address"
+   :scope ["shop.address"] :serves {"address-read" [1]}
+   :argue [{:element "address-read" :part 1 :premises ["one-reader"] :because "b"}]
+   :holds {"one-reader" :on-completion}
+   :phases [{:claim "p1"} {:claim "p2"}]
+   :rested-on [{:id "one-reader" :statement "Exactly one reader reads the address." :owner "address-read"}]})
+
+(deftest a-reviewer-is-shown-the-claims-an-envisioned-design-rests-on
+  ;; The record names its claims and states none of them: shown only it, a reviewer had no design.
+  (let [out (prompts/design-yardstick-block an-envisioned-design)]
+    (is (str/includes? out "Summary: one reader of the address"))
+    (is (str/includes? out "[one-reader] Exactly one reader reads the address. (owner: address-read)"))
+    (is (str/includes? out "ON COMPLETION"))
+    (is (str/includes? out "put THAT claim's id in the finding's") "cited by id")))
+
+(deftest the-warden-is-shown-the-claims-an-envisioned-design-rests-on
+  (let [out (#'prompts/design-block an-envisioned-design)]
+    (is (str/includes? out "Summary: one reader of the address"))
+    (is (str/includes? out "Claims:\n"))
+    (is (str/includes? out "[one-reader] Exactly one reader reads the address."))
+    (is (str/includes? out "by its [bracketed id]"))))

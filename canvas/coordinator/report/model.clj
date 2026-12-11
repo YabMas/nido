@@ -62,6 +62,10 @@
     "The model a baseline or design states, whichever era wrote it; nil for any other record."
     {:signature [:=> [:catn [:record [:maybe report/LedgerEvent]]] [:maybe Model]]
      :delegates [report/invariant]})
+  (Operation by-id?
+    "Whether a record's claims are named by id — the shared model, or an envisioned design — so a
+     reader answers and cites each by it."
+    {:signature [:=> [:catn [:record [:maybe :map]]] :boolean]})
   (Operation claims
     "A record's claims, whichever era wrote it."
     {:signature [:=> [:catn [:record [:maybe report/LedgerEvent]]] [:vector Claim]]

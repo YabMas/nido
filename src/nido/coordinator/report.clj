@@ -5949,6 +5949,67 @@
          (str "\n> Breaks: " (str/join "; " breaks)))
        (when note (str "\n> " note))))
 
+(defn- phases->markdown
+  "A phase plan's section, or nil for none."
+  [phases]
+  (when (seq phases)
+    (cons "\n## Phases"
+          (map-indexed
+           (fn [i {:keys [claim habitable exit undo]}]
+             (str (inc i) ". " claim
+                  "\n   - live meanwhile: " habitable
+                  "\n   - exit (" (name (:kind exit)) "): " (:criterion exit)
+                  "\n   - undo: " (case (:how undo)
+                                     :revert  (str "revert — " (:by undo))
+                                     :forward (str "forward only — " (:by undo))
+                                     :none    (str "**point of no return** — " (:why undo)))))
+           phases))))
+
+(defn- envisioned->markdown
+  "An envisioned design: what it is for and what it supersedes or merges, its summary, the
+   namespaces it touches, what each element serves and the argument for it, the delta it lays over
+   the project's design, when each claim holds through its phase plan, and what it rejected and
+   left open. Its claims' statements live in the project's design, so they are named, not stated."
+  [{:keys [intent supersedes merges summary scope serves argue design holds phases rejected open
+           effort]}]
+  (str/join
+   "\n"
+   (concat
+    ["# Design (envisioned)"
+     (str "**For:** entry " (:seq intent) (when effort (str "  ·  **Effort:** " (name effort))))]
+    (when supersedes [(str "*Supersedes entry " (:seq supersedes) " — " (:why supersedes) "*")])
+    (when merges [(str "*Merges " (:ws-id merges) "'s design at entry " (get-in merges [:design :seq]) "*")])
+    ["" summary "" "## Scope"]
+    (for [n scope] (str "- `" n "`"))
+    ["" "## Serves"]
+    (for [[e parts] (sort-by key serves)]
+      (str "- `" e "` — Done-when part" (when (next parts) "s") " " (str/join ", " parts)))
+    ["" "## Argued"]
+    (for [{:keys [element part premises because]} argue]
+      (str "- `" element "` meets part " part " on "
+           (if (seq premises) (str/join ", " (map #(str "`" % "`") premises)) "no claim")
+           " — " because
+           (when-let [h (seq (keep #(when (= :on-completion (get holds %)) %) premises))]
+             (str " *(holds on completion: " (str/join ", " h) ")*"))))
+    (when (seq (:elements design))
+      (cons "\n## Elements this design gives"
+            (for [[n e] (sort-by key (:elements design))]
+              (if e (str "- `" n "` — " (:doc e)) (str "- `" n "` — *removed*")))))
+    (when (seq (:claims design))
+      (cons "\n## Claims this design gives"
+            (for [[n c] (sort-by key (:claims design))]
+              (if c
+                (str "- `" n "` (owner `" (:owner c) "`) — " (:doc c)
+                     (when (= :on-completion (get holds n)) " *(holds on completion)*"))
+                (str "- `" n "` — *removed*")))))
+    (phases->markdown phases)
+    (when (seq rejected)
+      (cons "\n## Rejected"
+            (for [{:keys [alternative why-not]} rejected]
+              (str "- **" alternative "** — " why-not))))
+    (when (seq open)
+      (cons "\n## Open" (for [o open] (str "- " o)))))))
+
 (defn- design->markdown
   [{:keys [summary shape invariants standing baseline intent assumes routes
            rejected layers phases seams open supersedes effort model holds strata]}]
@@ -5977,18 +6038,7 @@
                 (str "- " t
                      (when (= :on-completion h)
                        " *(holds on completion — not at every phase boundary)*"))))))
-    (when (seq phases)
-      (cons "\n## Phases"
-            (map-indexed
-             (fn [i {:keys [claim habitable exit undo]}]
-               (str (inc i) ". " claim
-                    "\n   - live meanwhile: " habitable
-                    "\n   - exit (" (name (:kind exit)) "): " (:criterion exit)
-                    "\n   - undo: " (case (:how undo)
-                                       :revert  (str "revert — " (:by undo))
-                                       :forward (str "forward only — " (:by undo))
-                                       :none    (str "**point of no return** — " (:why undo)))))
-             phases)))
+    (phases->markdown phases)
     (when (seq assumes)
       (cons "\n## Assumes — the current design, as inferred"
             (for [{:keys [about read drift]} assumes]
@@ -7083,7 +7133,7 @@
     :intent                   (intent->markdown report)
     :fork                     (fork->markdown report)
     :baseline                 (baseline->markdown report)
-    :design                   (design->markdown report)
+    :design                   (if (:envisioned report) (envisioned->markdown report) (design->markdown report))
     :implementation-plan      (plan->markdown report)
     :implementation-completed (completed->markdown report)
     :blocker                  (blocker->markdown report)
@@ -7165,7 +7215,7 @@
    (case (:format report)
     :intent                   (str "Intent: " (first-line (:goal report)))
     :baseline                 (str "Baseline: " (first-line (:area report)))
-    :design                   (first-line (:shape report))
+    :design                   (first-line (if (:envisioned report) (:summary report) (:shape report)))
     :implementation-plan      (:direction report)
     :implementation-completed (first-line (:summary report))
     :blocker                  (first-line (blocker-question-text report))
