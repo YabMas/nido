@@ -15,14 +15,13 @@
             [canvas.ui.surface :refer [ui-server]]))
 
 (Claim overview-is-the-boards-reading
-  "The list command prints, for each workstream it shows, the band, who owes the next move and what is underway that the work plane's listing answers — the reading the dashboard's board draws — and derives none of them itself."
-  {:evidence "round" :reads [list-cmd list-workstreams] :kind "guarantee" :source "judged"})
+  "list-cmd prints, for each workstream it shows, the band, who owes the next move and what is underway as coordinator-work's list-workstreams answers them — the reading the dashboard's board draws — and derives none of them itself."
+  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [list-cmd] :kind "guarantee" :source "judged"})
 
 (Claim goal-start-is-a-persons-start
-  "start writes nothing when a session of the name it is given already exists; otherwise it mints a workstream and opens its unit in the core, named for the session, with a first turn that records the brief's goal as the workstream's intent and then works the brief verbatim. It brings no session up itself: the core provisions the unit's session under that name, and no session already up becomes the unit's."
-  {:evidence "round" :reads [start start-goal!] :kind "guarantee" :source "judged"})
+  "start writes nothing when a session of the name it is given already exists; otherwise it mints a workstream and opens its unit in the core, through coordinator-work's start-goal!, named for the session, with a first turn that records the brief's goal as the workstream's intent and then works the brief verbatim. It brings no session up itself: the core provisions the unit's session under that name, and no session already up becomes the unit's."
+  {:evidence "round" :owner canvas.tasks.nido-session/nido-session :reads [start] :kind "guarantee" :source "judged"})
 
 (Claim chat-session-is-not-work
-  "A workstream's status passes over a session record marked the chat's when it reads whether the workstream is live, as it passes over the conductor's: a chat's session being up never makes its workstream live."
-  {:evidence "round" :reads [status record-session] :kind "guarantee" :source "judged"})
-
+  "status passes over a session record marked the chat's when it reads whether a workstream is live, as it passes over the conductor's: a chat's session being up never makes its workstream live."
+  {:evidence "round" :owner canvas.coordinator.lane.drive/lane-pipeline :reads [status] :kind "guarantee" :source "judged"})

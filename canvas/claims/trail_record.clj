@@ -10,8 +10,7 @@
             [canvas.coordinator.report :refer [coordinator-report]]
             [canvas.core.buffer :refer [core-buffer]]
             [canvas.design.check :as design-check]
-            [canvas.review.core :refer [review-prompts]]
-            [canvas.review.passes :refer [review-pass review-stages review-verdict]]
+            [canvas.review.passes :refer [review-pass review-verdict]]
             [canvas.tasks.nido-design :as nido-design]
             [canvas.tasks.nido-workstream :refer [nido-workstream layer-complete*]]))
 
@@ -24,8 +23,12 @@
   {:evidence "round" :owner record-workstream :reads [append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim review-rows-claims-filtered
-  "A diff reviewer is asked, in its answer schema and its prompt, for the ids, among the claims the design itself displays in its yardstick, of the claims each finding contradicts or puts at risk; before an entry holding review finding rows (a :review, or the :review-settled a stopped run is settled with) is written, every row's :claims, inherited and carried rows' included, is cut to the claim ids of the effective model of the design the entry cites, and a row left with none carries no :claims, so a row's claims never cause the entry to be refused."
-  {:evidence "round" :reads [review-pass review-stages review-verdict review-prompts] :kind "guarantee" :source "judged"})
+  "Before an entry holding review finding rows (a :review, or the :review-settled a stopped run is settled with) is written, every row's :claims, inherited and carried rows' included, is cut to the claim ids of the effective model of the design the entry cites, and a row left with none carries no :claims, so a row's claims never cause the entry to be refused."
+  {:evidence "round" :owner review-verdict :reads [canvas.review.passes/cut-row-claims canvas.review.passes/run!] :kind "guarantee" :source "judged"})
+
+(Claim review-rows-claims-filtered-asked
+  "A diff reviewer is asked, in its answer schema and its prompt, for the ids, among the claims the design itself displays in its yardstick, of the claims each finding contradicts or puts at risk."
+  {:evidence "round" :owner review-pass :reads [canvas.review.passes/schema-json canvas.review.passes/review!] :kind "guarantee" :source "judged"})
 
 (Claim layer-claims-from-builder
   "layer:complete records the claim ids the builder names for the layer as the record's :claims, and /stack asks the builder for the claims the layer works toward."
@@ -40,8 +43,12 @@
   {:evidence "round" :owner record-workstream :reads [append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim check-reports-fukan
-  "Every modelled check result carries :fukan, read as the check starts: the root its configured command resolves fukan from and, where that root is a jj workspace, the commit its working copy sits on, whether the copy holds edits, and whether the root is the fukan project's registered checkout; design:check prints it. A revision that cannot be read is said under :unread and never changes the check's status."
-  {:evidence "round" :reads [design-check/check design-check/fukan-revision nido-design/check] :kind "guarantee" :source "judged"})
+  "Every modelled check result carries :fukan, read as the check starts: the root its configured command resolves fukan from and, where that root is a jj workspace, the commit its working copy sits on, whether the copy holds edits, and whether the root is the fukan project's registered checkout; a revision that cannot be read is said under :unread and never changes the check's status."
+  {:evidence "round" :owner design-check/design-check :reads [design-check/check design-check/fukan-revision design-check/FukanRevision] :kind "guarantee" :source "judged"})
+
+(Claim check-reports-fukan-printed
+  "design:check prints the :fukan its check result carries."
+  {:evidence "round" :owner nido-design/nido-design :reads [nido-design/check] :kind "guarantee" :source "judged"})
 
 (Claim nido-never-moves-fukan
   "nido reads the revision of the root fukan resolves to and never moves the pinned fukan workspace — the jj workspace the documented recipe keeps for the pin: no nido code moves its working copy, so the pin advances only when a person runs that recipe. Fukan roots that are not the pin are outside this claim; a check run against fukan's registered checkout reports :working-copy true."
@@ -50,10 +57,6 @@
 (Claim fukan-pinned-on-mothership
   "On the mothership the host's :fukan alias resolves to a jj workspace of fukan kept for the pin, not fukan's registered checkout, so a check there reports :working-copy false and a commit made in fukan's working copy leaves the :fukan a check reports unchanged, as one check before and one after such a commit show; nido's docs give the recipe for advancing the pin."
   {:evidence "round" :owner design-check/design-check :reads [design-check/fukan-revision] :kind "guarantee" :source "judged"})
-
-(Claim attribution-seen-on-a-run
-  "After the change lands, one workstream run on the mothership leaves :claims on at least one :review row, one :layer-completed and one :qa-plan step, each written by the producer asked for it."
-  {:evidence "round" :reads [review-verdict layer-complete* core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim change-gates-green
   "With the change, bb nido:test passes and bb nido:design:check reports nido's design :satisfied."

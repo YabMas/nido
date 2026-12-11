@@ -30,24 +30,40 @@
   {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/agent-unit] :kind "guarantee" :source "judged"})
 
 (Claim agent-points-stamped-at-the-pass
-  "The :agents pass stamps its points with the pass's own time and is appended through holding-open like every other pass, so its points reach every tier. A conversation the pass reads for the first time is placed whole at that pass when its first message is later than the store's first :agents pass. Only a conversation whose first message is at or before the store's first :agents pass keeps its spend before its first reading in its lifetime total alone. read-span answers each series' last point before a span, so a conversation's tokens over a span are read from the store alone."
-  {:evidence "round" :reads [sample/sample! sample/agent-points store/metrology-store store/read-span collector/daemon-collector] :kind "guarantee" :source "judged"})
+  "The collector's :agents pass stamps its points with the pass's own time and appends them through metrology-store's holding-open like every other pass, so its points reach every tier."
+  {:evidence "round" :owner collector/daemon-collector :reads [collector/collect!] :kind "guarantee" :source "judged"})
+
+(Claim agent-points-stamped-at-the-pass-first-reading
+  "agent-points places a conversation it reads for the first time whole at that pass when its first message is later than the store's first :agents pass; only a conversation whose first message is at or before the store's first :agents pass keeps its spend before its first reading in its lifetime total alone."
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/agent-points] :kind "guarantee" :source "judged"})
+
+(Claim agent-points-stamped-at-the-pass-read-span
+  "read-span answers each series' last point before a span, so a conversation's tokens over a span are read from the store alone."
+  {:evidence "round" :owner store/metrology-store :reads [store/read-span] :kind "guarantee" :source "judged"})
 
 (Claim agents-pass-once-per-machine
   "The collector runs the :agents pass every 60 seconds, and only in the first clutch the machine's clutch registry lists, or the legacy home where there is no registry; no other clutch's store holds agent series."
   {:evidence "round" :owner collector/daemon-collector :reads [collector/daemon-collector] :kind "guarantee" :source "judged"})
 
 (Claim tokens-only-from-the-store
-  "Every token figure in a SpendModel is summed from the AccountingRows gather read, whose tokens were metered from the agent conversations' transcripts, by the count the store's agent series is sampled with [every-attempt-is-metered] [session-row] [operator-day-row]. view-spend reads no agent series and never the usage a launch hands back to its caller, so a call's tokens are counted once."
-  {:evidence "round" :reads [vs/gather vs/model passes/run-reviewer!] :kind "guarantee" :source "judged"})
+  "Every token figure in a SpendModel is summed from the AccountingRows gather reads, whose tokens were metered from the agent conversations' transcripts by the count the store's agent series is sampled with [every-attempt-is-metered] [session-row] [operator-day-row], so a call's tokens are counted once."
+  {:evidence "round" :owner vs/view-spend :reads [vs/gather vs/model vs/SpendModel] :kind "guarantee" :source "judged"})
 
 (Claim turns-name-their-conversation
-  "record-turns answers every Job the core executes, each naming the stream it belongs to — a workstream's Job its workstream, a Job of a trigger's UnitOfWork with no workstream that UnitOfWork and its trigger, and never both — and its UnitOfWork (nil for a Dispose Job), status or outcome, the conversation its executor ran it in, and each Attempt's launch time, last write and whether it ended asking. It reads the core's state through core-client and what was kept of each Attempt through platform-launch's kept-record."
-  {:evidence "round" :reads [rturns/turns launch/kept-record] :kind "guarantee" :source "judged"})
+  "turns answers every Job the core executes, each naming the stream it belongs to — a workstream's Job its workstream, a Job of a trigger's UnitOfWork with no workstream that UnitOfWork and its trigger, and never both — and its UnitOfWork (nil for a Dispose Job), status or outcome, the conversation its executor ran it in, and each Attempt's launch time, last write and whether it ended asking, reading the core's state through core-client and what was kept of each Attempt through platform-launch's kept-record."
+  {:evidence "round" :owner rturns/record-turns :reads [rturns/turns] :kind "guarantee" :source "judged"})
 
 (Claim loop-launches-recorded
-  "Every agent launch a review loop makes — a reviewer's through run-reviewer!, and every one-shot launch the loop's stages make directly, an amender's, a warden's, a fixer's and a verdict's among them — is handed to coordinator-agent's launch! as the loop launch it is: its loop, round and review role, from the loop that makes it, and which attempt it is — first, retry, relaunch or stand-in — from the launcher that makes that attempt, run-reviewer! for each it makes. launch! opens each attempt as a Job of its own, whose AccountingRow names that loop, round, role and attempt and the conversation its provider started. owner-of reads a loop launch's role off that row alone. A launch no loop makes, the review probe's among them, is handed none, and its row names no loop."
-  {:evidence "round" :reads [passes/review-launch passes/run-reviewer! cagent/coordinator-agent cagent/launch! vs/owner-of] :kind "guarantee" :source "judged"})
+  "launch! opens each attempt it is handed as a Job of its own, whose AccountingRow names the loop, round, review role and attempt (first, retry, relaunch or stand-in) it was handed and the conversation its provider started; a launch handed no loop launch names no loop."
+  {:evidence "round" :owner cagent/coordinator-agent :reads [cagent/launch!] :kind "guarantee" :source "judged"})
+
+(Claim loop-launches-recorded-loop-hands-it
+  "Every agent launch a review loop makes — a reviewer's through run-reviewer!, and every one-shot launch the loop's stages make directly, an amender's, a warden's, a fixer's and a verdict's among them — is handed to coordinator-agent's launch! as the loop launch it is: its loop, round and review role from the loop that makes it, and which attempt it is from the launcher that makes that attempt, run-reviewer! for each it makes; a launch no loop makes, the review probe's among them, is handed none."
+  {:evidence "round" :owner passes/review-launch :reads [passes/run-reviewer!] :kind "guarantee" :source "judged"})
+
+(Claim loop-launches-recorded-role-off-row
+  "owner-of reads a loop launch's role off its AccountingRow alone."
+  {:evidence "round" :owner vs/view-spend :reads [vs/owner-of] :kind "guarantee" :source "judged"})
 
 (Claim codex-report-names-conversation
   "executor-codex's read-call names, as the report's :session-id, the conversation codex started, read from the `session id:` line its stream prints in the part of the log read-call reads — the id that also names that conversation's rollout — and names none when that part holds no such line. So a Codex launch's report names its conversation as a Claude launch's does, and the AccountingRow of its Job names it too."
@@ -78,16 +94,16 @@
   {:evidence "round" :owner vs/view-spend :reads [vs/SpendFigure vs/model] :kind "guarantee" :source "judged"})
 
 (Claim one-spend-model-two-readers
-  "bb nido:spend:show and the dashboard's Spend page each render the SpendModel that model answers, and compute no figure of their own. The page reads a model computed at most once a minute, off the request path."
-  {:evidence "round" :reads [vs/model cmd/show-cmd surface/spend-page] :kind "guarantee" :source "judged"})
+  "bb nido:spend:show renders the SpendModel view-spend's model answers and computes no figure of its own."
+  {:evidence "round" :owner cmd/nido-spend-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
+
+(Claim one-spend-model-two-readers-page
+  "The dashboard's Spend page renders the SpendModel view-spend's model answers, computed at most once a minute off the request path, and computes no figure of its own."
+  {:evidence "round" :owner surface/ui-views :reads [surface/spend-page surface/spend-fragment] :kind "guarantee" :source "judged"})
 
 (Claim spend-model-reaches-three-bands
   "view-spend requires, among nido's namespaces, only record-accounting, a Record one: it reads no Metrology series and reaches no Core namespace. bb nido:design:check exits 0 on the landed tree."
   {:evidence "round" :owner vs/view-spend :reads [vs/view-spend] :kind "guarantee" :source "judged"})
-
-(Claim spend-tested-on-fixtures
-  "Tests run by bb nido:test feed agent-points fixture transcripts and rollouts, and model a fixture input, and assert stated values for: a message repeated across lines and across a parent and subagent file counted once; Codex cached input as cache-read; busy time across a long gap; owner-of for each kind of row; a stage per row; a wall clock summed from rows; and an unavailable figure where the rows could not be read."
-  {:evidence "round" :reads [sample/agent-points vs/model vs/owner-of] :kind "guarantee" :source "judged"})
 
 (Claim spend-reconciled-live
   "After the landing, for one Claude Code conversation that ran on this machine as a core turn or a person's session, and for one Claude review judge's conversation a loop launched after the landing, the input, output, cache-read and cache-write totals bb nido:spend:show prints equal the sums of the usage of each transcript's distinct message ids."

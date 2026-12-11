@@ -21,8 +21,8 @@
   {:evidence "round" :owner surface/ui-views :reads [surface/shell surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim collapsed-rail-keeps-health
-  "Collapsed, the rail still shows the toggle and the daemon-health button, which still opens the ops panel; collapse is a class on chrome outside #rail-health, so rail-status-fragment renders the same markup open or closed."
-  {:evidence "round" :reads [surface/shell surface/rail-status-fragment surface/ui-stylesheet] :kind "guarantee" :source "judged"})
+  "Collapsed, the rail shell draws still shows the toggle and the daemon-health button, which still opens the ops panel; collapse is a class on chrome outside #rail-health, so rail-status-fragment renders the same markup open or closed."
+  {:evidence "round" :owner surface/ui-views :reads [surface/shell surface/rail-status-fragment] :kind "guarantee" :source "judged"})
 
 (Claim sidebar-width-stated-once
   "The side column's open width and collapsed width are each stated once in ui-stylesheet, and every grid-template-columns rule — the base grid and each side-chat variant — reads them, so the side-chat layout follows the sidebar's state."

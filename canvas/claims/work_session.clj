@@ -17,9 +17,13 @@
   {:evidence "round" :owner record-session :reads [work-session?] :kind "guarantee" :source "judged"})
 
 (Claim env-is-latest-live-work-heavy
-  "A workstream's environment is, of its records work-session? admits, the latest-created one that is :heavy and live; nil when there is none. A chat record, however new and heavy, is never the environment."
-  {:evidence "round" :reads [environment work-session?] :kind "guarantee" :source "judged"})
+  "A workstream's environment is, of its records record-session's work-session? admits, the latest-created one that is :heavy and live, and nil when there is none; a chat record, however new and heavy, is never the environment."
+  {:evidence "round" :owner coordinator-work :reads [environment] :kind "guarantee" :source "judged"})
 
 (Claim choosers-use-the-predicate
-  "open-target, the improvement sweep's reading of an attempt's sessions, and attach's suggested session to enter choose or count only records work-session? admits."
-  {:evidence "round" :reads [open-target coordinator-work nido-attach] :kind "guarantee" :source "judged"})
+  "open-target, and the improvement sweep's reading of an attempt's sessions, choose or count only records record-session's work-session? admits."
+  {:evidence "round" :owner coordinator-work :reads [open-target] :kind "guarantee" :source "judged"})
+
+(Claim choosers-use-the-predicate-attach
+  "attach's suggested session to enter is chosen only among records record-session's work-session? admits."
+  {:evidence "round" :owner nido-attach :reads [canvas.tasks.nido-attach/attach!] :kind "guarantee" :source "judged"})

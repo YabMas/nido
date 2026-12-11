@@ -13,8 +13,8 @@
                                        ui-server ui-views shell rail-status-fragment]]))
 
 (Claim kind-marks-in-state-level
-  "Each kind has one mark in the marks level, and every surface says that kind with it: a raised hand for an ask, a rocket for a landing, an octagon with an exclamation for a system error, and a speech bubble for an unread chat. Each is a 24-unit stroked SVG in currentColor, coloured --needs, titled with the kind's needs-words."
-  {:evidence "round" :reads [ui-components-state ui-components-row] :kind "guarantee" :source "judged"})
+  "Each kind has one mark in the state level, and every surface says that kind with it: a raised hand for an ask, a rocket for a landing, an octagon with an exclamation for a system error, and a speech bubble for an unread chat; each is a 24-unit stroked SVG in currentColor, coloured --needs, titled with the kind's needs-words."
+  {:evidence "round" :owner ui-components-state :reads [canvas.ui.surface/kind-mark canvas.ui.surface/needs-kind-mark] :kind "guarantee" :source "judged"})
 
 (Claim gate-kinds-unchanged
   "read-gates and its Gate are unchanged by this: every card carries its :project and exactly one :needs of :ask, :landing or :system-error, and the three gate kinds the chrome counts and lists are those cards grouped by :needs."
@@ -29,12 +29,12 @@
   {:evidence "round" :owner ui-views :reads [needs-page needs-fragment] :kind "guarantee" :source "judged"})
 
 (Claim notifications-read-all-gates
-  "Desktop notifications are announced by the daemon from all-gates, every project's, and read nothing of the dashboard: no focus, no scope, no tally and no side chat's news reaches them."
-  {:evidence "round" :reads [boot-attention all-gates] :kind "guarantee" :source "judged"})
+  "The daemon announces desktop notifications from coordinator-work's all-gates, every project's, and reads nothing of the dashboard: no focus, no scope, no tally and no side chat's news reaches them."
+  {:evidence "round" :owner boot-attention :reads [boot-attention canvas.boot.attention/items] :kind "guarantee" :source "judged"})
 
 (Claim one-tally
-  "On every page and fragment handed the tally, what needs the person was counted once for that request, by ui-server, into a tally by project and kind; every kind's top-bar count, every home section and every drop-down mark rendered there is read from it, and rail-status-fragment patches the counts and the drop-down marks from the same tally."
-  {:evidence "round" :reads [ui-server shell rail-status-fragment] :kind "guarantee" :source "judged"})
+  "For every page and fragment handed the tally, ui-server counts what needs the person once for that request, into a tally by project and kind; every kind's top-bar count, every home section and every drop-down mark rendered there is read from it, and rail-status-fragment patches the counts and the drop-down marks from the same tally."
+  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim icon-per-kind
   "Wherever a page is handed the tally, the top bar shows four icons — ask, landing, system error, unread chat, in that order — each beside the focused project's count of that kind alone and linking to the home page's list of that kind for that project. An icon is always shown, dimmed with the zero-style count when its kind has nothing."

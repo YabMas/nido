@@ -25,14 +25,8 @@
   {:evidence "round" :owner session-engine :reads [session-engine start-session! sync-runtime!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-says-how-to-isolate
-  "The refusal's message names every offending migration path and the runtime's sessions, gives
-   `bb nido:session:isolate :project <project> <session>` and its `nido session:isolate` form, and
-   says what isolating does: the session restarts on a private copy-on-write clone of the
-   project's template database, the shared cluster and every other session are untouched, it is
-   refused while another session is on the same runtime, and `nido:session:share` returns the
-   session to the shared cluster, dropping the private copy. It also names the other way out:
-   take the migration out of the working copy, or land it on main first."
-  {:evidence "round" :reads [session-shared-pg isolate! share!] :kind "guarantee" :source "judged"})
+  "migration-refusal's message names every offending migration path and the runtime's sessions, gives `bb nido:session:isolate :project <project> <session>` and its `nido session:isolate` form, and says what isolating does: the session restarts on a private copy-on-write clone of the project's template database, the shared cluster and every other session are untouched, it is refused while another session is on the same runtime, and `nido:session:share` returns the session to the shared cluster, dropping the private copy; it also names the other way out: take the migration out of the working copy, or land it on main first."
+  {:evidence "round" :owner session-shared-pg :reads [canvas.session.postgres/migration-refusal] :kind "guarantee" :source "judged"})
 
 (Claim only-shared-runtimes-compared
   "A refresh of a runtime whose effective pg mode is :isolated or :clone is never compared with
@@ -46,11 +40,3 @@
    deleted, is not offending."
   {:evidence "round" :owner session-shared-pg :reads [session-shared-pg] :kind "guarantee" :source "judged"})
 
-(Claim guard-verified-by-tests
-  "With this change, tests run by `bb nido:test` exercise a :shared session refused by up and by
-   sync for an added migration (its checkout still without the file) and for a changed one (its
-   checkout's copy keeping the bytes it had), the refusal's message, an :isolated or :clone
-   session coming up and syncing with its checkout holding the migration, and a :shared session
-   with identical or only deleted migrations not refused; and `bb nido:test` and
-   `bb nido:design:check` pass."
-  {:evidence "round" :reads [session-engine session-shared-pg] :kind "guarantee" :source "judged"})

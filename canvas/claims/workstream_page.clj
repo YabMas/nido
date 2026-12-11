@@ -12,8 +12,8 @@
   {:evidence "test" :owner ui-views :reads [workstream-page workstream-pane workstreams-page] :kind "guarantee" :source "judged"})
 
 (Claim page-is-live
-  "On the workstream's page the pane refreshes and acts as on the board, through the routes the board's pane uses [pane-is-self-refreshing]: its poll and each of its actions answer on the page with the fragment they answer on the board, which replaces #ws-pane, and no route or fragment is added for the page alone."
-  {:evidence "round" :reads [workstream-pane handle-request] :kind "guarantee" :source "judged"})
+  "On the workstream's page the pane refreshes and acts as on the board, through the routes the board's pane uses [pane-is-self-refreshing]: its poll and each of its actions answer on the page with the fragment they answer on the board, which replaces #ws-pane, and no route or fragment exists for the page alone."
+  {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request] :kind "guarantee" :source "judged"})
 
 (Claim pane-links-to-page
   "workstream-pane, for any workstream but a bare watched-view row, renders a link to /workstreams/<p>/<ws-id> in its heading on every host, and takes no argument saying which page it is drawn on; the page hides that link by a stylesheet rule scoped to the page."

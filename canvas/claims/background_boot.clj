@@ -22,11 +22,11 @@
 
 (Claim the-boot-is-an-ordinary-up
   "The background boot is a detached process running the blocking up! for the same session on the same runtime key, under the same lifecycle locks; it does not depend on the process that spawned it staying alive, and nothing in it is specific to having been spawned."
-  {:evidence "round" :reads [up! start-session!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-lifecycle :reads [up!] :kind "guarantee" :source "judged"})
 
 (Claim placeholder-names-a-boot-and-no-port
-  "A registry entry written before services are up is a RegistryEntry boot placeholder — the boot process's pid, the runtime key and session name the boot comes up under, and no app, nREPL or Postgres port — and the boot's own final upsert replaces it whole. Readers decide what kind of entry they hold only through entry-phase, which reads a placeholder :booting, so no liveness reading treats it as up."
-  {:evidence "round" :reads [upsert-registry! RegistryEntry entry-phase live-session-names] :kind "guarantee" :source "judged"})
+  "A registry entry written before services are up is a RegistryEntry boot placeholder — the boot process's pid, the runtime key and session name the boot comes up under, and no app, nREPL or Postgres port — which the boot's own final upsert replaces whole; entry-phase reads a placeholder :booting, so no liveness reading treats it as up."
+  {:evidence "round" :owner canvas.session.state/session-state :reads [RegistryEntry entry-phase upsert-registry!] :kind "guarantee" :source "judged"})
 
 (Claim starting-is-derived-from-the-placeholder
   "A session reads :starting in every process while its registry entry names a live boot pid and its app port does not answer; once the boot ends it reads running or down from the same probe as before."
@@ -37,8 +37,12 @@
   {:evidence "round" :owner session-launcher :reads [session-launcher session-briefing write-artifacts!] :kind "guarantee" :source "judged"})
 
 (Claim a-failed-boot-is-kept-and-cleared
-  "A background boot whose start throws keeps the failure as any start does, rolls back what it started and removes its placeholder; a placeholder whose boot process died without finishing is prunable."
-  {:evidence "round" :reads [up! session-failure prune-dead-registry!] :kind "guarantee" :source "judged"})
+  "A background boot whose start throws keeps the failure as any start does, rolls back what it started and removes its placeholder."
+  {:evidence "round" :owner session-lifecycle :reads [up!] :kind "guarantee" :source "judged"})
+
+(Claim a-failed-boot-is-kept-and-cleared-prune
+  "prune-dead-registry! prunes a boot placeholder whose boot process died without finishing."
+  {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [prune-dead-registry!] :kind "guarantee" :source "judged"})
 
 (Claim one-boot-per-session
   "A :wait false up! on a session whose placeholder names a live boot process, or whose runtime is already up — which it joins in place, as a blocking up! would — spawns no boot."

@@ -13,52 +13,60 @@
   {:evidence "round" :reads [lib/murmur-log lib/murmur-blob lib/murmur-vocab lib/murmur-zset lib/murmur-engine lib/murmur-ops lib/murmur-trace lib/murmur-store lib/murmur-serve lib/murmur-client lib/murmur-replay] :kind "guarantee" :source "judged"})
 
 (Claim log-is-the-only-essential-state
-  "The log and the blobs its transactions name are the only state Murmur cannot rebuild. Every derived row, trace, index and snapshot is a function of a log prefix and the vocabulary, and snapshots are kept in a store of their own, never in the log's database."
-  {:evidence "round" :reads [lib/murmur-log lib/murmur-blob lib/murmur-store] :kind "guarantee" :source "judged"})
+  "The log and the blobs its transactions name are the only state Murmur cannot rebuild: every derived row, trace, index and snapshot the store keeps is a function of a log prefix and the vocabulary, and snapshot! keeps snapshots in a store of their own, never in the log's database."
+  {:evidence "round" :owner lib/murmur-store :reads [lib/snapshot! lib/cold-start lib/rebuild!] :kind "guarantee" :source "judged"})
 
 (Claim changes-net-by-key
-  "A step applies its transaction's changes in order to the rows their keys held at the position before it — an assert sets its key's row, a retract removes it — and emits, per relation, a delta keyed by row key holding one entry for each key whose row before the step differs from its row after: :added with the row after, :removed with the row before, or :changed with the [before after] pair. A key whose changes leave it holding the row it held before has no entry."
-  {:evidence "round" :reads [lib/murmur-zset lib/murmur-engine] :kind "guarantee" :source "judged"})
+  "step! applies its transaction's changes in order to the rows their keys held at the position before it — an assert sets its key's row, a retract removes it — and emits, per relation, a delta keyed by row key holding one entry for each key whose row before the step differs from its row after: :added with the row after, :removed with the row before, or :changed with the [before after] pair; a key whose changes leave it holding the row it held before has no entry."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step!] :kind "guarantee" :source "judged"})
 
 (Claim incremental-equals-recompute
   "At every log position, every derived relation the engine maintains step by step — cold groups included — equals the same relation computed from scratch over the log prefix up to that position, and equals what folding that prefix as one batch gives; a property test generates transaction sequences over vocabularies holding folds, group functions, a tier predicate and broadcast reads, and checks it at every position."
-  {:evidence "round" :reads [lib/murmur-engine lib/murmur-ops lib/murmur-store] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/batch!] :kind "guarantee" :source "judged"})
 
 (Claim step-cost-bounded-by-change
-  "A step does work only for the groups whose input slices its net delta, or an upstream group's emitted delta, touched; a fold costs O(change) per touched group — the :add and :retract of the rows that changed, or O(log n) per retracted row with :needs-rows, and the extraction and diff of only the output keys those rows touch; and a group function runs only over slices declared bounded or derived by a fold."
-  {:evidence "round" :reads [lib/murmur-engine lib/murmur-ops] :kind "guarantee" :source "judged"})
+  "step! does work only for the groups whose input slices its net delta, or an upstream group's emitted delta, touched; a fold costs O(change) per touched group — the :add and :retract of the rows that changed, or O(log n) per retracted row with :needs-rows, and the extraction and diff of only the output keys those rows touch; and a group function runs only over slices declared bounded or derived by a fold."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step!] :kind "guarantee" :source "judged"})
 
 (Claim fold-output-by-touched-keys
-  "A fold's :extract answers the group's row at one output key from its accumulator, or none, and its :touches names the output keys a row's arrival or departure can change; a step extracts and diffs only the keys its rows touch, and recomputing a group extracts each key a row of its input touches. A fold whose relation's key is its group key answers at most one row, at the group key, and needs no :touches; a fold whose key is wider and declares no :touches is refused at definition time with an error naming the relation, and a test asserts it."
-  {:evidence "round" :reads [lib/murmur-vocab lib/murmur-engine lib/murmur-ops] :kind "guarantee" :source "judged"})
+  "A fold's :extract answers the group's row at one output key from its accumulator, or none, and its :touches names the output keys a row's arrival or departure can change: a step extracts and diffs only the keys its rows touch, recomputing a group extracts each key a row of its input touches, and a fold whose relation's key is its group key answers at most one row, at the group key, and needs no :touches."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/fold-accumulator] :kind "guarantee" :source "judged"})
+
+(Claim fold-output-by-touched-keys-refused-without-touches
+  "vocabulary refuses at definition time a fold whose relation's key is wider than its group key and declares no :touches, with an error naming the relation; a test asserts it."
+  {:evidence "round" :owner lib/murmur-vocab :reads [lib/vocabulary] :kind "guarantee" :source "judged"})
 
 (Claim fold-retraction-declared
   "Declaring a fold whose input can retract — any input but a base relation declared append-only — without :retract is refused at definition time with an error naming the relation, whether or not it declares :needs-rows; so is a group function over a slice neither declared bounded nor derived by a fold. Tests assert each refusal, that a retraction on a fold's input is undone by its :retract, and that a :needs-rows fold stays correct under retraction."
   {:evidence "round" :owner lib/murmur-vocab :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
 
 (Claim early-cutoff
-  "A repaired group whose output equals its previous output emits no delta, keeps its changed-at, and dirties nothing downstream; a test asserts it."
-  {:evidence "round" :reads [lib/murmur-engine lib/murmur-trace] :kind "guarantee" :source "judged"})
+  "A group step! repairs whose output equals its previous output emits no delta, keeps its changed-at in the trace, and dirties nothing downstream; a test asserts it."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step!] :kind "guarantee" :source "judged"})
 
 (Claim whole-positions-only
-  "A step repairs eager and subscribed groups in height order, each at most once, and publishes its result atomically: every reader and subscriber sees the derived state of a whole log prefix, and a step that fails — answering the failed position, relation and rule, or throwing — leaves the engine at the position before it."
-  {:evidence "round" :reads [lib/murmur-engine lib/murmur-serve] :kind "guarantee" :source "judged"})
+  "step! repairs eager and subscribed groups in height order, each at most once, and publishes its result atomically: every reader and subscriber sees the derived state of a whole log prefix, and a step that fails — answering the failed position, relation and rule, or throwing — leaves the engine at the position before it."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step!] :kind "guarantee" :source "judged"})
 
 (Claim derivations-see-only-declared-inputs
-  "The engine calls a derivation with its group key and the declared input slices as values, and nothing else: no clock, no position, no handle on the log, the store or another relation. Time enters only as facts the caller posts, and a time-dependent reading is a derived due-at."
-  {:evidence "round" :reads [lib/murmur-engine lib/murmur-vocab] :kind "guarantee" :source "judged"})
+  "The engine calls a derivation with its group key and the declared input slices as values, and nothing else: no clock, no position, no handle on the log, the store or another relation; time enters only as facts the caller posts, and a time-dependent reading is a derived due-at."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step!] :kind "guarantee" :source "judged"})
 
 (Claim definitions-hashed-from-declarations
-  "Every relation's definition hash is the SHA-256 of its whole canonical declaration in the vocabulary, never of code: everything the vocabulary declares of it, with each function named by qualified symbol and each relation it reads standing as that relation's hash, so a base relation's hash enters every hash that reads it; an anonymous function in a declaration is refused. Its materialization policy, declared apart, is no part of it. A derived relation whose hash changed is rebuilt, with what reads it and nothing else; a base relation whose hash changed is taken up only by a cold start, which folds the log again under it; a change to the code behind a named function moves no hash unless its declared :version moves with it."
-  {:evidence "round" :reads [lib/murmur-vocab lib/murmur-store] :kind "guarantee" :source "judged"})
+  "vocabulary gives every relation a definition hash that is the SHA-256 of its whole canonical declaration, never of code: everything the vocabulary declares of it, with each function named by qualified symbol and each relation it reads standing as that relation's hash, so a base relation's hash enters every hash that reads it; its materialization policy, declared apart, is no part of it; an anonymous function in a declaration is refused; and a change to the code behind a named function moves no hash unless its declared :version moves with it."
+  {:evidence "round" :owner lib/murmur-vocab :reads [lib/vocabulary] :kind "guarantee" :source "judged"})
+
+(Claim definitions-hashed-from-declarations-rebuilt-on-change
+  "A derived relation whose definition hash changed is rebuilt, with what reads it and nothing else, while a base relation whose hash changed is taken up only by a cold start, which folds the log again under it."
+  {:evidence "round" :owner lib/murmur-store :reads [lib/rebuild! lib/cold-start] :kind "guarantee" :source "judged"})
 
 (Claim traces-are-group-level
   "Each derived group keeps one trace — the position of every input slice it read, its definition hash, changed-at and verified-at — and is stale exactly when a slice it read has moved past that position or its hash changed; explain answers why a row holds by re-running that group's derivation with read-recording on, returning the rows of each slice it read."
   {:evidence "round" :owner lib/murmur-trace :reads [lib/murmur-trace] :kind "guarantee" :source "judged"})
 
 (Claim cold-groups-skip-broadcasts
-  "A read declared :broadcast is withheld from a group the relation's tier predicate reads as cold: its derivation is handed that slice as absent, in maintenance and in recomputation alike, and the group's trace records no position for it. A broadcast's change therefore dirties only hot groups and cannot change a cold group's output, which moves only when one of its own keyed inputs — its tier among them — does; a relation that needs a broadcast's value while cold reads it as an ordinary keyed input and is repaired by it. Tests show a broadcast skipping a cold group, and a fact of a cold group's own waking it to the broadcast's current value."
-  {:evidence "round" :reads [lib/murmur-vocab lib/murmur-engine] :kind "guarantee" :source "judged"})
+  "The engine withholds a read declared :broadcast from a group the relation's tier predicate reads as cold: its derivation is handed that slice as absent, in maintenance and in recomputation alike, and the group's trace records no position for it. A broadcast's change therefore dirties only hot groups and cannot change a cold group's output, which moves only when one of its own keyed inputs — its tier among them — does; a relation that needs a broadcast's value while cold reads it as an ordinary keyed input and is repaired by it. Tests show a broadcast skipping a cold group, and a fact of a cold group's own waking it to the broadcast's current value."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step!] :kind "guarantee" :source "judged"})
 
 (Claim materialization-declared-apart
   "Each derived relation's policy is declared apart from the vocabulary and never changes a definition hash: :eager groups, and every group of a relation another relation reads whatever its policy, are maintained at every step; on a relation nothing reads, :lazy groups are filled on first read and evictable by group count, and :none is computed on read and never kept; a lazy group absent from the materialization is unknown and computed when read, never read as empty."
@@ -69,21 +77,22 @@
   {:evidence "round" :owner lib/murmur-store :reads [lib/murmur-store] :kind "guarantee" :source "judged"})
 
 (Claim subscription-contract
-  "A subscription answers a snapshot at a position, then the deltas of each step that changed its slice stamped with that step's position, and progress markers between; it resumes from any position within retained history and otherwise sends a fresh snapshot; every N steps it sends the digest of the subscribed set, and a client whose view disagrees resyncs. Snapshot builds are bounded, and identical snapshot builds — same relation, slice, position and definition hash — are coalesced into one; live subscriptions are served each apart; a subscriber whose bounded queue fills is cut off with the position to resume from."
-  {:evidence "round" :reads [lib/murmur-serve lib/murmur-client] :kind "guarantee" :source "judged"})
+  "A subscription answers a snapshot at a position, then the deltas of each step that changed its slice stamped with that step's position, and progress markers between; it resumes from any position within retained history and otherwise sends a fresh snapshot, and every N steps it sends the digest of the subscribed set. Snapshot builds are bounded, and identical snapshot builds — same relation, slice, position and definition hash — are coalesced into one; live subscriptions are served each apart; a subscriber whose bounded queue fills is cut off with the position to resume from."
+  {:evidence "round" :owner lib/murmur-serve :reads [lib/subscribe! lib/publish!] :kind "guarantee" :source "judged"})
+
+(Claim subscription-contract-client-resyncs
+  "A client whose view disagrees with a subscription's digest of the subscribed set resyncs."
+  {:evidence "round" :owner lib/murmur-client :reads [lib/digest lib/apply-message] :kind "guarantee" :source "judged"})
 
 (Claim client-is-portable
   "The client namespace is .cljc, defines no records, protocols or deftypes, requires nothing babashka does not bundle, and holds the one canonical serialization the server's digest is computed by; a test runs it under babashka over messages a JVM engine produced and checks the view and digest equal the server's."
   {:evidence "round" :owner lib/murmur-client :reads [lib/murmur-client] :kind "guarantee" :source "judged"})
 
 (Claim replay-is-read-only
-  "The replay harness opens the foreign SQLite store it is pointed at read-only, so it can never write it, steps an engine over the rows a caller's query and translator give, and reports each step's cost by position; it ships no translator."
-  {:evidence "round" :reads [lib/murmur-replay lib/murmur-engine] :kind "guarantee" :source "judged"})
+  "replay opens the foreign SQLite store it is pointed at read-only, so it can never write it, steps an engine over the rows a caller's query and translator give, and reports each step's cost by position; it ships no translator."
+  {:evidence "round" :owner lib/murmur-replay :reads [lib/replay] :kind "guarantee" :source "judged"})
 
 (Claim broadcast-reads-need-a-tier
   "A read declared :broadcast is accepted only on a relation that names a tier predicate — a derived relation over the same group key, below it in height, that reads no :broadcast input itself; any other :broadcast read is refused at definition time with an error naming the relation, and a test asserts it. Whether a read is :broadcast, and which predicate tiers it, are part of the declaration its definition hash is computed from."
   {:evidence "round" :owner lib/murmur-vocab :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
 
-(Claim murmur-lands-with-its-design
-  "Murmur lands on main together with relational-lib-design.md, core-relational-lib-prior-art.md and core-architecture-overview.md under docs/; wherever building found the design wrong, the landed relational-lib-design.md says what building found instead; and `bb nido:test` and `bb nido:land:check` are green on the landed commit."
-  {:evidence "round" :reads [lib/murmur-blob lib/murmur-client lib/murmur-engine lib/murmur-log lib/murmur-ops lib/murmur-replay lib/murmur-serve lib/murmur-store lib/murmur-trace lib/murmur-vocab lib/murmur-zset] :kind "guarantee" :source "judged"})

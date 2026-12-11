@@ -30,8 +30,8 @@
   {:evidence "round" :owner view-host :reads [host-model] :kind "guarantee" :source "judged"})
 
 (Claim host-read-cached-off-tick
-  "ui-server calls read-host on the request path, for the volume ~/.nido lives on, at most once per 4 seconds, and answers every request — every viewer, the card and the page — from a reading taken no more than 4 seconds before it; a failed or thrown read is caught and the card says the host could not be read. Nothing on the coordinator's tick calls read-host."
-  {:evidence "round" :reads [ui-server read-host] :kind "guarantee" :source "judged"})
+  "ui-server calls platform-host's read-host on the request path, for the volume ~/.nido lives on, at most once per 4 seconds, and answers every request — every viewer, the card and the page — from a reading taken no more than 4 seconds before it; a failed or thrown read is caught and the card says the host could not be read."
+  {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim host-card-opens-its-page
   "The Host card shows load (1- and 15-minute) against cores; memory used and available, and swap used when any is; the used and total of the volume ~/.nido lives on; the coordinator's CPU share; and per kind the process count and resident memory. It links to /operations/machine, the Machine page."

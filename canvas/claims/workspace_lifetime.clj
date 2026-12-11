@@ -14,7 +14,3 @@
 (Claim forgetting-keeps-what-was-written
   "forget-dangling-workspaces! never forgets the default workspace or a workspace whose directory exists, and issues no abandon: a forgotten workspace's working-copy commit is left to jj's forget, which drops an empty, undescribed one and keeps a non-empty one as a visible head."
   {:evidence "round" :owner session-reclaim :reads [forget-dangling-workspaces!] :kind "guarantee" :source "judged"})
-
-(Claim tested-against-real-jj
-  "bb nido:test passes and includes tests that run reap-ended! and forget-dangling-workspaces! against a jj repo the test creates, covering each of [ended-run-tree-is-reaped], [live-run-tree-is-kept], [dangling-registration-is-forgotten] and [forgetting-keeps-what-was-written]."
-  {:evidence "round" :reads [reap-ended! forget-dangling-workspaces!] :kind "guarantee" :source "judged"})

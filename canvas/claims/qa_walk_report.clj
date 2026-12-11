@@ -23,16 +23,28 @@
   {:evidence "round" :owner nido-workstream :reads [show* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim screenshots-owned-by-record
-  "The QA screenshot root is named in record-workstream alone, which keeps and fetches screenshots through core-images; the task layer's keeping, its pre-append digest check and the work plane's fetch for the dashboard all go through it."
-  {:evidence "round" :reads [record-workstream core-images nido-workstream] :kind "guarantee" :source "judged"})
+  "record-workstream alone names the QA screenshot root, and keeps and fetches screenshots through core-images; every keeping, pre-append digest check and fetch of a QA screenshot goes through keep-screenshot! and screenshot."
+  {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/keep-screenshot! canvas.coordinator.record.workstream/screenshot] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-draws-walks
-  "The work plane hydrates an opened :qa-walk report with its cited plan's steps and whether the reading counts it, and ui-views draws a :qa-plan entry as its sections and numbered steps and a :qa-walk entry as its caveats and one row per step — outcome mark, step number and action, note, and its screenshots as thumbnails each opening the full image — from house components only; ui-server serves a screenshot by digest through the work plane, answering its kept media type, and nothing in nido.ui requires core-images."
-  {:evidence "round" :reads [ui-views coordinator-work ui-server] :kind "guarantee" :source "judged"})
+  "ui-views draws a :qa-plan entry as its sections and numbered steps and a :qa-walk entry as its caveats and one row per step — outcome mark, step number and action, note, and its screenshots as thumbnails each opening the full image — from house components only."
+  {:evidence "round" :owner ui-views :reads [ui-views canvas.ui.surface/workstream-pane] :kind "guarantee" :source "judged"})
+
+(Claim dashboard-draws-walks-hydrated
+  "The work plane hydrates an opened :qa-walk report with its cited plan's steps and whether the reading counts it, and fetches a screenshot by digest with its kept media type."
+  {:evidence "round" :owner coordinator-work :reads [coordinator-work canvas.coordinator.work/latest-report canvas.coordinator.work/qa-screenshot] :kind "guarantee" :source "judged"})
+
+(Claim dashboard-draws-walks-served
+  "ui-server serves a screenshot by digest through the work plane, answering its kept media type."
+  {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/page-routes] :kind "guarantee" :source "judged"})
 
 (Claim land-rung-shows-qa
-  "The Land rung carries the QA reading's state and, when a QA report exists, the seqs of every walk the report is built from — its counted walks and its earlier walks that did not pass — with the report's tally; the Land row draws them as one line giving the tally, from which each of those walks opens as its entry, so the workstream page and the Needs you pane — which draw the same workstream pane — both show what the brief will report."
-  {:evidence "round" :reads [coordinator-work ui-views] :kind "guarantee" :source "judged"})
+  "The Land rung carries the QA reading's state and, when a QA report exists, the seqs of every walk the report is built from — its counted walks and its earlier walks that did not pass — with the report's tally."
+  {:evidence "round" :owner coordinator-work :reads [coordinator-work canvas.coordinator.work/workstream-qa] :kind "guarantee" :source "judged"})
+
+(Claim land-rung-shows-qa-drawn
+  "The workstream pane draws the Land rung's QA as one line giving the report's tally, from which each walk it names opens as its entry, so the workstream page and the Needs you pane, which draw that pane, both show what the brief will report."
+  {:evidence "round" :owner ui-views :reads [ui-views canvas.ui.surface/workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim docs-match-report
   "docs/reference/qa-brief.md describes the report section, its Notion layout and how failed, blocked and earlier walks and several walks show, and replaces 'never claim something was tested' with: only a recorded walk says what was tested, and the report is rendered from it, never written; /land §6 sends the verb's body; /review-queue §3 judges a brief carrying a report by the same four tests, keeps its report whole when it keeps or corrects the brief, and writes or restyles a brief with no report, since it has no walk to render one from."

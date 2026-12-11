@@ -11,15 +11,19 @@
 
 (Claim owl-anywhere-the-bot-is
   "The :slack-events source's config names no channel: it emits for a reaction of its :emoji on any message — top-level or reply — in any conversation whose events reach the bot, and it never joins a conversation or invites itself."
-  {:evidence "round" :reads [events/source-slack-events slack/slack-socket] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner events/source-slack-events :reads [events/on-reaction! events/subscribe!] :kind "guarantee" :source "judged"})
 
 (Claim offline-gap-is-visible
   "While the source holds no connection its state says so with the time it was last connected, and the coordinator's source health shows it; reactions made while disconnected are not recovered."
   {:evidence "round" :owner events/source-slack-events :reads [events/source-slack-events] :kind "guarantee" :source "judged"})
 
 (Claim slack-id-names-the-message
-  "A Slack workstream's :slack-message external ref is either a thread id, slack-<channel>-<root ts>, or a ticket id scoping a thread id by a ticket key; both are made and parsed only by the Slack adapter, whose parse answers nil for anything that is not exactly one of the two forms. No code outside it reads a slack id's parts; the one test over its text outside the adapter is the record band's slack- prefix check, which tells a Slack ref from a Notion one when it mints a workstream for a bare id — the record band may not depend on the adapter, and both forms carry the prefix. The ref is the key of the workstream's Slack ticket record, and the channel and root ts it parses to are the thread conclude! and apply! post into."
-  {:evidence "round" :reads [slack/slack-client work/conclude!] :kind "guarantee" :source "judged"})
+  "A Slack workstream's :slack-message external ref is either a thread id, slack-<channel>-<root ts>, or a ticket id scoping a thread id by a ticket key, both carrying the slack- prefix; message-id and ticket-id make them and parse-id parses them, answering nil for anything that is not exactly one of the two forms."
+  {:evidence "round" :owner slack/slack-client :reads [slack/message-id slack/ticket-id slack/parse-id] :kind "guarantee" :source "judged"})
+
+(Claim slack-id-names-the-message-thread-posted
+  "A Slack workstream's :slack-message ref is the key of its Slack ticket record, and conclude! and apply! post into the thread whose channel and root ts the Slack adapter parses that ref to."
+  {:evidence "round" :owner work/coordinator-work :reads [work/conclude! work/apply!] :kind "guarantee" :source "judged"})
 
 (Claim thread-verdict-proposes-many
   "A :proposed-tickets record holds either a non-empty vector of tickets — each a ProposedTicket carrying :product under a key unique within the record — or a :doubt about the whole thread, never both; each ticket is validated by the existing ProposedTicket rules."

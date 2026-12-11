@@ -14,9 +14,13 @@
   {:evidence "test" :owner design-check :reads [design-check] :kind "guarantee" :source "judged"})
 
 (Claim held-turns-write-only-the-declaration
-  "While code-held answers :design-not-cleared, every unit turn starts with :read-only? set, plus :writable as the declaration dirs its session's :up recorded. Its file-editing tools are admitted for a path under one of those dirs and denied for every other path inside its working copy. A session that recorded none (an unmodelled project, or one provisioned before this change) is held exactly as today. code-held still reads only the activation, design, clearance and retraction entries, and no grant bears on it."
-  {:evidence "test" :reads [code-held decide executor-claude] :kind "guarantee" :source "judged"})
+  "While code-held answers :design-not-cleared, decide starts every unit turn with :read-only? set, plus :writable as the declaration dirs its session's :up recorded; a session that recorded none (an unmodelled project, or one provisioned without them) is held read-only with no :writable. code-held reads only the activation, design, clearance and retraction entries, and no grant bears on it."
+  {:evidence "test" :owner core-domain :reads [code-held decide] :kind "guarantee" :source "judged"})
+
+(Claim held-turns-write-only-the-declaration-tools
+  "In a :read-only? turn carrying :writable, the file-editing tools are admitted for a path under one of the :writable dirs and denied for every other path inside the turn's working copy."
+  {:evidence "test" :owner executor-claude :reads [canvas.core.executor-claude/hook-decision] :kind "guarantee" :source "judged"})
 
 (Claim core-knows-no-canvas
-  "The core reads no project's design configuration. The declaration dirs reach it only as opaque absolute paths in the provision verb's :up result, and no nido.core. or nido.executor. namespace requires a nido.design. one."
-  {:evidence "round" :reads [core-domain core-provision] :kind "guarantee" :source "judged"})
+  "The core reads no project's design configuration: the declaration dirs reach it only as opaque absolute paths in the provision verb's :up result."
+  {:evidence "round" :owner core-provision :reads [canvas.core.provision/parse-result canvas.core.provision/verb-argv] :kind "guarantee" :source "judged"})

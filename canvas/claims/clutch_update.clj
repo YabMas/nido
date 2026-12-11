@@ -28,58 +28,74 @@
   {:evidence "round" :owner surface/ui-views :reads [surface/operations-home-cards surface/release-page surface/release-fragment] :kind "guarantee" :source "judged"})
 
 (Claim update-only-when-the-person-asks
-  "update! is called only from ui-server's POST /operations/release/update, the route the Update action sends; no landing, daemon or intake pass, trigger or timer calls update! or runs bb nido:core:update."
-  {:evidence "round" :reads [control-release/update! surface/handle-request] :kind "guarantee" :source "judged"})
+  "update! is the person's: it is called only from ui-server's POST /operations/release/update, the route the Update action sends, and no landing, daemon or intake pass, trigger or timer calls it or runs bb nido:core:update."
+  {:evidence "round" :owner control-release/control-release :reads [control-release/update!] :kind "guarantee" :source "judged"})
 
 (Claim update-brings-its-own-checkout-to-main
-  "bb nido:core:update acts for the clutch and machine it runs on, on the checkout its running release records as its source: it fetches origin there; refuses, changing nothing, when that checkout is not a jj repository or its commits above main@origin change bb.edn, deps.edn, src/ or resources/; rebases the checkout's working copy onto main@origin through rebase-onto-main!, which undoes its own rebase when it fails or conflicts; and only then runs bb nido:core:upgrade in that checkout as a child, so the gated upgrade and its rollback are that verb's own."
-  {:evidence "round" :reads [nido-core/update jj/rebase-onto-main!] :kind "guarantee" :source "judged"})
+  "bb nido:core:update acts for the clutch and machine it runs on, on the checkout its running release records as its source: it fetches origin there; refuses, changing nothing, when that checkout is not a jj repository or its commits above main@origin change bb.edn, deps.edn, src/ or resources/; rebases the checkout's working copy onto main@origin through platform-jj's rebase-onto-main!; and only then runs bb nido:core:upgrade in that checkout as a child, so the gated upgrade and its rollback are that verb's own."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/update] :kind "guarantee" :source "judged"})
+
+(Claim update-brings-its-own-checkout-to-main-rebase-undoes-itself
+  "rebase-onto-main! undoes its own rebase when it fails or conflicts."
+  {:evidence "round" :owner jj/platform-jj :reads [jj/rebase-onto-main!] :kind "guarantee" :source "judged"})
 
 (Claim update-puts-its-checkout-back
-  "When the bb nido:core:upgrade an update runs as a child exits non-zero, the update, still under its upgrade lock, reverts the operation rebase-onto-main! answered for its rebase, when that rebase recorded one, so the checkout the release still serving hands its sessions and turns holds again what it held before the update; it prints whether it put the checkout back, and last-update's restored and unrestored outcomes say whether it did."
-  {:evidence "round" :reads [nido-core/update jj/rebase-onto-main! control-release/last-update] :kind "guarantee" :source "judged"})
+  "When the bb nido:core:upgrade an update runs as a child exits non-zero, the update, still under its upgrade lock, reverts the operation platform-jj's rebase-onto-main! answered for its rebase, when that rebase recorded one, so the checkout the release still serving hands its sessions and turns holds again what it held before the update; it prints whether it put the checkout back, which control-release's last-update reports as its restored and unrestored outcomes."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/update] :kind "guarantee" :source "judged"})
 
 (Claim update-reported-after-the-restart
-  "update! starts the update as a kept run whose output file lives under the home's updates/, so it survives the restart of the dashboard that started it; last-update reads the newest kept update through kept-run's outcome — its verdict from that file's lines alone, whether it still runs from the process kept-run recorded for it — and answers an UpdateOutcome — running only while it holds no exit line and the process kept-run records for it still runs; upgraded with the release the upgrade printed live; restored with the previous release and the upgrade's why when it printed REFUSED … restored; unrestored with the previous release and why when it printed FAILED … not restored; refused with why when the run exited before any upgrade started; unknown with why when the file cannot be read, the run's process ended without an exit line, or the run exited after its upgrade started without any of those verdict lines, as when the upgrade throws before printing one — never read as upgraded — or nil when no update is kept."
-  {:evidence "round" :reads [control-release/update! control-release/last-update kept-run/start! kept-run/outcome] :kind "guarantee" :source "judged"})
+  "update! starts the update as a kept run, through platform-kept-run's start!, whose output file lives under the home's updates/, so it survives the restart of the dashboard that started it; last-update reads the newest kept update through kept-run's outcome — its verdict from that file's lines alone, whether it still runs from the process kept-run recorded for it — and answers an UpdateOutcome: running only while it holds no exit line and the process kept-run records for it still runs; upgraded with the release the upgrade printed live; restored with the previous release and the upgrade's why when it printed REFUSED … restored; unrestored with the previous release and why when it printed FAILED … not restored; refused with why when the run exited before any upgrade started; unknown with why when the file cannot be read, the run's process ended without an exit line, or the run exited after its upgrade started without any of those verdict lines, as when the upgrade throws before printing one — never read as upgraded — or nil when no update is kept."
+  {:evidence "round" :owner control-release/control-release :reads [control-release/update! control-release/last-update control-release/UpdateOutcome] :kind "guarantee" :source "judged"})
 
 (Claim one-upgrade-at-a-time
-  "bb nido:core:upgrade and bb nido:core:update each run under the clutch's upgrade lock — the update across its fetch, its rebase and the upgrade it runs as a child — and a second one in the same clutch refuses, naming the process that holds it, without stopping, relinking or rebasing anything."
-  {:evidence "round" :reads [release/with-upgrade-lock nido-core/upgrade nido-core/update] :kind "guarantee" :source "judged"})
+  "bb nido:core:upgrade and bb nido:core:update each run under the clutch's upgrade lock, core-release's with-upgrade-lock — the update across its fetch, its rebase and the upgrade it runs as a child — and a second one in the same clutch refuses, naming the process that holds it, without stopping, relinking or rebasing anything."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/update] :kind "guarantee" :source "judged"})
 
 (Claim landing-rebases-under-the-lock
-  "The landing's step after its push — restart-daemon!, and for a Surface-only landing the reload in place that rebases before it asks — holds the clutch's upgrade lock from before it rebases the mothership's checkout through the nido:core:upgrade it runs as a child, which runs under the hold handed down to it; while another process holds the lock, that step rebases and upgrades nothing and says which process holds it."
-  {:evidence "round" :reads [nido-land/restart-daemon! nido-land/land release/with-upgrade-lock] :kind "guarantee" :source "judged"})
+  "restart-daemon!, the landing's step after its push, and for a Surface-only landing the reload in place that rebases before it asks, holds the clutch's upgrade lock through core-release's with-upgrade-lock from before it rebases the mothership's checkout through the nido:core:upgrade it runs as a child, which runs under the hold handed down to it; while another process holds the lock, that step rebases and upgrades nothing and says which process holds it."
+  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/restart-daemon! nido-land/land] :kind "guarantee" :source "judged"})
 
 (Claim landing-shares-the-rebase
-  "The landing's restart step brings the mothership's checkout onto origin's main through rebase-onto-main!, the same operation the update uses."
-  {:evidence "round" :reads [nido-land/restart-daemon! jj/rebase-onto-main!] :kind "guarantee" :source "judged"})
+  "restart-daemon! brings the mothership's checkout onto origin's main through platform-jj's rebase-onto-main!, the same operation nido:core:update uses."
+  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/restart-daemon!] :kind "guarantee" :source "judged"})
 
 (Claim publish-through-kept-run
-  "publish! starts its landing through kept-run under the label publish, so its kept output, its `publish exited · <code>` line and its survival of the dashboard are what they were."
-  {:evidence "round" :reads [chat/publish! kept-run/start!] :kind "guarantee" :source "judged"})
+  "publish! starts its landing through platform-kept-run's start! under the label publish, so its output is kept, ends with a `publish exited · <code>` line and survives a restart of the dashboard."
+  {:evidence "round" :owner chat/session-change :reads [chat/publish! chat/latest-output] :kind "guarantee" :source "judged"})
 
 (Claim release-reached-through-control
-  "No nido.ui namespace reads core/current, a release's base, or the home's core/ or updates/ directories, or runs nido:core:update; the release's standing and its update reach the dashboard only through control-release; a nido.ui namespace may still call platform-core's nido-source-dir to learn where nido's source checkout is."
-  {:evidence "round" :reads [control-release/control-release surface/ui-server] :kind "guarantee" :source "judged"})
+  "The release's standing and its update reach the dashboard only through control-release's standing, update! and last-update."
+  {:evidence "round" :owner control-release/control-release :reads [control-release/control-release control-release/standing control-release/update! control-release/last-update] :kind "guarantee" :source "judged"})
 
 (Claim release-records-source-not-base
-  "A release records the checkout it was copied from (the .nido-source mark) and, at install, the newest main commit its tree contains as its base [release-knows-its-base]; its name carries the install time, its working-copy commit and, when the checkout knows main@origin, that same main commit — so a release an update installs, its checkout just rebased onto main@origin, is named by main's tip."
-  {:evidence "round" :reads [release/install-release! core/mark-source! nido-core/release-name] :kind "guarantee" :source "judged"})
+  "A release records the checkout it was copied from (the .nido-source mark) and, at install-release!, the newest main commit its tree contains as its base [release-knows-its-base]."
+  {:evidence "round" :owner release/core-release :reads [release/install-release! release/release-source release/release-base] :kind "guarantee" :source "judged"})
+
+(Claim release-records-source-not-base-name
+  "release-name names a release by its install time, its working-copy commit and, when the checkout knows main@origin, that same main commit, so a release an update installs, its checkout just rebased onto main@origin, is named by main's tip."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/release-name] :kind "guarantee" :source "judged"})
 
 (Claim status-names-the-release-only
-  "bb nido:core:status reports the release current points at, the rev release.edn records, whether the core serves, the service status and the memory floor; how a clutch release stands to nido main is derived only by control-release standing [standing-is-derived]."
-  {:evidence "round" :reads [nido-core/status control-release/standing] :kind "guarantee" :source "judged"})
+  "bb nido:core:status reports the release current points at, the rev release.edn records, whether the core serves, the service status and the memory floor, and derives nothing of how a clutch release stands to nido main, which control-release's standing alone derives [standing-is-derived]."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/status] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-only
-  "Two paths bring a nido checkout onto origin main and then upgrade: the landing restart step, for the mothership alone, from the checkout its projects registry names for the nido project; and bb nido:core:update, for the clutch it runs in [update-brings-its-own-checkout-to-main]. A landing touches no other clutch services."
-  {:evidence "round" :reads [nido-land/restart-daemon! nido-core/update] :kind "guarantee" :source "judged"})
+  "The landing's restart step brings onto origin main and upgrades the mothership alone, from the checkout its projects registry names for the nido project, and touches no other clutch's services; the one other path that brings a nido checkout onto origin main and upgrades is bb nido:core:update, for the clutch it runs in [update-brings-its-own-checkout-to-main]."
+  {:evidence "round" :owner nido-land/nido-land :reads [nido-land/restart-daemon!] :kind "guarantee" :source "judged"})
 
 
 (Claim upgrade-restores-or-says-it-could-not
-  "Once upgrade! has stopped the core, every failure leads to the restore — a core that does not serve in time, :start-others! answering why, or an exception from :start!, :rebuild! or :start-others! — and each restore step runs even when one before it threw, except that the previous core is not started when converting the store back failed. It answers {:restored <previous> :why} only when the core then serves as the previous release and :restore-others! answers nil, and otherwise {:unrestored <previous> :why} naming each step that did not come back; nido:core:upgrade prints `core upgrade REFUSED — <why> — restored <previous>` for the one and `core upgrade FAILED — <why> — previous <previous> not restored` for the other, and exits 1 for both."
-  {:evidence "round" :reads [release/upgrade! nido-core/upgrade] :kind "guarantee" :source "judged"})
+  "Once upgrade! has stopped the core, every failure leads to the restore — a core that does not serve in time, :start-others! answering why, or an exception from :start!, :rebuild! or :start-others! — and each restore step runs even when one before it threw, except that the previous core is not started when converting the store back failed; it answers {:restored <previous> :why} only when the core then serves as the previous release and :restore-others! answers nil, and otherwise {:unrestored <previous> :why} naming each step that did not come back."
+  {:evidence "round" :owner release/core-release :reads [release/upgrade!] :kind "guarantee" :source "judged"})
+
+(Claim upgrade-restores-or-says-it-could-not-printed
+  "nido:core:upgrade prints `core upgrade REFUSED — <why> — restored <previous>` for upgrade!'s {:restored …} and `core upgrade FAILED — <why> — previous <previous> not restored` for its {:unrestored …}, and exits 1 for both."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-refuses-before-it-stops
-  "A failure of bb nido:core:upgrade before the core is stopped changes no release, never throws, and leaves current on the release that ran and no service stopped: upgrade! answers one in its own steps — installing the release and a store format with no way back among them — as {:refused <why>}, and the verb answers one in its own steps, before it calls upgrade!, the same way. The verb then prints `core upgrade REFUSED — <why> — restored <previous>`, <previous> being the release current still names, only when the core serves as that release and the intake host and the dashboard serve, and otherwise `core upgrade FAILED — <why> — previous <previous> not restored` naming what does not serve; it exits 1 for both, so an update reads it as restored or unrestored [update-reported-after-the-restart] and puts its checkout back [update-puts-its-checkout-back]."
-  {:evidence "round" :reads [release/upgrade! nido-core/upgrade] :kind "guarantee" :source "judged"})
+  "A failure of upgrade! before it stops the core — in its own steps, installing the release and a store format with no way back among them — changes no release, never throws, leaves current on the release that ran and no service stopped, and is answered as {:refused <why>}."
+  {:evidence "round" :owner release/core-release :reads [release/upgrade!] :kind "guarantee" :source "judged"})
+
+(Claim upgrade-refuses-before-it-stops-verb
+  "bb nido:core:upgrade answers a failure in its own steps, before it calls upgrade!, as upgrade! answers one before it stops the core — changing no release, never throwing, leaving current on the release that ran and no service stopped — and for either prints `core upgrade REFUSED — <why> — restored <previous>`, <previous> being the release current still names, only when the core serves as that release and the intake host and the dashboard serve, and otherwise `core upgrade FAILED — <why> — previous <previous> not restored` naming what does not serve; it exits 1 for both, so an update reads it as restored or unrestored [update-reported-after-the-restart] and puts its checkout back [update-puts-its-checkout-back]."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade] :kind "guarantee" :source "judged"})

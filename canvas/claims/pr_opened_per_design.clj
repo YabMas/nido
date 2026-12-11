@@ -14,8 +14,8 @@
   {:evidence "round" :owner record-workstream :reads [add-ref!] :kind "guarantee" :source "judged"})
 
 (Claim rebuild-reads-published
-  "A workstream whose earlier design's PR is still outstanding, redesigned and rebuilt, reads :pr-opened as current in trail-standing once add-ref! stamps the rebuild's first :github ref carrying a :url and :title and published under the new design."
-  {:evidence "round" :reads [add-ref! trail-standing] :kind "guarantee" :source "judged"})
+  "On a workstream whose earlier design's PR is still outstanding, redesigned and rebuilt, add-ref! stamps the rebuild's first :github ref carrying a :url and :title as published under the new design, so lane-reentry's trail-standing reads :pr-opened as current once it is added."
+  {:evidence "round" :owner record-workstream :reads [add-ref!] :kind "guarantee" :source "judged"})
 
 (Claim per-design-suppression-is-pinned
   "The change lands with tests in the suite bb nido:test runs that pin both sides of the suppression: a :github ref stamped through add-ref! under a design newer than the one an outstanding :pr-opened cites appends a new :pr-opened citing the newer design, and stacked layers stamped under the same design as the outstanding :pr-opened leave exactly one :pr-opened; bb nido:test is green with the change."

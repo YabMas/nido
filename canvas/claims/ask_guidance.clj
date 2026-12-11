@@ -12,29 +12,32 @@
             [canvas.core.executor-claude :refer [hook-decision]]))
 
 (Claim one-asking-source
-  "The ask tool's description, raise_operator_ask's description and the conductor brief's asking
-   lines carry the asking rules as read from resources/asking/ — ask.md, then the core addendum —
-   with no second hand-written copy of that briefing in src/nido/core; a field's description and a
-   refusal's instruction state only that field's own form. report.ask/guidance reads the same
-   ask.md for the ledger path."
-  {:evidence "round" :reads [core-ask-tool brief guidance] :kind "guarantee" :source "judged"})
+  "The ask tool's description carries the asking rules as read from resources/asking/ — ask.md, then the core addendum — with no second hand-written copy of that briefing in src/nido/core; a field's description and a refusal's instruction state only that field's own form."
+  {:evidence "round" :owner core-ask-tool :reads [canvas.core.ask-tool/briefing canvas.core.ask-tool/content] :kind "guarantee" :source "judged"})
 
-(Claim ask-md-edit-seen
-  "A test that changes nothing but ask.md's text sees the change in the ask tool's description, in
-   raise_operator_ask's description and in the conductor brief."
-  {:evidence "round" :reads [core-ask-tool brief] :kind "guarantee" :source "judged"})
+(Claim one-asking-source-in-buffer
+  "raise_operator_ask's description and the conductor brief's asking lines carry the asking rules as read from resources/asking/ — ask.md, then the core addendum — and no hand-written copy of them."
+  {:evidence "round" :owner core-buffer :reads [brief canvas.core.buffer/mcp-server] :kind "guarantee" :source "judged"})
+
+(Claim one-asking-source-ledger
+  "guidance reads the same resources/asking/ask.md for the ledger path."
+  {:evidence "round" :owner canvas.coordinator.report.ask/report-ask :reads [guidance] :kind "guarantee" :source "judged"})
 
 (Claim ask-md-serves-both-paths
-  "ask.md names, for each part of a question (the question, its context, a recommendation, what
-   follows, the options, several questions), the field it is written in on a ledger record and on a
-   core ask, so the same text is correct for both authors; an addendum adds only what its path
-   alone has."
-  {:evidence "round" :reads [guidance core-ask-tool] :kind "guarantee" :source "judged"})
+  "The ask.md guidance names, for each part of a question (the question, its context, a recommendation, what follows, the options, several questions), the field it is written in on a ledger record and on a core ask, so the same text is correct for both authors; an addendum adds only what its path alone has."
+  {:evidence "round" :owner canvas.coordinator.report.ask/report-ask :reads [guidance] :kind "guarantee" :source "judged"})
 
 (Claim recommendation-optional
-  "Neither the ask tool's schema nor raise_operator_ask's requires recommendation, and decide
-   admits an operator ask or a conductor stop without one; explored stays required."
-  {:evidence "round" :reads [core-ask-tool core-buffer decide] :kind "guarantee" :source "judged"})
+  "decide admits an operator ask or a conductor stop without a recommendation, and requires explored."
+  {:evidence "round" :owner core-domain :reads [decide] :kind "guarantee" :source "judged"})
+
+(Claim recommendation-optional-ask-tool
+  "The ask tool's schema does not require recommendation, and requires explored."
+  {:evidence "round" :owner core-ask-tool :reads [core-ask-tool] :kind "guarantee" :source "judged"})
+
+(Claim recommendation-optional-raise
+  "raise_operator_ask's schema does not require recommendation, and requires explored."
+  {:evidence "round" :owner core-buffer :reads [canvas.core.buffer/mcp-server] :kind "guarantee" :source "judged"})
 
 (Claim explored-is-context-only
   "The schemas describe explored as only the context the answer depends on, and say it never tells
@@ -52,10 +55,8 @@
   {:evidence "round" :owner core-domain :reads [ask-problems decide] :kind "guarantee" :source "judged"})
 
 (Claim hook-denies-malformed
-  "hook-decision answers an unanswered ask call whose content has problems under ask-problems with
-   a deny whose reason is those instructions, and defers one with none; the resolved call is
-   allowed as before."
-  {:evidence "round" :reads [hook-decision ask-problems] :kind "guarantee" :source "judged"})
+  "hook-decision answers an unanswered ask call whose content has problems under core-domain's ask-problems with a deny whose reason is those instructions, and defers one with none; the resolved call is allowed."
+  {:evidence "round" :owner canvas.core.executor-claude/executor-claude :reads [hook-decision] :kind "guarantee" :source "judged"})
 
 (Claim conductor-tightens-raised-asks
   "The brief, through the core addendum, tells the conductor that raising a unit's ask means
@@ -66,11 +67,10 @@
   {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim one-question-cap
-  "The question cap the ledger's write contract enforces and the one ask-problems enforces are the
-   cap ask.md states; a test reads it from ask.md and holds both checks to it."
-  {:evidence "round" :reads [validate-event ask-problems] :kind "guarantee" :source "judged"})
+  "The question cap ask-problems enforces is the cap ask.md states."
+  {:evidence "round" :owner core-domain :reads [ask-problems] :kind "guarantee" :source "judged"})
 
-(Claim suite-green-for-asks
-  "bb nido:test is green on the change, with the tests and fixtures that carry asks brought to the
-   new schemas and form."
-  {:evidence "round" :reads [core-ask-tool decide hook-decision brief] :kind "guarantee" :source "judged"})
+(Claim one-question-cap-ledger
+  "The question cap the ledger's write contract enforces in validate-event is the cap ask.md states."
+  {:evidence "round" :owner canvas.coordinator.report/coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
+

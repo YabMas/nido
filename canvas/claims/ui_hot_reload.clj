@@ -18,8 +18,8 @@
   {:evidence "round" :owner land/nido-land :reads [land/gate! land/nido-land] :kind "guarantee" :source "judged"})
 
 (Claim surface-landing-runs-reaching-tests
-  "For a Surface-only landing the gate runs exactly the test namespaces, in the bb suite and the JVM suite alike, whose transitive requires at the landed tip reach a Surface namespace; for every other landing it runs the whole of both suites, as today."
-  {:evidence "round" :reads [land/gate! nido-test/run] :kind "guarantee" :source "judged"})
+  "For a Surface-only landing gate! runs exactly the test namespaces, in the bb suite and the JVM suite alike, whose transitive requires at the landed tip reach a Surface namespace; for every other landing it runs the whole of both suites."
+  {:evidence "round" :owner land/nido-land :reads [land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim surface-landing-reloads-in-place
   "After a pushed Surface-only landing, land rebases the root checkout onto origin's main — undone on failure, conflict or a checkout without the landing, as today — and asks the running dashboard, over its loopback HTTP, to reload the seed namespaces design-footprint answers for the arc. When the dashboard confirms, no core upgrade runs and the core, the intake host and the dashboard keep their pids; land prints one `land · ` line saying the dashboard reloaded and the core was not upgraded. A landing not Surface-only runs the rebase and the core upgrade exactly as today."

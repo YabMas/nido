@@ -28,5 +28,9 @@
   {:evidence "round" :owner coordinator-control :reads [clear-breaker! resume-trigger!] :kind "guarantee" :source "judged"})
 
 (Claim a-pause-shows-its-resume
-  "The dashboard's ops panel shows each open breaker's reason, offers clear only for a tripped one and resume only for a paused one. The TUI's ops overlay offers the same two levers: its clear picker (c) lists only tripped triggers and its resume picker (r) only paused ones, each with its reason — for a pause, the note its person left."
-  {:evidence "round" :reads [ui-views ui-tui] :kind "guarantee" :source "judged"})
+  "The dashboard's ops panel shows each open breaker's reason, offers clear only for a tripped one and resume only for a paused one."
+  {:evidence "round" :owner ui-views :reads [canvas.ui.surface/ops-panel-fragment] :kind "guarantee" :source "judged"})
+
+(Claim a-pause-shows-its-resume-in-the-tui
+  "The TUI's ops overlay offers the same two levers: its clear picker (c) lists only tripped triggers and its resume picker (r) only paused ones, each with its reason — for a pause, the note its person left."
+  {:evidence "round" :owner ui-tui :reads [ui-tui] :kind "guarantee" :source "judged"})

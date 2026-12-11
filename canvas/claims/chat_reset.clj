@@ -24,8 +24,8 @@
   {:evidence "round" :owner session-chat :reads [session-chat] :kind "guarantee" :source "judged"})
 
 (Claim every-panel-answers-reset
-  "A POST reset under a host's prefix is answered by the host for every conversation it serves, through session-chat's reset; side-chat and catalog-chat answer none of the panel's five requests — stream, send, cancel, reset, permission — themselves."
-  {:evidence "round" :reads [handle! ui-side-chat ui-catalog-chat] :kind "guarantee" :source "judged"})
+  "The host answers every one of a chat panel's five requests under its prefix — stream, send, cancel, reset, permission — for every conversation it serves, a POST reset through session-chat's reset."
+  {:evidence "round" :owner ui-chat-host :reads [handle!] :kind "guarantee" :source "judged"})
 
 (Claim stream-follows-a-shrinking-transcript
   "When a transcript has fewer items than the one a stream last sent, the stream re-renders the whole log, status row and busy signal; otherwise it patches only what changed at each position. So every open panel on a reset conversation shows an empty log without reloading."

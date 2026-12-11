@@ -11,8 +11,8 @@
             [canvas.core.buffer :refer [core-buffer brief]]))
 
 (Claim plan-steps-walkable
-  "docs/reference/qa-brief.md and the :plan-qa direction each say that every step of a recorded QA plan, and everything its Before you start asks for, must be something the walk can do in the session's own running web app; that no Student App runs against a session's local backend, so no step or precondition may need the Student App; and that a check which would is left out of the plan. Naming a visual the web app draws after the Student App is not needing it."
-  {:evidence "round" :reads [brief coordinator-report] :kind "guarantee" :source "judged"})
+  "The :plan-qa direction the brief gives says, as docs/reference/qa-brief.md does, that every step of a recorded QA plan, and everything its Before you start asks for, must be something the walk can do in the session's own running web app; that no Student App runs against a session's local backend, so no step or precondition may need the Student App; and that a check which would is left out of the plan. Naming a visual the web app draws after the Student App is not needing it."
+  {:evidence "round" :owner core-buffer :reads [core-buffer brief] :kind "guarantee" :source "judged"})
 
 (Claim walk-replans-unwalkable
   "The :walk-qa direction says that a step of the plan which needs the Student App is not walked and recorded :blocked: the unit first records a newer :qa-plan citing the same design without that step, and walks that plan."

@@ -18,8 +18,12 @@
   {:evidence "round" :owner report/coordinator-report :reads [report/blocker-questions] :kind "guarantee" :source "judged"})
 
 (Claim blocker-asks-one-question
-  "The :answer-blocker kind yields an Ask of one question per question of the owed blocker (blocker-questions). A one-question blocker's Ask is as before, its options carrying their own gate actions. A multi-question blocker's options carry no action, and its Ask's :submit is the gate's :answer-questions action, which gate-actions offers exactly when the owed blocker holds :questions; on that gate gate-actions offers no :reply action, Reply or Answer, so an answer given on the card is recorded per question."
-  {:evidence "test" :reads [ask/ask work/gate-actions] :kind "guarantee" :source "judged"})
+  "The :answer-blocker kind yields an Ask of one question per question of the owed blocker; a one-question blocker's Ask has options carrying their own gate actions, and a multi-question blocker's options carry no action, its Ask's :submit being the gate's :answer-questions action."
+  {:evidence "test" :owner ask/report-ask :reads [ask/ask ask/Ask] :kind "guarantee" :source "judged"})
+
+(Claim blocker-asks-one-question-actions
+  "gate-actions offers :answer-questions exactly when the owed blocker holds :questions, and on that gate offers no :reply action, Reply or Answer, so an answer given on the card is recorded per question."
+  {:evidence "test" :owner work/coordinator-work :reads [work/gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim card-answers-each-question
   "In submit mode the card offers each question its options as toggles and, for a question without options, a words field, each held under the card's signal by question index, and its submit posts every index in order, a blank for a question left unanswered."

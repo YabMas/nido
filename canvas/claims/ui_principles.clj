@@ -26,8 +26,16 @@
   {:evidence "test" :owner coordinator-work :reads [gates workstream] :kind "guarantee" :source "judged"})
 
 (Claim stage-list-marks-waiting
-  "pipeline/arc takes :awaiting, the stage the person is awaited on, beside :active, and in place of :active? gives a facet one :now value: :awaiting on the stage :awaiting names, otherwise :running on the stage :active names. work/workstream says the person is awaited where and exactly while [needs-you-list-is-the-activity] says the arc does, and passes :active only while the row's activity answers :live. arc-row dispatches on :now: :awaiting draws a mark of its own in the --needs colour, titled with the category the person is needed in, in needs-words; :running draws the running mark; a facet without :now draws its state's glyph."
-  {:evidence "test" :reads [arc stage-active workstream workstream-pane] :kind "guarantee" :source "judged"})
+  "arc takes :awaiting, the stage the person is awaited on, beside :active, and in place of :active? gives a facet one :now value: :awaiting on the stage :awaiting names, otherwise :running on the stage :active names."
+  {:evidence "test" :owner canvas.coordinator.lane.drive/lane-pipeline :reads [arc stage-active] :kind "guarantee" :source "judged"})
+
+(Claim stage-list-marks-waiting-awaited-while-live
+  "workstream says the person is awaited where and exactly while [needs-you-list-is-the-activity] says the arc does, and passes :active only while the row's activity answers :live."
+  {:evidence "test" :owner coordinator-work :reads [workstream] :kind "guarantee" :source "judged"})
+
+(Claim stage-list-marks-waiting-drawn
+  "The pane's stage list dispatches each facet on :now: :awaiting draws a mark of its own in the --needs colour, titled with the category the person is needed in, in needs-words; :running draws the running mark; a facet without :now draws its state's glyph."
+  {:evidence "test" :owner ui-views :reads [workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim no-restated-lines
   "workstream-pane renders no position line (next · … — waiting on …) and no board band word, and text wsv/doing-label produces appears in it only in the marks state-mark draws and beside the stage-list row whose :now is :running. Its Status heading carries the position label and the same state mark a Workstreams board row shows. A Workstreams board row renders its position and its activity's state mark [one-mark], with the next move, who owes it and what runs only in titles; a merge phase alone keeps its words. The position labels for a baseline or design not yet verified or decided read \"Baseline written\" and \"Design written\", and an unverified baseline card is not drawn as an error."

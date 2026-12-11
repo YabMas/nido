@@ -28,8 +28,12 @@
   {:evidence "test" :owner core-provision :reads [session-name] :kind "guarantee" :source "judged"})
 
 (Claim refusal-is-a-typed-outcome
-  "The provision verb reports a :not-owned refusal from any of its calls as {:error … :refused :not-owned}. core-provision records it as outcome :refused for a :destroyed attempt and as an ordinary :failed outcome with its detail for any other attempt; decide accepts :refused only for a :destroyed attempt, and evolve folds it to session :status :refused keeping :cwd and the reason in :detail — never :destroyed."
-  {:evidence "test" :reads [outcome-command decide] :kind "guarantee" :source "judged"})
+  "core-provision reads a :not-owned refusal the provision verb reports from any of its calls, as {:error … :refused :not-owned}, and records it as outcome :refused for a :destroyed attempt and as an ordinary :failed outcome with its detail for any other attempt."
+  {:evidence "test" :owner core-provision :reads [canvas.core.provision/parse-result outcome-command] :kind "guarantee" :source "judged"})
+
+(Claim refusal-is-a-typed-outcome-folded
+  "decide accepts outcome :refused only for a :destroyed attempt, and evolve folds it to session :status :refused keeping :cwd and the reason in :detail — never :destroyed."
+  {:evidence "test" :owner core-domain :reads [decide canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
 
 (Claim refused-is-terminal
   "sessions-owed never offers a want for a unit whose session is :refused, so a refused destroy is attempted once and never again by the core."
@@ -43,6 +47,3 @@
   "decide :open-unit refuses a command carrying :session-cwd; a unit's session cwd is set only by a :done :up outcome. Units already folded from an adopted :session-cwd keep it."
   {:evidence "test" :owner core-domain :reads [decide] :kind "guarantee" :source "judged"})
 
-(Claim verification-owed
-  "The build lands with tests that run destroy! through the provision verb's :want destroyed against a temp source-checkout layout (:path the project directory, a directory holding .jj/repo or .git, a path outside the worktrees dir) and find it present and the call refused; that destroy a jj-workspace worktree under the worktrees dir and find it removed; and that show :open-unit with :session-cwd refused — and with bb nido:test and bb nido:design:check passing."
-  {:evidence "test" :reads [destroy! decide] :kind "guarantee" :source "judged"})

@@ -12,12 +12,12 @@
             [canvas.ui.side-chat :refer [ui-side-chat]]))
 
 (Claim ui-may-start-workstreams
-  "The UI specialist's instructions permit it to start a workstream with nido:workstream:start when the person asks for one, under a session name of its choosing that no session has, and no longer tell it only to write a brief for the person to start; they still forbid it changing existing workstreams, tickets, sessions, triggers or breakers, posting to Slack, Notion or GitHub, pushing, moving main and landing."
-  {:evidence "round" :reads [ui-side-chat start] :kind "guarantee" :source "judged"})
+  "The UI specialist's instructions permit it to start a workstream with nido:workstream:start when the person asks for one, under a session name of its choosing that no session has, rather than only writing a brief for the person to start, and forbid it changing existing workstreams, tickets, sessions, triggers or breakers, posting to Slack, Notion or GitHub, pushing, moving main and landing."
+  {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim ui-verbs-run-for-the-clutch
   "The UI specialist's instructions, rendered at each of its agent starts, give the one command through which it runs nido's verbs: the shell-env of the dashboard clutch's child-env, then `bb --config '<nido-source-dir>/bb.edn'` — the clutch the operator's briefing names and the bb.edn its directory links — so a verb it runs acts in the dashboard's clutch on nido's live source, never through its worktree's own bb.edn."
-  {:evidence "round" :reads [ui-side-chat child-env] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim ui-reach-tested
   "nido.ui tests assert that the UI specialist's instructions permit starting a workstream through the clutch command and name the read verbs; bb nido:test passes with them."

@@ -10,8 +10,8 @@
             [canvas.ui.side-chat :refer [ui-side-chat panel handle!]]))
 
 (Claim ui-offered-only-where-nido-lands
-  "The roles the side-chat panel offers at a place include UI specialist only when the clutch the dashboard serves lands nido: clutch/current answers a clutch whose :mothership? is true, or the legacy home. Where it answers any other clutch, or refuses, the panel offers no UI specialist — beside New chat or in the empty panel's composer. Operator is offered everywhere, and Explorer exactly where a place shows one project, in every clutch."
-  {:evidence "round" :reads [ui-side-chat panel current] :kind "guarantee" :source "judged"})
+  "The roles the side-chat panel offers at a place include UI specialist only when the clutch the dashboard serves lands nido — clutch/current answers a clutch whose :mothership? is true, or the legacy home — and where it answers any other clutch, or refuses, the panel offers no UI specialist, beside New chat or in the empty panel's composer; Operator is offered everywhere, and Explorer exactly where a place shows one project, in every clutch."
+  {:evidence "round" :owner ui-side-chat :reads [panel] :kind "guarantee" :source "judged"})
 
 (Claim a-start-takes-only-an-offered-role
   "Every start reads its role one way, on New chat (/_chat/new) and on the empty panel's first message (/_chat/new/send) alike: ?role= when the request carries it, else the posted choice, else none, which is the operator. A request the start paths already turn away — a first message with neither words nor staged images, or a body the panel's decoder refuses — starts nothing, as today. Any other start appends a started entry in its role exactly when the role is among those the panel offers at the anchor it starts at, and starts nothing otherwise. So UI specialist starts where nido lands, Operator (or no role) starts in every clutch, and Explorer starts where a place shows one project. A role=ui posted where UI specialist is not offered, or an Explorer where no one project is shown, starts nothing."

@@ -17,12 +17,20 @@
             [canvas.ui.surface :refer [arc-mark ui-components-state]]))
 
 (Claim qa-records-are-checked
-  "A QA plan and a QA walk are registered record kinds, parsed at the append: a :product plan carries at least one step, a :none plan carries its reason, step ids are unique in a plan, and a walk is refused unless the plan it cites is a :product plan and the walk gives exactly one result for every step id of it, each result naming at least one screenshot digest; a result is :pass or a failing one — :fail, or :blocked for a step the walk could not carry out, which everything reading the walk counts as not passed. A screenshot is kept with `bb nido:workstream:screenshot:add`, which keeps a file's bytes through core-images' put! under the nido home's QA screenshot root, `qa/screenshots/`, and prints their digest. Whether those bytes are kept is checked by the task layer, which may reach core-images, not by the ledger: `bb nido:workstream:entry:add` refuses, before it appends, a walk naming a digest core-images' fetch finds nothing kept for under that root."
-  {:evidence "round" :reads [coordinator-report record-workstream entry-add* screenshot-add*] :kind "guarantee" :source "judged"})
+  "A QA plan and a QA walk are registered record kinds, parsed at the append: a :product plan carries at least one step, a :none plan carries its reason, step ids are unique in a plan, and a walk is refused unless the plan it cites is a :product plan and the walk gives exactly one result for every step id of it, each result naming at least one screenshot digest; a result is :pass or a failing one — :fail, or :blocked for a step the walk could not carry out, which everything reading the walk counts as not passed."
+  {:evidence "round" :owner coordinator-report :reads [coordinator-report canvas.coordinator.report/parse-event canvas.coordinator.report/EntryKind] :kind "guarantee" :source "judged"})
+
+(Claim qa-records-are-checked-screenshots
+  "`bb nido:workstream:screenshot:add` keeps a file's bytes through core-images' put! under the nido home's QA screenshot root, `qa/screenshots/`, and prints their digest."
+  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [canvas.tasks.nido-workstream/nido-workstream screenshot-add*] :kind "guarantee" :source "judged"})
+
+(Claim qa-records-are-checked-digest
+  "Whether a walk's screenshots are kept is checked by the task layer, not by the ledger: `bb nido:workstream:entry:add` refuses, before it appends, a walk naming a digest core-images' fetch finds nothing kept for under the QA screenshot root."
+  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [canvas.tasks.nido-workstream/nido-workstream entry-add*] :kind "guarantee" :source "judged"})
 
 (Claim qa-is-readable
-  "QA plans and walks are appended through the existing `bb nido:workstream:entry:add` verb, and `bb nido:workstream:show` prints, for any workstream and whichever entry is newest, its QA reading, whether its change is product-facing — :product or :none from the plan that reading stands on, or `unclassified` where no plan cites the governing design — and that plan's sections and steps."
-  {:evidence "round" :reads [show* record-standing] :kind "guarantee" :source "judged"})
+  "QA plans and walks are appended through `bb nido:workstream:entry:add`, and `bb nido:workstream:show` prints, for any workstream and whichever entry is newest, its QA reading, whether its change is product-facing — :product or :none from the plan that reading stands on, or `unclassified` where no plan cites the governing design — and that plan's sections and steps."
+  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [canvas.tasks.nido-workstream/nido-workstream show* entry-add*] :kind "guarantee" :source "judged"})
 
 (Claim qa-declared-per-project
   "A project takes on the QA stage only by a :qa declaration on its registry entry, read through one platform-project accessor that refuses an unrecognised value by name; every workstream of a project without one reads :off."
@@ -33,8 +41,12 @@
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline of] :kind "guarantee" :source "judged"})
 
 (Claim qa-stage-drawn-or-greyed
-  "The spine is intent, baseline, design, implementation, qa. Which stage a record is grouped in is its kind's, apart from the spine stage of the next action that writes it: :qa-walk entries belong to :qa and :qa-plan entries to :design, whichever action wrote the plan. A workstream whose QA reads :off or :not-applicable draws :qa in a sixth state, :off, whose greyed mark and words arc-mark and ui-state-marks give — never :skipped or :ahead, and never a colour arc-row chooses itself; every other workstream draws :qa by the arc's existing rule from its position's stage, as every spine stage is drawn."
-  {:evidence "round" :reads [arc ui-components-state arc-mark] :kind "guarantee" :source "judged"})
+  "The spine is intent, baseline, design, implementation, qa. Which stage a record is grouped in is its kind's, apart from the spine stage of the next action that writes it: :qa-walk entries belong to :qa and :qa-plan entries to :design, whichever action wrote the plan. A workstream whose QA reads :off or :not-applicable has :qa in a sixth state, :off — never :skipped or :ahead; every other workstream has :qa by the arc's existing rule from its position's stage, as every spine stage is."
+  {:evidence "round" :owner lane-pipeline :reads [lane-pipeline arc canvas.coordinator.lane.drive/stage-of] :kind "guarantee" :source "judged"})
+
+(Claim qa-stage-drawn-or-greyed-mark
+  "arc-mark gives the :off stage state its greyed mark and words, and an arc row draws every stage state by arc-mark, never in a colour it chooses itself."
+  {:evidence "round" :owner ui-components-state :reads [ui-components-state arc-mark] :kind "guarantee" :source "judged"})
 
 (Claim conductor-told-qa
   "The conductor learns what is owed from the pipeline's next-action stage, worded per stage, including :walk-qa and :address-qa; both its standing rule and its :review-implementation direction say a workstream is a release candidate once the implementation review converges and its QA passes or does not apply, and neither calls a converged review a release candidate by itself."

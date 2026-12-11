@@ -14,12 +14,16 @@
             [canvas.session.lifecycle :refer [session-lifecycle]]))
 
 (Claim jvm-absent-until-first-byte
-  "When a project's :process service declares :on-demand, a cold runtime start starts every other declared service and the front, and no JVM. The JVM is started only when a client sends at least one byte to the front's nREPL or app port. A connection that is opened and closed with nothing sent starts nothing."
-  {:evidence "round" :reads [session-service session-engine] :kind "guarantee" :source "judged"})
+  "When a project's :process service declares :on-demand, a cold runtime start starts every other declared service and the front, and no JVM; the JVM is started only when a client sends at least one byte to the front's nREPL or app port, and a connection opened and closed with nothing sent starts nothing."
+  {:evidence "round" :owner session-engine :reads [canvas.session.provisioning/start-session!] :kind "guarantee" :source "judged"})
 
 (Claim front-ports-are-the-sessions
-  "For an on-demand runtime, the registry entries, the session context and the briefing name the front's nREPL and app ports. Those ports are allocated before the runtime starts and are stable for its life, whether or not the JVM runs, so session-live? reads the session as up while the front answers. The JVM's own nREPL port and the app's bound port are inner ports and are named to no agent."
-  {:evidence "round" :reads [session-state session-launcher] :kind "guarantee" :source "judged"})
+  "For an on-demand runtime, the registry entries name the front's nREPL and app ports, allocated before the runtime starts and stable for its life whether or not the JVM runs, so session-live? reads the session as up while the front answers."
+  {:evidence "round" :owner session-state :reads [canvas.session.state/RegistryEntry canvas.session.state/session-live?] :kind "guarantee" :source "judged"})
+
+(Claim front-ports-are-the-sessions-briefing
+  "For an on-demand runtime, the session context and the briefing name the front's nREPL and app ports, and never the JVM's own nREPL port or the app's bound port, which are inner ports named to no agent."
+  {:evidence "round" :owner session-launcher :reads [canvas.session.briefing/session-briefing canvas.session.briefing/live-services-prompt] :kind "guarantee" :source "judged"})
 
 (Claim first-call-waits-and-runs
   "Bytes a client sends while the JVM is absent or starting are held and relayed in order once the inner port answers, after the app start form for the app port, and the replies are relayed back unchanged. So the client speaks the protocol it would speak to the JVM directly, and needs no step of its own whenever the JVM is ready within the client read timeout. A client that gives up first sees its call fail, the start goes on, and its retry is relayed like any call."
@@ -30,8 +34,8 @@
   {:evidence "round" :owner session-engine :reads [session-engine] :kind "guarantee" :source "judged"})
 
 (Claim idle-stop-preserves-session
-  "The front stops the JVM (the app's stop form, then the process) once no byte has passed through its nREPL port for the declared idle period AND no connection through either front port is open. It stops nothing else. The runtime, its registry entries and front, its database claim, test database, config file, worktree and session home all stay, and the next byte starts the JVM again."
-  {:evidence "round" :reads [session-engine session-lifecycle] :kind "guarantee" :source "judged"})
+  "The front stops the JVM (the app's stop form, then the process) once no byte has passed through its nREPL port for the declared idle period AND no connection through either front port is open, and stops nothing else: the runtime, its registry entries and front, its database claim, test database, config file, worktree and session home all stay, and the next byte starts the JVM again."
+  {:evidence "round" :owner session-engine :reads [session-engine] :kind "guarantee" :source "judged"})
 
 (Claim idle-period-declared
   "The idle period is declared with :on-demand on the project's :process service in session.edn (brian declares 30 minutes). A :process service with no :on-demand starts its JVM in the runtime start, as before."
@@ -46,8 +50,12 @@
   {:evidence "round" :owner session-lifecycle :reads [session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim fleet-counts-running-jvm
-  "An on-demand runtime's registry entries carry the JVM's pid while it runs and none while it does not, so the fleet charges a session's memory only while its JVM runs."
-  {:evidence "round" :reads [session-fleet session-state] :kind "guarantee" :source "judged"})
+  "An on-demand runtime's registry entries carry the JVM's pid while it runs and none while it does not."
+  {:evidence "round" :owner session-state :reads [canvas.session.state/RegistryEntry canvas.session.state/update-runtime-entries!] :kind "guarantee" :source "judged"})
+
+(Claim fleet-counts-running-jvm-charge
+  "The fleet charges an on-demand session's memory only while its registry entries carry a JVM pid, so only while its JVM runs."
+  {:evidence "round" :owner session-fleet :reads [canvas.session.fleet/snapshot canvas.session.fleet/totals] :kind "guarantee" :source "judged"})
 
 (Claim front-ends-with-runtime
   "Every stop of an on-demand runtime (down, restart, reset, destroy, or a held unit's session) stops its JVM, if one runs, and its front. A front whose runtime record is gone exits, so no front outlives its runtime."

@@ -18,8 +18,12 @@
   {:evidence "round" :owner report-model :reads [report-model] :kind "guarantee" :source "judged"})
 
 (Claim arc-goes-baseline-to-design
-  "The arc owes no :verify-baseline stage. Where the arc placed a workstream at :baselined or :baseline-verified, it now places it at :baselined owing :design. Every position that outranks those is placed as before: holds, blockers, closure, triage, retractions and re-entries. A goal amendment's owed chain is :rebaseline, then :design, then :decide-design, each while still owed. of-baseline still says whether a survey's goal stands and whether a review found it sufficient, and nothing on the arc routes on the second."
-  {:evidence "round" :reads [next-action amendment-owed of-baseline] :kind "guarantee" :source "judged"})
+  "The arc owes no :verify-baseline stage: a workstream whose survey stands is placed at :baselined owing :design, every position that outranks that — holds, blockers, closure, triage, retractions and re-entries — is placed as it outranks it, a goal amendment's owed chain is :rebaseline, then :design, then :decide-design, each while still owed, and nothing on the arc routes on whether a review found a survey sufficient."
+  {:evidence "round" :owner canvas.coordinator.lane.drive/lane-pipeline :reads [next-action amendment-owed] :kind "guarantee" :source "judged"})
+
+(Claim arc-goes-baseline-to-design-of-baseline
+  "of-baseline says whether a survey's goal stands and whether a review found it sufficient."
+  {:evidence "round" :owner canvas.coordinator.record.standing/record-standing :reads [of-baseline] :kind "guarantee" :source "judged"})
 
 (Claim acceptance-evidence-recorded
   "The landing carries the change's evidence. bb nido:test holds tests for premises-are-derived, premise-not-gated, judge-checks-only-premises, refuted-premise-narrows-resurvey, clearance-needs-confirmed-premises and arc-goes-baseline-to-design. An after-probe re-judges the frozen rounds of premise-verified-vs-unverified-1 under the new prompt. Its probe id, prompt sizes, rounds and conclusion, beside the before-probe's and the nido:review:replay, nido:review:trend and nido:review:prompts readings, are recorded in the ledger and the landing's description. bb nido:test is green and bb nido:land:check passes at the landed revision."

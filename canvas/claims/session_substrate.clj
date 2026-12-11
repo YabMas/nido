@@ -16,5 +16,5 @@
   {:evidence "round" :owner coordinator-agent :reads [launch!] :kind "guarantee" :source "judged"})
 
 (Claim hooks-record-never-decide
-  "nido's session event hooks — the hook command that appends to a session's event log, not the commit gate the launch baseline installs beside them — only record what the session reported, add the supervisor briefing as context at session start, and always let the session proceed, including when recording fails; they make no decision about a session."
-  {:evidence "round" :reads [nido-session-hook record-session-events] :kind "guarantee" :source "judged"})
+  "nido's session event hook — the hook command that appends to a session's event log, not the commit gate the launch baseline installs beside it — only records what the session reported and adds the supervisor briefing as context at session start, always lets the session proceed, including when recording fails, and makes no decision about a session."
+  {:evidence "round" :owner nido-session-hook :reads [canvas.tasks.nido-session-hook/hook* canvas.tasks.nido-session-hook/hook-cmd] :kind "guarantee" :source "judged"})

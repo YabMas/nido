@@ -11,29 +11,33 @@
             [canvas.ui.surface :refer [ui-catalog ui-components-chat ui-server ui-views]]))
 
 (Claim one-toggle-rides-the-edge
-  "A side panel is opened and closed by one toggle, the first thing in its bar, at the panel's top-left. Closed, the panel shows that toggle and nothing else, so the toggle sits at the panel's left edge open or closed and moves with it. No other on-page control opens or closes it."
-  {:evidence "round" :reads [ui-components-chat ui-catalog ui-views ui-side-chat] :kind "guarantee" :source "judged"})
+  "A side panel is opened and closed by one toggle, the first thing in its bar at the panel's top-left; closed, the panel shows that toggle and nothing else, so the toggle sits at the panel's left edge open or closed and moves with it, and no other on-page control opens or closes it."
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim one-way-to-serve-a-panel
-  "Keeping a chat panel live — its stream, a send, a stop, a permission answer — is the chat host's alone. The catalog's chat and the dashboard's chat each name a host for their conversation and answer nothing of those four themselves."
-  {:evidence "round" :reads [ui-chat-host ui-catalog-chat ui-side-chat] :kind "guarantee" :source "judged"})
+  "Keeping a chat panel live — its stream, a send, a stop, a permission answer — is ui-chat-host's alone: the catalog's chat and the dashboard's chat each name a host for their conversation and answer none of those four themselves."
+  {:evidence "round" :owner ui-chat-host :reads [ui-chat-host canvas.ui.chat-host/host canvas.ui.chat-host/handle!] :kind "guarantee" :source "judged"})
 
 (Claim chat-on-every-shell-page
-  "Every page the server draws through the shell with the dashboard's context, other than the component catalog — Needs, Workstreams with or without a workstream selected, Operations and its subpages, Development, and the Domain, Functionality and Structure slices — carries the dashboard chat's side panel, which the server puts into that context. The catalog carries its own chat and not the dashboard's."
-  {:evidence "round" :reads [ui-views ui-server ui-side-chat] :kind "guarantee" :source "judged"})
+  "Every page ui-server draws through the shell with the dashboard's context, other than the component catalog — Needs, Workstreams with or without a workstream selected, Operations and its subpages, Development, and the Domain, Functionality and Structure slices — carries the dashboard chat's side panel, which ui-server puts into that context; the catalog carries its own chat and not the dashboard's."
+  {:evidence "round" :owner ui-server :reads [ui-server canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim message-names-its-page
   "Every message the dashboard chat sends carries a reference naming the title and path of the page it was sent from, which the agent reads with the message."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim open-follows-the-person
-  "Whether the dashboard chat is open is written to a cookie whenever it changes, and the server renders the next page open or closed from that cookie, so the panel is already in that state when the page loads."
-  {:evidence "round" :reads [ui-side-chat ui-server] :kind "guarantee" :source "judged"})
+  "Whether the dashboard chat is open is written to a cookie whenever it changes, and open? reads that cookie for the next page the server renders, so the panel is already open or closed as the person left it when the page loads."
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/handle! canvas.ui.side-chat/open? canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim operator-not-editor
-  "The dashboard chat's agent is told it operates nido through nido's own bb verbs: it reads freely, takes an action that changes something when the person asked for that action, proposes one of its own and waits rather than taking it, and does not edit nido's code. Like every chat, it is denied pushing and landing."
-  {:evidence "round" :reads [ui-side-chat session-chat] :kind "guarantee" :source "judged"})
+  "The dashboard chat's agent is told it operates nido through nido's own bb verbs: it reads freely, takes an action that changes something when the person asked for that action, proposes one of its own and waits rather than taking it, and does not edit nido's code."
+  {:evidence "round" :owner ui-side-chat :reads [ui-side-chat canvas.ui.side-chat/write-operator!] :kind "guarantee" :source "judged"})
+
+(Claim operator-not-editor-no-push-or-land
+  "Every chat session-chat runs is denied pushing and landing."
+  {:evidence "round" :owner session-chat :reads [session-chat] :kind "guarantee" :source "judged"})
 
 (Claim one-design-conversation
-  "The catalog talks to one conversation, in nido's catalog-design session, whose agent is told to edit nido's dashboard code and that a finished turn refreshes the preview it is looking at."
-  {:evidence "round" :reads [ui-catalog-chat session-chat] :kind "guarantee" :source "judged"})
+  "The catalog chat talks to one conversation, in nido's catalog-design session, whose agent is told to edit nido's dashboard code and that a finished turn refreshes the preview it is looking at."
+  {:evidence "round" :owner ui-catalog-chat :reads [ui-catalog-chat canvas.ui.catalog-chat/handle!] :kind "guarantee" :source "judged"})

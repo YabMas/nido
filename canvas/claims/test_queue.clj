@@ -24,8 +24,8 @@
   {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/platform-test-slot] :kind "guarantee" :source "judged"})
 
 (Claim slot-apart-from-admission
-  "platform-test-slot and platform-admission share no record, directory, lock, environment variable or code path, and neither requires the other: a suite waiting for the slot appears in neither admission's leases nor its waiters, and no admission start waits on the slot."
-  {:evidence "round" :reads [test-slot/platform-test-slot admission/platform-admission] :kind "guarantee" :source "judged"})
+  "platform-test-slot shares no record, directory, lock, environment variable or code path with platform-admission: a suite waiting for the slot appears in neither admission's leases nor its waiters, and no admission start waits on the slot."
+  {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/platform-test-slot test-slot/with-slot test-slot/SlotHold] :kind "guarantee" :source "judged"})
 
 (Claim slot-ends-with-its-process
   "A hold or a wait lasts exactly as long as its process holds the OS file lock on its record: any reader that can take that lock removes the record, so a holder killed mid-run — SIGKILL included — frees the slot for the next waiter with no timeout, sweep or cleanup step."
@@ -52,8 +52,12 @@
   {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim suite-children-isolated-from-slot
-  "Every child a nido suite run starts runs in the whole environment isolated-env answers for it — the environment it would otherwise start with, less NIDO_TEST_SLOT_LEASE and with NIDO_TEST_SLOT_ROOT naming a slot directory inside its own machine directory — so nothing a test runs — a suite, a hold, a wait — reaches the machine's slot or the run's own hold."
-  {:evidence "round" :reads [nido-test/nido-test test-slot/isolated-env] :kind "guarantee" :source "judged"})
+  "Every child a nido suite run starts runs in the whole environment platform-test-slot's isolated-env answers for it, so nothing a test runs — a suite, a hold, a wait — reaches the machine's slot or the run's own hold."
+  {:evidence "round" :owner nido-test/nido-test :reads [nido-test/nido-test nido-test/run] :kind "guarantee" :source "judged"})
+
+(Claim suite-children-isolated-from-slot-env-shape
+  "isolated-env answers, for a child, the environment it would otherwise start with, less NIDO_TEST_SLOT_LEASE and with NIDO_TEST_SLOT_ROOT naming a slot directory inside its own machine directory."
+  {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/isolated-env] :kind "guarantee" :source "judged"})
 
 (Claim test-gate-env-unchanged
   "This change leaves test-gate-env — the admission gate directory and declared reading the runner gives each suite child — as it is; the slot reaches each child through isolated-env beside it, never through test-gate-env."
@@ -67,14 +71,7 @@
   "gate! takes the slot after its mothership check and before it fetches, prints `land · queued for the test slot …` while it waits, and holds it until origin has answered its push or it refuses, releasing it before the landing is recorded and the services are put onto it; its inner bb nido:test runs with hold-env's environment, so it runs under that hold and never waits on it. No other bb nido:land on the machine pushes main between a landing's fetch and its push."
   {:evidence "round" :owner nido-land/nido-land :reads [nido-land/nido-land nido-land/gate!] :kind "guarantee" :source "judged"})
 
-(Claim local-ci-through-test-verb
-  "The /local-ci skill, which lives in nido's tree at .claude/skills/local-ci/SKILL.md, starts brian's full CI from the session home with `nido test` instead of `bb nido:run … ci`, so the slot is held for the whole Docker CI run; brian's registry entry declares :test-command {:project-command :ci}, its existing :ci project-command; the skill edit lands with this change through `bb nido:land`; and the change edits nothing in brian's main checkout."
-  {:evidence "round" :reads [nido-test/nido-test project/test-command] :kind "guarantee" :source "judged"})
-
 (Claim briefing-names-the-verb
   "Every session's briefing, as render-context writes it, carries one line telling its agent to run a full test suite through nido's test verb — `nido test`, or `nido test -- <command>` — so it waits its turn for the machine's test slot."
   {:evidence "round" :owner briefing/session-launcher :reads [briefing/session-launcher] :kind "guarantee" :source "judged"})
 
-(Claim machinery-declared-and-landed
-  "canvas/ declares platform-test-slot under canvas/platform/, in the Platform band its nido.platform. prefix claims, and declares nido-test's and nido-land's dependencies on it as their operations' delegates; `bb nido:design:check` passes over the change; and the change reaches main through `bb nido:land`."
-  {:evidence "round" :reads [test-slot/platform-test-slot nido-test/run nido-land/gate!] :kind "guarantee" :source "judged"})

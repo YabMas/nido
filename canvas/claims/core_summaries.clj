@@ -11,12 +11,12 @@
             [canvas.ui.surface :refer [derive-screen needs-fragment rail-status-fragment ui-server]]))
 
 (Claim summary-is-a-reading-of-state
-  "A workstream's stored summary is always domain/summary of its stored state: core-store writes it in the same transaction that writes the state, and rebuild! and the open-time backfill write it from the stored state; verify reports any workstream whose stored summary differs. A test commits every command the domain admits and finds each summary written equal to domain/summary of the fold of that workstream's events."
-  {:evidence "test" :reads [summary core-store] :kind "guarantee" :source "judged"})
+  "A workstream's stored summary is always core-domain's summary of its stored state: commit! writes it in the same transaction that writes the state, a rebuild and the open-time backfill write it from the stored state, the store's verification reports any workstream whose stored summary differs, and a test commits every command the domain admits and finds each summary written equal to the summary of the fold of that workstream's events."
+  {:evidence "test" :owner core-store :reads [canvas.core.store/commit! canvas.core.store/summaries canvas.core.store/open] :kind "guarantee" :source "judged"})
 
 (Claim asking-is-open-ask-not-closed
-  "store/asking answers, for a project, exactly the workstreams whose state holds an open operator ask and is not closed, with their whole states, reading no other workstream's state."
-  {:evidence "round" :reads [asking awaiting-person] :kind "guarantee" :source "judged"})
+  "asking answers, for a project, exactly the workstreams whose state holds an open operator ask and is not closed, with their whole states, reading no other workstream's state."
+  {:evidence "round" :owner core-store :reads [asking] :kind "guarantee" :source "judged"})
 
 (Claim asking-serves-the-cards-in-time
   "One :asking request answers everything a project's core asks' cards show — each open ask's question, who owes the move, the workstream's title — read from the states it returns."
@@ -31,12 +31,20 @@
   {:evidence "round" :owner coordinator-work :reads [gate] :kind "guarantee" :source "judged"})
 
 (Claim unread-project-said
-  "read-gates answers a GateReading, the boundary where each project's core reply becomes its outcome: a project whose :asking read fails — no core answers, or it answers an error — is a key of :unavailable with the reason and contributes no gates. derive-screen carries :unavailable into the screen, Needs you renders a not-loaded line for each such project, and 'Nothing needs you right now.' renders only when no gate and no unavailable project is left."
-  {:evidence "test" :reads [read-gates derive-screen needs-fragment] :kind "guarantee" :source "judged"})
+  "read-gates answers a GateReading, the boundary where each project's core reply becomes its outcome: a project whose :asking read fails — no core answers, or it answers an error — is a key of :unavailable with the reason and contributes no gates."
+  {:evidence "test" :owner coordinator-work :reads [read-gates canvas.coordinator.work/GateReading] :kind "guarantee" :source "judged"})
+
+(Claim unread-project-said-screen-carries
+  "derive-screen carries read-gates' :unavailable into the screen."
+  {:evidence "test" :owner ui-server :reads [derive-screen] :kind "guarantee" :source "judged"})
+
+(Claim unread-project-said-needs-says-it
+  "Needs you renders a not-loaded line for each project the screen's :unavailable names, and 'Nothing needs you right now.' only when no gate and no unavailable project is left."
+  {:evidence "test" :owner canvas.ui.surface/ui-views :reads [needs-fragment] :kind "guarantee" :source "judged"})
 
 (Claim badge-says-unread
   "The rail badge — in a page's chrome, in the needs and workstreams fragments and in the ops panel's patch — shows the count of read-gates' :gates when its :unavailable is empty, and otherwise marks the count as not fully read, never with the empty badge's zero style, so an unread project never shows as nothing needing you."
-  {:evidence "test" :reads [rail-status-fragment read-gates ui-server] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.ui.surface/ui-views :reads [rail-status-fragment] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-without-the-board
   "Needs you, its poll and every page's rail badge take their gates and :unavailable from read-gates alone [unread-project-said], and a pane's question card from gate [pane-gate-from-the-core]; rendering Needs you or its poll makes no list refresh and calls no all-grouped. A response that also draws a board list or a selected pane's rows draws them as held, and waits on no refresh and no first build [render-never-builds]."

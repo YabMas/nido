@@ -31,9 +31,14 @@
   {:evidence "round" :owner surface/ui-components-chat :reads [surface/ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish
-  "Every send a UI specialist's chat or the catalog chat accepts carries, among its references, what ui-chat-change's outcome-refs reads at that send from the session's newest kept output [publish-keeps-its-output] by the reader of [refusal-read-whole] over the landing's output before its exit line: the file's path; whether that landing run has recorded an end, with the exit code it recorded; the commit of any push it made; and every refusal block it holds, whether or not it pushed. It is read from that file at each send and kept nowhere else, so a dashboard restart since changes nothing it says; it carries none when the session has no kept output. The agent's instructions in both chats say that a send carries how the session's last landing run went and name the directory its kept outputs are in."
-  {:evidence "round" :reads [change/outcome-refs side-chat/ui-side-chat catalog-chat/ui-catalog-chat] :kind "guarantee" :source "judged"})
+  "outcome-refs reads, at each send, from the session's newest kept output [publish-keeps-its-output] by the reader of [refusal-read-whole] over the landing's output before its exit line: the file's path; whether that landing run has recorded an end, with the exit code it recorded; the commit of any push it made; and every refusal block it holds, whether or not it pushed. It is read from that file at each send and kept nowhere else, so a dashboard restart since changes nothing it says, and it answers none when the session has no kept output."
+  {:evidence "round" :owner change/ui-chat-change :reads [change/outcome-refs] :kind "guarantee" :source "judged"})
 
-(Claim reader-pinned-to-the-check
-  "A test hands ui-chat-change's reader the lines that nido-land's check printed itself for a refusal — not lines the test writes — and fails unless the outcome carries that refusal's headline, detail and way-out."
-  {:evidence "round" :reads [change/publish! nido-land/check] :kind "guarantee" :source "judged"})
+(Claim agent-hears-its-publish-side-chat
+  "Every send a UI specialist's chat accepts carries, among its references, what ui-chat-change's outcome-refs reads at that send, and the agent's instructions there say that a send carries how the session's last landing run went and name the directory its kept outputs are in."
+  {:evidence "round" :owner side-chat/ui-side-chat :reads [side-chat/handle!] :kind "guarantee" :source "judged"})
+
+(Claim agent-hears-its-publish-catalog-chat
+  "Every send the catalog chat accepts carries, among its references, what ui-chat-change's outcome-refs reads at that send, and the agent's instructions there say that a send carries how the session's last landing run went and name the directory its kept outputs are in."
+  {:evidence "round" :owner catalog-chat/ui-catalog-chat :reads [catalog-chat/handle!] :kind "guarantee" :source "judged"})
+

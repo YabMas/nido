@@ -13,20 +13,20 @@
                                         ui-views workstreams-fragment]]))
 
 (Claim blocks-render-from-a-value
-  "Every block the component modules publish renders from its arguments alone: a value, plus — where the block is clickable — the URL or Datastar expression a click carries. None of them reads the ledger, the work plane's state, the session registry, the filesystem, the clock, the system timezone, a request or page state. The one call any of them makes outside the component namespaces is View's single wording of what a workstream is doing, which is a pure function of the value it is given; inside them a row calls a mark, which is the level edge ui-blocks declares onto ui-state-marks."
-  {:evidence "test" :reads [ui-components-state ui-components-row ui-components-ask ui-blocks ui-state-marks] :kind "guarantee" :source "judged"})
+  "Every block the component modules publish renders from its arguments alone: a value, plus — where the block is clickable — the URL or Datastar expression a click carries; none reads the ledger, the work plane's state, the session registry, the filesystem, the clock, the system timezone, a request or page state. The one call any of them makes outside the component namespaces is View's single wording of what a workstream is doing, a pure function of the value it is given; inside them a row calls a mark, the level edge ui-blocks declares onto ui-state-marks."
+  {:evidence "test" :owner ui-blocks :reads [ui-blocks] :kind "guarantee" :source "judged"})
 
 (Claim blocks-are-addressable
-  "The dashboard's visual building blocks — the marks, the rows, the ask and the stylesheet — are published from the module of the vocabulary they belong to, and a page renders one of them by calling its published function, never a private copy of its own. What production code calls of nido.ui.views is then pages, fragments, operations-home-cards and fire-signal, from nido.ui.server alone; what nido.ui.views still holds privately is the page-specific regions it composes a page from and the reading of a ledger record."
-  {:evidence "round" :reads [ui-views ui-components-state ui-components-row ui-components-ask ui-server] :kind "guarantee" :source "judged"})
+  "A page renders each of the dashboard's visual building blocks — the marks, the rows, the ask and the stylesheet — by calling the function the module of its vocabulary publishes, never a private copy of its own; ui-views publishes to production code only its pages, fragments, operations-home-cards and fire-signal, and holds privately only the page-specific regions it composes a page from and the reading of a ledger record."
+  {:evidence "round" :owner ui-views :reads [ui-views shell canvas.ui.surface/operations-home-cards canvas.ui.surface/fire-signal] :kind "guarantee" :source "judged"})
 
 (Claim one-token-block
-  "Every colour and every font size the dashboard renders is declared once, as a custom property in the single :root block nido.ui.stylesheet holds, and every declaration that uses one reads it as var(--…) — whether it is a class rule or one of the inline style attributes the markup already carries. Every class rule the dashboard's pages and blocks name is written in that module, and every chrome that renders dashboard markup emits that module's stylesheet."
-  {:evidence "test" :reads [ui-stylesheet shell ui-visual-language] :kind "guarantee" :source "judged"})
+  "Every colour and every font size the dashboard renders is declared once, as a custom property in the single :root block nido.ui.stylesheet holds, and every declaration that uses one, class rule or inline style attribute, reads it as var(--…); every class rule the dashboard's pages and blocks name is written in that module, and every chrome that renders dashboard markup emits its stylesheet."
+  {:evidence "test" :owner ui-stylesheet :reads [ui-stylesheet canvas.ui.surface/stylesheet] :kind "guarantee" :source "judged"})
 
 (Claim one-state-vocabulary
-  "The position, the next stage a workstream owes, who owes it, the arc stage and the mark for an arc stage's record state are each worded in one table inside nido.ui.components.state, and the dashboard says them by reading that table rather than wording them inline. A scene cannot word one either: the only way to show a mark is to call the function that words it."
-  {:evidence "round" :reads [ui-components-state status-heading workstreams-fragment ui-state-marks] :kind "guarantee" :source "judged"})
+  "nido.ui.components.state words the position, the next stage a workstream owes, who owes it, the arc stage and the mark for an arc stage's record state each in one table, and its functions are the only way to show one, so the dashboard and every scene say them by calling those functions rather than wording them inline."
+  {:evidence "round" :owner ui-components-state :reads [ui-components-state status-heading canvas.ui.surface/state-mark canvas.ui.surface/arc-mark] :kind "guarantee" :source "judged"})
 
 (Claim posted-names-shared-by-literal
   "The server reads a posted JSON signal body by key names the markup writes as literals in its hiccup — reply, evidence, pickup, findings, staging, and the qcard/answers/q<i> layout of the question card's signals — and names the ws-pane region a gate response patches by a literal of its own. No definition is shared between the sides, so a rename in the markup breaks the server without either namespace saying so. The split moves the reply, evidence and qcard literals into nido.ui.components.ask, which leaves the sharing exactly as it was and puts one more module between the two ends."
@@ -37,18 +37,18 @@
   {:evidence "round" :reads [ui-views ui-server ui-components-ask ui-catalog] :kind "guarantee" :source "judged"})
 
 (Claim every-block-has-a-scene
-  "Every function the component modules publish appears in the catalog's registry with at least one named scene, and the scene set covers every shape a block renders differently — which for the question card is one question, several questions, pending, a failed action, no recommendation, an evidence box, and a question too long to read in one line. A test renders every registered scene and fails on one that throws or whose markup has lost what identifies its block. A published function that returns words or a key rather than markup gets a scene that shows what it returns, so the rule carries no exception."
-  {:evidence "test" :reads [ui-catalog-scenes ui-components-state ui-components-row ui-components-ask] :kind "guarantee" :source "judged"})
+  "Every function the component modules publish has at least one named scene in the catalog's registry, and the scenes cover every shape a block renders differently — for the question card one question, several questions, pending, a failed action, no recommendation, an evidence box, and a question too long to read in one line — with a published function that returns words or a key rather than markup given a scene that shows what it returns, so the rule carries no exception; a test renders every registered scene and fails on one that throws or whose markup has lost what identifies its block."
+  {:evidence "test" :owner ui-catalog-scenes :reads [ui-catalog-scenes canvas.ui.surface/groups] :kind "guarantee" :source "judged"})
 
 (Claim catalog-renders-what-the-app-renders
-  "GET /_catalog lists the registry's components in a sidebar and renders every scene of the selected one, with Datastar loaded from the one script element the UI library's wire publishes, which the dashboard's pages load it from too. The catalog holds no copy of anything it shows. Its page lists every block vocabulary in a sidebar and renders every scene of the selected one, each by calling the same function the dashboard calls, in the stylesheet every nido chrome emits — so a scene that looks wrong is the block being wrong, never the catalog disagreeing with the app."
-  {:evidence "round" :reads [ui-catalog ui-catalog-scenes ui-stylesheet libraries-ui-wire] :kind "guarantee" :source "judged"})
+  "GET /_catalog's page lists the registry's block vocabularies in a sidebar and renders every scene of the selected one, each by calling the same function the dashboard calls, in the stylesheet every nido chrome emits, with Datastar loaded from the one script element libraries-ui-wire publishes, which the dashboard's pages load it from too; it holds no copy of anything it shows, so a scene that looks wrong is the block being wrong, never the catalog disagreeing with the app."
+  {:evidence "round" :owner ui-catalog :reads [canvas.ui.surface/catalog-page] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-unlinked
-  "GET /_catalog is served by the one dashboard handler, on every dashboard, and the product reaches it only through the Development page's tile. Its scene page reads nothing but the registry and its query string. Of the catalog, only its chat reaches a process: through its conversation, the preview, and the verbs that publish or throw away its session's change."
-  {:evidence "round" :reads [ui-catalog ui-catalog-chat handle-request] :kind "guarantee" :source "judged"})
+  "The catalog's scene page reads nothing but the registry and its query string, and of the catalog only its chat reaches a process: through its conversation, the preview, and the verbs that publish or throw away its session's change."
+  {:evidence "round" :owner ui-catalog :reads [canvas.ui.surface/catalog-page canvas.ui.surface/chat-page] :kind "guarantee" :source "judged"})
 
-(Claim lands-on-green
-  "On this change's tip, bb nido:test shows no failure and no error beyond the three conductor_test errors main already has, bb nido:design:check reports ok, and bb nido:land:check passes."
-  {:evidence "round" :reads [ui-stylesheet ui-components-state ui-components-row ui-components-ask ui-catalog-scenes ui-catalog ui-views ui-server] :kind "guarantee" :source "judged"})
+(Claim catalog-is-unlinked-served-by-the-handler
+  "GET /_catalog is served by the one dashboard handler, handle-request, on every dashboard, and the product reaches it only through the Development page's tile."
+  {:evidence "round" :owner ui-server :reads [handle-request] :kind "guarantee" :source "judged"})
 

@@ -35,8 +35,8 @@
   {:evidence "test" :owner session-commit-gate :reads [checks verdict] :kind "guarantee" :source "judged"})
 
 (Claim gate-reaches-every-claude-launch
-  "Every claude nido starts for a session agent carries the gate: a claude started in a nido session home or worktree loads it from that directory's settings.local.json, which holds it as part of the launch baseline."
-  {:evidence "round" :reads [with-gate settings-json session-launcher nido-work launch!] :kind "guarantee" :source "judged"})
+  "Every claude nido starts for a session agent carries the gate: the launch baseline written into a nido session home or worktree holds it in that directory's settings.local.json, from which a claude started there loads it."
+  {:evidence "round" :owner session-launcher :reads [canvas.session.briefing/ensure-worktree-baseline! canvas.session.briefing/write-artifacts!] :kind "guarantee" :source "judged"})
 
 (Claim briefing-defers-subject-form
   "The description doctrine in every briefing defers the subject's form to the project's convention, giving its own form only for a project that states none; brian's project briefing names docs/guidelines/commits.md."

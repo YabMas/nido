@@ -7,11 +7,11 @@
             [canvas.coordinator.report :refer [coordinator-report validate-event]]
             [canvas.coordinator.report.ask :refer [report-ask ask guidance Ask]]
             [canvas.coordinator.work :refer [coordinator-work gates Gate]]
-            [canvas.ui.surface :refer [needs-fragment ui-server]]))
+            [canvas.ui.surface :refer [needs-fragment]]))
 
 (Claim every-gate-carries-an-ask
-  "Every gate the work plane lists in the :ask category carries an :ask — the core's open ask where the core holds one, else the Ask report.ask/ask built for the move its position owes, from the record that move's question was written in: the owed blocker for answer-blocker, and for every other move the record the position read when it placed the workstream there, whatever was appended after it — together with the workstream's live intent, the actions the gate offers and any conductor note. A gate in the :landing or :system-error category carries no question."
-  {:evidence "round" :reads [gates Gate ask] :kind "guarantee" :source "judged"})
+  "Every Gate gates lists in the :ask category carries an :ask — the core's open ask where the core holds one, else the Ask report-ask's ask builds for the move its position owes, from the record that move's question was written in: the owed blocker for answer-blocker, and for every other move the record the position read when it placed the workstream there, whatever was appended after it — together with the workstream's live intent, the actions the gate offers and any conductor note; a Gate in the :landing or :system-error category carries no question."
+  {:evidence "round" :owner coordinator-work :reads [gates Gate] :kind "guarantee" :source "judged"})
 
 (Claim a-kind-is-one-entry
   "How a kind's record yields its Ask's question, context and options, and that kind's guidance addendum, are one entry of report.ask's registry plus the addendum's file; the generic ask, the work plane's building of a gate's Ask and the views' rendering of an Ask name no kind. The kind's record card renders the record as written and builds no part of the Ask."
@@ -26,5 +26,5 @@
   {:evidence "round" :owner coordinator-work :reads [gates] :kind "guarantee" :source "judged"})
 
 (Claim list-is-owed-moves
-  "The needs-you list renders the gates and nothing else: no casualty card and no workstream whose only claim on the person is a recorded permission denial."
-  {:evidence "round" :reads [needs-fragment ui-server] :kind "guarantee" :source "judged"})
+  "needs-fragment renders the gates and nothing else: no casualty card and no workstream whose only claim on the person is a recorded permission denial."
+  {:evidence "round" :owner canvas.ui.surface/ui-views :reads [needs-fragment] :kind "guarantee" :source "judged"})

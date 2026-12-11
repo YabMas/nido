@@ -27,13 +27,12 @@
   {:evidence "round" :owner session-shared-pg :reads [session-shared-pg] :kind "guarantee" :source "judged"})
 
 (Claim admitted-before-jvm
-  "A shared-mode :postgresql start — every one declares :session-connections [declared-or-refused]
-   — is admitted only when the connections claimed on the cluster, plus its own
-   :session-connections, plus :reserved-connections, are at most the cluster's started-with limit
-   [shared-limit-declared]. session-shared-pg answers the admission as a value, admitted or
-   refused; on a refusal the :postgresql service throws, so no service declared after it — the
-   session's JVM included — is started."
-  {:evidence "round" :reads [services-postgresql session-shared-pg session-engine] :kind "guarantee" :source "judged"})
+  "admit! admits a shared-mode :postgresql start — every one declares :session-connections [declared-or-refused] — only when the connections claimed on the cluster, plus its own :session-connections, plus :reserved-connections, are at most the cluster's started-with limit [shared-limit-declared], and answers the admission as a value, admitted or refused."
+  {:evidence "round" :owner session-shared-pg :reads [canvas.session.postgres/admit! canvas.session.postgres/started-with-limit] :kind "guarantee" :source "judged"})
+
+(Claim admitted-before-jvm-refusal-throws
+  "On a refused admission the :postgresql service throws, so no service declared after it — the session's JVM included — is started."
+  {:evidence "round" :owner services-postgresql :reads [services-postgresql canvas.session.postgres/with-start-admission] :kind "guarantee" :source "judged"})
 
 (Claim claims-count-every-sibling
   "The connections claimed on a shared cluster are the declared :session-connections of every
@@ -54,27 +53,20 @@
   {:evidence "round" :owner session-shared-pg :reads [session-shared-pg] :kind "guarantee" :source "judged"})
 
 (Claim refusal-names-budget
-  "A budget refusal's error names the project's shared cluster, its started-with max_connections,
-   the reserve, how many runtimes are on it and what they claim, and the session's own
-   :session-connections, and gives the ways out: stop a session, or raise :max-connections and
-   restart the shared cluster. It is kept as a failed start like any other, and every budget
-   refusal of one project shares one cause."
-  {:evidence "round" :reads [services-postgresql session-failure] :kind "guarantee" :source "judged"})
+  "A budget refusal's error names the project's shared cluster, its started-with max_connections, the reserve, how many runtimes are on it and what they claim, and the session's own :session-connections, gives the ways out — stop a session, or raise :max-connections and restart the shared cluster — and is kept as a failed start like any other."
+  {:evidence "round" :owner services-postgresql :reads [services-postgresql] :kind "guarantee" :source "judged"})
+
+(Claim refusal-names-budget-one-cause
+  "cause gives every budget refusal of one project one cause."
+  {:evidence "round" :owner session-failure :reads [canvas.session.failure/cause] :kind "guarantee" :source "judged"})
 
 (Claim demand-declared-not-derived
-  "A runtime's connection demand is the :session-connections its project declares; nido neither
-   reads pool sizes out of a project's configuration or templates to derive it nor rewrites them to
-   fit."
-  {:evidence "round" :reads [session-engine services-postgresql] :kind "guarantee" :source "judged"})
+  "A runtime's connection demand is the :session-connections its project declares on its :postgresql service; nido neither reads pool sizes out of a project's configuration or templates to derive it nor rewrites them to fit."
+  {:evidence "round" :owner services-postgresql :reads [services-postgresql] :kind "guarantee" :source "judged"})
 
 (Claim declared-or-refused
-  "A shared-mode :postgresql start whose definition does not declare :session-connections as a
-   positive integer is refused before session-shared-pg is asked to admit it or ensure-ready! is
-   called — so before the shared cluster is seeded, started or connected to, and before any later
-   service, the session's JVM included, is started — with an error that names the missing or
-   invalid field :session-connections and the project whose shared :postgresql service lacks it. It
-   is kept as a failed start like any other. No shared-mode start proceeds without it."
-  {:evidence "round" :reads [services-postgresql session-shared-pg] :kind "guarantee" :source "judged"})
+  "The :postgresql service refuses a shared-mode start whose definition does not declare :session-connections as a positive integer before session-shared-pg is asked to admit it or ensure-ready! is called — so before the shared cluster is seeded, started or connected to, and before any later service, the session's JVM included, is started — with an error that names the missing or invalid field :session-connections and the project whose shared :postgresql service lacks it, kept as a failed start like any other; no shared-mode start proceeds without it."
+  {:evidence "round" :owner services-postgresql :reads [services-postgresql] :kind "guarantee" :source "judged"})
 
 (Claim brian-budget-admits-eleven
   "brian's shared :postgresql service declares a budget under which [admitted-before-jvm]'s

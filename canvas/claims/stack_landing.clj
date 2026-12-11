@@ -28,16 +28,24 @@
   {:evidence "test" :owner github-client :reads [land-pr!] :kind "guarantee" :source "judged"})
 
 (Claim verb-picks-the-landing-pr
-  "pr-land*, where the landing names a PR, hands land! all the workstream's :github refs as :prs, and the :pr when one is named. With no :pr, land! settles on a PR from :prs alone. When any open PR in :prs is in an open stack, it settles only on the top of the one open stack that holds every open PR in :prs, when that top is one of them. When none is stacked, it settles on the one open PR that no other open PR in :prs is based on; where several are, on the one whose head contains every other open PR's head; and on the one ref when :prs holds a single PR. Any other shape is refused before anything is written, in a sentence that names the refs and does not ask the person for a PR. A named :pr still lands only when own-pr answers for it."
-  {:evidence "test" :reads [pr-land* land! pr-stack pr-branches head-contains?] :kind "guarantee" :source "judged"})
+  "With no :pr, land! settles on a PR from :prs alone: when any open PR in :prs is in an open stack, only on the top of the one open stack that holds every open PR in :prs, when that top is one of them; when none is stacked, on the one open PR that no other open PR in :prs is based on, where several are on the one whose head contains every other open PR's head, and on the one ref when :prs holds a single PR. Any other shape is refused before anything is written, in a sentence that names the refs and does not ask the person for a PR, and a named :pr still lands only when own-pr answers for it."
+  {:evidence "test" :owner canvas.coordinator.lane.landing/lane-landing :reads [land!] :kind "guarantee" :source "judged"})
+
+(Claim verb-picks-the-landing-pr-verb-hands-refs
+  "pr-land*, where the landing names a PR, hands land! all the workstream's :github refs as :prs, and the :pr when one is named."
+  {:evidence "test" :owner canvas.tasks.nido-workstream/nido-workstream :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim unstacked-chain-finished
-  "When the PR land! settles on is in no open stack and its base is the head branch of another of the workstream's own open PRs, land! moves its base to the repository's default branch (retarget-pr!) and lands it as the one merge; when its base already is the default branch, it lands it without a retarget. So a landing cut short after its unstack, or after its retarget, is finished by the next Land with nobody naming a PR or a base. Only the settled PR is retargeted or handed to GitHub. A settled PR, or any open PR of :prs, whose base is neither the default branch nor the head branch of one of the workstream's own open PRs is refused before anything is written, in a sentence saying what blocked the landing and what to do next."
-  {:evidence "test" :reads [land! pr-branches retarget-pr! land-pr!] :kind "guarantee" :source "judged"})
+  "When the PR land! settles on is in no open stack and its base is the head branch of another of the workstream's own open PRs, land! moves its base to the repository's default branch (github-client's retarget-pr!) and lands it as the one merge, and when its base already is the default branch it lands it without a retarget, so a landing cut short after its unstack or its retarget is finished by the next Land with nobody naming a PR or a base; only the settled PR is retargeted or handed to GitHub, and a settled PR, or any open PR of :prs, whose base is neither the default branch nor the head branch of one of the workstream's own open PRs is refused before anything is written, in a sentence saying what blocked the landing and what to do next."
+  {:evidence "test" :owner canvas.coordinator.lane.landing/lane-landing :reads [land!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-says-next-step
-  "Every refusal land! answers for a PR procedure carries in :detail a sentence that says what blocked the landing and what the person does next. GitHub's own words go in :github beside it, never in their place. pr-land* records that sentence, followed by GitHub's words when there are any, as the :landing :refused entry's :words."
-  {:evidence "test" :reads [land! pr-land*] :kind "guarantee" :source "judged"})
+  "Every refusal land! answers for a PR procedure carries in :detail a sentence that says what blocked the landing and what the person does next, with GitHub's own words in :github beside it, never in its place."
+  {:evidence "test" :owner canvas.coordinator.lane.landing/lane-landing :reads [land!] :kind "guarantee" :source "judged"})
+
+(Claim refusal-says-next-step-recorded
+  "pr-land* records a refusal's :detail sentence, followed by its :github words when there are any, as the :landing :refused entry's :words."
+  {:evidence "test" :owner canvas.tasks.nido-workstream/nido-workstream :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim verification-stays-off-brian
   "Every GitHub call land-pr!, squash-pr!, pr-stack, pr-branches, unstack!, retarget-pr! and head-contains? make goes through sh!, and every test of this change stubs sh!, so no test reaches a real gh."

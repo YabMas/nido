@@ -17,9 +17,21 @@
   {:evidence "test" :owner executor-claude :reads [executor-claude] :kind "guarantee" :source "judged"})
 
 (Claim a-settled-run-is-ended
-  "A run whose executor has read it settled — at rest at a final answer, held by no task it awaits — for the runner's settle window is ended by the runner, whatever is written to its output meanwhile: it and its live descendants are killed, and the outcome recorded is the one its output carries, so the conductor hears the turn's end as for any turn that ends. An executor with no settled reading is never ended this way. core-turn names no provider."
-  {:evidence "test" :reads [core-turn executor-claude] :kind "guarantee" :source "judged"})
+  "A run whose executor has read it settled — at rest at a final answer, held by no task it awaits — for the runner's settle window is ended by the runner, whatever is written to its output meanwhile: it and its live descendants are killed, and the outcome recorded is the one its output carries, so the conductor hears the turn's end as for any turn that ends; a run whose executor has no settled reading is never ended this way."
+  {:evidence "test" :owner core-turn :reads [core-turn canvas.core.turn/parse-outcome] :kind "guarantee" :source "judged"})
 
 (Claim a-run-that-will-not-end-reads-stuck
-  "A run the runner ended — settled, past its deadline, or cancelled by the store — that is still alive after the runner's kill grace is reported with :record-stuck, once per run. While a turn's current run is stuck, the core's activity on its workstream is :stuck, outranking working and deciding, or an open ask carrying the stuck run; either way the surface reads it as stalled and stuck, never live, and a board row carries the stuck mark, titled that its process will not exit, beside the needs-you dot when an ask is open. The run's outcome is still recorded when its process ends, a store-cancelled run's included, which clears it."
-  {:evidence "test" :reads [core-turn core-domain view-activity coordinator-work ui-components-state ui-components-row] :kind "guarantee" :source "judged"})
+  "A run the runner ended — settled, past its deadline, or cancelled by the store — that is still alive after the runner's kill grace is reported with :record-stuck, once per run, and its outcome is still recorded when its process ends, a store-cancelled run's included, which clears it."
+  {:evidence "test" :owner core-turn :reads [core-turn] :kind "guarantee" :source "judged"})
+
+(Claim a-run-that-will-not-end-reads-stuck-activity
+  "While a turn's current run is stuck, the core's activity on its workstream is :stuck, outranking working and deciding, or an open ask carrying the stuck run."
+  {:evidence "test" :owner core-domain :reads [canvas.core.domain/activity canvas.core.domain/stuck? canvas.core.domain/stuck-attempt] :kind "guarantee" :source "judged"})
+
+(Claim a-run-that-will-not-end-reads-stuck-surface
+  "A workstream whose core activity is :stuck, or whose open ask carries a stuck run, reads as stalled and stuck, never live."
+  {:evidence "test" :owner view-activity :reads [canvas.coordinator.view.activity/of] :kind "guarantee" :source "judged"})
+
+(Claim a-run-that-will-not-end-reads-stuck-board-row
+  "A board row of a stuck workstream carries the stuck mark, titled that its process will not exit, beside the needs-you dot when an ask is open."
+  {:evidence "test" :owner ui-components-row :reads [ui-components-row] :kind "guarantee" :source "judged"})

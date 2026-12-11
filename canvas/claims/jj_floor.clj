@@ -15,13 +15,6 @@
   {:evidence "round" :owner platform-jj :reads [platform-jj] :kind "guarantee" :source "judged"})
 
 (Claim design-seam-takes-a-directory
-  "A declaration at a revision is resolved to a directory by materialize-spec-dirs!, and nido.design.* is handed that directory and never a revision: no nido.design.* namespace runs jj."
-  {:evidence "round" :reads [materialize-spec-dirs! nido-design ui-structure] :kind "guarantee" :source "judged"})
+  "A declaration at a revision is resolved to a directory by materialize-spec-dirs!, and nido.design.* is handed that directory, never a revision."
+  {:evidence "round" :owner platform-jj :reads [materialize-spec-dirs!] :kind "guarantee" :source "judged"})
 
-(Claim convergence-loop-retired
-  "nido has no critic/judge/implementer convergence loop: no source namespace, bb task, help section, resource, spec, canvas declaration or band carries the retired loop's name, and no band's :may-depend names the band it had."
-  {:evidence "round" :reads [nido-help platform-jj] :kind "guarantee" :source "judged"})
-
-(Claim retirement-lands-green
-  "At the change's tip, bb nido:test exits 0 and bb nido:design:check exits 0."
-  {:evidence "round" :reads [platform-jj nido-design] :kind "guarantee" :source "judged"})

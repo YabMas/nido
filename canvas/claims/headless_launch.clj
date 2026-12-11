@@ -12,8 +12,8 @@
   {:evidence "round" :owner executor-claude :reads [executor-claude] :kind "guarantee" :source "judged"})
 
 (Claim budget-is-the-only-clock
-  "Every claude one-shot call that executor-claude builds the command line for runs with CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0, so claude sets no ceiling of its own on waiting for work its agent is still running, and the budget launch! runs the call under is the only limit on how long the process runs."
-  {:evidence "round" :reads [executor-claude launch! parse-budget-ms] :kind "guarantee" :source "judged"})
+  "Every claude one-shot call whose command line executor-claude builds runs with CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0, so claude sets no ceiling of its own on waiting for work its agent is still running, and the budget coordinator-agent's launch! runs the call under is the only limit on how long the process runs."
+  {:evidence "round" :owner executor-claude :reads [canvas.core.executor-claude/call-argv] :kind "guarantee" :source "judged"})
 
 (Claim interactive-sessions-keep-claudes-defaults
   "A session a person drives never passes through launch! and is started with none of the headless settings."

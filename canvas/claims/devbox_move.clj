@@ -21,8 +21,8 @@
   {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim effects-go-through-the-desk
-  "Opening a terminal tab, opening a URL and posting a notification are requested of the desk; no namespace outside platform-desk and platform-desktop runs `open`, writes a Warp tab config, or posts a notification."
-  {:evidence "round" :reads [platform-desk session-lifecycle ui-tui boot-attention] :kind "guarantee" :source "judged"})
+  "Opening a terminal tab, opening a URL and posting a notification are Effects requested of platform-desk, which performs them."
+  {:evidence "round" :owner platform-desk :reads [canvas.platform.desk/request! canvas.platform.desk/perform! Effect] :kind "guarantee" :source "judged"})
 
 (Claim desk-performs-where-the-person-is
   "When nido's host is the person's machine, an effect is performed in place, as today. Otherwise it is performed by the desk on the person's machine, and a terminal effect opens a local tab that runs `ssh -t <nido's host>` into the requested directory and command."
@@ -37,12 +37,16 @@
   {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim one-supervisor-door
-  "Outside daemon-supervisor and the launchd and systemd adapters it composes, nothing invokes launchctl or systemctl or reads or writes the daemon's unit file. With the service installed — under launchd on macOS, systemd --user on Linux — the daemon, and the dashboard that runs inside it, is started again after a crash and after a reboot."
-  {:evidence "round" :reads [daemon-supervisor daemon-launchctl] :kind "guarantee" :source "judged"})
+  "With the service installed through daemon-supervisor — under launchd on macOS, systemd --user on Linux — the daemon, and the dashboard that runs inside it, is started again after a crash and after a reboot."
+  {:evidence "round" :owner daemon-supervisor :reads [daemon-supervisor canvas.coordinator.daemon.lifecycle/install!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-behind-the-desk
-  "The dashboard listens on the loopback interface of nido's host only; from another machine it is reached through a port the desk forwards over its ssh connection."
-  {:evidence "round" :reads [ui-server platform-desk] :kind "guarantee" :source "judged"})
+  "The dashboard ui-server starts listens on the loopback interface of nido's host only."
+  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/start!] :kind "guarantee" :source "judged"})
+
+(Claim dashboard-behind-the-desk-forwarded
+  "From another machine the dashboard is reached through a port platform-desk forwards over its ssh connection."
+  {:evidence "round" :owner platform-desk :reads [platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim host-boot-everywhere
   "host-boot answers an identity that is stable within one boot and new after each reboot, and its start instant, on macOS and Linux; load-average answers on both."
@@ -53,8 +57,8 @@
   {:evidence "round" :owner session-commands :reads [session-commands] :kind "guarantee" :source "judged"})
 
 (Claim clone-is-cheap-where-the-filesystem-allows
-  "A stopped cluster's directory is cloned with the filesystem's copy-on-write (clonefile on APFS, reflink elsewhere) and falls back to a full copy only where the filesystem has none, saying so in the session's log; the clone never fails because copy-on-write is missing."
-  {:evidence "round" :reads [services-postgresql session-template] :kind "guarantee" :source "judged"})
+  "clone-pgdata! clones a stopped cluster's directory with the filesystem's copy-on-write (clonefile on APFS, reflink elsewhere) and falls back to a full copy only where the filesystem has none, saying so in the session's log; the clone never fails because copy-on-write is missing."
+  {:evidence "round" :owner services-postgresql :reads [canvas.session.postgres/clone-pgdata!] :kind "guarantee" :source "judged"})
 
 (Claim pg-found-on-linux
   "Postgres binaries are found on PATH, under a Homebrew keg, or under a Debian-layout /usr/lib/postgresql/<major>/bin, the highest major first."

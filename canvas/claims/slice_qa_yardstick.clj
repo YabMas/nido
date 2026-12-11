@@ -15,5 +15,5 @@
   {:evidence "round" :owner record-standing :reads [qa-yardstick record-standing] :kind "guarantee" :source "judged"})
 
 (Claim qa-plan-cites-yardstick
-  "A :qa-plan carries exactly one of {:design {:seq N}} and {:recipe {:seq V}}. Its append on a slice is accepted only citing {:recipe {:seq V}} with V the recipe version the slice runs under, a :recipe entry on its drain's ledger; on any other workstream only citing {:design {:seq N}} with N a :design on its own ledger. Each refusal names the citation that workstream's plan must carry."
-  {:evidence "round" :reads [record-workstream coordinator-report] :kind "guarantee" :source "judged"})
+  "A :qa-plan carries exactly one of {:design {:seq N}} and {:recipe {:seq V}}; record-workstream accepts its append on a slice only citing {:recipe {:seq V}} with V the recipe version the slice runs under, a :recipe entry on its drain's ledger, and on any other workstream only citing {:design {:seq N}} with N a :design on its own ledger, each refusal naming the citation that workstream's plan must carry."
+  {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/check-entry] :kind "guarantee" :source "judged"})

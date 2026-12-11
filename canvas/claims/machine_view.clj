@@ -14,8 +14,12 @@
             [canvas.session.fleet :as fleet]))
 
 (Claim one-model-two-readers
-  "The dashboard's Machine page and bb nido:machine:show each render the MachineModel that model returns for what gather read, and compute no figure of their own; the task prints every section the page shows."
-  {:evidence "round" :reads [vm/model vm/gather surface/machine-page cmd/show-cmd] :kind "guarantee" :source "judged"})
+  "The dashboard's Machine page renders the MachineModel that view-machine's model returns for what gather read, and computes no figure of its own."
+  {:evidence "round" :owner surface/ui-views :reads [surface/machine-page] :kind "guarantee" :source "judged"})
+
+(Claim one-model-two-readers-task
+  "bb nido:machine:show renders the MachineModel that view-machine's model returns for what gather read, computes no figure of its own, and prints every section the Machine page shows."
+  {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
 
 (Claim machine-reads-and-derives
   "view-machine writes nothing. gather reads the Metrology store only through read-span and events, and nido's records only through Record; the fleet's snapshot rows, which View may not read, and the admission gate's status are handed to it. model is a pure function of what gather read."
@@ -34,8 +38,8 @@
   {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim window-figures-by-increase
-  "A figure over a window — a unit's CPU-seconds or I/O bytes — is metrology-series increase over that unit's counter in the window; the 1h window is read from raw points and the 24h and 7d windows from 1-hour buckets, and the model names the tier it read. A figure over the 24h or 7d window is partial where the window ends after its newest hour bucket does, saying the rest is not yet aggregated."
-  {:evidence "round" :reads [vm/model vm/gather series/increase store/read-span] :kind "guarantee" :source "judged"})
+  "A figure model gives over a window — a unit's CPU-seconds or I/O bytes — is metrology-series' increase over that unit's counter in the window, gathered from raw points for the 1h window and from 1-hour buckets for the 24h and 7d windows, naming the tier it read; a figure over the 24h or 7d window is partial where the window ends after its newest hour bucket does, saying the rest is not yet aggregated."
+  {:evidence "round" :owner vm/view-machine :reads [vm/gather vm/model] :kind "guarantee" :source "judged"})
 
 (Claim rollups-by-owner
   "A workstream's figures sum the units whose owner chain, as owner-of answers it, names that workstream; a rollup's peak memory is its largest unit's peak, labelled so, never a sum of peaks. Every owner carries a Lane, and figures roll up per lane and per the workstream's current stage."
@@ -46,40 +50,36 @@
   {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim spikes-with-their-events
-  "Each host trend — CPU busy fraction, load, PSI some and full, memory available, swap used, disk I/O — marks as spikes the points metrology-series spikes returns over a trailing window of 20 points, and each spike lists every appeared or vanished event within the spike point's own span — after the previous point up to it, for a raw point; from its start through its width, for a bucket — with the event's owner."
-  {:evidence "round" :reads [vm/model series/spikes store/events] :kind "guarantee" :source "judged"})
+  "Each host trend — CPU busy fraction, load, PSI some and full, memory available, swap used, disk I/O — marks as spikes the points metrology-series' spikes returns over a trailing window of 20 points, and each spike lists every appeared or vanished event within the spike point's own span — after the previous point up to it, for a raw point; from its start through its width, for a bucket — with the event's owner."
+  {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim waste-named
-  "The idle-resident list is the fleet's candidates, each with the current memory of the service scopes of the runtime its row names by instance id, beside the repl RSS the fleet judged it by. Spend on work that failed or was redone is the CPU-seconds the AccountingRows carry of Jobs that ended failed, aborted or cancelled, and of relaunch and stand-in attempts."
-  {:evidence "round" :reads [vm/model fleet/candidates] :kind "guarantee" :source "judged"})
+  "model's idle-resident list is session-fleet's candidates, each with the current memory of the service scopes of the runtime its row names by instance id, beside the repl RSS the fleet judged it by; its spend on work that failed or was redone is the CPU-seconds the AccountingRows carry of Jobs that ended failed, aborted or cancelled, and of relaunch and stand-in attempts."
+  {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim saturation-use-and-waits
   "Saturation reads the host by USE — CPU busy fraction from its CPU counters, load per core, PSI some and full as fractions of time — and the work by its concurrency: the live :job Enclosures at each fast pass; and, from the AccountingRows that ended in the window, Jobs' queue wait and the Starved wait within it, per trigger among them. Slot occupancy is unavailable, saying that nido declares no host-wide Job cap."
   {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim machine-page-served
-  "The dashboard lists /operations/machine as the Machine page and serves it, its window — 1h, 24h or 7d — chosen by tabs and kept in the URL, showing the model's current host state, its trends with their spikes marked, its top consumers by owner, the cost of each landed change and the idle-resident list; /operations/host is no longer a page."
-  {:evidence "round" :reads [surface/ui-server surface/machine-page] :kind "guarantee" :source "judged"})
+  "The dashboard lists /operations/machine as the Machine page and serves it, its window — 1h, 24h or 7d — chosen by tabs and kept in the URL, showing the model's current host state, its trends with their spikes marked, its top consumers by owner, the cost of each landed change and the idle-resident list; it serves no /operations/host page."
+  {:evidence "round" :owner surface/ui-server :reads [surface/page-routes surface/ui-server] :kind "guarantee" :source "judged"})
 
 (Claim model-off-request-path
-  "The dashboard computes a window's model at most once per 60 seconds, off the request path, and answers every request for the page or its fragment from the newest model computed, showing when it was computed; the task computes one model per call."
-  {:evidence "round" :reads [surface/ui-server vm/gather] :kind "guarantee" :source "judged"})
+  "The dashboard computes a window's Machine model at most once per 60 seconds, off the request path, and answers every request for the page or its fragment from the newest model computed, showing when it was computed, whereas the task computes one model per call."
+  {:evidence "round" :owner surface/ui-server :reads [surface/ui-server surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim history-across-retention
-  "Besides the selected window, gather reads every series' history over the store's whole retention, stitched from three tiers — raw points for the last ten minutes, 1-minute buckets for the two hours before, and 1-hour buckets for the rest — choosing the coarser tier where a finer one also holds the span, for what a read costs, and the lifecycle events over the whole retention. Lifetime figures, rollups and landed-change costs are read from that history, whatever window is selected."
-  {:evidence "round" :reads [vm/gather vm/MachineInput store/read-span store/events] :kind "guarantee" :source "judged"})
+  "Besides the selected window, gather reads every series' history over the store's whole retention, stitched from three tiers — raw points for the last ten minutes, 1-minute buckets for the two hours before, and 1-hour buckets for the rest — choosing the coarser tier where a finer one also holds the span, for what a read costs, and the lifecycle events over the whole retention; lifetime figures, rollups and landed-change costs are read from that history, whatever window is selected."
+  {:evidence "round" :owner vm/view-machine :reads [vm/gather vm/MachineInput] :kind "guarantee" :source "judged"})
 
 (Claim unreadable-says-so
   "When nido's records cannot be read, gather answers the store's facts with the records marked unreadable and why, and model then gives each section that needs a record — the workstream and stage rollups, landed-change costs, the failed-or-redone spend and trigger waits — as unreadable with that reason, while the host section, every unit's figures, the lane rollups and the idle-resident list keep theirs; when the store cannot be read, the model is unreadable, saying why, and holds no figure."
   {:evidence "round" :owner vm/view-machine :reads [vm/gather vm/model vm/MachineInput] :kind "guarantee" :source "judged"})
 
 (Claim host-now-and-window
-  "The model's host section gives the newest value of CPU busy fraction, load per core (1, 5 and 15 minute), PSI some for cpu, memory and io and full for memory and io as fractions of time, memory available and total, swap used, free space per mount and disk read and write rates, and window-stats' p50, p95 and max of each over the selected window, each partial, saying the rest is not yet aggregated, where the window is read from hour buckets and ends after its newest one; over hour buckets the max of a rate taken over a counter — CPU busy, PSI and disk read and write — is unavailable, saying the per-reading maximum is not retained."
-  {:evidence "round" :reads [vm/model series/window-stats] :kind "guarantee" :source "judged"})
-
-(Claim tested-on-fixtures
-  "view-machine's tests, run by bb nido:test, feed model a MachineInput written in the test — points, events and records — and assert a stated expected value for: each host metric's newest value and its window p50, p95 and max; a spike with the appeared or vanished event beside it; memory now and peak, CPU-seconds and I/O for a runtime service, a core run and a review-loop agent; for a JVM and a database the same four figures, each unavailable with its reason ([jvms-and-databases-by-label]); a workstream rollup and a stage rollup; the memory now, largest unit peak, CPU-seconds and I/O read and write of each of those rollups; a landed change's CPU-seconds and largest unit peak; an idle-resident session; the failed-or-redone CPU; a trigger run's wait; and the unattributed total — including a landing whose span begins before the store's first point, asserted partial with its reason, and a figure with no source, asserted unavailable with its reason, and test gather against a store directory and records written in the test; the Machine page is rendered by nido.ui.server-pages-test and its markup passes nido.ui.controls-test."
-  {:evidence "round" :reads [vm/model vm/gather surface/machine-page] :kind "guarantee" :source "judged"})
+  "The model's host section gives the newest value of CPU busy fraction, load per core (1, 5 and 15 minute), PSI some for cpu, memory and io and full for memory and io as fractions of time, memory available and total, swap used, free space per mount and disk read and write rates, and metrology-series' window-stats p50, p95 and max of each over the selected window, each partial, saying the rest is not yet aggregated, where the window is read from hour buckets and ends after its newest one; over hour buckets the max of a rate taken over a counter — CPU busy, PSI and disk read and write — is unavailable, saying the per-reading maximum is not retained."
+  {:evidence "round" :owner vm/view-machine :reads [vm/model vm/MachineModel] :kind "guarantee" :source "judged"})
 
 (Claim design-check-holds
   "view-machine requires, among nido's namespaces, only Platform, Record and Metrology ones, so with View's declared edge to Metrology bb nido:design:check exits 0 on the landed tree."
@@ -87,7 +87,7 @@
 
 (Claim show-names-units
   "bb nido:machine:show prints, for every live session, each of its service scopes' unit name beside its current memory, so a person can read the same unit with systemctl --user status."
-  {:evidence "round" :reads [cmd/show-cmd vm/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
 
 (Claim gather-parses
   "gather is where untrusted shape becomes trusted: it parses the store's points and buckets, nido's records and the fleet's handed rows into MachineInput's shapes, and a record or fleet row that does not parse is left out and listed, with its source and why, in the malformed list beside the facts it came with, which the model carries; model reads nothing that did not pass that parse."

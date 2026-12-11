@@ -13,12 +13,12 @@
             [canvas.ui.surface :refer [ui-components-state]]))
 
 (Claim landable-is-the-landings-question
-  "of reads a project's landing only as names-pr?'s answer, a refusal read as PR-landing. A change is landable when a :pr-opened stands in the trail, or — where the landing names no PR — when a :review stands in the trail. For a workstream class-position places on the standard arc (no drain or slice), with closure, blockers, findings, retraction, re-entry and QA not deciding: landable under an unspent :merge grant is :land-granted; landable with the implementation review passed is :release-candidate; landable otherwise is :published; a :review in the trail that is not landable — only where the landing names a PR — is :reviewed."
-  {:evidence "test" :reads [of names-pr?] :kind "guarantee" :source "judged"})
+  "of reads a project's landing only as lane-landing's names-pr? answer, a refusal read as PR-landing. A change is landable when a :pr-opened stands in the trail, or — where the landing names no PR — when a :review stands in the trail. For a workstream class-position places on the standard arc (no drain or slice), with closure, blockers, findings, retraction, re-entry and QA not deciding: landable under an unspent :merge grant is :land-granted; landable with the implementation review passed is :release-candidate; landable otherwise is :published; a :review in the trail that is not landable — only where the landing names a PR — is :reviewed."
+  {:evidence "test" :owner lane-pipeline :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim no-pr-step-without-a-pr-landing
-  "Where a project's landing names no PR, no answer of of names :publish-draft-pr as the next stage, so no conductor brief directs /prepare-draft-pr. Everything that already outranks the landing still does — closure, an unanswered blocker, open findings, a drain's or a slice's own recipe, a retraction, and QA that holds — and only where none of them decides, a :review standing in the trail places the workstream at a position whose next stage is :land (:release-candidate, :published, or :land-granted under the grant), whose granted landing runs the declared procedure through pr:land."
-  {:evidence "test" :reads [of brief] :kind "guarantee" :source "judged"})
+  "Where a project's landing names no PR, no answer of of names :publish-draft-pr as the next stage, so no conductor brief core-buffer writes directs /prepare-draft-pr. Everything that already outranks the landing still does — closure, an unanswered blocker, open findings, a drain's or a slice's own recipe, a retraction, and QA that holds — and only where none of them decides, a :review standing in the trail places the workstream at a position whose next stage is :land (:release-candidate, :published, or :land-granted under the grant), whose granted landing runs the declared procedure through pr:land."
+  {:evidence "test" :owner lane-pipeline :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim published-placed-by-what-lands
   "The record that places :published — what a gate's Land is offered from and a note over it is bound by — is the newest :pr-opened standing in the trail, else, where the landing names no PR, the newest :review standing in it."

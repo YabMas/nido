@@ -16,16 +16,20 @@
             [canvas.tasks.nido-session :refer [nido-session]]))
 
 (Claim casualty-outlives-housekeeping
-  "A casualty record lives outside the per-instance state root, so no reclaim deletes it."
-  {:evidence "round" :reads [session-casualties session-reclaim] :kind "guarantee" :source "judged"})
+  "A casualty record is kept outside the per-instance state root, so no reclaim deletes it."
+  {:evidence "round" :owner session-casualties :reads [session-casualties canvas.session.casualties/record!] :kind "guarantee" :source "judged"})
 
 (Claim reclaim-spares-a-down-session
-  "Writing an instance's session record also writes its worktree record, which deleting the session record leaves in place. Neither the daemon's reclaim sweep nor the CLI reclaim deletes an instance state dir whose worktree record names a directory that exists, whatever cleared its registry entry; a dir whose worktree is gone, or that records none, is reclaimed under their existing guards."
-  {:evidence "round" :reads [session-reclaim session-state] :kind "guarantee" :source "judged"})
+  "Neither the daemon's reclaim sweep nor the CLI reclaim deletes an instance state dir whose worktree record names a directory that exists, whatever cleared its registry entry; a dir whose worktree is gone, or that records none, is reclaimed under their existing guards."
+  {:evidence "round" :owner session-reclaim :reads [session-reclaim canvas.session.misc/reclaim-orphans! canvas.session.misc/reclaim!] :kind "guarantee" :source "judged"})
+
+(Claim reclaim-spares-a-down-session-worktree-record
+  "Writing an instance's session record also writes its worktree record, which deleting the session record leaves in place."
+  {:evidence "round" :owner session-state :reads [session-state canvas.session.state/write-session! canvas.session.state/delete-session! canvas.session.state/read-instance-worktrees] :kind "guarantee" :source "judged"})
 
 (Claim revive-plan-ranked-and-budgeted
   "The revive plan is a pure function of what it is handed. Unsettled casualties are ranked by last agent activity, newest first, those never seen after them by registration time; each is admitted to :revive while the machine's committed memory plus the estimated cost of every session admitted so far stays within the fleet budget fraction of physical RAM, and the rest are :resumable. :only restricts the casualties considered; :all admits every one regardless of budget; a casualty whose worktree is gone is :gone; one whose worktree holds unresolved conflicts is :conversation-only and costs nothing. When physical RAM or committed memory is unknown, nothing is admitted without :all, and each row left out says that the budget could not be read."
-  {:evidence "round" :reads [session-revive session-fleet] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-revive :reads [session-revive canvas.session.revive/plan canvas.session.revive/estimated-bytes canvas.session.revive/PlanRow] :kind "guarantee" :source "judged"})
 
 (Claim dry-run-changes-nothing
   "A dry run of revive prints the plan and writes, starts and opens nothing."
@@ -33,12 +37,12 @@
 
 (Claim conflicted-worktree-never-started
   "Revive never calls a lifecycle start on a casualty whose worktree holds unresolved jj conflicts, so it keeps no start failure for it and fires no recovery; it still reopens that casualty's conversation and says why its services stay down."
-  {:evidence "round" :reads [nido-session session-revive] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-session :reads [nido-session canvas.tasks.nido-session/revive] :kind "guarantee" :source "judged"})
 
 (Claim conversation-reopened-where-it-ran
   "For every :revive and :conversation-only row, revive takes the conversation whose last recorded event is newest among those whose recorded cwd is the session's home or lies within its worktree, and runs `claude --resume <id> --dangerously-skip-permissions` from that recorded cwd as a typed command in a Warp tab; outside Warp it opens nothing and prints the command with its directory. A row with no such conversation opens no tab and says so."
-  {:evidence "round" :reads [nido-session record-session-events session-lifecycle] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-session :reads [nido-session canvas.tasks.nido-session/revive] :kind "guarantee" :source "judged"})
 
 (Claim revive-owed-per-workstream
-  "A casualty is owed a revive while the workstream its runtime key names is open and holds a session a person works in — neither its conductor's nor a Run's — and is owed at most once per workstream; one whose workstream cannot be read, or that names none, is owed nothing. An owed casualty brings back the newest such session, in its own worktree, whatever session the runtime was last registered under. The revive plan, the daemon's attention item and the inbox card each read only owed casualties, and count workstreams."
-  {:evidence "round" :reads [coordinator-work nido-session session-casualties] :kind "guarantee" :source "judged"})
+  "A casualty is owed a revive while the workstream its runtime key names is open and holds a session a person works in — neither its conductor's nor a Run's — and is owed at most once per workstream; one whose workstream cannot be read, or that names none, is owed nothing. An owed casualty brings back the newest such session, in its own worktree, whatever session the runtime was last registered under. The revive plan, the daemon's attention item and the inbox card each take only owed casualties from owed-revivals, and count workstreams."
+  {:evidence "round" :owner coordinator-work :reads [coordinator-work canvas.coordinator.work/owed-revivals] :kind "guarantee" :source "judged"})

@@ -32,16 +32,20 @@
   {:evidence "round" :owner core-domain :reads [core-domain watch-fires] :kind "guarantee" :source "judged"})
 
 (Claim fire-is-heard
-  ":watch-fired removes the watch and puts exactly one :watch-fired item in the conductor's inbox, naming the watch, its why, and what was observed or that it lapsed; it is not a person's input, so its wake is under the cap. The brief renders it in those words, never as its raw kind."
-  {:evidence "round" :reads [core-domain brief] :kind "guarantee" :source "judged"})
+  ":watch-fired removes the watch and puts exactly one :watch-fired item in the conductor's inbox, naming the watch, its why, and what was observed or that it lapsed; it is not a person's input, so its wake is under the cap."
+  {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve Watch] :kind "guarantee" :source "judged"})
+
+(Claim fire-is-heard-in-the-brief
+  "The brief renders a :watch-fired item in its words — the watch, its why, and what was observed or that it lapsed — never as its raw kind."
+  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim buffer-fires-core-watches
-  "The buffer issues a :fire-watch for every open watch that watch-fires says fires over committed state at now, keyed by the observation the attempt was made over — the workstream, the watch's number, whether it fires or lapses, the committed position of each workstream it read, and for a fire the time decides the moment it fell due — as the buffer's other rules key by committed position, so a refusal the writer committed under one attempt's key is never replayed for a later observation, while :watch-fired removing the watch keeps its retirement once-only. It does so on every commit, the commit that set the watch included, so a watch set while X already holds fires at once, and for a condition the core decides over another workstream's state it attests what it read there. Between commits it waits no longer than watch-next-due over every workstream's committed state, beside the exhaustion backoff."
-  {:evidence "round" :reads [core-buffer watch-fires watch-next-due] :kind "guarantee" :source "judged"})
+  "The buffer issues a :fire-watch for every open watch that core-domain's watch-fires says fires over committed state at now, keyed by the observation the attempt was made over — the workstream, the watch's number, whether it fires or lapses, the committed position of each workstream it read, and for a fire the time decides the moment it fell due — as its other rules key by committed position, so a refusal the writer committed under one attempt's key is never replayed for a later observation, while :watch-fired removing the watch keeps its retirement once-only; it does so on every commit, the commit that set the watch included, so a watch set while X already holds fires at once, and for a condition the core decides over another workstream's state it attests what it read there; between commits it waits no longer than watch-next-due over every workstream's committed state, beside the exhaustion backoff."
+  {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim intake-fires-event-watches
-  "For each event a source the intake host runs from configuration delivers, after an open :event watch naming that source was set, that the watch's filter accepts, the intake host submits :fire-watch carrying the event — so an external arrival and a core event retire a watch by the same command. A watch starts no source; a new external condition is a source configured as today plus an :event watch, and the core does not change."
-  {:evidence "round" :reads [boot-intake event-watches! source-registry] :kind "guarantee" :source "judged"})
+  "For each event a source the intake host runs from configuration delivers, after an open :event watch naming that source was set, that the watch's filter accepts, the intake host submits :fire-watch carrying the event, so an external arrival and a core event retire a watch by the same command; a watch starts no source, and a new external condition is a source configured as any other plus an :event watch, needing no change to the core."
+  {:evidence "round" :owner boot-intake :reads [event-watches!] :kind "guarantee" :source "judged"})
 
 (Claim conductor-can-watch
   "The conductor's tools include watch (a condition, a why and an optional lapse, sent as :set-watch) and unwatch (:withdraw-watch). The brief tells the conductor that a turn which ends waiting on anything ends by setting a watch on it, never by saying it will check again, and, where a run holds the workstream, to watch the review claim being free instead of looking again later."
@@ -57,7 +61,7 @@
 
 (Claim watched-is-not-stalled
   "A workstream the core holds with an open watch has :waits-on :watch and :watching the why of its soonest-lapsing watch, and so is never stalled; a stall is then a workstream with no watch, nothing running and nothing owed."
-  {:evidence "round" :reads [of coordinator-work] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/Activity] :kind "guarantee" :source "judged"})
 
 (Claim conductor-watch-replaces-core-watch
   "A unit's session holds at most one open watch waiting for it to be ready, whoever set it. A :set-watch from anyone other than the core waiting for a unit's session to be ready, when a readiness watch on that session is already open, removes the open one and adds the new one in the same events, so the session coming up is heard once, in the newest setter's words, in one slot of the eight; the core's own retry defers to an open one ([retry-sets-watch]). A :session watch on any other status of that session neither removes the readiness watch nor is removed by it."
@@ -65,8 +69,16 @@
 
 (Claim withdraw-is-silent
   ":withdraw-watch, whoever sends it — the conductor's unwatch, the verb, or a person's control on the dashboard — removes the watch and puts nothing in the conductor's inbox, so a withdrawal starts no conductor turn; the workstream is then read by the watches it still holds, or by [watched-is-not-stalled]'s stall reading when it holds none."
-  {:evidence "round" :reads [core-domain watch*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve Watch] :kind "guarantee" :source "judged"})
 
 (Claim event-names-running-source
-  "The intake host records in the core, by a command, the ids of the source instances it runs from configuration whenever that set changes; the core holds the set as its own state outside every workstream, and the writer stamps it onto each :set-watch as it stamps :now, so decide refuses an :event watch whose source id is not in it. A source id is opaque to the core: it parses no source config and never reaches the source registry. An :event watch starts no source; if the source it names stops, the watch waits until it fires or lapses ([every-watch-lapses])."
-  {:evidence "round" :reads [core-domain core-writer boot-intake] :kind "guarantee" :source "judged"})
+  "The core holds the running source-instance ids as its own state outside every workstream, and decide refuses an :event watch whose source id is not in the set stamped onto its :set-watch; a source id is opaque to the core, which parses no source config and never reaches the source registry, and an :event watch starts no source: if the source it names stops, the watch waits until it fires or lapses ([every-watch-lapses])."
+  {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide Watch] :kind "guarantee" :source "judged"})
+
+(Claim event-names-running-source-stamped
+  "The writer stamps the core's running-source set onto each :set-watch as it stamps :now."
+  {:evidence "round" :owner core-writer :reads [canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
+
+(Claim event-names-running-source-recorded
+  "The intake host records in the core, by a command, the ids of the source instances it runs from configuration whenever that set changes."
+  {:evidence "round" :owner boot-intake :reads [canvas.boot.intake/run! canvas.boot.intake/sources-for] :kind "guarantee" :source "judged"})

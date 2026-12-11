@@ -14,12 +14,28 @@
             [canvas.tasks.nido-workstream :refer [tell*]]))
 
 (Claim a-relay-carries-images-by-digest
-  "A relay names images by the digests its message's references gave the agent. tell copies each from the side chat's image store into the core's before it sends anything, and refuses, sending nothing, when the side chat keeps no image by a digest or the relay names images with no words. person-says! posts a relay's images to the conductor's chat on a message carrying its words, also when those words answer the ask awaiting the person. That chat message names at most four images, each by its digest alone: no event carries image bytes, and the core's image store holds only images a relay passed on, each kept only when its bytes hash to its digest."
-  {:evidence "round" :reads [tell* coordinator-work core-domain core-images] :kind "guarantee" :source "judged"})
+  "A relay names images by the digests its message's references gave the agent; tell copies each from the side chat's image store into the core's before it sends anything, and refuses, sending nothing, when the side chat keeps no image by a digest or the relay names images with no words."
+  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [tell*] :kind "guarantee" :source "judged"})
+
+(Claim a-relay-carries-images-by-digest-post
+  "person-says! posts a relay's images to the conductor's chat on a message carrying its words, also when those words answer the ask awaiting the person, and that chat message names at most four images, each by its digest alone, so no event carries image bytes."
+  {:evidence "round" :owner coordinator-work :reads [person-says!] :kind "guarantee" :source "judged"})
+
+(Claim a-relay-carries-images-by-digest-store
+  "The core's image store holds only images a relay passed on, each kept only when its bytes hash to its digest."
+  {:evidence "round" :owner core-images :reads [canvas.core.images/put!] :kind "guarantee" :source "judged"})
 
 (Claim the-conductor-sees-relayed-images
-  "A conductor turn that hears a chat message carrying images is given their digests in its spec, each once in order, and its first run is prompted with the brief followed by one image block per image, read from the core's image store at launch into one of the run's files, which the run's own command line redirects to its stdin; the runner launches it as any other run. A turn hearing no images is prompted as before."
-  {:evidence "round" :reads [core-buffer executor-claude core-turn] :kind "guarantee" :source "judged"})
+  "A conductor run whose spec carries image digests is first prompted with the brief followed by one image block per image, read from the core's image store at launch into one of the run's files, which the run's own command line redirects to its stdin; a run whose spec carries none is prompted with the brief alone."
+  {:evidence "round" :owner executor-claude :reads [canvas.core.executor-claude/call-argv canvas.core.executor-claude/executor] :kind "guarantee" :source "judged"})
+
+(Claim the-conductor-sees-relayed-images-spec
+  "A conductor turn that hears a chat message carrying images is given their digests in its spec, each once in order."
+  {:evidence "round" :owner core-buffer :reads [canvas.core.buffer/conductor-spec-fn] :kind "guarantee" :source "judged"})
+
+(Claim the-conductor-sees-relayed-images-launch
+  "The runner launches a conductor run carrying images as any other run."
+  {:evidence "round" :owner core-turn :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim history-folds-unchanged
   "A :chat-posted carrying no images folds exactly as it did before images, adding no key to the chat entry or the inbox item, so the upgrade's rebuild leaves every recorded workstream's state as it was."

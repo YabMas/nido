@@ -39,8 +39,12 @@
   {:evidence "test" :owner acp-client :reads [acp-client] :kind "guarantee" :source "judged"})
 
 (Claim timing-seams-default-unchanged
-  "launch!'s wait for its stream after the agent exits, its grace between asking the agent to stop at its budget or idle and killing its tree, and the admission lease its command runs under, and ui-server's running of a gate resolve off the request thread, are each settable by a caller through a dynamic var or an option; left unset, each is what it was: a 10000ms drain, a 10000ms kill grace, the :agent-run lease its Job was admitted on before its budget runs [budget-counts-admitted-time], a background future."
-  {:evidence "round" :reads [launch! ui-server] :kind "guarantee" :source "judged"})
+  "launch!'s wait for its stream after the agent exits, its grace between asking the agent to stop at its budget or idle and killing its tree, and the admission lease its command runs under are each settable by a caller through a dynamic var or an option; left unset, each is what it was: a 10000ms drain, a 10000ms kill grace, and the :agent-run lease its Job was admitted on before its budget runs [budget-counts-admitted-time]."
+  {:evidence "round" :owner canvas.coordinator.agent/coordinator-agent :reads [launch!] :kind "guarantee" :source "judged"})
+
+(Claim timing-seams-default-unchanged-gate-resolve
+  "ui-server's running of a gate resolve off the request thread is settable by a caller through a dynamic var or an option; left unset, it is a background future as it was."
+  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim wrapper-grace-carried
   "wrap-command given :end-grace-ms puts that grace on the wrapper's command line, and the wrapper ends what it runs that long after being asked to stop; without it the wrapper uses wrapper-end-grace-ms (5000ms), and wrapper-stop-ms stays twice that default."

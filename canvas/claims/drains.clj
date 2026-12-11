@@ -23,8 +23,12 @@
             [canvas.ui.surface :refer [drains-page ui-server]]))
 
 (Claim drain-born-from-established-pattern
-  "A workstream is a drain exactly when its ledger holds a :drain birth entry. lane-drain's start of a drain, which the /drains page offers, makes it: it refuses a named workstream or commit the project does not hold, and otherwise writes the :drain entry naming what established the pattern (a workstream or a landed commit) and the exit criterion. The drain class is read from that entry alone."
-  {:evidence "round" :reads [record-drain lane-drain Workstream ui-server] :kind "guarantee" :source "judged"})
+  "start-drain!, which the /drains page offers, makes a workstream a drain: it refuses a named workstream or commit the project does not hold, and otherwise writes the :drain birth entry naming what established the pattern (a workstream or a landed commit) and the exit criterion."
+  {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/start-drain!] :kind "guarantee" :source "judged"})
+
+(Claim drain-born-from-established-pattern-class
+  "A workstream is a drain exactly when its ledger holds a :drain birth entry, and the drain class is read from that entry alone."
+  {:evidence "round" :owner record-drain :reads [canvas.coordinator.record.drain/drain?] :kind "guarantee" :source "judged"})
 
 (Claim drain-lists-its-slices
   "A slice is a workstream born with a :slice birth entry naming its drain and the recipe version it starts under; each later version it moves to is a :slice-rebased entry on it citing that :recipe entry's seq, and the version it runs under is the newest of these. The drain's ledger holds a :slice-started entry for each slice it started. A drain's slices are read off the drain's own ledger."
@@ -39,37 +43,41 @@
   {:evidence "round" :owner record-drain :reads [record-drain] :kind "guarantee" :source "judged"})
 
 (Claim census-measured-by-nido
-  "A :census entry is written only by source-drain, which runs the current recipe's counter against the project's main and appends its reading, {:remaining n :groups [...]}, citing that recipe's seq. A run that fails (:counter-failed, :unreadable or :invalid) appends no :census, and source-drain fires that failure instead, naming the drain and its cause. A drain's progress is its newest :census."
-  {:evidence "round" :reads [source-drain record-drain] :kind "guarantee" :source "judged"})
+  "source-drain runs the current recipe's counter against the project's main and appends its reading, {:remaining n :groups [...]}, as a :census citing that recipe's seq; a run that fails (:counter-failed, :unreadable or :invalid) appends no :census, and source-drain fires that failure instead, naming the drain and its cause. A drain's progress is its newest :census."
+  {:evidence "round" :owner source-drain :reads [canvas.coordinator.source.drain/run-counter canvas.coordinator.source.drain/take-census!] :kind "guarantee" :source "judged"})
 
 (Claim drain-kinds-appended-only-stamped
   "Every entry kind record-drain owns is appended only through record-drain's typed appends, stamped by the verb that writes it, and the ledger's other appends refuse one as they refuse a stamped kind. The slice-start gate, the brakes and the closure read these entries, so no turn writes one on its own word."
   {:evidence "round" :owner record-drain :reads [record-drain] :kind "guarantee" :source "judged"})
 
 (Claim coordinator-plans-each-slice
-  "The coordinator plans the roll-out continuously, never once up front. Each slice it wants is a :slice-planned on the drain naming its sites, the slices it rests on and the census it was planned from. It may withdraw or replace any plan no start has consumed. lane-drain accepts a plan only from the drain's coordinator and against the newest census of the current recipe, and starts a slice only from an unconsumed plan."
-  {:evidence "round" :reads [lane-drain record-drain] :kind "guarantee" :source "judged"})
+  "The coordinator plans the roll-out continuously, never once up front: each slice it wants is a :slice-planned on the drain naming its sites, the slices it rests on and the census it was planned from, and it may withdraw or replace any plan no start has consumed. lane-drain accepts a plan only from the drain's coordinator and against the newest census of the current recipe, and starts a slice only from an unconsumed plan."
+  {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/plan! canvas.coordinator.lane.drain/withdraw!] :kind "guarantee" :source "judged"})
 
 (Claim recipe-chosen-by-class
   "The pipeline reads a workstream's position against the recipe of its class. A drain follows the drain recipe (charter, recipe, census, running, closing), a slice follows the slice recipe (slice plan, implementation, review against its recipe version, ready, landing), and every other workstream follows the standard recipe, whose positions and next actions are unchanged. A drain's and a slice's positions are read through record-drain's interface, which the record-status stratum the pipeline rests on provides."
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline] :kind "guarantee" :source "judged"})
 
 (Claim drain-closes-on-observed-exit
-  "A drain is closed done only through lane-drain's close!, by the person — which the drain page offers — or by nido's advance! on a drain that is autonomous. It refuses unless the drain's newest census reads zero remaining and every residue item is covered by a landed slice, and otherwise appends an :exit-observed naming who closed it, the charter's exit criterion and that census's seq, then the drain's close. advance! closes an autonomous drain on the first pass on which both hold."
-  {:evidence "round" :reads [lane-drain advance! ui-server] :kind "guarantee" :source "judged"})
+  "A drain is closed done only through close!, by the person — which the drain page offers — or by advance! on a drain that is autonomous. close! refuses unless the drain's newest census reads zero remaining and every residue item is covered by a landed slice, and otherwise appends an :exit-observed naming who closed it, the charter's exit criterion and that census's seq, then the drain's close; advance! closes an autonomous drain on the first pass on which both hold."
+  {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/close! advance!] :kind "guarantee" :source "judged"})
 
 (Claim overview-bands-derived-from-origin-and-position
-  "An open workstream's band on the overview is band-of's, read from its origin, its position and the recorded stage choice, with two overrides from the core: a workstream the core holds closed is :done, and one the core has placed at work while its ledger reads intake is :in-progress where band-of answers :triage or :ready. A workstream closed between phases and open in the core is placed on :awaiting-gate, and a closed one on :done or :dismissed from its closure. :done is not drawn on the overview, nor is any workstream whose origin is :drain or :slice, which another page owns."
-  {:evidence "round" :reads [coordinator-work view-workstreams] :kind "guarantee" :source "judged"})
+  "An open workstream's band on the overview is the one its origin, its position and the recorded stage choice give, with two overrides from the core: a workstream the core holds closed is :done, and one the core has placed at work while its ledger reads intake is :in-progress where that band is :triage or :ready. A workstream closed between phases and open in the core is placed on :awaiting-gate, and a closed one on :done or :dismissed from its closure. :done is not drawn on the overview, nor is any workstream whose origin is :drain or :slice, which another page owns."
+  {:evidence "round" :owner view-workstreams :reads [canvas.coordinator.view.workstreams/workstream-rows canvas.coordinator.view.workstreams/grouped-by-stage] :kind "guarantee" :source "judged"})
 
 (Claim drains-page-and-one-inbox-row
-  "/drains shows each open drain's phase, recipe version, newest census, slices by state and open escalations. A drain's escalations reach the gate inbox as the drain's own card, and each slice's as that slice's own [needs-you-list-is-the-activity]."
-  {:evidence "round" :reads [drains-page coordinator-work] :kind "guarantee" :source "judged"})
+  "/drains shows each open drain's phase, recipe version, newest census, slices by state and open escalations."
+  {:evidence "round" :owner canvas.ui.surface/ui-views :reads [drains-page] :kind "guarantee" :source "judged"})
+
+(Claim drains-page-and-one-inbox-row-inbox
+  "A drain's escalations reach the gate inbox as the drain's own card, and each slice's as that slice's own [needs-you-list-is-the-activity]."
+  {:evidence "round" :owner coordinator-work :reads [canvas.coordinator.work/gates] :kind "guarantee" :source "judged"})
 
 (Claim slices-rest-on-slices
   "A slice whose plan names slices it rests on is started on top of their unlanded work, or after they land, as its plan says, and is never landed before every slice it rests on has landed."
   {:evidence "round" :owner lane-drain :reads [lane-drain] :kind "guarantee" :source "judged"})
 
 (Claim residue-is-disposed
-  "A drain's residue is a set of :residue items on its ledger: the sites misfits carve out and the residue each :slice-cleared names. lane-drain appends each :residue item only together with its first :residue-disposed, the coordinator's disposition of it, in the one checked append that records the :slice-cleared or carved :misfit-answered leaving it: either a follow-up citing the :slice-planned that covers it or the closing residue slice. The coordinator may dispose of it again until a plan covers it."
-  {:evidence "round" :reads [lane-drain record-drain] :kind "guarantee" :source "judged"})
+  "A drain's residue is a set of :residue items on its ledger: the sites misfits carve out and the residue each :slice-cleared names. lane-drain appends each :residue item only together with its first :residue-disposed, the coordinator's disposition of it, in the one checked append that records the :slice-cleared or carved :misfit-answered leaving it: either a follow-up citing the :slice-planned that covers it or the closing residue slice. The coordinator may dispose of it again, through dispose!, until a plan covers it."
+  {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/clear! canvas.coordinator.lane.drain/answer-misfit! canvas.coordinator.lane.drain/dispose!] :kind "guarantee" :source "judged"})

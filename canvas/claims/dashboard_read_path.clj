@@ -11,8 +11,12 @@
             [canvas.ui.surface :refer [ui-server]]))
 
 (Claim census-every-page
-  "The census measures every page ui-server lists, each parameterised route by at least one concrete instance, and prints every page it measured with its median and its samples. ui-server's list holds every page route handle-get renders to a browser, and names each route it leaves out with the reason; the census task's source names each route the census leaves out with the reason too."
-  {:evidence "round" :reads [nido-bench ui-server] :kind "guarantee" :source "judged"})
+  "nido-bench's census measures every page ui-server lists, each parameterised route by at least one concrete instance, prints every page it measured with its median and its samples, and names in its source each route it leaves out with the reason."
+  {:evidence "round" :owner nido-bench :reads [canvas.tasks.nido-bench/census] :kind "guarantee" :source "judged"})
+
+(Claim census-every-page-routes-listed
+  "ui-server's page-routes holds every page route ui-server renders to a browser, and names each route it leaves out with the reason."
+  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/page-routes] :kind "guarantee" :source "judged"})
 
 (Claim census-browser-median
   "A page's figure is the median of at least three loads in a browser driven through agent-browser, each sample read from the browser's navigation timing of that load."
@@ -23,8 +27,8 @@
   {:evidence "round" :owner nido-bench :reads [nido-bench] :kind "guarantee" :source "judged"})
 
 (Claim archive-read-once
-  "Between two writes of a project's archive by the same process (records/archive!, which no runtime path calls), the process asks each core for that project's archived holders at most once, and answers every other history read against that core from what it holds of that core's archive; a write drops what the process holds for that project, so the next read asks again."
-  {:evidence "round" :reads [proposals improvement-holds session-recovery core-client] :kind "guarantee" :source "judged"})
+  "Between two writes of a project's archive by the same process (a write no runtime path makes), core-client asks each core for that project's archived holders at most once, and answers every other history read against that core from what it holds of that core's archive; a write drops what the process holds for that project, so the next read asks again."
+  {:evidence "round" :owner core-client :reads [core-client canvas.core.client/records] :kind "guarantee" :source "judged"})
 
 (Claim history-read-once-per-request
   "Within the request read a surface opens around one render, every history derivation of a project — proposals, improvement holds, session recovery, and the reads within each — answers from one read of that project's runs. A runs read is never answered from a value an earlier request read: nothing live is held between requests."

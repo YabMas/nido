@@ -30,8 +30,12 @@
   {:evidence "round" :owner tpg/session-test-pg :reads [ensure-ready! tpg/reset!] :kind "guarantee" :source "judged"})
 
 (Claim dev-cluster-untouched
-  "Nothing in nido creates a test database in the shared cluster, and nothing changes the shared cluster's durability settings."
-  {:evidence "round" :reads [session-shared-pg session-test-pg] :kind "guarantee" :source "judged"})
+  "session-test-pg creates every test database in the project's test cluster and never in the shared cluster, and nothing else in nido creates a test database."
+  {:evidence "round" :owner tpg/session-test-pg :reads [tpg/session-test-pg tpg/ensure-session-db!] :kind "guarantee" :source "judged"})
+
+(Claim dev-cluster-untouched-durability
+  "Nothing changes the shared cluster's durability settings: session-shared-pg, the only writer of the shared cluster's configuration, writes no durability setting into it."
+  {:evidence "round" :owner session-shared-pg :reads [session-shared-pg] :kind "guarantee" :source "judged"})
 
 (Claim template-is-nidos-alone
   "The template database every session's test database is cloned from is migrated by nido to main@origin only, and no session's service context names it."

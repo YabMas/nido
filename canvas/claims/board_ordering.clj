@@ -13,12 +13,12 @@
   {:evidence "round" :owner view-workstreams :reads [grouped-by-stage] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-still-shown
-  "A row that needs a person is still identifiable on both surfaces, by format-row's ⏸ prefix in the TUI and the needs span in the dashboard row, and the set of gates is unchanged, because neither reads a row's position."
-  {:evidence "round" :reads [format-row ui-views gates] :kind "guarantee" :source "judged"})
+  "format-row marks a row that needs a person with the ⏸ prefix, without reading the row's position."
+  {:evidence "round" :owner view-workstreams :reads [format-row] :kind "guarantee" :source "judged"})
 
-(Claim other-orderings-unchanged
-  "The band order, the Triage band's in-flight and queued orders, the dashboard's project-by-project grouping, the Winding down band's construction and how :last-activity is computed are as the baseline describes them."
-  {:evidence "round" :reads [grouped-by-stage ui-tui ui-views] :kind "guarantee" :source "judged"})
+(Claim needs-you-still-shown-dashboard
+  "The dashboard row of a workstream that needs a person carries the needs span, without reading the row's position."
+  {:evidence "round" :owner ui-views :reads [canvas.ui.surface/workstreams-fragment] :kind "guarantee" :source "judged"})
 
 (Claim all-gates-docstring-true
   "all-gates' docstring states the order gates come in as the code produces it, and claims no order nothing produces."

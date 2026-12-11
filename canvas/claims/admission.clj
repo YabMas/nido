@@ -26,8 +26,12 @@
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim admission-is-host-wide
-  "Every start of an admitted kind — an agent run [agent-launches-take-leases], a start of a session's services or JVM or a fukan reading [fukan-and-bringup-take-leases] — takes a lease and is admitted by platform-admission against one host-wide set of leases. A caller's own bound in front of the gate may only hold a start back longer, never admit one the gate has not. session-preview's dashboard process is the one heavy start declared outside the gate: it takes no lease."
-  {:evidence "round" :reads [admission/platform-admission chat/session-preview] :kind "guarantee" :source "judged"})
+  "Every start of an admitted kind — an agent run [agent-launches-take-leases], a start of a session's services or JVM or a fukan reading [fukan-and-bringup-take-leases] — takes a lease and is admitted against one host-wide set of leases; a caller's own bound in front of the gate may only hold a start back longer, never admit one the gate has not."
+  {:evidence "round" :owner admission/platform-admission :reads [admission/admit! admission/wrap-command admission/Lease] :kind "guarantee" :source "judged"})
+
+(Claim admission-is-host-wide-preview-exempt
+  "session-preview's dashboard process is the one heavy start declared outside the admission gate: it takes no lease."
+  {:evidence "round" :owner chat/session-preview :reads [chat/session-preview chat/refresh!] :kind "guarantee" :source "judged"})
 
 (Claim admit-only-when-it-fits
   "Where MemAvailable can be read, a start of kind k is admitted only when MemAvailable, less every live lease's outstanding amount, covers k's cost plus a declared headroom — whether or not pressure can be read; a lease's outstanding amount is its cost less the resident memory of the processes it covers, each process counted only for the innermost live lease covering it, and less the costs of starts nested in it [nested-starts-draw-on-their-lease], never below zero; a lease ends when its holder's process ends."
@@ -38,20 +42,40 @@
   {:evidence "round" :reads [admission/platform-admission turn/core-turn] :kind "guarantee" :source "judged"})
 
 (Claim costs-are-measured
-  "Each admitted job kind's cost is one entry of a single checked-in cost table, written only by the cost bench, and every entry carries the bench measurement it came from; a kind without a measured entry is never given a default — an ordinary start of it is refused, naming the bench verb that measures it, and its first cost comes only from that bench [first-cost-on-idle-machine]."
-  {:evidence "round" :reads [admission/JobCost misc/bench-memory] :kind "guarantee" :source "judged"})
+  "Each admitted job kind's cost is one JobCost entry of a single checked-in cost table, and every entry carries the bench measurement it came from; a kind without a measured entry is never given a default — an ordinary start of it is refused, naming the bench verb that measures it, and its first cost comes only from that bench [first-cost-on-idle-machine]."
+  {:evidence "round" :owner admission/platform-admission :reads [admission/JobCost admission/admit! admission/refusal-message] :kind "guarantee" :source "judged"})
 
 (Claim first-cost-on-idle-machine
   "A start of a kind with no measured cost is admitted only as the cost bench's sample of that kind, and only when the machine is idle: no live lease, no waiter ahead of it, pressure not above the threshold and MemAvailable covering the headroom (an unreadable reading waiving its own condition [unreadable-admits-and-says-so]). Its lease carries no cost and reserves nothing; while it holds, nothing is admitted except starts nested in it."
-  {:evidence "round" :reads [admission/platform-admission misc/bench-memory] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner admission/platform-admission :reads [admission/with-first-measurement admission/admit! admission/Lease] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases
-  "Every fukan process design-check, design-explorer or the cost bench starts, and every start of a session's services or JVM — a session-lifecycle verb's, an on-demand JVM's start on its first connection, and the bench's session sample — and every Postgres cluster start services-postgresql makes, whoever asks for it, runs under a lease of its kind held for that process's or start's duration (a cluster start under the session-start lease of the start covering it, or one with-start-admission takes), admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none; neither starts before admission. A bench sample's measured peak covers only the job's own processes, never the admission wrapper it runs under."
-  {:evidence "round" :reads [check/design-check explorer/design-explorer lifecycle/session-lifecycle misc/bench-memory postgres/services-postgresql] :kind "guarantee" :source "judged"})
+  "Every fukan process design-check starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none."
+  {:evidence "round" :owner check/design-check :reads [check/check check/elements check/fukan-argv] :kind "guarantee" :source "judged"})
+
+(Claim fukan-and-bringup-take-leases-explorer
+  "Every fukan process design-explorer starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none."
+  {:evidence "round" :owner explorer/design-explorer :reads [explorer/start!] :kind "guarantee" :source "judged"})
+
+(Claim fukan-and-bringup-take-leases-lifecycle
+  "Every start of a session's services or JVM a session-lifecycle verb makes, and an on-demand JVM's start on its first connection, runs under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none."
+  {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/up! lifecycle/restart! lifecycle/reset!] :kind "guarantee" :source "judged"})
+
+(Claim fukan-and-bringup-take-leases-bench
+  "Every fukan process and session sample the cost bench starts runs under a lease of its kind and does not start before admission, and a bench sample's measured peak covers only the job's own processes, never the admission wrapper it runs under."
+  {:evidence "round" :owner misc/bench-memory :reads [misc/measure-costs! misc/run-all!] :kind "guarantee" :source "judged"})
+
+(Claim fukan-and-bringup-take-leases-postgres
+  "Every Postgres cluster start services-postgresql makes, whoever asks for it, runs under the session-start lease of the start covering it, or one with-start-admission takes, and does not start before admission."
+  {:evidence "round" :owner postgres/services-postgresql :reads [postgres/pg-ctl-start! postgres/with-start-admission] :kind "guarantee" :source "judged"})
 
 (Claim idle-sessions-offered-never-stopped
-  "The dashboard's Machine page lists the gate's status and every session up and idle past a declared period, with its service scopes' current memory, as a candidate to stop; nido never stops one itself."
-  {:evidence "round" :reads [fleet/session-fleet machine-view/view-machine] :kind "guarantee" :source "judged"})
+  "The dashboard's Machine page lists the gate's status and every session up and idle past a declared period, with its service scopes' current memory, as a candidate to stop."
+  {:evidence "round" :owner machine-view/view-machine :reads [machine-view/model machine-view/gather] :kind "guarantee" :source "judged"})
+
+(Claim idle-sessions-offered-never-stopped-never-stopped
+  "A session-fleet stop candidate is only offered: nido never stops a session itself for being one."
+  {:evidence "round" :owner fleet/session-fleet :reads [fleet/candidates fleet/candidate?] :kind "guarantee" :source "judged"})
 
 (Claim nested-starts-draw-on-their-lease
   "A start made from inside a process a live lease holds or covers is nested in that lease: while it waits or holds, the enclosing lease's outstanding amount is reduced by the nested start's cost, and it waits ahead of every start that is not nested, whatever priority either was given."
@@ -63,11 +87,11 @@
 
 (Claim runs-wait-inside-themselves
   "An agent run waits for admission inside its own launched process, after its directory, lock and pid exist, so the runner still launches every committed :running turn at once and take-back still reads an absent directory as never started; the run's deadline counts its wait, and a run that is waiting reads as waiting for memory, not as agent working."
-  {:evidence "round" :reads [turn/core-turn strata/core-outside] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner turn/core-turn :reads [turn/start] :kind "guarantee" :source "judged"})
 
 (Claim unreadable-admits-and-says-so
-  "A reading that cannot be taken waives only its own condition: an unreadable MemAvailable never by itself holds a start back, nor does an unreadable pressure reading, while a reading that was taken still refuses as [admit-only-when-it-fits] and [pressure-pauses-never-kills] say; the status then says the gate is unmeasured, naming the readings it could not take."
-  {:evidence "round" :reads [admission/platform-admission host/platform-host] :kind "guarantee" :source "judged"})
+  "A host reading the gate cannot take waives only its own condition: an unreadable MemAvailable never by itself holds a start back, nor does an unreadable pressure reading, while a reading that was taken still refuses as [admit-only-when-it-fits] and [pressure-pauses-never-kills] say; the status then says the gate is unmeasured, naming the readings it could not take."
+  {:evidence "round" :owner admission/platform-admission :reads [admission/admit! admission/status admission/GateStatus] :kind "guarantee" :source "judged"})
 
 (Claim waiters-in-order
   "Waiters are admitted strictly in one order: every start nested in a live lease before every start that is not [nested-starts-draw-on-their-lease], then by the caller's priority within each of those two groups, then by arrival; a waiter is never admitted while one ahead of it in that order still waits, so a large start is not starved by starts after it."

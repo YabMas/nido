@@ -19,12 +19,16 @@
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim walk-records-cast
-  "A :qa-walk carries :cast, one {:role :account} entry per role, where :account says which account in the walked environment played it. Appending a walk of a plan with roles is refused, naming the role, when a role some step of the plan performs is not cast, when a cast entry names a role the plan does not declare, or when a role is cast twice. A walk of a plan written before roles carries no cast."
-  {:evidence "round" :reads [coordinator-report record-workstream entry-add*] :kind "guarantee" :source "judged"})
+  "A :qa-walk carries :cast, one {:role :account} entry per role, where :account says which account in the walked environment played it. A walk of a plan with roles is refused at the append, naming the role, when a role some step of the plan performs is not cast, when a cast entry names a role the plan does not declare, or when a role is cast twice. A walk of a plan written before roles carries no cast."
+  {:evidence "round" :owner coordinator-report :reads [coordinator-report canvas.coordinator.report/parse-event canvas.coordinator.report/validate-event] :kind "guarantee" :source "judged"})
 
 (Claim brief-names-roles-and-cast
-  "For a plan with roles, the brief and the plan's rendering list each role under Before you start as its project name and the state it needs, and begin each step with the role that performs it; the brief, given the newest walk the passing QA reading counts, adds a line naming the account that played each role. show* hands the brief that walk. A plan without roles renders as it does today."
-  {:evidence "round" :reads [coordinator-report show*] :kind "guarantee" :source "judged"})
+  "For a plan with roles, the brief and the plan's rendering list each role under Before you start as its project name and the state it needs, and begin each step with the role that performs it; the brief, given the newest walk the passing QA reading counts, adds a line naming the account that played each role. A plan without roles renders as it does today."
+  {:evidence "round" :owner coordinator-report :reads [coordinator-report canvas.coordinator.report/qa-role-labels canvas.coordinator.report/report->markdown] :kind "guarantee" :source "judged"})
+
+(Claim brief-names-roles-and-cast-show
+  "show* hands the brief the newest walk the passing QA reading counts."
+  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [canvas.tasks.nido-workstream/nido-workstream show*] :kind "guarantee" :source "judged"})
 
 (Claim walker-casts-before-walking
   "The :plan-qa direction tells the planner to declare the plan's roles with the state each needs and to give every step its role, naming roles as the project's docs/reference/qa-roles.md does where the project has one. The :walk-qa direction tells the walker to cast every role before walking — with the accounts and setup helpers that reference names, against the session's own app and database — to record the cast, and, when a role cannot be cast with an account in its declared state, to record no walk and ask the person, naming the role and the state, rather than play it with another account."
@@ -34,6 +38,3 @@
   "docs/reference/qa-brief.md says what a plan's roles and a walk's cast are, that Before you start names each role and its state, and that nido owns the plan and walk schema, the planner's and walker's directions and the brief, while each project owns docs/reference/qa-roles.md — its roles, the seed accounts for them per environment (session dev database, staging) and the helpers that make an account and its fixtures meet a stated state."
   {:evidence "round" :owner coordinator-report :reads [coordinator-report] :kind "guarantee" :source "judged"})
 
-(Claim roles-tested
-  "test/nido/coordinator/record/qa_test.clj asserts each refusal of plan-declares-roles and walk-records-cast, that an earlier plan and walk still read, and the brief's role and cast lines; test/nido/core/buffer_test.clj asserts walker-casts-before-walking's wording; bb nido:test passes."
-  {:evidence "round" :reads [coordinator-report brief] :kind "guarantee" :source "judged"})

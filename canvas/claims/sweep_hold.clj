@@ -8,8 +8,12 @@
             [canvas.ui.surface :refer [handle-request improvements-page sweep-fragment]]))
 
 (Claim operations-shows-the-hold
-  "The improvement-backlog page (/operations/improvements) and its five-second poll render improvement-holds above the proposals as a fragment of its own, patched in the same SSE event as the proposals: each hold as one line naming what it works on, no holds as nothing; and a reading that could not be made as a sentence saying so, with the proposals still rendered."
-  {:evidence "round" :reads [sweep-fragment improvements-page handle-request] :kind "guarantee" :source "judged"})
+  "The improvement-backlog page renders improvement-holds above the proposals as a fragment of its own: each hold as one line naming what it works on, no holds as nothing, and a reading that could not be made as a sentence saying so, with the proposals still rendered."
+  {:evidence "round" :owner canvas.ui.surface/ui-views :reads [improvements-page sweep-fragment] :kind "guarantee" :source "judged"})
+
+(Claim operations-shows-the-hold-in-the-poll
+  "handle-request answers the improvement-backlog page's (/operations/improvements) five-second poll by patching the holds fragment in the same SSE event as the proposals."
+  {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request] :kind "guarantee" :source "judged"})
 
 (Claim holds-are-open-attempts
   "improvement-holds answers, for each project whose triggers declare an :improvement-sweep source, one hold per improvement attempt run not yet over, read from the core on every call, each in state :working."

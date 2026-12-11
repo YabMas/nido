@@ -25,32 +25,36 @@
 
 (Claim anchor-is-the-places-subject
   "A place's anchor is its workstream by project and id when it has one open, else its page's path without the query, and is read from ui-place's place alone: a chat pinned to a workstream is visible wherever that workstream is the place's subject, and the entry or gate open on it is no part of the anchor."
-  {:evidence "test" :reads [ui-side-chat ui-place] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner ui-side-chat :reads [canvas.ui.side-chat/panel canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim visible-at-a-place
   "The chats a panel shows at a place are exactly those whose last anchor entry pins them to that place's anchor and those that follow the person, a closed chat nowhere; each is its own conversation, so a turn in one never appears in another's transcript."
-  {:evidence "round" :reads [ui-side-chat session-chat] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel AnchorEntry] :kind "guarantee" :source "judged"})
 
 (Claim a-chat-outlives-its-panel
   "A side chat's turn runs to its end whether or not a panel showing it is open, so a chat left mid-turn holds the reply when its place is next shown."
-  {:evidence "round" :reads [ui-side-chat session-chat] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-chat :reads [canvas.session.chat/send! canvas.session.chat/transcript] :kind "guarantee" :source "judged"})
 
 (Claim panel-follows-the-location
   "A page draws its panel with the chats visible at its own location's place, and every later change of the location — by the pane, by any other script, or by a step back or forward — is followed by the panel showing the chats visible at the new location's place as the server reads it from the request, the same set a page drawn at that location would show."
-  {:evidence "round" :reads [ui-side-chat ui-views] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim message-names-its-anchor
   "Every message a side chat sends carries, beside the place of its send request, the chat's anchor at the moment of the send: pinned to a named anchor, or following the person."
   {:evidence "round" :owner ui-side-chat :reads [ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim accordion-of-chats
-  "The panel lists the chats visible at a place as full-width rows stacked one under another, those that follow the person first, then those pinned there, each newest first; exactly one is open — the one the person last had open — showing its transcript and composer beneath its row, and each row carries its mark and a pin control drawn in the panel's icon form: a pin on a pinned chat, which unlinks it, and a struck pin on one that follows, which pins it to the place its request is sent from, or is refused where that place is unknown. With none visible, the panel offers a composer whose first message starts a chat, as pinned-by-default says."
-  {:evidence "round" :reads [ui-components-chat ui-side-chat] :kind "guarantee" :source "judged"})
+  "The panel lists the chats visible at a place as full-width rows stacked one under another, those that follow the person first, then those pinned there, each newest first; exactly one is open — the one the person last had open — showing its transcript and composer beneath its row, and each row carries its mark and a pin control drawn in the panel's icon form: a pin on a pinned chat, which unlinks it, and a struck pin on one that follows, which pins it to the place its request is sent from, or is refused where that place is unknown. With none visible, the panel offers a composer whose first message starts a chat, as [pinned-by-default] says."
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim away-mark-on-the-board
-  "Every row listing a workstream, on the board and on Needs you, shows a mark when a chat pinned to that workstream ended a turn, or began waiting on a permission, after the person last had it open, and only then. A chat is had open while the panel is expanded on it as its open row with its stream live: the panel tells ui-side-chat when it expands or collapses onto its open chat, and ui-side-chat records when each turn ended and each permission request began."
-  {:evidence "round" :reads [ui-views ui-components-row ui-side-chat] :kind "guarantee" :source "judged"})
+  "unseen names a workstream exactly when a chat pinned to it ended a turn, or began waiting on a permission, after the person last had it open; a chat is had open while the panel is expanded on it as its open row with its stream live, which the panel tells ui-side-chat when it expands or collapses onto its open chat, and ui-side-chat records when each turn ended and each permission request began."
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/unseen canvas.ui.side-chat/open?] :kind "guarantee" :source "judged"})
+
+(Claim away-mark-on-the-board-row
+  "Every row listing a workstream, on the board and on Needs you, shows the away mark when ui-side-chat's unseen names that workstream, and only then."
+  {:evidence "round" :owner ui-components-row :reads [ui-components-row] :kind "guarantee" :source "judged"})
 
 (Claim no-side-chat-lands
-  "Every side chat is a session-chat conversation, and session-chat starts every conversation with its agent denied the commands that push, move main or record a landing, whatever its permission mode, so no turn of a side chat does any of them."
-  {:evidence "round" :reads [ui-side-chat session-chat] :kind "guarantee" :source "judged"})
+  "session-chat starts every conversation with its agent denied the commands that push, move main or record a landing, whatever its permission mode, so no turn of a side chat, each a session-chat conversation, does any of them."
+  {:evidence "round" :owner session-chat :reads [canvas.session.chat/send! canvas.session.chat/started?] :kind "guarantee" :source "judged"})

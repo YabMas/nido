@@ -10,8 +10,8 @@
             [canvas.session.lifecycle :refer [session-lifecycle]]))
 
 (Claim failed-start-kept
-  "Every lifecycle verb that starts a session keeps exactly one failure record when the start throws — the error chain, the tails of the instance's service logs, the verb and options attempted, and the origin its caller passed — and rethrows with the original message and ex-data plus the record's id; a record that cannot be kept never replaces the start's exception."
-  {:evidence "round" :reads [session-failure session-lifecycle] :kind "guarantee" :source "judged"})
+  "Every session-lifecycle verb that starts a session keeps exactly one failure record through session-failure when the start throws — the error chain, the tails of the instance's service logs, the verb and options attempted, and the origin its caller passed — and rethrows with the original message and ex-data plus the record's id; a record that cannot be kept never replaces the start's exception."
+  {:evidence "round" :owner session-lifecycle :reads [session-lifecycle canvas.session.lifecycle/up!] :kind "guarantee" :source "judged"})
 
 (Claim failure-outlives-its-session
   "A kept failure lives apart from the session it describes: destroying, tearing down or reclaiming that session removes no failure record."

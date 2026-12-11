@@ -23,7 +23,7 @@
 
 (Claim position-reads-retraction-through-standing
   "The pipeline's retracted positions come from standing's blocked reason for the workstream's governing design, as record-standing's governing gives it, else its newest baseline, else its newest intent — :design-retracted, :premise-retracted, or :intent-retracted for :goal-retracted — and a retraction that unseats none of those holds no position. The pipeline reads no :retraction entry."
-  {:evidence "test" :reads [of lane-reentry] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner lane-pipeline :reads [lane-pipeline of] :kind "guarantee" :source "judged"})
 
 (Claim retracted-position-advises-its-own-repair
   "Each retracted position's next stage writes the record that replaces what was retracted: :design-retracted a design, :premise-retracted a baseline, :intent-retracted an intent."

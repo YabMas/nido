@@ -17,32 +17,44 @@
 
 (Claim staged-images-belong-to-the-conversation
   "A host's staged images are held per path prefix beside its streams, not in any page: every panel showing the conversation shows the same staged images, a stage or unstage reaches all of them, and a send takes and clears exactly the images staged when it was accepted."
-  {:evidence "round" :reads [ui-chat-host ui-side-chat] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-chat-host :reads [canvas.ui.chat-host/staged? canvas.ui.chat-host/take-staged! canvas.ui.chat-host/handle!] :kind "guarantee" :source "judged"})
 
 (Claim image-reaches-agent-as-image
-  "send! prompts with the blocks prompt-blocks builds: the one text block for the message's words and references, then one ACP image block — base64 data and media type — per image, in order, in that one session/prompt; for a message without images that is the one text block alone."
-  {:evidence "round" :reads [send! prompt-blocks prompt!] :kind "guarantee" :source "judged"})
+  "send! prompts with the blocks acp-transcript's prompt-blocks builds: the one text block for the message's words and references, then one ACP image block — base64 data and media type — per image, in order, in that one session/prompt; for a message without images that is the one text block alone."
+  {:evidence "round" :owner canvas.session.chat/session-chat :reads [send!] :kind "guarantee" :source "judged"})
 
 (Claim images-only-to-an-agent-that-sees
-  "send! sends images only to an agent whose initialize answer advertised promptCapabilities.image; to any other it ends the turn as an error item saying the agent does not accept images, and sends nothing."
-  {:evidence "round" :reads [accepts-images? send!] :kind "guarantee" :source "judged"})
+  "send! sends images only to an agent whose initialize answer advertised promptCapabilities.image, as acp-client's accepts-images? says; to any other it ends the turn as an error item saying the agent does not accept images, and sends nothing."
+  {:evidence "round" :owner canvas.session.chat/session-chat :reads [send!] :kind "guarantee" :source "judged"})
 
 (Claim transcript-holds-a-message-s-images
   "A :user item carries :images, a vector of Images in order, empty when it has none. Folding the local :user event sets it to the images the message was sent with. Folding a replayed user_message_chunk whose content is of type image appends an Image of that chunk's data and media type to the user item a text chunk with the same messageId would join, starting a user item when there is none; that image does not pass through parse-image. The transcript writes no image to disk."
   {:evidence "round" :owner acp-transcript :reads [acp-transcript Item] :kind "guarantee" :source "judged"})
 
 (Claim log-stays-text-sized
-  "The panel never inlines image bytes in markup: a transcript image and a staged image's chip are each an <img> whose src is the host's image route by digest, and the host answers that route from the transcript or its staged images with the image's media type and an immutable cache header. A stream's opening log therefore grows with the number of images, not their size."
-  {:evidence "round" :reads [ui-components-chat ui-chat-host] :kind "guarantee" :source "judged"})
+  "The panel never inlines image bytes in markup: a transcript image and a staged image's chip are each an <img> whose src is the host's image route by digest, so a stream's opening log grows with the number of images, not their size."
+  {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
+
+(Claim log-stays-text-sized-route
+  "The host answers its image route by digest from the transcript or its staged images with the image's media type and an immutable cache header."
+  {:evidence "round" :owner ui-chat-host :reads [canvas.ui.chat-host/handle!] :kind "guarantee" :source "judged"})
 
 (Claim attaching-is-opt-in-per-panel
-  "The composer offers attaching — a file picker, paste into the text box, drop onto the panel — and shows staged images as removable chips only when its routes carry :attach-url; the side chat's routes do, the catalog's do not, and a panel without it renders as before."
-  {:evidence "round" :reads [ui-components-chat ui-side-chat ui-catalog-chat] :kind "guarantee" :source "judged"})
+  "The composer offers attaching — a file picker, paste into the text box, drop onto the panel — and shows staged images as removable chips only when its routes carry :attach-url, and a panel without it renders no attaching."
+  {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
 
-(Claim a-message-without-images-is-unchanged
-  "A message sent without an image reaches the agent and renders in the transcript as it did before images: the same words and references, and no image markup; the nido.ui, nido.acp and nido.session.chat tests pass."
-  {:evidence "round" :reads [send! acp-transcript ui-components-chat] :kind "guarantee" :source "judged"})
+(Claim attaching-is-opt-in-per-panel-side-chat
+  "The side chat's panel routes carry :attach-url."
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
+
+(Claim attaching-is-opt-in-per-panel-catalog
+  "The catalog chat's panel routes carry no :attach-url."
+  {:evidence "round" :owner ui-catalog-chat :reads [canvas.ui.catalog-chat/page] :kind "guarantee" :source "judged"})
 
 (Claim refusal-keeps-the-draft
-  "A refused image — wrong type, too large, one too many — is said in the composer, beside the chips, and changes neither the draft's words nor the images already staged. The browser refuses by type and size before it uploads; the host refuses again on the bytes."
-  {:evidence "round" :reads [ui-components-chat ui-chat-host] :kind "guarantee" :source "judged"})
+  "A refused image — wrong type, too large, one too many — is said in the composer, beside the chips, and changes neither the draft's words nor the images already staged; the browser refuses by type and size before it uploads."
+  {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
+
+(Claim refusal-keeps-the-draft-host
+  "The host refuses an uploaded image again on its bytes, by type and size, leaving the staged images as they were."
+  {:evidence "round" :owner ui-chat-host :reads [parse-image] :kind "guarantee" :source "judged"})
