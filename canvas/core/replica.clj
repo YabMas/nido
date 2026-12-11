@@ -32,6 +32,11 @@
     "Run a function inside a view: a stream or project whose stamp was asked in its extent answers
      from the copy for the rest of it, unless this process writes it meanwhile."
     {:signature [:=> [:catn [:f fn?]] :any]})
+  (Operation derived
+    "A value derived from every stream under a key prefix, held beside the newest stamp under it:
+     answered held inside a view that asked that stamp, else derived again only when it moved."
+    {:signature [:=> [:catn [:prefix :string] [:f fn?]] :any]
+     :delegates [client/prefix-stamp client/writes client/core-identity]})
   (Operation follow!
     "Follow the core's feed into the copy on a background thread, from the last position held,
      reconnecting whenever the connection ends; nothing for an in-process core."

@@ -86,6 +86,10 @@
   (Operation stamp
     "The position of a stream's last commit, or nil when it has none."
     {:signature [:=> [:catn [:store :map] [:ws :string]] [:maybe :int]]})
+  (Operation prefix-stamp
+    "The newest stamp of the streams under a key prefix, or nil when none is held: it moves
+     whenever any of them does."
+    {:signature [:=> [:catn [:store :map] [:prefix :string]] [:maybe :int]]})
   (Operation stamps
     "The position of the last commit of every workstream of a project, by key: it moves whenever
      the state does."

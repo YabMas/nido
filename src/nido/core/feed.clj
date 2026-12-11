@@ -105,6 +105,7 @@
      :summaries   #(store/summaries (snap) %)
      :stamps      #(store/stamps (snap) %)
      :stamp       #(store/stamp (snap) %)
+     :prefix-stamp #(store/prefix-stamp (snap) %)
      :asking      #(update-vals (store/asking (snap) %) d/served)
      :project-states #(update (store/project-states (snap) %1 %2) :states update-vals d/served)
      :entries     #(store/entry-contents (snap) %1 %2)

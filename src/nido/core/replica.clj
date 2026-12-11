@@ -14,6 +14,10 @@
    Otherwise the stream's stamp is asked — one small request — and its state read again only when
    the stamp moved. A reader under the append lock asks always (`:fresh? true`).
 
+   A value a reader derives from every stream under a key prefix (`derived`) is held the same way,
+   beside the newest stamp under that prefix: asked once in a view, else asked each time, and
+   derived again only when it moved.
+
    Nothing is held for a time and nothing is dropped by hand: a process reads its own writes
    because it wrote them, and everyone else's once the feed or a stamp says they landed. Entries
    are never rewritten, so contents kept by seq never go stale."
@@ -23,7 +27,8 @@
 ;; ── the copy ─────────────────────────────────────────────────────────────────
 
 (defonce ^{:private true
-           :doc "{core-identity {:streams {key {:stamp s :state st}} :contents {key {seq content}}}}."}
+           :doc "{core-identity {:streams {key {:stamp s :state st}} :contents {key {seq content}}
+                       :derived {prefix {:stamp s :value v}}}}."}
   copies
   (atom {}))
 
@@ -129,7 +134,7 @@
    this process writes it meanwhile. For a pass over many streams that would otherwise ask each
    one's stamp again. Nested, the enclosing view goes on."
   [f]
-  (if *view* (f) (binding [*view* (atom {:keys #{} :projects #{}})] (f))))
+  (if *view* (f) (binding [*view* (atom {:keys #{} :projects #{} :values {}})] (f))))
 
 (defn- asked? [k]
   (when-let [v *view*]
@@ -245,3 +250,34 @@
           (state k)))
       (sync! core p (set newest-of)))
     (with-contents core p (set newest-of))))
+
+;; ── values derived from a prefix ─────────────────────────────────────────────
+
+(defn- wrote-under?
+  "Whether this process wrote a stream under `prefix` after `stamp`."
+  [prefix stamp]
+  (some (fn [[k pos]] (and (.startsWith ^String k prefix) (> pos (or stamp 0)))) (client/writes)))
+
+(defn ^{:malli/schema [:=> [:cat :string fn?] :any]} derived
+  "`(f)`: a value derived from every stream whose key starts with `prefix` — f reads them how it
+   likes — held beside the newest stamp under that prefix. Inside a view, the value it first
+   answered there answers again for the rest of it — one moment, as its streams are — unless this
+   process wrote under the prefix since. Otherwise the stamp is asked, and f called again only when
+   it moved; a newer value is never replaced by an older one. The stamp is asked before f reads,
+   so a commit that lands while f runs is derived again on the next ask. Throws when the core is
+   unreachable or f throws; nothing f did not answer is kept."
+  [prefix f]
+  (let [core   (client/core-identity)
+        pinned (some-> *view* deref :values (find prefix) val)]
+    (if (and pinned (not (wrote-under? prefix (:stamp pinned))))
+      (:value pinned)
+      (let [st (client/value! (client/prefix-stamp prefix) :stamp)
+            e  (get-in @copies [core :derived prefix])
+            e  (if (and e (= st (:stamp e)))
+                 e
+                 (let [v (f)]
+                   (-> (swap! copies update-in [core :derived prefix]
+                              (fn [held] (if (and held (> (or (:stamp held) -1) (or st -1))) held {:stamp st :value v})))
+                       (get-in [core :derived prefix]))))]
+        (when-let [v *view*] (swap! v assoc-in [:values prefix] e))
+        (:value e)))))

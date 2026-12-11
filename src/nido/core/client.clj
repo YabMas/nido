@@ -207,7 +207,7 @@
                   [:from {:optional true} :int] [:to {:optional true} :int]
                   [:kinds {:optional true} [:vector :keyword]]]]
    [:summaries   [:map [:op [:= :summaries]] [:project :string]]]
-   [:stamp       [:map [:op [:= :stamp]] [:ws :string]]]
+   [:stamp       [:map [:op [:= :stamp]] [:ws {:optional true} :string] [:prefix {:optional true} :string]]]
    [:stamps      [:map [:op [:= :stamps]] [:project :string]]]
    [:asking      [:map [:op [:= :asking]] [:project :string]]]
    [:project-states [:map [:op [:= :project-states]] [:project :string]
@@ -417,6 +417,12 @@
    none — or `Unavailable`."
   [k]
   (request! {:op :stamp :ws k}))
+
+(defn ^{:malli/schema [:=> [:cat :string] ReadReply]} prefix-stamp
+  "{:stamp s} for every stream whose key starts with `prefix`: a value that moves whenever any of
+   them does, records included; nil when the core holds none — or `Unavailable`."
+  [prefix]
+  (request! {:op :stamp :prefix prefix}))
 
 (defn ^{:malli/schema [:=> [:cat :any] ReadReply]} stamps
   "{:stamps {key stamp}} for every workstream of `project`: a value that moves whenever its state

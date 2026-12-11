@@ -3,7 +3,8 @@
    not a workstream's ledger."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]))
+            [fukan.common.typing.malli]
+            [canvas.core.replica :as replica]))
 
 (Module record-records
   "Records the core holds for a run, a journal or a loop: one shape, `{:kind k …}`, whose kinds are
@@ -26,16 +27,18 @@
     "A stream's records in append order, each parsed against its kind."
     {:signature [:=> [:catn [:k :string]] [:vector :map]]})
   (Operation runs
-    "Every run of a project with its records."
-    {:signature [:=> [:catn [:project :any]] [:vector :map]]})
+    "Every run of a project with its records, read again only once a run of it moved."
+    {:signature [:=> [:catn [:project :any]] [:vector :map]]
+     :delegates [replica/derived]})
   (Operation run-work
     "Every run of a project with its turns and without its records: each its id, identity, status
      and turns, each turn's id and status. A run's summary carries no turn."
     {:signature [:=> [:catn [:project :any]] [:vector :map]]})
   (Operation with-request-read
-    "Call a function with one request read open across it, so every read of a project's runs inside
-     it answers from one read of them."
-    {:signature [:=> [:catn [:f :any]] :any]})
+    "Call a function inside one view of the core, so every read of a project's runs, archive and
+     workstreams inside it asks the core once."
+    {:signature [:=> [:catn [:f :any]] :any]
+     :delegates [replica/within]})
   (Operation holders
     "Everything that holds autonomous work's records in a project: archived holders, then runs."
     {:signature [:=> [:catn [:project :any]] [:vector :map]]

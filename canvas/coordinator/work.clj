@@ -89,8 +89,8 @@
     {:signature [:=> [:catn [:f :any]] :any]})
   (Operation with-request-read
     "Run one render with one request read open across it: every history derivation inside it —
-     proposals, improvement holds, session recovery and the reads within each — answers from one
-     read of each project's runs. Nothing it reads outlives the call."
+     proposals, improvement holds, session recovery and the reads within each — asks the core once
+     for each project's runs and each workstream it reads."
     {:signature [:=> [:catn [:f :any]] :any]})
   (Operation newest-workstream
     "The id of a project's newest minted workstream the core holds, or nil."

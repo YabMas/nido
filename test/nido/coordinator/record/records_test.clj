@@ -1,6 +1,7 @@
 (ns nido.coordinator.record.records-test
-  "What the history read asks of the core: the archive once per process and core, between
-   writes; the runs once per request read, and never across two."
+  "What the history read asks of the core: the archive and the runs read again only once a stream
+   under them moved (`nido.core.replica/derived`), and inside one request read not even that is
+   asked twice."
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
@@ -47,15 +48,14 @@
   {:kind :scratch :at (str "2026-09-0" n "T10:00:00Z")
    :from {:holder holder :seq n :ref {:adapter :review-run :id holder :title holder}}})
 
-(deftest the-archive-is-asked-once-between-writes
+(deftest the-archive-is-read-again-only-once-it-moved
   (with-home
     (fn []
       (records/archive! :nido [(archived "ws-old" 1)])
       (let [ids (atom [])]
-        (is (= {:archive 1 :runs 3}
-               (counting #(dotimes [_ 3] (swap! ids conj (mapv :id (filter :archived? (records/holders :nido))))))))
+        (is (= 1 (:archive (counting #(dotimes [_ 3] (swap! ids conj (mapv :id (filter :archived? (records/holders :nido)))))))))
         (is (= [["ws-old"] ["ws-old"] ["ws-old"]] @ids) "each read answers the archive held"))
-      (testing "a write drops what is held, so the next read asks again and sees it"
+      (testing "a write moves its stamp, so the next read reads it again and sees it"
         (records/archive! :nido [(archived "ws-older" 2)])
         (let [hs (atom nil)]
           (is (= 1 (:archive (counting #(reset! hs (records/holders :nido))))))
@@ -84,18 +84,22 @@
                               (work/refused-sessions)
                               (review-queue/plan-runs :nido)
                               (records/holders :nido))))))))
-      (testing "a nested request read shares the outer one"
-        (is (= 1 (:runs (counting
+      (testing "a nested request read shares the outer one; what nothing moved is not read again"
+        (is (= 0 (:runs (counting
                          #(work/with-request-read
                             (fn [] (records/runs :nido)
                               (work/with-request-read (fn [] (records/runs :nido))))))))))
-      (testing "nothing read is kept between requests: the next one reads again, and sees what changed"
-        (let [before (work/with-request-read #(count (records/runs :nido)))]
+      (testing "a run that moved is read again, inside a request read or not"
+        (let [before (count (records/runs :nido))]
           (test-runs/run! :nido :improvement-claim {:adapter :improvement :id "p/1#1"} :done)
           (is (= 1 (:runs (counting #(work/with-request-read (fn [] (records/runs :nido)))))))
           (is (= (inc before) (work/with-request-read #(count (records/runs :nido)))))))
-      (testing "outside a request read every runs read asks"
-        (is (= 2 (:runs (counting #(do (records/runs :nido) (records/runs :nido))))))))))
+      (testing "outside a request read each read asks the stamp, and reads again only when it moved"
+        (let [stamps (atom 0) real client/request!]
+          (is (= 0 (:runs (counting
+                           #(with-redefs [client/request! (fn [req] (when (and (= :stamp (:op req)) (:prefix req)) (swap! stamps inc)) (real req))]
+                              (records/runs :nido) (records/runs :nido))))))
+          (is (= 2 @stamps)))))))
 
 (deftest a-runs-read-that-fails-is-not-kept
   (with-home
@@ -141,3 +145,20 @@
         (is @moved)
         (is (or (not= :done (:status run)) (seq (:records run)))
             "a run read as done carries the record it appended before finishing")))))
+
+(deftest a-runs-read-that-fails-after-a-run-moved-never-answers-the-old-runs
+  (with-home
+    (fn []
+      (test-runs/run! :nido :improvement-claim {:adapter :improvement :id "p/2#0"} :done)
+      (let [before (count (records/runs :nido))
+            calls  (atom 0)
+            real   client/request!]
+        (test-runs/run! :nido :improvement-claim {:adapter :improvement :id "p/2#1"} :done)
+        (with-redefs [client/request! (fn [req]
+                                        (if (and (= :summaries (:op req)) (= 1 (swap! calls inc)))
+                                          (client/unavailable "nowhere")
+                                          (real req)))]
+          (work/with-request-read
+            (fn []
+              (is (thrown? clojure.lang.ExceptionInfo (records/runs :nido)))
+              (is (= (inc before) (count (records/runs :nido))) "the next ask reads the moved runs"))))))))

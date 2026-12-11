@@ -145,7 +145,9 @@
       :summaries   {:summaries (into {} (for [[k st] (:states (c))
                                                   :when (str/starts-with? k (str (:project req) "/"))]
                                               [k (d/summary st)]))}
-      :stamp       {:stamp (get-in (c) [:stamps (:ws req)])}
+      :stamp       {:stamp (if (:prefix req)
+                             (some->> (:stamps (c)) (keep (fn [[k s]] (when (str/starts-with? k (:prefix req)) s))) seq (reduce max))
+                             (get-in (c) [:stamps (:ws req)]))}
       :stamps      {:stamps (into {} (for [[k _] (:states (c))
                                            :when (str/starts-with? k (str (:project req) "/"))]
                                        [k (get-in (c) [:stamps k])]))}

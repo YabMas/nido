@@ -560,6 +560,13 @@
   [store ws]
   (get-in @(:db store) [:stamps (current-key ws)]))
 
+(defn ^{:malli/schema [:=> [:cat :map :string] [:maybe :int]]} prefix-stamp
+  "The newest stamp of the streams whose key starts with `prefix` — a value that moves whenever any
+   of them does, records included — or nil when none is held."
+  [store prefix]
+  (reduce-kv (fn [m k s] (if (and (.startsWith ^String k prefix) (or (nil? m) (> s m))) s m))
+             nil (:stamps @(:db store))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string] [:map-of :string :int]]} stamps
   "Every stream of `project`'s stamp, by key, so a reader that keeps states re-reads only those
    that moved."

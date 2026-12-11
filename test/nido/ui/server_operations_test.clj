@@ -11,6 +11,7 @@
    [nido.coordinator.record.proposal]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.record.records :as records]
+   [nido.core.replica :as replica]
    [nido.core.client :as client]
    [nido.test.runs :as test-runs]
    [nido.ui.server :as server]))
@@ -65,7 +66,7 @@
     (fn [id]
       (let [open? (atom [])
             real  @#'server/all-proposals]
-        (with-redefs [server/all-proposals (fn [] (swap! open? conj (some? @#'records/*request-read*)) (real))]
+        (with-redefs [server/all-proposals (fn [] (swap! open? conj (some? @#'replica/*view*)) (real))]
           (server/handle-request {:request-method :post :uri (str "/operations/nido/" id "/1/0")
                                   :query-string "entry=0&verdict=approved&scope=nido"}))
         (is (= [true] @open?))))))

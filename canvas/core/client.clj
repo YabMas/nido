@@ -195,6 +195,11 @@
      keeping a state checks before reading it again."
     {:signature [:=> [:catn [:k :string]] ReadReply]
      :delegates [request!]})
+  (Operation prefix-stamp
+    "A value that moves whenever any stream under a key prefix does, records included, as a
+     ReadReply."
+    {:signature [:=> [:catn [:prefix :string]] ReadReply]
+     :delegates [request!]})
   (Operation stamps
     "A value per workstream of a project that moves whenever its state does, by key, as a
      ReadReply — what a reader keeping states re-reads only the moved ones by."

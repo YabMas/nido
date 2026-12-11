@@ -113,3 +113,38 @@
     (replica/receive! {:ws "p/z" :pos 3 :state {:units {"new" {}}}} opts false)
     (is (= #{"new"} (units (get-in @@#'replica/copies [core :streams "p/z" :state])))
         "a catch-up says what the core holds now, even where its positions began again")))
+
+(deftest a-value-derived-from-a-prefix-is-derived-again-only-once-a-stream-under-it-moved
+  (open! "p/a" "u")
+  (let [calls (atom 0)
+        f     #(do (swap! calls inc) (count (client/value! (client/states "p/") :states)))]
+    (is (= 1 (replica/derived "p/" f)))
+    (is (= 1 (replica/derived "p/" f)) "nothing moved: the value held")
+    (is (= 1 @calls))
+    (local/put! "q/x" identity)
+    (is (= 1 (replica/derived "p/" f)) "a commit under another prefix moves nothing here")
+    (is (= 1 @calls))
+    (replica/within
+     (fn []
+       (replica/derived "p/" f)
+       (local/put! "p/b" identity)
+       (is (= [1 0] (counting #(replica/derived "p/" f))) "inside a view, asked once and held")))
+    (is (= 2 (replica/derived "p/" f)) "another's commit under it moves its stamp: derived again")
+    (is (= 2 @calls))
+    (open! "p/c" "u")
+    (replica/within
+     (fn [] (is (= 3 (replica/derived "p/" f)) "this process's own write is read, view or not")))))
+
+(deftest a-derived-value-never-goes-back-and-a-view-keeps-its-moment
+  (open! "p/a" "u")
+  (let [f #(count (client/value! (client/states "p/") :states))]
+    (replica/within
+     (fn []
+       (is (= 1 (replica/derived "p/" f)))
+       (local/put! "p/b" identity)
+       (is (= 1 (replica/derived "p/" f)) "the view answers the moment it first read")))
+    (is (= 2 (replica/derived "p/" f)))
+    (let [core (client/core-identity)]
+      (swap! @#'replica/copies assoc-in [core :derived "p/"] {:stamp 999 :value :newer})
+      (local/put! "p/c" identity)
+      (is (= :newer (replica/derived "p/" f)) "an older value never replaces a newer one held"))))

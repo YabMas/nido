@@ -22,7 +22,8 @@
    [clojure.walk :as walk]
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.report :as report]
-   [nido.core.client :as client]))
+   [nido.core.client :as client]
+   [nido.core.replica :as replica]))
 
 (defn- ^{:malli/schema [:=> [:cat :map] :map]} ->event
   "Record `r` as the ledger event of its kind: `:format` for `:kind`, without its `:seq`, `:at` and
@@ -71,25 +72,13 @@
   [k]
   (into [] (keep parse) (client/value! (client/records k) :records)))
 
-(def ^:private ^:dynamic *request-read*
-  "Atom of what one request read has read — `[core project]` → a delay of that project's runs —
-   for the extent of one `with-request-read` call, or nil outside one.
-
-   Scoped, never global: runs are live, and a runs value outliving the request it was read for
-   is a page that shows a decision made in another tab only once something invalidates it.
-   Nothing live is kept between requests."
-  nil)
-
 (defn ^{:malli/schema [:=> [:cat :any] :any]} with-request-read
-  "Call `f` with one request read open across it: every `runs` (and so every `holders`) of a
-   project inside it answers from one read of that project's runs, so the derivations of one
-   render — proposals, improvement holds, session recovery — see one moment of them. Nested
-   calls share the outer read. Open it around a read-only render: a run appended inside it is not
-   seen by a later read inside it."
+  "Call `f` inside one view of the core (`nido.core.replica/within`): every `runs` and `holders`
+   of a project inside it, and every workstream it reads, asks the core once, so the derivations
+   of one render — proposals, improvement holds, session recovery — see one moment of them.
+   Nested calls share the outer view; a run this process appends inside it is read again."
   [f]
-  (if *request-read*
-    (f)
-    (binding [*request-read* (atom {})] (f))))
+  (replica/within f))
 
 (defn- runs-read
   "`project`'s run summaries, each with its records. The summaries are read FIRST: records read
@@ -105,25 +94,13 @@
                    (assoc (dissoc sm :records :unit-of-work) :run (:unit-of-work sm) :id id :key k
                           :records (into [] (keep parse) (get held k)))))))))
 
-(defn- once-in
-  "Deref the delay atom `a` holds at `k`, putting one there that calls `read` when there is none,
-   so concurrent asks read once. A read that throws is not kept: the next ask reads again."
-  [a k read]
-  (let [d (get (swap! a update k #(or % (delay (read)))) k)]
-    (try @d
-         (catch Throwable t
-           (swap! a (fn [m] (if (identical? d (get m k)) (dissoc m k) m)))
-           (throw t)))))
-
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :map]]} runs
   "Every run of `project`, each its core summary (`:run` its identity, `:status`, `:closed?`) with
-   its records parsed under `:records`, its id under `:id` and its core key under `:key`. Inside
-   `with-request-read`, the one read of them that request made. Throws when the core is
+   its records parsed under `:records`, its id under `:id` and its core key under `:key` — read
+   again only once a run of the project moved (`replica/derived`). Throws when the core is
    unreachable."
   [project]
-  (if-let [a *request-read*]
-    (once-in a [(client/core-identity) (name project)] #(runs-read project))
-    (runs-read project)))
+  (replica/derived (client/unit-of-work-key project "") #(runs-read project)))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :map]]} run-work
   "Every run of `project` with its turns, read in two requests and without its records: each its
@@ -160,26 +137,17 @@
        (sort-by (juxt #(str (get-in % [:run :fired-at])) :id))
        vec))
 
-(defonce ^:private held-archives
-  (atom {}))
-
 (defn- archived-holders
-  "`read-archive` for `project`, asked of each core at most once per process: nothing but
-   `archive!` writes an archive, and no runtime path calls it, so what was read stands until this
-   process writes one — which drops what it holds for that project. Held per core, so a process
-   that speaks to another core (a test's home) never answers from this one's."
+  "`read-archive` for `project`, read again only once an archive journal of it moved
+   (`replica/derived`)."
   [project]
-  (once-in held-archives [(client/core-identity) (name project)] #(read-archive project)))
-
-(defn- drop-held-archive! [project]
-  (swap! held-archives (fn [m] (into {} (remove #(= (name project) (second (key %)))) m))))
+  (replica/derived (str (journal project archive-name) "/") #(read-archive project)))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :map]]} holders
   "Everything that holds autonomous work's records in `project`, as `runs` reads a run: the
    archived holders (`archive!`), each over and with no `:key`, then every run. A reader asking
-   what that work did asks this, and never which of the two held it. The archive is read once per
-   process and core, the runs as `runs` reads them — once per request inside `with-request-read`.
-   Throws when the core is unreachable."
+   what that work did asks this, and never which of the two held it. Each is read again only once
+   it moved. Throws when the core is unreachable."
   [project]
   (into (archived-holders project) (runs project)))
 
@@ -234,11 +202,7 @@
   (doseq [r rs]
     (when-not (and (:from r) (:at r) (parse r))
       (throw (ex-info "an archived record must read and say where it was written" {:record r}))))
-  ;; What this process holds of the archive is dropped on both sides of the write: a read made
-  ;; while it was being written may hold it half-written.
-  (drop-held-archive! project)
-  (try
-    (reduce
+  (reduce
      (fn [total [holder hrs]]
        (let [k    (archive-of project holder)
              held (client/value! (client/records k) :records)]
@@ -256,8 +220,7 @@
             (- (count held)))))
      0
      (map (juxt #(get-in (first %) [:from :holder]) identity)
-          (partition-by #(get-in % [:from :holder]) rs)))
-    (finally (drop-held-archive! project))))
+          (partition-by #(get-in % [:from :holder]) rs))))
 
 ;; ── loops: a review loop's stream ────────────────────────────────────────────
 ;;
