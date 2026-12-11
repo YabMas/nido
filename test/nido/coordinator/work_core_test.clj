@@ -761,9 +761,9 @@
         (fake-core/seed! c :brian ws-id
                          [{:command :open-unit :unit "u" :project "brian" :goal "g"}])
         (let [p (pane)]
-          (is (= :baseline (get-in p [:position :stage])) "an intent stated owes the baseline")
+          (is (= :design (get-in p [:position :stage])) "an intent stated owes the design")
           (is (= {:source :core :activity :starting :unit "u"} (:doing p)))
-          (is (= :running (:now (stage p :baseline))) "a session starting for it: the baseline is under way")
+          (is (= :running (:now (stage p :design))) "a session starting for it: the design is under way")
           (is (= "Status — Intent stated" (ui-state/status-heading (:position p) (:doing p)))
               "the heading keeps the position; the running stage row says what runs"))
         (fake-core/seed! c :brian ws-id
@@ -775,7 +775,7 @@
                           {:command :raise-operator-ask :ask "a" :binds #{"c"}
                            :content {:question "q?" :explored "x" :options ["y" "n"] :recommendation "y"}}])
         (let [p (pane)]
-          (is (= :awaiting (:now (stage p :baseline))) "an ask the core holds: the stage waits on you")
+          (is (= :awaiting (:now (stage p :design))) "an ask the core holds: the stage waits on you")
           (is (nil? (:doing p))))))))
 
 (deftest a-list-refresh-keeps-its-rows-while-the-core-is-down

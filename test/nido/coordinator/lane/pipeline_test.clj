@@ -134,7 +134,7 @@
       (let [[id add!] (ledger)]
         (intent! add!)
         (is (= :intent-stated (:at (p/of :brian id))))
-        (is (= :write-baseline (:stage (:next (p/of :brian id)))))
+        (is (= :design (:stage (:next (p/of :brian id)))))
 
         (let [b (add! :baseline a-baseline)]
           (is (= :baselined (:at (p/of :brian id))))
@@ -195,7 +195,7 @@
                              :because "a second summing path exists"
                              :evidence ["src/b.clj:9"]})
           (is (= :premise-retracted (:at (p/of :brian id))))
-          (is (= {:stage :rebaseline :mode :authoring} (select-keys (:next (p/of :brian id)) [:stage :mode]))))))))
+          (is (= {:stage :design :mode :authoring} (select-keys (:next (p/of :brian id)) [:stage :mode]))))))))
 
 (deftest a-superseding-baseline-repairs-the-retraction
   (with-tmp
@@ -474,8 +474,8 @@
 (deftest stage-of-places-a-kind-or-refuses
   ;; Still load-bearing: deciding whether work moved on past a halt is asking
   ;; which entries are stages and which are halts.
-  (is (= :baseline (p/stage-of :baseline)))
-  (is (= :baseline (p/stage-of :baseline-review)))
+  (is (= :design (p/stage-of :baseline)) "an older ledger's survey was design work")
+  (is (= :design (p/stage-of :baseline-review)))
   (is (= :halt (p/stage-of :blocker)))
   (is (nil? (p/stage-of :impl)) "a kind this vocabulary does not read"))
 
@@ -497,10 +497,11 @@
   (mapv :state (:stages (p/arc entries {:at at}))))
 
 (deftest the-arc-is-the-unit-of-work
-  ;; Intent, baseline, design, implementation — the unit's internals. Approval
+  ;; Intent, design, implementation — the unit's internals; no survey stage, since the Design
+  ;; stage reads the design itself. Approval
   ;; is a halt on the design when a person is owed one, and a landing is the
   ;; workstream's, so neither is a rung here.
-  (is (= [:intent :baseline :design :implementation :qa] p/unit-stages))
+  (is (= [:intent :design :implementation :qa] p/unit-stages))
   (is (= p/unit-stages (mapv :stage (:stages (p/arc (kinds->entries [:intent])))))
       "every stage renders, in order, whether or not it holds anything"))
 
@@ -509,7 +510,7 @@
   (is (= :design (p/stage-of :design-cleared)))
   (let [m (stage-map (kinds->entries [:intent :baseline :design :design-decision
                                       :design-approved]) :design)]
-    (is (= 3 (:entries (m :design))))))
+    (is (= 4 (:entries (m :design))) "an older ledger's survey counts as the design's")))
 
 (deftest the-position-names-the-current-stage-not-the-newest-record
   ;; The defect this replaces: the marker sat on whichever stage the last record
@@ -517,7 +518,7 @@
   ;; design, and a baseline re-reviewed after the decision put it on the baseline.
   (let [es (kinds->entries [:intent :baseline :design :design-decision
                             :implementation-completed :review :design-verdict])]
-    (is (= [:done :done :done :current :ahead] (states es :implementation)))
+    (is (= [:done :done :current :ahead] (states es :implementation)))
     (is (= :current (:state ((stage-map es :design) :design)))
         "and the same ledger read at the design marks the design, whatever came last")))
 
@@ -526,21 +527,21 @@
   ;; under the design being built now — they happened, and are owed again.
   (let [es (kinds->entries [:intent :baseline :design :design-decision
                             :implementation-completed :baseline])]
-    (is (= [:done :current :stale :stale :ahead] (states es :baseline))))
+    (is (= [:done :current :stale :ahead] (states es :design))))
   (let [es (kinds->entries [:intent :baseline :design])]
-    (is (= [:done :done :current :ahead :ahead] (states es :design))
+    (is (= [:done :current :ahead :ahead] (states es :design))
         "a stage the work never reached is ahead, not stale")))
 
 (deftest arc-tells-a-skipped-stage-from-one-not-yet-reached
-  (let [m (stage-map (kinds->entries [:intent :design]) :design)]
-    (is (= :skipped (:state (m :baseline)))       "no record, and the work is past it")
-    (is (= :ahead   (:state (m :implementation))) "no record, and the work has not reached it")
-    (is (= :current (:state (m :design))))))
+  (let [m (stage-map (kinds->entries [:intent :implementation-completed]) :implementation)]
+    (is (= :skipped (:state (m :design)))   "no record, and the work is past it")
+    (is (= :ahead   (:state (m :qa)))       "no record, and the work has not reached it")
+    (is (= :current (:state (m :implementation))))))
 
 (deftest work-past-the-spine-has-nothing-current-or-ahead
   ;; A published or merged unit, or a closed workstream: `of` names no stage.
   (let [es (kinds->entries [:intent :baseline :design :pr-opened])]
-    (is (= [:done :done :done :skipped :skipped] (states es nil)))))
+    (is (= [:done :done :skipped :skipped] (states es nil)))))
 
 (deftest a-running-round-rides-on-its-stage-beside-the-position
   ;; A diff review over an implementation the latest design unseated: the round
@@ -548,14 +549,15 @@
   ;; for both would call the design done.
   (let [review {:source :claim :kind :diff-review}]
     (is (= :implementation (p/stage-active {:stage :design} review)))
-    (is (= :baseline (p/stage-active {:stage :design} {:source :claim :kind :baseline-round})))
-    (is (= :baseline (p/stage-active {:stage :baseline} {:source :core :activity :working :turn "t" :unit "u"}))
+    (is (= :design (p/stage-active {:stage :implementation} {:source :claim :kind :baseline-round}))
+        "an older survey round is design work")
+    (is (= :design (p/stage-active {:stage :design} {:source :core :activity :working :turn "t" :unit "u"}))
         "a turn the core runs, a unit's or its conductor's, is doing the position's next action")
     (is (nil? (p/stage-active {:stage :design} nil)))
     (let [a (p/arc (kinds->entries [:intent :baseline :design :implementation-completed
                                     :review :design])
                    {:at :design :active :implementation})]
-      (is (= [:done :done :current :stale :ahead] (mapv :state (:stages a)))
+      (is (= [:done :current :stale :ahead] (mapv :state (:stages a)))
           "the position still decides every state")
       (is (= [[:implementation :running]] (keep #(when (:now %) [(:stage %) (:now %)]) (:stages a)))
           "and the running round is flagged on its own stage"))))
@@ -581,13 +583,12 @@
     (is (= 1 (:visits  (m :design))) "one uninterrupted stretch, however many records")))
 
 (deftest arc-counts-a-loop-back-as-a-second-visit
-  (let [m (stage-map (kinds->entries [:baseline :baseline-review
-                                      :design :design-decision
-                                      :baseline :baseline-review
+  (let [m (stage-map (kinds->entries [:design :design-decision
+                                      :implementation-completed :review
                                       :design]))]
-    (is (= 2 (:visits (m :baseline))) "sent back to the baseline once")
-    (is (= 2 (:visits (m :design))))
-    (is (= 4 (:entries (m :baseline))))))
+    (is (= 2 (:visits (m :design))) "sent back to the design once")
+    (is (= 3 (:entries (m :design))))
+    (is (= 2 (:entries (m :implementation))))))
 
 (deftest arc-does-not-let-a-halt-split-a-stage
   ;; A blocker raised mid-design is an interruption, not a departure. Counting it
@@ -614,13 +615,13 @@
 
 (deftest arc-survives-a-ledger-it-can-place-nothing-in
   (let [a (p/arc [] {:at :intent})]
-    (is (= [:current :ahead :ahead :ahead :ahead] (mapv :state (:stages a))))
+    (is (= [:current :ahead :ahead :ahead] (mapv :state (:stages a))))
     (is (empty? (:excursions a)))))
 
 (deftest arc-carries-the-seqs-a-reader-would-open
   (let [m (stage-map (kinds->entries [:intent :baseline :baseline-review :design]) :design)]
-    (is (= [2 3] (:seqs (m :baseline))))
-    (is (= 3 (:last-seq (m :baseline))))
+    (is (= [2 3 4] (:seqs (m :design))) "an older ledger's survey opens with its design")
+    (is (= 4 (:last-seq (m :design))))
     (is (nil? (:seqs (m :implementation))) "a stage holding nothing carries no coordinates")))
 
 ;; ── What a finished stage means ─────────────────────────────────────────────
@@ -943,7 +944,7 @@
                              :evidence ["src/a.clj:1"] :found-during :review})
           (let [r (p/of :brian id)]
             (is (= :premise-retracted (:at r)))
-            (is (= {:stage :rebaseline :mode :authoring} (select-keys (:next r) [:stage :mode])))))))))
+            (is (= {:stage :design :mode :authoring} (select-keys (:next r) [:stage :mode])))))))))
 
 (deftest the-position-names-the-stage-the-work-is-in
   (with-tmp
@@ -976,8 +977,8 @@
                              :evidence ["src/a.clj:1"] :found-during :review})
           (let [r (p/of :brian id)
                 a (p/arc (:entries (ws/read-ws :brian id)) {:at (:stage r)})]
-            (is (= :baseline (:stage r)))
-            (is (= [:done :current :stale :stale :ahead] (mapv :state (:stages a)))))))
+            (is (= :design (:stage r)))
+            (is (= [:done :current :stale :ahead] (mapv :state (:stages a)))))))
       (testing "a published unit is past the spine"
         (let [[id add!] (ledger)
               [_ d] (cleared-and-implemented! add!)]
@@ -1134,7 +1135,7 @@
             (is (false? (p/baseline-verified? :brian id))
                 "verification is standing's answer, and the goal it was scoped for moved")
             (is (= :goal-superseded (:at r)))
-            (is (= {:stage :rebaseline :mode :authoring} (select-keys (:next r) [:stage :mode]))
+            (is (= {:stage :design :mode :authoring} (select-keys (:next r) [:stage :mode]))
                 "a new survey, not a design over the old one and not a review of it")
             (is (= g2 (get-in r [:re-entry :because :replaced-by]))
                 "the goal the new survey cites, read rather than taken from recency")
@@ -1155,7 +1156,7 @@
                   r  (p/of :brian id)]
               (is (= :goal-superseded (:at r))
                   "not the design that cites the survey, and not a grant over it")
-              (is (= {:stage :rebaseline :mode :authoring} (select-keys (:next r) [:stage :mode])))
+              (is (= {:stage :design :mode :authoring} (select-keys (:next r) [:stage :mode])))
               (testing "and once the survey is re-done under the live goal"
                 (add! :baseline (assoc a-baseline :intent {:seq g2}
                                        :supersedes {:seq b :why "the goal moved"}))
@@ -1239,22 +1240,21 @@
           (is (= :published (:at (p/of :brian id))) "its own fix PR, not the landed one's"))))))
 
 (deftest an-amendment-owes-every-stage-it-has-not-passed
-  ;; Each rung the arc would advance one at a time, named at once — and no review of the survey
-  ;; among them: the design round checks what the design rests on of it.
+  ;; Each rung the arc would advance one at a time, named at once — and no survey among them: the
+  ;; Design stage reads the design itself.
   (let [owed #(#'p/owed-stages %1 %2)
         none {:decided? false}]
-    (is (= [{:stage :rebaseline :intent 4 :supersedes 2}
-            {:stage :design :intent 4 :baseline nil :supersedes 3}
+    (is (= [{:stage :design :intent 4 :supersedes 3}
             {:stage :decide-design :intent 4 :design nil}]
            (owed {:goal 4 :replaces 1 :baseline 2 :baseline-stale? true
                   :design 3 :design-stale? true}
                  none)))
-    (is (= [{:stage :design :intent 4 :baseline 5 :supersedes 3}
+    (is (= [{:stage :design :intent 4 :supersedes 3}
             {:stage :decide-design :intent 4 :design nil}]
            (owed {:goal 4 :replaces 1 :baseline 5 :baseline-stale? false
                   :design 3 :design-stale? true}
                  none))
-        "a replacement survey written owes its design next")
+        "a design the amended goal left behind is envisioned again, superseding it")
     (is (not-any? #(= :verify-baseline (:stage %))
                   (owed {:goal 4 :replaces 1 :baseline 2 :baseline-stale? true
                          :design 3 :design-stale? true}
@@ -1283,10 +1283,10 @@
             _  (add! :intent {:format :intent :goal "wider" :done-when ["d"]
                               :supersedes {:seq 1 :why "moved"}})               ; 5
             r  (p/of :brian id)]
-        (is (= [:rebaseline :design :decide-design]
+        (is (= [:design :decide-design]
                (mapv :stage (p/amendment-owed :brian id 1)))
             "the amended unit owes its chain")
-        (is (= {:stage :rebaseline :intent 5 :supersedes b} (first (p/amendment-owed :brian id 5)))
+        (is (= {:stage :design :intent 5} (first (p/amendment-owed :brian id 5)))
             "asked by the live goal or the replaced one alike")
         (is (= [] (p/amendment-owed :brian id 3)) "the other unit owes nothing")
         (is (nil? (:owed (:next r)))
@@ -1306,9 +1306,9 @@
                               :supersedes {:seq 1 :why "moved"}})               ; 4
             r  (p/of :brian id)]
         (is (= :goal-superseded (:at r)))
-        (is (= :rebaseline (:stage (:next r))))
+        (is (= :design (:stage (:next r))))
         (is (every? #(= 4 (:intent %)) (:owed (:next r))) "every stage serves the live goal")
-        (is (= [:rebaseline :design :decide-design]
+        (is (= [:design :decide-design]
                (mapv :stage (:owed (:next r)))))
         (add! :baseline (assoc a-baseline :intent {:seq 4} :supersedes {:seq b :why "moved"})) ; 5
         (let [r (p/of :brian id)]
@@ -1340,8 +1340,8 @@
                                   :because "wrong" :evidence ["src/b.clj:9"]})  ; 4
             r  (p/of :brian id)]
         (is (= :premise-retracted (:at r)))
-        (is (= :rebaseline (:stage (:next r))))
-        (is (= :rebaseline (:stage (first (p/amendment-owed :brian id 3))))
+        (is (= :design (:stage (:next r))))
+        (is (= :design (:stage (first (p/amendment-owed :brian id 3))))
             "the amendment does owe the same stage")
         (is (nil? (:owed (:next r)))
             "a retraction outranks the amendment, and nothing rides beside its action")))))
@@ -1745,7 +1745,7 @@
         (is (= :premise-predates-merge (get-in st [:blocked :reason])))
         (is (false? (:decidable? st)) "no round may clear it")
         (is (= :survey-predates-merge (:at r)))
-        (is (= :rebaseline (get-in r [:next :stage])))))))
+        (is (= :design (get-in r [:next :stage])))))))
 
 (deftest a-restated-pre-merge-survey-is-still-the-pre-merge-survey
   (with-tmp

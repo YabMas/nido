@@ -1465,6 +1465,12 @@
         (or (nil? design) (some nil? decisions))
         (refuse! "and an entry it rests on cannot be read")
 
+        ;; An envisioned design is cleared by the fabric reading, and its clearance says which
+        ;; (`nido.review.envision`): no decision round judges it.
+        (:envisioned design)
+        (when-not (:fabric (edn/read-string payload))
+          (refuse! "which is envisioned, without the fabric reading that cleared it"))
+
         (nil? decision)
         (refuse! "which no decision round has judged")
 

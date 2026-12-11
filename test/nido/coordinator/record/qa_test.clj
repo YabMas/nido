@@ -569,7 +569,7 @@
 ;; ── the spine ──────────────────────────────────────────────────────────────
 
 (deftest the-spine-ends-at-qa-and-draws-it-off-where-qa-does-not-apply
-  (is (= [:intent :baseline :design :implementation :qa] p/unit-stages))
+  (is (= [:intent :design :implementation :qa] p/unit-stages))
   (testing "a plan belongs to the design, a walk to QA"
     (is (= :design (p/stage-of :qa-plan)))
     (is (= :qa (p/stage-of :qa-walk))))

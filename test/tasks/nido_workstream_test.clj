@@ -87,7 +87,8 @@
                     (add "intent" {:format :intent :goal "g2" :done-when ["d"]
                                    :supersedes {:seq 1 :why "moved"}}))]
           (is (str/includes? out "The goal amended to entry 3 still owes, in order:"))
-          (is (str/includes? out ":supersedes {:seq 2")))
+          (is (str/includes? out "a :design, envisioned (/design), with :intent {:seq 3}")
+              "a design under the amended goal is owed, and no survey before it"))
         (let [opts {:project "brian" :ws-id (:id w)}
               e    (try (add "baseline-review" {:format :baseline-review :baseline-seq 2
                                                 :verdict :sufficient :reason "holds"})

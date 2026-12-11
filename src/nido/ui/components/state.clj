@@ -74,16 +74,14 @@
 
 (def ^:private stage-label
   {:establish-intent      "establish intent"
-   :write-baseline        "write the baseline"
-   :design                "write the design"
-   :decide-design         "decide on it"
+   :design                "envision the design"
+   :decide-design         "converge it"
    :implement             "implement it"
    :review-implementation "review the diff"
    :publish-draft-pr      "open the draft PR"
    :walk-qa               "walk the QA plan"
    :plan-qa               "write the QA plan"
    :address-qa            "fix what QA found"
-   :rebaseline            "re-do the baseline"
    :address-findings      "address findings"
    :answer-blocker        "your answer"
    :answer-ask            "your answer"
@@ -393,7 +391,7 @@
 
 (def ^:private arc-label
   "Arc stage -> its heading. A separate vocabulary from `stage-label`, which names
-   the NEXT ACTION (`:write-baseline`, `:decide-design`) rather than the place a
+   the NEXT ACTION (`:design`, `:decide-design`) rather than the place a
    record belongs to. They read alike and answer different questions, so they are
    kept apart rather than merged into a table that would have to mean both."
   {:intent         "Intent"

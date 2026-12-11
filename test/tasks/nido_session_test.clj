@@ -172,8 +172,9 @@
 (deftest start-tells-the-session-to-write-the-recipe-before-code
   (let [b  (the-brief (first (start-calls {} ":brief" "Ship the widget.")))
         at #(str/index-of b %)]
-    (is (every? at [":intent" ":baseline" ":design"]) "every record the recipe owes is named")
-    (is (< (at ":intent") (at ":baseline") (at ":design") (at "Only then build")) "in the recipe's order, code last")
+    (is (every? at [":intent" ":design"]) "every record the recipe owes is named")
+    (is (not (at ":baseline")) "and no survey: the Design stage reads the design itself")
+    (is (< (at ":intent") (at ":design") (at "Only then build")) "in the recipe's order, code last")
     (is (str/ends-with? b "\n\nShip the widget.") "the brief verbatim, last")))
 
 (deftest start-refuses-a-name-a-session-already-has

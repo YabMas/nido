@@ -867,10 +867,9 @@
                                                          (apply nido-review/loop-cmd *command-line-args*)))))}
 
   nido:review:baseline
-  {:requires ([tasks.nido-review :as nido-review])
-   :doc "Loop the baseline round: judge the survey against the code, amend it, repeat until it holds. Uncapped unless :max-iters. :seq names WHICH survey when the workstream holds more than one; the default is the newest. The survey is judged at the revision it was surveyed at (:surveyed-at, stamped at append; main's fork point, with a warning, when it names none), and refused when jj cannot produce it, unless :code-cwd names another tree. [:cwd <dir>] [:code-cwd <dir>] [:seq <n>] [:max-iters <n>] [:budget 30m] [:dry-run? true] [:reviewer codex|claude]"
-   :task (nido-review/as-review-job "nido:review:baseline" *command-line-args*
-                                    (fn [] (apply nido-review/baseline-cmd *command-line-args*)))}
+  {:doc "Retired: the Design stage reads the design itself, so no survey record is written or judged. Envision the design (/design) and converge it with bb nido:review:design."
+   :task (do (println "nido:review:baseline is retired — the Design stage reads the design itself. Envision the design (/design) and run bb nido:review:design.")
+             (System/exit 2))}
 
   nido:review:trend
   {:requires ([tasks.nido-trend :as nido-trend])
@@ -939,10 +938,20 @@
    :task (apply nido-review/analysis-backfill-cmd *command-line-args*)}
 
   nido:review:design
-  {:requires ([tasks.nido-review :as nido-review])
-   :doc "Loop the decision round over the latest design record: derive, amend, re-survey if the premise is wrong, escalate only the ask. The design is judged at the revision its cited baseline was surveyed at (main's fork point, with a warning, when it names none) under the worktree's canvas/, and refused when jj cannot produce it, unless :code-cwd names another tree. [:cwd <dir>] [:code-cwd <dir>] [:max-iters <n>] [:budget 30m] [:dry-run? true] [:reviewer codex|claude]"
+  {:requires ([tasks.nido-review :as nido-review] [tasks.nido-envision :as nido-envision])
+   :doc "Converge the workstream's envisioned design on the fabric: read it, let the judge answer what is routed to it — claims' truth and form, the arguments that the design meets each Done-when part — and read again, until nothing is left for the judge. Clears the design when it converges (exit 0); otherwise names what the workstream's agent owes (exit 2) or the person's assumptions to accept (exit 3). Only what serves this change is asked; a small edit asks again only what it moved. [:cwd <dir>] [:budget 30m] [:max-rounds <n>] [:reviewer codex|claude]"
    :task (nido-review/as-review-job "nido:review:design" *command-line-args*
-                                    (fn [] (apply nido-review/design-cmd *command-line-args*)))}
+                                    (fn [] (apply nido-envision/converge-cmd *command-line-args*)))}
+
+  nido:design:affirm
+  {:requires ([tasks.nido-envision :as nido-envision])
+   :doc "What the design already says about a change's scope: for each namespace, the design elements its code realizes — or NOT COVERED, which the change's design establishes — and the claims whose footprint reaches its code; then the public functions in scope the design does not account for. Run from a session worktree. :scope [ns …] [:cwd <dir>]"
+   :task (apply nido-envision/affirm-cmd *command-line-args*)}
+
+  nido:design:accept
+  {:requires ([tasks.nido-envision :as nido-envision])
+   :doc "The person accepts an assumption the workstream's design rests on, and every finding open against it, as residual risk, at the digest the design reads now. A person's act: run it on their word. :claim <id> [:cwd <dir>]"
+   :task (apply nido-envision/accept-cmd *command-line-args*)}
 
   nido:commit:gate
   {:requires ([tasks.nido-commit-gate :as nido-commit-gate])

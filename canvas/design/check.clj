@@ -97,6 +97,33 @@
         [:digest {:optional true} :string]
         [:error {:optional true} :string]])
 
+(Kind LivenessInputs
+  "What a fabric reading reads beside the declaration: the ledger files, the facts files by the
+   plane each is put on, and the source paths the code is read from — the whole tree when none
+   are named, or only the files a change touches."
+  [:map [:ledger [:vector :string]]
+        [:facts [:map-of :string [:vector :string]]]
+        [:src {:optional true} [:vector :string]]])
+
+(Kind LivenessReading
+  "The fabric's liveness reading: per claim, live, due or moot and why, what it serves and what it
+   reads; the justifications; the flags; the counts; the elements each piece of code realizes; and
+   the current digest of every node a ledger record can name, so a record written from this reading
+   traces what it read. `:undecidable` when fukan did not answer, never an empty reading. The
+   Design stage adds the design's `:home`."
+  [:map [:status [:enum :read :undecidable]]
+        [:cause {:optional true} [:enum :timeout :unanswered]]
+        [:error {:optional true} :string]
+        [:nodes {:optional true} [:vector :map]]
+        [:units {:optional true} [:vector :map]]
+        [:flags {:optional true} :map]
+        [:counts {:optional true} :map]
+        [:code? {:optional true} :boolean]
+        [:digests {:optional true} [:map-of :string :string]]
+        [:realized {:optional true} [:map-of :string [:vector :string]]]
+        [:home {:optional true} [:enum :canvas :facts]]
+        [:fukan {:optional true} :any]])
+
 (Kind DeclaredElements
   "What the declared design holds, as DATA: each element's canvas identity, name and sort, its
    docstring, the declared elements its slots name, and for one that pairs with code, the namespace
@@ -135,7 +162,8 @@
    Every fukan verb's Job is admitted on a lease of the fukan kind from platform-admission, held
    for its process's life; the wait for that lease is the Job's queue wait, and spends none of its
    budget [budget-counts-admitted-time]."
-  {:child [DesignConfig FukanRevision CheckResult DesignDocument Refusal DesignDiff DeclaredElements]}
+  {:child [DesignConfig FukanRevision CheckResult DesignDocument Refusal DesignDiff DeclaredElements
+           LivenessInputs LivenessReading]}
   (Operation design-of
     "A project's design configuration, or nil when it declares none."
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]] [:maybe DesignConfig]]
@@ -175,6 +203,12 @@
      declaration is written in, and which fukan answered. Never an exit code."
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]
                             [:design [:? [:maybe DesignConfig]]]] CheckResult]
+     :delegates [design-of fukan-argv fukan-revision]})
+  (Operation liveness
+    "The fabric's liveness reading of the declaration, the code, and a workstream's ledger and
+     facts — or why there is none."
+    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string] [:inputs LivenessInputs]]
+                 LivenessReading]
      :delegates [design-of fukan-argv fukan-revision]})
   (Operation offender-line
     "One offender row as a line, its columns labelled by the law's own variable names — which is

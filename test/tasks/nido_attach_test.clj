@@ -168,19 +168,17 @@
           (is (= (attach/amendment-lines (:owed (:next pos)))
                  (filterv #(or (str/starts-with? % "The goal amended") (re-find #"^  \d+\. " %)) out))
               "the position's chain, whole")
-          (is (= 3 (count (filter #(re-find #"^  \d+\. " %) out)))
-              "rebaseline, design, decide-design — no baseline round between them"))))))
+          (is (= 2 (count (filter #(re-find #"^  \d+\. " %) out)))
+              "the design envisioned again, then converged — no survey before it"))))))
 
 (deftest an-amendment-is-worded-as-its-whole-chain
   (is (= ["The goal amended to entry 4 still owes, in order:"
-          "  1. a :baseline with :intent {:seq 4} and :supersedes {:seq 2 :why \"…\"}"
-          "  2. a :design with :baseline {:seq <that baseline>} and :intent {:seq 4}, and :supersedes {:seq 3 :why \"…\"}"
-          "  3. bb nido:review:design — until it proceeds, which clears it"]
-         (attach/amendment-lines [{:stage :rebaseline :intent 4 :supersedes 2}
-                                  {:stage :design :intent 4 :baseline nil :supersedes 3}
+          "  1. a :design, envisioned (/design), with :intent {:seq 4}, and :supersedes {:seq 3 :why \"…\"}"
+          "  2. bb nido:review:design — until it clears"]
+         (attach/amendment-lines [{:stage :design :intent 4 :supersedes 3}
                                   {:stage :decide-design :intent 4 :design nil}])))
   (is (= ["The goal amended to entry 4 still owes, in order:"
-          "  1. bb nido:review:design (it decides the newest design, entry 7) — until it proceeds, which clears it"]
+          "  1. bb nido:review:design (it converges the newest design, entry 7) — until it clears"]
          (attach/amendment-lines [{:stage :decide-design :intent 4 :design 7}])))
   (is (= [] (attach/amendment-lines []))))
 

@@ -104,18 +104,15 @@
    owed."
   [owed]
   (let [why  " :why \"…\"}"
-        line (fn [{:keys [stage intent baseline design supersedes]}]
+        line (fn [{:keys [stage intent design supersedes]}]
                (case stage
-                 :rebaseline      (str "a :baseline with :intent {:seq " intent "}"
-                                       (when supersedes (str " and :supersedes {:seq " supersedes why)))
-                 :design          (str "a :design with :baseline {:seq " (or baseline "<that baseline>")
-                                       "} and :intent {:seq " intent "}"
+                 :design          (str "a :design, envisioned (/design), with :intent {:seq " intent "}"
                                        (when supersedes (str ", and :supersedes {:seq " supersedes why)))
                  ;; The round takes no :seq — it decides the workstream's newest design — so an
                  ;; entry is named as the design decided, never as the command's argument.
                  :decide-design   (str "bb nido:review:design"
-                                       (when design (str " (it decides the newest design, entry " design ")"))
-                                       " — until it proceeds, which clears it")))]
+                                       (when design (str " (it converges the newest design, entry " design ")"))
+                                       " — until it clears")))]
     (if (empty? owed)
       []
       (into [(str "The goal amended to entry " (:intent (first owed)) " still owes, in order:")]

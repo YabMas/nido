@@ -78,15 +78,15 @@ comes *after* the latest recorded entry:
 
 | latest entry | your stage | what to do |
 |---|---|---|
-| *nothing, or only `:ticket`* | **implementation, from the ticket itself** | This workstream was handed to nido directly (`bb nido:pickup`), which bypasses triage on purpose. There is **no `:design-frame` and there never will be** — an empty ledger here is the expected state, not ambiguity, and not a reason to stop. The ticket body you read in Step 1.5 **is** the brief. Author an `:intent` from it (`/design` §7), then survey and proceed exactly as the `:triage` row does, minus the triage findings. Where the ticket is genuinely ambiguous, halt on *that* — quoting the line — not on the ledger being empty. |
+| *nothing, or only `:ticket`* | **implementation, from the ticket itself** | This workstream was handed to nido directly (`bb nido:pickup`), which bypasses triage on purpose. There is **no `:design-frame` and there never will be** — an empty ledger here is the expected state, not ambiguity, and not a reason to stop. The ticket body you read in Step 1.5 **is** the brief. Author an `:intent` from it (`/design` §5), then design and proceed exactly as the `:triage` row does, minus the triage findings. Where the ticket is genuinely ambiguous, halt on *that* — quoting the line — not on the ledger being empty. |
 | `:triage` (status `:planning`) | **implementation** | Read the latest `:triage` entry file (`~/.nido/projects/brian/tickets/<BR-####>/entries/NNNN-triage.md`) — the enriched brief, its `:design-frame`, the solution direction(s), and the `file:line` leads it found. The frame says whether this stage is a fix or a decision (Step 3). Start on those findings. |
 | `:triage-accepted` | **implementation, on the fixes the person chose** | A person accepted the triage at the gate. Read the `:triage` entry it names by `:triage-seq` as the row above says, then read the acceptance's `:answers`: one per question of that report, in its order. An answer with a `:direction` is the fix the person chose for that defect — build it; do not re-open the alternatives. An answer with none leaves that question open for you to decide in the design record. An acceptance from before questions carries one `:direction` instead, read as the answer to the report's one question; one with neither accepted the routing alone. |
 | `:proposed-ticket` (Slack-sourced) | **implementation, with no triage behind it** | This workstream came in through `/triage-slack`: its page was filed at `Needs verification` but held, so `/triage-bug` never ran, and accepting the proposal started this leg. Its technical analysis is in the page's *Engineering notes & history* toggle. So there is **no `:design-frame`, and there never will be**. Read the proposal's `:fix` / `:proposed-change` as a *proposal*, not a decision: it was scoped in twenty minutes by an agent that had not read the design. Infer the area yourself (`/design` §4) before committing to a shape, and take `:watch-out` seriously — a boundary-moving flag there is the design question, raised and unanswered. |
 | `:design` with `:phases`, on a workstream reopened after a merge | **the next phase** | This workstream is mid-plan: an earlier phase already shipped and its gate opened. Read the design record's `:phases` and find the first one not yet landed — the ledger's `:merged` entries say how many have. **Do not re-derive the plan**; it is the same design record, and the phase you are on is the claim you are making. Check its `:habitable` against the code before you start: if the state you are in does not match what the record says is live, the plan is wrong or the previous phase did not finish, and that is a `:blocker`, not something to work around. See `/phase` §7. |
 | `:blocker` (unanswered) | **check the halt against the ticket, then either resume or wait** | A previous session stopped here. Before treating that as a live gate, test its `:needs` against the ticket you read in Step 1.5. A halt that asks what the ticket already states — or that asks for Notion access, which `notion` has — is **stale, not open**: say so plainly, append an `:intent` citing the ticket line that settles it, and carry on. Only a halt whose `:needs` the ticket genuinely does not answer is a real gate, and then you wait rather than picking a branch yourself. |
 | `:blocker-answered` | **the branch the human chose** | A previous session halted on a choice and died before the answer arrived; nido recorded the human's pick on the ledger rather than losing it. The entry names the letter, the branch and the `:blocker-seq` it answers — read that blocker for the full framing, then **proceed on the chosen branch**. It is a decision, already made: do not re-open it or re-derive the alternatives. If the branch turns out not to hold once you are in the code, that is a NEW `:blocker` naming what broke — see below. |
-| `:design-cleared` (or `:design-approved` on an older ledger) | **implement the design it names** | The design's decision round proceeded on it (or, on an older ledger, a person granted it). The entry names the design by `:seq` — read THAT record, not the latest one, and build what it commits to. It is a decision already made: do not re-derive the shape or re-open the alternatives it rejected. Before you start, check it still stands (`bb nido:land:check` answers the same question the landing gate will ask); if the survey under it was retracted while the resume was in flight, you are on the row below instead. |
-| `:retraction` | **re-establish the premise, then come back** | Somebody found the record this work stands on to be untrue, and said so with a counterexample. Read the retraction: `:retracts` names the entry, `:because` and `:evidence` say what refutes it. **Do not continue the implementation on it** — that is the whole reason the entry exists. Survey the area again (`/design` §4), then supersede the design so it cites the corrected survey, and re-run `bb nido:review:design` until it proceeds — its round checks the survey claims the design rests on. If the retraction turns out to be wrong about the code, that is a `:blocker` naming what it got wrong — you do not silently proceed past one. |
+| `:design-cleared` (or `:design-approved` on an older ledger) | **implement the design it names** | The design converged and cleared (or, on an older ledger, a person granted it). The entry names the design by `:seq` — read THAT record, not the latest one, and build what it commits to. It is a decision already made: do not re-derive the shape or re-open the alternatives it rejected. Before you start, check it still stands (`bb nido:land:check` answers the same question the landing gate will ask); if the design was retracted while the resume was in flight, you are on the row below instead. |
+| `:retraction` | **re-establish the premise, then come back** | Somebody found the record this work stands on to be untrue, and said so with a counterexample. Read the retraction: `:retracts` names the entry, `:because` and `:evidence` say what refutes it. **Do not continue the implementation on it** — that is the whole reason the entry exists. Envision the design again (`/design` §2), superseding it, and re-run `bb nido:review:design` until it clears. If the retraction turns out to be wrong about the code, that is a `:blocker` naming what it got wrong — you do not silently proceed past one. |
 | `:findings` with open items | **address findings round N** | This workstream shipped, was reviewed on staging, and reopened. `bb nido:workstream:show` prints the round's items and the ws-id. Work the open items (severity `:blocker` first). Mark each resolved **the moment its fix lands**: `bb nido:findings:resolve :project brian :ws <ws-id> :items [<id>] :by <commit-or-PR>`. Then open a **follow-up PR** — see `/prepare-draft-pr` (its "Follow-up PR on a reopened workstream" section) — and ship with `nido ship` / `/drive-home`. |
 
 If the ledger state is genuinely ambiguous — an unexpected status, or a latest
@@ -101,29 +101,23 @@ There is no stage marker to set. The first entry you append below — the `:inte
 recorded past triage, and that is what tells nido's coordinator the ticket is being worked: the
 provisioning Run is no longer a parked review item, and its in-flight slot is freed.
 
-The ledger events this session owes before any code. **`/design` §7 owns
-them and what goes in them — read it and follow it there.** Three appends, in
-order: `:intent`, then `:baseline`, then `:design`, each written to a temp file
-and appended with `bb nido:ticket:append :project brian :br <BR-####> :kind
-<kind> :session <session> :run-id <run-id> :file /tmp/<kind>.edn`.
-
-**Nothing verifies the survey between the second and the third**: write the
-design straight after the survey, citing its seq, and let its round check it:
+The ledger events this session owes before any code. **`/design` owns them and
+what goes in them — read it and follow it there.** Two appends, in order:
+`:intent`, then `:design`, each written to a temp file and appended with
+`bb nido:ticket:append :project brian :br <BR-####> :kind <kind> :session <session>
+:run-id <run-id> :file /tmp/<kind>.edn`. Before the design, see what the design
+already says about the change's scope (`bb nido:design:affirm :scope '[…]'`), and
+establish what it does not cover. Then converge it:
 
 ```bash
-bb nido:review:design      # judges the design, and checks the survey claims it rests on
+bb nido:review:design      # converges the design on the fabric, and clears it
 ```
 
-The round derives the design's premises — the survey claims it carries
-unchanged that are about an element its model names, or that it cites by id —
-and has its judge rule each against the code. A refuted premise re-surveys just
-that claim and the design is amended against the corrected survey; the landing
-waits on premises the design rounds confirmed. `/design` §7 has the mechanics.
-`bb nido:review:baseline` still judges a survey whole, on demand; nothing waits
-on it.
+It routes each open item to the judge, to you, or to the person, and asks only
+what serves this change; `/design` §2 says what to do with what it hands back.
 
-The round writes no code and touches no working copy: it judges the records,
-amends them, and hands you what only you can settle.
+The verb writes no code and touches no working copy: it judges the design and
+hands you what only you can settle.
 
 This section used to restate the design record's shape, and drifted from the
 schema the moment `:intent` became required — an agent following the copy here
@@ -138,10 +132,10 @@ design may cite that entry instead. A pickup has neither, so it authors one from
 the ticket body you read in Step 1.5. Nothing else is citable.
 
 **Triage's `:design-frame` is a provisional read, not a verdict.** It was made in
-twenty minutes, often on a shallow route, by an agent that had not surveyed. Use
-its `:trail` and `:violated` as leads — they say where to look — and let the
-survey confirm or overturn the frame. **When they disagree, say so in the design
-record's `:baseline :note`.** That disagreement is worth more than either reading
+twenty minutes, often on a shallow route, by an agent that had not read the
+design. Use its `:trail` and `:violated` as leads — they say where to look — and
+let the design's convergence confirm or overturn the frame. **When they disagree,
+say so in the design record's `:open`.** That disagreement is worth more than either reading
 alone: it is the only thing that measures whether triage's design reading is
 worth anything. The same holds when the *ticket* disagrees with triage — there,
 the ticket wins outright.

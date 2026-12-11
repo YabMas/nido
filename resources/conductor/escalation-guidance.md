@@ -21,7 +21,7 @@ or escalation withdraws it, so decide the matter yourself when it is yours to de
 
 ## Decide it yourself
 
-- The next stage of the recipe is not a person's: write the baseline, the design, run a review,
+- The next stage of the recipe is not a person's: write the design, converge it, run a review,
   implement an approved design, address findings, push a branch, open a draft PR. Instruct the
   seat to do it.
 - A seat asks a question whose answer changes no claim, intent or stratum of an approved design —

@@ -612,3 +612,26 @@
     (is (= {"now" {:statement "A claim." :about #{"canvas.m/m"}}
             "before" {:statement "B." :about #{"canvas.m/m"}}}
            (design/declared-claims listing)))))
+
+(deftest a-remembered-reading-is-keyed-by-the-files-its-flags-name
+  ;; A liveness reading reads a ledger and facts outside the worktree, at the same paths from one
+  ;; reading to the next: keyed by their paths alone, a reading after the judge wrote its records
+  ;; was answered from the one before, and the Design stage never converged.
+  (let [wt     (str (fs/create-temp-dir))
+        ledger (str (fs/create-temp-file))
+        facts  (str (fs/create-temp-file))
+        key    #(#'design/reading-key {:cmd ["fukan"] :src "src" :spec-dirs ["canvas"]} wt "liveness"
+                                      ["--ledger" ledger "--facts" (str "intent=" facts)]
+                                      {:kind :workspace :edited false :commit "c" :root "/f"})]
+    (try
+      (spit ledger "[]")
+      (spit facts "[]")
+      (let [k0 (key)]
+        (is (string? k0))
+        (is (= k0 (key)) "the same files, the same key")
+        (spit ledger "[{:id \"r\"}]")
+        (let [k1 (key)]
+          (is (not= k0 k1) "a record the ledger gained is a new reading")
+          (spit facts "[{:id \"n\"}]")
+          (is (not= k1 (key)) "and so is a facts file a plane names")))
+      (finally (fs/delete-tree wt) (fs/delete-if-exists ledger) (fs/delete-if-exists facts)))))

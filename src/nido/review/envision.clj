@@ -1,0 +1,448 @@
+(ns nido.review.envision
+  "The Design stage, as ONE re-envisioning on fukan's fabric: affirm what design already covers the
+   change's scope, envision how the change's Done-when is met, and converge — the fabric says who
+   must act, and only on what serves this change.
+
+   THE DESIGN a workstream reads is the project's own and the workstream's part of it:
+
+   - In a project whose design is declared in a canvas, the canvas IS the design: its elements,
+     their claims, and — by correspondence — the code realizing each. The change edits it in its
+     worktree, as it edits code.
+   - In a project with no canvas, nido holds the design as facts (`record.fabric/read-design`),
+     empty at first and established piece by piece: a workstream whose scope reaches code no
+     element covers establishes that element, its claims and the code realizing it in its :design
+     record's `:design` delta, and landing folds the delta into the store. After that the next
+     workstream finds it there. Both kinds of project run the same stage; one has more to
+     establish.
+
+   THE WORKSTREAM'S OWN PART, read from its records and put on two planes as facts:
+
+   - \"intent\": a goal containing one part per Done-when line, each part owning that line as a
+     claim — what the change is for, at the top level.
+   - \"workstream\": for each part, the design elements that serve it, as FORMAL realization links
+     (so the part's claim reaches each element as an obligation), and for each obligation a
+     fulfilment JUSTIFICATION — the design's argument that the element meets the part, resting on
+     the design claims it names as premises.
+
+   CONVERGENCE (`route`): a reading's every due item goes to exactly one actor, or waits.
+
+   - the JUDGE: a serving guarantee due at its root for want of valid evidence (its truth), a
+     serving claim never judged well-formed (its form), an argument never judged (its validity).
+     Each judgement is traced at what it read — the claim, the elements it reads and the code
+     realizing them (`:footprint`) — so an edit to any of it, and nothing else, asks again.
+   - the DESIGNER (the workstream's own agent): a compound claim to split, a refuted claim or
+     argument to amend, a computed claim whose rule fails, an obligation nobody argued, a part
+     nothing serves, a public function in scope the design does not account for.
+   - the PERSON: an assumption the design rests on, to accept or reject.
+   - nobody: what waits on another's premises, and what does not serve this change. Breakage this
+     change causes elsewhere is the landing's to find, not this stage's to ask about.
+
+   A design CLEARS when nothing is routed to the judge or the designer, every obligation of the
+   workstream is live, and no assumption it rests on is rebutted. An assumption the person has not
+   yet accepted does not hold clearance back."
+  (:require [babashka.fs :as fs]
+            [cheshire.core :as json]
+            [clojure.string :as str]
+            [nido.coordinator.record.fabric :as rf]
+            [nido.design.check :as design]
+            [nido.review.launch :as launch]))
+
+;; ── identities ───────────────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :string] :string]}
+  goal-id
+  "The workstream's goal."
+  [ws-id]
+  (str ws-id ":goal"))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :string]}
+  part-id
+  "Done-when part `i` (1-based) of the workstream, as an intent element."
+  [ws-id i]
+  (str ws-id ":part-" i))
+
+(defn ^{:malli/schema [:=> [:cat :string :int] :string]}
+  done-when-id
+  "The claim Done-when part `i` makes."
+  [ws-id i]
+  (str ws-id ":done-when-" i))
+
+(defn ^{:malli/schema [:=> [:cat :string :string :int] :string]}
+  link-id
+  "The formal link by which design element `el` serves part `i`."
+  [ws-id el i]
+  (str ws-id ":realizes:" el ":" i))
+
+(defn ^{:malli/schema [:=> [:cat :string :string :int] :string]}
+  obligation-id
+  "The obligation part `i`'s claim lays on element `el`, as fukan names it: link ⊗ claim."
+  [ws-id el i]
+  (str (link-id ws-id el i) "⊗" (done-when-id ws-id i)))
+
+(defn ^{:malli/schema [:=> [:cat :string :string :int] :string]}
+  fulfils-id
+  "The argument that element `el` meets part `i`."
+  [ws-id el i]
+  (str ws-id ":fulfils:" el ":" i))
+
+(defn ^{:malli/schema [:=> [:cat [:enum :canvas :facts] :string] :string]}
+  element-id
+  "The identity design node `x` is read by: in a canvas, the canvas identity `x` already is; in a
+   design nido holds, `design:<x>` for a bare name."
+  [home x]
+  (if (or (= :canvas home) (str/includes? x "/") (str/starts-with? x "design:"))
+    x
+    (str "design:" x)))
+
+;; ── facts ────────────────────────────────────────────────────────────────────
+
+(defn- parts [intent] (vec (map-indexed (fn [i t] [(inc i) (str t)]) (:done-when intent))))
+
+(defn ^{:malli/schema [:=> [:cat :string :map [:maybe :map] [:enum :canvas :facts]] [:map-of :string [:vector :map]]]}
+  workstream-facts
+  "The facts the workstream's `intent` and envisioned `design` put on the \"intent\" and
+   \"workstream\" planes, read in `home`."
+  [ws-id intent design home]
+  (let [ps  (parts intent)
+        eid #(element-id home %)]
+    {"intent"
+     (vec (concat
+           [{:sort :fukan.common.vocab.grouping/Grouping :id (goal-id ws-id) :doc (str (:goal intent))
+             :slots {:child (mapv #(part-id ws-id (first %)) ps)}}]
+           (for [[i t] ps] {:sort :fukan.common.vocab.grouping/Grouping :id (part-id ws-id i) :doc t})
+           (for [[i t] ps]
+             {:sort :fukan.fabric.claim/Claim :id (done-when-id ws-id i) :doc t
+              :slots {:owner (part-id ws-id i) :reads [(part-id ws-id i)] :kind "guarantee" :source "judged"}})))
+     "workstream"
+     (vec (concat
+           (for [[el is] (sort-by key (:serves design)), i (sort (distinct is))]
+             {:sort :fukan.fabric.realizes/Realizes :id (link-id ws-id el i)
+              :slots {:lower (eid el) :upper (part-id ws-id i) :formal true}})
+           (for [{:keys [element part]} (:argue design)]
+             {:sort :fukan.fabric.realizes/Obligation :id (str "obligation:" (obligation-id ws-id element part))
+              :slots {:link (link-id ws-id element part) :claim (done-when-id ws-id part)}})
+           (for [{:keys [element part premises because]} (:argue design)]
+             {:sort :fukan.fabric.justification/Justification :id (fulfils-id ws-id element part)
+              :doc (str because)
+              :slots {:owner (eid element) :target (str "obligation:" (obligation-id ws-id element part))
+                      :premises (mapv eid premises) :form "fulfilment"}})))}))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]}
+  design-facts
+  "The facts a design nido holds puts on the \"design\" plane: the levels — intent above design
+   above the code — every element, every claim, and a realization link from each element's code."
+  [{:keys [elements claims]}]
+  (let [eid #(element-id :facts %)]
+    (vec (concat
+          [{:sort :fukan.fabric.level/Level :id "design:level-intent" :doc "What a change is for."
+            :slots {:produced-on "intent"}}
+           {:sort :fukan.fabric.level/Level :id "design:level-design" :doc "The design nido holds."
+            :slots {:above "design:level-intent" :member (mapv eid (sort (keys elements)))}}
+           {:sort :fukan.fabric.level/Level :id "design:level-implementation" :doc "The code."
+            :slots {:above "design:level-design" :produced-on "code"}}]
+          (for [[nm {:keys [doc children]}] (sort-by key elements)]
+            (cond-> {:sort :fukan.common.vocab.grouping/Grouping :id (eid nm) :doc doc}
+              (seq children) (assoc :slots {:child (mapv eid children)})))
+          (for [[nm {:keys [doc owner reads kind source]}] (sort-by key claims)]
+            {:sort :fukan.fabric.claim/Claim :id (eid nm) :doc doc
+             :slots {:owner (eid owner) :reads (mapv eid reads)
+                     :kind (or kind "guarantee") :source (or source "judged")}})
+          (for [[nm {:keys [code]}] (sort-by key elements) :when code]
+            {:sort :fukan.fabric.realizes/Realizes :id (str "design:realization:" nm)
+             :slots {:lower code :upper (eid nm)}})))))
+
+;; ── the reading ──────────────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :string] [:enum :canvas :facts]]}
+  home
+  "Where `project`'s design lives in `worktree`: its own canvas, or the facts nido holds."
+  [project worktree]
+  (if (design/design-of project worktree) :canvas :facts))
+
+(defn- ns->path
+  "The source file `ns-name` lives in under `worktree`'s source roots, relative to it, or nil."
+  [worktree ns-name]
+  (let [rel (str (-> ns-name (str/replace "-" "_") (str/replace "." "/")))]
+    (some (fn [root]
+            (some (fn [ext] (let [p (str root "/" rel ext)] (when (fs/exists? (fs/path worktree p)) p)))
+                  [".clj" ".cljc" ".cljs"]))
+          ["src" "src/main" "src/clj" "dev"])))
+
+(defn ^{:malli/schema [:=> [:cat :string [:enum :canvas :facts] [:maybe :map] [:maybe :map]] [:vector :string]]}
+  code-paths
+  "The code a reading extracts, relative to `worktree`: in a canvas project the whole source root,
+   which its correspondence reads whole; in a project nido holds the design for, the files of the
+   change's scope and of every namespace the design names as code, so a large codebase is read
+   only where the design and the change reach."
+  [worktree home design store]
+  (if (= :canvas home)
+    (vec (filter #(fs/exists? (fs/path worktree %)) ["src"]))
+    (let [nss (into (set (:scope design))
+                    (keep (fn [[_ {:keys [code]}]] (when code (first (str/split code #"/")))))
+                    (:elements store))]
+      (vec (sort (distinct (keep #(ns->path worktree %) nss)))))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string :map [:maybe :map]] :LivenessReading]}
+  read!
+  "The fabric's reading of the workstream now, at `worktree`: its facts rewritten from `intent` and
+   `design` — and, in a project with no canvas, the design nido holds with the workstream's delta
+   over it — then fukan's liveness over the declaration, the code, the facts and the ledger.
+   Carries `:home`."
+  [project ws-id worktree intent design]
+  (let [h       (home project worktree)
+        store   (when (= :facts h) (rf/overlay (rf/read-design project) (:design design)))
+        planes  (cond-> (workstream-facts ws-id intent design h)
+                  store (assoc "design" (design-facts store)))
+        facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))
+        ledger  (rf/touch-ledger! project ws-id)]
+    (assoc (design/liveness project worktree {:ledger [ledger] :facts facts
+                                              :src (code-paths worktree h design store)})
+           :home h)))
+
+;; ── affirm: what the design already covers ───────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :string]] [:map-of :string [:vector :string]]]}
+  coverage
+  "For each namespace of `scope`, the design elements the `reading` says its code realizes — the
+   namespace's own, and its functions' — empty where no element covers it yet."
+  [reading scope]
+  (let [realized (:realized reading)]
+    (into (sorted-map)
+          (for [n scope]
+            [n (vec (sort (distinct (mapcat val (filter (fn [[k _]] (or (= k n) (str/starts-with? k (str n "/"))))
+                                                       realized)))))]))))
+
+;; ── routing: who must act ────────────────────────────────────────────────────
+
+(defn- becauses [row] (set (map :because (:why row))))
+
+(defn ^{:malli/schema [:=> [:cat :map :string :map [:maybe :map]] :map]}
+  route
+  "Who must act on the workstream, read off `reading` alone: `{:judge-truth :judge-form :judge-just
+   :designer :person :waiting :cleared? :obligations}` — each a vector of node ids, `:designer`
+   rows `{:id :why}`. `intent` and `design` are the workstream's records, read for the parts no
+   element serves yet and for the scope whose unaccounted code the designer answers for."
+  [reading ws-id intent design]
+  (let [rows      (:nodes reading)
+        ws-obs    (into (sorted-map)
+                        (for [r rows :when (and (= :obligation (:kind r))
+                                                (str/starts-with? (:node r) (str ws-id ":realizes:")))]
+                          [(:node r) (:status r)]))
+        serving?  (fn [r] (some ws-obs (:serves r)))
+        claims    (filter #(and (= :claim (:kind %)) (serving? %)) rows)
+        justs     (filter #(and (= :justification (:kind %)) (contains? ws-obs (:target %))) rows)
+        argued    (set (map :target justs))
+        unformed  (set (map :claim (get-in reading [:flags :unformed])))
+        compound  (set (map :claim (get-in reading [:flags :compound])))
+        due?      #(= :due (:status %))
+        guar      (remove :assumption claims)
+        assum     (filter :assumption claims)
+        judge-truth (for [r guar
+                          :when (and (due? r) (:root-cause r) (not (:computed r))
+                                     (= #{:no-valid-evidence} (becauses r)))]
+                      (:node r))
+        judge-form  (for [r claims :when (and (unformed (:node r)) (not (compound (:node r))))] (:node r))
+        judge-just  (for [j justs :when (= :unjudged (:status j))] (:node j))
+        scope       (set (:scope design))
+        unserved    (let [served (set (mapcat val (:serves design)))]
+                      (for [i (range 1 (inc (count (:done-when intent)))) :when (not (served i))]
+                        {:id (part-id ws-id i) :why :unserved}))
+        designer  (concat
+                   (for [r claims :when (compound (:node r))] {:id (:node r) :why :compound})
+                   (for [r guar
+                         :when (and (due? r) (not (compound (:node r)))
+                                    (or (some (becauses r) [:failed :rebutted :unanswered])
+                                        (and (:computed r) (:root-cause r))))]
+                     {:id (:node r) :why (if ((becauses r) :unanswered) :unanswered :refuted)})
+                   (for [j justs :when (= :rebutted (:status j))] {:id (:node j) :why :refuted})
+                   (for [[o s] ws-obs :when (and (= :due s) (not (argued o)))] {:id o :why :unargued})
+                   unserved
+                   (for [f (get-in reading [:flags :unaccounted])
+                         :when (scope (first (str/split f #"/")))]
+                     {:id f :why :unaccounted})
+                   (for [x (get-in reading [:flags :unresolved])] {:id x :why :unresolved}))
+        person    (for [r assum :when (and (due? r) (some (becauses r) [:unaccepted :rebutted]))] (:node r))
+        routed    (set (concat judge-truth judge-form judge-just (map :id designer) person))
+        waiting   (for [r claims :when (and (due? r) (not (routed (:node r))))] (:node r))
+        sorted    #(vec (sort (distinct %)))]
+    {:judge-truth (sorted judge-truth)
+     :judge-form  (sorted judge-form)
+     :judge-just  (sorted judge-just)
+     :designer    (vec (sort-by :id (distinct designer)))
+     :person      (sorted person)
+     :waiting     (sorted waiting)
+     :obligations ws-obs
+     :serving     (sorted (map :node claims))
+     :cleared?    (boolean (and (empty? judge-truth) (empty? judge-form) (empty? judge-just)
+                                (empty? designer) (seq ws-obs)
+                                (every? #(= :live %) (vals ws-obs))
+                                (not-any? #((becauses %) :rebutted) assum)))}))
+
+;; ── the judge ────────────────────────────────────────────────────────────────
+
+(def verdict-schema
+  "What the judge answers: one verdict per item it was asked about."
+  {:type "object" :additionalProperties false :required ["verdicts"]
+   :properties {:verdicts {:type "array"
+                           :items {:type "object" :additionalProperties false
+                                   :required ["id" "aspect" "verdict" "reason"]
+                                   :properties {:id      {:type "string"}
+                                                :aspect  {:type "string" :enum ["truth" "form"]}
+                                                :verdict {:type "string" :enum ["holds" "fails"]}
+                                                :reason  {:type "string"}}}}}})
+
+(defn- by-node [reading] (into {} (map (juxt :node identity)) (:nodes reading)))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] :string]}
+  judge-prompt
+  "What the judge is asked about the items `routed` names, at `reading`."
+  [reading routed]
+  (let [n    (by-node reading)
+        doc  #(or (:doc (n %)) "")
+        line (fn [id] (str "- `" id "`: " (str/trim (doc id))))]
+    (str
+     "You judge a software design, one item at a time, against the code in this working copy.\n"
+     "Read what each item names — the design declaration and the code — before you answer;\n"
+     "never answer from the statement alone. You may not edit anything.\n\n"
+     (when (seq (:judge-form routed))
+       (str "## FORM — is each claim ONE checkable statement?\n"
+            "`holds` when the claim states one thing a reader could check true or false; `fails`\n"
+            "when it bundles several (split it) or cannot be checked at all. Answer aspect \"form\".\n\n"
+            (str/join "\n" (map line (:judge-form routed))) "\n\n"))
+     (when (seq (:judge-truth routed))
+       (str "## TRUTH — does each claim hold of the design and code as they are now?\n"
+            "`holds` when what it says is true of the code that realizes what it reads; `fails`\n"
+            "when the code contradicts it, saying where. Answer aspect \"truth\".\n\n"
+            (str/join "\n" (for [id (:judge-truth routed)
+                                 :let [fp (:footprint (n id))]]
+                             (str (line id)
+                                  (when (seq fp) (str "\n    reads: " (str/join ", " fp))))))
+            "\n\n"))
+     (when (seq (:judge-just routed))
+       (str "## ARGUMENTS — does the design meet each part of what the change is for?\n"
+            "Each argument says why a design element meets one Done-when part, resting on the\n"
+            "claims it names. `holds` when those claims, if true, are enough for the part to be\n"
+            "met by that element; `fails` when they are not, saying what is missing. Answer aspect\n"
+            "\"truth\".\n\n"
+            (str/join "\n" (for [j (:judge-just routed)
+                                 :let [{:keys [target premises]} (n j)
+                                       part (second (str/split target #"⊗"))]]
+                             (str (line j)
+                                  "\n    the part: " (str/trim (doc part))
+                                  "\n    resting on: "
+                                  (str/join "; " (for [p premises] (str "`" p "` " (str/trim (doc p))))))))
+            "\n\n"))
+     "Answer every item listed, once per aspect asked, with the item's id exactly as given.\n")))
+
+(defn- now [] (java.util.Date.))
+
+(defn ^{:malli/schema [:=> [:cat :map :map [:sequential :map] :any :string] [:vector :map]]}
+  records
+  "The fabric records the judge's `verdicts` on `routed` write at `reading`, at instant `at`, by
+   `by`: evidence traced at what each judgement read, a rebuttal for each that fails, and — for
+   one that holds — failing evidence on every finding still open against it, which is how a
+   confirmed claim or argument clears what was raised against it."
+  [reading routed verdicts at by]
+  (let [n       (by-node reading)
+        dg      (:digests reading)
+        pair    (fn [x] (when-let [d (get dg x)] [x d]))
+        stamp   (str (.getTime ^java.util.Date at))
+        rid     (let [k (atom 0)] (fn [p] (str p "-" stamp "-" (swap! k inc))))
+        asked   {:truth (set (concat (:judge-truth routed) (:judge-just routed)))
+                 :form  (set (:judge-form routed))}
+        trace   (fn [id aspect]
+                  (let [{:keys [kind footprint target premises]} (n id)]
+                    (vec (keep pair (distinct
+                                     (cond
+                                       (= :form aspect)             [id]
+                                       (= :justification kind)      (concat [id] (str/split target #"⊗") premises)
+                                       :else                        (cons id footprint)))))))
+        open-on (fn [id] (let [r (n id)]
+                           (if (= :justification (:kind r))
+                             (:rebutted-by r)
+                             (mapcat :by (filter #(= :rebutted (:because %)) (:why r))))))]
+    (vec
+     (for [{:keys [id aspect verdict reason]} verdicts
+           :let [aspect (keyword aspect) verdict (keyword verdict)]
+           :when (and (contains? (asked aspect) id) (pair id))
+           r (concat
+              [{:id (rid "ev") :subject id :aspect aspect :verdict verdict :by by :at at :trace (trace id aspect)}]
+              (when (and (= :truth aspect) (= :fails verdict))
+                [{:id (rid "rb") :aim id :against :truth :by by :at at :text (str reason)}])
+              (when (and (= :truth aspect) (= :holds verdict))
+                (for [o (open-on id) :let [p (pair o)] :when p]
+                  {:id (rid "ev") :subject o :aspect :truth :verdict :fails :by by :at at :trace [p]})))]
+       r))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :map] [:vector :map]]}
+  judge!
+  "Ask the judge about `routed` at `reading`, read-only in `(:worktree ctx)`, and return its
+   verdicts — empty when it gave none. Its prompt, schema, answer and log are kept under
+   `(:dir ctx)`."
+  [{:keys [worktree dir budget reviewer]} reading routed]
+  (fs/create-dirs dir)
+  (let [stamp  (str (System/currentTimeMillis))
+        schema (str (fs/path dir (str "judge-" stamp "-schema.json")))
+        out    (str (fs/path dir (str "judge-" stamp "-out.json")))
+        log    (str (fs/path dir (str "judge-" stamp ".log")))
+        prompt (judge-prompt reading routed)]
+    (spit schema (json/generate-string verdict-schema))
+    (spit (str (fs/path dir (str "judge-" stamp "-prompt.txt"))) prompt)
+    (launch/run-reviewer! (cond-> {:cwd worktree :prompt prompt :schema-path schema
+                                   :out-path out :log-path log :budget (or budget "30m")}
+                            reviewer (assoc :reviewer reviewer)))
+    (if (fs/exists? out)
+      (vec (:verdicts (json/parse-string (slurp out) true)))
+      [])))
+
+;; ── converge ─────────────────────────────────────────────────────────────────
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  converge!
+  "Run the Design stage's loop for one workstream until nothing is left for the judge: read, route,
+   let the judge answer what is routed to it, write its records, and read again — at most
+   `:max-rounds` (4) times. Returns the last routing with `:status` — `:cleared`, `:designer` (the
+   workstream's agent owes the `:designer` items), `:person` (only the person's answers are owed),
+   `:undecidable` (fukan did not answer) or `:stalled` (the judge answered nothing it was asked) —
+   `:rounds` and the last `:reading`.
+
+   `ctx`: `:project :ws-id :worktree :intent :design`, the judge's `:dir`, and `:judge` — a
+   function of `[ctx reading routed]` to verdicts, `judge!` unless given."
+  [{:keys [project ws-id worktree intent design max-rounds judge] :as ctx}]
+  (let [judge (or judge judge!)]
+    (loop [round 1]
+      (let [reading (read! project ws-id worktree intent design)]
+        (if (not= :read (:status reading))
+          {:status :undecidable :error (:error reading) :rounds round :reading reading}
+          (let [routed (route reading ws-id intent design)
+                asked  (concat (:judge-truth routed) (:judge-form routed) (:judge-just routed))]
+            (cond
+              (:cleared? routed)
+              (assoc routed :status :cleared :rounds round :reading reading)
+
+              (or (empty? asked) (>= round (or max-rounds 4)))
+              (assoc routed :status (cond (seq (:designer routed)) :designer
+                                          (seq (:person routed))   :person
+                                          (seq asked)              :stalled
+                                          :else                    :designer)
+                     :rounds round :reading reading)
+
+              :else
+              (let [written (rf/write-records! project ws-id
+                                               (records reading routed (judge ctx reading routed) (now) "judge"))]
+                (if (empty? written)
+                  (assoc routed :status :stalled :rounds round :reading reading)
+                  (recur (inc round)))))))))))
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :string] [:vector :map]]}
+  accept!
+  "The person accepts the assumption `id` at `reading`'s digest — and every finding open against it
+   — as residual risk: the acceptances written."
+  [project ws-id reading id]
+  (let [n   (by-node reading)
+        dg  (:digests reading)
+        at  (now)
+        ids (cons id (mapcat :by (filter #(= :rebutted (:because %)) (:why (n id)))))]
+    (rf/write-records! project ws-id
+                       (vec (for [[k x] (map-indexed vector ids) :let [d (get dg x)] :when d]
+                              {:id (str "ac-" (.getTime at) "-" k) :of x :read d :by "person" :at at})))))

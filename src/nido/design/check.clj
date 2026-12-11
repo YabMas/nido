@@ -453,8 +453,8 @@
 
 (defn- reading-key
   "A name for everything a heavy reading of `worktree` reads, or nil when that cannot be told: the
-   verb, its flags and command, the fukan commit that answers, and the path and bytes of every file
-   under the design's `src` and spec dirs and of deps.edn. Only a fukan read as a jj workspace at a
+   verb, its flags and command, the fukan commit that answers, the path and bytes of every file
+   under the design's `src` and spec dirs and of deps.edn, and of every file a flag names. Only a fukan read as a jj workspace at a
    commit, with no edits of its own, is named — an edited or unread fukan could answer otherwise
    from one run to the next."
   [{:keys [cmd src spec-dirs]} worktree verb flags revision]
@@ -478,6 +478,18 @@
         (doseq [[rel f] files]
           (add! rel)
           (.update md ^bytes (fs/read-all-bytes f))
+          (.update md (byte-array 1)))
+        ;; A flag may name files the reading reads from outside the worktree — a liveness read's
+        ;; ledger and facts — and those change between readings at the same path: their bytes are
+        ;; inputs as much as the source's are.
+        (doseq [part (->> flags
+                          (mapcat #(str/split (str %) #","))
+                          ;; `plane=path`, as a facts flag names its file
+                          (mapcat (fn [x] [x (second (str/split x #"=" 2))]))
+                          (remove str/blank?) distinct sort)
+                :when (fs/regular-file? part)]
+          (add! part)
+          (.update md ^bytes (fs/read-all-bytes part))
           (.update md (byte-array 1)))
         (hex (.digest md)))
       (catch Exception _ nil))))
@@ -870,3 +882,44 @@
            (if-let [d (unified base-doc head-doc)]
              {:status :changed :diff d :digest (digest-of head-doc)}
              {:status :undecidable :error "the two renderings could not be diffed"})))))))
+
+;; ---------------------------------------------------------------------------------------------
+;; The fabric's liveness reading — what the Design stage asks of fukan each round.
+
+(def ^:private liveness-timeout-ms
+  "How long one liveness reading may take. A reading builds the declared design, the code it is
+   given and the workstream's facts and ledger, then runs the calculus — about twenty seconds warm
+   on nido's own tree, twice that cold — so this ceiling only catches a wedged reader."
+  300000)
+
+(defn ^{:malli/schema [:=> [:cat :ProjectName :string :LivenessInputs] :LivenessReading]}
+  liveness
+  "fukan's `liveness` over `worktree`: the design its canvas declares, when it declares one, the
+   code at `(:src inputs)` (paths relative to `worktree`, directories or files), the ledger files
+   `(:ledger inputs)` and the facts files `(:facts inputs)` (`{plane [path …]}`):
+
+     {:status :read :nodes [...] :flags {...} :counts {...}
+      :digests {id digest} :fukan <revision>}                the reading
+     {:status :undecidable :cause c :error \"…\"}             fukan did not answer
+
+   A project with no canvas is read all the same, its design being facts nido holds; there is no
+   :unmodelled answer here. Exit 1 is an answer — something is due, which is normal — so only a run
+   that printed no reading is undecidable. Answered from a remembered reading when every file it
+   reads, the ledger and facts included, is unchanged."
+  [project-name worktree {:keys [ledger facts src]}]
+  (let [design (or (design-of project-name worktree) (assoc (config-of project-name) :files []))
+        fukan  (fukan-revision design worktree)
+        flags  (vec (concat ["--spec-dirs" (str/join "," (:spec-dirs design))]
+                            (when (seq src) ["--src" (str/join "," src)])
+                            (mapcat (fn [f] ["--ledger" (str f)]) ledger)
+                            (for [[plane fs] (sort-by key facts), f fs, x ["--facts" (str plane "=" f)]] x)))
+        done   (run-reading design worktree "liveness" flags liveness-timeout-ms fukan)]
+    (if (= ::timeout done)
+      {:status :undecidable :cause :timeout
+       :error (str "the liveness reading did not finish within " (quot liveness-timeout-ms 1000) "s")}
+      (let [{:keys [exit out err]} done
+            r (parse-report out)]
+        (if (and (#{0 1} (long exit)) (map? r) (vector? (:nodes r)))
+          (assoc r :status :read :fukan fukan)
+          {:status :undecidable :cause :unanswered
+           :error (or (not-empty (str/trim (str err))) (str "fukan exited " exit))})))))

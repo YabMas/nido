@@ -248,8 +248,9 @@
    :proposed-ticket :intent
    :proposed-tickets :intent
    :intent          :intent
-   :baseline        :baseline
-   :baseline-review :baseline
+   ;; A survey an older ledger holds was the design stage's work before it was one stage.
+   :baseline        :design
+   :baseline-review :design
    :design          :design
    :design-decision :design
    :design-verdict  :design
@@ -331,7 +332,7 @@
    That is why this is a vector rather than the key set of `stage-of-kind` — a
    halt is something that happens TO a unit, not a place it got to, and a line
    that put it in sequence would say a blocked unit had advanced to blocked."
-  [:intent :baseline :design :implementation :qa])
+  [:intent :design :implementation :qa])
 
 (def ^:private stage-of-next
   "The spine stage each next action is work IN — where the unit is, read off what
@@ -341,8 +342,8 @@
    unit, and :answer-blocker is a halt, which `of` sees through to the stage
    underneath it."
   {:establish-intent         :intent
-   :write-baseline           :baseline
-   :rebaseline               :baseline
+   :write-baseline           :design
+   :rebaseline               :design
    :design                   :design
    :decide-design            :design
    :clear-design             :design
@@ -357,7 +358,7 @@
 (def ^:private stage-of-claim
   "The spine stage each round that takes a claim is work in."
   {:diff-review    :implementation
-   :baseline-round :baseline
+   :baseline-round :design
    :design-round   :design})
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] [:maybe :keyword]]}
@@ -882,7 +883,9 @@
    a human's gesture — and a merged workstream is done. Distinguish that from
    :human, which is a next action nobody but a person can take."
   {:intake            {:stage :establish-intent      :mode :authoring}
-   :intent-stated     {:stage :write-baseline        :mode :authoring}
+   ;; A stated goal owes its design — envisioned in one stage, on the fabric, with no survey
+   ;; record before it (`nido.review.envision`).
+   :intent-stated     {:stage :design                :mode :authoring}
    :triage-awaiting   {:stage :accept-triage         :mode :human}
    :baselined         {:stage :design                :mode :authoring}
    :designed          {:stage :decide-design         :mode :mechanical}
@@ -899,14 +902,12 @@
    :qa-owed           {:stage :walk-qa               :mode :authoring}
    :qa-unplanned      {:stage :plan-qa               :mode :authoring}
    :qa-failed         {:stage :address-qa            :mode :working-copy}
-   :premise-retracted {:stage :rebaseline              :mode :authoring}
-   ;; A survey under the amended goal, superseding the one scoped for the old
-   ;; goal. Both citations it carries are on the position's :re-entry :because —
-   ;; :baseline to supersede and :replaced-by to cite — read, never inferred.
-   :goal-superseded   {:stage :rebaseline              :mode :authoring}
-   ;; A fresh survey of the area as the workstream's own merge left it, superseding nothing: a
-   ;; restatement of the pre-merge one carries its reading of the code, and stays unseated.
-   :survey-predates-merge {:stage :rebaseline          :mode :authoring}
+   ;; What a survey record used to be owed for — a retracted premise, an amended goal, the
+   ;; workstream's own merge after the design was written — is answered by envisioning the design
+   ;; again: the stage reads the design as it is now, so no survey record precedes it.
+   :premise-retracted {:stage :design                  :mode :authoring}
+   :goal-superseded   {:stage :design                  :mode :authoring}
+   :survey-predates-merge {:stage :design              :mode :authoring}
    ;; A retracted DESIGN wants a new design, not a new survey. The premise was
    ;; never in question — somebody found the commitment untrue.
    :design-retracted  {:stage :design                 :mode :authoring}
@@ -978,18 +979,15 @@
       (= :establish-intent (:stage a)) (assoc :from kind))))
 
 (defn- owed-stages
-  "The stages `reading` — `ws/goal-amendment`'s — still owes, given whether a round's decision lets
-   its newest design proceed. No review of the survey is owed: the design round checks what the
-   design rests on of it."
-  [{:keys [goal baseline baseline-stale? design design-stale?]} {:keys [decided?]}]
-  (let [rebase? (or (nil? baseline) baseline-stale?)
-        design? (or (nil? design) design-stale? rebase?)
+  "The stages `reading` — `ws/goal-amendment`'s — still owes, given whether its newest design is
+   cleared: the design envisioned again under the amended goal, then converged. No survey is owed:
+   the Design stage reads the design itself."
+  [{:keys [goal baseline-stale? design design-stale?]} {:keys [decided?]}]
+  (let [design? (or (nil? design) design-stale? baseline-stale?)
         decide? (or design? (not decided?))]
     (cond-> []
-      rebase? (conj (cond-> {:stage :rebaseline :intent goal}
-                      baseline-stale? (assoc :supersedes baseline)))
-      design? (conj (cond-> {:stage :design :intent goal :baseline (when-not rebase? baseline)}
-                      (and design (or design-stale? rebase?)) (assoc :supersedes design)))
+      design? (conj (cond-> {:stage :design :intent goal}
+                      design (assoc :supersedes design)))
       decide? (conj {:stage :decide-design :intent goal :design (when-not design? design)}))))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :int] [:vector :map]]}

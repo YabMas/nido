@@ -396,7 +396,9 @@
                                         " — the survey bounds an area chosen for a"
                                         " goal nobody holds")}
 
-                          (nil? premise-seq)
+                          ;; An envisioned design cites no baseline by design: the stage reads the
+                          ;; design itself, not a record of it (`nido.review.envision`).
+                          (and (nil? premise-seq) (not (:envisioned design)))
                           {:reason :no-premise
                            :detail "the design cites no baseline"}
 

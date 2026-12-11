@@ -430,11 +430,11 @@
   [brief]
   (str "This workstream was started for the goal below, runs nido's recipe, and nothing is "
        "recorded on it yet. Write what the recipe owes before any code, in order (the /design "
-       "skill, §7, has each form): first record the goal as the workstream's :intent, with a "
+       "skill has each form): first record the goal as the workstream's :intent, with a "
        "falsifiable :done-when — if the goal cannot carry one, halt on a :blocker saying what is "
-       "missing instead of inventing it; then the :baseline, the survey of the area as it is, "
-       "which nothing verifies before the design; then the :design, cleared by "
-       "`bb nido:review:design`, whose round checks the survey claims the design rests on. "
+       "missing instead of inventing it; then the :design, envisioned against what "
+       "`bb nido:design:affirm` shows the project's design already says about the change's scope, "
+       "and converged until `bb nido:review:design` clears it. "
        "Only then build the goal.\n\n"
        brief))
 

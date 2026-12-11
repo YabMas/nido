@@ -13,7 +13,7 @@ to stress-test it until it is either **invalidated** or **established**.
   argument alone.
 - If the pattern needs something written to stand — a util, a module, a lib it leverages — that
   is part of establishing it. Write it under nido's recipe like any other change: this workstream
-  runs nido's recipe (intent, baseline, design, the review loops, implementation), so what you
+  runs nido's recipe (intent, design, the review loops, implementation), so what you
   write is designed, reviewed and landed through the usual gates. Do not roll the pattern out:
   that is a drain's job, once the pattern is established.
 

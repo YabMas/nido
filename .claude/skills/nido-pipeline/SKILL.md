@@ -1,6 +1,6 @@
 ---
 name: nido-pipeline
-description: Hand this session's workstream to nido's recipe from inside the chat — record the person's activation in the ledger, then write the records the recipe owes (intent, baseline, design) from what this session already understands, so the review loops can check that understanding. Run only when the person asks for it. Usage: /nido-pipeline
+description: Hand this session's workstream to nido's recipe from inside the chat — record the person's activation in the ledger, then write the records the recipe owes (intent, design) from what this session already understands, so converging the design can check that understanding. Run only when the person asks for it. Usage: /nido-pipeline
 ---
 
 # /nido-pipeline
@@ -29,12 +29,13 @@ bb --config ~/Code/nido/bb.edn nido:activate
 
 ## 2. Follow the printed instruction
 
-Do exactly what it says. In short: write the records the recipe owes — intent,
-baseline, design, as `/design` says — **from your understanding of this session
-so far**. Do not re-survey from scratch to make them look independent: their
-bias is expected, and the design round (`bb nido:review:design`) is what checks
-them — the design itself, and the survey claims it rests on. Write the design
-straight after the survey: nothing verifies the survey first.
+Do exactly what it says. In short: write the records the recipe owes — the
+intent, then the design, as `/design` says — **from your understanding of this
+session so far**. Do not start over to make them look independent: their bias is
+expected, and converging the design (`bb nido:review:design`) is what checks it —
+against the design the project already declares and the code. There is no survey
+record: `bb nido:design:affirm` shows what the design already says about your
+scope.
 
 Keep the person's steps theirs: an intent nothing in this conversation states,
 a design approval and a merge are the person's to give. When you reach one, end

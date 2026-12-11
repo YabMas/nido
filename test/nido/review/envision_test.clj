@@ -1,0 +1,125 @@
+(ns nido.review.envision-test
+  "The Design stage on the fabric: the workstream's facts, who a reading routes each item to, and
+   the records a judgement writes."
+  (:require [clojure.test :refer [deftest is testing]]
+            [nido.review.envision :as ev]))
+
+(def ^:private ws "ws-1")
+
+(def ^:private intent {:goal "Show runs." :done-when ["The board lists every run." "Runs sort by age."]})
+
+(def ^:private design
+  {:scope ["sim.board"]
+   :serves {"board" [1]}
+   :argue [{:element "board" :part 1 :premises ["board-lists"] :because "The board renders what it is given."}]})
+
+(deftest a-workstream-puts-its-goal-parts-links-and-arguments-on-two-planes
+  (let [{:strs [intent workstream]} (ev/workstream-facts ws intent design :facts)
+        ids #(set (map :id %))]
+    (is (= #{"ws-1:goal" "ws-1:part-1" "ws-1:part-2" "ws-1:done-when-1" "ws-1:done-when-2"} (ids intent)))
+    (is (= {:owner "ws-1:part-1" :reads ["ws-1:part-1"] :kind "guarantee" :source "judged"}
+           (:slots (some #(when (= "ws-1:done-when-1" (:id %)) %) intent)))
+        "each part owns the claim its Done-when line makes")
+    (is (= {:lower "design:board" :upper "ws-1:part-1" :formal true}
+           (:slots (some #(when (= "ws-1:realizes:board:1" (:id %)) %) workstream)))
+        "an element serves a part by a formal link, so the part's claim reaches it as an obligation")
+    (is (= {:owner "design:board" :target "obligation:ws-1:realizes:board:1⊗ws-1:done-when-1"
+            :premises ["design:board-lists"] :form "fulfilment"}
+           (:slots (some #(when (= "ws-1:fulfils:board:1" (:id %)) %) workstream))))
+    (testing "in a canvas project an element is named by its canvas identity, as given"
+      (let [{:strs [workstream]} (ev/workstream-facts ws intent {:serves {"canvas.ui/board" [1]}} :canvas)]
+        (is (= "canvas.ui/board" (get-in (first workstream) [:slots :lower])))))))
+
+(deftest a-held-design-puts-levels-elements-claims-and-realizations-on-the-design-plane
+  (let [facts (ev/design-facts {:elements {"board" {:doc "The board." :code "sim.board"}}
+                                :claims {"board-lists" {:doc "Lists every run." :owner "board" :reads ["board"]}}})
+        by    (into {} (map (juxt :id identity)) facts)]
+    (is (= ["design:board"] (get-in by ["design:level-design" :slots :member])))
+    (is (= {:lower "sim.board" :upper "design:board"} (get-in by ["design:realization:board" :slots])))
+    (is (= "guarantee" (get-in by ["design:board-lists" :slots :kind])))))
+
+(def ^:private ob "ws-1:realizes:board:1⊗ws-1:done-when-1")
+
+(defn- reading [& rows]
+  {:status :read
+   :nodes (vec rows)
+   :flags {:unformed [] :compound [] :unaccounted [] :unresolved []}
+   :digests {"design:board-lists" "d1" "ws-1:fulfils:board:1" "d2" "sim.board/render" "d3"
+             "ws-1:realizes:board:1" "d4" "ws-1:done-when-1" "d5" "rb-1" "d6"}})
+
+(def ^:private claim
+  {:node "design:board-lists" :kind :claim :status :due :root-cause true
+   :why [{:because :no-valid-evidence}] :serves [ob] :footprint ["design:board" "sim.board/render"]
+   :doc "Lists every run."})
+
+(def ^:private argument
+  {:node "ws-1:fulfils:board:1" :kind :justification :target ob :premises ["design:board-lists"]
+   :status :unjudged :serves [] :doc "Renders what it is given."})
+
+(defn- obligation [status] {:node ob :kind :obligation :status status})
+
+(deftest a-reading-routes-each-item-to-the-one-actor-who-must-act
+  (testing "a serving guarantee with no evidence goes to the judge; so does an unjudged argument"
+    (let [r (ev/route (reading claim argument (obligation :due)) ws intent design)]
+      (is (= ["design:board-lists"] (:judge-truth r)))
+      (is (= ["ws-1:fulfils:board:1"] (:judge-just r)))
+      (is (= [{:id "ws-1:part-2" :why :unserved}] (:designer r)) "a part nothing serves is the designer's")
+      (is (false? (:cleared? r)))))
+  (testing "a refuted claim is the designer's, not the judge's again"
+    (let [r (ev/route (reading (assoc claim :why [{:because :failed} {:because :rebutted :by ["rb-1"]}])
+                               argument (obligation :due))
+                      ws intent design)]
+      (is (empty? (:judge-truth r)))
+      (is (some #(= {:id "design:board-lists" :why :refuted} %) (:designer r)))))
+  (testing "a claim serving no obligation of this workstream is nobody's here"
+    (let [r (ev/route (reading (assoc claim :serves ["other⊗x"]) argument (obligation :due)) ws intent design)]
+      (is (empty? (:judge-truth r)))
+      (is (= [] (:serving r)))))
+  (testing "an unaccepted assumption is the person's, and does not hold clearance back"
+    (let [all-served (assoc design :serves {"board" [1 2]})
+          rows [(assoc claim :assumption true :root-cause false :why [{:because :unaccepted}])
+                (assoc argument :status :holds)
+                (obligation :live)
+                {:node "ws-1:realizes:board:2⊗ws-1:done-when-2" :kind :obligation :status :live}]
+          r (ev/route (apply reading rows) ws intent
+                      (assoc all-served :argue (conj (:argue design) {:element "board" :part 2 :premises []})))]
+      (is (= ["design:board-lists"] (:person r)))
+      (is (empty? (:designer r)))
+      (is (true? (:cleared? r)))))
+  (testing "an obligation nobody argued is the designer's"
+    (let [r (ev/route (reading (obligation :due)) ws intent (dissoc design :argue))]
+      (is (some #(= {:id ob :why :unargued} %) (:designer r)))))
+  (testing "a public function in scope the design does not account for is the designer's"
+    (let [r (ev/route (assoc-in (reading claim) [:flags :unaccounted] ["sim.board/stray" "sim.other/x"])
+                      ws intent design)]
+      (is (some #(= {:id "sim.board/stray" :why :unaccounted} %) (:designer r)))
+      (is (not-any? #(= "sim.other/x" (:id %)) (:designer r)) "outside the scope it is not this change's"))))
+
+(deftest a-judgement-is-traced-at-what-it-read-and-a-confirmation-clears-what-was-raised
+  (let [rd     (reading (assoc claim :why [{:because :no-valid-evidence} {:because :rebutted :by ["rb-1"]}])
+                        argument (obligation :due))
+        routed {:judge-truth ["design:board-lists"] :judge-just ["ws-1:fulfils:board:1"] :judge-form []}
+        at     (java.util.Date. 1000)
+        recs   (ev/records rd routed [{:id "design:board-lists" :aspect "truth" :verdict "holds" :reason "ok"}
+                                      {:id "ws-1:fulfils:board:1" :aspect "truth" :verdict "fails" :reason "no"}
+                                      {:id "not-asked" :aspect "truth" :verdict "holds" :reason "?"}]
+                       at "judge")
+        ev-on  (fn [s] (some #(when (= s (:subject %)) %) recs))]
+    (is (= [["design:board-lists" "d1"] ["sim.board/render" "d3"]] (:trace (ev-on "design:board-lists")))
+        "a claim's truth is traced at its footprint, the elements and code it reads, at the reading's digests")
+    (is (= :fails (:verdict (ev-on "rb-1"))) "confirming a claim fails the finding open against it")
+    (is (= [["ws-1:fulfils:board:1" "d2"] ["ws-1:realizes:board:1" "d4"] ["ws-1:done-when-1" "d5"]
+            ["design:board-lists" "d1"]]
+           (:trace (ev-on "ws-1:fulfils:board:1")))
+        "an argument is traced at its link, the part's claim and its premises")
+    (is (some #(= {:aim "ws-1:fulfils:board:1" :text "no"} (select-keys % [:aim :text])) recs)
+        "a failing judgement raises a rebuttal carrying the judge's reason")
+    (is (nil? (ev-on "not-asked")) "a verdict on something not asked writes nothing")))
+
+(deftest coverage-reads-which-elements-the-code-of-each-namespace-realizes
+  (is (= {"sim.board" ["design:board"] "sim.queue" []}
+         (ev/coverage {:realized {"sim.board" ["design:board"]}} ["sim.board" "sim.queue"])))
+  (is (= {"sim.store" ["design:store-add" "design:store-runs"]}
+         (ev/coverage {:realized {"sim.store/runs" ["design:store-runs"] "sim.store/add" ["design:store-add"]}}
+                      ["sim.store"]))
+      "a namespace its functions realize elements of is covered by those"))

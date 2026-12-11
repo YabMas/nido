@@ -1766,6 +1766,43 @@
    reaches both tiers automatically."
   (into DesignVisionRead [[:intent IntentRelation]]))
 
+(def DesignEnvisioned
+  "The design one workstream commits to, ENVISIONED on the fabric — the write contract since the
+   Design stage became one stage (`nido.review.envision`), in every project.
+
+   It records only what is the workstream's own. The design's elements and claims live in the
+   project's design — its canvas, edited in the worktree, or, for a project with no canvas, the
+   facts nido holds, to which `:design` is this change's delta (elements and claims by name; a
+   name mapped to nil removes it). What the record adds:
+
+   - `:scope`, the namespaces the change touches: which part of the design must cover the code, and
+     whose public functions the design must account for;
+   - `:serves`, for each design element, the Done-when parts (1-based, in the cited intent's order)
+     it serves — every part served by at least one;
+   - `:argue`, one argument per element and part it serves: the design claims that, held together,
+     meet the part, and why.
+
+   No baseline: the stage surveys the design it reads rather than a record of it. The stage's
+   rounds judge the rest, and its clearance names the claims it cleared."
+  [:map {:closed true}
+   [:format     [:= :design]]
+   [:envisioned [:= true]]
+   [:intent     IntentRelation]
+   [:summary    [:string {:min 1}]]
+   [:scope      [:vector {:min 1} [:string {:min 1}]]]
+   [:serves     [:map-of [:string {:min 1}] [:vector {:min 1} pos-int?]]]
+   [:argue      [:vector {:min 1}
+                 [:map {:closed true}
+                  [:element  [:string {:min 1}]]
+                  [:part     pos-int?]
+                  [:premises [:vector [:string {:min 1}]]]
+                  [:because  [:string {:min 1}]]]]]
+   [:design     {:optional true} :map]
+   [:rejected   {:optional true} [:vector Rejected]]
+   [:open       {:optional true} [:vector string?]]
+   [:supersedes {:optional true} Supersedes]
+   [:effort     {:optional true} Effort]])
+
 (def DesignVisionAny
   "The READ contract for :design — anything that was legitimately writable at the
    time it was written.
@@ -1786,11 +1823,13 @@
    the read shape that preceded the next tightening, UNCHANGED — so a tightening
    adds a tier rather than rewriting one."
   [:multi {:dispatch (fn [r] (cond
+                               (contains? r :envisioned) :envisioned
                                (contains? r :strata)   :strata
                                (contains? r :model)    :model
                                (contains? r :intent)   :current
                                (contains? r :baseline) :pre-intent
                                :else                   :legacy))}
+   [:envisioned DesignEnvisioned]
    [:strata     DesignStrata]
    [:model      DesignModel]
    [:current    DesignVisionReadCurrent]
@@ -4148,7 +4187,16 @@
      [:confirmed [:vector string?]]
      ;; The premises a design round ruled out of the code's reach and none has confirmed since:
      ;; owed by no round, and named to whoever lands the design.
-     [:out-of-reach {:optional true} [:vector string?]]]]])
+     [:out-of-reach {:optional true} [:vector string?]]]]
+   ;; An envisioned design's clearance: the fabric reading that cleared it — the fukan that read it
+   ;; and how many records the workstream's fabric ledger held — and the claims that served the
+   ;; change, each with its statement, which every later reader of "the design's claims" reads.
+   [:fabric {:optional true}
+    [:map {:closed true}
+     [:fukan   {:optional true} :any]
+     [:records int?]]]
+   [:claims {:optional true}
+    [:vector [:map {:closed true} [:id [:string {:min 1}]] [:statement :string]]]]])
 
 (def ^:private advisory-checks
   "The derived checks that may not block: `decomposable` alone.
@@ -5113,7 +5161,12 @@
    :fork                     Fork
    :intent                   Intent
    :baseline                 BaselineWrite
-   :design                   DesignVision
+   ;; The envisioned design is what the recipe writes. The previous shape stays writable for what
+   ;; still writes it — a fork's or a merge's combined design, an amendment of a design written
+   ;; before the one-stage Design stage — until those are rebuilt on the fabric.
+   :design                   [:multi {:dispatch #(if (contains? % :envisioned) :envisioned :vision)}
+                              [:envisioned DesignEnvisioned]
+                              [:vision     DesignVision]]
    :implementation-plan      ImplementationPlan
    :implementation-completed ImplementationCompleted
    :blocker                  Blocker

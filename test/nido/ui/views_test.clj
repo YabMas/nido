@@ -1525,7 +1525,7 @@
   (let [html (str (h/html (board-row {:at :baselined
                                       :next {:stage :design :mode :authoring}})))]
     (is (str/includes? html "Baseline written"))
-    (is (str/includes? html "write the design"))))
+    (is (str/includes? html "envision the design"))))
 
 (deftest a-row-waiting-on-a-human-is-lit-and-one-that-is-not-is-muted
   (let [mine  (str (h/html (board-row {:at :blocked

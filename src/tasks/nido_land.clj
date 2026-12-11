@@ -28,7 +28,9 @@
    [nido.platform.launch :as launch]
    [nido.platform.core :as core]
    [nido.platform.test-slot :as test-slot]
+   [nido.review.envision :as envision]
    [nido.review.layers :as layers]
+   [nido.coordinator.record.fabric :as rf]
    [nido.review.stages :as stages]
    [nido.session.change :as change]
    [nido.session.lifecycle :as lifecycle]
@@ -398,6 +400,32 @@
                 "  fukan cannot read."))
   2)
 
+(defn- envisioned-check
+  "Refuse unless the fabric, read on the tree being landed, still clears the workstream's
+   envisioned design: nothing routed to the judge or to the workstream's agent, every part's
+   obligation live, and no assumption it rests on refuted. The clearance was read on the tree the
+   design converged on; code moved since can leave a claim it judged unjudged at what it reads now,
+   and this is where that is seen — the same reading the stage made, in either home."
+  [project ws-id worktree design]
+  (let [intent  (some->> (get-in design [:intent :seq]) (cws/entry-at-seq project ws-id))
+        reading (envision/read! project ws-id worktree intent design)]
+    (if (not= :read (:status reading))
+      (unreadable-claims (:error reading))
+      (let [r    (envision/route reading ws-id intent design)
+            owed (concat (:judge-truth r) (:judge-form r) (:judge-just r) (map :id (:designer r)))]
+        (if (:cleared? r)
+          (do (println (str "land:check ok · the fabric still clears the design at entry " (:seq design)
+                            " on this tree"))
+              0)
+          (do (println (str "land:check REFUSED · the design at entry " (:seq design)
+                            " no longer clears on this tree"))
+              (doseq [id owed] (println (str "  " id)))
+              (println "\nHow to clear it:")
+              (println (str "  The code moved what a judgement read, or the design moved under it.\n"
+                            "  Run bb nido:review:design — it asks again only what moved — and land\n"
+                            "  once it clears."))
+              1))))))
+
 (defn ^{:malli/schema [:=> [:cat :string] :int]}
   claims-check
   "Refuse unless the claims this branch declares are the claims its design states — by id,
@@ -413,8 +441,10 @@
   [files cwd]
   (if-let [[project worktree] (coords files cwd)]
     (let [[p ws-id] (stages/project+ws-from-cwd cwd)
-          design    (when ws-id (landing-design p ws-id))
-          held      (try {:design (when design (held-to p ws-id design))}
+          design    (when ws-id (landing-design p ws-id))]
+     (if (:envisioned design)
+      (envisioned-check p ws-id (str worktree) design)
+     (let [held      (try {:design (when design (held-to p ws-id design))}
                          (catch clojure.lang.ExceptionInfo e {:error (ex-message e)}))
           judged    (judged-claims (:design held))
           head   (design/elements project worktree)]
@@ -457,7 +487,7 @@
                                       "  docstring is its statement and whose :reads names its subjects. Declare\n"
                                       "  what the design states — or, if the declaration is right, supersede the\n"
                                       "  design so it states that, and have it decided again."))
-                        1))))))))))
+                        1))))))))))))
     0))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -597,6 +627,13 @@
                         outcome (phase/landing-outcome design (:entries (cws/read-ws project ws-id)))]
                     ;; The core hears the merge first: the :between-phases close is what lets the
                     ;; next phase open a unit, and the core must not take that one for this landing's.
+                    ;; A project whose design nido holds takes the landed design's delta into it,
+                    ;; for the next change to find (`nido.coordinator.record.fabric`).
+                    (when (and (:envisioned design) (seq (:design design))
+                               (= :facts (envision/home project (str cwd))))
+                      (rf/fold-design! project (:design design))
+                      (println (str "land:record · the design nido holds for " project
+                                    " now carries this landing's")))
                     (record-merge-in-core! project ws-id tip)
                     (cws/close! project ws-id outcome (when (= :between-phases outcome) (:seq design)))
                     (println (str "land:record ok · " ws-id " is closed "

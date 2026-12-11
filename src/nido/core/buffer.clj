@@ -808,7 +808,7 @@
   [state owed]
   (let [l        (:ledger state)
         kinds    (set (map :kind l))
-        recorded (filter kinds [:intent :baseline :design :design-cleared])
+        recorded (filter kinds [:intent :design :design-cleared])
         lines    (cond
           (not (recipe-running? state))
           ["Recipe: not running on this workstream; unit jobs may change code."]
@@ -817,7 +817,7 @@
           [(str "Recipe: running, and the design is NOT cleared"
                 (if (seq recorded) (str " (recorded: " (str/join ", " (map name recorded)) ")") " (nothing recorded yet)")
                 ". Until it is, every unit job runs read-only on the code, save the declaration dirs its session names and a unit's owed rebase onto a moved main (said under Rebase) — do not direct a unit to build.")
-           "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the baseline (the survey, written first and verified by no round of its own), the design (/design, judged and cleared by `bb nido:review:design`, whose round checks the survey claims the design rests on; the landing waits on premises it confirmed)."
+           "  Direct units through what the recipe owes, in order: the intent (the person's to state: ask them, or for an :intent grant so a unit may write it), the design (/design: envisioned against what the project's design already says about the change's scope, and converged by `bb nido:review:design` until it clears)."
            "  A product question is a design question: put it to the person while designing, never after building."]
 
           :else
