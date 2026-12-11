@@ -490,6 +490,15 @@
         (assoc :inbox-seq n)
         (assoc-in [:inbox id] (assoc item :id id)))))
 
+(defn- hear-once
+  "`item` put in the conductor's inbox unless the inbox holds it already, unheard: the same failure
+   again, before the conductor heard the first, is one thing for it to hear. The log writes no
+   such outcome (`nido.core.facts`), so a fold of the log and this fold agree."
+  [state item]
+  (if (some #(= item (dissoc % :id)) (vals (:inbox state)))
+    state
+    (hear-later state item)))
+
 (defn- job-ended-item [{:keys [id unit attempt]} outcome actions-unknown?]
   (cond-> {:kind :job-ended :unit unit :job id :attempt attempt :outcome outcome}
     actions-unknown? (assoc :actions-unknown? true)))
@@ -674,7 +683,7 @@
                           detail (assoc :detail detail)))
       ;; A UnitOfWork has no conductor to hear a failure; one whose session never came up is over.
       (and (:unit-of-work state) (= :failed outcome) (= :up want)) (assoc-in [:units unit :status] :finished)
-      (and (not (:unit-of-work state)) (= :failed outcome)) (hear-later {:kind :session-failed :unit unit :want want :detail detail})
+      (and (not (:unit-of-work state)) (= :failed outcome)) (hear-once {:kind :session-failed :unit unit :want want :detail detail})
       (and (not (:unit-of-work state)) unit-ready?)         (hear-later {:kind :unit-ready :unit unit}))))
 
 (defmethod evolve :session-runtime-recorded [state {:keys [unit session]}]

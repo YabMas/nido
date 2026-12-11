@@ -77,6 +77,17 @@
   (let [r (tc/quick-check 60 every-commit-is-what-step-folds-and-a-replay-reads)]
     (is (:pass? r) (pr-str (select-keys r [:shrunk :result-data])))))
 
+(deftest the-same-failure-again-before-it-is-heard-is-one-item-live-and-replayed
+  ;; the case the property shrank to on 2026-12-11: the log writes no repeat of an unheard
+  ;; failure, so the fold that committed it must not hear it twice either
+  (with-store [s home]
+    (commit! s "w" "k0" {:command :open-unit :unit "u1" :project "u1" :goal "g"})
+    (dotimes [i 2]
+      (let [[st] (commit! s "w" (str "k" (inc i)) {:command :record-provision-outcome :unit "u1" :attempt "p-u1"
+                                                   :want :destroyed :outcome :failed})]
+        (is (= 1 (count (:inbox st))))
+        (is (= (comparable st) (comparable (store/state s "w"))))))))
+
 ;; ── what one commit writes ───────────────────────────────────────────────────
 
 (deftest a-command-is-one-transaction-naming-its-key
