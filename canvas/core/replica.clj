@@ -37,6 +37,21 @@
      answered held inside a view that asked that stamp, else derived again only when it moved."
     {:signature [:=> [:catn [:prefix :string] [:f fn?]] :any]
      :delegates [client/prefix-stamp client/writes client/core-identity]})
+  (Operation traced
+    "Call a function, answering what it answered with what it read: every stream at the stamp it
+     read it at, every project or prefix read whole, and every outside input it observed."
+    {:signature [:=> [:catn [:f fn?]] [:tuple :any :map]]})
+  (Operation moved?
+    "Whether anything a trace read has moved since: a stamp, or an outside input that reads
+     otherwise now or cannot be read again here."
+    {:signature [:=> [:catn [:reads :map]] :boolean]
+     :delegates [client/stamp client/prefix-stamp client/core-identity client/value!]})
+  (Operation outside!
+    "Name the reader of a kind of outside input, so any process can read one again."
+    {:signature [:=> [:catn [:kind :keyword] [:read fn?]] :keyword]})
+  (Operation observed
+    "Read an outside input by its named reader, for a trace: once per view."
+    {:signature [:=> [:catn [:k [:vector :any]]] :any]})
   (Operation follow!
     "Follow the core's feed into the copy on a background thread, from the last position held,
      reconnecting whenever the connection ends; nothing for an in-process core."

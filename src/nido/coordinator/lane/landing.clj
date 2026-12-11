@@ -11,6 +11,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.coordinator.agent :as agent]
+   [nido.coordinator.record.workstream :as ws]
    [nido.github.client :as github]
    [nido.platform.clutch :as clutch]
    [nido.platform.project :as project]))
@@ -24,7 +25,8 @@
    true for :pr-auto and :pr-squash, false for :push-main. A declaration `project/landing`
    refuses is answered as that refusal, so a caller cannot read it as either."
   [project]
-  (let [l (project/landing project)]
+  ;; the declaration is observed (`ws/declared`), so a held reading moves with it
+  (let [l (ws/declared :landing project)]
     (if (map? l) l (not= :push-main l))))
 
 (def ^:private tail-lines

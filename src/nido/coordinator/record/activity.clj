@@ -22,6 +22,7 @@
    The claim's identity is what a reader cannot derive: which activity, which run, and what it
    is judging. What the run is doing and did is its loop stream's, never the claim's."
   (:require
+   [nido.core.replica :as replica]
    [malli.core :as m]
    [nido.core.client :as client]))
 
@@ -82,9 +83,8 @@
 (defn- core-claim
   "The review claim the core holds on this workstream now, or nil. Throws when the core cannot be
    reached."
-  [project ws-id]
-  (let [st (client/value! (client/state (client/ws-key project ws-id)) :state)]
-    (some-> (:review-claim st) as-run-claim)))
+  [project ws-id & [fresh?]]
+  (some-> (replica/state (client/ws-key project ws-id) {:fresh? (boolean fresh?)}) :review-claim as-run-claim))
 
 (defn ^{:malli/schema [:=> [:cat] [:set :string]]} live-run-ids
   "The run id of every review claim the core holds now, on any workstream of any project. Throws
@@ -112,9 +112,10 @@
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
   held?
-  "Whether an unexpired review claim holds this workstream in the core."
+  "Whether an unexpired review claim holds this workstream in the core, asked of the core itself:
+   what a decision under the append lock reads, never this process's copy at the feed's lag."
   [project ws-id]
-  (boolean (core-claim project ws-id)))
+  (boolean (core-claim project ws-id true)))
 
 (def ^:dynamic ^:private *claim*
   "The claim this thread's work runs under: {:lapsed (atom bool) :on-lapse (atom {id fn})

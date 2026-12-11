@@ -2212,6 +2212,13 @@
               "Ready to land.")
             (gate-actions (:stage row) false nil {:awaiting :land :landable? true})))))
 
+(replica/outside! ::held-start
+  (fn [project session]
+    (let [ids (->> (start-failures/owed-failures)
+                   (filter #(and (= project (str (:project %))) (= session (str (:session %)))))
+                   (map :id))]
+      (boolean (seq (start-failures/held (start-failures/recoveries) ids (start-failures/running-release)))))))
+
 (defn- held-start?
   "Whether a start failure the clutch keeps for session `session` of `project` is held on a nido
    defect phoned home under the release the clutch runs (`start-failures/held`): its sessions stay
@@ -2219,10 +2226,8 @@
   [project session]
   (boolean
    (when session
-     (let [ids (->> (start-failures/owed-failures)
-                    (filter #(and (= (name project) (str (:project %))) (= session (str (:session %)))))
-                    (map :id))]
-       (seq (start-failures/held (start-failures/recoveries) ids (start-failures/running-release)))))))
+     ;; kept files, read outside the core: a row reading it reads it again to know it moved
+     (replica/observed [::held-start (name project) session]))))
 
 (defn- failure-gate
   "The :system-error card of spine row `row` whose failure is not an ask: a unit's session that
@@ -2506,62 +2511,23 @@
 (declare owed-revivals)
 
 
-(defn- loop-stamp
-  "Where the review loop holding workstream state `st`'s claim has got, and whether that claim's
-   holds — true while the core holds it — nil when no claim is held. The loop's position is read
-   off its stream (`wcore/loop-position`) through this process's copy of the core."
-  [project st]
-  (when-let [{:keys [run-id]} (:review-claim st)]
-    (let [k (core-client/loop-key project run-id)]
-      [true (try (some-> (replica/state k) wcore/loop-position) (catch Exception _ nil))])))
-
 (defn- entry-stamp
   "Everything a held row is derived from, as a value: the workstream's own files, the event logs
-   of the sessions nido drives under it, the Notion facts of its own page, its committed state in
-   the core, by hash, and the position of the review loop holding its claim with whether that
-   lease still holds (`loop-stamp`), and what a drain's or a slice's row reads off the other end
-   of its drain (`relatives-stamp`). `files` is the files half, taken before the row was read, so
-   a write landing during the read moves it next time. The core's half is what puts an ask, a
-   turn, a closure or a claim on the row: a commit there writes no file, so a stamp without it
-   kept the row as it was when the feed delivered one. A loop's progress is records on its own
-   stream, which the workstream's state does not move with; a lease that lapses moves nothing in
-   the core at all."
-  [files {:keys [page-id]} facts core lstamp relatives]
-  [files lstamp (get facts page-id) (hash core) relatives])
+   of the sessions nido drives under it (`files`, taken before the row was read, so a write
+   landing during the read moves it next time), the Notion facts of its own page, and `reads`:
+   what computing the row read (`replica/traced`) — every stream of the core at the stamp it read
+   it at, the workstream's own, its loop's, its drain's or slices' and any other, and every input
+   outside the core it read through `replica/observed`. Nothing is listed by hand, so nothing the
+   row reads can be left out of it."
+  [files {:keys [page-id]} facts reads]
+  [files (get facts page-id) reads])
 
-(defn- relatives-of
-  "Which other workstreams a drain's or a slice's row reads off the other end of its drain: a
-   slice's drain, `[:drain id]`, or a drain's slices, `[:slices ids]`; nil for every other
-   workstream. Read from `w`'s own ledger — a slice's birth names its drain, a drain's starts name
-   its slices — so the row's own files stamp moves whenever they change, and the held row carries
-   them for `relatives-stamp` to read without reading the record again."
-  [w]
-  (cond
-    (rdrain/slice? w) [:drain (rdrain/drain-of w)]
-    (rdrain/drain? w) [:slices (mapv :ws-id (rdrain/slices w))]))
-
-(defn- relatives-stamp
-  "What a drain's or a slice's row reads off the other end of the drain (`relatives-of`), as a
-   value: for a slice, its drain's ledger stamp — the drain's mode, its recipe version, its
-   clearance of the slice and nido's landing requests, which place the slice (record-drain's
-   `slice-position`); for a drain, each slice's ledger stamp and whether the core holds it closed,
-   which say whether the drain waits on an open slice. Nil for every other workstream. The row's
-   own core half carries the slice's units, whose grant and its failure place it too."
-  [project [kind ids]]
-  (case kind
-    :drain  (some->> ids (cws/ledger-stamp project))
-    :slices (mapv (fn [sid]
-                    [sid (cws/ledger-stamp project sid)
-                     (boolean (get-in (core-of project sid) [:state :closed?]))])
-                  ids)
-    nil))
-
-(defn- stamp-now
-  "`entry-stamp` of the row held as `e`, its core half read now."
-  [project ws-id files e facts]
-  (let [core (:state (core-of project ws-id))]
-    (entry-stamp files e facts core (loop-stamp project core)
-                 (relatives-stamp project (:relatives-of e)))))
+(defn- stamp-moved?
+  "Whether the row held as `e` would read otherwise now: its files or page facts differ from
+   `files` and `facts`, or something it read has moved (`replica/moved?`)."
+  [files e facts]
+  (let [[files' page reads] (:stamp e)]
+    (or (not= files' files) (not= page (get facts (:page-id e))) (replica/moved? reads))))
 
 (defn- owes-card?
   "Whether spine row `row`, `settled?` as its engagement reads it, gets a Needs you card — the
@@ -2579,15 +2545,12 @@
   "One held row for `ws-id`, read whole from its records, or nil when it no longer exists.
    Carries what the refreshes compare it by and what the passes answer from."
   [project ws-id files facts]
-  (when-let [w (cws/read-ws project ws-id)]
-    (let [;; The core's half of the stamp, like the files', is taken BEFORE the row reads it: a
-          ;; commit the feed applies during the read then moves the stamp next time. Taken after,
-          ;; it recorded a state the row never saw, and the row kept its stale reading.
-          core      (:state (core-of project ws-id))
-          lstamp    (loop-stamp project core)
-          rel-of    (relatives-of w)
-          relatives (relatives-stamp project rel-of)
-          sessions  (cws/sessions project ws-id)
+  (let [[e reads]
+        ;; everything the row reads — its record included — is traced, at the stamp it read it at:
+        ;; a commit landing during the read moves a stamp past it, and the row is read again
+        (replica/traced
+         #(when-let [w (cws/read-ws project ws-id)]
+    (let [sessions  (cws/sessions project ws-id)
           row       (with-status project (wsv/workstream-row project w facts))
           ;; A stuck run is read apart from the engagement, which reads a closed workstream
           ;; :settled whatever runs on it; a row whose process will not exit is never at rest.
@@ -2602,7 +2565,6 @@
                      :covers    (set (remove nil? [page-id (:id (wsv/ledger-ref w))]))
                      :sessions  (set (map :name sessions))
                      :settled?  settled?
-                     :relatives-of rel-of
                      ;; At rest: only the sweep reaches it — settled history, as the core's
                      ;; engagement or the ledger's own close says (the core keeps most closed
                      ;; ledgers open). Decides nothing else; the gate above reads `settled?`.
@@ -2618,7 +2580,8 @@
                                    :label   (wsv/label w sessions)
                                    :outcome (or (:outcome closed) :done)
                                    :workers (mapv :name (remove :conductor sessions))})}]
-      (assoc e :stamp (entry-stamp files e facts core lstamp relatives)))))
+      e)))]
+    (some-> e (assoc :stamp (entry-stamp files e facts reads)))))
 
 (defn- refresh-entry
   "`e`, the held row for `ws-id`, as a refresh that reaches it leaves it: recomputed when its
@@ -2628,7 +2591,7 @@
   [project ws-id e facts]
   (let [wd    (java.io.File. (str (cstate/workstream-dir project ws-id)))
         files (ws-files-stamp project wd)]
-    (if (and e (some? (second files)) (= (:stamp e) (stamp-now project ws-id files e facts)))
+    (if (and e (some? (second files)) (not (stamp-moved? files e facts)))
       e
       (when (some? (second files))
         (compute-entry project ws-id files facts)))))

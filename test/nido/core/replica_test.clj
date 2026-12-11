@@ -148,3 +148,56 @@
       (swap! @#'replica/copies assoc-in [core :derived "p/"] {:stamp 999 :value :newer})
       (local/put! "p/c" identity)
       (is (= :newer (replica/derived "p/" f)) "an older value never replaces a newer one held"))))
+
+(def ^:private outside-value (atom 1))
+(replica/outside! ::outside-value (fn [] @outside-value))
+
+(deftest a-trace-moves-when-anything-it-read-moves
+  (open! "p/a" "u")
+  (let [[v reads] (replica/traced #(do (replica/state "p/a") (replica/state "p/none")
+                                       (replica/observed [::outside-value])))]
+    (is (= 1 v))
+    (is (= #{"p/a" "p/none" [:outside [::outside-value]] [:core]} (set (keys reads))))
+    (is (not (replica/moved? reads)) "nothing moved")
+    (local/put! "p/b" identity)
+    (is (not (replica/moved? reads)) "a stream it never read moves nothing")
+    (local/put! "p/none" identity)
+    (is (replica/moved? reads) "a stream it read as absent now exists"))
+  (let [[_ reads] (replica/traced #(replica/observed [::outside-value]))]
+    (reset! outside-value 2)
+    (is (replica/moved? reads) "an outside input that reads otherwise")
+    (is (replica/moved? {[:outside [::nobody]] 1}) "one this process cannot read again counts as moved"))
+  (testing "inside a view an outside input is read once"
+    (let [n (atom 0)]
+      (replica/outside! ::counted (fn [] (swap! n inc)))
+      (replica/within #(dotimes [_ 3] (replica/observed [::counted])))
+      (is (= 1 @n)))))
+
+(deftest a-trace-keeps-the-first-read-and-a-read-that-failed
+  (open! "p/a" "u")
+  (testing "a commit between two reads of one stream leaves the trace at the first"
+    (let [[_ reads] (replica/traced #(do (replica/state "p/a")
+                                         (local/put! "p/a" identity)
+                                         (replica/state "p/a")))]
+      (is (replica/moved? reads) "the value was derived partly from before the commit")))
+  (testing "a read that threw is moved until it is read"
+    (let [real client/request!
+          [_ reads] (replica/traced
+                     #(try (with-redefs [client/request! (fn [r] (if (= :stamp (:op r)) (client/unavailable "x") (real r)))]
+                             (replica/state "p/other"))
+                           (catch Exception _ nil)))]
+      (is (= ::replica/unread (get reads "p/other")))
+      (is (replica/moved? reads))))
+  (testing "a stamp answered for a state that was not read is moved too"
+    (local/put! "p/a" identity)
+    (let [real client/request!
+          [_ reads] (replica/traced
+                     #(try (with-redefs [client/request! (fn [r] (if (= :state (:op r)) (client/unavailable "x") (real r)))]
+                             (replica/state "p/a"))
+                           (catch Exception _ nil)))]
+      (is (= ::replica/unread (get reads "p/a")))
+      (is (replica/moved? reads))))
+  (testing "a trace from another core has moved"
+    (let [[_ reads] (replica/traced #(replica/state "p/a"))]
+      (is (not (replica/moved? reads)))
+      (is (replica/moved? (assoc reads [:core] "elsewhere"))))))

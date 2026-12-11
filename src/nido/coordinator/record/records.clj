@@ -275,7 +275,7 @@
    :record-count, :record-newest — or nil when no such loop was opened. Throws when the core is
    unreachable."
   [k]
-  (let [st (client/value! (client/state k) :state)]
+  (let [st (replica/state k)]
     (when (:loop st)
       (cond-> {:loop (:loop st) :status (get-in st [:loop-end :status] :running)
                :closed? (some? (:loop-end st))

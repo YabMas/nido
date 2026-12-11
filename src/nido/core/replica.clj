@@ -145,6 +145,74 @@
 
 ;; ── reads ────────────────────────────────────────────────────────────────────
 
+(def ^:dynamic ^:private *trace*
+  "Atom of what a `traced` call has read — {key stamp} for each stream through the copy, a
+   project's key under [:project p], a prefix's under [:prefix p], and what it read outside the
+   core under [:outside k] as the value read (`observed`) — or nil outside one. A trace is plain
+   data, so it is kept wherever what it stamps is."
+  nil)
+
+(defn- traced!
+  "Note in the trace that `k` was read at `stamp`. The FIRST read of a key stands: a later read of
+   it in the same call may see a commit the earlier one did not, and a trace that took the later
+   stamp would say the whole value was derived from it. `::unread` — a read asked and not yet
+   answered — is replaced by its answer, and stands when none comes (a read that threw), which
+   `moved?` reads as moved."
+  [k stamp]
+  (when-let [t *trace*]
+    (swap! t (fn [m] (if (or (not (contains? m k)) (= ::unread (get m k))) (assoc m k stamp) m)))))
+
+(defonce ^{:private true
+           :doc "Each outside input's reader, by its kind (`outside!`)."}
+  outside-readers
+  (atom {}))
+
+(defn- read-outside
+  "`(read)`, the outside input `k`: inside a view, read once and answered as first read for the
+   rest of it, as its streams are."
+  [k read]
+  (if-let [v *view*]
+    (let [held (get-in @v [:outside k] ::none)]
+      (if (= ::none held)
+        (let [x (read)] (swap! v assoc-in [:outside k] x) x)
+        held))
+    (read)))
+
+(defn ^{:malli/schema [:=> [:cat :keyword fn?] :keyword]} outside!
+  "Name `read` as the reader of the outside inputs of `kind`: `(observed [kind & args])` is
+   `(apply read args)`. Registered where its namespace loads, so any process holding a trace that
+   names it can read it again."
+  [kind read]
+  (swap! outside-readers assoc kind read)
+  kind)
+
+(defn ^{:malli/schema [:=> [:cat [:vector :any]] :any]} observed
+  "An input from outside the core — a file, the project registry — `[kind & args]`, read by the
+   reader `outside!` named for its kind, for a `traced` call: the trace keeps the value, and
+   `moved?` reads it again and compares. Throws on a kind no reader was named for."
+  [[kind & args :as k]]
+  (let [read (or (get @outside-readers kind)
+                 (throw (ex-info "no reader is named for this outside input" {:kind kind})))
+        _    (traced! [:outside k] ::unread)
+        v    (read-outside k #(apply read args))]
+    (traced! [:outside k] v)
+    v))
+
+(defn ^{:malli/schema [:=> [:cat fn?] [:tuple :any :map]]} traced
+  "[(f) reads]: what `f` answered, and what it read through the copy to answer it — every stream's
+   key with the stamp it was read at (nil for one the core holds none of), every project read
+   whole as [:project p] and every derived prefix as [:prefix p], with theirs, each as first read;
+   [:core] names the core it read. A value computed from what the copy holds is the same while none
+   of those stamps moves. Nested, the inner call reads into its own and the outer one too, which
+   keeps what it read first."
+  [f]
+  (let [outer *trace*
+        t     (atom {[:core] (client/core-identity)})
+        v     (try (binding [*trace* t] (f))
+                   ;; what was read before f threw is still read: the outer trace keeps it
+                   (finally (when outer (swap! outer #(merge-with (fn [mine _] mine) % @t)))))]
+    [v @t]))
+
 (defn ^{:malli/schema [:=> [:cat :string [:? :map]] [:maybe :map]]} state
   "Stream `k`'s committed state as the core holds it, or nil when it holds no such stream — from the
    copy by the rule (see the namespace doc), else asked: its stamp, then its state only when that
@@ -153,19 +221,23 @@
   ([k {:keys [fresh?]}]
    (let [e (held k)]
      (if (and e (not fresh?) (not (mine-since? k e)) (or (live?) (asked? k)))
-       (:state e)
+       (do (traced! k (:stamp e)) (:state e))
        (let [core  (client/core-identity)
+             _     (traced! k ::unread)
              stamp (client/value! (client/stamp k) :stamp)]
          (asked! :keys k)
-         (cond
-           (nil? stamp)                     nil
-           (and e (= stamp (:stamp e)))     (:state e)
-           :else
-           ;; read after its stamp, so at least as new as it: kept under the stamp, and read again
-           ;; once the stamp moves past it
-           (let [st (client/value! (client/state k) :state)]
-             (keep! core k stamp st)
-             st)))))))
+         ;; the stamp stands in the trace only once the value it stamps is in hand
+         (let [v (cond
+                   (nil? stamp)                     nil
+                   (and e (= stamp (:stamp e)))     (:state e)
+                   :else
+                   ;; read after its stamp, so at least as new as it: kept under the stamp, and read
+                   ;; again once the stamp moves past it
+                   (let [st (client/value! (client/state k) :state)]
+                     (keep! core k stamp st)
+                     st))]
+           (traced! k stamp)
+           v))))))
 
 (def ^:private refetch-whole-at
   "More streams of a project to read than this and one bulk request beats one request each."
@@ -231,6 +303,8 @@
      :contents (into {} (keep (fn [[k n]] (when-let [t (get-in @copies [core :contents k n])] [k {n t}])))
                      want)}))
 
+(defn- newest-held [core p] (some->> (vals (streams-of core p)) (keep :stamp) seq (reduce max)))
+
 (defn ^{:malli/schema [:=> [:cat :any [:sequential :keyword]] :map]} project
   "{:states {key state} :contents {key {seq content}}} for every stream of `project` as the core
    holds it — from the copy by the rule (see the namespace doc), else brought to the core's stamps
@@ -239,6 +313,7 @@
   [project newest-of]
   (let [p    (name project)
         core (client/core-identity)]
+    (traced! [:project p] ::unread)
     (if (or (live?) (when-let [v *view*] (contains? (:projects @v) p)))
       ;; what this process wrote since the copy took it is asked again — a stream it created
       ;; that the copy holds nothing of yet among them
@@ -249,7 +324,12 @@
                 :when (or (nil? e) (> pos (:stamp e)))]
           (state k)))
       (sync! core p (set newest-of)))
-    (with-contents core p (set newest-of))))
+    ;; the stamp is taken before the read, so it is never newer than what is answered, and
+    ;; stands only once the read succeeded
+    (let [n (newest-held core p)
+          v (with-contents core p (set newest-of))]
+      (traced! [:project p] n)
+      v)))
 
 ;; ── values derived from a prefix ─────────────────────────────────────────────
 
@@ -270,8 +350,9 @@
   (let [core   (client/core-identity)
         pinned (some-> *view* deref :values (find prefix) val)]
     (if (and pinned (not (wrote-under? prefix (:stamp pinned))))
-      (:value pinned)
-      (let [st (client/value! (client/prefix-stamp prefix) :stamp)
+      (do (traced! [:prefix prefix] (:stamp pinned)) (:value pinned))
+      (let [_  (traced! [:prefix prefix] ::unread)
+            st (client/value! (client/prefix-stamp prefix) :stamp)
             e  (get-in @copies [core :derived prefix])
             e  (if (and e (= st (:stamp e)))
                  e
@@ -280,4 +361,40 @@
                               (fn [held] (if (and held (> (or (:stamp held) -1) (or st -1))) held {:stamp st :value v})))
                        (get-in [core :derived prefix]))))]
         (when-let [v *view*] (swap! v assoc-in [:values prefix] e))
+        (traced! [:prefix prefix] (:stamp e))
         (:value e)))))
+
+;; ── whether what a trace read has moved ──────────────────────────────────────
+
+(defn- stamp-now
+  "Where stream `k` stands now, by the copy's rule: the held stamp where the copy may answer
+   without asking, else the stamp asked."
+  [k]
+  (let [e (held k)]
+    (if (and e (not (mine-since? k e)) (or (live?) (asked? k)))
+      (:stamp e)
+      (let [st (client/value! (client/stamp k) :stamp)] (asked! :keys k) st))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]} moved?
+  "Whether anything a `traced` call read has moved since: a stream's stamp, a project's newest, a
+   prefix's, or an outside input that reads otherwise now — or that this process has never read,
+   and so cannot read again (a trace kept by another). A value computed from those reads is what
+   computing it again would answer while this is false. Throws when the core does not answer."
+  [reads]
+  (let [core (client/core-identity)]
+    (boolean
+     (some (fn [[k v]]
+             (cond
+               (= ::unread v)          true
+               (= [:core] k)           (not= v core)
+               (string? k)             (not= v (stamp-now k))
+               (= :project (first k))  (let [p (second k)]
+                                         (not= v (if (or (live?) (some-> *view* deref :projects (contains? p)))
+                                                   (newest-held core p)
+                                                   (client/value! (client/prefix-stamp (str p "/")) :stamp))))
+               (= :prefix (first k))   (not= v (client/value! (client/prefix-stamp (second k)) :stamp))
+               (= :outside (first k))  (let [[kind & args] (second k)]
+                                         (if-let [read (get @outside-readers kind)]
+                                           (not= v (read-outside (second k) #(apply read args)))
+                                           true))))
+           reads))))

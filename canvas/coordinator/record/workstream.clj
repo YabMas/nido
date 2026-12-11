@@ -168,6 +168,11 @@
                                                               [:sessions [:vector UnitSession]]
                                                               [:turns [:vector :map]]]]]
      :delegates [replica/project entry/prime!]})
+  (Operation declared
+    "What a project's registry entry declares under a key, observed as an input from outside the
+     core, so a reading that reads it is read again once the declaration changes."
+    {:signature [:=> [:catn [:what [:enum :qa :landing]] [:project :any]] :any]
+     :delegates [replica/observed]})
   (Operation over-project
     "Call a function with a project's records read in one request, inside a view of this process's
      copy of the core: every read-ws of one of them in its extent answers from that read outside

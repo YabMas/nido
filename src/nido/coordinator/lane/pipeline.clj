@@ -653,7 +653,8 @@
    `project/qa` refuses reads as declared: QA is then owed, and nothing lands on a misspelling
    past a stage nobody switched off."
   [project]
-  (some? (project/qa project)))
+  ;; read as declared (`ws/declared`, observed), so a held reading moves with the declaration
+  (some? (ws/declared :qa project)))
 
 (defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
   qa

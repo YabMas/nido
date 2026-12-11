@@ -12,6 +12,8 @@
    [nido.coordinator.source.notion-cache :as notion-cache]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
+   [nido.core.local :as local]
+   [nido.core.replica :as replica]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.test.fake-core :as fake-core]
@@ -312,3 +314,32 @@
           (is (= [a] (mapv :ws-id (work/gates :p)))
               "the core's ask is a gate after the selection refresh the feed makes")
           (is (= "Ship it?" (get-in (first (work/gates :p)) [:ask :question]))))))))
+
+(def probe (atom :before))
+(replica/outside! ::probe (fn [] @probe))
+
+(deftest a-held-row-is-read-again-when-anything-its-reading-read-moved
+  ;; Whatever the row's derivation read — another workstream's stream (a drain's slices, a slice's
+  ;; drain, a slice it rests on), or an input outside the core — is in its stamp, so a row is
+  ;; never kept past a change to it.
+  (let [live (atom #{})]
+    (with-store live
+      (fn []
+        (let [a (open-one! "a")
+              b (open-one! "b")
+              real @#'work/with-status]
+          (with-redefs [work/with-status (fn [project row & more]
+                                           (when (= a (:ws-id row))
+                                             (replica/state (str "p/" b))
+                                             (replica/observed [::probe]))
+                                           (apply real project row more))]
+            (work/hold! {:sweep? false})
+            (work/grouped :p)
+            (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "nothing moved: kept")
+            (local/put! (str "p/" b) #(assoc % :note 1))
+            (is (contains? (set (reads-of #(work/refresh-list! :p))) a)
+                "another workstream it read moved: read again")
+            (is (not (contains? (set (reads-of #(work/refresh-list! :p))) a)) "and kept after")
+            (reset! probe :after)
+            (is (contains? (set (reads-of #(work/refresh-list! :p))) a)
+                "an outside input it read reads otherwise: read again")))))))

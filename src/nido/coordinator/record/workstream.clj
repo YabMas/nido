@@ -12,6 +12,7 @@
    lock still serialises nido's own processes, because several callers decide from one reading
    and append more than once before letting go (`appending!`, `holding-ledger`)."
   (:require
+   [nido.platform.project :as project]
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.string :as str]
@@ -3027,3 +3028,18 @@
    when none is kept by it."
   [digest]
   (when (string? digest) (images/fetch (qa-screenshot-root) digest)))
+
+;; ── what the project registry declares ───────────────────────────────────────
+
+(replica/outside! ::declared
+  (fn [what project]
+    (case what
+      :qa      (project/qa project)
+      :landing (project/landing project))))
+
+(defn ^{:malli/schema [:=> [:cat [:enum :qa :landing] :any] :any]} declared
+  "What `project`'s registry entry declares under `what` — :qa as `project/qa` reads it, :landing
+   as `project/landing` does — an input from outside the core, observed (`replica/observed`), so
+   a reading that reads it is read again once the declaration changes."
+  [what project]
+  (replica/observed [::declared what (name project)]))
