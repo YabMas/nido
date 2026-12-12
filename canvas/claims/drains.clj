@@ -68,7 +68,7 @@
 
 (Claim drains-page-and-one-inbox-row
   "/drains shows each open drain's phase, recipe version, newest census, slices by state and open escalations."
-  {:evidence "round" :owner canvas.ui.surface/ui-views :reads [drains-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drains-page :reads [drains-page] :kind "guarantee" :source "judged"})
 
 (Claim drains-page-and-one-inbox-row-inbox
   "A drain's escalations reach the gate inbox as the drain's own card, and each slice's as that slice's own [needs-you-list-is-the-activity]."

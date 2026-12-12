@@ -44,7 +44,7 @@
 
 (Claim card-leads-with-the-question
   "A needs-you row in the :ask category previews its Ask's :question."
-  {:evidence "test" :owner canvas.ui.surface/ui-views :reads [needs-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner needs-fragment :reads [needs-fragment] :kind "guarantee" :source "judged"})
 
 (Claim card-leads-with-the-question-error-atop
   "A failed action's error line, when there is one, sits at the top of the question card, above its first question."

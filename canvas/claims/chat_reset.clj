@@ -25,7 +25,7 @@
 
 (Claim every-panel-answers-reset
   "The host answers every one of a chat panel's five requests under its prefix — stream, send, cancel, reset, permission — for every conversation it serves, a POST reset through session-chat's reset."
-  {:evidence "round" :owner ui-chat-host :reads [handle!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner handle! :reads [handle!] :kind "guarantee" :source "judged"})
 
 (Claim stream-follows-a-shrinking-transcript
   "When a transcript has fewer items than the one a stream last sent, the stream re-renders the whole log, status row and busy signal; otherwise it patches only what changed at each position. So every open panel on a reset conversation shows an empty log without reloading."

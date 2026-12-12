@@ -25,7 +25,7 @@
 
 (Claim detail-derives-one
   "Once a process holds its rows, handle-request answers a dashboard selection request — /workstreams/<project>/<id>, /workstreams?sel=<project>:<id>, or the pane fragment — refreshing no held row [renders-make-no-refresh]: it reads the pane's detail from the selected workstream's own records and draws the list beside the detail, where it draws one, from what is held, takes its gates and the rail badge's count from coordinator-work's read-gates and its pane's question card from gate [pane-gate-from-the-core], and draws a project whose rows are not held yet as loading, never waiting on it [render-never-builds]."
-  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/handle-request :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim tui-detail-reads-one
   "Rendering the TUI's detail screen, and each refresh tick while it is shown, reads the selected workstream's records and its sessions' state, and no other workstream's records."

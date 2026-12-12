@@ -36,7 +36,7 @@
 
 (Claim place-never-silent
   "Every message the side chat sends carries a place reference, an unknown place's included."
-  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.side-chat/handle! :reads [canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
 
 (Claim place-never-silent-reference
   "A place is either known — a page, with its subject or none — or unknown, when the request states no location that can be read into a path and query, and an unknown place's reference says the place is unknown, worded apart from a known page with no subject."

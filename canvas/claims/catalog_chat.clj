@@ -12,7 +12,7 @@
 
 (Claim closed-is-just-the-catalog
   "With the chat closed, /_catalog shows the scene frame beside the chat's side panel narrowed to its toggle; no composer, prompt text, status row, picker or mark is on screen, and the scene page inside the frame carries none of them outside the chat block's own scenes, which render the panel as the catalog renders every block. The toggle at the panel's top-left, or ⌘I from the page or the frame, opens the panel, which widens from the right and narrows the frame rather than covering it; below 1000px wide it overlays. The same toggle closes it, and closing ends select mode and removes every mark from the frame. The open state is in the page's URL, so a reload keeps it."
-  {:evidence "round" :owner ui-catalog-chat :reads [canvas.ui.catalog-chat/page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.catalog-chat/page :reads [canvas.ui.catalog-chat/page] :kind "guarantee" :source "judged"})
 
 (Claim turn-state-from-send-to-end
   "From the fold of the person's message until the turn ends, the panel shows a status row, derived from the transcript alone, naming the phase: waiting before the agent's first update, thinking while a thought streams, running with the tool's title while a tool call is pending or in progress, writing while a reply streams, and working otherwise; while a permission request made in this turn, after the person's message, is unanswered, the phase is waiting for your answer whatever else holds, and one left from an earlier turn counts for nothing. It shows the time since the turn started, counted in the browser from the time the transcript carries, and it is a polite live region. A reply's text appears as its chunks arrive. Stop is offered for the whole turn and keeps what has arrived. With no turn running there is no status row."
@@ -28,7 +28,7 @@
 
 (Claim one-acp-parse
   "ACP's update shapes are read in the transcript fold alone: what it yields are transcript items, the only thing the panel renders."
-  {:evidence "round" :owner acp-transcript :reads [canvas.integration.acp/fold] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner acp-transcript :reads [canvas.integration.acp/fold acp-transcript] :kind "guarantee" :source "judged"})
 
 (Claim transcript-is-derived
   "The only durable state of a chat is its ACP session id. Its transcript is rebuilt by load-and-replay whenever its process is gone, so a daemon restart costs a conversation nothing but its replay time."
@@ -64,7 +64,7 @@
 
 (Claim streams-are-scoped-to-a-panel
   "The dashboard's only open response is a chat panel's stream; every other response is a finished body."
-  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request ui-server] :kind "guarantee" :source "judged"})
 
 (Claim streams-are-scoped-to-a-panel-patches
   "A chat panel's stream subscription patches only the transcript items, the status row and the busy signal that changed, and is unsubscribed when the browser goes away."

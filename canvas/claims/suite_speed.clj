@@ -44,7 +44,7 @@
 
 (Claim timing-seams-default-unchanged-gate-resolve
   "ui-server's running of a gate resolve off the request thread is settable by a caller through a dynamic var or an option; left unset, it is a background future as it was."
-  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/handle-request :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim wrapper-grace-carried
   "wrap-command given :end-grace-ms puts that grace on the wrapper's command line, and the wrapper ends what it runs that long after being asked to stop; without it the wrapper uses wrapper-end-grace-ms (5000ms), and wrapper-stop-ms stays twice that default."

@@ -27,4 +27,4 @@
 
 (Claim list-is-owed-moves
   "needs-fragment renders the gates and nothing else: no casualty card and no workstream whose only claim on the person is a recorded permission denial."
-  {:evidence "round" :owner canvas.ui.surface/ui-views :reads [needs-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner needs-fragment :reads [needs-fragment] :kind "guarantee" :source "judged"})

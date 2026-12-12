@@ -74,7 +74,7 @@
 
 (Claim waiting-spends-no-wall-clock-fukan
   "The deadline a fukan check arms counts from the check's admission, so a check held in the queue longer than its deadline still runs its full deadline once admitted."
-  {:evidence "round" :owner check/design-check :reads [check/check] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner check/check :reads [check/check] :kind "guarantee" :source "judged"})
 
 (Claim core-keeps-no-admission-state
   "The core holds nothing about admission and reads whether a run is waiting from what the run shows; from phase 2 on it launches every turn and provision it has committed through the admission wrapper, stamped with the turn's class, so stopping, killing or restarting the core changes no admission decision and leaves nothing to rebuild: a start stays admitted or held exactly as its cgroup (on macOS, its wrapper) says."

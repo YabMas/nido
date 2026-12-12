@@ -34,7 +34,7 @@
 
 (Claim one-tally
   "For every page and fragment handed the tally, ui-server counts what needs the person once for that request, into a tally by project and kind; every kind's top-bar count, every home section and every drop-down mark rendered there is read from it, and rail-status-fragment patches the counts and the drop-down marks from the same tally."
-  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request ui-server] :kind "guarantee" :source "judged"})
 
 (Claim icon-per-kind
   "Wherever a page is handed the tally, the top bar shows four icons — ask, landing, system error, unread chat, in that order — each beside the focused project's count of that kind alone and linking to the home page's list of that kind for that project. An icon is always shown, dimmed with the zero-style count when its kind has nothing."

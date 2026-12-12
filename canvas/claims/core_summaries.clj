@@ -36,15 +36,15 @@
 
 (Claim unread-project-said-screen-carries
   "derive-screen carries read-gates' :unavailable into the screen."
-  {:evidence "test" :owner ui-server :reads [derive-screen] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner derive-screen :reads [derive-screen] :kind "guarantee" :source "judged"})
 
 (Claim unread-project-said-needs-says-it
   "Needs you renders a not-loaded line for each project the screen's :unavailable names, and 'Nothing needs you right now.' only when no gate and no unavailable project is left."
-  {:evidence "test" :owner canvas.ui.surface/ui-views :reads [needs-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner needs-fragment :reads [needs-fragment] :kind "guarantee" :source "judged"})
 
 (Claim badge-says-unread
   "The rail badge — in a page's chrome, in the needs and workstreams fragments and in the ops panel's patch — shows the count of read-gates' :gates when its :unavailable is empty, and otherwise marks the count as not fully read, never with the empty badge's zero style, so an unread project never shows as nothing needing you."
-  {:evidence "test" :owner canvas.ui.surface/ui-views :reads [rail-status-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.ui.surface/ui-views :reads [rail-status-fragment canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-without-the-board
   "Needs you, its poll and every page's rail badge take their gates and :unavailable from read-gates alone [unread-project-said], and a pane's question card from gate [pane-gate-from-the-core]; rendering Needs you or its poll makes no list refresh and calls no all-grouped. A response that also draws a board list or a selected pane's rows draws them as held, and waits on no refresh and no first build [render-never-builds]."

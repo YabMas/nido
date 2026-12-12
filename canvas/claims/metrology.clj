@@ -56,7 +56,7 @@
 
 (Claim pg-reads-as-the-owner-login-per-home
   "run! hands the collector a :db-user-by-home holding one login per cluster home, the :db-user of the first project by name that declares a cluster there, and where the projects declaring clusters in one home declare different :db-users it warns once at start, naming the home, each :db-user with the projects declaring it, and the login the collector uses there."
-  {:evidence "round" :owner intake/boot-intake :reads [intake/run!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner intake/run! :reads [intake/run!] :kind "guarantee" :source "judged"})
 
 (Claim sampler-tools-are-time-limited
   "Every subprocess sample! starts — df on a :fast pass, jstat twice per JVM on a :jvm pass, psql once per cluster on a :pg pass, du once per directory on a :dirs pass — runs under a per-call time limit (df 5 s, jstat 10 s, psql 10 s, du 300 s). A call that has not exited at its limit is killed with every process it started and answers nothing: it costs that pass only the points that call would have read — the host's free-space points for df, that JVM's for jstat, that cluster's for psql, that directory's for du — and sample! still answers every other point, so the pass appends as any pass does and the :fast pass, the downsample after it and the store's 15-minute hold deadline never wait on a hung tool. A test runs each of the four through a fixture tool that hangs and asserts the pass ends within the limit, with that call's points missing and the others present."

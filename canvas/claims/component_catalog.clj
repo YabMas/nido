@@ -42,7 +42,7 @@
 
 (Claim catalog-renders-what-the-app-renders
   "GET /_catalog's page lists the registry's block vocabularies in a sidebar and renders every scene of the selected one, each by calling the same function the dashboard calls, in the stylesheet every nido chrome emits, with Datastar loaded from the one script element libraries-ui-wire publishes, which the dashboard's pages load it from too; it holds no copy of anything it shows, so a scene that looks wrong is the block being wrong, never the catalog disagreeing with the app."
-  {:evidence "round" :owner ui-catalog :reads [canvas.ui.surface/catalog-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-catalog :reads [canvas.ui.surface/catalog-page ui-catalog] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-unlinked
   "The catalog's scene page reads nothing but the registry and its query string, and of the catalog only its chat reaches a process: through its conversation, the preview, and the verbs that publish or throw away its session's change."

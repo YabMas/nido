@@ -19,7 +19,7 @@
 
 (Claim acting-post-refreshes
   "handle-request makes a POST to /workstreams/<project>/<ws-id>/… run coordinator-work's refresh-selected! of that workstream once its act has taken effect and before the act can read as done: for an act made on the request thread, before the response is written; for an act run on a background thread (a gate resolve, a wind-down), on that thread after the act returns and before the workstream's pending mark is cleared. So a render made after the pending mark clears draws the act's effect on the held row."
-  {:evidence "round" :owner ui-server :reads [handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner handle-request :reads [handle-request] :kind "guarantee" :source "judged"})
 
 (Claim one-computation-per-poll
   "Concurrent GET requests for the same polling fragment — /_fragment/needs, /_fragment/workstreams, /_fragment/workstream/<project>/<ws-id> — with the same path, query string and focus cookie share one computation: a request arriving while one is computing receives that computation's response, or its failure, and starts none; a request arriving after it finished computes afresh, so no response is answered from a computation that had finished before the request arrived. Each such fragment's response reads nothing of the request but those three."
@@ -31,5 +31,5 @@
 
 (Claim held-rows-staleness-read-per-call
   "What derive-screen reads on each call is not held and is as fresh as the request: the pane's detail and its question card [pane-gate-from-the-core], read-gates' core asks and stalls, and the machine facts (session ports, memory) beside a pane or a winding-down row."
-  {:evidence "round" :owner ui-server :reads [derive-screen] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner derive-screen :reads [derive-screen] :kind "guarantee" :source "judged"})
 

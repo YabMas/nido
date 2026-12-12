@@ -89,11 +89,11 @@
 
 (Claim presentation-frames-the-projects-app-forward-as-came
   "forward sends the target the request's method, path, query string and body as they came."
-  {:evidence "round" :owner presentation/ui-presentation :reads [presentation/forward] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner presentation/forward :reads [presentation/forward] :kind "guarantee" :source "judged"})
 
 (Claim presentation-frames-the-projects-app-every-request
   "The dashboard hands forward every request under the Presentation slice's prefix, GET or POST."
-  {:evidence "round" :owner surface/ui-server :reads [surface/handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner surface/handle-request :reads [surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim presentation-frames-the-projects-app-relative-paths
   "The catalog page the library returns writes its links and requests as relative paths, so it runs unchanged under a forward's prefix."

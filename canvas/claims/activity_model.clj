@@ -63,4 +63,4 @@
 
 (Claim terminal-rows-say-the-category-in-tui
   "The TUI board's status for a row says, beside who owes the next move, the category the row's activity names as :needs while its :needs-you holds — read off the row, re-derived from nothing — and names none while it does not."
-  {:evidence "round" :owner ui-tui :reads [canvas.ui.surface/board-rows] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/board-rows :reads [canvas.ui.surface/board-rows] :kind "guarantee" :source "judged"})

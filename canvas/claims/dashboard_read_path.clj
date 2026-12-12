@@ -16,7 +16,7 @@
 
 (Claim census-every-page-routes-listed
   "ui-server's page-routes holds every page route ui-server renders to a browser, and names each route it leaves out with the reason."
-  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/page-routes] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/page-routes ui-server] :kind "guarantee" :source "judged"})
 
 (Claim census-browser-median
   "A page's figure is the median of at least three loads in a browser driven through agent-browser, each sample read from the browser's navigation timing of that load."

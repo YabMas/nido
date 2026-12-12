@@ -45,7 +45,7 @@
 
 (Claim accordion-of-chats
   "The panel lists the chats visible at a place as full-width rows stacked one under another, those that follow the person first, then those pinned there, each newest first; exactly one is open — the one the person last had open — showing its transcript and composer beneath its row, and each row carries its mark and a pin control drawn in the panel's icon form: a pin on a pinned chat, which unlinks it, and a struck pin on one that follows, which pins it to the place its request is sent from, or is refused where that place is unknown. With none visible, the panel offers a composer whose first message starts a chat, as [pinned-by-default] says."
-  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.side-chat/panel :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim away-mark-on-the-board
   "unseen names a workstream exactly when a chat pinned to it ended a turn, or began waiting on a permission, after the person last had it open; a chat is had open while the panel is expanded on it as its open row with its stream live, which the panel tells ui-side-chat when it expands or collapses onto its open chat, and ui-side-chat records when each turn ended and each permission request began."

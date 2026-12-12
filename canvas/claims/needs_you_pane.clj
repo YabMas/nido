@@ -13,7 +13,7 @@
 
 (Claim selection-detail-on-needs-and-workstreams
   "derive-screen attaches the selected workstream's detail (:ws, dev states, machine facts) when the surface is :needs or :workstreams, and on no other surface."
-  {:evidence "round" :owner ui-server :reads [derive-screen] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner derive-screen :reads [derive-screen] :kind "guarantee" :source "judged"})
 
 (Claim acts-keep-the-person-on-needs-you
   "An act taken from the pane on / — a gate action, a reply, pause or resume — answers by patching #ws-pane only, so the browser stays on /?sel=…. Whatever it patches in keeps the pane's own poll — the confirmation a gate action or reply answers with, already-in-flight included, polls /_fragment/workstream/<project>/<ws-id> as the pane does — so the pane shows the act's effect at its next poll, and the list and the rail badge at theirs."

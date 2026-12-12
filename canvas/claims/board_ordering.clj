@@ -18,7 +18,7 @@
 
 (Claim needs-you-still-shown-dashboard
   "The dashboard row of a workstream that needs a person carries the needs span, without reading the row's position."
-  {:evidence "round" :owner ui-views :reads [canvas.ui.surface/workstreams-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/workstreams-fragment :reads [canvas.ui.surface/workstreams-fragment] :kind "guarantee" :source "judged"})
 
 (Claim all-gates-docstring-true
   "all-gates' docstring states the order gates come in as the code produces it, and claims no order nothing produces."

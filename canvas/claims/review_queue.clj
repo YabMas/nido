@@ -24,7 +24,7 @@
 
 (Claim triggers-fire-through-control
   "Every envelope the Operations surface queues, handle-request queues through coordinator-control's fire! — calling it for the review-queue page's run lever, and handing it to begin-review-apply! to call under the plan's lock for its apply lever — and never through an envelope coordinator-work builds."
-  {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner handle-request :reads [handle-request] :kind "guarantee" :source "judged"})
 
 (Claim review-queue-by-priority-bucket
   "review-queues presents a plan's tickets by the Priority bucket the plan gives each, 0 – Release Blocker first and a ticket with none after all six, tickets in one bucket in the order the plan lists them, and a plan none of whose tickets carries a bucket in their :rank order."

@@ -14,7 +14,7 @@
 
 (Claim sidebar-starts-collapsed
   "A dashboard page loaded in a browser holding no stored choice renders the sidebar collapsed: no slice label shows, and the content column takes the width the open sidebar would have used."
-  {:evidence "round" :owner surface/ui-views :reads [surface/shell] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner surface/shell :reads [surface/shell] :kind "guarantee" :source "judged"})
 
 (Claim one-sidebar-open-signal
   "Whether the sidebar is open is one signal shell declares on <body> with data-signals__ifmissing, seeded from one localStorage key and written back to it by the toggle and nothing else; no fragment a poll replaces declares or resets it, and the server reads no preference."

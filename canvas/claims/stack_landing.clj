@@ -17,7 +17,7 @@
 
 (Claim only-the-top-collapses
   "land-pr! given a PR that is in an open stack but is not its top changes nothing on GitHub and refuses, naming the stack's top PR. A collapse onto a lower layer would land only part of the arc."
-  {:evidence "test" :owner github-client :reads [land-pr!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner land-pr! :reads [land-pr!] :kind "guarantee" :source "judged"})
 
 (Claim stack-read-decides
   "A PR lands without a collapse only when pr-stack answers that it is in no open stack. squash-pr!, which land! calls directly for :pr-squash, is held to this as land-pr! is: it reads the PR's stack before any write, collapses a stack the PR tops as land-pr! does, and refuses a stacked PR that is not its top. When the stack read fails, land-pr! and squash-pr! refuse before any write. When the unstack or the retarget fails, they stop there and ask for no merge."
@@ -25,7 +25,7 @@
 
 (Claim draft-readied-before-merge
   "land-pr! marks a draft PR ready before it asks for a merge by any route, and after any collapse it makes, so the PR it hands GitHub is never a draft."
-  {:evidence "test" :owner github-client :reads [land-pr!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner land-pr! :reads [land-pr!] :kind "guarantee" :source "judged"})
 
 (Claim verb-picks-the-landing-pr
   "With no :pr, land! settles on a PR from :prs alone: when any open PR in :prs is in an open stack, only on the top of the one open stack that holds every open PR in :prs, when that top is one of them; when none is stacked, on the one open PR that no other open PR in :prs is based on, where several are on the one whose head contains every other open PR's head, and on the one ref when :prs holds a single PR. Any other shape is refused before anything is written, in a sentence that names the refs and does not ask the person for a PR, and a named :pr still lands only when own-pr answers for it."

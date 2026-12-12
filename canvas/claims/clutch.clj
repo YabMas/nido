@@ -163,7 +163,7 @@
 
 (Claim daily-report-sweep-at-mothership-sweep-only-at-mothership
   "The improvement sweep runs only in the mothership, or in the legacy home before adoption: no other clutch's intake host starts an :improvement-sweep source or matches a trigger on one."
-  {:evidence "round" :owner intake/boot-intake :reads [intake/sources-for] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner intake/boot-intake :reads [intake/sources-for intake/boot-intake] :kind "guarantee" :source "judged"})
 
 (Claim one-mothership
   "In every machine directory but one a verb makes for a child it runs, exactly one registered clutch is the mothership, the one phonehome messages go to: register! names the first clutch a machine registers the mothership and no later one."

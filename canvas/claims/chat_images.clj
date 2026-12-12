@@ -37,7 +37,7 @@
 
 (Claim log-stays-text-sized-route
   "The host answers its image route by digest from the transcript or its staged images with the image's media type and an immutable cache header."
-  {:evidence "round" :owner ui-chat-host :reads [canvas.ui.chat-host/handle!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.chat-host/handle! :reads [canvas.ui.chat-host/handle!] :kind "guarantee" :source "judged"})
 
 (Claim attaching-is-opt-in-per-panel
   "The composer offers attaching — a file picker, paste into the text box, drop onto the panel — and shows staged images as removable chips only when its routes carry :attach-url, and a panel without it renders no attaching."
@@ -45,11 +45,11 @@
 
 (Claim attaching-is-opt-in-per-panel-side-chat
   "The side chat's panel routes carry :attach-url."
-  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.side-chat/panel :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
 
 (Claim attaching-is-opt-in-per-panel-catalog
   "The catalog chat's panel routes carry no :attach-url."
-  {:evidence "round" :owner ui-catalog-chat :reads [canvas.ui.catalog-chat/page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.catalog-chat/page :reads [canvas.ui.catalog-chat/page] :kind "guarantee" :source "judged"})
 
 (Claim refusal-keeps-the-draft
   "A refused image — wrong type, too large, one too many — is said in the composer, beside the chips, and changes neither the draft's words nor the images already staged; the browser refuses by type and size before it uploads."
@@ -57,4 +57,4 @@
 
 (Claim refusal-keeps-the-draft-host
   "The host refuses an uploaded image again on its bytes, by type and size, leaving the staged images as they were."
-  {:evidence "round" :owner ui-chat-host :reads [parse-image] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner parse-image :reads [parse-image] :kind "guarantee" :source "judged"})

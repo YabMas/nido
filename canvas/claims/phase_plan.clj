@@ -69,7 +69,7 @@
 
 (Claim surfaces-show-progress-in-the-tui
   "The TUI shows a phased row's current phase out of its total and, while it awaits a gate, that gate's criterion."
-  {:evidence "round" :owner ui-tui :reads [canvas.ui.surface/board-rows] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/board-rows :reads [canvas.ui.surface/board-rows] :kind "guarantee" :source "judged"})
 
 (Claim verdict-told-current-phase
   "The verdict prompt for a phased design names the current phase and whether it is the last, and asks that an :on-completion claim be judged as required on the last phase and excused before it."

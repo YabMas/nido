@@ -42,7 +42,7 @@
 
 (Claim dashboard-behind-the-desk
   "The dashboard ui-server starts listens on the loopback interface of nido's host only."
-  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/start!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/start! :reads [canvas.ui.surface/start!] :kind "guarantee" :source "judged"})
 
 (Claim dashboard-behind-the-desk-forwarded
   "From another machine the dashboard is reached through a port platform-desk forwards over its ssh connection."

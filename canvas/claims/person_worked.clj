@@ -29,7 +29,7 @@
 
 (Claim a-pause-shows-its-resume
   "The dashboard's ops panel shows each open breaker's reason, offers clear only for a tripped one and resume only for a paused one."
-  {:evidence "round" :owner ui-views :reads [canvas.ui.surface/ops-panel-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/ops-panel-fragment :reads [canvas.ui.surface/ops-panel-fragment] :kind "guarantee" :source "judged"})
 
 (Claim a-pause-shows-its-resume-in-the-tui
   "The TUI's ops overlay offers the same two levers: its clear picker (c) lists only tripped triggers and its resume picker (r) only paused ones, each with its reason — for a pause, the note its person left."

@@ -13,7 +13,7 @@
 
 (Claim page-is-live
   "On the workstream's page the pane refreshes and acts as on the board, through the routes the board's pane uses [pane-is-self-refreshing]: its poll and each of its actions answer on the page with the fragment they answer on the board, which replaces #ws-pane, and no route or fragment exists for the page alone."
-  {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request canvas.ui.surface/ui-server] :kind "guarantee" :source "judged"})
 
 (Claim pane-links-to-page
   "workstream-pane, for any workstream but a bare watched-view row, renders a link to /workstreams/<p>/<ws-id> in its heading on every host, and takes no argument saying which page it is drawn on; the page hides that link by a stylesheet rule scoped to the page."
@@ -21,7 +21,7 @@
 
 (Claim page-full-width
   "The workstream page lays the pane out as the only column of the shell's content area — no grid column beside it and no width rule narrower than the content area on the pane's container; prose inside keeps its reading measure."
-  {:evidence "round" :owner ui-views :reads [workstream-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner workstream-page :reads [workstream-page] :kind "guarantee" :source "judged"})
 
 (Claim one-page-href
   "ui-views builds the path of a workstream's page in one function, and every link that names one workstream as a destination outside the board's own rows and Needs-you's rows — the open-the-gate links, hold rows, recovery rows, denials, pickup results, the gate-action confirmation, the drains' slice links and the pane's own link — uses it."

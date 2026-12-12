@@ -52,7 +52,7 @@
 
 (Claim land-row-tells-the-trail-wording
   "land-trail words the Land rung's granted step and recorded steps, and an ejection stays in the trail after the re-queue that follows it."
-  {:evidence "round" :owner ui-components-state :reads [canvas.ui.surface/land-trail] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/land-trail :reads [canvas.ui.surface/land-trail] :kind "guarantee" :source "judged"})
 
 (Claim land-row-tells-the-trail-arc-rows
   "The rows the pane's arc block draws are the arc's stages, then Land, and the pane's ?stage= is checked against them, so the Land rung's records open like any stage's, while the unit's spine stays the arc's stages."
@@ -60,7 +60,7 @@
 
 (Claim pane-draws-the-land-rung
   "The pane's arc block renders one arc-row block per arc stage and then one arc-row block for the Land rung, worded by ui-components-state's arc wording (Land among its entries) and marked by arc-mark from the rung's state and mark. While the rung is :current the arc's :past is said on its row — its awaiting mark and, on its line, the merge's words — and is not drawn again as separate lines; while it is not, the :past lines render as main renders them: the awaiting arc-mark with needs-words, and state-mark's merge badge. The excursions stay one 'off the arc · <stage> ×n' text line. The Status heading is status-heading's, unchanged [heading-is-the-position]."
-  {:evidence "round" :owner ui-views :reads [canvas.ui.surface/workstream-pane] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/workstream-pane :reads [canvas.ui.surface/workstream-pane] :kind "guarantee" :source "judged"})
 
 (Claim landing-touches-no-notion
   "Recording a landing's queue steps sends nothing to Notion; on-merged!'s Notion write is the merge reaction's only one."

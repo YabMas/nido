@@ -13,7 +13,7 @@
 
 (Claim operations-shows-the-hold-in-the-poll
   "handle-request answers the improvement-backlog page's (/operations/improvements) five-second poll by patching the holds fragment in the same SSE event as the proposals."
-  {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner handle-request :reads [handle-request] :kind "guarantee" :source "judged"})
 
 (Claim holds-are-open-attempts
   "improvement-holds answers, for each project whose triggers declare an :improvement-sweep source, one hold per improvement attempt run not yet over, read from the core on every call, each in state :working."

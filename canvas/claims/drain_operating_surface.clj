@@ -49,11 +49,11 @@
 
 (Claim needs-you-carries-each-decision-cards
   "The Overview shows a Needs you section only while :needs holds an item, one card per item with what deciding it needs beside its buttons: an escalation's question and options, answered on the workstream that raised it; a proposal's reason, a count of lines added and removed per recipe field, its full diff behind a control, Approve and Reject with a reason; a slice's checks, its sites, the PR its ledger records or the words \"no PR recorded\" when it records none, and the residue its clearance leaves, with Land; the census at zero and the uncovered residue, with Close; the lapsed and current versions, with Run autonomously and Stay supervised."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim land-shown-beside-its-checks
   "Wherever the page offers Land on a slice it shows beside it the three checks lane-drain's land! makes — every rested-on plan landed, the newest review under the slice's recipe version passed (with its status and the findings remaining and parked), and the coordinator's clearance — and the recipe's ready gates as one list under that review's one overall verdict, with no pass or fail shown per gate. Land is offered only on a slice that is not closed, and only while record-workstream's slice-unlandable answers nil; it is the primary button only on a cleared slice. An uncleared slice slice-unlandable admits gets Land only as an override inside a menu, behind a confirm naming the coordinator's clearance as the check not passed. A slice slice-unlandable refuses shows its reason and no Land."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim census-freshness-and-rise-shown
   "view-drains carries source-drain's last-poll beside a drain's newest reading, and flags as a rise a newest reading above the reading before it under the same recipe."
@@ -77,11 +77,11 @@
 
 (Claim burndown-drawn-by-the-chart-control
   "The Overview draws every census reading of the drain over time with ui-components-control's chart: remaining as a line per recipe version, broken where the recipe changed and marked there, with a mark at each slice landing, and beside it each reading's exempt-site count as a second series that runs across recipe changes, a reading with no exempt list drawn as a gap marked not reported, never as a point at zero."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim burndown-drawn-by-the-chart-control-svg
   "chart draws an SVG whose geometry is computed from the readings, with no style attribute and the readings and marks in its accessible name."
-  {:evidence "round" :owner ui-components-control :reads [canvas.ui.surface/chart] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/chart :reads [canvas.ui.surface/chart] :kind "guarantee" :source "judged"})
 
 (Claim census-taken-on-demand
   "drain-census! runs source-drain's take-census! off the request — at most one at a time per drain in the dashboard process — and answers at once, saying it is running until take-census! returns and then what it came to (appended, unchanged, or the failure's cause)."
@@ -89,7 +89,7 @@
 
 (Claim census-taken-on-demand-on-page
   "The Overview's Take census posts to coordinator-work's drain-census!, and the page says it is running until it returns, and then what it came to."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim proposal-rejected-with-a-reason
   "The person may reject a pending recipe proposal with a reason through reject!, a person's act, and the drain's coordinator is woken once with the proposal and the reason."
@@ -117,23 +117,23 @@
 
 (Claim coverage-sites-by-area-on-page
   "Coverage groups sites by area, each area folded to its counts by status, opening to its sites coloured by status, residue and exempt in marks of their own; it filters by status and by text, and a selected site shows the plan, slice or residue item that covers it, and an exempt site its why; an exempt site's older plan, slice or residue item still shows on its slice and in the misfits-and-residue table, with no marker of them on its Coverage cell, and while the newest reading carries no exempt list Coverage says \"exemptions not reported\" where the exempt tally would stand — never an exempt figure of zero."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim recipe-as-a-document-with-history
   "The Recipe tab shows the current recipe as a document — its steps numbered, its ready gates as a checklist, its standing orders as rules, its counter folded — then every version from record-drain's recipes, newest first, each with the reason of the proposal it approved and its line diff against the version before; every proposal that is pending (diffed against the current recipe, with Approve and Reject), rejected (with the person's reason) or passed over, from record-drain's proposals."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim activity-is-the-ledger-in-order
   "The drain page's Activity tab lists every entry on the drain's ledger in the order it was appended, each with when, who wrote it, its kind in words and what it names (a proposal, a census reading, a plan, a slice, a misfit, a clearance, a residue item, an escalation)."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim misfits-and-residue-one-table
   "The Overview lists every misfit record-drain's misfits gives, open or answered, and every residue item in one table: the site, the slice that raised or left it, its note, its disposition or answer, and whether it is open."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim drain-header-says-purpose-and-standing
   "A drain's page opens, on every tab, with the exit criterion as its title, what established the pattern (a link to the workstream, or the commit), when it was chartered, the recipe version linking to the Recipe tab, the phase steps Chartered, Recipe approved, Draining, Exhausted, Closed, drawn by the steps control from ui-components-state's drain-phase-steps, with the current one marked — Closed once the drain is closed; otherwise by record-drain's drain-standing: :drain-chartered marks Chartered, :awaiting-census (a recipe, and none of its census yet) Recipe approved, :draining Draining, :drain-exhausted Exhausted — and the next move [next-move-derived-from-the-value]."
-  {:evidence "round" :owner ui-views :reads [drain-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-page :reads [drain-page] :kind "guarantee" :source "judged"})
 
 (Claim index-row-per-drain
   "/structure/drains lists one row per open drain, and no closed one: its exit criterion, a meter of drained over start, its readings under the current recipe as a sparkline, its count of slices in flight ([slice-column-follows-its-position], so no closed slice), its exempt figure from [progress-measured-from-the-version-start] — the count, or \"exemptions not reported\" — a needs-you badge with the count of :needs when any, and a flagged rise; each row links to /structure/drains/<project>/<ws-id>. A project whose drains coordinator-work's drains could not read is listed with why, never shown as having none."

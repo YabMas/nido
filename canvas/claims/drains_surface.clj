@@ -21,17 +21,17 @@
 
 (Claim start-posts-only-the-chosen-source
   "ui-server hands work/start-drain! only the chosen established-by source's value, so a drain start never carries both a workstream and a commit."
-  {:evidence "round" :owner ui-server :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/handle-request :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim start-posts-only-the-chosen-source-form
   "The drains page's start form offers its established-by source as one choice between a workstream and a landed commit, each field under a visible label."
-  {:evidence "round" :owner ui-views :reads [drains-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drains-page :reads [drains-page] :kind "guarantee" :source "judged"})
 
 (Claim trend-drawn-as-a-sparkline
   "A drain's census trend under its current recipe, when it has two or more readings, is drawn by ui-components-control's sparkline, and no arrow-joined trend string is written."
-  {:evidence "round" :owner ui-views :reads [drains-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drains-fragment :reads [drains-fragment] :kind "guarantee" :source "judged"})
 
 (Claim trend-drawn-as-a-sparkline-svg
   "sparkline draws an SVG whose points are computed from the readings, with no style attribute and the readings in its accessible name."
-  {:evidence "round" :owner ui-components-control :reads [canvas.ui.surface/sparkline] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.ui.surface/sparkline :reads [canvas.ui.surface/sparkline] :kind "guarantee" :source "judged"})
 
