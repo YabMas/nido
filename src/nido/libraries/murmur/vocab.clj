@@ -17,7 +17,7 @@
                        :fold {:init v :add ns/sym :retract ns/sym
                               :touches ns/sym :extract ns/sym
                               :needs-rows bool :order ns/sym}       ; a fold
-                       :select {…} | :union […] | :join {…} | :group-by {…}}}}
+                       :select {…} | :union […] | :join {…} | :anti-join {…} | :group-by {…}}}}
 
    A read hands a group the rows of relation r whose :by attributes equal the group's :on
    attributes (both default to the group's). Every attribute vector — :key, :group, :by, :on —
@@ -251,7 +251,87 @@
 
 (defn- operator-inputs [d]
   (concat (some-> d :select :from vector) (when (vector? (:union d)) (:union d))
-          (some-> d :join :left vector) (some-> d :join :right vector) (some-> d :group-by :from vector)))
+          (some-> d :join :left vector) (some-> d :join :right vector)
+          (some-> d :anti-join :left vector) (some-> d :anti-join :right vector)
+          (some-> d :group-by :from vector)))
+
+(defn- row-attrs
+  "The attributes `rel`'s rows can hold, as far as the declaration says, or nil where it does not.
+   A base relation's are its :attrs. An operator's follow from what it reads: a :select's and an
+   :anti-join's are their input's (the :left side's), a :union's every input's, a :join's both
+   sides' — each together with the key it is declared with — and a :group-by's its :by attributes
+   and its aggregates' names. A :fn or a :fold relation's are not knowable: its rows are what its
+   function answers, which may hold any attribute beside its :key and :group, so it answers nil
+   and so does every operator reading one."
+  ([relations rel] (row-attrs relations rel #{}))
+  ([relations rel seen]
+   (let [{:keys [base attrs key] :as d} (get relations rel)
+         up (fn [r] (when-not (contains? seen r) (row-attrs relations r (conj seen rel))))
+         with-key (fn [as] (when as (into as (when (sequential? key) key))))]
+     (cond
+       (nil? d) nil
+       base (set (keys attrs))
+       (:select d) (with-key (up (get-in d [:select :from])))
+       (:anti-join d) (with-key (up (get-in d [:anti-join :left])))
+       (:join d) (let [l (up (get-in d [:join :left])) r (up (get-in d [:join :right]))]
+                   (when (and l r) (with-key (into l r))))
+       (vector? (:union d)) (let [ins (map up (:union d))]
+                              (when (and (seq ins) (every? some? ins)) (with-key (reduce into #{} ins))))
+       (:group-by d) (let [{:keys [by agg]} (:group-by d)]
+                       (when (and (sequential? by) (map? agg)) (into (set by) (keys agg))))
+       :else nil))))
+
+(defn- check-join-sides!
+  "A join's or an anti-join's two sides and its key. Each side names a relation by a keyword, and
+   every relation it names is declared. Every attribute its :on pairs read off a side is one that
+   side's rows can hold, wherever `row-attrs` knows them: a base side's :attrs, and a derived
+   side's followed through :select, :anti-join, :union, :join and :group-by down to base
+   relations. A side whose rows a :fn or a :fold answers — or any operator reading one — holds
+   attributes the declaration does not name, so the :on attributes read off it go unchecked.
+
+   A declared :key is checked the same way: every attribute of a join's :key is one of its two
+   sides' (where both are knowable), and an anti-join's :key, which keys the left side's rows,
+   holds every attribute of the left's key — a key narrower would place two left rows at one
+   output key — and only attributes the left's rows can hold, where those are knowable."
+  [rel d relations known]
+  (doseq [op [:join :anti-join] :when (contains? d op)
+          :let [spec (get d op)]]
+    (when-not (map? spec) (refuse :shape rel (str rel "'s " op " is a map")))
+    (doseq [side [:left :right] :let [r (get spec side)]]
+      (when-not (keyword? r)
+        (refuse :shape rel (str rel "'s " op " names its " side " side by a keyword, not " (pr-str r))))
+      (when-not (contains? known r)
+        (refuse :unknown-relation rel (str rel "'s " op " " side " side is " r
+                                           ", which the vocabulary does not declare"))))
+    (let [on (:on spec)
+          attrs-of (fn [side] (row-attrs relations (get spec side)))]
+      (when (and (vector? on) (every? #(and (vector? %) (= 2 (count %))) on))
+        (doseq [[side pick] [[:left first] [:right second]]
+                :let [r (get spec side)
+                      attrs (attrs-of side)]
+                :when attrs
+                a (map pick on)
+                :when (not (contains? attrs a))]
+          (refuse :on-attr-undeclared rel
+                  (str rel "'s " op " :on reads " a " off its " side " side " r
+                       ", whose rows do not hold it"))))
+      (let [k (:key d)]
+        (when (attrs? k)
+          (when (= op :anti-join)
+            (let [lk (get-in relations [(:left spec) :key])]
+              (when (and (sequential? lk) (not (every? (set k) lk)))
+                (refuse :key-covers-left-key rel
+                        (str "the anti-join " rel "'s :key " k " does not hold every attribute of its left side "
+                             (:left spec) "'s key " lk)))))
+          (let [attrs (if (= op :anti-join)
+                        (attrs-of :left)
+                        (let [l (attrs-of :left) r (attrs-of :right)] (when (and l r) (into l r))))]
+            (when attrs
+              (doseq [a k :when (not (contains? attrs a))]
+                (refuse :key-attr-undeclared rel
+                        (str rel "'s :key attribute " a " is not one its " op "'s "
+                             (if (= op :anti-join) (str "left side " (:left spec)) "two sides")
+                             " hold"))))))))))
 
 (defn- derived-plan [rel d relations known]
   (when-not (map? d) (refuse :shape rel (str rel " is declared by a map")))
@@ -261,13 +341,14 @@
   (when (and (contains? d :paths) (not (attrs? (:paths d))))
     (refuse :shape rel (str rel "'s :paths is a vector of attributes, each named once")))
   (let [user (filter #(contains? d %) user-kinds)
-        operator? (some #(contains? d %) [:select :union :join :group-by])]
+        operator? (some #(contains? d %) [:select :union :join :anti-join :group-by])]
     (when (or (< 1 (count user)) (and (seq user) operator?))
       (refuse :shape rel (str rel " declares more than one derivation")))
     (cond
       (seq user) (user-plan rel d known)
       operator?
-      (do (doseq [r (operator-inputs d)]
+      (do (check-join-sides! rel d relations known)
+          (doseq [r (operator-inputs d)]
             (when-not (contains? known r)
               (refuse :unknown-relation rel (str rel " reads " r ", which the vocabulary does not declare"))))
           (when (:select d) (resolve-fn! rel ":where" (get-in d [:select :where])))

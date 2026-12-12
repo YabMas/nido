@@ -66,6 +66,17 @@
        (assoc env rel (into {} (for [g gkeys row (rows-of g)] [(mapv row key) row])))))
    base order))
 
+(defn- anti-joins-by-hand
+  "The vocabulary's two anti-joins written out over the base rows, sharing nothing with the
+   operator: a unit whose project main holds no row, and an ask whose unit is absent. `recompute`
+   runs the operator's own group computation, so an inverted anti-join would pass it; not this."
+  [base]
+  (let [mains (set (map first (keys (:main base))))
+        units (set (map first (keys (:unit base))))]
+    {:unit-no-main (into {} (for [[[s] u] (:unit base) :when (not (mains (:project u)))]
+                              [[(:project u) s] u]))
+     :ask-no-unit (into {} (for [[k a] (:ask base) :when (not (units (first k)))] [k a]))}))
+
 ;; ---------------------------------------------------------------------------------------------
 ;; The engine, step by step and as one batch
 
@@ -113,7 +124,8 @@
               base (base-rows (log/read-from lg 0))
               expected (select-keys (recompute checked base) (:order checked))
               stepped (derived-now e)]
-          (if (and (= expected stepped) (= expected (batch-at accepted)))
+          (if (and (= expected stepped) (= expected (batch-at accepted))
+                   (= (anti-joins-by-hand base) (select-keys stepped [:unit-no-main :ask-no-unit])))
             (recur (rest txs) accepted)
             (do (println "diverged at" (count accepted) "\n expected" expected "\n stepped " stepped)
                 false)))

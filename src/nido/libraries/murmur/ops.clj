@@ -1,5 +1,5 @@
 (ns nido.libraries.murmur.ops
-  "Keyed relational operators across groups: :select, :union, :join and :group-by.
+  "Keyed relational operators across groups: :select, :union, :join, :anti-join and :group-by.
 
    HIDES how each operator is maintained from its inputs' deltas. An operator is declared as data;
    `plan` answers what the engine maintains for it, in the one shape every derived relation has —
@@ -13,6 +13,9 @@
    - :join    groups by the join attributes of its left side, reading both sides' rows at those
      values. The per-key indexes a join needs are the slices themselves: the engine keeps every
      relation's rows indexed by the attributes some reader slices it by;
+   - :anti-join groups as :join does and answers the left side's rows at those values when the
+     right side holds none there: a row of the right arriving retracts them, its last row leaving
+     asserts them again. Its rows are the left's, keyed by the left's key unless it declares one;
    - :group-by groups by its :by attributes and folds :count and [:sum attr] aggregates, each
      kept in an exact accumulator and so retracted as exactly as it is added — a float sum too,
      whose rounding subtraction would not undo — and a retraction costs what an assertion does.
@@ -50,9 +53,13 @@
                 rows))
    :rel rel})
 
-(defn- join-plan [rel {:keys [left right on bounded]} {k :key} relations]
+(defn- join-reads
+  "The two slices a join of either kind reads, grouped by its left side's :on attributes: each
+   side sliced by its own :on attributes, bounded by 1 where those are its key and by its declared
+   :bounded otherwise. `what` names the operator in a refusal."
+  [what rel {:keys [left right on bounded]} relations]
   (when-not (and (vector? on) (seq on) (every? #(and (vector? %) (= 2 (count %))) on))
-    (fail! :shape (str "the join " rel "'s :on is a vector of [left-attr right-attr] pairs")))
+    (fail! :shape (str "the " what " " rel "'s :on is a vector of [left-attr right-attr] pairs")))
   (let [l-attrs (mapv first on)
         r-attrs (mapv second on)
         side (fn [side-rel attrs n]
@@ -60,16 +67,33 @@
                  (= (set attrs) (set (key-of relations side-rel))) 1
                  (pos-int? n) n
                  :else (fail! :unbounded-slice
-                              (str "the join " rel " slices " side-rel " by " attrs
+                              (str "the " what " " rel " slices " side-rel " by " attrs
                                    ", neither its key nor a declared :bounded"))))
         lb (side left l-attrs (:left bounded))
         rb (side right r-attrs (:right bounded))]
-    {:group l-attrs :key k
+    {:group l-attrs
      :reads {:left {:rel left :by l-attrs :on l-attrs :bounded lb}
-             :right {:rel right :by r-attrs :on l-attrs :bounded rb}}
-     :compute (fn [_ {ls :left rs :right}]
-                (for [l (vals ls) r (vals rs)] (merge r l)))
-     :rel rel}))
+             :right {:rel right :by r-attrs :on l-attrs :bounded rb}}}))
+
+(defn- join-plan [rel decl {k :key} relations]
+  (assoc (join-reads "join" rel decl relations)
+         :key k
+         :compute (fn [_ {ls :left rs :right}]
+                    (for [l (vals ls) r (vals rs)] (merge r l)))
+         :rel rel))
+
+(defn- anti-join-plan
+  "The left side's rows at the join values where the right side holds none, keyed by the :key
+   declared, else by the left's key; either must hold every left :on attribute, since the group is
+   those attributes. A declared :key must also hold every attribute of the left's key, or two left
+   rows could meet at one output key, and only attributes the left's rows hold, or rows would be
+   kept under nil keys — which the vocabulary checks, since it knows the sides' attributes and this
+   plan does not."
+  [rel {:keys [left] :as decl} {k :key} relations]
+  (assoc (join-reads "anti-join" rel decl relations)
+         :key (or k (key-of relations left))
+         :compute (fn [_ {ls :left rs :right}] (if (seq rs) [] (vals ls)))
+         :rel rel))
 
 (defn- sum-step
   "A [:sum attr] accumulator with the number `x` added (`sign` 1) or retracted (-1). Every
@@ -149,7 +173,7 @@
    :input-key (key-of relations from)
    :rel rel})
 
-(def ^:private op-kinds [:select :union :join :group-by])
+(def ^:private op-kinds [:select :union :join :anti-join :group-by])
 
 (defn ^{:malli/schema [:=> [:cat :keyword :map :map] :map]}
   plan
@@ -164,5 +188,6 @@
       :select   (select-plan rel (:select decl) relations)
       :union    (union-plan rel (:union decl) decl relations)
       :join     (join-plan rel (:join decl) decl relations)
+      :anti-join (anti-join-plan rel (:anti-join decl) decl relations)
       :group-by (group-by-plan rel (:group-by decl) relations)
       nil)))

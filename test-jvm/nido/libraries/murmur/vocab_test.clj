@@ -147,7 +147,83 @@
            (refusal {:base base :derived {:u {:union [:unit :ask] :key [:s]}}}))))
   (testing "a group-by aggregate may not take the name of a :by attribute"
     (is (= {:refused :shape :rel :g}
-           (refusal {:base base :derived {:g {:group-by {:from :unit :by [:project] :agg {:project :count}}}}})))))
+           (refusal {:base base :derived {:g {:group-by {:from :unit :by [:project] :agg {:project :count}}}}}))))
+  (testing "an anti-join slices each side as a join does: by its key, or by a declared bound"
+    (is (= {:refused :unbounded-slice :rel :a}
+           (refusal {:base base :derived {:a {:anti-join {:left :unit :right :main :on [[:project :project]]}}}})))
+    (is (= {:refused :unknown-relation :rel :a}
+           (refusal {:base base :derived {:a {:anti-join {:left :unit :right :nowhere :on [[:project :project]]}}}}))))
+  (testing "an anti-join keyed by its left's key must group by attributes that key holds"
+    (is (= {:refused :key-covers-group :rel :a}
+           (refusal {:base base :derived {:a {:anti-join {:left :unit :right :main :on [[:project :project]]
+                                                          :bounded {:left 8}}}}}))))
+  (testing "a join's or an anti-join's side is named, declared, and declares the attributes :on reads"
+    (let [aj (fn [spec] (refusal {:base base :derived {:a {:anti-join (merge {:left :unit :right :main
+                                                                                 :on [[:project :project]]
+                                                                                 :bounded {:left 64}}
+                                                                                spec)
+                                                             :key [:project :s]}}}))]
+      (is (= {:refused :unknown-relation :rel :a} (aj {:right :mian})) "a misspelt :right")
+      (is (= {:refused :shape :rel :a} (aj {:left nil})) "a missing :left")
+      (is (= {:refused :shape :rel :a}
+             (refusal {:base base :derived {:a {:anti-join {:right :main :on [[:project :project]]
+                                                            :bounded {:left 64}}
+                                                :key [:project :s]}}}))
+          "a :left absent from the declaration")
+      (is (= {:refused :shape :rel :a} (aj {:left "unit"})) "a side not named by a keyword")
+      (is (= {:refused :on-attr-undeclared :rel :a} (aj {:on [[:projekt :project]]}))
+          "an :on attribute the left side does not declare")
+      (is (= {:refused :on-attr-undeclared :rel :a} (aj {:on [[:project :projekt]]}))
+          "an :on attribute the right side does not declare"))
+    (testing "an :on attribute a derived side's rows cannot hold, its attributes followed to a base"
+      (let [d (fn [spec] (refusal {:base base
+                                   :derived {:closed {:select {:from :unit :where `fns/closed?}}
+                                             :by-project {:group-by {:from :unit :by [:project] :agg {:units :count}}}
+                                             :a {:anti-join (merge {:left :closed :right :by-project
+                                                                    :on [[:project :project]] :bounded {:left 64}}
+                                                                   spec)
+                                                 :key [:project :s]}}}))]
+        (is (= {:refused :on-attr-undeclared :rel :a} (d {:on [[:projekt :project]]}))
+            "off a :select side, whose rows are its input's")
+        (is (= {:refused :on-attr-undeclared :rel :a} (d {:on [[:project :units-n]]}))
+            "off a :group-by side, whose rows hold its :by and its aggregates")
+        (is (= {} (d {:on [[:project :units]] :bounded {:left 64 :right 4}})) "a :group-by's aggregate is one its rows hold"))
+      (is (:ok (vocab/vocabulary
+                {:base base
+                 :derived {:a {:anti-join {:left :unit :right :open-asks :on [[:s :nothing-declared]]
+                                           :bounded {:left 64 :right 64}}}
+                           :open-asks (get-in fns/decl [:derived :open-asks])}}))
+          "a fold side's rows are whatever it extracts, so what :on reads off it goes unchecked")))
+  (testing "a declared :key is one the sides' rows hold, and an anti-join's holds the left's key"
+    (let [aj (fn [k] (refusal {:base base :derived {:a {:anti-join {:left :unit :right :main
+                                                                    :on [[:project :project]]
+                                                                    :bounded {:left 64}}
+                                                        :key k}}}))]
+      (is (= {:refused :key-covers-left-key :rel :a} (aj [:project :nope]))
+          "a key missing the left's key would place two left rows at one output key")
+      (is (= {:refused :key-attr-undeclared :rel :a} (aj [:project :s :nope]))
+          "a key attribute the left's rows do not hold would key rows by nil")
+      (is (= {:refused :key-attr-undeclared :rel :a}
+             (refusal {:base base
+                       :derived {:closed {:select {:from :unit :where `fns/closed?}}
+                                 :a {:anti-join {:left :closed :right :main :on [[:project :project]]
+                                                 :bounded {:left 64}}
+                                     :key [:project :s :nope]}}}))
+          "followed through a derived left side too"))
+    (is (= {:refused :key-attr-undeclared :rel :j}
+           (refusal {:base base :derived {:j {:join {:left :unit :right :main :on [[:project :project]]
+                                                     :bounded {:left 64}}
+                                              :key [:project :nope]}}}))
+        "a join's key attribute neither side declares")
+    (is (= {:refused :unknown-relation :rel :j}
+           (refusal {:base base :derived {:j {:join {:left :unit :right :mian :on [[:project :project]]
+                                                     :bounded {:left 64}}
+                                              :key [:project :s]}}}))
+        "a join's misspelt :right")
+    (is (= {:refused :shape :rel :j}
+           (refusal {:base base :derived {:j {:join {:right :main :on [[:project :project]] :bounded {:left 64}}
+                                              :key [:project :s]}}}))
+        "a join's missing :left")))
 
 (deftest every-declared-difference-moves-the-hash
   (let [h0 (hashes fns/decl)

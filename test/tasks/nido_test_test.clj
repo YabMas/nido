@@ -119,6 +119,19 @@
         "an empty set names nothing, which is not the same as naming no set")
     (is (= nses (vec (narrow nses nil (named-set {})))) "no set runs everything")))
 
+(deftest a-prefix-narrows-the-jvm-suite-to-its-test-namespaces
+  (let [selection #'tasks.nido-test/jvm-selection
+        [flag re] (selection "nido.proto" nil)
+        runs? #(boolean (re-matches (re-pattern re) %))]
+    (is (= "-r" flag))
+    (is (runs? "nido.proto.readings.bench-test"))
+    (is (not (runs? "nido.proto.readings.bench")) "a bench under the prefix is not loaded as a test")
+    (is (not (runs? "nido.other-test")) "nor a test outside it")
+    (is (re-matches (re-pattern (second (selection "nido.core.store-test" nil))) "nido.core.store-test")
+        "a test namespace named in full as the prefix runs")
+    (is (= ["-n" "a.x-test"] (selection "a" '[a.x-test])) "a named set wins over the prefix")
+    (is (= [] (selection nil nil)) "neither runs the whole suite")))
+
 (defn- wait-until
   "Poll `f` every 100 ms until it answers truthy, or `ms` have passed: its answer, or nil."
   [ms f]

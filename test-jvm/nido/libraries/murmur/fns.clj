@@ -85,8 +85,9 @@
 
 (def decl
   "A vocabulary holding every kind of derivation: folds with and without :retract, a :needs-rows
-   fold, keyed operators, a group function with a tier and a broadcast read, and a group function
-   over a group function's output."
+   fold, keyed operators (two anti-joins, one keyed by its left's key and one by a wider :key it
+   declares), a group function with a tier and a broadcast read, and a group function over a
+   group function's output."
   {:base {:entry {:key [:s :n] :attrs {:s :string :n :int :kind :keyword} :append-only true}
           :ask   {:key [:s :id] :attrs {:s :string :id :int :open :boolean :v :int}}
           :unit  {:key [:s] :attrs {:s :string :project :string :closed :boolean}}
@@ -106,6 +107,9 @@
     :by-project  {:group-by {:from :unit :by [:project] :agg {:units :count}}}
     :unit-main   {:join {:left :unit :right :main :on [[:project :project]] :bounded {:left 64}}
                   :key [:project :s]}
+    :unit-no-main {:anti-join {:left :unit :right :main :on [[:project :project]] :bounded {:left 64}}
+                   :key [:project :s]}
+    :ask-no-unit {:anti-join {:left :ask :right :unit :on [[:s :s]] :bounded {:left 64}}}
     :standing    {:group [:s] :key [:s] :fn `standing :version 1 :tier :closed
                   :reads {:unit {:rel :unit :bounded 1}
                           :asks {:rel :open-asks}

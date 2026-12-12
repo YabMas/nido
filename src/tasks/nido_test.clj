@@ -526,6 +526,17 @@
             (if (empty? nses) ::none (vec nses)))
     :else nil))
 
+(defn- jvm-selection
+  "The test runner's arguments selecting what the JVM suite runs: each named namespace, else
+   every namespace under the prefix `only` whose name ends -test — the runner's own default
+   filter, which a -r regex replaces, so a prefix alone would load test-jvm/'s helpers and benches
+   as tests — else none, for all of it."
+  [only nses]
+  (cond
+    nses (vec (mapcat (fn [n] ["-n" (str n)]) nses))
+    only ["-r" (str "^(?=" (java.util.regex.Pattern/quote only) ").*-test$")]
+    :else []))
+
 (defn- start-jvm-suite!
   "Start the JVM suite (test-jvm/, through deps.edn's :core-test alias) in `child`. These are the
    coordination core's tests, which need a classpath bb cannot give them. `only` narrows them by
@@ -535,9 +546,7 @@
     (assoc child
            :out out
            :proc (suite-job! (into ["clojure" (str "-J-Djava.io.tmpdir=" (:tmp child)) "-M:core-test"]
-                                   (cond
-                                     nses (mapcat (fn [n] ["-n" (str n)]) nses)
-                                     only ["-r" (str "^" (java.util.regex.Pattern/quote only) ".*")]))
+                                   (jvm-selection only nses))
                              root (suite-env (:machine child) (:env child)) out jvm-suite-cpu))))
 
 (defn- counts

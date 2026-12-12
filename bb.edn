@@ -360,6 +360,11 @@
    :doc "Time the dashboard pages and TUI screens on a clone of the store, live and enlarged: [:project <name>] [:ws <id>] [:synthetic <n>] [:runs <n>] [:out <path>]"
    :task (apply nido-bench-surfaces/surfaces *command-line-args*)}
 
+  nido:bench:readings
+  {:requires ([tasks.nido-bench-readings :as nido-bench-readings])
+   :doc "Readings bench: Murmur over a read-only copy of a clutch's log against today's readings: copy :clutch mothership | run :home <copy> [:at <pos> ...]"
+   :task (apply nido-bench-readings/readings *command-line-args*)}
+
   nido:bench:surfaces:measure
   {:requires ([tasks.nido-bench-surfaces :as nido-bench-surfaces])
    :doc "The bench's child half: time the surfaces against whatever store NIDO_HOME names"

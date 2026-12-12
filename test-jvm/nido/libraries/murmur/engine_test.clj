@@ -208,6 +208,29 @@
     (tx! w (unit "c" "q" true))
     (is (= 4 (:rev (get (rows w :unit-main) ["q" "c"]))) "a join row arrives with its left side")))
 
+(deftest anti-join
+  (let [w (fresh)]
+    (tx! w (unit "a" "p" false) (unit "b" "q" false) (main "p" 1))
+    (is (= {["q" "b"] {:s "b" :project "q" :closed false}} (rows w :unit-no-main))
+        "the left rows whose join values the right side holds no row at")
+    (testing "a right row arriving retracts the left rows it matches"
+      (let [r (tx! w (main "q" 2))]
+        (is (= {} (rows w :unit-no-main)))
+        (is (= {["q" "b"] {:op :removed :before {:s "b" :project "q" :closed false}}}
+               (get (deltas r) :unit-no-main))
+            "as a removal of the row it answered")))
+    (testing "the right side's last row leaving asserts them again"
+      (tx! w {:op :retract :rel :main :key ["p"]})
+      (is (= #{["p" "a"]} (set (keys (rows w :unit-no-main))))))
+    (testing "a left row leaving or arriving moves only its own row"
+      (tx! w {:op :retract :rel :unit :key ["a"]} (unit "c" "p" true))
+      (is (= #{["p" "c"]} (set (keys (rows w :unit-no-main))))))
+    (testing "keyed by its left's key when it declares none"
+      (tx! w (ask "z" 1 true 1) (ask "b" 1 true 2))
+      (is (= #{["z" 1]} (set (keys (rows w :ask-no-unit)))))
+      (tx! w (unit "z" "q" false))
+      (is (= {} (rows w :ask-no-unit))))))
+
 (deftest group-by-aggregates-are-kept-apart-from-its-bookkeeping
   (let [v (:ok (vocab/vocabulary {:base (:base fns/decl)
                                   :derived {:g {:group-by {:from :unit :by [:project] :agg {:n :count :by :count}}}}}))

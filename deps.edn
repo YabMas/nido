@@ -19,4 +19,15 @@
                             io.github.cognitect-labs/test-runner
                             {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
               :jvm-opts    ["--enable-native-access=ALL-UNNAMED"]
-              :main-opts   ["-m" "cognitect.test-runner" "-d" "test-jvm"]}}}
+              :main-opts   ["-m" "cognitect.test-runner" "-d" "test-jvm"]}
+  ;; The readings bench (`bb nido:bench:readings`): steps Murmur over a read-only copy of a
+  ;; clutch's log and compares derived readings with today's functions. Its namespaces live in
+  ;; test-jvm/nido/proto/readings/ with no -test suffix, so :core-test never loads them; the
+  ;; extra deps are what the coordinator's readings need on the JVM (malli at bb.edn's version).
+  :readings-bench {:extra-paths ["test-jvm" "test"]
+                   :extra-deps  {metosin/malli             {:mvn/version "0.16.4"}
+                                 com.cognitect/transit-clj {:mvn/version "1.0.333"}
+                                 org.babashka/http-client  {:mvn/version "0.4.22"}
+                                 nrepl/bencode             {:mvn/version "1.2.0"}}
+                   :jvm-opts    ["--enable-native-access=ALL-UNNAMED" "-Xmx16g"]
+                   :main-opts   ["-m" "nido.proto.readings.bench"]}}}

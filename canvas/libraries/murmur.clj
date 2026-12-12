@@ -273,9 +273,10 @@
 (Module murmur-ops
   "Keyed relational operators across groups.
 
-   HIDES how :union, :join, :group-by and :select are maintained from their inputs' deltas, and
-   the per-key indexes a join keeps of its two sides. Cross-group structure lives here, as data
-   a reader of the vocabulary can see; opaque functions stay inside one group."
+   HIDES how :union, :join, :anti-join, :group-by and :select are maintained from their inputs'
+   deltas, and the per-key indexes a join or an anti-join keeps of its two sides. Cross-group
+   structure lives here, as data a reader of the vocabulary can see; opaque functions stay inside
+   one group."
   (Operation plan
     "What the engine maintains for an operator's relation: the attributes grouping its rows, the
      keyed slices each group reads, and a derivation over them or a fold; refused, naming the
