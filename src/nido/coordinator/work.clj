@@ -2925,15 +2925,17 @@
    refused; a run's lists its run id as :ws and carries :run? true. Read off the core's own
    records, never the project registry, so a project removed from it keeps its refusals listed:
    the core's keys name every project it holds a workstream or run of, and each project's
-   summaries and runs are read from there; a read that fails throws, so a surface says it could
-   not read rather than that nothing was refused."
+   summaries and runs are read from there, each through the replica (`replica/derived`), so a page
+   showing them is told when one moves; a read that fails throws, so a surface says it could not
+   read rather than that nothing was refused."
   []
   (vec (for [pname (->> (core-client/value! (core-client/workstreams) :workstreams)
                         (keep #(when (or (core-client/workstream-key? %) (core-client/unit-of-work-key? %))
                                  (core-client/key-project %)))
                         distinct sort)
              [ws run? sm] (concat
-                           (for [[k sm] (sort-by key (core-client/value! (core-client/summaries pname) :summaries))]
+                           (for [[k sm] (sort-by key (replica/derived (str pname "/")
+                                                                      #(core-client/value! (core-client/summaries pname) :summaries)))]
                              [(or (second (core-client/split-key k)) k) false sm])
                            (for [{:keys [id] :as sm} (sort-by :id (records/runs pname))]
                              [id true sm]))

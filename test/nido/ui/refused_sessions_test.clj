@@ -7,6 +7,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.core.client :as client]
    [nido.core.domain :as d]
+   [nido.core.replica]
    [nido.coordinator.work :as work]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
@@ -48,7 +49,9 @@
         (commit! "ws-open" [{:command :create-workstream
                              :identity {:project :nido :external-refs [] :created-at "2026-11-26T00:00:00Z"}}
                             {:command :open-unit :unit "c" :project "nido" :goal "g"}])
-        (let [rs (work/refused-sessions)]
+        (let [[rs reads] (nido.core.replica/traced #(work/refused-sessions))]
+          (is (contains? reads [:prefix "nido/"])
+              "read through the replica, so the page is told when a workstream of the project moves")
           (is (= [["ws-closed" "a" "/src/nido" true false]
                   ["ws-discarded" "b" "/home/me/Code/nido" false true]]
                  (mapv (juxt :ws :unit :path :closed? :discarded?) rs)))
