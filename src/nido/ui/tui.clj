@@ -464,10 +464,44 @@
 (def ^:private refresh-ms 1500)
 
 ;; The board is rebuilt on a tick only when `work/board-stamp` has moved, or this
-;; long after its last rebuild. The TUI holds its rows (`work/hold!`), so the tick
-;; makes a list refresh and the stamp is the rows' version: it moves when a refresh
-;; changed a row. The clock is the backstop behind it.
+;; long after its last rebuild. The TUI holds its rows (`work/hold!`), which the
+;; core's feed and the sweep keep current, and the stamp is the rows' version: it
+;; moves when one changed. The clock is the backstop behind it.
 (def ^:private board-backstop-ms 30000)
+
+;; The board's tick does not poll: it waits to be nudged — by the held rows' version
+;; moving (`work/on-commit!` tells it), a catch-up, or a key the person pressed, so a
+;; screen they switch to is not left waiting behind it — or the backstop.
+(defonce ^:private nudge (Object.))
+
+(defonce ^{:private true
+           :doc "How many nudges there have been: a tick waits for it to pass the count it read
+                 before its rebuild, so a nudge sent while no tick waits is not lost."}
+  nudges
+  (atom 0))
+
+(defn- nudge! []
+  (swap! nudges inc)
+  (locking nudge (.notifyAll ^Object nudge)))
+
+(defn- await-nudge
+  "Return once there has been a nudge since `seen` (a count of `nudges`) — at once when there
+   already has — or after `ms`."
+  [seen ms]
+  (let [deadline (+ (System/currentTimeMillis) (long ms))]
+    (locking nudge
+      (loop []
+        (let [left (- deadline (System/currentTimeMillis))]
+          (when (and (= seen @nudges) (pos? left))
+            (.wait ^Object nudge (long left))
+            (recur)))))))
+
+(defn- listen-for-moves!
+  "Nudge the board's tick whenever this process's held rows move, or a catch-up lands."
+  []
+  (work/on-commit! ::board
+                   (fn [k] (when (or (nil? k) (= k [:outside :nido.coordinator.work/held-version]))
+                             (nudge!)))))
 
 (defn- tick-rows
   "The live-refresh tick's rebuild at wall-clock `now` (ms): `state` with fresh
@@ -479,8 +513,7 @@
           ;; that would make the build here.
           (and (work/holding?) (not (work/held? (:project state)))))
     (refresh-list state (current-rows state))
-    (let [stamp' (do (work/refresh-list! (:project state))
-                     (work/board-stamp (:project state)))
+    (let [stamp' (work/board-stamp (:project state))
           {:keys [stamp built-at]} (::board-tick state)]
       (if (and (= stamp' stamp) built-at (< (- now built-at) board-backstop-ms))
         state
@@ -504,8 +537,17 @@
                   (str "⚠ refresh failed: " (ex-message t) " — retrying"))]
         (assoc state :status why ::tick-fault why)))))
 
-(defn- tick-cmd []
-  (program/cmd (fn [] (Thread/sleep refresh-ms) {:type ::tick})))
+(defn- tick-cmd
+  "The next live-refresh tick: on the board, once there has been a nudge since `seen` (`nudges`,
+   read before the tick it follows rebuilt) or the backstop passes; on any other screen, after
+   `refresh-ms`."
+  ([] (tick-cmd nil @nudges))
+  ([state seen]
+   (program/cmd (fn []
+                  (if (= :board (:screen state))
+                    (await-nudge seen board-backstop-ms)
+                    (Thread/sleep refresh-ms))
+                  {:type ::tick}))))
 
 (defn- init-fn []
   [(enter-projects {}) (tick-cmd)])
@@ -1217,7 +1259,14 @@
     (let [[ti cmd] (text-input/text-input-update (:modal-input state) msg)]
       [(assoc state :modal-input ti) cmd])))
 
+(declare update-fn*)
+
 (defn- update-fn [state msg]
+  ;; a key may leave the board: a tick waiting on it is released, so the next screen refreshes
+  (when (= :key-press (msg/msg-type msg)) (nudge!))
+  (update-fn* state msg))
+
+(defn- update-fn* [state msg]
   (cond
     ;; Charm fires a window-size on startup and on every resize. In alt-screen
     ;; mode charm's loop resizes JLine's Display but never clears the physical
@@ -1245,9 +1294,11 @@
     ;; busy action is in flight (list hidden; some modals own a text-input) —
     ;; but always re-arm so the dashboard is fresh the moment it clears.
     (= ::tick (msg/msg-type msg))
-    (if (or (:modal state) (:busy state))
-      [state (tick-cmd)]
-      [(tick state (System/currentTimeMillis)) (tick-cmd)])
+    ;; the nudges counted before the rebuild: one landing during it ticks again at once
+    (let [seen @nudges]
+      (if (or (:modal state) (:busy state))
+        [state (tick-cmd state seen)]
+        (let [s (tick state (System/currentTimeMillis))] [s (tick-cmd s seen)])))
 
     ;; ctrl+c always quits. `q` only quits when no modal is active so the
     ;; create-session text-input can accept it as a literal character.
@@ -1625,6 +1676,7 @@
   (charm-patch/install!)
   ;; The board re-renders on every tick, so this process holds its rows.
   (work/hold!)
+  (listen-for-moves!)
   (program/run {:init     init-fn
                 :update   update-fn
                 :view     view

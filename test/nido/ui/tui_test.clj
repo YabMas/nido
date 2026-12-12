@@ -655,3 +655,27 @@
           (is (nil? (:status (tick s))) "the first tick that succeeds clears what the fault said"))))
     (with-redefs [work/refresh-list! (fn [& _] (throw (ex-info "boom" {})))]
       (is (re-find #"refresh failed: boom" (:status (tick state))) "any other failure is said too"))))
+
+(deftest the-board-s-tick-waits-for-its-rows-to-move-not-the-clock
+  ;; The feed and the sweep keep the held rows current; the board's tick waits to be told they
+  ;; moved — or that a key was pressed — rather than polling the core every second and a half.
+  (let [woke (fn [] (let [seen @@#'tui/nudges] (future (#'tui/await-nudge seen 5000) :woke)))
+        told (atom nil)]
+    (with-redefs [work/on-commit! (fn [_ f] (reset! told f))]
+      (#'tui/listen-for-moves!))
+    (let [w (woke)]
+      (Thread/sleep 100)
+      (@told "nido/ws-1")
+      (is (= :timeout (deref w 300 :timeout)) "a commit that moved no held row wakes nothing")
+      (@told [:outside :nido.coordinator.work/held-version])
+      (is (= :woke (deref w 1000 :timeout)) "the held rows moving does"))
+    (let [w (woke)]
+      (Thread/sleep 100)
+      (#'tui/update-fn {:screen :projects} {:type :key-press :key "x"})
+      (is (= :woke (deref w 1000 :timeout)) "and so does a key: the screen may have changed"))))
+
+(deftest a-nudge-while-no-tick-waits-is-not-lost
+  ;; A commit landing while the board rebuilds must tick it again, not wait for the backstop.
+  (let [seen @@#'tui/nudges]
+    (#'tui/nudge!)
+    (is (= :woke (deref (future (#'tui/await-nudge seen 5000) :woke) 1000 :timeout)))))
