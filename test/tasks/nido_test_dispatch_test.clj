@@ -191,30 +191,40 @@
       (assoc "NIDO_TEST_SLOT_ROOT" (str (fs/path base "slot")))))
 
 (deftest two-full-runs-started-together-run-one-after-the-other
+  ;; Whichever run holds the slot keeps it until the other is seen waiting behind it: the two
+  ;; overlap by construction, not by how fast two bb processes happen to start on a loaded host.
   (let [base (fs/create-temp-dir {:prefix "nido-test-verb"})
         root (core/nido-source-dir)
+        go   (str (fs/path base "go"))
+        err  (fn [label] (str (fs/path base (str label ".err"))))
         run  (fn [label]
-               (p/process {:dir root :env (proc-env base) :out :string :err :string}
+               (p/process {:dir root :env (proc-env base) :out :string
+                           :err :write :err-file (fs/file (err label))}
                           "bb" "--config" (str (fs/path root "bb.edn")) "nido:test" "--"
                           "bb" "-e" (str "(println \"" label " start\" (System/currentTimeMillis))"
-                                         "(Thread/sleep 1500)"
+                                         "(loop [n 0] (when (and (not (.exists (java.io.File. \"" go "\")))"
+                                         " (< n 3600)) (Thread/sleep 50) (recur (inc n))))"
                                          "(println \"" label " end\" (System/currentTimeMillis))")))
         x    (run "x")
         y    (run "y")
+        err-of (fn [label] (let [f (err label)] (if (fs/exists? f) (slurp f) "")))
+        waited? #(re-find #"nido test slot: waiting behind the holder" (str (err-of "x") (err-of "y")))
         times (fn [r label]
-                (into {} (for [[_ k ms] (re-seq (re-pattern (str label " (start|end) (\\d+)")) (:out r))]
+                (into {} (for [[_ k ms] (re-seq (re-pattern (str label " (start|end) (\\d+)")) (str (:out r)))]
                            [(keyword k) (parse-long ms)])))]
     (try
+      (let [deadline (+ (System/currentTimeMillis) 180000)]
+        (while (and (not (waited?)) (< (System/currentTimeMillis) deadline)) (Thread/sleep 50)))
+      (is (waited?) "the later one said whom it waited behind")
+      (spit go "")
       (let [rx (deref x 180000 nil) ry (deref y 180000 nil)]
-        (is (= 0 (:exit rx)) (:err rx))
-        (is (= 0 (:exit ry)) (:err ry))
+        (is (= 0 (:exit rx)) (err-of "x"))
+        (is (= 0 (:exit ry)) (err-of "y"))
         (let [tx (times rx "x") ty (times ry "y")
               [a b] (sort-by :start [tx ty])]
           (is (= #{:start :end} (set (keys tx)) (set (keys ty))))
-          (is (<= (:end a) (:start b)) "the second starts only after the first has released the slot")
-          (is (re-find #"nido test slot: waiting behind the holder" (str (:err rx) (:err ry)))
-              "the later one said whom it waited behind")))
-      (finally (p/destroy-tree x) (p/destroy-tree y) (fs/delete-tree base)))))
+          (is (<= (:end a) (:start b)) "the second starts only after the first has released the slot")))
+      (finally (spit go "") (p/destroy-tree x) (p/destroy-tree y) (fs/delete-tree base)))))
 
 (deftest the-verb-exits-with-the-commands-code
   (let [base (fs/create-temp-dir {:prefix "nido-test-verb"})
