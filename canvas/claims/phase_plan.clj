@@ -27,16 +27,24 @@
   {:evidence "round" :owner canvas.coordinator.record.workstream/record-workstream :reads [open-phase! append-entry! canvas.coordinator.record.workstream/append-entry-at! canvas.coordinator.record.workstream/append-entry-once!] :kind "guarantee" :source "judged"})
 
 (Claim landing-closes-by-plan
-  "on-merged! closes the workstream with the outcome record-phase's landing-outcome gives over the design the landing is attributed to — :between-phases while that plan has a phase after the one that landed, naming that design, :done otherwise — and appends its :merged before it closes, never after: the append is attempted once and is best-effort, so a failed one leaves no :merged and the close still happens, and nothing waits on it or retries it. Because open-phase! requires that close, every :merged it writes precedes the :phase-gate that opens the next phase."
-  {:evidence "round" :owner canvas.coordinator.lane.github/lane-github-merge :reads [on-merged!] :kind "guarantee" :source "judged"})
+  "on-merged! closes the workstream with the outcome record-phase's landing-outcome gives over the design the landing is attributed to — :between-phases while that plan has a phase after the one that landed, naming that design, :done otherwise — and appends its :merged before it closes, never after: the append is attempted once and is best-effort, so a failed one leaves no :merged and the close still happens, and nothing waits on it or retries it."
+  {:evidence "round" :owner on-merged! :reads [on-merged!] :kind "guarantee" :source "judged"})
+
+(Claim landing-closes-by-plan-precedes-phase-gate
+  "Because open-phase! requires on-merged!'s close, every :merged on-merged! writes precedes the :phase-gate that opens the next phase."
+  {:evidence "round" :owner canvas.coordinator.lane.github/lane-github-merge :reads [on-merged! canvas.coordinator.lane.github/lane-github-merge] :kind "guarantee" :source "judged"})
 
 (Claim landing-closes-by-plan-push-main
   "record closes the workstream with the outcome record-phase's landing-outcome gives over the design the landing is attributed to — :between-phases while that plan has a phase after the one that landed, naming that design, :done otherwise — and appends its :merged before it closes, never after: the append is attempted once and is best-effort, so a failed one leaves no :merged and the close still happens, and nothing waits on it or retries it."
   {:evidence "round" :owner record :reads [record] :kind "guarantee" :source "judged"})
 
 (Claim advance-opens-next-phase
-  "advance! is the only operation that opens a phase: it refuses a workstream not closed :between-phases and blank evidence, and otherwise has record-workstream's open-phase!, the one writer of a :phase-gate, append a :phase-gate for the next phase of the design the close names and reopen the workstream."
-  {:evidence "round" :owner canvas.coordinator.lane.work/lane-phase :reads [advance!] :kind "guarantee" :source "judged"})
+  "advance! refuses a workstream not closed :between-phases and blank evidence, and otherwise has record-workstream's open-phase!, the one writer of a :phase-gate, append a :phase-gate for the next phase of the design the close names and reopen the workstream."
+  {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
+
+(Claim advance-opens-next-phase-only-opener
+  "advance! is the only operation that opens a phase."
+  {:evidence "round" :owner canvas.coordinator.lane.work/lane-phase :reads [advance! canvas.coordinator.lane.work/lane-phase] :kind "guarantee" :source "judged"})
 
 (Claim advance-opens-next-phase-restore-refuses
   "restore! refuses a workstream closed :between-phases."
@@ -60,7 +68,7 @@
 
 (Claim awaiting-gate-on-the-board-row-progress
   "Every row workstream-rows draws of a workstream whose standing design is phased carries its phase progress."
-  {:evidence "round" :owner canvas.coordinator.view.workstreams/view-workstreams :reads [workstream-rows] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner workstream-rows :reads [workstream-rows] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-show-progress
   "The dashboard shows a phased row's current phase out of its total and, while it awaits a gate, that gate's criterion, and offers asserting the gate, with a field for its evidence, on an :awaiting-gate row."
@@ -83,12 +91,16 @@
   {:evidence "round" :owner append-entry! :reads [append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-advance
-  "advance! reads phase progress over the design record-generation's current-design names and no other, so the phase it opens is the phase every reader then reports as current."
-  {:evidence "round" :owner canvas.coordinator.lane.work/lane-phase :reads [advance!] :kind "guarantee" :source "judged"})
+  "advance! reads phase progress over the design record-generation's current-design names and no other."
+  {:evidence "round" :owner advance! :reads [advance!] :kind "guarantee" :source "judged"})
+
+(Claim plan-governed-by-its-close-advance-readers-agree
+  "The phase advance! opens is the phase every reader then reports as current."
+  {:evidence "round" :owner canvas.coordinator.lane.work/lane-phase :reads [advance! canvas.coordinator.lane.work/lane-phase] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-rows
   "The rows workstream-rows draws read phase progress over the design record-generation's current-design names and no other."
-  {:evidence "round" :owner canvas.coordinator.view.workstreams/view-workstreams :reads [workstream-rows] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner workstream-rows :reads [workstream-rows] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-facade-gate
   "The facade's gate and advance-phase! read phase progress over the design record-generation's current-design names and no other, so the gate a person is shown is the gate that opens."

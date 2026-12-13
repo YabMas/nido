@@ -12,8 +12,12 @@
             [canvas.tasks.nido-land :refer [nido-land]]))
 
 (Claim one-shared-model
-  "A baseline and a design written in the current era state their common part in one shared model, in every project whether or not it declares a design, and the ledger's append refuses a record written in the survey or invariant shape."
-  {:evidence "round" :owner coordinator-report :reads [canvas.coordinator.report/validate-event] :kind "guarantee" :source "judged"})
+  "A baseline and a design written in the current era state their common part in one shared model, in every project whether or not it declares a design."
+  {:evidence "round" :owner coordinator-report :reads [canvas.coordinator.report/validate-event coordinator-report] :kind "guarantee" :source "judged"})
+
+(Claim one-shared-model-old-shapes-refused
+  "The ledger's append refuses a baseline or design record written in the survey or invariant shape."
+  {:evidence "round" :owner canvas.coordinator.report/validate-event :reads [canvas.coordinator.report/validate-event] :kind "guarantee" :source "judged"})
 
 (Claim one-evidence-kind
   "Every claim in a current-era record states exactly one evidence kind — judged by a round, covered by named tests, or checked by a named law — so how many of a design's claims rest on a round is a count over the ledger alone."

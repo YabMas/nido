@@ -24,7 +24,7 @@
 
 (Claim drain-born-from-established-pattern
   "start-drain!, which the /drains page offers, makes a workstream a drain: it refuses a named workstream or commit the project does not hold, and otherwise writes the :drain birth entry naming what established the pattern (a workstream or a landed commit) and the exit criterion."
-  {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/start-drain!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.lane.drain/start-drain! :reads [canvas.coordinator.lane.drain/start-drain!] :kind "guarantee" :source "judged"})
 
 (Claim drain-born-from-established-pattern-class
   "A workstream is a drain exactly when its ledger holds a :drain birth entry, and the drain class is read from that entry alone."

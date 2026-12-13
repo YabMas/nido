@@ -17,4 +17,4 @@
 
 (Claim interactive-sessions-keep-claudes-defaults
   "A session a person drives never passes through launch! and is started with none of the headless settings."
-  {:evidence "round" :owner coordinator-agent :reads [launch!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-agent :reads [launch! coordinator-agent] :kind "guarantee" :source "judged"})

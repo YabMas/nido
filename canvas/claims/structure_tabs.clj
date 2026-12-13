@@ -56,11 +56,11 @@
 
 (Claim drain-needs-established-workstream
   "start-drain! refuses a drain from a workstream (:not-established) unless record-establish reads that workstream's concluded outcome as established; starting from a commit is unchanged, and a drain chartered before this rule reads as it did."
-  {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/start-drain!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.lane.drain/start-drain! :reads [canvas.coordinator.lane.drain/start-drain!] :kind "guarantee" :source "judged"})
 
 (Claim drain-brief-carries-conclusion
   "coordinator-brief, for a drain started from an established Establish workstream, carries that workstream's conclusion as lane-establish's conclusion-text words it: the pattern, its edge cases, the leveraged commits and the census counter."
-  {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/coordinator-brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.lane.drain/coordinator-brief :reads [canvas.coordinator.lane.drain/coordinator-brief] :kind "guarantee" :source "judged"})
 
 (Claim establish-tab-reads-the-view
   "The Establish tab shows each Establish workstream of the focused project as view-establish reads it, with its state as a chip — stress-testing, outcome proposed (the person's move), invalidated, established or closed without an outcome — and offers Confirm and Reject only on a row whose proposal awaits the person, and the start of a drain only on an established row."
@@ -68,11 +68,11 @@
 
 (Claim establish-tab-reads-the-view-state-from-position
   "establishes takes each row's state from record-establish's establish-position, a nil position read as stress-testing, and derives none itself."
-  {:evidence "round" :owner view-establish :reads [canvas.coordinator.view.establish/establishes] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner view-establish :reads [canvas.coordinator.view.establish/establishes view-establish] :kind "guarantee" :source "judged"})
 
 (Claim guidelines-are-what-sessions-are-told
   "What an Establish session's first turn is told is read from the one Establish guideline file nido ships, so the session is told nothing the guideline does not say about what it is for, what it records and how it hands off."
-  {:evidence "round" :owner lane-establish :reads [canvas.coordinator.lane.establish/session-brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lane-establish :reads [canvas.coordinator.lane.establish/session-brief lane-establish] :kind "guarantee" :source "judged"})
 
 (Claim guidelines-are-what-sessions-are-told-explore
   "What an explorer chat is told is read from the one Explore guideline file nido ships, so the chat is told nothing the guideline does not say about what it is for, what it records and how it hands off."

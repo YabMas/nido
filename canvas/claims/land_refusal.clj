@@ -26,7 +26,7 @@
 
 (Claim push-main-refusal-carried
   "For :push-main, land! runs bb nido:land passing its output through as it prints while keeping it. A run that printed a `land pushed · ` line is answered ok whatever its exit code — main took it, and a failed recording or core upgrade after the push is no refusal. Any other non-zero run is answered as a refusal in the words it reported: the `land REFUSED · ` and way-out lines it printed; else — a run that failed before the gate answered, such as the worktree's own code failing to load — the last lines of its output, error output included — never the exit code alone."
-  {:evidence "round" :owner canvas.coordinator.lane.landing/lane-landing :reads [land!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner land! :reads [land!] :kind "guarantee" :source "judged"})
 
 (Claim refused-candidate-leaves-release
   "lane-pipeline places :landing-refused where it would otherwise place :land-granted, :release-candidate or :published, while the workstream's current landing — its :refused entries written after its newest :merged, :phase-gate, :reopened and :sent-back, and its :ejected entries that name a PR a :submitted written after that boundary names and are written after that :submitted, which lane-pipeline reads off the ledger itself; a refusal outside it is history and places nothing — holds a refusal newer than its newest :submitted and than every :merge grant the ledger records unspent; that refusal is what placed it. The refusals in a row are those of the current landing written after its newest :renewed; a :submitted does not start them again. Its next is {:stage :clear-refusal :mode :working-copy} while fewer than three are in a row, and {:stage :answer-refusal :mode :human} from the third on."
@@ -54,7 +54,7 @@
 
 (Claim refusal-heard-by-the-conductor
   "An :ejected that on-queue-step! records on a workstream whose core holds the :merge grant, which no unit turn's end follows, posts a notice to the workstream's core keyed by GitHub's event id for the step, waking the conductor with no person's action."
-  {:evidence "round" :owner lane-github-merge :reads [canvas.coordinator.lane.github/on-queue-step!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.lane.github/on-queue-step! :reads [canvas.coordinator.lane.github/on-queue-step!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-heard-by-the-conductor-renewed
   "The :renewed the person's Try again records, which no unit turn's end follows, posts a notice to the workstream's core keyed by that entry, waking the conductor with no further person's action."

@@ -24,7 +24,7 @@
 
 (Claim no-analysis-position-origin
   "ws-source answers no origin of its own for a review run."
-  {:evidence "round" :owner canvas.coordinator.view.workstreams/view-workstreams :reads [ws-source] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ws-source :reads [ws-source] :kind "guarantee" :source "judged"})
 
 (Claim no-legacy-reader
   "core-domain decides no :import-ledger command, and its fold does not read the imported mark the :workstream-created events committed by the retired import keep."

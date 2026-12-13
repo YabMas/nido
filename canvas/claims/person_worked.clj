@@ -20,8 +20,12 @@
   {:evidence "round" :owner prompted-sessions :reads [prompted-sessions] :kind "guarantee" :source "judged"})
 
 (Claim restore-needs-a-person
-  "continuation withdraws, naming :why :no-person, a failure whose origin is a person's (or absent) when no person-prompt? prompt was attributed to its session in the 24 hours before the failure; a person-origin failure with such a prompt is restored as before. When the prompt log cannot be read, continuation answers :unread and restore-one! leaves the failure :not-restored, still owed — never withdrawn as :no-person, and without stopping the restore of the cause's other failures."
-  {:evidence "round" :owner lane-restore :reads [continuation] :kind "guarantee" :source "judged"})
+  "continuation withdraws, naming :why :no-person, a failure whose origin is a person's (or absent) when no person-prompt? prompt was attributed to its session in the 24 hours before the failure; a person-origin failure with such a prompt is restored as before. When the prompt log cannot be read, continuation answers :unread — never withdrawn as :no-person."
+  {:evidence "round" :owner continuation :reads [continuation] :kind "guarantee" :source "judged"})
+
+(Claim restore-needs-a-person-unread-left-owed
+  "When continuation answers :unread, restore-one! leaves the failure :not-restored, still owed, without stopping the restore of the cause's other failures."
+  {:evidence "round" :owner lane-restore :reads [continuation lane-restore] :kind "guarantee" :source "judged"})
 
 (Claim clear-keeps-a-pause
   "clear-breaker! clears a trigger's automatic trip and failure count and leaves :disabled-by-user? and its note as they were. A person's pause is lifted only by resume-trigger!, which the dashboard and the TUI call, or by bb nido:trigger:enable, the CLI's explicit resume, which is kept as it is."

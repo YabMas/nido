@@ -14,4 +14,4 @@
 
 (Claim stop-kinds-are-two
   "A :blocker's :stop names its kind as :dialog or :dead-turn, and the write contract refuses any other."
-  {:evidence "test" :owner coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})

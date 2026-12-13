@@ -31,7 +31,7 @@
 
 (Claim agent-points-stamped-at-the-pass
   "The collector's :agents pass stamps its points with the pass's own time and appends them through metrology-store's holding-open like every other pass, so its points reach every tier."
-  {:evidence "round" :owner collector/daemon-collector :reads [collector/collect!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner collector/daemon-collector :reads [collector/collect! collector/daemon-collector] :kind "guarantee" :source "judged"})
 
 (Claim agent-points-stamped-at-the-pass-first-reading
   "agent-points places a conversation it reads for the first time whole at that pass when its first message is later than the store's first :agents pass; only a conversation whose first message is at or before the store's first :agents pass keeps its spend before its first reading in its lifetime total alone."
@@ -55,7 +55,7 @@
 
 (Claim loop-launches-recorded
   "launch! opens each attempt it is handed as a Job of its own, whose AccountingRow names the loop, round, review role and attempt (first, retry, relaunch or stand-in) it was handed and the conversation its provider started; a launch handed no loop launch names no loop."
-  {:evidence "round" :owner cagent/coordinator-agent :reads [cagent/launch!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner cagent/launch! :reads [cagent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim loop-launches-recorded-loop-hands-it
   "Every agent launch a review loop makes — a reviewer's through run-reviewer!, and every one-shot launch the loop's stages make directly, an amender's, a warden's, a fixer's and a verdict's among them — is handed to coordinator-agent's launch! as the loop launch it is: its loop, round and review role from the loop that makes it, and which attempt it is from the launcher that makes that attempt, run-reviewer! for each it makes; a launch no loop makes, the review probe's among them, is handed none."
@@ -63,7 +63,7 @@
 
 (Claim loop-launches-recorded-role-off-row
   "owner-of reads a loop launch's role off its AccountingRow alone."
-  {:evidence "round" :owner vs/view-spend :reads [vs/owner-of] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vs/owner-of :reads [vs/owner-of] :kind "guarantee" :source "judged"})
 
 (Claim codex-report-names-conversation
   "executor-codex's read-call names, as the report's :session-id, the conversation codex started, read from the `session id:` line its stream prints in the part of the log read-call reads — the id that also names that conversation's rollout — and names none when that part holds no such line. So a Codex launch's report names its conversation as a Claude launch's does, and the AccountingRow of its Job names it too."
@@ -79,15 +79,15 @@
 
 (Claim wall-clock-split-sums-to-the-span
   "A workstream's wall clock is what its rows that ended in the window carry: their running, held and queue milliseconds, and the starved milliseconds within the queue wait, each summed over every row record-accounting reads as that workstream's, an unattributed one's among them. Each is unavailable, saying why, when the rows could not be read."
-  {:evidence "round" :owner vs/view-spend :reads [vs/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vs/model :reads [vs/model] :kind "guarantee" :source "judged"})
 
 (Claim waste-is-named
   "A workstream's repeated or wasted spend lists, each with its tokens and running time and under the first reason that holds, the rows of stand-in and relaunch attempts, of Jobs of loops that ended timed-out, of every round after a loop's first, and of Jobs that failed, were aborted (listed as failed) or were cancelled."
-  {:evidence "round" :owner vs/view-spend :reads [vs/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vs/model :reads [vs/model] :kind "guarantee" :source "judged"})
 
 (Claim trends-and-comparisons
   "The model gives each project's daily tokens — its workstreams' and its trigger runs' — by kind and model, and its running time, each day's from the rows that ended that UTC day. Asked for two workstreams or two date ranges, it gives both side by side with the same figures."
-  {:evidence "round" :owner vs/view-spend :reads [vs/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vs/model :reads [vs/model] :kind "guarantee" :source "judged"})
 
 (Claim spend-figures-say-what-they-lack
   "Every token and wall-clock figure in a SpendModel is a SpendFigure. A figure summed from rows that were read is a number; when the rows could not be read every figure is unavailable, saying why, and the model claims no sums of rows (:jobs is absent). No missing source is written as 0."

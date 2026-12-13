@@ -114,7 +114,7 @@
 
 (Claim clutch-owns-its-sources-claimed-before-start
   "An intake host starts an enabled trigger's Slack source only once platform-clutch's claim-source! has made it its clutch's, so a Slack source runs only in the clutch clutches.edn names as its owner."
-  {:evidence "round" :owner src-slack-events/source-slack-events :reads [src-slack-events/start-instance!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner src-slack-events/source-slack-events :reads [src-slack-events/start-instance! src-slack-events/source-slack-events] :kind "guarantee" :source "judged"})
 
 (Claim credentials-per-clutch
   "A credential belongs to one clutch: a 0600 file under its home's secrets/ where there is no Keychain, and on macOS a login-Keychain item whose service name carries the clutch's name. read-secret never answers with another clutch's credential. The legacy home's Keychain items, which carry no clutch's name, are touched by adopt-legacy-secrets! alone: run by adopt alone, for the mothership alone, it stores each under the mothership's name, reads it back, and only then removes the legacy item."
@@ -133,12 +133,20 @@
   {:evidence "round" :owner src-start-failures/source-start-failures :reads [src-start-failures/recoveries src-start-failures/owed-failures] :kind "guarantee" :source "judged"})
 
 (Claim recovery-in-every-clutch-phoned-home-once-per-release
-  "A recovery repairs state and runtime in place and has no verb that lands nido's source; a failure whose cause is a defect in nido's source is phoned home once per release by each clutch it fails in, under an id derived from its cause, the source of the release the clutch runs and the clutch's name — so the same defect phoned home from two clutches reaches the mothership as two messages, each naming its origin clutch — by phone-home!, which nido:phonehome runs for the recovery run calling it and which first records on that run a :session-phoned-home naming the cause's owed failures, the release the clutch runs and the defect with the id it is sent under, and sends nothing unless that record is written; a recovery's :defect is handed to send! only by lane-restore, and the only other :defect is a person's report, sent from a process whose environment names no core turn, which holds nothing [person-requested-defect]."
-  {:evidence "round" :owner restore/lane-restore :reads [restore/phone-home!] :kind "guarantee" :source "judged"})
+  "A failure whose cause is a defect in nido's source is phoned home once per release by each clutch it fails in, under an id derived from its cause, the source of the release the clutch runs and the clutch's name — so the same defect phoned home from two clutches reaches the mothership as two messages, each naming its origin clutch — by phone-home!, which nido:phonehome runs for the recovery run calling it and which first records on that run a :session-phoned-home naming the cause's owed failures, the release the clutch runs and the defect with the id it is sent under, and sends nothing unless that record is written."
+  {:evidence "round" :owner restore/phone-home! :reads [restore/phone-home!] :kind "guarantee" :source "judged"})
+
+(Claim recovery-in-every-clutch-phoned-home-once-per-release-no-landing-verb
+  "A recovery repairs state and runtime in place and has no verb that lands nido's source."
+  {:evidence "round" :owner restore/lane-restore :reads [restore/phone-home! restore/lane-restore] :kind "guarantee" :source "judged"})
+
+(Claim recovery-in-every-clutch-phoned-home-once-per-release-only-lane-restore-sends
+  "A recovery's :defect is handed to send! only by lane-restore, and the only other :defect is a person's report, sent from a process whose environment names no core turn, which holds nothing [person-requested-defect]."
+  {:evidence "round" :owner restore/lane-restore :reads [restore/phone-home! restore/lane-restore] :kind "guarantee" :source "judged"})
 
 (Claim recovery-in-every-clutch-hand-off-again
   "hand-off-phoned-home!, which the clutch's intake host runs on each pass it is not halted, hands send! again, under its recorded id, every defect a :session-phoned-home names under the release the clutch runs, so a defect whose send a crash cut off after its record was written is still handed off, under its one id, which send! hands off once."
-  {:evidence "round" :owner restore/lane-restore :reads [restore/hand-off-phoned-home!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner restore/lane-restore :reads [restore/hand-off-phoned-home! restore/lane-restore] :kind "guarantee" :source "judged"})
 
 (Claim recovery-in-every-clutch-held-until-other-code
   "The start-failures source fires no recovery of a cause whose owed failures are all named by a :session-phoned-home under the release the clutch runs now, so the failed sessions it names stay failed until a release fixes it; a release is told apart from another, for every hold and phone-home, by release-source, the commit its name ends in, not by its name, so reinstalling the same code, an upgrade that changed nothing or the new clutch of a split installing what its source ran keeps a failure held and its defect phoned home once, and only a release built from other code lifts the hold. A held failure's session may still be retried from the dashboard, where Retry is offered on it as on any failed start and its card says the failure is held on a nido defect reported home."

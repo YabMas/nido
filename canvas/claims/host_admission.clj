@@ -70,7 +70,7 @@
 
 (Claim waiting-spends-no-wall-clock-agent
   "The budget launch! arms over an agent call counts from the call's admission, so a call held in the queue longer than its budget still runs its full budget once admitted."
-  {:evidence "round" :owner agent/coordinator-agent :reads [agent/launch!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner agent/launch! :reads [agent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock-fukan
   "The deadline a fukan check arms counts from the check's admission, so a check held in the queue longer than its deadline still runs its full deadline once admitted."

@@ -36,8 +36,12 @@
   {:evidence "round" :owner coordinator-work :reads [drain coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim next-move-derived-from-the-value
-  "Each drain value carries one next move, derived from the value alone: the owner of the first of these rows that holds. (1) :person — :needs holds an item. (2) :coordinator — the drain's conductor is working, its position is :drain-chartered, a misfit is open, a slice sits at :ready-to-clear, or :poll says the source's last poll of its census failed. (3) :slice — a slice is in flight ([slice-column-follows-its-position]), naming each such slice and what it is doing. (4) :nido, awaiting the first census — the drain has no reading under its current recipe. (5) :nido, awaiting the start of the plan :next-start names. (6) :coordinator — otherwise: nothing source-drain would start, a plan resting on a withdrawn plan or on a slice closed without landing among those it never starts. The source's poll and its scheduling are read only as :poll and :next-start, which the value carries from source-drain's last-poll and next-start, never re-derived beside them; a closed slice sits in no column but :closed, so no row names it. Each move carries words saying why."
-  {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
+  "Each drain value carries one next move, derived from the value alone: the owner of the first of these rows that holds. (1) :person — :needs holds an item. (2) :coordinator — the drain's conductor is working, its position is :drain-chartered, a misfit is open, a slice sits at :ready-to-clear, or :poll says the source's last poll of its census failed. (3) :slice — a slice is in flight ([slice-column-follows-its-position]), naming each such slice and what it is doing. (4) :nido, awaiting the first census — the drain has no reading under its current recipe. (5) :nido, awaiting the start of the plan :next-start names. (6) :coordinator — otherwise: nothing source-drain would start, a plan resting on a withdrawn plan or on a slice closed without landing among those it never starts. A closed slice sits in no column but :closed, so no row names it. Each move carries words saying why."
+  {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
+
+(Claim next-move-derived-from-the-value-poll-read-from-source-drain
+  "The source's poll and its scheduling are read in a drain value only as :poll and :next-start, which the value carries from source-drain's last-poll and next-start, never re-derived beside them."
+  {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain view-drains] :kind "guarantee" :source "judged"})
 
 (Claim next-move-derived-from-the-value-shown
   "The drain page's header shows the drain's next move on every tab, and an empty Needs you section is replaced by it."
@@ -61,7 +65,7 @@
 
 (Claim census-freshness-and-rise-shown-last-poll
   "last-poll answers when the source last read a drain's census and what it came to."
-  {:evidence "round" :owner source-drain :reads [last-poll] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner last-poll :reads [last-poll] :kind "guarantee" :source "judged"})
 
 (Claim census-freshness-and-rise-shown-on-page
   "The drain page says both when the census was last checked and since when it has read what it reads, and a flagged rise is shown on the Overview and on the index row."
@@ -69,7 +73,7 @@
 
 (Claim progress-measured-from-the-version-start
   "A drain's start is its first census reading under its current recipe. Its progress is: remaining (the newest reading), drained = max(0, start − remaining), rise = max(0, remaining − start), in flight = the newest reading's counts for the sites of its slices in flight ([slice-column-follows-its-position]), untouched = max(0, remaining − covered), where covered sums the newest reading's count of every site a slice in flight or an open plan names, each such site once; with the change since the previous reading and since the start; and exempt, the number of sites the newest reading's exempt list names, or :not-reported when that reading carries no list. A closed slice adds to none of these figures."
-  {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim progress-measured-from-the-version-start-shown
   "The page words an exempt figure of :not-reported \"exemptions not reported\" and never shows it as zero; the index's meter is drained over start, and a drain with no reading under its recipe shows none."
@@ -93,7 +97,7 @@
 
 (Claim proposal-rejected-with-a-reason
   "The person may reject a pending recipe proposal with a reason through reject!, a person's act, and the drain's coordinator is woken once with the proposal and the reason."
-  {:evidence "round" :owner lane-drain :reads [reject!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reject! :reads [reject!] :kind "guarantee" :source "judged"})
 
 (Claim proposal-rejected-with-a-reason-recorded
   "reject-proposal! appends a :recipe-rejected citing the proposal and refuses one that is not pending; proposals marks it :rejected and it is no longer pending."
@@ -113,7 +117,7 @@
 
 (Claim coverage-sites-by-area
   "view-drains' :sites holds every site the drain knows — the newest reading's groups, the sites of its exempt list, every plan's sites and every residue item's site — each once, with its count in the newest reading (zero when absent), its area (the first two dot-separated segments of its name, for display only), and one status, the first that holds of: exempt (the newest reading's exempt list names it; it carries that entry's why), residue (an item names it and no landed slice covers it), in a slice (a slice in flight plans it), landed (a landed slice planned it), planned (an open plan names it), untouched — so an exempt site is exempt with its why even where an older plan, slice or residue item names it; a closed slice covers no site. Its :tally counts the sites by status, each once, so total = draining (planned + in a slice) + done (landed) + residue + exempt + untouched; while the newest reading carries no exempt list no site is exempt and the exempt tally is not reported, never zero."
-  {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim coverage-sites-by-area-on-page
   "Coverage groups sites by area, each area folded to its counts by status, opening to its sites coloured by status, residue and exempt in marks of their own; it filters by status and by text, and a selected site shows the plan, slice or residue item that covers it, and an exempt site its why; an exempt site's older plan, slice or residue item still shows on its slice and in the misfits-and-residue table, with no marker of them on its Coverage cell, and while the newest reading carries no exempt list Coverage says \"exemptions not reported\" where the exempt tally would stand — never an exempt figure of zero."
@@ -164,12 +168,16 @@
   {:evidence "round" :owner canvas.coordinator.record.drain/record-drain :reads [record-census! canvas.coordinator.record.drain/censuses] :kind "guarantee" :source "judged"})
 
 (Claim census-keeps-the-exempt-list-in-readings
-  "view-drains' :readings carry each reading's exempt count, or nil for one with no list, which every perspective words as not reported."
-  {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
+  "view-drains' :readings carry each reading's exempt count, or nil for one with no list."
+  {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
+
+(Claim census-keeps-the-exempt-list-in-readings-perspectives-word-not-reported
+  "A reading's nil exempt count in view-drains' :readings, for one with no list, every perspective words as not reported."
+  {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain view-drains] :kind "guarantee" :source "judged"})
 
 (Claim exemption-apart-from-residue
   "view-drains reads an exemption — the counter's scope rule, the site is not in scope — only off the newest reading's exempt list, and a residue item — the coordinator's call on a site that was in scope — only off the drain's residue records; neither is derived from the other, so an exempt site is no residue item and a residue item never makes a site exempt."
-  {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim exemption-apart-from-residue-labelled
   "The drain page labels exemptions and residue items apart wherever it shows them."
@@ -177,4 +185,4 @@
 
 (Claim brians-counter-proposed-with-exemptions
   "brian's drain ws-20261126-815f7b is offered a recipe proposal whose counter prints a reading read-counter keeps with an :exempt list: each namespace its exemption takes wholly out of scope, with why; a namespace its current exempt set names that another of its rules still counts stays counted and is not listed. Approving it remains the person's act."
-  {:evidence "round" :owner source-drain :reads [read-counter] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner source-drain :reads [read-counter source-drain] :kind "guarantee" :source "judged"})

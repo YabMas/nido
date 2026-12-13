@@ -27,7 +27,7 @@
 
 (Claim retracted-position-advises-its-own-repair
   "Each retracted position's next stage writes the record that replaces what was retracted: :design-retracted a design, :premise-retracted a baseline, :intent-retracted an intent."
-  {:evidence "test" :owner lane-pipeline :reads [of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim readers-stratified-over-standing
   "Standing is declared as the record-status stratum resting on the ledger; the review programs rest on record-status. design:check refuses any dependency between their modules no edge declares."

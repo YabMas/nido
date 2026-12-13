@@ -87,15 +87,15 @@
 
 (Claim catch-up-or-say-so
   "An adapter whose platform allows catching up delivers after a restart, from state persisted with it, each item whose current state differs from the state it last delivered from, however long the intake host was down — not from a fixed-size latest listing and not by re-seeding; what it catches up on is the current state, not the changes in between, so a change made and undone between two looks leaves no difference and is not delivered, and an adapter that cannot catch up states in its source health that it is push-only and since when it last held its connection."
-  {:evidence "round" :owner coordinator-source-core/source-registry :reads [coordinator-source-core/poller] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-source-core/source-registry :reads [coordinator-source-core/poller coordinator-source-core/source-registry] :kind "guarantee" :source "judged"})
 
 (Claim catch-up-or-say-so-github
   "The GitHub poller pages merged PRs back to its cursor however many there were, and delivers each issue whose assignment differs between a complete listing of the assigned issues, read page by page until it ends, and the last complete listing it delivered from, each change versioned by the issue's update time as GitHub reports it — for an issue GitHub no longer shows, the update time the last complete listing it delivered from reported for it; an assignment made and removed between two looks is not delivered."
-  {:evidence "round" :owner coordinator-source-github/source-github :reads [coordinator-source-github/pass] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-source-github/pass :reads [coordinator-source-github/pass] :kind "guarantee" :source "judged"})
 
 (Claim catch-up-or-say-so-notion
   "The Notion poller delivers each page newly in its view, and each page whose status or ball holder differs from what it last delivered from; a page that entered the view and left it, or a status changed and changed back, between two looks is not delivered."
-  {:evidence "round" :owner coordinator-source-notion/source-notion :reads [coordinator-source-notion/poll-once!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-source-notion/poll-once! :reads [coordinator-source-notion/poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim catch-up-or-say-so-slack-push-only
   "The Slack owl-reaction adapter cannot catch up, and states in its source health that it is push-only and since when it last held its connection."
@@ -167,7 +167,7 @@
 
 (Claim applied-once-per-identity-queue-step
   "on-queue-step! matches a merge-queue step by GitHub's id for it against the ledger, because the steps main's merge poller recorded before this change were admitted under no envelope, as landing-steps-observed states."
-  {:evidence "round" :owner coordinator-lane-github/lane-github-merge :reads [coordinator-lane-github/on-queue-step!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-lane-github/on-queue-step! :reads [coordinator-lane-github/on-queue-step!] :kind "guarantee" :source "judged"})
 
 (Claim lane-settles-by-version
   "notion-sync applies a report of a ticket's status only when it is newer than the newest it applied to that page from another event, so a late or interleaved report of an older change — from another watcher or source-config, under another event id — changes nothing, and a replay of the same event id finds its own earlier write as its own. It records a ticket's status as a :notion-status carrying the event id and the page's edit time; it ignores a report whose edit time is not later than the newest recorded by another event (one recorded with no edit time is older than any report), and applies a linked page's sync action for every report it admits, its own earlier one included while no newer report from another event has been recorded, so a dispatch cut off between the two completes the action."

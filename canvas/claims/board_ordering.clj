@@ -10,11 +10,11 @@
 
 (Claim newest-first-within-band
   "grouped-by-stage orders the Incoming, Awaiting gate, In progress, Shipping and Dismissed bands by :last-activity alone, newest first, with a nil :last-activity last; a row's :needs-you has no effect on its position in any band."
-  {:evidence "round" :owner view-workstreams :reads [grouped-by-stage] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner grouped-by-stage :reads [grouped-by-stage] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-still-shown
   "format-row marks a row that needs a person with the ⏸ prefix, without reading the row's position."
-  {:evidence "round" :owner view-workstreams :reads [format-row] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner format-row :reads [format-row] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-still-shown-dashboard
   "The dashboard row of a workstream that needs a person carries the needs span, without reading the row's position."

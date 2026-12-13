@@ -26,8 +26,12 @@
   {:evidence "round" :owner vm/view-machine :reads [vm/view-machine vm/gather vm/model] :kind "guarantee" :source "judged"})
 
 (Claim owner-from-the-name
-  "owner-of answers a unit's owner from the Enclosure the core records under the unit's name: the Job, with its JobType as its lane, the Session, or the clutch operator the core records that Enclosure for, with the owner chain it recorded. Nothing is decoded from a unit's name. A unit no recorded Enclosure is, or whose Enclosures could not be read, is :unattributed, saying why, and is counted with its figures in the model's unattributed total, never dropped."
-  {:evidence "round" :owner vm/view-machine :reads [vm/owner-of] :kind "guarantee" :source "judged"})
+  "owner-of answers a unit's owner from the Enclosure the core records under the unit's name: the Job, with its JobType as its lane, the Session, or the clutch operator the core records that Enclosure for, with the owner chain it recorded. Nothing is decoded from a unit's name. A unit no recorded Enclosure is, or whose Enclosures could not be read, is :unattributed, saying why."
+  {:evidence "round" :owner vm/owner-of :reads [vm/owner-of] :kind "guarantee" :source "judged"})
+
+(Claim owner-from-the-name-unattributed-counted
+  "A unit owner-of answers :unattributed is counted with its figures in the model's unattributed total, never dropped."
+  {:evidence "round" :owner vm/view-machine :reads [vm/owner-of vm/view-machine] :kind "guarantee" :source "judged"})
 
 (Claim figures-say-what-they-lack
   "Every figure in a MachineModel — what the model gives as a unit's, a group's or the host's memory, CPU, I/O, space, pressure, load, wait or cost — is a Figure: a number where its source measured it whole; a number marked partial, with why, where its source missed part — unit I/O whose points are partial, a lifetime figure whose series ends long before its unit vanished, a cost whose span the store covered only in part; or unavailable, with why and no number, where no source exists. No missing source is written as 0. The model's other numbers are not figures, and none stands for a missing source: times; the values a trend plots and a spike carries, each read or derived from points its series holds; counts of what the model holds — the units in a group, the live run and agent scopes at a fast pass the store recorded; and the gate's status as the gate answered it, naming each reading it could not take."
@@ -35,7 +39,7 @@
 
 (Claim lifetime-from-final-counters
   "A unit's lifetime CPU-seconds, peak memory and I/O bytes are the newest values its cpu-usec, memory.peak and I/O series hold in gather's history, because a scope's counters count from its creation. Each is partial, saying why, where the newest point or bucket holding that series ends — a point at its time, a bucket at its start plus its width — more than two fast intervals before the unit's vanished event, and lifetime I/O is partial wherever its newest point is; a unit never sampled has no figures."
-  {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vm/model :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim window-figures-by-increase
   "A figure model gives over a window — a unit's CPU-seconds or I/O bytes — is metrology-series' increase over that unit's counter in the window, gathered from raw points for the 1h window and from 1-hour buckets for the 24h and 7d windows, naming the tier it read; a figure over the 24h or 7d window is partial where the window ends after its newest hour bucket does, saying the rest is not yet aggregated."
@@ -47,19 +51,19 @@
 
 (Claim landed-change-cost
   "Every :merged ledger entry in the records gather read is listed, named by its pull request or its commit, with a cost over the span from its workstream's previous :merged entry — or, for its first, from the workstream's first ledger entry — to the merge: the increase of each of the workstream's units' CPU and I/O counters in gather's history over that span, the most memory any one of them held in it, and their mean memory. It is read at the grain of the history's tier, so use in the bucket each end of the span falls in is counted whole for that bucket, and the cost says so. The cost is unavailable, saying when the store began, where the span ends before the store's earliest fast pass or the store holds none, and partial, saying when the store began, where the span begins before that pass and ends after it; disk space per change is unavailable, because directories are measured whole and not by owner."
-  {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vm/model :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim spikes-with-their-events
   "Each host trend — CPU busy fraction, load, PSI some and full, memory available, swap used, disk I/O — marks as spikes the points metrology-series' spikes returns over a trailing window of 20 points, and each spike lists every appeared or vanished event within the spike point's own span — after the previous point up to it, for a raw point; from its start through its width, for a bucket — with the event's owner."
-  {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vm/model :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim waste-named
   "model's idle-resident list is session-fleet's candidates, each with the current memory of the service scopes of the runtime its row names by instance id, beside the repl RSS the fleet judged it by; its spend on work that failed or was redone is the CPU-seconds the AccountingRows carry of Jobs that ended failed, aborted or cancelled, and of relaunch and stand-in attempts."
-  {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vm/model :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim saturation-use-and-waits
   "Saturation reads the host by USE — CPU busy fraction from its CPU counters, load per core, PSI some and full as fractions of time — and the work by its concurrency: the live :job Enclosures at each fast pass; and, from the AccountingRows that ended in the window, Jobs' queue wait and the Starved wait within it, per trigger among them. Slot occupancy is unavailable, saying that nido declares no host-wide Job cap."
-  {:evidence "round" :owner vm/view-machine :reads [vm/model] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner vm/model :reads [vm/model] :kind "guarantee" :source "judged"})
 
 (Claim machine-page-served
   "The dashboard lists /operations/machine as the Machine page and serves it, its window — 1h, 24h or 7d — chosen by tabs and kept in the URL, showing the model's current host state, its trends with their spikes marked, its top consumers by owner, the cost of each landed change and the idle-resident list; it serves no /operations/host page."

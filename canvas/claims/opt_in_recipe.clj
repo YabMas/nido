@@ -16,5 +16,9 @@
             [canvas.ui.surface :refer [ui-tui]]))
 
 (Claim review-runs-inside-a-wall-clock
-  "launch! Aborts every review judge launch at its :budget — 30m by default — and ends it when the review Job owning it ends; an Aborted launch is :timed-out, never retried, never stood in for, and records no verdict. A review loop given a wall clock (2h by default from the review tasks) stops at the top of the first round past it with status :timed-out, which the pipeline escalates to the person."
-  {:evidence "test" :owner canvas.coordinator.agent/coordinator-agent :reads [launch!] :kind "guarantee" :source "judged"})
+  "launch! Aborts every review judge launch at its :budget — 30m by default — and ends it when the review Job owning it ends; an Aborted launch is :timed-out, never retried, never stood in for, and records no verdict."
+  {:evidence "test" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})
+
+(Claim review-runs-inside-a-wall-clock-loop-wall-clock
+  "A review loop given a wall clock (2h by default from the review tasks) stops at the top of the first round past it with status :timed-out, which the pipeline escalates to the person."
+  {:evidence "test" :owner canvas.coordinator.agent/coordinator-agent :reads [launch! canvas.coordinator.agent/coordinator-agent] :kind "guarantee" :source "judged"})

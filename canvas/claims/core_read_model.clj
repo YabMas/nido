@@ -13,7 +13,7 @@
 
 (Claim what-runs-from-the-core-status-says-no-runs
   "status answers the position, owed-by, activation and pause a workstream's work records say, and nothing about what runs."
-  {:evidence "test" :owner canvas.coordinator.lane.drive/lane-pipeline :reads [status] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner status :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim claim-labels-a-working-turn
   "While the core's activity on an open workstream is :working, a held activity claim against it is what the row's :doing says, with its review round's :progress when its report can be read; at any other time no claim is read, and a row whose claim it shows is recomputed when the claim's report is rewritten."

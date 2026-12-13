@@ -15,7 +15,7 @@
 
 (Claim reviewed-slice-owes-the-persons-land
   "status gives a slice placed at :slice-reviewed or :slice-cleared :land as its next move, owed by :person; whether its drain's coordinator cleared it decides only whether the person's Land is an override, never who owes the move."
-  {:evidence "test" :owner lane-pipeline :reads [status] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner status :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim reviewed-slice-owes-the-persons-land-placement
   "slice-position places a slice at :slice-reviewed or :slice-cleared only while its landing is not under way and, once cleared, only while its drain is supervised, nido's three landing requests on it are spent, or slice-unlandable refuses it — as [positions-owed-by-mode] (canvas.claims.drain-autonomy) says; a slice whose held :merge grant's landing failed is placed there again on those same terms, by the order [granted-slice-is-the-seats] states."
@@ -23,7 +23,7 @@
 
 (Claim a-slice-runs-a-recipe
   "status reads a slice :activated? true unless its own ledger's newer :activated/:deactivated entry is :deactivated: the slice recipe runs on it from its start. Any other workstream reads :activated? exactly as its own ledger's newer :activated/:deactivated entry says."
-  {:evidence "test" :owner lane-pipeline :reads [status] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner status :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim stall-candidate-reads-slice-activation
   "stall-candidate? reads whether a held workstream is activated as status's :activated? does under [a-slice-runs-a-recipe], so a slice the core holds open and idle is a stall candidate whether or not an open unit nobody holds remains."
@@ -35,7 +35,7 @@
 
 (Claim slice-landing-reads-as-landing-of-answers
   "of answers an observation with :landing? true, on which no failure only the person clears and no core ask stands, :stalled false, :needs-you true and :needs :landing."
-  {:evidence "test" :owner view-activity :reads [of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim slice-landing-card-lands-through-its-drain
   "read-gates cards a slice owed the person's Land with one action, Land slice, which resolves through lane-drain's land! — an override where its drain has not cleared it — and offers no Wake."
@@ -55,5 +55,5 @@
 
 (Claim slice-own-work-still-stalls
   "A slice at :slice-started, :implementing or :slice-implemented — its own unit open, nobody holding it, the core idle, no pause, failure or deliberate wait — still reads :stalled, :needs :system-error."
-  {:evidence "test" :owner view-activity :reads [of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 

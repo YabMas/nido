@@ -23,7 +23,7 @@
 
 (Claim core-outlives-a-childs-oom
   "render-unit gives the core's unit OOMPolicy=continue, OOMScoreAdjust=100 and MemoryLow=8G, and the intake's and dashboard's units OOMPolicy=continue, so a kernel OOM kill of any process in one of these units other than its main process leaves the unit active with the same MainPID."
-  {:evidence "test" :owner systemd/daemon-systemd :reads [systemd/render-unit] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner systemd/render-unit :reads [systemd/render-unit] :kind "guarantee" :source "judged"})
 
 (Claim core-stop-takes-its-leftovers
   "The core removes its own leftovers: each time it starts, once it has read which Attempts its store records live, it kills every process in nido-core.service other than its own JVM that is neither a live Attempt's process (the launcher's wrapper with its descendants) nor a live session's (a service its record names, with its descendants), judged at that moment, so the leftovers of any stop — an upgrade, a crash, an OOM kill — go at the core's next start, and a core that is stopped and not started again leaves them until it is."
@@ -31,7 +31,7 @@
 
 (Claim core-stop-takes-its-leftovers-kill-mode
   "render-unit keeps the core's unit at KillMode=process, so systemd's stop of the core only ever kills its JVM."
-  {:evidence "test" :owner systemd/daemon-systemd :reads [systemd/render-unit] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner systemd/render-unit :reads [systemd/render-unit] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-adopts-live-sessions-first
   "Before an upgrade stops the core, it tries to adopt every process a live session's record names as a service, with its descendants at that moment, that is in nido-core.service, the dashboard's or intake's unit, or a Job's Enclosure, into a :session Enclosure of its own through the Enclosure port's adopt!; a process it could not adopt — every one, under a driver that adopts none — stays where it was: in nido-core.service its session's record still claims it, so the start's sweep spares it, and in the dashboard's or intake's unit that unit's restart ends it. The upgrade's output names each process it could not adopt, and each one a restart then ended."
@@ -83,4 +83,4 @@
 
 (Claim ranks-order-the-host-oom-core-rank
   "render-unit gives the core's unit OOMScoreAdjust=100 and gives no unit any other rank."
-  {:evidence "test" :owner systemd/daemon-systemd :reads [systemd/render-unit] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner systemd/render-unit :reads [systemd/render-unit] :kind "guarantee" :source "judged"})

@@ -15,7 +15,7 @@
 
 (Claim blocker-questions-one-reading
   "report/blocker-questions is the one reading of the questions a :blocker or a conductor :escalate body asks, in either form and era, as a vector of parts {:id :question :context :recommendation? :options} — a :needs one as one question through blocker-parts. Every other function that shows, compares or matches such a question, in report or outside it, reads it there; only the write contract (validate-event) and the conductor's copy of an escalation's question form into its halt take :needs or :questions off the record themselves."
-  {:evidence "round" :owner report/coordinator-report :reads [report/blocker-questions] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner report/coordinator-report :reads [report/blocker-questions report/coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim blocker-asks-one-question
   "The :answer-blocker kind yields an Ask of one question per question of the owed blocker; a one-question blocker's Ask has options carrying their own gate actions, and a multi-question blocker's options carry no action, its Ask's :submit being the gate's :answer-questions action."
@@ -34,5 +34,9 @@
   {:evidence "test" :owner work/coordinator-work :reads [work/resolve-gate! work/coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim authors-told-one-question
-  "The asking briefing (resources/asking/ask.md, through guidance) tells its reader to ask each thing the person must decide as its own question — one in :needs, several in :questions, each in its parts — and never to pack several into one line; the conductor's escalation brief carries it."
-  {:evidence "round" :owner ask/report-ask :reads [ask/guidance] :kind "guarantee" :source "judged"})
+  "The asking briefing (resources/asking/ask.md, through guidance) tells its reader to ask each thing the person must decide as its own question — one in :needs, several in :questions, each in its parts — and never to pack several into one line."
+  {:evidence "round" :owner ask/guidance :reads [ask/guidance] :kind "guarantee" :source "judged"})
+
+(Claim authors-told-one-question-escalation-brief-carries
+  "The conductor's escalation brief carries the asking briefing that tells its reader to ask each thing the person must decide as its own question."
+  {:evidence "round" :owner ask/report-ask :reads [ask/guidance ask/report-ask] :kind "guarantee" :source "judged"})

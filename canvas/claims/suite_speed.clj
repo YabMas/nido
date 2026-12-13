@@ -40,7 +40,7 @@
 
 (Claim timing-seams-default-unchanged
   "launch!'s wait for its stream after the agent exits, its grace between asking the agent to stop at its budget or idle and killing its tree, and the admission lease its command runs under are each settable by a caller through a dynamic var or an option; left unset, each is what it was: a 10000ms drain, a 10000ms kill grace, and the :agent-run lease its Job was admitted on before its budget runs [budget-counts-admitted-time]."
-  {:evidence "round" :owner canvas.coordinator.agent/coordinator-agent :reads [launch!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner launch! :reads [launch!] :kind "guarantee" :source "judged"})
 
 (Claim timing-seams-default-unchanged-gate-resolve
   "ui-server's running of a gate resolve off the request thread is settable by a caller through a dynamic var or an option; left unset, it is a background future as it was."

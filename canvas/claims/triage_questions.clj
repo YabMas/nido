@@ -12,7 +12,7 @@
 
 (Claim questions-write-shape
   "The write contract for :triage accepts :questions, each a :question, a :context, an :after, one to authoring-branch-cap :directions and an optional :recommendation, which a triager gives only when it genuinely holds a view on which fix is right. It refuses a new report carrying :directions; a report with no questions writes :questions []."
-  {:evidence "test" :owner coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
 
 (Claim legacy-reads-as-one-question
   "report/triage-questions returns a report's questions in either era. A stored report with non-empty :directions is one question with no words of its own and those directions; one with none is no question. The Ask, the gate's actions, the accept, the report's markdown and the gate pane's triage record card read a report's questions only through it."
@@ -20,11 +20,11 @@
 
 (Claim blocker-parts-required
   "The write contract refuses a new :blocker whose :needs is not one line of at most 240 characters ending in '?', whose :summary is blank or the escalation headline, or which has no :after; :recommendation is optional. The refusal's message names the missing or malformed parts and says where each belongs, as the prose-options refusal does, and carries no schema dump."
-  {:evidence "test" :owner coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner validate-event :reads [validate-event] :kind "guarantee" :source "judged"})
 
 (Claim legacy-blocker-is-body-text
   "blocker-parts reads a blocker in either era as {:question :context :recommendation? :after?}: a stored blocker with :after gives its :needs as the question; one without is legacy, its question the fixed line 'This work is waiting on your answer.' and its :needs leading the context; and a :summary that only says where the blocker came from — the escalation headline, or one starting 'Raised by the workstream's conductor' — is dropped from the context."
-  {:evidence "test" :owner coordinator-report :reads [blocker-parts] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner blocker-parts :reads [blocker-parts] :kind "guarantee" :source "judged"})
 
 (Claim ask-is-typed
   "An Ask is {:kind :question :questions :answer-does} plus optional :submit, :goal and :note. :question is its one-line headline. Each question is {:question :context [strings] :options} with an optional :recommendation and :after. Each option is letter, label, summary, an optional consequence and recommended?, and an optional :action. An Ask answers in one mode: without :submit, every option carries an :action and answers by itself; with :submit, no option carries one, there is at least one option, and :submit names the gate action that sends the choices. `ask` constructs no other Ask, and none whose :action or :submit names an action the gate does not offer."
@@ -104,11 +104,11 @@
 
 (Claim skill-splits-defects
   "The triage-bug skill's report template writes :questions. It tells the agent to write one question per independent defect, each with its question, context and after and a recommendation only when it genuinely holds one; to list within a question only alternatives that exclude one another; and that a question may carry a single direction."
-  {:evidence "round" :owner coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-report :reads [validate-event coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim continue-ticket-reads-answers
   "The continue-ticket skill's stage table has a :triage-accepted row. It tells the implementing session to read the acceptance's answers and the report it cites, to proceed on every chosen direction as a decision already made, and to settle each question left open in its own design."
-  {:evidence "round" :owner coordinator-report :reads [accepted-answers] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-report :reads [accepted-answers coordinator-report] :kind "guarantee" :source "judged"})
 
 (Claim principles-say-questions
   "docs/reference/ui-principles.md §1 makes the question line the focal point by place and weight rather than by being the largest text. §2 states the type scale as four steps, the question at the titles' step. §4 says an Ask of several questions is answered in one card, a question at a time, each answer a choice within its question, with the one submitting action as the primary button."

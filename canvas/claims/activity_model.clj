@@ -23,7 +23,7 @@
 
 (Claim landing-is-a-card-not-a-question
   "`of` reads a release candidate on an activated, unpaused workstream whose Land the core does not already hold as an unspent :merge grant, on which no failure only the person clears stands and the core holds no ask, as :owed-by :person, :needs-you true in the :landing category, never :stalled and, with the core idle, not :live; where a failure or a core ask does stand, the earlier category is the one the person is needed in."
-  {:evidence "test" :owner canvas.coordinator.view.activity/view-activity :reads [of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner of :reads [of] :kind "guarantee" :source "judged"})
 
 (Claim landing-is-a-card-not-a-question-card
   "A row needed in the :landing category is carded on Needs you with Land — the grant core-resolve! gives over a :release-candidate or :published position — and with no question and no core ask, so nothing is raised in the core until the person lands; a row needed in an earlier category gets that category's card."
@@ -31,7 +31,7 @@
 
 (Claim system-error-is-a-failure-the-person-clears
   "`of` reads a failure only the person clears as needing them as a :system-error: a conductor the core stopped after it failed, whose stop is the operator ask its card offers; or a unit whose session failed to start, which nobody holds, the core does nothing on and no pause holds — carded with Retry [needs-you-list-is-the-activity], and reading needing the person, never :stalled. While the conductor is still owed the failure the core is deciding, and the person is not needed for it. A stall is the other :system-error: no failure stands, yet nothing will make the move an agent or the machine owes, and its card offers Wake."
-  {:evidence "test" :owner canvas.coordinator.view.activity/view-activity :reads [of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.coordinator.view.activity/view-activity :reads [of canvas.coordinator.view.activity/view-activity] :kind "guarantee" :source "judged"})
 
 (Claim merge-queued-is-underway-not-live
   "`of` reads a workstream in the :shipping band the core does nothing on as underway as a merge waiting its turn — :doing {:source :merge :phase :queued} — and not :live."

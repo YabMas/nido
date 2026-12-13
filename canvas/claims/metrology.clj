@@ -24,7 +24,7 @@
 
 (Claim an-agent-in-a-scope-of-its-own
   "Each headless agent launch! starts is a Job owned by its calling Job, or by the Owner the call names, recorded in the core before its process starts; its Attempt runs in an Enclosure of its own, started through platform-launch with this process as its Launcher, so its use is metered on its own Job's row rather than counted in its caller's, and its caller ending — the core cancelling the calling Job, or the Launcher exiting — ends the Enclosure and everything in it."
-  {:evidence "round" :owner agent/coordinator-agent :reads [agent/launch!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner agent/launch! :reads [agent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim metrology-measures-named-units
   "Every Point Metrology reads or stores names its unit by a unit name (a scope or service unit), \"host\", a block device or a named directory, and nothing in nido.metrology resolves a unit to a session, run or workstream; that is left to Machine, its reader, which reads a unit's owner from the Enclosure the core records under its name."
@@ -100,7 +100,7 @@
 
 (Claim units-appear-and-vanish-one-append-per-pass
   "collect! brings every pass to the store as one append! of {:kind :at :covered :points} — the pass kind (:fast, :jvm, :pg or :dirs), its time, what it covered and the points it read — where a :fast pass covers every unit directly under nido-jobs.slice and nido-sessions.slice and each of nido's service units that its walk of the cgroup tree found, the empty set included, and a walk that does not complete fails the pass, which then appends nothing."
-  {:evidence "round" :owner collector/daemon-collector :reads [collector/collect!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner collector/collect! :reads [collector/collect!] :kind "guarantee" :source "judged"})
 
 (Claim the-daemon-collects-outside-the-halt
   "The collector start! starts runs a :fast pass (host and units) every 15 seconds, :jvm every 60 seconds, :pg every 5 minutes and :dirs every hour, and downsamples after each :fast pass; a pass may fail — sample! answers it failed, or the previous pass of its kind is still running when it is due — and then nothing of it is appended and no other pass waits on it, and the halt is never a cause of a skip."

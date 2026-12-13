@@ -34,4 +34,4 @@
 
 (Claim a-person-owes-four-moves
   "On a workstream's arc from intent to landing, next-action names the moves only a person can make as :human stages — accept-triage, assert-gate, answer-blocker and land — each with one ask kind; a drain keeps the moves it owes a person, approve-recipe and close-drain."
-  {:evidence "round" :owner lane-pipeline :reads [next-action] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner next-action :reads [next-action] :kind "guarantee" :source "judged"})

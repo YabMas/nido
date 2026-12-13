@@ -21,11 +21,11 @@
 
 (Claim one-asking-source-ledger
   "guidance reads the same resources/asking/ask.md for the ledger path."
-  {:evidence "round" :owner canvas.coordinator.report.ask/report-ask :reads [guidance] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.report.ask/report-ask :reads [guidance canvas.coordinator.report.ask/report-ask] :kind "guarantee" :source "judged"})
 
 (Claim ask-md-serves-both-paths
   "The ask.md guidance names, for each part of a question (the question, its context, a recommendation, what follows, the options, several questions), the field it is written in on a ledger record and on a core ask, so the same text is correct for both authors; an addendum adds only what its path alone has."
-  {:evidence "round" :owner canvas.coordinator.report.ask/report-ask :reads [guidance] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.report.ask/report-ask :reads [guidance canvas.coordinator.report.ask/report-ask] :kind "guarantee" :source "judged"})
 
 (Claim recommendation-optional
   "decide admits an operator ask or a conductor stop without a recommendation, and requires explored."
@@ -72,5 +72,5 @@
 
 (Claim one-question-cap-ledger
   "The question cap the ledger's write contract enforces in validate-event is the cap ask.md states."
-  {:evidence "round" :owner canvas.coordinator.report/coordinator-report :reads [validate-event] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.report/coordinator-report :reads [validate-event canvas.coordinator.report/coordinator-report] :kind "guarantee" :source "judged"})
 

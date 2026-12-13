@@ -24,7 +24,7 @@
 
 (Claim review-apply-fires-once-on-frozen-decisions-fire-key-atomic
   "fire! queues a keyed envelope and takes its key in one atomic write that the drain never undoes, and a fire whose key is taken queues nothing: a stop after queueing leaves the key taken and the retry queues nothing, a stop before it leaves the key free and the retry queues the one envelope."
-  {:evidence "round" :owner canvas.coordinator.control/coordinator-control :reads [fire!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.control/coordinator-control :reads [fire! canvas.coordinator.control/coordinator-control] :kind "guarantee" :source "judged"})
 
 (Claim triggers-fire-through-control
   "Every envelope the Operations surface queues, handle-request queues through coordinator-control's fire! — calling it for the review-queue page's run lever, and handing it to begin-review-apply! to call under the plan's lock for its apply lever — and never through an envelope coordinator-work builds."
@@ -51,8 +51,12 @@
   {:evidence "round" :owner canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly :reads [canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim person-groomings-stay-human
-  "The review-queue nightly source decides and freezes only plan runs it fired itself; a plan run it did not fire it never decides or freezes, so that run is decided and applied only through the review-queue page's levers."
-  {:evidence "round" :owner canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly :reads [poll-once!] :kind "guarantee" :source "judged"})
+  "The review-queue nightly source decides and freezes only plan runs it fired itself; a plan run it did not fire it never decides or freezes."
+  {:evidence "round" :owner poll-once! :reads [poll-once!] :kind "guarantee" :source "judged"})
+
+(Claim person-groomings-stay-human-page-levers
+  "A plan run the review-queue nightly source did not fire is decided and applied only through the review-queue page's levers."
+  {:evidence "round" :owner canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly :reads [poll-once! canvas.coordinator.source.review-queue-nightly/source-review-queue-nightly] :kind "guarantee" :source "judged"})
 
 (Claim groomings-logged-with-decider
   "review-queues gives each project a log of its 14 newest plan runs, newest first, each with when it started, whether :nightly or :person decided it once frozen — :person when the freeze names no decider — its stage, and how many of its writes the apply run recorded :applied, :failed and :skipped."

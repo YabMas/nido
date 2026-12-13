@@ -30,7 +30,7 @@
 
 (Claim a-run-that-will-not-end-reads-stuck-surface
   "A workstream whose core activity is :stuck, or whose open ask carries a stuck run, reads as stalled and stuck, never live."
-  {:evidence "test" :owner view-activity :reads [canvas.coordinator.view.activity/of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.coordinator.view.activity/of :reads [canvas.coordinator.view.activity/of] :kind "guarantee" :source "judged"})
 
 (Claim a-run-that-will-not-end-reads-stuck-board-row
   "A board row of a stuck workstream carries the stuck mark, titled that its process will not exit, beside the needs-you dot when an ask is open."

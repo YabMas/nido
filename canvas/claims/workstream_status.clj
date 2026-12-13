@@ -22,7 +22,7 @@
 
 (Claim owed-by-from-mode
   "Owed-by is read off the mode of the next move status names, the action of's answer carries as :next, and off nothing else: :person when that move runs in :human mode — :published among the positions owing one, whose next move is landing — :machine for :mechanical, :agent for :authoring or :working-copy, :nobody when the position is terminal and no move is owed."
-  {:evidence "round" :owner lane-pipeline :reads [status] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner status :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim answers-are-recorded
   "An open workstream holding any blocker that no answer entry names is placed at :blocked, ahead of open findings and every arc position, and only closure outranks it; the question it waits on is the newest such blocker. Each blocker is cleared by an answer entry naming its seq and by nothing else: not a later entry of any kind, and not an answer naming another blocker — so answering a newer halt leaves an older unanswered one still holding the workstream at :blocked."
@@ -38,7 +38,7 @@
 
 (Claim notion-edits-are-entries-status-reads-no-cache
   "status reads no Notion cache."
-  {:evidence "round" :owner lane-pipeline :reads [status] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner status :reads [status] :kind "guarantee" :source "judged"})
 
 (Claim layers-are-entries
   ":implementing is a trail position, placed where the fold places the trail: every clause ahead of the trail outranks it — closure, open findings, an unanswered blocker, a retraction, an invalidated design, a superseded goal — exactly as each outranks every other arc position. Beneath those, a workstream whose current design still stands and was approved or cleared, and has layer entries recorded since its newest phase gate with no implementation, review or draft-PR entry under it recorded since that gate, is at :implementing, owing :implement in :working-copy mode. A layer under a design not yet approved or cleared places nothing, and once any of those records exists in the phase, layer entries move nothing until the next gate. The position carries progress: done is the number of distinct layer identities — a seat with an index, or an index naming no seat — among all the layer entries citing that design, in any phase, and planned the sum, over each seat and over the layers naming none, of the count the earliest of its entries names; so recording a finished layer twice changes nothing, and two seats' layers at one index are two layers."
@@ -69,12 +69,16 @@
   {:evidence "round" :owner lane-pipeline :reads [of intake-kind] :kind "guarantee" :source "judged"})
 
 (Claim issue-is-an-intake-entry-minted
-  "A workstream raised from a GitHub issue holds an :issue entry naming the issue, which on-assignment! appends as it mints the workstream (and the backfill appends for one minted before :issue was recorded)."
-  {:evidence "round" :owner canvas.coordinator.lane.github-issue-intake/lane-github-issue-intake :reads [on-assignment!] :kind "guarantee" :source "judged"})
+  "A workstream raised from a GitHub issue holds an :issue entry naming the issue, which on-assignment! appends as it mints the workstream."
+  {:evidence "round" :owner on-assignment! :reads [on-assignment!] :kind "guarantee" :source "judged"})
+
+(Claim issue-is-an-intake-entry-minted-backfill
+  "For a workstream raised from a GitHub issue minted before :issue was recorded, the backfill appends the :issue entry naming the issue."
+  {:evidence "round" :owner canvas.coordinator.lane.github-issue-intake/lane-github-issue-intake :reads [on-assignment! canvas.coordinator.lane.github-issue-intake/lane-github-issue-intake] :kind "guarantee" :source "judged"})
 
 (Claim issue-is-an-intake-entry-registered
   ":issue is a registered ledger entry kind."
-  {:evidence "round" :owner coordinator-report :reads [canvas.coordinator.report/EntryKind] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.report/EntryKind :reads [canvas.coordinator.report/EntryKind] :kind "guarantee" :source "judged"})
 
 (Claim control-reads-runs
   "The coordinator's control decisions — the trigger budget, resume's precondition, the review sweep, the driver's park — read run records and status, never a session phase."

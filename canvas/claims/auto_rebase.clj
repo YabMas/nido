@@ -21,8 +21,12 @@
   {:evidence "round" :owner smain/source-main :reads [smain/source-main] :kind "guarantee" :source "judged"})
 
 (Claim every-open-workstream-noted
-  "On a main-moved event, lane-rebase sends :note-main-moved, keyed by the event and the workstream, to every core workstream that is open and has an open unit in that project, naming the units whose working copy already holds the commit (asked of session-change's holds?), and reaches the core only through functions boot-intake hands it."
-  {:evidence "round" :owner lrebase/lane-rebase :reads [lrebase/on-main-moved!] :kind "guarantee" :source "judged"})
+  "On a main-moved event, lane-rebase sends :note-main-moved, keyed by the event and the workstream, to every core workstream that is open and has an open unit in that project, naming the units whose working copy already holds the commit (asked of session-change's holds?)."
+  {:evidence "round" :owner lrebase/on-main-moved! :reads [lrebase/on-main-moved!] :kind "guarantee" :source "judged"})
+
+(Claim every-open-workstream-noted-core-only-through-boot-intake
+  "lane-rebase reaches the core only through functions boot-intake hands it."
+  {:evidence "round" :owner lrebase/lane-rebase :reads [lrebase/on-main-moved! lrebase/lane-rebase] :kind "guarantee" :source "judged"})
 
 (Claim every-open-workstream-noted-dispatch
   "dispatch! hands each main-moved event to lane-rebase until a run of it returns, under the keyed write of [consumers-get-core-fns-injected]."
