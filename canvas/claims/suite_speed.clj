@@ -16,19 +16,19 @@
 
 (Claim suite-runs-concurrently
   "One `bb nido:test` runs its JVM suite while its bb shards run, not after them, and each bb shard is a bb process of its own; every bb test namespace the run selects is run exactly once, in exactly one shard, and no shard runs a namespace the run did not select."
-  {:evidence "round" :owner nido-test :reads [run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner run :reads [run] :kind "guarantee" :source "judged"})
 
 (Claim shard-plan-longest-first
   "shard-plan weighs each namespace by its recorded time, or, with none, by the median of the recorded times of the others, or by 1 when no namespace has a recorded time; it places the namespaces in descending order of weight, ties broken by namespace name, each onto the shard whose total weight is then least, ties to the lowest-numbered such shard; it answers no more shards than namespaces and no empty shard, so the same namespaces, timings and shard count always give the same plan."
-  {:evidence "test" :owner nido-test :reads [shard-plan] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner shard-plan :reads [shard-plan] :kind "guarantee" :source "judged"})
 
 (Claim timings-recorded
   "Each bb shard records the wall time of every namespace it ran, and once a run's shards have exited the runner writes them to the timings file in the caller's nido home, replacing the times of the namespaces this run ran and keeping every other namespace's; the next run's plan reads that file, and a run with no file plans from no recorded times."
-  {:evidence "round" :owner nido-test :reads [run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner run :reads [run] :kind "guarantee" :source "judged"})
 
 (Claim suite-report-whole
   "A run's output holds each child's output whole and in one piece — no line of one child's interleaved with another's — followed by one summary of the tests, assertions, failures and errors summed over every child, the run's wall time, and each child's."
-  {:evidence "round" :owner nido-test :reads [run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner run :reads [run] :kind "guarantee" :source "judged"})
 
 (Claim facet-invariants-intact
   "nido.coordinator.view.activity-test/the-facets-cannot-disagree applies `of` to every observation of the same cartesian product as before (51,840 observations) and checks every one of its seventeen invariants against every one of them; Activity and Observation are validated by validators compiled once; a violated invariant fails the test naming that invariant and printing at least one violating observation with its activity, and no message is built for an observation that violates nothing."
@@ -60,11 +60,11 @@
 
 (Claim suite-green
   "A full `bb nido:test` over the change exits 0."
-  {:evidence "round" :owner nido-test :reads [run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-test :reads [run nido-test] :kind "guarantee" :source "judged"})
 
 (Claim suite-under-two-minutes
   "A full `bb nido:test` over the change, on the 14-core host where the 425s baseline was measured on 2026-12-03 (bb suite 391s, then JVM suite 34s), takes under 120s of wall time, and the wall time its summary reports is stated against that baseline in the message of the commit that lands the sharded runner."
-  {:evidence "round" :owner nido-test :reads [run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-test :reads [run nido-test] :kind "guarantee" :source "judged"})
 
 (Claim await-answer-on-time
   "nido.acp.client/await-answer given a timeout, a promise that gets no answer and a held? that answers false returns ::timeout no sooner than its timeout and at most 100ms after it — given 200ms, by 300ms."
@@ -72,7 +72,7 @@
 
 (Claim home-refusal-cases-tested
   "tasks.nido-test-test/home-refusal checks that home-refusal refuses a blank expected home, a home other than the expected one, the real ~/.nido and a home without the marker, and accepts the marked home made for the run, including when the expected home names it through /tmp and the home through /private/tmp."
-  {:evidence "test" :owner nido-test :reads [home-refusal] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner home-refusal :reads [home-refusal] :kind "guarantee" :source "judged"})
 
 (Claim every-test-still-runs
   "Every deftest of the suite as it stood on 2026-12-03 still exists and runs in a full `bb nido:test`, and every case and check it made is still made, no weaker; a test may gain cases or checks. The facet test's per-observation checks are gathered as facet-invariants-intact says, and a test moved to another namespace keeps its name."

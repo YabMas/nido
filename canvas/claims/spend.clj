@@ -59,7 +59,7 @@
 
 (Claim loop-launches-recorded-loop-hands-it
   "Every agent launch a review loop makes — a reviewer's through run-reviewer!, and every one-shot launch the loop's stages make directly, an amender's, a warden's, a fixer's and a verdict's among them — is handed to coordinator-agent's launch! as the loop launch it is: its loop, round and review role from the loop that makes it, and which attempt it is from the launcher that makes that attempt, run-reviewer! for each it makes; a launch no loop makes, the review probe's among them, is handed none."
-  {:evidence "round" :owner passes/review-launch :reads [passes/run-reviewer!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner passes/review-launch :reads [passes/run-reviewer! passes/review-launch] :kind "guarantee" :source "judged"})
 
 (Claim loop-launches-recorded-role-off-row
   "owner-of reads a loop launch's role off its AccountingRow alone."
@@ -95,7 +95,7 @@
 
 (Claim one-spend-model-two-readers
   "bb nido:spend:show renders the SpendModel view-spend's model answers and computes no figure of its own."
-  {:evidence "round" :owner cmd/nido-spend-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner cmd/nido-spend-cmd :reads [cmd/show-cmd cmd/nido-spend-cmd] :kind "guarantee" :source "judged"})
 
 (Claim one-spend-model-two-readers-page
   "The dashboard's Spend page renders the SpendModel view-spend's model answers, computed at most once a minute off the request path, and computes no figure of its own."
@@ -107,7 +107,7 @@
 
 (Claim spend-reconciled-live
   "After the landing, for one Claude Code conversation that ran on this machine as a core turn or a person's session, and for one Claude review judge's conversation a loop launched after the landing, the input, output, cache-read and cache-write totals bb nido:spend:show prints equal the sums of the usage of each transcript's distinct message ids."
-  {:evidence "round" :owner cmd/nido-spend-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner cmd/nido-spend-cmd :reads [cmd/show-cmd cmd/nido-spend-cmd] :kind "guarantee" :source "judged"})
 
 (Claim gather-answers-parsed-input
   "gather answers a SpendInput: every row it read, parsed, and every source it could not read or parse listed in :unreadable with its source and why. model takes a SpendInput and nothing else, and reads no source itself."

@@ -49,7 +49,7 @@
 
 (Claim full-run-sized-for-machine
   "Unless :shards says otherwise, a full nido suite run, which holds the slot, splits its bb suite across processors − 1 shards (one processor left to the JVM suite), and a narrowed run, which does not, across min(10, processors − 2); neither ever more shards than namespaces nor fewer than one."
-  {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim suite-children-isolated-from-slot
   "Every child a nido suite run starts runs in the whole environment platform-test-slot's isolated-env answers for it, so nothing a test runs — a suite, a hold, a wait — reaches the machine's slot or the run's own hold."
@@ -61,7 +61,7 @@
 
 (Claim test-gate-env-unchanged
   "This change leaves test-gate-env — the admission gate directory and declared reading the runner gives each suite child — as it is; the slot reaches each child through isolated-env beside it, never through test-gate-env."
-  {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run nido-test/nido-test] :kind "guarantee" :source "judged"})
 
 (Claim test-verb-dispatch
   "`bb nido:test` does exactly one of six things, in order: in a suite child, run its shard; given `--`, run the argv after it holding the slot, with hold-env's environment added to its own, and exit with its exit code; given :only or :namespaces, run that narrowed selection of nido's own suite of the loaded tree without the slot; given :suite :own, run nido's own full suite of the loaded tree holding the slot; run from a session worktree or session home of any project, nido's own included, run that session's project's :test-command for that session holding the slot, with hold-env's environment added to its own — an argv as a process in the session's worktree, a project-command by run-command-in-session! for that session, with its declared :checkout and with hold-env's environment handed to it to add — refusing by name, with exit 2 and running nothing, when the project declares none or test-command answers an error; otherwise, outside every session, run nido's own full suite of the loaded tree holding the slot. Whether a hold is live decides only whether the run waits, never which of these it does."

@@ -35,8 +35,12 @@
   {:evidence "round" :owner lane-github-merge :reads [canvas.coordinator.lane.github/on-queue-step! canvas.coordinator.lane.github/landing-prs] :kind "guarantee" :source "judged"})
 
 (Claim landing-steps-observed-pr-land
-  "For a landing that names a PR, pr-land* records :submitted (land! answered ok, with :via and the PR); for a :push-main landing it records no :submitted, since bb nido:land records the :merged itself; for every procedure it records :refused when the landing refuses [refusal-recorded-for-every-procedure]; and the person's Try again, or their Land, at a refused landing records :renewed [person-sees-the-refusal] — each :landing entry one fact observed at a moment by whoever observed it."
-  {:evidence "round" :owner nido-workstream :reads [canvas.tasks.nido-workstream/pr-land*] :kind "guarantee" :source "judged"})
+  "For a landing that names a PR, pr-land* records :submitted (land! answered ok, with :via and the PR); for a :push-main landing it records no :submitted, since bb nido:land records the :merged itself; for every procedure it records :refused when the landing refuses [refusal-recorded-for-every-procedure]."
+  {:evidence "round" :owner canvas.tasks.nido-workstream/pr-land* :reads [canvas.tasks.nido-workstream/pr-land*] :kind "guarantee" :source "judged"})
+
+(Claim landing-steps-observed-pr-land-renewed-and-each-entry-one-fact
+  "The person's Try again, or their Land, at a refused landing records :renewed [person-sees-the-refusal] — each :landing entry one fact observed at a moment by whoever observed it."
+  {:evidence "round" :owner nido-workstream :reads [canvas.tasks.nido-workstream/pr-land* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim landing-steps-observed-poller
   "The :github source's poller reads merge-queue timelines, each whole, on every pass and before it lists merges, of the PRs named by the landings reading the intake host hands it and of each PR whose steps it holds — one whose timeline it could not read, or for one of whose steps deliver! answered :failed; it keeps the PRs it holds in its persisted state and reads each one's queue on every pass, whether or not the reading still names it, until a pass reads its timeline and no step of it answers :failed, so a merge in another repository that closes the workstream ends the reading of no held PR's queue; it reads neither the core nor the ledger for it, reads the queue of no PR the reading has never named, and delivers each add to and removal from the queue as one merge-queue-step event whose identity is GitHub's id for that step, a removal carrying the reason GitHub gives."
@@ -68,4 +72,4 @@
 
 (Claim landing-touches-no-notion-pr-land
   "Recording and showing a landing through pr-land* writes nothing outside nido's ledger and sends nothing to Notion."
-  {:evidence "round" :owner nido-workstream :reads [canvas.tasks.nido-workstream/pr-land*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.tasks.nido-workstream/pr-land* :reads [canvas.tasks.nido-workstream/pr-land*] :kind "guarantee" :source "judged"})

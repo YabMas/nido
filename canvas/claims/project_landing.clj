@@ -23,7 +23,7 @@
 
 (Claim one-place-chooses-the-procedure-pr-land
   "pr-land* lands only through lane-landing's land!, after the own-PR check where names-pr? answers true."
-  {:evidence "test" :owner canvas.tasks.nido-workstream/nido-workstream :reads [pr-land*] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim land-gate-grants-never-ships
   "The gate's own Land control — the one a :landing card offers, apart from any ask — is offered only while the workstream's activity names :landing [landing-is-a-card-not-a-question], at position :release-candidate or :published, and never at :slice-cleared, whose slice lands by its drain. It does one thing: it sends the person's grant of :merge as one keyed core command through core-api [person-acts-by-command]. It appends no ledger entry, lands nothing itself and enqueues no :ship envelope, so a click on it writes no :ship-submitted and creates no merge run. An open ask's Land is that ask's option, not this control [land-answers-the-escalation]."

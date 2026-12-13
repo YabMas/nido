@@ -23,7 +23,7 @@
 
 (Claim send-back-is-a-record-only-from-landing-rungs
   "send-back* appends a :sent-back only while the workstream is placed :release-candidate, :published, :land-granted or :landing-refused; at any other position it refuses, naming the position, and appends nothing."
-  {:evidence "round" :owner nido-workstream/nido-workstream :reads [nido-workstream/send-back*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-workstream/send-back* :reads [nido-workstream/send-back*] :kind "guarantee" :source "judged"})
 
 (Claim send-back-withdraws-the-asks
   "An accepted :send-back command, whose commit also appends the :sent-back [send-back-is-a-record], closes each operator ask it names as :withdrawn with a reason naming the send-back and leaves every ask it does not name as it stands; it is refused whole, changing nothing, when a named ask is not open or is a :conductor-stopped ask, or when the ledger has moved since its verb read it."
@@ -39,7 +39,7 @@
 
 (Claim send-back-withdraws-the-asks-verb-hands-asks
   "send-back* hands the core the asks the conductor named in one :send-back command; when the core refuses it, send-back* exits non-zero naming the refusal, and a send-back refused at its position check sends no command."
-  {:evidence "round" :owner nido-workstream/nido-workstream :reads [nido-workstream/send-back*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-workstream/send-back* :reads [nido-workstream/send-back*] :kind "guarantee" :source "judged"})
 
 (Claim the-conductor-decides-and-records
   "The conductor that hears the person's word decides whether it sends the work back, and records that through its send_back tool before it directs any unit to the rework. Every brief says so, among its rules beside the rule never to ask the person whether to land, for a workstream at :release-candidate, :published or :land-granted, and says that a word which only asks a question or says to land sends nothing back. tell* and person-says! still append nothing to the ledger."

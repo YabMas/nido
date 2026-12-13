@@ -64,8 +64,12 @@
   {:evidence "round" :owner record-workstream :reads [record-workstream canvas.coordinator.record.workstream/LedgerEntry] :kind "guarantee" :source "judged"})
 
 (Claim one-coordination-writer-review-stops
-  "A review verb that stops for a person ends its run with the question for its turn to ask, and the :blocker it records is a work record nothing decides what runs from; its next round hears the person's :blocker-answered as the person's reply."
-  {:evidence "round" :owner review-loop :reads [canvas.review.core/run-loop] :kind "guarantee" :source "judged"})
+  "A review verb that stops for a person ends its run with the question for its turn to ask and records a :blocker; its next round hears the person's :blocker-answered as the person's reply."
+  {:evidence "round" :owner canvas.review.core/run-loop :reads [canvas.review.core/run-loop] :kind "guarantee" :source "judged"})
+
+(Claim one-coordination-writer-review-stops-blocker-is-a-work-record
+  "The :blocker a review verb that stops for a person records is a work record nothing decides what runs from."
+  {:evidence "round" :owner review-loop :reads [canvas.review.core/run-loop review-loop] :kind "guarantee" :source "judged"})
 
 (Claim old-loops-gone
   "The old coordinator's pickup, drive, conduct, conductor, seat and tick loops, its claude --bg substrate and its restart and reconcile passes are deleted from the tree, and nothing launches an agent for coordination except core-turn's executors."

@@ -31,7 +31,7 @@
 
 (Claim one-rendering-of-an-owed-amendment-entry-refusal
   "The entry task prints, after appending an intent, what that intent's unit owes and, printing a refusal of a record over a replaced goal, what the refused unit owes, both in attach's wording and no advice text of its own; for a refusal it asks amendment-owed for the unit of the replaced goal the refusal carries rather than reading the next action, so the first refusal a stale baseline or design meets names that unit's whole chain whatever holds the position."
-  {:evidence "test" :owner nido-workstream :reads [canvas.tasks.nido-workstream/entry-add*] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner nido-workstream :reads [canvas.tasks.nido-workstream/entry-add* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim goal-amendment-reseats-nothing
   "Every workstream on disk when this lands keeps the position it had before, and the stage and mode its next action fires: nothing in standing or the pipeline's position reads :independent, :owed only rides beside the stage, and the new refusal acts only on an append, and no ledger on disk carries a :beside, so trading it for :independent reads nothing differently and a ledger already holding several root intents reads exactly as it did."

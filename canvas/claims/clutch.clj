@@ -95,15 +95,19 @@
 
 (Claim landing-upgrades-the-mothership
   "nido:land lands only from the mothership, or from the legacy home on a machine not yet adopted: gate! refuses in any other clutch."
-  {:evidence "round" :owner t-land/nido-land :reads [t-land/gate!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner t-land/gate! :reads [t-land/gate!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-discharge
   "discharge-claim!, which pushes nido's main for nido:improvement:discharge, refuses in any clutch other than the mothership, or the legacy home on a machine not yet adopted, and upgrades no clutch's services."
   {:evidence "round" :owner work/coordinator-work :reads [work/discharge-claim!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-services
-  "nido:land's restart-daemon! upgrades the mothership's services alone, from the checkout the mothership's projects registry names as the nido project's :directory, so any other clutch takes a new release only when its own nido:core:upgrade is run."
-  {:evidence "round" :owner t-land/nido-land :reads [t-land/restart-daemon!] :kind "guarantee" :source "judged"})
+  "nido:land's restart-daemon! upgrades the mothership's services alone, from the checkout the mothership's projects registry names as the nido project's :directory."
+  {:evidence "round" :owner t-land/restart-daemon! :reads [t-land/restart-daemon!] :kind "guarantee" :source "judged"})
+
+(Claim landing-upgrades-the-mothership-services-other-clutches-upgrade-themselves
+  "Any clutch other than the mothership takes a new release only when its own nido:core:upgrade is run."
+  {:evidence "round" :owner t-land/nido-land :reads [t-land/restart-daemon! t-land/nido-land] :kind "guarantee" :source "judged"})
 
 (Claim clutch-owns-its-sources
   "clutches.edn names one owner clutch for each Slack source — a channel poll, or the Socket Mode reaction intake of one Slack app: claim-source! makes a source the current clutch's and refuses one another clutch owns, and a source changes owner only by a split, whose register! hands the moved projects' sources to the clutch it registers."
@@ -155,7 +159,7 @@
 
 (Claim daily-report-sweep-at-mothership-analysis-in-every-clutch
   "Review-loop analysis is part of every clutch: review-analysis fires each finished loop's analysis at a :review-analysis trigger of the analyze-review-loop skill — in the mothership the nido project's own, and in any other clutch the reviewed project's, which the intake host's built-in triggers supply."
-  {:evidence "round" :owner review/review-analysis :reads [review/enqueue!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner review/review-analysis :reads [review/enqueue! review/review-analysis] :kind "guarantee" :source "judged"})
 
 (Claim daily-report-sweep-at-mothership-recorded-at-mothership
   "In the mothership a built-in trigger of the nido project on the phonehome source routes each received daily report to a run of the record-daily-report skill, which records every analysis it carries as a :review-analysis record of its own, so the improvement sweep plans over its own analyses and every one received as the nido project's proposals."
@@ -175,19 +179,19 @@
 
 (Claim one-mothership-adopt-registers-nido
   "adopt, which makes a machine's first clutch, registers the nido project in it: from the legacy home's registry, refusing a legacy home whose registry lacks it, or, on a machine with no legacy home, at the checkout adopt runs in."
-  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/adopt] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner t-clutch/adopt :reads [t-clutch/adopt] :kind "guarantee" :source "judged"})
 
 (Claim one-mothership-split-refuses
   "split refuses on a machine not yet adopted, naming nido:clutch:adopt, and refuses a group holding the nido project."
-  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/split] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner t-clutch/split :reads [t-clutch/split] :kind "guarantee" :source "judged"})
 
 (Claim adopt-makes-the-mothership
   "nido:clutch:adopt turns the legacy ~/.nido into the mothership, handing each thing another module keeps to that module. It refuses while any session, turn or shared cluster runs. Acting for the legacy home, it stops and removes the services under today's names with the supervisor's uninstall!. It removes every checkout a repository records under the home as a workspace or worktree, whatever made it, together with that record — a runtime's checkout through session-checkout's remove!, any other jj workspace through review-tree's remove-reading!, a git worktree deleted and pruned — a runtime's being made again at its session's next start. It removes each generated session home under sessions/, which session:up writes again at the session's next start and whose hooks name the clutch they were made in, so a moved one would act for the wrong clutch. It moves every other file of the home to ~/.nido-mothership, a directory under projects/ whose project the legacy registry does not register, brian-next's today, to the mothership's archive/projects/ rather than its projects/. register! then writes clutches.edn naming the mothership with its band and, in the same write, as the owner of every Slack source the legacy home's triggers declare. In a child whose NIDO_HOME is ~/.nido-mothership, platform-secrets' adopt-legacy-secrets! moves each credential the legacy home stored in the Keychain to the item named for the mothership, and nido:core:install installs the services under derived names, which then serve."
-  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/adopt] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner t-clutch/adopt :reads [t-clutch/adopt] :kind "guarantee" :source "judged"})
 
 (Claim split-conserves-workstreams
   "nido:clutch:split moves a named group of projects out of a clutch into a new one with a band of its own: everything the source home keeps for those projects goes to the new clutch's home, but for four things. Every checkout the moved projects' repositories record under the source home as a workspace or worktree, whatever made it, is removed together with that record — a runtime's checkout through session-checkout's remove!, any other jj workspace through review-tree's remove-reading!, a git worktree deleted and pruned — a runtime's being made again at its session's next start; and a kept start failure a recovery already settled stays in the source home as its history, kept settled there by start-failures' keep-settled! before anything moves, so its settlement no longer rests on the recovery runs and journals the split moves. Each generated session home of a moved project under sessions/ is removed, not moved, because session:up writes it again at the session's next start and its hooks name the clutch it was made in. The home's probes/ stays in the source clutch whole, because a probe plan may sample several projects. It refuses while either clutch's services or any of those projects' sessions, turns or clusters run, and when a project it leaves behind shares a Slack source with them [clutch-owns-its-sources]. A file or directory kept for those projects alone it moves whole; a row of a file or store other projects share it moves through the module that keeps it, which removes it in split's own process and adds it in a child whose NIDO_HOME is the new clutch's home, but for the core store's rows — workstreams, runs and journals — which core-store's move-workstreams! moves between the two stores. register! registers the new clutch and, in the same write, hands it every Slack source the moved projects' triggers declare, and each credential those triggers read, as read-secret answers it, is stored with store-secret! in that child. A trigger stopped after repeated failures stays stopped in the new clutch. Afterwards every workstream of the group is in the new clutch's store and no other, every other workstream stays where it was, and both clutches start and serve."
-  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/split] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner t-clutch/split :reads [t-clutch/split] :kind "guarantee" :source "judged"})
 
 (Claim across-clutches-by-owner
   "No operation reads or writes what another clutch keeps, but for five that each reach past their own clutch to one thing: register! and claim-source! to the machine directory's list, platform-phonehome's send! to the message it leaves in its destination's home, platform-secrets' adopt-legacy-secrets! to the legacy home's Keychain items, and core-store's move-workstreams! to the two core stores split gives it."
@@ -211,11 +215,15 @@
 
 (Claim person-requested-defect
   "A person can phone a nido defect home without a recovery: nido:phonehome :kind defect run in no turn the core runs — from the operator chat or the person's own shell — with the person's words under :asked and a body, both non-blank, hands one :defect to platform-phonehome's send!, its body led by a header saying it was reported at the person's request, quoting their words and naming the origin clutch and the release it runs (or that it runs none), then the body as given, under an id derived from the origin clutch, the words and the body, so the same report sent twice is one message. It writes no record and holds no cause: no failed session is kept from restoring and no recovery is kept from firing by it, and the verb's success line names the message id and says it is the person's report, attached to no run. Missing or blank :asked or body is refused with exit 1 before anything is sent."
-  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/phonehome-cmd] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner t-clutch/phonehome-cmd :reads [t-clutch/phonehome-cmd] :kind "guarantee" :source "judged"})
 
 (Claim turn-sends-only-a-recoverys-defect
-  "No turn the core runs sends a :defect other than a recovery's while its process keeps the environment the core gave it: in a process whose environment names a core turn, nido:phonehome :kind defect goes only to lane-restore's phone-home!, which acts for the recovery run that turn runs in, and in a turn that names no run — a conductor's or a unit's — it is refused with exit 1, before anything is recorded or sent, saying a turn phones home only a recovery's defect and telling the agent to raise the defect to the person, who reports it with their words under :asked from outside every turn; :asked is refused in every such process, so a turn's agent cannot pass its own report off as a person's by the verb's front door. A process whose NIDO_CORE_* variables were removed — by a launcher between, or by an agent that drops them on purpose — is read as no turn: that is the guard's stated limit, the trust the writable phonehome spool already extends to every turn."
-  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/phonehome-cmd] :kind "guarantee" :source "judged"})
+  "In a process whose environment names a core turn, nido:phonehome :kind defect goes only to lane-restore's phone-home!, which acts for the recovery run that turn runs in, and in a turn that names no run — a conductor's or a unit's — it is refused with exit 1, before anything is recorded or sent, saying a turn phones home only a recovery's defect and telling the agent to raise the defect to the person, who reports it with their words under :asked from outside every turn; :asked is refused in every such process. A process whose NIDO_CORE_* variables were removed — by a launcher between, or by an agent that drops them on purpose — is read as no turn."
+  {:evidence "round" :owner t-clutch/phonehome-cmd :reads [t-clutch/phonehome-cmd] :kind "guarantee" :source "judged"})
+
+(Claim turn-sends-only-a-recoverys-defect-no-turn-sends-another-defect
+  "No turn the core runs sends a :defect other than a recovery's while its process keeps the environment the core gave it, so a turn's agent cannot pass its own report off as a person's by the verb's front door. A process whose NIDO_CORE_* variables were removed is that guard's stated limit, the trust the writable phonehome spool already extends to every turn."
+  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/phonehome-cmd t-clutch/nido-clutch] :kind "guarantee" :source "judged"})
 
 (Claim operator-acts-on-the-persons-ask
   "The operator is told to take an action that changes something or posts outside only when the person asked for it, to propose and wait when it is its own idea, and never to change nido's code; phoning a nido defect home is such an action, so it runs nido:phonehome :kind defect only when the person asked it to report the defect, passing the person's words under :asked and a body a fix-nido-defect session can act on cold, and a defect it notices itself it names and offers to report, sending nothing until the person asks."
@@ -231,4 +239,4 @@
 
 (Claim phonehome-verb-describes-and-tests-the-persons-path
   "The bb nido:phonehome task's :doc, phonehome-cmd's docstring and CLAUDE.md — its paragraph on failed starts recovering themselves and its Clutches paragraph on phonehome — describe the person-requested path — a :defect run in no core turn, with the person's words under :asked — beside a recovery's, so none presents the verb as a recovery's alone. bb nido:test runs tests of the verb's four behaviours: a person's report handed off once under its header, a missing or blank :asked or body refused with nothing sent, a turn that names no run refused with nothing sent, and a recovery run's turn going to phone-home! with :asked refused there; those tests pass, and bb nido:design:check and bb nido:land:check pass on the landing."
-  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/phonehome-cmd] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner t-clutch/nido-clutch :reads [t-clutch/phonehome-cmd t-clutch/nido-clutch] :kind "guarantee" :source "judged"})

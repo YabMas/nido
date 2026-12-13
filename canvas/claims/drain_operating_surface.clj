@@ -101,7 +101,7 @@
 
 (Claim proposal-rejected-with-a-reason-gate-refuses
   "The commit gate refuses lane-drain's reject! from the coordinator's and every slice's turns, as it refuses approve."
-  {:evidence "round" :owner nido-commit-gate :reads [canvas.tasks.nido-commit-gate/refusal] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.tasks.nido-commit-gate/refusal :reads [canvas.tasks.nido-commit-gate/refusal] :kind "guarantee" :source "judged"})
 
 (Claim proposal-rejected-with-a-reason-from-page
   "drain-act! carries a recipe proposal's rejection, with its reason, from the drain page to lane-drain's reject!."

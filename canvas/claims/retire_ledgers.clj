@@ -30,7 +30,7 @@
 
 (Claim no-analysis-position-payload
   "An analysis fire's payload names no :adapter."
-  {:evidence "round" :owner canvas.review.core/review-analysis :reads [payload] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner payload :reads [payload] :kind "guarantee" :source "judged"})
 
 (Claim no-legacy-reader
   "core-domain decides no :import-ledger command, and its fold does not read the imported mark the :workstream-created events committed by the retired import keep."

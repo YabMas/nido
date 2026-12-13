@@ -15,7 +15,7 @@
 
 (Claim a-relay-carries-images-by-digest
   "A relay names images by the digests its message's references gave the agent; tell copies each from the side chat's image store into the core's before it sends anything, and refuses, sending nothing, when the side chat keeps no image by a digest or the relay names images with no words."
-  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [tell*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner tell* :reads [tell*] :kind "guarantee" :source "judged"})
 
 (Claim a-relay-carries-images-by-digest-post
   "person-says! posts a relay's images to the conductor's chat on a message carrying its words, also when those words answer the ask awaiting the person, and that chat message names at most four images, each by its digest alone, so no event carries image bytes."

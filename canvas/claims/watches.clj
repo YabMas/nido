@@ -53,7 +53,7 @@
 
 (Claim verb-sets-watch
   "A nido verb sets, lists and withdraws watches on the workstream resolved from cwd or named, through the same core commands the conductor's tools send, so a unit's process or a person sets a watch as the conductor does."
-  {:evidence "round" :owner nido-workstream :reads [watch*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-workstream :reads [watch* nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim retry-sets-watch
   ":retry-provision yields, with the retry, a watch set by the core on that unit's session being ready — unless a readiness watch on that session is already open, whoever set it, in which case it sets none and the open one stays ([conductor-watch-replaces-core-watch]) — so whoever retried it, the conductor is woken once when the session comes up; a session's failure is already heard as :session-failed. A :retry-provision whose watch would be a ninth is refused, as any ninth watch is ([watch-is-core-state])."

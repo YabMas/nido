@@ -27,7 +27,7 @@
 
 (Claim drain-mode-is-the-persons-gate-refuses
   "The commit gate refuses the verb that sets a drain's mode from any turn the core runs."
-  {:evidence "round" :owner canvas.tasks.nido-commit-gate/nido-commit-gate :reads [refusal] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
 (Claim trust-is-of-a-recipe-version
   "Approving a new recipe version makes an autonomous drain supervised with no entry written, because its grant cites an older version; autonomy then reads as lapsed from that version. A pending proposal leaves the mode as it was."

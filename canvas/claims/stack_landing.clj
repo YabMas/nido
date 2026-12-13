@@ -33,7 +33,7 @@
 
 (Claim verb-picks-the-landing-pr-verb-hands-refs
   "pr-land*, where the landing names a PR, hands land! all the workstream's :github refs as :prs, and the :pr when one is named."
-  {:evidence "test" :owner canvas.tasks.nido-workstream/nido-workstream :reads [pr-land*] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim unstacked-chain-finished
   "When the PR land! settles on is in no open stack and its base is the head branch of another of the workstream's own open PRs, land! moves its base to the repository's default branch (github-client's retarget-pr!) and lands it as the one merge, and when its base already is the default branch it lands it without a retarget, so a landing cut short after its unstack or its retarget is finished by the next Land with nobody naming a PR or a base; only the settled PR is retargeted or handed to GitHub, and a settled PR, or any open PR of :prs, whose base is neither the default branch nor the head branch of one of the workstream's own open PRs is refused before anything is written, in a sentence saying what blocked the landing and what to do next."
@@ -45,7 +45,7 @@
 
 (Claim refusal-says-next-step-recorded
   "pr-land* records a refusal's :detail sentence, followed by its :github words when there are any, as the :landing :refused entry's :words."
-  {:evidence "test" :owner canvas.tasks.nido-workstream/nido-workstream :reads [pr-land*] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim verification-stays-off-brian
   "Every GitHub call land-pr!, squash-pr!, pr-stack, pr-branches, unstack!, retarget-pr! and head-contains? make goes through sh!, and every test of this change stubs sh!, so no test reaches a real gh."

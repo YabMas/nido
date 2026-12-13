@@ -19,7 +19,7 @@
 
 (Claim one-model-two-readers-task
   "bb nido:machine:show renders the MachineModel that view-machine's model returns for what gather read, computes no figure of its own, and prints every section the Machine page shows."
-  {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd cmd/nido-machine-cmd] :kind "guarantee" :source "judged"})
 
 (Claim machine-reads-and-derives
   "view-machine writes nothing. gather reads the Metrology store only through read-span and events, and nido's records only through Record; the fleet's snapshot rows, which View may not read, and the admission gate's status are handed to it. model is a pure function of what gather read."
@@ -87,7 +87,7 @@
 
 (Claim show-names-units
   "bb nido:machine:show prints, for every live session, each of its service scopes' unit name beside its current memory, so a person can read the same unit with systemctl --user status."
-  {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner cmd/show-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
 
 (Claim gather-parses
   "gather is where untrusted shape becomes trusted: it parses the store's points and buckets, nido's records and the fleet's handed rows into MachineInput's shapes, and a record or fleet row that does not parse is left out and listed, with its source and why, in the malformed list beside the facts it came with, which the model carries; model reads nothing that did not pass that parse."
@@ -99,7 +99,7 @@
 
 (Claim reconciled-live
   "After bb nido:core:upgrade on this host, for at least one live session the current memory bb nido:machine:show prints for one of its service scopes agrees within 10% with the Memory line systemctl --user status prints for that unit, read within 15 s of it; the implementation record quotes both readings and names every figure the data gathered so far could not support, and why."
-  {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner cmd/nido-machine-cmd :reads [cmd/show-cmd cmd/nido-machine-cmd] :kind "guarantee" :source "judged"})
 
 (Claim read-span-one-pass
   "read-span reads each segment of one tier overlapping a window once, for every series together, and answers each series' points or bucket aggregates keyed by unit, metric and label, with the tier it read; like every store read it names no owner."

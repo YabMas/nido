@@ -26,8 +26,12 @@
   {:evidence "round" :owner workstream/record-workstream :reads [workstream/open-generation! workstream/append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim generation-opened-by-person-verb
-  "generation-open* is the one verb a person runs to open a generation, carrying their words and the generation-defining element ids they approve, and it refuses while a review run of the workstream is live, naming the run, through the guard it hands open-generation!."
-  {:evidence "round" :owner nido-workstream/nido-workstream :reads [nido-workstream/generation-open*] :kind "guarantee" :source "judged"})
+  "generation-open* opens a generation carrying the person's words and the generation-defining element ids they approve, and it refuses while a review run of the workstream is live, naming the run, through the guard it hands open-generation!."
+  {:evidence "round" :owner nido-workstream/generation-open* :reads [nido-workstream/generation-open*] :kind "guarantee" :source "judged"})
+
+(Claim generation-opened-by-person-verb-the-one-verb
+  "generation-open* is the one verb a person runs to open a generation."
+  {:evidence "round" :owner nido-workstream/nido-workstream :reads [nido-workstream/generation-open* nido-workstream/nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim citations-within-generation
   "A record may cite an intent, a baseline, a baseline's review or a retraction of one of those whatever the generation, and otherwise only entries of its own generation, with three crossings allowed: a :generation entry cites the :recut of the generation it closes, a record cites the :generation entry that opened its own generation, and the first design of a generation supersedes the design that governed the generation before it, which the append check takes from record-generation. The append refuses any other citation that crosses a generation boundary."
@@ -71,7 +75,7 @@
 
 (Claim merge-within-generation
   "merge! refuses a merge whose fork base lies before the parent's current generation, naming the generation the base belongs to; a merge within one generation combines by id as it does today."
-  {:evidence "round" :owner merge/review-merge :reads [merge/merge!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner merge/merge! :reads [merge/merge!] :kind "guarantee" :source "judged"})
 
 (Claim runtime-per-workstream
   "A runtime — one JVM and REPL, one app instance, and one database where the project gives sessions a database of their own — belongs to a workstream: the first of its sessions to come up starts it, and it stops only when none of the workstream's sessions is up. A session that no workstream holds when it comes up has a runtime of its own, keyed by its whole project-and-session name, and when a workstream comes to hold it, up or not, it is moved onto that workstream's runtime at once, its services restarted under the workstream's key while its Claude session and working copy continue; the project's own checkout is the one exception, always a runtime of its own keyed by the project's name, which no workstream's session joins."

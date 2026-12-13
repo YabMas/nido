@@ -23,7 +23,7 @@
 
 (Claim landing-recorded-as-the-gates-commit
   "land records on its cwd's workstream, and the :merged it appends names the commit the gate returned, not the worktree's tip."
-  {:evidence "round" :owner nido-land :reads [land] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner land :reads [land] :kind "guarantee" :source "judged"})
 
 (Claim chat-open-while-publishing
   "A publish never refuses a send: the catalog host's :holds? does not read the publish state. The catalog chat accepts a send, seals for a Publish and rejoins main each under one lock of its own, the worktree lock, and under it seals or rejoins only when no turn and no publish runs; a send that finds the lock held waits for it. A Publish keeps the lock from its seal until bb nido:land has printed its first `land ·` line or exited, so the verb loads its code from the sealed revision's tree [landing-names-its-revision]. Publish carries the revision of the change the bar rendered, and seals exactly that revision, so the agent's next edits live on a change above it; when the worktree's change is another revision by then, it seals nothing and the bar is rendered again."
@@ -43,4 +43,4 @@
 
 (Claim refusal-keeps-newer-work-land
   "land prints a line saying when origin's main has taken the push, and a landing refused before that changes the content of none of the changes it was given."
-  {:evidence "round" :owner nido-land :reads [land] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner land :reads [land] :kind "guarantee" :source "judged"})

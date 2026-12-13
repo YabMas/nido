@@ -111,8 +111,12 @@
   {:evidence "round" :owner intake/boot-intake :reads [intake/run! intake/tick!] :kind "guarantee" :source "judged"})
 
 (Claim a-person-reads-the-same-numbers
-  "show-cmd (bb nido:metrology:show) prints the units the store holds with their last values, and for a named unit and metric — one label's series, else each label's in turn — its last value and its statistics over a window with the tier it came from, read through metrology-store's read-window and computed by metrology-series' window-stats, the same functions any later reader uses."
-  {:evidence "round" :owner cmd/nido-metrology-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
+  "show-cmd (bb nido:metrology:show) prints the units the store holds with their last values, and for a named unit and metric — one label's series, else each label's in turn — its last value and its statistics over a window with the tier it came from, read through metrology-store's read-window and computed by metrology-series' window-stats."
+  {:evidence "round" :owner cmd/show-cmd :reads [cmd/show-cmd] :kind "guarantee" :source "judged"})
+
+(Claim a-person-reads-the-same-numbers-same-functions
+  "The functions show-cmd reads and computes through, metrology-store's read-window and metrology-series' window-stats, are the same functions any later reader uses."
+  {:evidence "round" :owner cmd/nido-metrology-cmd :reads [cmd/show-cmd cmd/nido-metrology-cmd] :kind "guarantee" :source "judged"})
 
 (Claim the-fleet-reads-linux-memory
   "On a host with /proc/meminfo, machine-bytes is its MemTotal and in-use-bytes is MemTotal minus MemAvailable; sysctl and vm_stat are read only where there is no /proc."

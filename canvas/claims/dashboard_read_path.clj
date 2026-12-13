@@ -12,7 +12,7 @@
 
 (Claim census-every-page
   "nido-bench's census measures every page ui-server lists, each parameterised route by at least one concrete instance, prints every page it measured with its median and its samples, and names in its source each route it leaves out with the reason."
-  {:evidence "round" :owner nido-bench :reads [canvas.tasks.nido-bench/census] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-bench :reads [canvas.tasks.nido-bench/census nido-bench] :kind "guarantee" :source "judged"})
 
 (Claim census-every-page-routes-listed
   "ui-server's page-routes holds every page route ui-server renders to a browser, and names each route it leaves out with the reason."

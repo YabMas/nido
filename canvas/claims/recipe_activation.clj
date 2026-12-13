@@ -18,8 +18,8 @@
 
 (Claim start-names-the-recipe
   "The first instruction nido:workstream:start hands the core names intent, baseline and design as owed before code, then the brief verbatim."
-  {:evidence "test" :owner nido-session :reads [start] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner start :reads [start] :kind "guarantee" :source "judged"})
 
 (Claim activated-designless-refused
   "land:check's standing check answers 1 on an activated workstream holding no design record, naming the stage the ledger owes; on a plain (never activated or deactivated) workstream with none it still answers 0."
-  {:evidence "test" :owner nido-land :reads [check] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner check :reads [check] :kind "guarantee" :source "judged"})

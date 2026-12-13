@@ -33,7 +33,7 @@
 
 (Claim landing-closes-by-plan-push-main
   "record closes the workstream with the outcome record-phase's landing-outcome gives over the design the landing is attributed to — :between-phases while that plan has a phase after the one that landed, naming that design, :done otherwise — and appends its :merged before it closes, never after: the append is attempted once and is best-effort, so a failed one leaves no :merged and the close still happens, and nothing waits on it or retries it."
-  {:evidence "round" :owner canvas.tasks.nido-land/nido-land :reads [record] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record :reads [record] :kind "guarantee" :source "judged"})
 
 (Claim advance-opens-next-phase
   "advance! is the only operation that opens a phase: it refuses a workstream not closed :between-phases and blank evidence, and otherwise has record-workstream's open-phase!, the one writer of a :phase-gate, append a :phase-gate for the next phase of the design the close names and reopen the workstream."
@@ -73,7 +73,7 @@
 
 (Claim verdict-told-current-phase
   "The verdict prompt for a phased design names the current phase and whether it is the last, and asks that an :on-completion claim be judged as required on the last phase and excused before it."
-  {:evidence "round" :owner review-verdict :reads [build-prompt] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner build-prompt :reads [build-prompt] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close
   "current-design answers which design's plan governs a workstream, over its current generation's span: the one its :between-phases close names while it waits on a gate; once a gate opens, the one that :phase-gate cites, until a :design is appended after it; and the span's newest design when no gate or close applies — so a design written before the gate governs only if the gate cites it."
@@ -101,4 +101,4 @@
 
 (Claim plan-governed-by-its-close-verdict-prompt
   "build-prompt reads phase progress over the design record-generation's current-design names and no other."
-  {:evidence "round" :owner review-verdict :reads [build-prompt] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner build-prompt :reads [build-prompt] :kind "guarantee" :source "judged"})

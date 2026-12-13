@@ -9,7 +9,7 @@
 
 (Claim live-run-tree-is-kept
   "reap-ended! leaves the tree of a run whose report says running, or that has no readable report, registered and on disk."
-  {:evidence "round" :owner review-tree :reads [reap-ended!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner reap-ended! :reads [reap-ended!] :kind "guarantee" :source "judged"})
 
 (Claim forgetting-keeps-what-was-written
   "forget-dangling-workspaces! never forgets the default workspace or a workspace whose directory exists, and issues no abandon: a forgotten workspace's working-copy commit is left to jj's forget, which drops an empty, undescribed one and keeps a non-empty one as a visible head."

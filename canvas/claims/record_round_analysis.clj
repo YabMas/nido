@@ -7,5 +7,9 @@
             [canvas.review.core :refer [review-analysis payload]]))
 
 (Claim headline-rendered-in-code
-  "Every envelope carries a headline payload renders for its kind of run, and the :review-analysis template renders that line rather than naming a diff run's fields one by one; a diff run's envelope still carries every field it carries today, so a template not yet changed renders a diff run as before."
-  {:evidence "round" :owner review-analysis :reads [payload] :kind "guarantee" :source "judged"})
+  "Every envelope carries a headline payload renders for its kind of run; a diff run's envelope still carries every field it carries today."
+  {:evidence "round" :owner payload :reads [payload] :kind "guarantee" :source "judged"})
+
+(Claim headline-rendered-in-code-template-renders-headline
+  "The :review-analysis template renders that headline line rather than naming a diff run's fields one by one, so a template not yet changed renders a diff run as before."
+  {:evidence "round" :owner review-analysis :reads [payload review-analysis] :kind "guarantee" :source "judged"})

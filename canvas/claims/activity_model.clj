@@ -59,7 +59,7 @@
 
 (Claim terminal-rows-say-the-category
   "The CLI board's line for a row says, beside who owes the next move, the category the row's activity names as :needs while its :needs-you holds — read off the row, re-derived from nothing — and names none while it does not."
-  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [list*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [list* canvas.tasks.nido-workstream/nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim terminal-rows-say-the-category-in-tui
   "The TUI board's status for a row says, beside who owes the next move, the category the row's activity names as :needs while its :needs-you holds — read off the row, re-derived from nothing — and names none while it does not."

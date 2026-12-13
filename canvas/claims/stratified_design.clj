@@ -13,11 +13,11 @@
 
 (Claim stance-names-stratified-design
   "The stance read-stance delivers names Abelson & Sussman's 'Lisp: A Language for Stratified Design' and Normand's Grokking Simplicity as the third stage after Parnas and Ousterhout — how boundaries stack, each level a vocabulary the level above is written in — and holds that stage to Ousterhout's test that a level provides a different abstraction from the one below it."
-  {:evidence "round" :owner review-stages :reads [read-stance] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner review-stages :reads [read-stance review-stages] :kind "guarantee" :source "judged"})
 
 (Claim stance-read-whole
   "Every judge the stance reaches reads it whole: no stance nido ships is longer than read-stance's cap, and a stance grown past it fails nido's tests instead of reaching a judge truncated."
-  {:evidence "round" :owner review-stages :reads [read-stance] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner review-stages :reads [read-stance review-stages] :kind "guarantee" :source "judged"})
 
 (Claim record-machinery-stratified
   "The record machinery is declared as three strata — record vocabulary, record model, ledger — each written only in those below it, and design:check refuses a code dependency between members of two strata that no :rests-on edge declares, a module in two strata, and a :rests-on cycle."

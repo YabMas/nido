@@ -22,7 +22,7 @@
 
 (Claim refusal-recorded-for-every-procedure
   "Every refusal pr-land* answers for the workstream it resolved — land!'s refusal by any procedure, :push-main included, and its own refusal of a PR that is not the workstream's own — is appended as one :landing :refused entry whose :words are the words that refusal was answered in."
-  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [pr-land*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner pr-land* :reads [pr-land*] :kind "guarantee" :source "judged"})
 
 (Claim push-main-refusal-carried
   "For :push-main, land! runs bb nido:land passing its output through as it prints while keeping it. A run that printed a `land pushed · ` line is answered ok whatever its exit code — main took it, and a failed recording or core upgrade after the push is no refusal. Any other non-zero run is answered as a refusal in the words it reported: the `land REFUSED · ` and way-out lines it printed; else — a run that failed before the gate answered, such as the worktree's own code failing to load — the last lines of its output, error output included — never the exit code alone."
@@ -50,7 +50,7 @@
 
 (Claim sent-back-restarts-written-on-the-persons-words
   "A :sent-back is written only from :release-candidate, :published, :land-granted or :landing-refused, by the conductor's send_back tool on the person's words, and in the same core commit it spends the :merge grant the core held."
-  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [send-back*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.tasks.nido-workstream/nido-workstream :reads [send-back* canvas.tasks.nido-workstream/nido-workstream] :kind "guarantee" :source "judged"})
 
 (Claim refusal-heard-by-the-conductor
   "An :ejected that on-queue-step! records on a workstream whose core holds the :merge grant, which no unit turn's end follows, posts a notice to the workstream's core keyed by GitHub's event id for the step, waking the conductor with no person's action."

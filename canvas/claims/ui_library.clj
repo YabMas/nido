@@ -57,7 +57,7 @@
 
 (Claim stylesheet-assembled-at-registry-time-layers
   "The library assembles the token values, rules and registrations it is given with its own layout rules in the declared cascade layers."
-  {:evidence "round" :owner lib/libraries-ui-style :reads [lib/stylesheet] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/stylesheet :reads [lib/stylesheet] :kind "guarantee" :source "judged"})
 
 (Claim library-owns-the-wire
   "The Datastar bundle and the spelling of every SSE event belong to the UI library's wire: no namespace under nido.ui names the bundle or writes an 'event: datastar-' line."
@@ -65,7 +65,7 @@
 
 (Claim library-owns-the-wire-catalog-chrome
   "The catalog's chrome belongs to the UI library's catalog page: no namespace under nido.ui draws a catalog frame, label or selector."
-  {:evidence "round" :owner lib/libraries-ui-catalog-page :reads [lib/catalog-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/libraries-ui-catalog-page :reads [lib/catalog-page lib/libraries-ui-catalog-page] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-the-library-over-nidos-registry
   "nido's registry holds every block registration of nido's component namespaces with the scenes that registration carries, and, for each public function of nido.ui.components.state, the scenes ui-catalog-scenes supplies, that function staying a plain function, not a registration; no public block registration or public function of a component namespace is without a scene, the library's block refusing a registration with none and nido's test suite failing on the rest."
@@ -97,7 +97,7 @@
 
 (Claim presentation-frames-the-projects-app-relative-paths
   "The catalog page the library returns writes its links and requests as relative paths, so it runs unchanged under a forward's prefix."
-  {:evidence "round" :owner lib/libraries-ui-catalog-page :reads [lib/catalog-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lib/catalog-page :reads [lib/catalog-page] :kind "guarantee" :source "judged"})
 
 (Claim rows-say-states-through-marks
   "A row says a workstream's state, the needs-you mark included, only by calling a function of nido.ui.components.state; no row writes a mark's glyph, class or wording itself."
