@@ -19,7 +19,7 @@
 
 (Claim needs-you-list-is-the-activity-arc
   "The pane's arc says the person is awaited, titled with the category, exactly while the row's activity answers :needs-you — on the spine stage the work is in, or, where the position names none (a move past the implementation, a landing among them), past the spine — and marks a stage :running only while it answers :live."
-  {:evidence "test" :owner coordinator-work :reads [canvas.coordinator.work/workstream] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-work :reads [canvas.coordinator.work/workstream coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim landing-is-a-card-not-a-question
   "`of` reads a release candidate on an activated, unpaused workstream whose Land the core does not already hold as an unspent :merge grant, on which no failure only the person clears stands and the core holds no ask, as :owed-by :person, :needs-you true in the :landing category, never :stalled and, with the core idle, not :live; where a failure or a core ask does stand, the earlier category is the one the person is needed in."
@@ -55,7 +55,7 @@
 
 (Claim the-person-lands-it
   "This change is accepted on a working copy where bb nido:test and bb nido:design:check both pass, and it reaches main only by the person's Land — the grant core-resolve! records — never by its own agent running bb nido:land or pushing main."
-  {:evidence "round" :owner coordinator-work :reads [core-resolve!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [core-resolve! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim terminal-rows-say-the-category
   "The CLI board's line for a row says, beside who owes the next move, the category the row's activity names as :needs while its :needs-you holds — read off the row, re-derived from nothing — and names none while it does not."

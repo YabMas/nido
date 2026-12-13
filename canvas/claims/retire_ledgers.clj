@@ -16,7 +16,7 @@
 
 (Claim discard-removes-the-directory
   "delete! discards the workstream in the core, then removes its directory and everything in it."
-  {:evidence "test" :owner record-workstream :reads [delete!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner delete! :reads [delete!] :kind "guarantee" :source "judged"})
 
 (Claim no-analysis-position
   "lane-pipeline has no position of its own for a review-loop analysis ledger: the board places an analysis by no position, origin or band of its own."

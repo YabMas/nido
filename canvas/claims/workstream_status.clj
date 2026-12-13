@@ -50,7 +50,7 @@
 
 (Claim findings-from-ledger
   "Open findings are the items of the newest findings entry of the current generation's span that no later resolution entry names, answered by record-standing at the record-status level; the position and the board's count both ask it and compute neither themselves."
-  {:evidence "round" :owner record-standing :reads [open-findings] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-standing :reads [open-findings record-standing] :kind "guarantee" :source "judged"})
 
 (Claim no-stored-status
   "No workstream record holds a value status derives — no stored :stage, findings tracker or :closed, and no ticket :status: close, reopen, a person's choice of stage, and a ticket's acceptance or dismissal are ledger entries, and that a one-off was born disposable is the :scratch entry its birth appends."
@@ -58,7 +58,7 @@
 
 (Claim no-stored-status-session
   "A session record holds no autonomy phase."
-  {:evidence "round" :owner record-session :reads [canvas.coordinator.record.session/Session] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.record.session/Session :reads [canvas.coordinator.record.session/Session] :kind "guarantee" :source "judged"})
 
 (Claim issue-is-an-intake-entry
   "The position vocabulary reads an :issue entry as an intake record, as it reads :triage and :scratch: :issue is a member of the kinds of tells an empty ledger from an illegible one by, belongs to the intent stage, and carries no position of its own, so a workstream whose only entry is its :issue places at :intake, and intake-kind answers :issue from that kind."
@@ -81,8 +81,12 @@
   {:evidence "round" :reads [record-records status] :kind "guarantee" :source "judged"})
 
 (Claim ticket-status-derived
-  "A ticket's triage status is derived, never stored: status-of reads the workstream carrying it — dismissed while a dismissal stands; planning while a plan run is open or a choice to put it in progress holds; implementing once it is closed otherwise or records work past its triage; triaged once a person accepted its newest verdict, or the ticket as reported; investigating while an investigating run is open; awaiting input while a verdict waits — and nil otherwise, which is what makes it re-triable. A reopen that undoes a dismissal sets aside everything recorded before it."
-  {:evidence "round" :owner record-tickets :reads [status-of] :kind "guarantee" :source "judged"})
+  "status-of reads a ticket's triage status off the workstream carrying it — dismissed while a dismissal stands; planning while a plan run is open or a choice to put it in progress holds; implementing once it is closed otherwise or records work past its triage; triaged once a person accepted its newest verdict, or the ticket as reported; investigating while an investigating run is open; awaiting input while a verdict waits — and nil otherwise, which is what makes it re-triable. A reopen that undoes a dismissal sets aside everything recorded before it."
+  {:evidence "round" :owner status-of :reads [status-of] :kind "guarantee" :source "judged"})
+
+(Claim ticket-status-derived-never-stored
+  "A ticket's triage status is derived, never stored."
+  {:evidence "round" :owner record-tickets :reads [status-of record-tickets] :kind "guarantee" :source "judged"})
 
 (Claim board-stage-from-records
   "of, over a non-bare row's observation, answers needs-you off and engagement :settled for a row whose ledger closure settles it — any outcome but :between-phases — or that the core closed; on any other non-bare row needs-you is whether the activity names a category the person is needed in — an ask, a landing or a system error — and engagement is read off that same activity."

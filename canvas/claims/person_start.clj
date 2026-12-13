@@ -25,4 +25,4 @@
 
 (Claim planning-is-the-persons-choice
   "status-of reads a ticket :planning exactly when an :in-progress choice still holds as standing/chosen-stage reads it — a person's start, or nido's from a Notion status it syncs; no plan Run enters it. Its other readings — :investigating from an open triage Run among them — are as they were."
-  {:evidence "round" :owner c-coordinator-record-tickets/record-tickets :reads [c-coordinator-record-tickets/status-of] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner c-coordinator-record-tickets/status-of :reads [c-coordinator-record-tickets/status-of] :kind "guarantee" :source "judged"})

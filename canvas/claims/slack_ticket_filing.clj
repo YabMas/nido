@@ -30,11 +30,11 @@
 
 (Claim notion-triage-stands-down
   "Once filing has recorded its page — the :notion ref and the BR ticket record at :awaiting-input, both written before conclude! or apply! returns — tickets/gate-decision answers :skip-active for that BR, so :triage-new spawns no /triage-bug for it; accepting moves the record to :planning, which the gate also skips. The one gap is the window between Notion creating the page and that record being written, which Jaap accepted at entry 55."
-  {:evidence "round" :owner coordinator-work :reads [conclude!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [conclude! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim pre-change-proposal-filed-as-written
   "apply! accepts a proposal holding neither :product nor :doubt, the shape the read schema admits from before this change, as it was accepted when written: it files one page at Status \"Not started\" whose body is report->markdown of the proposal, add-ref!s its BR to the workstream as :notion, posts the page URL in the thread best-effort and completes the slack-keyed ticket record, its create guarded as filed-at-most-once says."
-  {:evidence "round" :owner coordinator-work :reads [apply!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner apply! :reads [apply!] :kind "guarantee" :source "judged"})
 
 (Claim adapter-knows-no-proposal
   "The Notion adapter builds blocks from titled sections (a heading and paragraphs or list items) and knows nothing of ProposedTicket; which sections a proposal yields is decided in report."

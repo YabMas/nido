@@ -22,4 +22,4 @@
 
 (Claim all-gates-docstring-true
   "all-gates' docstring states the order gates come in as the code produces it, and claims no order nothing produces."
-  {:evidence "round" :owner coordinator-work :reads [all-gates] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner all-gates :reads [all-gates] :kind "guarantee" :source "judged"})

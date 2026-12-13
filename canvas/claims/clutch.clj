@@ -98,7 +98,7 @@
 
 (Claim landing-upgrades-the-mothership-discharge
   "discharge-claim!, which pushes nido's main for nido:improvement:discharge, refuses in any clutch other than the mothership, or the legacy home on a machine not yet adopted, and upgrades no clutch's services."
-  {:evidence "round" :owner work/coordinator-work :reads [work/discharge-claim!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner work/discharge-claim! :reads [work/discharge-claim!] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership-services
   "nido:land's restart-daemon! upgrades the mothership's services alone, from the checkout the mothership's projects registry names as the nido project's :directory."

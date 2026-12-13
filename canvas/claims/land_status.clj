@@ -24,11 +24,11 @@
 
 (Claim land-rung-past-the-arc-land-rung
   "Past the stages, workstream adds to the arc it answers one Land rung, under :land, which no stage-of kind files under, holding the records of the workstream's newest landing: the :landing and :merged entries written after its newest :phase-gate and its newest :reopened."
-  {:evidence "round" :owner coordinator-work :reads [workstream] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [workstream coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim land-rung-reads-the-activity
   "The Land rung is a projection of the row's activity and position, never a stage the arc is read at. It reads :done once it holds its landing's :merged, whoever merged it, or while the position is :awaiting-gate (a workstream standing closed :between-phases, a close only a landing or a findings round re-settling the landed phase writes). Otherwise it reads :current while the core holds the workstream's :merge grant, and :ahead without one. While :current it carries what the arc says past its stages, and only that: the arc's :past :needs as its awaiting mark, titled with that category; the arc's :past :doing, a merge underway, as the merge's own words on its line; and :running while the activity answers :live and no stage of the arc carries a mark. Where the position names a spine stage, that stage keeps its marks and the rung carries none. A rung that is not :current carries no mark, and the arc's :past is then drawn as main draws it."
-  {:evidence "round" :owner coordinator-work :reads [workstream] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner workstream :reads [workstream] :kind "guarantee" :source "judged"})
 
 (Claim landing-steps-observed
   "on-queue-step! records, on the workstream one of whose landings submitted the step's PR — the one a :submitted naming the PR stands on, whether or not a later phase has opened on it or it has been reopened since — :queued for each add and :ejected for each removal whose reason is not the PR's merge, whether or not the PR has merged since and whether or not the merge has closed the workstream since, at most once per GitHub event id, matching the id against the workstream's :landing entries so a step main's merge poller recorded earlier is not recorded again; each :landing entry it writes is one step it observed."
@@ -52,7 +52,7 @@
 
 (Claim land-row-tells-the-trail
   "The Land rung's line is made of two parts: first, while the core holds the :merge grant, a granted step read from that grant at the moment of reading, which no record stores, so the step is absent once the merge has spent the grant; then the landing's recorded steps, oldest first — the :landing and :merged entries the rung holds [land-rung-past-the-arc] — which workstream builds from the active-ledger snapshot it already holds, hydrating the entries the rung names by seq, and hands with the grant reading on the rung."
-  {:evidence "round" :owner coordinator-work :reads [workstream] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner workstream :reads [workstream] :kind "guarantee" :source "judged"})
 
 (Claim land-row-tells-the-trail-wording
   "land-trail words the Land rung's granted step and recorded steps, and an ejection stays in the trail after the re-queue that follows it."
@@ -60,7 +60,7 @@
 
 (Claim land-row-tells-the-trail-arc-rows
   "The rows the pane's arc block draws are the arc's stages, then Land, and the pane's ?stage= is checked against them, so the Land rung's records open like any stage's, while the unit's spine stays the arc's stages."
-  {:evidence "round" :owner coordinator-work :reads [workstream] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [workstream coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim pane-draws-the-land-rung
   "The pane's arc block renders one arc-row block per arc stage and then one arc-row block for the Land rung, worded by ui-components-state's arc wording (Land among its entries) and marked by arc-mark from the rung's state and mark. While the rung is :current the arc's :past is said on its row — its awaiting mark and, on its line, the merge's words — and is not drawn again as separate lines; while it is not, the :past lines render as main renders them: the awaiting arc-mark with needs-words, and state-mark's merge badge. The excursions stay one 'off the arc · <stage> ×n' text line. The Status heading is status-heading's, unchanged [heading-is-the-position]."

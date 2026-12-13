@@ -11,11 +11,11 @@
 
 (Claim second-goal-said-at-append
   "An :intent appended to a workstream that already holds an intent is accepted only when it carries exactly one of :supersedes, naming an intent no other intent supersedes, or :independent true. One carrying neither is refused, and the refusal names the newest such intent as the :supersedes it most likely meant, and :independent true and a fork as the ways to open a second unit. The first intent on a workstream carries neither."
-  {:evidence "test" :owner record-workstream :reads [append-entry!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner append-entry! :reads [append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim independent-opens-a-unit
   "An intent carrying :independent true is a root: it cites nothing, so unit-of, root agreement and standing read it exactly as they read an intent citing nothing, and it opens a unit of its own and continues none."
-  {:evidence "test" :owner record-workstream :reads [unit-of] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner record-workstream :reads [unit-of record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim one-rendering-of-an-owed-amendment
   "amendment-owed turns one goal amendment's reading, with whether standing verifies the unit's newest survey and decides its newest design, into the stages that unit still owes, in order — a rebaseline while its newest survey stands on the replaced goal, its verification while its newest survey is not verified, a design while its newest one stands on the replaced goal or a rebaseline is owed, its decision while its newest design is not decided — with their seqs and no text, as one function of a goal; a next action whose stage is the first of the stages owed by the unit of its newest survey's goal carries them as :owed, and where a blocker or retraction outranks the amendment the next action carries none."
@@ -23,7 +23,7 @@
 
 (Claim one-rendering-of-an-owed-amendment-ledger-reading
   "What one goal amendment has left to do is read once, off the ledger's citations and keyed by a goal of the unit asked about — the replaced goal a refused record reaches, or the goal the newest survey cites: that unit's live goal, the goal it replaced, and its newest baseline and newest design in the current generation's span with whether each still reaches a replaced goal; the ledger answers seqs only, a replacement counts by the goal it cites, and its append refusal of a record over a replaced goal names the records still standing on the replaced goal and carries the reading as data."
-  {:evidence "test" :owner record-workstream :reads [goal-amendment] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner record-workstream :reads [goal-amendment record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim one-rendering-of-an-owed-amendment-attach-wording
   "The owed stages are worded once, at the task level beside attach's skip lines, and attach prints its next action's :owed in that wording and no advice text of its own about the chain."

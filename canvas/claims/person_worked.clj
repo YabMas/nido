@@ -13,11 +13,11 @@
 
 (Claim delivered-prompts-are-no-persons
   "person-prompt? is false for a prompt whose text carries a nido send token ([nido-send …]) or a harness delivery wrapper (<cross-session-message, <agent-message, <task-notification, [Cross-session delivery notice]), and true for every other recorded prompt."
-  {:evidence "round" :owner record-session :reads [person-prompt?] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner person-prompt? :reads [person-prompt?] :kind "guarantee" :source "judged"})
 
 (Claim a-checkout-is-no-sessions
   "prompted-sessions attributes a prompt to the session whose home or real worktree is the deepest directory equal to or containing its cwd, and to no session when that directory is a registered project's own checkout or more than one session owns it."
-  {:evidence "round" :owner record-session :reads [prompted-sessions] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner prompted-sessions :reads [prompted-sessions] :kind "guarantee" :source "judged"})
 
 (Claim restore-needs-a-person
   "continuation withdraws, naming :why :no-person, a failure whose origin is a person's (or absent) when no person-prompt? prompt was attributed to its session in the 24 hours before the failure; a person-origin failure with such a prompt is restored as before. When the prompt log cannot be read, continuation answers :unread and restore-one! leaves the failure :not-restored, still owed — never withdrawn as :no-person, and without stopping the restore of the cause's other failures."

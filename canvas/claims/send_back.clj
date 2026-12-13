@@ -62,8 +62,12 @@
   {:evidence "round" :owner domain/core-domain :reads [domain/core-domain domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim send-back-spends-the-grant-in-the-ledger
-  "unspent-grants counts a :sent-back, beside a :merged, as spending each :merge grant older than it and spends no other act's grant, so merge-granted? after a send-back holds only on a :merge grant given after the newest :sent-back."
-  {:evidence "round" :owner workstream/record-workstream :reads [workstream/unspent-grants] :kind "guarantee" :source "judged"})
+  "unspent-grants counts a :sent-back, beside a :merged, as spending each :merge grant older than it and spends no other act's grant."
+  {:evidence "round" :owner workstream/unspent-grants :reads [workstream/unspent-grants] :kind "guarantee" :source "judged"})
+
+(Claim send-back-spends-the-grant-in-the-ledger-merge-granted-after-send-back
+  "merge-granted? after a send-back holds only on a :merge grant given after the newest :sent-back."
+  {:evidence "round" :owner workstream/record-workstream :reads [workstream/unspent-grants workstream/record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim surfaces-follow-the-position
   "of has no branch on a :sent-back and reads the state a send-back's commit leaves by its unchanged rule: the position the restart places — off the landing rungs [candidate-again-only-after-new-review], at a move next-by-position gives an agent — and the operator asks it was not handed [send-back-withdraws-the-asks], so that state with none of those asks open and no failure standing is not :needs-you, an ask the send-back left open keeps it :needs-you, and whatever a later record or ask makes of the workstream is read by the same rule."

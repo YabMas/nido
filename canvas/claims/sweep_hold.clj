@@ -17,4 +17,4 @@
 
 (Claim holds-are-open-attempts
   "improvement-holds answers, for each project whose triggers declare an :improvement-sweep source, one hold per improvement attempt run not yet over, read from the core on every call, each in state :working."
-  {:evidence "round" :owner coordinator-work :reads [improvement-holds] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner improvement-holds :reads [improvement-holds] :kind "guarantee" :source "judged"})

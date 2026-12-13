@@ -23,7 +23,7 @@
 
 (Claim arc-goes-baseline-to-design-of-baseline
   "of-baseline says whether a survey's goal stands and whether a review found it sufficient."
-  {:evidence "round" :owner canvas.coordinator.record.standing/record-standing :reads [of-baseline] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner of-baseline :reads [of-baseline] :kind "guarantee" :source "judged"})
 
 (Claim acceptance-evidence-recorded
   "The landing carries the change's evidence. bb nido:test holds tests for premises-are-derived, premise-not-gated, judge-checks-only-premises, refuted-premise-narrows-resurvey, clearance-needs-confirmed-premises and arc-goes-baseline-to-design. An after-probe re-judges the frozen rounds of premise-verified-vs-unverified-1 under the new prompt. Its probe id, prompt sizes, rounds and conclusion, beside the before-probe's and the nido:review:replay, nido:review:trend and nido:review:prompts readings, are recorded in the ledger and the landing's description. bb nido:test is green and bb nido:land:check passes at the landed revision."

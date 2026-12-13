@@ -31,7 +31,7 @@
 
 (Claim stage-list-marks-waiting-awaited-while-live
   "workstream says the person is awaited where and exactly while [needs-you-list-is-the-activity] says the arc does, and passes :active only while the row's activity answers :live."
-  {:evidence "test" :owner coordinator-work :reads [workstream] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-work :reads [workstream coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim stage-list-marks-waiting-drawn
   "The pane's stage list dispatches each facet on :now: :awaiting draws a mark of its own in the --needs colour, titled with the category the person is needed in, in needs-words; :running draws the running mark; a facet without :now draws its state's glyph."

@@ -24,11 +24,15 @@
 
 (Claim gates-from-the-core
   "all-gates reads each project's core asks with one :asking request and builds each such gate from that workstream's record, its sessions and its open asks; beside them it takes, of the rows this process holds, the card of each whose activity answers :needs-you with no core ask open [needs-you-list-is-the-activity]. It builds and refreshes no row and folds no other workstream's ledger, and a slice's gate is a card of its own."
-  {:evidence "test" :owner coordinator-work :reads [all-gates] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-work :reads [all-gates coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim pane-gate-from-the-core
-  "gate answers a workstream's gate afresh on each call: the core's ask or stall for it, read from its project's states as the core holds them on that call (the stamp-checked copy, which re-reads every state whose stamp moved), and otherwise the card the Needs you list's derivation makes (a landing, a failed start, a move the position owes) applied to a row computed from the workstream's own records on that call, never to the row this process holds. It installs nothing into the held rows and takes no project lock [renders-make-no-refresh]. So the pane's question card is the one Needs you will hold once its held row catches up, and may lead that held card by the lag [held-rows-staleness] states; nil when it holds none."
-  {:evidence "round" :owner coordinator-work :reads [gate] :kind "guarantee" :source "judged"})
+  "gate answers a workstream's gate afresh on each call: the core's ask or stall for it, read from its project's states as the core holds them on that call (the stamp-checked copy, which re-reads every state whose stamp moved), and otherwise the card the Needs you list's derivation makes (a landing, a failed start, a move the position owes) applied to a row computed from the workstream's own records on that call, never to the row this process holds. It installs nothing into the held rows and takes no project lock [renders-make-no-refresh]. It answers nil when it holds none."
+  {:evidence "round" :owner gate :reads [gate] :kind "guarantee" :source "judged"})
+
+(Claim pane-gate-from-the-core-leads-needs-you
+  "The pane's question card gate answers is the one Needs you will hold once its held row catches up, and may lead that held card by the lag [held-rows-staleness] states."
+  {:evidence "round" :owner coordinator-work :reads [gate coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim unread-project-said
   "read-gates answers a GateReading, the boundary where each project's core reply becomes its outcome: a project whose :asking read fails — no core answers, or it answers an error — is a key of :unavailable with the reason and contributes no gates."

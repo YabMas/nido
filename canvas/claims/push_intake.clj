@@ -151,7 +151,7 @@
 
 (Claim consumer-opts-in-first-fire-guard
   "gate-decision, and the tickets view, read status-of over the whole ledger, the retry rule's entries included, and gate-decision keeps guarding the first fire."
-  {:evidence "round" :owner coordinator-record-tickets/record-tickets :reads [coordinator-record-tickets/gate-decision] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-record-tickets/record-tickets :reads [coordinator-record-tickets/gate-decision coordinator-record-tickets/record-tickets] :kind "guarantee" :source "judged"})
 
 (Claim applied-once-per-identity
   "No consumer applies one event twice, whatever its kind, and a dispatch of an envelope again completes what an interrupted one left undone. A trigger-routed outcome is keyed as fire-key-from-event states. A Lane consumer — the merge close with its Notion nudge, issue intake, Notion status and page sync — is handed each event id, taken without its source-config (one-event-shape), through apply-once!, one guard in dispatch!, which keeps an applied store under nido's home, apart from the core, the source queue and every adapter's state: an applied mark per project's consumer and event id is committed there once the consumer returns, a consumer holding one is not run, and one whose dispatch threw or was cut off is run again whole, under a write key of the project, the consumer and the event id that dispatch! binds while it runs. No consumer keeps a rule of its own against a repeat, save lane-github-merge's on-queue-step! [landing-steps-observed]."

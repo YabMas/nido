@@ -18,11 +18,15 @@
 
 (Claim no-grant-is-written-no-gate-offers
   "No gate action offers to write a :design-approved or tells a person to approve, accept or grant a design."
-  {:evidence "round" :owner coordinator-work :reads [canvas.coordinator.work/gate-actions] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.work/gate-actions :reads [canvas.coordinator.work/gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim old-grants-still-read
-  "of-design reads a :design-approved already on a ledger as before — it validates, it counts toward :cleared?, and it answers an invalidating verdict appended before it — so no ledger existing today changes position or becomes :unplaceable because of this change, except a design at :design-decided or :design-invalidated, which moves to the step this design names for those positions."
-  {:evidence "round" :owner canvas.coordinator.record.standing/record-standing :reads [of-design] :kind "guarantee" :source "judged"})
+  "of-design reads a :design-approved already on a ledger as before — it validates, it counts toward :cleared?, and it answers an invalidating verdict appended before it."
+  {:evidence "round" :owner of-design :reads [of-design] :kind "guarantee" :source "judged"})
+
+(Claim old-grants-still-read-no-ledger-moves
+  "No ledger existing today changes position or becomes :unplaceable because of this change, except a design at :design-decided or :design-invalidated, which moves to the step this design names for those positions."
+  {:evidence "round" :owner canvas.coordinator.record.standing/record-standing :reads [of-design canvas.coordinator.record.standing/record-standing] :kind "guarantee" :source "judged"})
 
 (Claim invalidation-routes-back
   "An invalidating verdict on the governing design, with no grant appended after it, leaves the design not cleared, and a workstream of places at :design-invalidated has as next-action the :design stage in :authoring mode; a superseding design answers it, and implementation waits for that design's own proceeding decision."

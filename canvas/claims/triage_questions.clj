@@ -68,11 +68,11 @@
 
 (Claim acceptance-per-question
   "Accepting a report with questions appends one :triage-accepted whose :answers holds one entry per question, in report order, each with the question's words when it has any and either the chosen direction's letter, label, shape and effort (:squirrel included) or no direction for a question left open; the append comes only after the Notion write lands, and only while the report is not yet accepted."
-  {:evidence "test" :owner coordinator-work :reads [apply!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner apply! :reads [apply!] :kind "guarantee" :source "judged"})
 
 (Claim acceptance-per-question-other-writers
   "Every other writer of an acceptance that cites a report — complete! and the ledger backfill — records one open answer per question of that report (report/open-answers), so a reader tells a question left open from one never asked."
-  {:evidence "test" :owner canvas.coordinator.record.tickets/record-tickets :reads [complete!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.coordinator.record.tickets/record-tickets :reads [complete! canvas.coordinator.record.tickets/record-tickets] :kind "guarantee" :source "judged"})
 
 (Claim acceptance-per-question-read
   "accepted-answers reads a stored single :direction as one answer."
@@ -80,7 +80,7 @@
 
 (Claim effort-is-largest
   "The Notion Effort an accept writes is the largest concrete effort (XS < S < M < L < XL) among the chosen directions. When every chosen direction defers its size, no Effort is written and the deferred-size note is added. When none is chosen, the report's own effort is used. When the chosen efforts differ, the callout says the effort is the largest of the chosen fixes and lists their sizes, naming no branch."
-  {:evidence "test" :owner coordinator-work :reads [apply!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner apply! :reads [apply!] :kind "guarantee" :source "judged"})
 
 (Claim card-is-self-contained
   "nido.ui.components.ask/card is a block registration rendered over props {:project :ws-id :ask :actions :pending? :error-msg :session}, the context and the page's router. It renders every control the Ask's gate offers — the questions with their choices, Previous/Next, and each action the gate offers beside the Ask's :does for it — and reads nothing but its props, context and router: no orientation band, no :holding, no position or doing line. Every POST it renders goes to the path the router builds; the card adds only the reading position, as ?entry=<seq>, for an action descriptor that carries :seq."

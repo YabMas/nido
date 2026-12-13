@@ -23,7 +23,7 @@
 
 (Claim worked-example-re-asked
   "Once the change lands, brian ws-20261105-275c8d owes one question about where students see interactive elements: blockers 6, 7 and 9 each carry nido's own :blocker-answered saying the question was re-asked, and one new blocker asks the web-only-versus-brian-mobile choice in words readable without the ledger, with that choice as :options; its gate's Ask meets the card claims above."
-  {:evidence "round" :owner coordinator-work :reads [gates] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [gates coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim list-is-owed-moves
   "needs-fragment renders the gates and nothing else: no casualty card and no workstream whose only claim on the person is a recorded permission denial."

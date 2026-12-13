@@ -11,8 +11,12 @@
             [canvas.ui.surface :refer [handle-request review-queue-fragment]]))
 
 (Claim review-apply-fires-once-on-frozen-decisions
-  "begin-review-apply! refuses, freezing nothing, while any item of a review-queue plan holds no decision; otherwise it freezes the plan's decisions and, under the plan's lock, queues the plan's apply trigger through the control fire! its caller hands it, keyed by the plan run's id. It refuses a plan whose fire is recorded, and fires a frozen plan whose fire is unrecorded again with the same decisions on the next Apply, so with a fire that takes its key atomically [review-apply-fires-once-on-frozen-decisions-fire-key-atomic] one plan's apply trigger is queued exactly once however often Apply is pressed and wherever a process stops."
-  {:evidence "round" :owner coordinator-work :reads [begin-review-apply!] :kind "guarantee" :source "judged"})
+  "begin-review-apply! refuses, freezing nothing, while any item of a review-queue plan holds no decision; otherwise it freezes the plan's decisions and, under the plan's lock, queues the plan's apply trigger through the control fire! its caller hands it, keyed by the plan run's id. It refuses a plan whose fire is recorded, and fires a frozen plan whose fire is unrecorded again with the same decisions on the next Apply."
+  {:evidence "round" :owner begin-review-apply! :reads [begin-review-apply!] :kind "guarantee" :source "judged"})
+
+(Claim review-apply-fires-once-on-frozen-decisions-queued-exactly-once
+  "With a fire that takes its key atomically [review-apply-fires-once-on-frozen-decisions-fire-key-atomic], one plan's apply trigger is queued exactly once however often Apply is pressed and wherever a process stops."
+  {:evidence "round" :owner coordinator-work :reads [begin-review-apply! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim review-apply-fires-once-on-frozen-decisions-decisions-recorded
   "decide-review-item! records a review-queue plan's decisions per item number, only for items the plan holds and only as approved or skipped, and once begin-review-apply! has frozen the decisions no decision changes."
@@ -28,7 +32,7 @@
 
 (Claim review-queue-by-priority-bucket
   "review-queues presents a plan's tickets by the Priority bucket the plan gives each, 0 – Release Blocker first and a ticket with none after all six, tickets in one bucket in the order the plan lists them, and a plan none of whose tickets carries a bucket in their :rank order."
-  {:evidence "round" :owner coordinator-work :reads [review-queues] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner review-queues :reads [review-queues] :kind "guarantee" :source "judged"})
 
 (Claim review-queue-by-priority-bucket-page-renders
   "The review-queue page renders a plan's tickets in the order review-queues presents them, a bucketed plan's tickets grouped under a heading per bucket with each ticket's bucket and the Priority it replaces, and its log shows a plan run alike whether its plan carries buckets or ranks."
@@ -36,7 +40,7 @@
 
 (Claim grooming-writes-approved-priority
   "A grooming's plan proposes at most one :priority item per ticket, naming one of brian's six Priority options, above or below the ticket's current Priority, with its reason; sorting the Review view by Priority is a numbered item too. The grooming's apply leg sets a ticket's Priority to exactly the option an approved :priority item names, refusing none for being a lowering, and writes no Priority and no view sort that is not a numbered item recorded :approved — decided by a person through decide-review-item!, or for a nightly grooming by the nightly source."
-  {:evidence "round" :owner coordinator-work :reads [decide-review-item!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [decide-review-item! coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim nightly-plan-once-a-day
   "The nightly source queues a project's plan trigger at most once per calendar day in its zone — the configured :zone, or the daemon's system default zone when none is configured — on its first poll at or after :at that day, under a key naming the project and that day; a daemon down at :at queues it on its first poll later the same day, and none before :at. brian's :review-queue trigger declares this source with :at \"00:00\"."

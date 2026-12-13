@@ -47,7 +47,7 @@
 
 (Claim strata-fixed-within-generation-append-refuses
   "The append refuses a later design of a generation whose generation-defining ids differ from the generation's fixed ones."
-  {:evidence "round" :owner workstream/record-workstream :reads [workstream/check-entry] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner workstream/record-workstream :reads [workstream/check-entry workstream/record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim strata-fixed-within-generation-design-marks
   "A design's model marks which of its elements define its generation; a design that keeps the ids but moves a generation-defining element's secret — rather than its interface growing by an operation or a data type — is not cleared by the design round, which asks for a :recut instead."
@@ -71,7 +71,7 @@
 
 (Claim recut-proposed-by-anyone
   "A :recut may be proposed by any seat occupant, the conductor, any other session or a person; it is appended only through append-stamped!, the occupancy lane's record! stamping who proposed it, and names the generation-defining ids it proposes, and it changes nothing on its own — the generation's ids, its seats and their occupants stand until a person opens a generation from it."
-  {:evidence "round" :owner workstream/record-workstream :reads [workstream/append-stamped!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner workstream/record-workstream :reads [workstream/append-stamped! workstream/record-workstream] :kind "guarantee" :source "judged"})
 
 (Claim merge-within-generation
   "merge! refuses a merge whose fork base lies before the parent's current generation, naming the generation the base belongs to; a merge within one generation combines by id as it does today."

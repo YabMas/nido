@@ -19,7 +19,7 @@
 
 (Claim land-refuses-a-retracted-goal
   "The land gate, which reads a design's standing, refuses a branch whose design serves a retracted intent."
-  {:evidence "test" :owner record-standing :reads [of-design] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner record-standing :reads [of-design record-standing] :kind "guarantee" :source "judged"})
 
 (Claim position-reads-retraction-through-standing
   "The pipeline's retracted positions come from standing's blocked reason for the workstream's governing design, as record-standing's governing gives it, else its newest baseline, else its newest intent — :design-retracted, :premise-retracted, or :intent-retracted for :goal-retracted — and a retraction that unseats none of those holds no position. The pipeline reads no :retraction entry."

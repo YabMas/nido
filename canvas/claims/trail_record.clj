@@ -19,7 +19,7 @@
 
 (Claim trail-claims-name-cited-design
   "The ledger refuses a finished layer, a finished implementation or a QA plan whose :claims, on the record itself or on any of its steps, names an id that is not a claim id of the effective model (report-model/effective) of the design the record cites; a record citing no design, or a design whose model has no claim ids, may name none. A review is written with no finding rows, so it names no claims to hold; the review rows of records written before the implementation review moved onto the fabric are read as they were written."
-  {:evidence "round" :owner record-workstream :reads [append-entry!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner append-entry! :reads [append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim layer-claims-from-builder
   "layer:complete records the claim ids the builder names for the layer as the record's :claims."
@@ -35,7 +35,7 @@
 
 (Claim implementation-claims-derived
   "An :implementation-completed's :claims is derived and never authored: the ledger refuses one supplied, and stamps the union of the :claims of the :layer-completed entries citing the same design when there is at least one and every one of them names some; otherwise the record carries none."
-  {:evidence "round" :owner record-workstream :reads [append-entry!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner append-entry! :reads [append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim check-reports-fukan
   "Every modelled check result carries :fukan, read as the check starts: the root its configured command resolves fukan from and, where that root is a jj workspace, the commit its working copy sits on, whether the copy holds edits, and whether the root is the fukan project's registered checkout; a revision that cannot be read is said under :unread and never changes the check's status."

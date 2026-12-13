@@ -11,7 +11,7 @@
 
 (Claim an-error-says-what-failed
   "A stopped conductor's :system-error card names what failed, says why from its Dispose Job's Attempts that failed since one last did not — each Attempt's recorded reason in words and, when the core kept it, the last its process wrote to stderr — and offers one action, :wake, and no question."
-  {:evidence "test" :owner coordinator-work :reads [gate] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner gate :reads [gate] :kind "guarantee" :source "judged"})
 
 (Claim an-error-says-what-failed-stderr-kept
   "A Dispose Attempt that ends without an outcome has the last its process wrote to stderr recorded on its :detail."

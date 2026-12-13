@@ -28,7 +28,7 @@
 
 (Claim drain-born-from-established-pattern-class
   "A workstream is a drain exactly when its ledger holds a :drain birth entry, and the drain class is read from that entry alone."
-  {:evidence "round" :owner record-drain :reads [canvas.coordinator.record.drain/drain?] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-drain :reads [canvas.coordinator.record.drain/drain? record-drain] :kind "guarantee" :source "judged"})
 
 (Claim drain-lists-its-slices
   "A slice is a workstream born with a :slice birth entry naming its drain and the recipe version it starts under; each later version it moves to is a :slice-rebased entry on it citing that :recipe entry's seq, and the version it runs under is the newest of these. The drain's ledger holds a :slice-started entry for each slice it started. A drain's slices are read off the drain's own ledger."
@@ -72,7 +72,7 @@
 
 (Claim drains-page-and-one-inbox-row-inbox
   "A drain's escalations reach the gate inbox as the drain's own card, and each slice's as that slice's own [needs-you-list-is-the-activity]."
-  {:evidence "round" :owner coordinator-work :reads [canvas.coordinator.work/gates] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [canvas.coordinator.work/gates coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim slices-rest-on-slices
   "A slice whose plan names slices it rests on is started on top of their unlanded work, or after they land, as its plan says, and is never landed before every slice it rests on has landed."

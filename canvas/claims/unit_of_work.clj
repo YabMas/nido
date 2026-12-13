@@ -29,7 +29,7 @@
 
 (Claim fork-writes-nothing-on-parent
   "fork! writes nothing on the parent: the parent's ledger and workstream record are identical before and after, and a fork is always a separate workstream."
-  {:evidence "round" :owner record-fork :reads [canvas.coordinator.record.fork/fork!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.record.fork/fork! :reads [canvas.coordinator.record.fork/fork!] :kind "guarantee" :source "judged"})
 
 (Claim merge-combines-by-id
   "A merge appends to the parent only an envisioned design that is the parent's current design with both scopes and, as its design delta, the three-way combination by name of the delta the child was forked from, the parent's current delta and the child's, only when no conflict stands; it names every conflict."
@@ -37,12 +37,12 @@
 
 (Claim merge-combines-by-id-ledger-refuses
   "append-entry! refuses a merged design that is not the three-way combination by name of the delta the child was forked from, the parent's current delta and the child's."
-  {:evidence "round" :owner record-workstream :reads [canvas.coordinator.record.workstream/append-entry!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.record.workstream/append-entry! :reads [canvas.coordinator.record.workstream/append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim child-envisions-over-its-fork
   "fork! mints a child unit with its goal and a :fork entry citing the parent's governing design, and nothing else."
-  {:evidence "round" :owner record-fork :reads [canvas.coordinator.record.fork/fork!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.coordinator.record.fork/fork! :reads [canvas.coordinator.record.fork/fork!] :kind "guarantee" :source "judged"})
 
 (Claim child-envisions-over-its-fork-delta-overlaid
   "A child unit envisions its own design, and inherited-delta lays that design's delta over the delta of the design it was forked from, so the child's reading of the design nido holds includes what its parent established."
-  {:evidence "round" :owner record-workstream :reads [canvas.coordinator.record.workstream/inherited-delta] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner record-workstream :reads [canvas.coordinator.record.workstream/inherited-delta record-workstream] :kind "guarantee" :source "judged"})

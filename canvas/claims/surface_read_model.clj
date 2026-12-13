@@ -17,7 +17,7 @@
 
 (Claim settled-off-the-render-path
   "Once a process holds its rows, the refreshes the gate inbox, the Workstreams overview, a dashboard selection request and the TUI board make, and their polls, reach a workstream at rest [at-rest-defined] only where: a list refresh holds no row for it yet; a list refresh finds its own page's Notion facts moved; or a selection refresh reaches its selected workstream. Of each such workstream a list refresh reads only what the request that gives its membership answers [refresh-paths]. Every other such workstream is reached by the sweep alone, by every sweep run, so a record written into one before such a run begins — a proposal decision, a reopening — shows once that run installs its refresh whole. One the sweep finds no longer at rest is reached by list refreshes from then on. A process with no usable snapshot, or that has discarded its rows, builds them by reading every workstream once, which is how it learns which are at rest."
-  {:evidence "test" :owner coordinator-work :reads [list-workstreams] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner coordinator-work :reads [list-workstreams coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim passes-read-held-rows
   "grouped, all-grouped, winding-down and gates answer from selections coordinator-work updates whenever a held row is recomputed: each band's members, the gates, the finished workstreams holding a live session. None of them visits a held row it does not return, or reads a record other than through a refresh of [refresh-paths]. facet-values keeps no selection: it computes its values on each call from every non-done held row. all-gates reads the core's asks and, of the held rows, the gates alone [gates-from-the-core]."

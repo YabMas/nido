@@ -51,7 +51,7 @@
 
 (Claim turns-name-their-conversation
   "turns answers every Job the core executes, each naming the stream it belongs to — a workstream's Job its workstream, a Job of a trigger's UnitOfWork with no workstream that UnitOfWork and its trigger, and never both — and its UnitOfWork (nil for a Dispose Job), status or outcome, the conversation its executor ran it in, and each Attempt's launch time, last write and whether it ended asking, reading the core's state through core-client and what was kept of each Attempt through platform-launch's kept-record."
-  {:evidence "round" :owner rturns/record-turns :reads [rturns/turns] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner rturns/turns :reads [rturns/turns] :kind "guarantee" :source "judged"})
 
 (Claim loop-launches-recorded
   "launch! opens each attempt it is handed as a Job of its own, whose AccountingRow names the loop, round, review role and attempt (first, retry, relaunch or stand-in) it was handed and the conversation its provider started; a launch handed no loop launch names no loop."

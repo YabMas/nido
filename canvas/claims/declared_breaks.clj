@@ -16,4 +16,4 @@
 
 (Claim broken-elements-are-restated-ledger-refuses
   "append-entry! refuses a design listing under :breaks an element of its cited baseline that its overlay leaves exactly as the baseline describes it, naming the entry and the element ids."
-  {:evidence "test" :owner canvas.coordinator.record.workstream/record-workstream :reads [append-entry!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner append-entry! :reads [append-entry!] :kind "guarantee" :source "judged"})

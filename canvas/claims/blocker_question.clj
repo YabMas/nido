@@ -23,7 +23,7 @@
 
 (Claim blocker-asks-one-question-actions
   "gate-actions offers :answer-questions exactly when the owed blocker holds :questions, and on that gate offers no :reply action, Reply or Answer, so an answer given on the card is recorded per question."
-  {:evidence "test" :owner work/coordinator-work :reads [work/gate-actions] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner work/gate-actions :reads [work/gate-actions] :kind "guarantee" :source "judged"})
 
 (Claim card-answers-each-question
   "In submit mode the card offers each question its options as toggles and, for a question without options, a words field, each held under the card's signal by question index, and its submit posts every index in order, a blank for a question left unanswered."
@@ -31,7 +31,7 @@
 
 (Claim resume-names-each-answer
   "A session parked on a multi-question blocker is resumed, after the answer is recorded, with every question in order and its answer — the picked branch in full, the person's words, or that it was left open."
-  {:evidence "test" :owner work/coordinator-work :reads [work/resolve-gate!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner work/coordinator-work :reads [work/resolve-gate! work/coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim authors-told-one-question
   "The asking briefing (resources/asking/ask.md, through guidance) tells its reader to ask each thing the person must decide as its own question — one in :needs, several in :questions, each in its parts — and never to pack several into one line; the conductor's escalation brief carries it."

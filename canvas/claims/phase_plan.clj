@@ -20,7 +20,7 @@
 
 (Claim phase-read-from-gates
   "record-phase/progress answers, for a workstream whose standing design carries :phases, that the current phase is the furthest phase of that plan a :phase-gate entry opens, the first when none does, and that it has landed when a :merged was appended after the newest :phase-gate; the number of :merged entries never decides which phase is current."
-  {:evidence "round" :owner record-phase :reads [progress] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner progress :reads [progress] :kind "guarantee" :source "judged"})
 
 (Claim gate-checked-on-append
   "open-phase! is a :phase-gate's only writer: append-entry!, append-entry-at! and append-entry-once! each refuse a :phase-gate outright on entry, so entry:add and every other caller of them cannot write one, and open-phase!, under the workstream's append lock it takes itself, refuses unless the workstream is closed :between-phases, the evidence is not blank, and record-phase's progress over the design that close names says the gate opens the phase immediately after the current one, and otherwise appends the gate and reopens the workstream. Whether the landing's :merged is on the ledger is not asked: the close is the landing's record for the gate."
@@ -40,7 +40,7 @@
 
 (Claim advance-opens-next-phase-restore-refuses
   "restore! refuses a workstream closed :between-phases."
-  {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [restore!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner restore! :reads [restore!] :kind "guarantee" :source "judged"})
 
 (Claim advance-opens-next-phase-findings-reclose
   "A findings round file! files on a workstream closed :between-phases keeps the design its close named on the round's tracker, and when resolve! resolves the round's last open item with no fix published since the round, it closes the workstream :between-phases under that design again; a fix published since closes it so when it lands."
@@ -56,7 +56,7 @@
 
 (Claim awaiting-gate-on-the-board
   "board-bands carries an :awaiting-gate band holding every workstream closed :between-phases, whether or not it holds a live session."
-  {:evidence "round" :owner canvas.coordinator.work/coordinator-work :reads [board-bands] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner board-bands :reads [board-bands] :kind "guarantee" :source "judged"})
 
 (Claim awaiting-gate-on-the-board-row-progress
   "Every row workstream-rows draws of a workstream whose standing design is phased carries its phase progress."
@@ -72,15 +72,15 @@
 
 (Claim plan-governed-by-its-close
   "current-design answers which design's plan governs a workstream, over its current generation's span: the one its :between-phases close names while it waits on a gate; once a gate opens, the one that :phase-gate cites, until a :design is appended after it; and the span's newest design when no gate or close applies — so a design written before the gate governs only if the gate cites it."
-  {:evidence "round" :owner canvas.coordinator.record.generation/record-generation :reads [current-design] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner current-design :reads [current-design] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-standing
   "governing-design reads the design record-generation's current-design names."
-  {:evidence "round" :owner canvas.coordinator.record.standing/record-standing :reads [governing-design] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner governing-design :reads [governing-design] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-no-design-while-waiting
   "The ledger refuses to append a :design to a workstream closed :between-phases, so no design is written while it waits on a gate."
-  {:evidence "round" :owner canvas.coordinator.record.workstream/record-workstream :reads [append-entry!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner append-entry! :reads [append-entry!] :kind "guarantee" :source "judged"})
 
 (Claim plan-governed-by-its-close-advance
   "advance! reads phase progress over the design record-generation's current-design names and no other, so the phase it opens is the phase every reader then reports as current."

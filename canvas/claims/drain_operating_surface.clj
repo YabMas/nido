@@ -33,7 +33,7 @@
 
 (Claim view-takes-what-runs-as-a-value-composed
   "coordinator-work's drain passes view-drains, as its observed value, what runs on the drain and on each slice, composed by view-activity's of exactly as a board row's :doing is."
-  {:evidence "round" :owner coordinator-work :reads [drain] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner coordinator-work :reads [drain coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim next-move-derived-from-the-value
   "Each drain value carries one next move, derived from the value alone: the owner of the first of these rows that holds. (1) :person — :needs holds an item. (2) :coordinator — the drain's conductor is working, its position is :drain-chartered, a misfit is open, a slice sits at :ready-to-clear, or :poll says the source's last poll of its census failed. (3) :slice — a slice is in flight ([slice-column-follows-its-position]), naming each such slice and what it is doing. (4) :nido, awaiting the first census — the drain has no reading under its current recipe. (5) :nido, awaiting the start of the plan :next-start names. (6) :coordinator — otherwise: nothing source-drain would start, a plan resting on a withdrawn plan or on a slice closed without landing among those it never starts. The source's poll and its scheduling are read only as :poll and :next-start, which the value carries from source-drain's last-poll and next-start, never re-derived beside them; a closed slice sits in no column but :closed, so no row names it. Each move carries words saying why."
@@ -85,7 +85,7 @@
 
 (Claim census-taken-on-demand
   "drain-census! runs source-drain's take-census! off the request — at most one at a time per drain in the dashboard process — and answers at once, saying it is running until take-census! returns and then what it came to (appended, unchanged, or the failure's cause)."
-  {:evidence "round" :owner coordinator-work :reads [drain-census!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-census! :reads [drain-census!] :kind "guarantee" :source "judged"})
 
 (Claim census-taken-on-demand-on-page
   "The Overview's Take census posts to coordinator-work's drain-census!, and the page says it is running until it returns, and then what it came to."
@@ -105,7 +105,7 @@
 
 (Claim proposal-rejected-with-a-reason-from-page
   "drain-act! carries a recipe proposal's rejection, with its reason, from the drain page to lane-drain's reject!."
-  {:evidence "round" :owner coordinator-work :reads [drain-act!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner drain-act! :reads [drain-act!] :kind "guarantee" :source "judged"})
 
 (Claim tab-in-the-url-folds-in-signals
   "A drain page's tab is named by its URL (?tab=overview|coverage|recipe|activity, overview when none) and each tab is a link; its poll fetches that tab's fragment, so a refresh never changes the tab. Every fold, filter, selection, open confirm and typed reason inside the polled fragment is held in a page signal declared on chrome outside it and seeded only when missing; the fragment holds no details element and no dialog whose open state lives in the DOM."

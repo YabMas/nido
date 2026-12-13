@@ -19,7 +19,7 @@
 
 (Claim drain-mode-is-the-persons
   "record-drain's autonomy reads a drain's mode off its own ledger: autonomous under recipe version v while the newest of its :autonomy-granted and :autonomy-revoked entries is an :autonomy-granted citing v and v is the drain's current version, supervised otherwise — so a drain with neither entry is supervised, and every drain starts supervised."
-  {:evidence "round" :owner record-drain :reads [autonomy] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner autonomy :reads [autonomy] :kind "guarantee" :source "judged"})
 
 (Claim drain-mode-is-the-persons-set-mode
   "set-mode! appends an :autonomy-granted citing the current version, refused on a drain with no recipe version, on a closed drain and on one already autonomous, or an :autonomy-revoked, refused unless the newest of the two is a grant; each entry is written :by :person, both kinds are the person's, and the verb that sets the mode is a person task."
@@ -31,7 +31,7 @@
 
 (Claim trust-is-of-a-recipe-version
   "Approving a new recipe version makes an autonomous drain supervised with no entry written, because its grant cites an older version; autonomy then reads as lapsed from that version. A pending proposal leaves the mode as it was."
-  {:evidence "round" :owner record-drain :reads [autonomy] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner autonomy :reads [autonomy] :kind "guarantee" :source "judged"})
 
 (Claim autonomous-pass-grants-cleared-landings
   "advance!, run by the intake host's drain pass after wakes!, acts only on autonomous drains and withdraws no grant given before one turned supervised. nido may grant a slice of an autonomous drain that the coordinator cleared, that record-workstream's slice-unlandable admits, that has neither landed nor closed and that has fewer than three :landing-granted on the drain. advance! first gives again, under its key, each :landing-granted of an autonomous drain the core holds no outcome for whose slice is still cleared, admitted, unlanded and unclosed; one the core answered, granted or refused, is done. It then grants each slice nido may grant holding no :merge grant: a :landing-granted naming it, then nido's :merge grant keyed by it, whose directive names nido as giver."
@@ -43,7 +43,7 @@
 
 (Claim failed-landing-renewed-to-a-cap-failure-read
   "landing-grants answers a slice's landing as failed when, since its :merge grant was last given — by nido or by the person — a unit turn of it was marked as ended under that grant or its ledger recorded a :landing step refused, or ejected — its PR pulled from the merge queue without merging; a stalled auto-merge is not a failed landing."
-  {:evidence "round" :owner record-drain :reads [landing-grants] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked
   "A unit turn [landing-turn-marked] marks as ended under the :merge grant, and a :landing entry whose step is refused or ejected, appended to a workstream's ledger while the workstream holds the :merge grant and its unit has not merged, are each marked in state, by the fold that ends the turn or appends the entry, with the occurrence of the grant held then."
@@ -51,11 +51,11 @@
 
 (Claim landing-refusal-marked-units-read-marks
   "units answers a unit's granted landing as failed only off a turn or landing-step mark citing the occurrence of the :merge grant the core holds now, and never reads the ledger's steps itself."
-  {:evidence "round" :owner canvas.coordinator.record.workstream/record-workstream :reads [units] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner units :reads [units] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked-grants-read-units
   "landing-grants reads every kind of failed landing from record-workstream's units."
-  {:evidence "round" :owner record-drain :reads [landing-grants] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim person-land-renews-a-failed-grant
   "lane-drain's land!, on a slice whose :merge grant the core already holds, spends it and gives it again by the person when the slice's landing has failed since the grant was given, and otherwise refuses it as a landing under way; it never answers a landing as granted when the core refused the grant."
@@ -67,7 +67,7 @@
 
 (Claim positions-owed-by-mode-under-way
   "landing-grants answers a slice's landing as under way while a unit of it holds a :merge grant — the person's or nido's, on a cleared slice or one the person lands uncleared as an override — whose landing has neither failed since it was given, as [failed-landing-renewed-to-a-cap] says, nor landed, with nido's :landing-granted requests, joining the drain's ledger with the slice's units as record-workstream gives them from the core."
-  {:evidence "round" :owner record-drain :reads [landing-grants] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim brief-states-the-mode
   "The coordinator brief states the drain's mode. Supervised, it says landing a slice and closing the drain are the person's; autonomous under a version, it says a slice it clears that passes its checks is landed by nido and that the drain closes itself once its exit holds. In either it says approving or rejecting a recipe is the person's, and that what it escalates reaches the person. The slice brief says landing is never the slice's to start."

@@ -19,7 +19,7 @@
 
 (Claim a-relay-carries-images-by-digest-post
   "person-says! posts a relay's images to the conductor's chat on a message carrying its words, also when those words answer the ask awaiting the person, and that chat message names at most four images, each by its digest alone, so no event carries image bytes."
-  {:evidence "round" :owner coordinator-work :reads [person-says!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner person-says! :reads [person-says!] :kind "guarantee" :source "judged"})
 
 (Claim a-relay-carries-images-by-digest-store
   "The core's image store holds only images a relay passed on, each kept only when its bytes hash to its digest."

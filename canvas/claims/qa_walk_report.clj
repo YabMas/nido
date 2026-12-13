@@ -16,7 +16,7 @@
 
 (Claim reading-names-earlier
   "The QA reading also names, as :earlier, the seqs of its plan's walks recorded before the newest build; they never enter its state, which stays exactly as one-qa-reading states it."
-  {:evidence "round" :owner record-standing :reads [qa*] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner qa* :reads [qa*] :kind "guarantee" :source "judged"})
 
 (Claim one-report-two-forms
   "The brief's text that show* prints and the Notion callout body a nido-workstream verb prints for /land are both rendered in nido-workstream from the same brief and QA report, so the two say the same steps, outcomes, notes and caveats; /land sends the verb's body and composes no brief text of its own."

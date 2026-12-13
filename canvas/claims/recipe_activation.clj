@@ -10,11 +10,11 @@
 
 (Claim activation-is-recorded
   "After work/activate! returns, the workstream's ledger activation is :activated, whether or not the core already held its unit; when this activate! opens the unit, the entry precedes that unit's first turn."
-  {:evidence "test" :owner coordinator-work :reads [activate!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner activate! :reads [activate!] :kind "guarantee" :source "judged"})
 
 (Claim deactivation-is-recorded
   "After work/deactivate! returns on an activated workstream, its ledger activation is :deactivated."
-  {:evidence "test" :owner coordinator-work :reads [deactivate!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner deactivate! :reads [deactivate!] :kind "guarantee" :source "judged"})
 
 (Claim start-names-the-recipe
   "The first instruction nido:workstream:start hands the core names intent, baseline and design as owed before code, then the brief verbatim."
