@@ -1,10 +1,6 @@
 (ns nido.core.domain-test
   (:require [clojure.test :refer [deftest is testing]]
-            [clojure.test.check :as tc]
             [clojure.test.check.generators :as gen]
-            [clojure.test.check.properties :as prop]
-            [clojure.test.check.random :as random]
-            [clojure.test.check.rose-tree :as rose]
             [clojure.string :as str]
             [nido.core.domain :as d]
             [nido.core.job :as job]
@@ -305,75 +301,11 @@
                 (gen/tuple (gen/elements ["r1" "r2"]) (gen/one-of [(gen/return :held) (gen/choose 0 250)])
                            (gen/choose 0 300)))])))
 
-(def gen-episode
-  "One job's life as consecutive commands — started, asking a well-formed question, answered,
-   resumed, ended — each step kept or dropped at random. Single commands drawn from fixed pools
-   almost never line these up (two outcomes in four hundred sequences named a job that had
-   started), so without episodes the property never reached an answered ask that resumed."
-  (gen/fmap (fn [[t u keep end]]
-              (let [steps [{:command :start-job :job t :unit u :spec spec}
-                           {:command :record-outcome :job t :outcome :asked :call (assoc ready :id (str "c-" t))}
-                           {:command :answer-call :job t :answer "a"}
-                           {:command :resume-job :job t}
-                           {:command :record-outcome :job t :outcome end}]]
-                (cond->> (keep-indexed (fn [i c] (when (nth keep i) c)) steps)
-                  u      (concat [{:command :open-unit :unit u :project u :goal "g"}
-                                  {:command :record-provision-outcome :unit u :attempt (str "p-" u) :want :up
-                                   :outcome :done :cwd "/w"}])
-                  (nil? u) (map #(cond-> % (= :start-job (:command %)) (assoc :hears :whole-inbox)))
-                  true   vec)))
-            (gen/tuple (gen/elements turn-ids) (gen/elements (cons nil units))
-                       (gen/vector (gen/frequency [[9 (gen/return true)] [1 (gen/return false)]]) 5)
-                       (gen/elements [:completed :failed :cancelled]))))
-
-(def gen-commands
-  "A command sequence: single commands, with now and then a job's episode spliced in."
-  (gen/fmap #(into [] cat %)
-            (gen/vector (gen/frequency [[12 (gen/fmap vector gen-command)] [1 gen-episode]]) 0 60)))
-
-(defn control-sends?
-  "Whether control would send command `c` against `state`. It reports a session's provision
-   outcome only for a want `sessions-owed` owes it — never a stop under a job still active in the
-   session, never a failed bring-up of a session already up — which the core takes on trust and
-   does not check. A command the core refuses is sent anyway: refusing it is the core's to show."
-  [state c]
-  (or (not= :record-provision-outcome (:command c))
-      (some? (nth (d/step state c) 2))
-      (some #(and (= (:unit c) (:unit %)) (= (:want c) (:want %))) (d/sessions-owed state))))
-
-(def no-admitted-command-breaks-an-invariant
-  (prop/for-all [commands gen-commands]
-    (loop [state d/empty-state, events [], [c & more] commands]
-      (if (nil? c)
-        (= state (d/fold events))
-        (let [c (resolve-command state c)
-              [s es refused] (d/step state c)]
-          (cond
-            (not (control-sends? state c)) (recur state events more)
-            refused         (recur state events more)
-            (seq (d/violations s)) false
-            :else           (recur s (into events es) more)))))))
-
-(deftest generated-sequences-stay-legal-and-equal-their-fold
-  (let [result (tc/quick-check 400 no-admitted-command-breaks-an-invariant)]
-    (is (:pass? result) (pr-str (select-keys result [:shrunk :fail])))))
-
-(defn- resumed-and-completed?
-  "Whether `commands`, sent as the property sends them, end with a job that asked, was answered,
-   resumed and completed: a completed job on its second Attempt or later."
-  [commands]
-  (let [s (reduce (fn [s c] (let [c (resolve-command s c) [s2 _ r] (d/step s c)]
-                              (if (or r (not (control-sends? s c))) s s2)))
-                  d/empty-state commands)]
-    (some #(and (= :completed (:status %)) (<= 2 (or (:attempt %) 0))) (vals (:jobs s)))))
-
-(deftest generated-sequences-reach-an-answered-ask-that-resumes-and-completes
-  ;; The property is only as good as the states it reaches: a generator whose asks were malformed
-  ;; never got past the ask, and nothing said so. A fixed seed keeps this deterministic.
-  (let [cases (map (fn [i r] (rose/root (gen/call-gen gen-commands r (mod i 200))))
-                   (range 400) (random/split-n (random/make-random 42) 400))
-        n     (count (filter resumed-and-completed? cases))]
-    (is (<= 20 n) (str n " of 400 generated sequences reached an answered ask that resumed and completed"))))
+;; `gen-command` is single commands from fixed pools, kept for the store's property
+;; (`nido.core.store-test`), which commits them through the log. The property that holds the
+;; core to its invariants over generated workstreams is `nido.domain.operations-test`: it draws
+;; operations from the declared domain (`nido.domain.operations`) and checks admission, effects
+;; and invariants of every step.
 
 (deftest an-outcome-names-its-run-and-an-unknown-run-stops-the-unit
   (let [[s] (run [{:command :open-unit :unit "u" :project "p" :goal "g" :session-cwd "/w"}
