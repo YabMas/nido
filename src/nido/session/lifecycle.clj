@@ -58,7 +58,7 @@
 (defn- inside? [child parent]
   (str/starts-with? (abs-path child) (abs-path parent)))
 
-(defn ^{:malli/schema [:=> [:cat :map] [:maybe :ProjectName]]}
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :project/id]]}
   resolve-project
   "Resolve the active nido project. Order:
      1. explicit :project opt
@@ -82,7 +82,7 @@
                       {:registered (vec (keys projects))})))
     [chosen (get projects chosen)]))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :Path] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :Path] :Path]}
   worktrees-dir
   "Base directory for this project's worktrees. Resolution:
      - session.edn :worktrees-dir absolute path or `~/...` → used as-is
@@ -112,7 +112,7 @@
       (str (fs/path (str (fs/parent project-dir))
                     (str project-name "-worktrees"))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :Path :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :Path :string] :Path]}
   worktree-path
   "Filesystem path for a named session's worktree."
   [project-name project-dir name]
@@ -718,7 +718,7 @@
           f))
       (finally (.unlock l)))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :keyword [:=> [:cat] :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :keyword [:=> [:cat] :any]] :any]}
   with-runtime-lock
   "Run `f` holding runtime `instance-id`'s lifecycle lock — the one every verb that starts or
    stops its services takes — waiting while another holds it. For what changes a runtime's

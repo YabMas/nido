@@ -43,7 +43,7 @@
   [message data]
   (throw (ex-info message (assoc data :refused :fork))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :Workstream]}
   fork!
   "Mint a child workstream from `parent`, whose governing design stands, and return the child.
 

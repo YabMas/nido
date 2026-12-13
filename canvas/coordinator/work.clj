@@ -11,12 +11,11 @@
             [canvas.coordinator.source.core :as queue]
             [canvas.coordinator.source.start-failures :as start-failures]
             [canvas.coordinator.record.triggers :as triggers]
-            [canvas.coordinator.record.state :refer [Path RunId SessionName WorkstreamId]]
+            [canvas.coordinator.record.state :refer [Path RunId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [canvas.coordinator.view.workstreams :as view]
             [canvas.integration.notion :refer [NotionToken]]
             [canvas.platform.clutch :as clutch]
-            [canvas.platform.project :refer [ProjectName]]
             [canvas.session.casualties :as casualties]
             [canvas.session.lifecycle :as lifecycle]
             [canvas.session.state :as sstate]
@@ -103,23 +102,23 @@
     {:signature [:=> [:catn [:f :any]] :any]})
   (Operation newest-workstream
     "The id of a project's newest minted workstream the core holds, or nil."
-    {:signature [:=> [:catn [:project ProjectName]] [:maybe :string]]})
+    {:signature [:=> [:catn [:project :project/id]] [:maybe :string]]})
   (Operation list-workstreams "Every workstream of a project, as enriched rows on the spine."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]
+    {:signature [:=> [:catn [:project :project/id]] [:vector :map]]
      :delegates [view/workstream-rows]})
   (Operation winding-down
     "Workstreams that are FINISHED and still holding a live session — the ones costing memory
      for work nobody is doing."
-    {:signature [:=> [:catn [:project ProjectName] [:live-names :any] [:rows [:? :any]]] [:vector :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:live-names :any] [:rows [:? :any]]] [:vector :map]]})
   (Operation grouped "A project's workstreams grouped along the spine."
-    {:signature [:=> [:catn [:project ProjectName] [:live-names [:? :any]]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:live-names [:? :any]]] :map]
      :delegates [list-workstreams]})
   (Operation board-stamp
     "The held rows' version, moved only by a refresh that changed a row; a held row is kept
      while nothing its computation read has moved. A process that holds no rows gets a value
      equal to no other. Blind to what moves neither the core nor the disk: a session port gone
      dead."
-    {:signature [:=> [:catn [:project ProjectName]] :any]})
+    {:signature [:=> [:catn [:project :project/id]] :any]})
   (Operation hold!
     "Make this process hold its rows and start the sweep that keeps them: the surfaces that
      render the board over and over call it, and every board reading answers from what is held
@@ -133,16 +132,16 @@
   (Operation held?
     "Whether this process holds `project`'s rows yet: false until their first build — made on
      the sweep's thread — has finished, so a render that must not wait on it asks first."
-    {:signature [:=> [:catn [:project ProjectName]] :boolean]})
+    {:signature [:=> [:catn [:project :project/id]] :boolean]})
   (Operation refresh-list!
     "The list refresh the feed's catch-up and the TUI board make: every unsettled workstream, the
      rows whose own Notion page moved and any new workstream, each recomputed only when its stamp
      moved. Never closed history. No dashboard render makes it."
-    {:signature [:=> [:catn [:project [:? ProjectName]]] :any]})
+    {:signature [:=> [:catn [:project [:? :project/id]]] :any]})
   (Operation refresh-selected!
     "The selection refresh of one workstream's row alone, made by the feed for each workstream a
      core commit changes and by a dashboard POST that acted on it; every other row stays as held."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]})
   (Operation sweep!
     "One run of the sweep: every row, closed history included, recomputed if its stamp moved;
      the held casualty reading recomputed."
@@ -159,17 +158,17 @@
     {:signature [:=> [:catn] casualties/Unsettled]
      :delegates [owed-revivals]})
   (Operation latest-report "The workstream's most recent ledger entry."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]})
   (Operation environment "The workstream's current environment — the session of its last open unit the core has ready."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
      :delegates [workstream/sessions]})
   (Operation holds
     "The three records that CURRENTLY hold for a workstream — what it is standing on right now,
      as against everything its ledger ever said. The design is the governing one."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
      :delegates [workstream/latest-entry standing/governing-design]})
   (Operation workstream "Full detail for one workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:selected-seq [:? :any]]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:selected-seq [:? :any]]] :map]
      :delegates [classify-origin holds latest-report environment workstream/read-ws workstream-qa]})
   (Operation qa-report*
     "A workstream's QA report, derived on read and stored nowhere, from its QA reading, the plan it
@@ -182,24 +181,24 @@
   (Operation workstream-qa
     "A workstream's QA as the surfaces read it: its QA reading, the plan it stands on, and the QA
      report composed from the entries that reading names, fetched by seq."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:reading [:? [:maybe :map]]]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:reading [:? [:maybe :map]]]] :map]
      :delegates [qa-report* workstream/entry-at-seq]})
   (Operation qa-screenshot
     "A QA walk's screenshot by digest, for the dashboard to serve."
     {:signature [:=> [:catn [:digest :any]] [:maybe :map]]
      :delegates [workstream/screenshot]})
   (Operation gates "The workstreams of a project that want a person now."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector Gate]]
+    {:signature [:=> [:catn [:project :project/id]] [:vector Gate]]
      :delegates [list-workstreams gate-actions]})
   (Operation replyable?
     "Whether a reply has someone to reach on a workstream: a session waiting on a person's reply,
      or a conductor's escalation owed the person's answer, whoever's session the work runs in."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]})
   (Operation gate
     "Full gate detail for one workstream, computed afresh on each call: the core's ask or stall for
      it, else the card the Needs you derivation makes of a row computed from its own records then,
      never of the held row; nil when it is not gating."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe Gate]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe Gate]]
      :delegates [gates]})
   (Operation conductor-failures
     "The conductor turns that failed since one last did not, oldest first, each with its reason
@@ -221,31 +220,31 @@
     "The gates read-gates reads: every project's the core answered for."
     {:signature [:=> [:catn] [:vector Gate]] :delegates [read-gates]})
   (Operation default-target "Where a new or promote gesture lands by default."
-    {:signature [:=> [:catn [:project ProjectName] [:action :keyword]] :keyword]})
+    {:signature [:=> [:catn [:project :project/id] [:action :keyword]] :keyword]})
   (Operation set-stage!
     "Move a workstream to a stage. THE single mutation behind every board gesture — one place
      that writes the spine, so a surface cannot invent a transition. A choice naming the stage
      already stored is still recorded, since status reads choices off the ledger."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:target :keyword]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:target :keyword]] :any]
      :delegates [workstream/advance-stage!]})
   (Operation dismiss! "Take a workstream off the radar, recording that it was dismissed."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
      :delegates [workstream/close!]})
   (Operation restore! "Undo a dismissal, making the ticket re-triable."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
      :delegates [workstream/reopen!]})
   (Operation apply!
     "Accept a triage verdict — execute its writes, then record the acceptance on the ledger,
      and only then start any drive the verdict begins. Resumes nobody. `opts` is what a gate click carries and a CLI apply does not: the ledger position
      the button was rendered at, which a stale click is refused against, and the index of the
      solution direction the human chose."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:opts [:? :map]]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts [:? :map]]] :any]})
   (Operation conclude!
     "Carry a concluded Slack proposal out before anyone accepts it: file the product ticket and
      link it in the thread, or post the doubt mentioning its owner. A thread's verdict proposing
      several tickets is carried out by giving each its own workstream and concluding that. Never
      starts a drive."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]})
   (Operation resolve-gate!
     "Apply a gate follow-action. Position-carrying actions check the ledger has not moved, which
      is what makes two people clicking the same button safe. An action the core answers — an
@@ -253,18 +252,18 @@
      sent to it as the person's keyed command (`core-resolve!`). An option, a reply or a
      withdrawal never reaches a machine failure; Wake answers a stopped conductor's stop, and
      otherwise wakes a stalled conductor with :wake-conductor."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:action-id :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:action-id :any]
                             [:payload [:? :any]]] :map]
      :delegates [set-stage!]})
   (Operation open-target "Where opening a workstream lands — on a unit's session the core has ready, an open unit's first."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
      :delegates [workstream/sessions]})
   (Operation facet-dimensions "The facet keys available for a source in a project."
-    {:signature [:=> [:catn [:project ProjectName] [:source [:? :any]]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:source [:? :any]]] :any]})
   (Operation grouped-rows "Every row in a grouped map, flat."
     {:signature [:=> [:catn [:grouped :map]] :any]})
   (Operation facet-values "The distinct values a facet takes across a project."
-    {:signature [:=> [:catn [:project ProjectName] [:k :keyword]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:k :keyword]] :any]})
   (Operation facet-match? "Whether a row satisfies every active facet selection."
     {:signature [:=> [:catn [:facet-filter :map] [:row :map]] :boolean]})
   (Operation live-session-names
@@ -272,7 +271,7 @@
      domain's session-members-up reads as up, read through the replica so a render is told when one
      moves — a runtime brought up before its services ran as Jobs probed on its ports until it is
      brought up again."
-    {:signature [:=> [:catn [:project ProjectName]] :any] :delegates [domain/session-members-up]})
+    {:signature [:=> [:catn [:project :project/id]] :any] :delegates [domain/session-members-up]})
   (Operation owed-revivals
     "The unsettled casualties a person is owed a revive of, one per workstream: each whose
      workstream is open and no drain's slice and holds a session a person works in — an open unit
@@ -282,7 +281,7 @@
      :delegates [casualties/unsettled workstream/read-ws workstream/closure workstream/units
                  workstream/sessions lifecycle/session-coords]})
   (Operation bring-down! "Down every live session of a workstream's units."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
      :delegates [workstream/sessions lifecycle/down!]})
   (Operation activate!
     "Hand `ws-id` to the core for a person: their :activated entry on its ledger, then their
@@ -290,7 +289,7 @@
      the workstream — whose session the core provisions, never one already up; given `:brief`,
      that is the unit's first turn. Activating
      twice changes nothing. Answers {:ws-id :already?}; throws when the core refuses."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]
                        [:opts [:? [:map [:brief {:optional true} [:maybe :string]]
                                         [:unit {:optional true} :string]]]]] :map]
      :delegates [workstream/activate!]})
@@ -298,31 +297,31 @@
     "Start work on a goal: a workstream minted for it and handed to the core, the brief its unit's
      first turn, in a session the core provisions under the given name. Answers the workstream's
      id."
-    {:signature [:=> [:catn [:project ProjectName] [:session SessionName] [:brief :string]] WorkstreamId]
+    {:signature [:=> [:catn [:project :project/id] [:session :session/name] [:brief :string]] :workstream/id]
      :delegates [activate! workstream/create!]})
   (Operation pause!
     "Pause a workstream for a person, with their note: no conductor drives it while the pause
      stands, and every surface reads it paused rather than stalled."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:note [:maybe :string]]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:note [:maybe :string]]] :map]
      :delegates [workstream/pause!]})
   (Operation resume!
     "Lift a person's pause on a workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
      :delegates [workstream/resume!]})
   (Operation deactivate!
     "Take nido's recipe off a workstream for a person — its :deactivated entry — and answer whether
      the recipe was running."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session [:maybe :string]]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:session [:maybe :string]]] :map]
      :delegates [workstream/deactivate! standing/activated?]})
   (Operation start!
     "Bring a person's own session up: no workstream's, recorded as no work — a workstream's session
      is the core's to provision. Idempotent on a live session."
-    {:signature [:=> [:catn [:project ProjectName] [:session-name SessionName] [:opts :map]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:session-name :session/name] [:opts :map]] :any]
      :delegates [lifecycle/up!]})
   (Operation machine-rows "Machine facts for every worktree of one project."
-    {:signature [:=> [:catn [:project-name ProjectName] [:project-dir Path]] [:vector :map]]})
+    {:signature [:=> [:catn [:project-name :project/id] [:project-dir Path]] [:vector :map]]})
   (Operation machine-facts "Machine facts for named sessions, keyed by name."
-    {:signature [:=> [:catn [:project ProjectName] [:names :any]] :map] :delegates [machine-rows]})
+    {:signature [:=> [:catn [:project :project/id] [:names :any]] :map] :delegates [machine-rows]})
   (Operation session-recovery
     "Session recovery as the Operations page shows it. The door, not the derivation: it gathers
      kept failures, the clutch's recoveries — its recovery runs, archived recovery holders and
@@ -355,23 +354,23 @@
      that throws leaves the plan frozen and unfired, and the next call fires it again."
     {:signature [:=> [:catn [:run-id RunId] [:fire [:=> [:cat :keyword :map :string] :any]]] :map]})
   (Operation proposals "Every proposal this project's review analyses have made."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]
+    {:signature [:=> [:catn [:project :project/id]] [:vector :map]]
      :delegates [workstream/project-records]})
   (Operation decide-proposal!
     "Record a human decision about one proposal in the improvement journal, answering the journal
      as the page read it: a decision from a page the journal has moved past is refused stale."
-    {:signature [:=> [:catn [:project ProjectName] [:holder :string] [:decision :map]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:holder :string] [:decision :map]] :map]})
   (Operation record-landing!
     "Record that an approved proposal is now carried by a revision.
 
      No position guard, unlike `decide-proposal!`: that guard makes a decision an honest answer
      to the page it was read from, and a landing is not an answer to a page — it is a fact about
      the repository, true whatever the journal has grown since."
-    {:signature [:=> [:catn [:project ProjectName] [:holder :string] [:opts :map]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:holder :string] [:opts :map]] :map]})
   (Operation backfill-landings!
     "Discharge every approval whose note already says what became of it, from before there was a
      landing record. Idempotent — the ledger has no delete."
-    {:signature [:=> [:catn [:project ProjectName]] :map]
+    {:signature [:=> [:catn [:project :project/id]] :map]
      :delegates [proposals record-landing!]})
   (Operation all-grouped "Grouped boards across every registered project."
     {:signature [:=> [:catn] [:vector :map]] :delegates [grouped]})
@@ -380,7 +379,7 @@
      the dashboard render the same board without either being its definition."
     {:signature [:=> [:catn [:view-state :map]] Screen]})
   (Operation pickup! "Resolve a pasted reference into a workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:input :string] [:token NotionToken]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:input :string] [:token NotionToken]] :map]})
   (Operation start-intent!
     "Start work from a description: enqueue it for the daemon, which mints the ref-less
      workstream and hands the text to an agent as its first message.
@@ -397,13 +396,13 @@
      Resolves the leg through `Record` BEFORE it writes: a project that declares no
      `:start-intent` trigger is refused here, rather than by an envelope the daemon drains,
      routes to nothing and drops to stderr."
-    {:signature [:=> [:catn [:project ProjectName] [:text :string]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:text :string]] :map]
      :delegates [triggers/load-for-project triggers/find-by-name queue/enqueue!]})
   (Operation file-findings! "File a findings round on a shipped workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:opts :map]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts :map]] :map]})
   (Operation core-open?
     "Whether the core holds workstream `ws-id` open: it has heard of it, and has not closed it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]})
   (Operation core-ask-card
     "The question card for an operator ask, in the Ask shape every card renders: its options
      lettered and chosen, then sent with a comment per question by Send answers, beside a free
@@ -418,19 +417,19 @@
      its open units and close it. Inside a bound write key (record-workstream's with-write-key) each
      core command it issues is keyed from that key, the workstream and the write instead, and the
      units or ask it acts on are the ones record-workstream's chosen-targets answers."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:action-id :any] [:payload [:? :any]]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:action-id :any] [:payload [:? :any]]]
                  [:maybe :map]]})
   (Operation core-landing?
     "Whether the core holds a workstream's :merge grant — the person's Land, which a merge spends
      — so its landing is under way."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]})
   (Operation core-merged!
     "Tell the core that what a workstream's open units built has landed, keyed by the landing so a
      retry is answered rather than repeated, and close it. Whether it is closed. Inside a bound
      write key (record-workstream's with-write-key) each core command it issues is keyed from that
      key, the workstream and the write instead, and the units it records merged are the ones
      record-workstream's chosen-targets answers, not the ones open now."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:landing :string]] :boolean]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:landing :string]] :boolean]})
   (Operation person-says!
     "What a person said to a workstream outside a gate — from a bb verb, or passed on by the
      workstream's side chat — as their commands to the core: words answer the oldest question
@@ -438,7 +437,7 @@
      stopped on a failure, so it hears them; images, named by digest, go with
      the words to the conductor's chat; each grant is given. Answers {:answered :posted :granted
      :refused}."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:words [:maybe :string]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:words [:maybe :string]]
                        [:grants [:maybe [:sequential :keyword]]]
                        [:images [:? [:maybe [:sequential :string]]]]] :map]})
   (Operation external-ref
@@ -448,7 +447,7 @@
     "The workstream an arrival's payload is for: the one its ref already names — or, naming no
      ref, the one the arrival's key (:fired-by) already made — or a new one stamped with the
      payload's facets, born running nido's recipe."
-    {:signature [:=> [:catn [:project ProjectName] [:payload :map] [:opts [:? [:maybe :map]]]] Workstream]})
+    {:signature [:=> [:catn [:project :project/id] [:payload :map] [:opts [:? [:maybe :map]]]] Workstream]})
   (Operation fire-unit
     "The :open-unit command a trigger's fire opens as `unit` toward `goal`: its first turn is the
      trigger's skill on the rendered payload, run once the unit's session is up."
@@ -475,7 +474,7 @@
   (Operation reaction-reading
     "How a reaction stands in the core: whether it is idle — no turn running, no ask awaiting the
      person, and ended — how its unit's latest turn ended, and whether its workstream is closed."
-    {:signature [:=> [:catn [:project ProjectName] [:target :map]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:target :map]] :map]})
   (Operation attempt!
     "Dispatch one attempt of a reaction, keyed by its target, the envelope's identity and the
      attempt ordinal: a new turn on its own unit while open, else a new unit on the item's
@@ -488,7 +487,7 @@
   (Operation triage-settled?
     "Whether a bug-report triage reaction is settled, over the ticket's workstream with the retry
      rule's own entries left out: a standing verdict, or a status past investigating."
-    {:signature [:=> [:catn [:project ProjectName] [:payload :map] [:caused [:set :int]]] :boolean]
+    {:signature [:=> [:catn [:project :project/id] [:payload :map] [:caused [:set :int]]] :boolean]
      :delegates [standing/verdict]})
   (Operation start-reaction!
     "Start the run a fire of a `:run?` trigger asks for: no workstream, one turn of the trigger's
@@ -510,24 +509,24 @@
   (Operation expire-stale!
     "Drop every penned workstream still at :incoming and older than `max-age-ms`, in its work
      records and in the core. Answers their ids."
-    {:signature [:=> [:catn [:project ProjectName] [:max-age-ms :int] [:now-ms :int]] [:vector :string]]})
+    {:signature [:=> [:catn [:project :project/id] [:max-age-ms :int] [:now-ms :int]] [:vector :string]]})
   (Operation drain-fire!
     "Carry out one fire a drain source emitted, with lane-drain reaching the core."
     {:signature [:=> [:catn [:fire :any]] :any]})
   (Operation drain-wakes!
     "Wake each open drain's coordinator for each event it has not been woken for."
-    {:signature [:=> [:catn [:project ProjectName]] :any]})
+    {:signature [:=> [:catn [:project :project/id]] :any]})
   (Operation renewal-wakes!
     "Post again the notice of each Try again whose post committed nothing after its :renewed did,
      keyed by that :renewed, while the core holds the :merge grant."
-    {:signature [:=> [:catn [:project ProjectName]] :any]})
+    {:signature [:=> [:catn [:project :project/id]] :any]})
   (Operation drain-land!
     "The person landing a slice, granted in the core."
-    {:signature [:=> [:catn [:project ProjectName] [:slice-id WorkstreamId]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:slice-id :workstream/id]] :map]})
   (Operation advance-phase!
     "Assert a phased workstream's gate with its evidence and open its next phase. A gate that
      will not open is an answer — {:decision :phase-refused :because …} — not a thrown failure."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:evidence [:maybe :string]]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:evidence [:maybe :string]]] :map]
      :delegates [lanes/advance!]})
   (Operation record-plan!
     "Record one day's plan of the owed proposals into claims as what a plan run did, or refuse it.
@@ -535,7 +534,7 @@
      Derives the owed set ITSELF rather than trusting the caller's, because a record's schema
      validates its shape and has no access to it — a plan recorded any other way would satisfy
      every schema and none of the claim."
-    {:signature [:=> [:catn [:project ProjectName] [:run-key :string] [:plan :map]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:run-key :string] [:plan :map]] :map]})
   (Operation reserve-claim!
     "Fix a claim run's veto deadline, or refuse it because a covered address was declined, ending
      the claim vetoed.
@@ -544,7 +543,7 @@
      the board can answer whether a late decline stopped anything. It is appended after exactly
      the journal records eligibility was decided from, so a decline committed in between is seen
      on the retry: the core's writer orders the two."
-    {:signature [:=> [:catn [:project ProjectName] [:run-key :string] [:claim :map]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:run-key :string] [:claim :map]] :map]})
   (Operation discharge-claim!
     "Push a revision and record what it carried, or refuse — the only path by which the
      sweep reaches nido's main. Like gate!, it refuses before anything else unless the clutch it
@@ -554,17 +553,17 @@
      rather than an instruction. Re-runnable: an interruption between the push and the last append
      leaves the claim unended, and running it again appends only for the addresses that do not
      already carry a landing, then records the claim done."
-    {:signature [:=> [:catn [:project ProjectName] [:run-key :string] [:claim :map]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:run-key :string] [:claim :map]] :map]
      :delegates [lifecycle/advance-remote! clutch/current]})
   (Operation drains
     "Every open drain, as the drains index shows it, across every project or the one a scope names — with what runs on each and its slices; a project whose drains cannot be read is listed with why, never as none."
     {:signature [:=> [:catn [:scope [:maybe :string]]] [:vector :map]]})
   (Operation drain
     "One drain as its page shows it: view-drains' value with what runs on the drain and on each of its slices, composed from view-activity's reading of each row as the board composes it; nil when it is no drain."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]})
   (Operation drain-census!
     "The person's take of a drain's census now: source-drain's take-census! started off the request, at most one at a time per drain in this process. Answers whether it started, or that one is already running."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]})
   (Operation start-drain!
     "The person's start of a drain from the drains page — the exit criterion and the workstream or
      landed commit that established the pattern — through lane-drain's start, answering the new
@@ -581,8 +580,8 @@
   (Operation establish-act!
     "Carry out one of the person's acts on an Establish workstream from the Establish tab — confirm
      or reject its pending proposal — answering what it did or what its records refused."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:act :keyword] [:arg [:maybe :string]]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:act :keyword] [:arg [:maybe :string]]] :map]})
   (Operation drain-act!
     "Carry out one of the person's acts on a drain from the drains page — approve or reject a
      recipe proposal, land a slice, close the drain — answering what it did or what its records refused."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:act :keyword] [:arg [:maybe :string]]] :map]}))
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:act :keyword] [:arg [:maybe :string]]] :map]}))

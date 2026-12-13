@@ -6,23 +6,14 @@
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.platform.io :as io]
             [canvas.platform.process :as proc]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
-
-(Kind InstanceId
-  "One provisioned session instance — a worktree, its services and its ports.
-
-   Distinct from the coordinator's session record, and the difference is what each outlives: the
-   work episode survives archival, the instance does not. Two concepts, two ids, and conflating
-   them is what would make an archived episode look like a running one."
-  :string)
 
 (Kind RegistryEntry
   "One worktree's entry in the registry, keyed by that worktree. Which kind of entry it is —
    serving, a boot placeholder, lite — is read by `entry-phase` alone: a placeholder names the pid
    of the background boot starting the session's services and no port, and the boot's own
    registration replaces it whole."
-  [:map [:project-dir :string] [:project-name :string] [:instance-id InstanceId]
+  [:map [:project-dir :string] [:project-name :string] [:instance-id :session/instance-id]
         [:runtime-key {:optional true} [:maybe :string]]
         [:session-name {:optional true} [:maybe :string]]
         [:url {:optional true} [:maybe :string]]
@@ -41,7 +32,7 @@
    with it; `sessions/` is the home an agent reads and outlives the services; `templates/` is
    per-project and shared across every session; `shared/` is one cluster many sessions attach to.
    A layout with one root would make reclaiming an instance a question of which files to spare."
-  {:child [InstanceId RegistryEntry]}
+  {:child [RegistryEntry]}
   (Operation state-dir "The per-instance state root." {:signature [:=> [:catn] Path]})
   (Operation file-safe
     "An id spelled in `[A-Za-z0-9.-]` alone, every other byte written `_XX` — the one spelling of a
@@ -51,54 +42,54 @@
     "`<project>--<key>`, with `/` written `~` so the id is one path segment, and a `%` or `~`
      already in the key escaped first so distinct keys keep distinct ids — the one spelling of a
      key-derived id: a runtime's instance id, and a session's own key."
-    {:signature [:=> [:catn [:project-name ProjectName] [:key :string]] :string]})
+    {:signature [:=> [:catn [:project-name :project/id] [:key :string]] :string]})
   (Operation session-key "One session's key, whatever runtime it is on: what its links are kept under."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] :string]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] :string]
      :delegates [keyed-id]})
   (Operation session-profile-path
     "Where the profile one session was brought up with is kept: under its own key, never its
      runtime's, because sessions sharing a runtime may each have created their working copy
      differently. Outside every instance's state directory, so neither a shared runtime nor
      reclaim replaces it."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]
      :delegates [session-key]})
   (Operation read-session-profile
     "The profile one session was brought up with, or nil — read where `session-profile-path` keeps
      it, else where a session that predates it had its runtime to itself — the state directory
      keyed by its worktree's leaf, the last segment of its name — copied to its own place on that
      first read so it outlives the runtime it left."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] [:maybe :any]]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] [:maybe :any]]
      :delegates [session-profile-path instance-state-dir]})
   (Operation instance-state-dir "One instance's state directory."
-    {:signature [:=> [:catn [:instance-id InstanceId]] Path] :delegates [state-dir]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] Path] :delegates [state-dir]})
   (Operation session-state-file "One instance's own record."
-    {:signature [:=> [:catn [:instance-id InstanceId]] Path] :delegates [instance-state-dir]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] Path] :delegates [instance-state-dir]})
   (Operation log-dir "An instance's logs."
-    {:signature [:=> [:catn [:instance-id InstanceId]] Path] :delegates [instance-state-dir]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] Path] :delegates [instance-state-dir]})
   (Operation log-file "One service's log within an instance."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:service-name :any]] Path] :delegates [log-dir]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:service-name :any]] Path] :delegates [log-dir]})
   (Operation pid-file
     "One process service's pid within an instance, written at spawn — before session.edn exists
      to name it, so a boot killed half-way still leaves its detached process on record."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:service-name :any]] Path]
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:service-name :any]] Path]
      :delegates [instance-state-dir]})
   (Operation pid-files
     "Every pid file an instance holds. One left after its session was stopped names a process the
      stop could not show was gone."
-    {:signature [:=> [:catn [:instance-id InstanceId]] [:vector Path]] :delegates [instance-state-dir]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] [:vector Path]] :delegates [instance-state-dir]})
   (Operation front-config-file
     "What the front of an on-demand :process service is told at its start. Its presence is what
      keeps the front running: the service's stop removes it."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:service-name :any]] Path]
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:service-name :any]] Path]
      :delegates [instance-state-dir]})
   (Operation repl-socket-path
     "The filesystem socket an on-demand JVM's nREPL listens on — under the instance's state, or
      the temp dir when that path is too long for a socket address. It has no TCP port, so nothing
      but its front and nido's own app start reach it."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:service-name :any]] Path]
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:service-name :any]] Path]
      :delegates [instance-state-dir]})
   (Operation pg-data-dir "An instance's own Postgres data directory."
-    {:signature [:=> [:catn [:instance-id InstanceId]] Path] :delegates [instance-state-dir]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] Path] :delegates [instance-state-dir]})
   (Operation sessions-root "The session-home root."
     {:signature [:=> [:catn] Path]})
   (Operation casualties-dir
@@ -108,77 +99,77 @@
   (Operation session-home-dir
     "A session's home — where its briefing, its MCP config and its agent files live. Keyed by
      project and session NAME rather than instance id, because the home outlives the services."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]
      :delegates [sessions-root]})
   (Operation templates-dir "The template root." {:signature [:=> [:catn] Path]})
   (Operation project-template-dir "A project's template directory."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [templates-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [templates-dir]})
   (Operation template-pg-data-dir "A project template's Postgres data directory."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [project-template-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [project-template-dir]})
   (Operation refresh-snapshot-dir "Where a template refresh keeps its pre-refresh snapshot. Present
      outside a running refresh only when one was killed, and then it is the known-good template."
     {:signature [:=> [:catn [:data-dir Path]] Path]})
   (Operation template-meta-file "A project template's metadata."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [project-template-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [project-template-dir]})
   (Operation template-log-file "A project template's log."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [project-template-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [project-template-dir]})
   (Operation read-template-meta "A project template's metadata, or nil."
-    {:signature [:=> [:catn [:project-name ProjectName]] [:maybe :map]] :delegates [template-meta-file]})
+    {:signature [:=> [:catn [:project-name :project/id]] [:maybe :map]] :delegates [template-meta-file]})
   (Operation write-template-meta! "Persist a project template's metadata."
-    {:signature [:=> [:catn [:project-name ProjectName] [:data :map]] :any] :delegates [template-meta-file]})
+    {:signature [:=> [:catn [:project-name :project/id] [:data :map]] :any] :delegates [template-meta-file]})
   (Operation shared-dir "The shared-cluster root." {:signature [:=> [:catn] Path]})
   (Operation project-shared-dir "A project's shared-cluster directory."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [shared-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [shared-dir]})
   (Operation shared-pg-data-dir "The shared cluster's data directory."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [project-shared-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [project-shared-dir]})
   (Operation shared-log-file "The shared cluster's log."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [project-shared-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [project-shared-dir]})
   (Operation shared-meta-file "The shared cluster's metadata."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [project-shared-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [project-shared-dir]})
   (Operation shared-lock-file
     "The lock guarding shared-cluster CREATION — two sessions coming up at once would otherwise
      both find no cluster and both build one."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [project-shared-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [project-shared-dir]})
   (Operation shared-claims-file "The connection claims runtimes hold on the shared cluster."
-    {:signature [:=> [:catn [:project-name ProjectName]] Path] :delegates [project-shared-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] Path] :delegates [project-shared-dir]})
   (Operation read-shared-meta "The shared cluster's metadata, or nil."
-    {:signature [:=> [:catn [:project-name ProjectName]] [:maybe :map]] :delegates [shared-meta-file]})
+    {:signature [:=> [:catn [:project-name :project/id]] [:maybe :map]] :delegates [shared-meta-file]})
   (Operation write-shared-meta! "Persist the shared cluster's metadata."
-    {:signature [:=> [:catn [:project-name ProjectName] [:data :map]] :any] :delegates [shared-meta-file]})
+    {:signature [:=> [:catn [:project-name :project/id] [:data :map]] :any] :delegates [shared-meta-file]})
   (Operation pg-mode-override-file "A session's Postgres-mode override file."
-    {:signature [:=> [:catn [:instance-id InstanceId]] Path] :delegates [instance-state-dir]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] Path] :delegates [instance-state-dir]})
   (Operation read-pg-mode-override "A session's Postgres-mode override, or nil."
-    {:signature [:=> [:catn [:instance-id InstanceId]] [:maybe :map]] :delegates [pg-mode-override-file]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] [:maybe :map]] :delegates [pg-mode-override-file]})
   (Operation write-pg-mode-override! "Set a session's Postgres mode."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:mode :keyword]] :any] :delegates [pg-mode-override-file]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:mode :keyword]] :any] :delegates [pg-mode-override-file]})
   (Operation clear-pg-mode-override! "Drop a session's Postgres-mode override."
-    {:signature [:=> [:catn [:instance-id InstanceId]] :any] :delegates [pg-mode-override-file]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] :any] :delegates [pg-mode-override-file]})
   (Operation read-instance-worktrees
     "Every worktree an instance's state dir records a session of, from its worktree record and
      its session record's members; empty when it records none. The worktree record is written
      with the instance's record and left when that is deleted, so a down session's state dir
      still says whose it is. Never a runtime's own checkout, which its stop deletes."
-    {:signature [:=> [:catn [:instance-id InstanceId]] [:vector Path]] :delegates [instance-state-dir]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] [:vector Path]] :delegates [instance-state-dir]})
   (Operation read-session "One instance's record, or nil."
-    {:signature [:=> [:catn [:instance-id InstanceId]] [:maybe :map]] :delegates [session-state-file]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] [:maybe :map]] :delegates [session-state-file]})
   (Operation members
     "The worktrees on a runtime record, each to its session's name — the one reading of its
      membership; a record from before runtimes had members has the session that started it."
     {:signature [:=> [:catn [:session [:maybe :map]]] [:map-of :string [:maybe :string]]]})
   (Operation write-session!
     "Persist an instance's record, and its members' worktrees in a record of their own that outlives it."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:data :map]] :any] :delegates [session-state-file]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:data :map]] :any] :delegates [session-state-file]})
   (Operation update-session!
     "Replace an instance's record with a function of it as it is now, read and written under the
      record's file lock, so a write another process made meanwhile (an on-demand front's) is not
      lost. A nil result writes nothing; answers the record written."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:f [:=> [:cat [:maybe :map]] [:maybe :map]]]]
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:f [:=> [:cat [:maybe :map]] [:maybe :map]]]]
                  [:maybe :map]]
      :delegates [session-state-file]})
   (Operation delete-session!
     "Drop an instance's record; its worktree record stays, written from the record first when
      there was none."
-    {:signature [:=> [:catn [:instance-id InstanceId]] :any] :delegates [session-state-file]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] :any] :delegates [session-state-file]})
   (Operation read-registry "The registry of live worktrees."
     {:signature [:=> [:catn] :map]})
   (Operation entry-phase
@@ -212,7 +203,7 @@
   (Operation update-runtime-entries!
     "Apply a function to every entry of a session on one runtime, in one locked write — the
      sessions sharing a runtime each carry its facts, an on-demand JVM's pid among them."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:f [:=> [:cat :map] :map]]] :any]
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:f [:=> [:cat :map] :map]]] :any]
      :delegates [io/update-edn!]})
   (Operation remove-from-registry! "Drop one worktree's entry."
     {:signature [:=> [:catn [:project-dir Path]] :any] :delegates [io/update-edn!]})

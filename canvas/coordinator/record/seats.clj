@@ -5,10 +5,8 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.record.standing :as standing]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.coordinator.report.model :as model]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind SeatId
@@ -39,16 +37,16 @@
      design gives that element — none while no design of the generation states it — and the open
      tensions addressed to it. While the generation fixes none, the whole seat alone — its id the
      generation's, its interface the governing design's whole."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:sequential :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:sequential :map]]
      :delegates [generation/current generation/fixed-ids standing/governing-design
                  workstream/entry-at-seq model/overlay]})
   (Operation tensions
     "The current generation's tensions, each with the seat raising it, its addressee, the ids at
      issue and whether it is open or settled, and by which entry."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:sequential :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:sequential :map]]
      :delegates [generation/current generation/fixed-ids generation/current-span]})
   (Operation inherited
     "What the current generation inherited from the one before it, as its `:generation` entry
      carries it; nil in a first generation."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
      :delegates [generation/opened-by]}))

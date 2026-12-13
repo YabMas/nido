@@ -105,19 +105,19 @@
          (jj-source-repo? source-dir))    :jj-source-git-worktree
     :else                                 :plain-git))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   mcp-path [project-name session-name]
   (str (fs/path (state/session-home-dir project-name session-name) ".mcp.json")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   claude-md-path [project-name session-name]
   (str (fs/path (state/session-home-dir project-name session-name) "CLAUDE.md")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   agents-md-path [project-name session-name]
   (str (fs/path (state/session-home-dir project-name session-name) "AGENTS.md")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   worktree-link [project-name session-name]
   (str (fs/path (state/session-home-dir project-name session-name) "worktree")))
 
@@ -178,7 +178,7 @@
     (when (seq servers)
       {:mcpServers servers})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   session-mcp-path
   "Path to a session's rendered MCP config, a launch input passed as
    `--mcp-config`. Keyed by the session, not the runtime it is on: sessions
@@ -201,7 +201,7 @@
     (do (fs/delete-if-exists path)
         nil)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :Path :any :any] [:maybe :Path]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :Path :any :any] [:maybe :Path]]}
   write-session-mcp!
   "Render the session's MCP config and write it to `session-mcp-path` as a
    launch input — or remove it when no server is configured. Returns the path, or nil when no
@@ -647,7 +647,7 @@
     (str "You are working through the nido orchestrator. You are in the session's\n"
          "worktree; source-code edits land here, NOT in nido's source tree.\n")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :string]]}
   read-project-briefing
   "Return the project-specific briefing markdown for <project-name>, or
    nil when no briefing resource exists. Looked up on the classpath at
@@ -1343,7 +1343,7 @@
           (catch Exception e
             (core/log-step (str "warning: run-link: " (ex-message e)))))))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId [:maybe :Path]] [:maybe :string]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id [:maybe :Path]] [:maybe :string]]}
   live-services-prompt
   "The session's live services, as an --append-system-prompt block for a
    headless agent launched with the WORKTREE as its cwd.
@@ -1449,7 +1449,7 @@
   (or (some (fn [[dir n]] (when (= n session-name) dir)) (state/members session))
       (get-in session [:context :session :project-dir])))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:maybe :InstanceId]] :string]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:maybe :session/instance-id]] :string]}
   session-briefing
   "Render the session briefing string from persisted state + links. Reusable as a
    launch input (claude --append-system-prompt). Source of truth for the home
@@ -1484,7 +1484,7 @@
       :links            link-entries
       :project-briefing (read-project-briefing project-name)})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :InstanceId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :session/instance-id] :any]}
   rerender-briefing!
   "Re-render only the session-home briefing files — used after a
    link mutation so the next session start sees the new entries.
@@ -1529,7 +1529,7 @@
       (io/write-json! path after)
       (core/log-step (str "Released " path)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :any]}
   remove-artifacts!
   "Remove the session home, first taking its hooks out of the worktree it points at. Called from
    stop-session!. No-op if the session was never written there (e.g. a stale session-name

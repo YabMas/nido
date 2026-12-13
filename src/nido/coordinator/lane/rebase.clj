@@ -17,7 +17,7 @@
   [project {:keys [session]} commit]
   (true? (:holds? (change/holds? project session commit))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map :map] :any]}
   on-main-moved!
   "Consume one main-moved `event` of `project`: for every open core workstream with an open unit in
    the project, send :note-main-moved keyed by the event and the workstream, carrying the event's

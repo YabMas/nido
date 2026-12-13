@@ -808,7 +808,7 @@
       " · "
       [:a {:href "/workstreams"} "workstreams →"]]])))
 
-(defn ^{:malli/schema [:=> [:cat :any :ProjectName :WorkstreamId :string] :any]}
+(defn ^{:malli/schema [:=> [:cat :any :project/id :workstream/id :string] :any]}
   gate-action-confirm-fragment
   "Immediate, action-keyed confirmation toast for an action that actually ran.
    :promote is intentionally destination-neutral: a :ready ticket provisions the
@@ -845,7 +845,7 @@
         "Done."))
     project ws-id pane-id)))
 
-(defn ^{:malli/schema [:=> [:cat :string :ProjectName :WorkstreamId :string] :any]}
+(defn ^{:malli/schema [:=> [:cat :string :project/id :workstream/id :string] :any]}
   gate-action-skip-fragment
   "Rendered instead of gate-action-confirm-fragment when the gate action did NOT
    actually run — e.g. server/gate-resolve!'s in-flight guard dropped a
@@ -2275,7 +2275,7 @@
                                 (when heap-max (str "max " heap-max)))]])
             [:p.empty "no runnable version yet"])]))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   pickup-bar
   "Paste-a-ticket bar at the top of /workstreams. Binds a `pickup` signal, POSTs
    it to /workstreams/pickup/<project> (Enter or the button), and reserves an

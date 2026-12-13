@@ -38,11 +38,11 @@
            :last-failure-at      nil
            :note                 nil}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] :int]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] :int]}
   consecutive-failures [project trigger]
   (:consecutive-failures (entry (read-all) project trigger)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] :boolean]}
   tripped?
   "True iff the breaker is open: either consecutive failures hit the
    threshold last seen on this trigger, or the user disabled it."
@@ -50,7 +50,7 @@
   (let [e (entry (read-all) project trigger)]
     (or (:tripped? e) (:disabled-by-user? e))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :int] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword :int] :any]}
   record-failure!
   "Increment the consecutive-failure counter for (project, trigger).
    If the new count meets max-failures, mark :tripped? true."
@@ -65,7 +65,7 @@
                          :tripped?             (>= n max-failures)))]
        (assoc-in m [project trigger] e')))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] :any]}
   record-success!
   "Clear the consecutive-failure counter and auto-disable flag. Does
    NOT clear :disabled-by-user? — user disables stick until enable!."
@@ -76,7 +76,7 @@
                   (assoc :consecutive-failures 0 :tripped? false))]
        (assoc-in m [project trigger] e')))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword :string] :any]}
   disable-by-user!
   "Manual disable. Persists across success transitions."
   [project trigger note]
@@ -86,7 +86,7 @@
                   (assoc :disabled-by-user? true :note note))]
        (assoc-in m [project trigger] e')))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] :any]}
   enable!
   "Clear both auto-trip and user disable for one (project, trigger).
    Mirrors `bb nido:trigger:enable`."
@@ -124,7 +124,7 @@
           :when (:tripped? e)]
       {:project project :trigger trigger :info e})))
 
-(defn ^{:malli/schema [:=> [:cat [:sequential :ProjectName]] [:vector :Breaker]]}
+(defn ^{:malli/schema [:=> [:cat [:sequential :project/id]] [:vector :Breaker]]}
   take-projects!
   "Remove every breaker record of the named projects' triggers and answer them as they were, each
    with its :project and :trigger — split's half in the clutch it moves them out of. Other projects'

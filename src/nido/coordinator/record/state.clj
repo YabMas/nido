@@ -106,19 +106,19 @@
   run-session-home-link [run-id]
   (str (fs/path (run-dir run-id) "session-home")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   triggers-path [project]
   (str (fs/path (nido-root) "projects" (name project) "triggers.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   workstreams-dir [project]
   (str (fs/path (nido-root) "projects" (name project) "workstreams")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Path]}
   workstream-dir [project ws-id]
   (str (fs/path (workstreams-dir project) ws-id)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Path]}
   append-lock-path
   "The lock that serialises appends to one workstream. Per workstream rather than
    global: two ledgers have no sequence to contend over, and a global lock would
@@ -134,7 +134,7 @@
   [claude-session-id]
   (str (fs/path (nido-root) "session-events" (str claude-session-id ".edn"))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   pre-unification-dir [project]
   (str (fs/path (nido-root) "projects" (name project) "_pre-unification")))
 

@@ -74,7 +74,7 @@
     (throw (ex-info "Invalid Workstream record"
                     {:errors (m/explain Workstream w) :workstream w}))))
 
-(defn ^{:malli/schema [:=> [:cat] :WorkstreamId]}
+(defn ^{:malli/schema [:=> [:cat] :workstream/id]}
   mint-id
   "ws-YYYYMMDD-<rand6>. Date from clock/now-iso (ISO-8601, first 10 chars =
    YYYY-MM-DD); dashes stripped so the id is a single token."
@@ -120,7 +120,7 @@
   (when-let [i (when-not (:discarded? state) (:identity state))]
     (-> i (assoc :id ws-id :entries (vec (:ledger state))))))
 
-(defn ^{:malli/schema [:=> [:cat :WorkstreamId :map] [:maybe :Workstream]]}
+(defn ^{:malli/schema [:=> [:cat :workstream/id :map] [:maybe :Workstream]]}
   record-of-state
   "The workstream record committed core `state` holds for `ws-id` — what `read-ws` answers for
    it — or nil when it holds none. For a reader handed states by the core in bulk."
@@ -140,7 +140,7 @@
      (let [i (.indexOf ^String k "/")]
        (when (pos? i) [(keyword (subs k 0 i)) (subs k (inc i))])))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :Workstream]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :Workstream]]}
   read-ws
   "The workstream `ws-id` of `project` as the core holds it — its identity and its ledger's index
    rows — or nil when the core holds no such workstream."
@@ -161,7 +161,7 @@
                 :status (:status session :none)
                 :cwd    (:cwd session)}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:vector :UnitSession]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:vector :UnitSession]]}
   sessions
   "The sessions of workstream `ws-id`: one per unit the core holds for it, in unit order, whatever
    became of the unit. `:status` is where the core's provisioning has its session — `:ready` is up
@@ -172,7 +172,7 @@
     (if (:discarded? st) [] (unit-sessions st))
     []))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:vector :WorkstreamUnit]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:vector :WorkstreamUnit]]}
   units
   "The units the core holds for workstream `ws-id`, in unit order, whatever became of each: the
    trigger whose fire opened it (absent for one a person or the conductor opened), whether it is
@@ -209,7 +209,7 @@
                          granted? (assoc :grant-by (:by held) :grant-occurrence n)
                          trigger (assoc :trigger trigger))))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   session-places
   "Where each session of every workstream of `project` the core holds ran: {:ws :session :cwd
    :home} — the unit's worktree as the core holds it, and the session home nido writes for it
@@ -222,7 +222,7 @@
                :when name]
            {:ws id :session name :cwd cwd :home (str (fs/path homes name))}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :SessionName] [:maybe :WorkstreamId]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :session/name] [:maybe :workstream/id]]}
   of-session
   "The open workstream of `project` one of whose units has the session named `session-name`, or
    nil when none does — a person's own session included. Open as the core says and with no
@@ -383,7 +383,7 @@
 
 (declare append-entry!)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :Workstream]}
   create!
   "Mint an id and persist a fresh workstream. `base` may carry :external-refs (default []),
    :intake {:trigger <kw> :payload <map>} (default absent), :fired-by <the key of the arrival
@@ -415,7 +415,7 @@
 
 (declare record-status! closure newest-choice)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword [:? [:enum :person :nido :backfill]]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword [:? [:enum :person :nido :backfill]]] :Workstream]}
   advance-stage!
   "Choose `new-stage` for a workstream: append a :stage-set entry naming it. `by` is who decided
    it — a person, or nido itself (the default). No-op when the newest choice already names
@@ -433,28 +433,28 @@
                    (fn [w] (when (or (= :person by) (not= new-stage (:stage (newest-choice w))))
                              {:format :stage-set :stage new-stage :by by})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :Workstream]}
   set-facets!
   "Overwrite a workstream's :facets map. Throws if the workstream is absent.
    Returns the updated record. An empty map removes the key."
   [project ws-id facets]
   (revise! project ws-id {:facets (not-empty facets)} "set facets"))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string :string] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string :string] :Workstream]}
   set-title!
   "Overwrite a workstream's generated :title with `text`, generated from `basis`.
    Throws if the workstream is absent. Returns the updated record."
   [project ws-id text basis]
   (revise! project ws-id {:title {:text text :basis basis}} "set title"))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Workstream]}
   clear-title!
   "Remove a workstream's generated :title. Throws if the workstream is absent.
    Returns the updated record."
   [project ws-id]
   (revise! project ws-id {:title nil} "clear title"))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] :Workstream]}
   close!
   "Settle a workstream: append a :closed entry naming `outcome`. What each outcome means to its
    readers:
@@ -487,7 +487,7 @@
                              design-seq (assoc :design {:seq design-seq})
                              by         (assoc :by by))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword [:=> [:cat :Workstream] :any]] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword [:=> [:cat :Workstream] :any]] :boolean]}
   close-when!
   "Settle a workstream with `outcome`, as `close!` does, when `decide` — a function of the
    workstream read under its append lock — answers truthy, and answer whether it closed. The
@@ -502,7 +502,7 @@
                               {:format :closed :outcome outcome})))
     @closed?))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] :Workstream]}
   reopen!
   "Un-settle a workstream at `stage`: append a :reopened entry naming it — the close it follows
    no longer stands (`closure`), and `stage` is the stage chosen for it (`newest-choice`). No-op
@@ -523,7 +523,7 @@
   [w]
   (->> (:entries w) (filter #(#{:activated :deactivated} (:kind %))) last :kind))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:? :any]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string] [:? :any]] :Workstream]}
   activate!
   "Append the person's :activated entry — the grant that nido's recipe runs on the workstream —
    naming `session` when it was given from one. Appends nothing while the recipe already runs; a
@@ -551,7 +551,7 @@
   (let [p (->> (:entries w) (filter #(#{:paused :resumed} (:kind %))) last)]
     (when (= :paused (:kind p)) p)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:? :any]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string] [:? :any]] :Workstream]}
   pause!
   "Append the person's :paused entry, with `note` saying why when given. Appends nothing while a
    pause already stands. Throws if the workstream is absent or closed, as read under the append
@@ -569,7 +569,7 @@
                          (not (str/blank? note)) (assoc :note note))))
                    then)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:? :any]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:? :any]] :Workstream]}
   resume!
   "Append the person's :resumed entry, lifting the standing pause. Appends nothing when none
    stands. Throws if the workstream is absent. Given `then`, a function of the record, it runs
@@ -581,7 +581,7 @@
                    (fn [w] (when (pause w) {:format :resumed :by :person}))
                    then)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:? :any]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string] [:? :any]] :Workstream]}
   deactivate!
   "Append the person's :deactivated entry — nido's recipe stops running on the workstream: no
    conductor, nothing owed, and its designs no longer gate its landing. Appends nothing unless the
@@ -857,7 +857,7 @@
                                  "Intent :supersedes")
         :design-cleared  (cites! w r [:design :seq] #{:design} "Clearance")))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] [:maybe :map]]}
   inherited-delta
   "The design delta a forked unit's own design is laid over: the delta of the design its :fork
    cites — that design's own `:design`, over the delta its workstream inherited in turn. nil for a
@@ -1641,7 +1641,7 @@
                              ", which cannot be read")
                         {:design n :ws-id (:id w)}))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Path]}
   append-lock-path
   "The lock that serialises appends to one workstream — `cstate/append-lock-path`."
   [project ws-id]
@@ -1653,13 +1653,13 @@
   (io/with-file-lock (append-lock-path project ws-id)
     (fn [] (binding [*under-lock* true] (f)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :int]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :int]}
   latest-seq
   "The seq of the newest entry on workstream `ws-id`'s ledger as the core holds it now, or 0."
   [project ws-id]
   (or (:seq (peek (vec (:entries (binding [*under-lock* true] (read-ws project ws-id)))))) 0))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   ledger-stamp
   "A value that moves whenever workstream `ws-id`'s ledger or identity does: its newest seq and
    its identity. For a cache keyed on what changed, so it is not itself a read of the record."
@@ -1892,7 +1892,7 @@
         (throw (ex-info (str (:id w) " is a drain: it is closed done only by its close, on its observed exit")
                         {:reason :exit-not-observed :ws-id (:id w)}))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   stands-landed?
   "Whether workstream `ws-id` of `project` stands landed: its ledger holds a :merged, or it is
    closed done. The one landed reading of a slice — the append's check, source-drain's `landed?`
@@ -1923,7 +1923,7 @@
                                        (keep #(read-entry-at w (:seq %))
                                              (filter #(= :review (:kind %)) (:entries w)))))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   slice-unlandable
   "Why slice `w` of `project` may not land yet, or nil when it may (nil for a workstream that is no
    slice): {:reason :rests-unlanded :rests-on [plan …]} while a plan its plan rests on (`:rests-on`,
@@ -2077,7 +2077,7 @@
   (check-drain-closed-done! w kind payload)
   (check-slice-landing! project w kind payload))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :string] :nil]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string] :nil]}
   check-entry
   "Throw exactly what `append-entry!` would throw for `content` joining this ledger now, and write
    nothing. Nil when the append would be taken.
@@ -2147,7 +2147,7 @@
          (when after (after w'))
          w')))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :string] :int]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string] :int]}
   append-entry!
   "Append an immutable entry to the workstream's ledger in the core, after the checks every
    append runs. `entry` = {:kind <kw> :session <str>? :amended-by <run-id>?}, kept as the entry's
@@ -2176,7 +2176,7 @@
                                           {:project project :ws-id ws-id})))
                       entry content))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :int :map :string] [:or :int :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int :map :string] [:or :int :map]]}
   append-entry-at!
   "Append only if `expected-seq` is still the ledger's latest entry. Returns the
    seq the core committed it at on success, or {:refused :stale :latest <seq>} without writing.
@@ -2230,7 +2230,7 @@
                 row   (index-row entry payload ext)]
             (commit-entry! project ws-id w row payload nil)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :string :any] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string :any] :map]}
   append-entry-once!
   "Append an entry of `entry`'s kind only when no entry of that kind is already the one `same?`
    identifies. Returns `{:appended seq}` for a new entry, or `{:existing seq}` when one already
@@ -2254,7 +2254,7 @@
           {:existing (:seq indexed)}
           {:appended (append-locked! project ws-id w entry content)})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :int :map :map] [:or :int :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int :map :map] [:or :int :map]]}
   append-sent-back!
   "Append `sent-back` — a `:sent-back` payload — only if `expected-seq` is still the ledger's
    latest entry, and in the same core commit withdraw the operator asks `:asks` names, with
@@ -2295,7 +2295,7 @@
                                          (pr-str (:error o)))
                                     {:ws-id ws-id :outcome o})))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] [:or :int :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] [:or :int :map]]}
   append-landing-refused!
   "Append `refused` — a :landing :refused payload, its :words the words the refusal was answered
    in — under the workstream's append lock. The core's :merge grant is left held: a refusal spends
@@ -2314,7 +2314,7 @@
       (catch clojure.lang.ExceptionInfo e
         {:refused (ex-message e)}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :Workstream]}
   open-phase!
   "Append `gate` — a `:phase-gate` payload — which reopens the workstream (`closure` stops at a
    gate), the next phase's implementation owed. The kind's one writer.
@@ -2386,7 +2386,7 @@
    :design-verdict  (fn [r] (map (fn [{:keys [invariant finding]}] {:claim invariant :by finding})
                                  (concat (:invariants-broken r) (:load-bearing-broken r))))})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :Workstream]}
   open-generation!
   "Append `gen` — a `:generation` payload a person gives — opening the next generation of the
    workstream's design. The kind's one writer.
@@ -2463,7 +2463,7 @@
                 (throw e)))))
         (read-ws project ws-id)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:or :map [:=> [:cat :Workstream] :map]]] :int]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:or :map [:=> [:cat :Workstream] :map]]] :int]}
   append-stamped!
   "Append a `:tension`, `:accord`, `:withdrawal`, `:recut` or `:conduct-decision` whose `:by` the caller stamped from
    where it runs. The ledger cannot tell where that was; the one caller is the verb that can, and
@@ -2484,7 +2484,7 @@
                           {:kind kind})))
         (append-locked! project ws-id w {:kind kind} (pr-str payload))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:=> [:cat :map] :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :map] :any]] :any]}
   appending!
   "Answer `f` of `{:w :check! :append!}` under the workstream's append lock — `w` the workstream
    read under it; `(check! entry content)` throwing exactly what appending it now would throw and
@@ -2514,7 +2514,7 @@
                        (guard! entry)
                        (append-locked! project ws-id (read) entry content))})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:=> [:cat :map] :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :map] :any]] :any]}
   appending-drain!
   "Answer `f` of `{:w :append!}` under the workstream's append lock, as `appending!` does, for a
    drain's records: `(append! payload)` appends one entry whose kind is a drain's, against the
@@ -2536,7 +2536,7 @@
                            (append-locked! project ws-id w {:kind kind} (pr-str payload))
                            (:seq (last (:entries (read)))))))})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:=> [:cat :map] :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :map] :any]] :any]}
   appending-establish!
   "Answer `f` of `{:w :append!}` under the workstream's append lock, as `appending-drain!` does, for
    an Establish workstream's records: `(append! payload)` appends one entry whose kind is an
@@ -2558,7 +2558,7 @@
                            (append-locked! project ws-id w {:kind kind} (pr-str payload))
                            (:seq (last (:entries (read)))))))})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:=> [:cat :Workstream] :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:=> [:cat :Workstream] :any]] :any]}
   holding-ledger
   "Answer `f` of the workstream read under its append lock — the lock every append, and a
    generation's opening, holds — so what `f` decides from that read stays true until it returns.
@@ -2569,7 +2569,7 @@
       (f (or (read-ws project ws-id)
              (throw (ex-info "Workstream not found" {:project project :ws-id ws-id})))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] [:maybe :LedgerEntry]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] [:maybe :LedgerEntry]]}
   latest-entry
   "The most recent typed entry of `kind` on this workstream — parsed, validated,
    and stamped with its :seq and :at — or nil. Degrades to nil on a missing,
@@ -2603,7 +2603,7 @@
   [entry]
   (dissoc entry :seq :at))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] [:sequential :LedgerEntry]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] [:sequential :LedgerEntry]]}
   entries-of
   "Every typed entry of `kind` on this workstream, oldest first, each parsed
    through the READ contract and stamped with :seq/:at. Entries that no longer
@@ -2632,7 +2632,7 @@
   {:intent #{:intent}
    :merge  #{:merged :sent-back}})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:sequential [:map [:kind :keyword] [:seq :int]]]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:sequential [:map [:kind :keyword] [:seq :int]]]]}
   unspent-grants
   "The grants a person gave the sessions of workstream `ws-id` that are still unspent, oldest
    first, each as its act (:kind) and the :seq of the entry that gave it: the :grants of its
@@ -2652,7 +2652,7 @@
        (sort-by :seq)
        vec))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :int] [:maybe :LedgerEntry]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int] [:maybe :LedgerEntry]]}
   entry-at-seq
   "The typed entry at `seq-n` on this workstream, parsed through the READ contract
    and stamped with :seq/:at — or nil. Same degrade-to-nil contract as
@@ -2674,7 +2674,7 @@
   (some->> (:entries w) (filter #(= :intent (:kind %))) last :seq
            (read-entry-at w) :goal not-empty))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:set :int]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:set :int]]}
   amended-seqs
   "The :seqs of the entries a review loop's amender wrote, read off the index rows `append-entry!`
    stamped `:amended-by <run-id>`. Empty for an absent workstream.
@@ -2686,7 +2686,7 @@
   [project ws-id]
   (into #{} (keep #(when (:amended-by %) (:seq %))) (:entries (read-ws project ws-id))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :WorkstreamId]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :workstream/id]]}
   list-ids
   "The ids of every workstream of `project` the core holds, in id order; [] if none. Read in one
    request through this process's copy of the core; a sweep that reads each of them after runs in
@@ -2717,7 +2717,7 @@
       (entry/prime! {:project project :id id} c))
     pairs))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:? :map]] [:vector :Workstream]]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:? :map]] [:vector :Workstream]]}
   project-records
   "Every workstream record of `project` the core holds — what `read-ws` answers for each — in id
    order, read in one request. `{:open? true}` keeps those the core's summary says are neither
@@ -2735,7 +2735,7 @@
        (sort-by :id)
        (mapv (fn [{:keys [id unit status]}] {:id id :unit unit :status status}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector [:map [:record :Workstream]
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector [:map [:record :Workstream]
                                                          [:sessions [:vector :UnitSession]]
                                                          [:turns [:vector :map]]]]]}
   project-work
@@ -2748,7 +2748,7 @@
                      {:record r :sessions (unit-sessions st) :turns (turns-of st)})))
         (read-project project {})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName fn?] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id fn?] :any]}
   over-project
   "Call `(f records)` with every workstream record of `project` (`project-records`), inside a view
    of this process's copy of the core (`replica/within`): every `read-ws` of one of them in `f`'s
@@ -2758,7 +2758,7 @@
   [project f]
   (replica/within #(f (project-records project))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector [:tuple :WorkstreamId :any]]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector [:tuple :workstream/id :any]]]}
   ledger-stamps
   "[[ws-id stamp] …] in id order for every workstream of `project` the core holds, read off its
    summaries in one request: a value that moves whenever its ledger, identity or coordination
@@ -2854,7 +2854,7 @@
                                (not (str/blank? summary)) (assoc :summary summary)
                                d (assoc :design {:seq d})))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map [:? [:maybe :map]]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map [:? [:maybe :map]]] :Workstream]}
   add-ref!
   "Append an external ref, deduped on (adapter, id). Returns updated record.
 
@@ -2879,7 +2879,7 @@
            (record-pr-opened! project w' ref opts))
          w')))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   delete!
   "Discard a workstream — an orphan minted by a failed spawn — so no reader finds it again, and
    then remove its directory and everything in it (its sessions and Runs). Idempotent — no-op if
@@ -2893,7 +2893,7 @@
   (let [d (cstate/workstream-dir project ws-id)]
     (when (fs/exists? d) (fs/delete-tree d))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string] [:maybe :Workstream]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword :string] [:maybe :Workstream]]}
   find-by-ref
   "Scan a project's workstreams for one carrying an external ref matching
    (adapter, external-id). Returns the workstream record or nil."
@@ -2904,7 +2904,7 @@
                            (:external-refs w))
                  w)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] [:maybe :Workstream]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] [:maybe :Workstream]]}
   find-by-ref-id
   "The workstream carrying any external-ref whose :id = `external-id` (adapter-
    agnostic — Notion BR-#### or Slack id), or nil. Used to route a ref-keyed
@@ -2927,7 +2927,7 @@
         (when (= 1 (count hits)) (first hits)))
       (some #(when (= (str/lower-case pr) (str/lower-case (str (:id %)))) %) refs))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Workstream]}
   find-or-mint-by-ref!
   "The workstream carrying `external-id` as a ref, minting a minimal one when none does — the
    spine every ticket-keyed write shares, so intake-triage and pickup-drive land on one
@@ -2941,7 +2941,7 @@
                                  :id external-id}]
                 :activated?    true})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :map :string] [:maybe :int]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :map :string] [:maybe :int]]}
   append-to-ref!
   "Append a ledger entry to the workstream carrying `external-id`, found or minted by
    `find-or-mint-by-ref!`. Returns the seq the core committed it at."

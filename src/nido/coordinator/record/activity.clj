@@ -102,7 +102,7 @@
 
 (declare refused? refused)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   read-live
   "The claim held against this workstream right now — the core's review claim,
    {:run-id :kind :target :lease-until} — or nil when none is. Throws when the core cannot be
@@ -110,7 +110,7 @@
   [project ws-id]
   (core-claim project ws-id))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
   held?
   "Whether an unexpired review claim holds this workstream in the core, asked of the core itself:
    what a decision under the append lock reads, never this process's copy at the feed's lag."
@@ -233,7 +233,7 @@
       (.setDaemon true)
       (.start))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map [:=> [:cat] :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map [:=> [:cat] :any]] :any]}
   with-claim
   "Run `f` holding this workstream's review claim, or refuse without running it
    when someone else holds it.

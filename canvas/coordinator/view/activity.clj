@@ -6,8 +6,6 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.activity :as claims]
             [canvas.coordinator.record.records :as records]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Running
@@ -183,5 +181,5 @@
   (Operation observe
     "The activity claim held on a workstream now, with its round's progress — the newest :progress
      record of its loop's stream — what a turn the core runs is doing. Never evidence that anything runs."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
      :delegates [claims/read-live records/newest-record]}))

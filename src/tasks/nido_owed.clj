@@ -24,7 +24,7 @@
    [nido.review.stages :as stages]
    [nido.session.lifecycle :as lifecycle]))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   owed
   "What `ws-id` owes: the position, the stage and mode due, the stage a PERSON
    owes if one does, whoever holds the activity claim, and whether the recipe was

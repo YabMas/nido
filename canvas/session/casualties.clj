@@ -5,7 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.platform.process :as process]
-            [canvas.session.state :as sstate :refer [InstanceId]]
+            [canvas.session.state :as sstate :refer []]
             [fukan.common.typing.malli]))
 
 (Kind Casualty
@@ -13,7 +13,7 @@
    project, its worktree, when it was registered — nil when the entry carries no readable time —
    and the runtime key and session name it was registered under, each nil when the entry has none.
    A workstream's runtime is keyed by its workstream id, so the key names the workstream it died on."
-  [:map [:boot-id :string] [:instance-id InstanceId] [:project :string] [:worktree Path]
+  [:map [:boot-id :string] [:instance-id :session/instance-id] [:project :string] [:worktree Path]
         [:registered-at [:maybe :string]] [:runtime-key [:maybe :string]] [:session [:maybe :string]]])
 
 (Kind CasualtyRecord
@@ -22,8 +22,8 @@
    has settled. Read back only through this shape, each entry parsed to a Casualty — a file that
    does not parse is reported as unreadable, never taken as empty."
   [:map [:boot [:map [:id :string] [:began-at :string]]]
-        [:casualties [:vector [:map [:instance-id InstanceId] [:entry :map]]]]
-        [:settled [:set InstanceId]]])
+        [:casualties [:vector [:map [:instance-id :session/instance-id] [:entry :map]]]]
+        [:settled [:set :session/instance-id]]])
 
 (Kind Holding
   "What holding the pre-boot entries answered. :held names what the record now holds; :failed says

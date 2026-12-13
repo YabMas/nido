@@ -22,7 +22,7 @@
       (= :establish-proposed state) (assoc :pending (establish/pending-proposal w))
       (#{:established :invalidated} state) (assoc :conclusion (establish/conclusion w)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   establishes
   "Every Establish workstream of `project`, open ones first, newest first within each."
   [project]

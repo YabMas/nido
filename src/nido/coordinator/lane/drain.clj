@@ -136,7 +136,7 @@
        "Ready gates — every one passes before you hand back ready:\n" (bullet-list ready-gates) "\n\n"
        "Standing orders:\n" (if (seq standing-orders) (bullet-list standing-orders) "- none")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   slice-brief!
   "Slice `slice-id`'s brief, composed from its drain's current recipe — steps, ready gates and
    standing orders verbatim — and the plan it was started from. The slice is moved to that recipe
@@ -197,7 +197,7 @@
    workstream directory, which holds no bb.edn of its own."
   "bb --config ~/Code/nido/bb.edn")
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   coordinator-brief
   "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its
    recipe and pending proposals, its census series, its plans, its slices and their positions, its
@@ -257,42 +257,42 @@
 
 ;; ── the coordinator's levers ────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   propose!
   "The coordinator proposing a recipe, or a change to it. Answers the proposal's seq."
   [project drain-id proposal]
   (must-coordinate! project drain-id)
   (drain/propose-recipe! project drain-id proposal))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   plan!
   "The coordinator planning a slice. Answers the plan's seq."
   [project drain-id plan]
   (must-coordinate! project drain-id)
   (drain/plan-slice! project drain-id plan))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   withdraw!
   "The coordinator withdrawing an open plan."
   [project drain-id plan-seq why]
   (must-coordinate! project drain-id)
   (drain/withdraw-plan! project drain-id plan-seq why))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :workstream/id :any] :any]}
   clear!
   "The coordinator clearing a slice for landing with the residue it leaves."
   [project drain-id slice-id residue-items]
   (must-coordinate! project drain-id)
   (drain/clear-slice! project drain-id slice-id residue-items))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   dispose!
   "The coordinator disposing of a residue item again."
   [project drain-id residue-seq disposition]
   (must-coordinate! project drain-id)
   (drain/dispose-residue! project drain-id residue-seq disposition))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   answer-misfit!
   "The coordinator answering an open misfit."
   [project drain-id misfit-seq answer]
@@ -301,7 +301,7 @@
 
 ;; ── a slice's misfit ────────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:function [:=> [:cat :ProjectName :any] :any] [:=> [:cat :ProjectName :WorkstreamId :any] :any]]}
+(defn ^{:malli/schema [:function [:=> [:cat :project/id :any] :any] [:=> [:cat :project/id :workstream/id :any] :any]]}
   misfit!
   "A slice's session recording a site its recipe version does not cover, on its drain. Refused
    from any session but one of a slice of the drain it names — or, given none, of the drain its
@@ -337,7 +337,7 @@
 
 ;; ── the person's acts ───────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   start-drain!
   "The person starting a drain from a pattern established elsewhere: refused when the workstream
    (:no-such-workstream) or commit (:no-such-commit) the charter names as having established it is
@@ -356,13 +356,13 @@
       (refuse! (str (name project) " holds no commit " commit) :no-such-commit {:commit commit})))
   (drain/start-drain! project charter))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   approve!
   "The person approving a recipe proposal. Answers the new version."
   [project drain-id proposal-seq]
   (drain/approve-recipe! project drain-id proposal-seq))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   reject!
   "The person rejecting recipe proposal `proposal-seq` with their reason. The drain's coordinator
    is woken with the proposal and the reason by the next wakes pass (`wake-events`), once. Answers
@@ -374,7 +374,7 @@
 
 (declare close-as!)
 
-(defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :map :project/id :workstream/id] :any]}
   close!
   "The person closing the drain — or nido's advance! closing an autonomous one (`close-as!` :nido,
    which record-drain refuses on a supervised drain): refused (:closed) on a drain closed already; then the exit observed
@@ -411,7 +411,7 @@
                                   :note (str "the drain's exit was observed at entry " n)}))
        n)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] :any]}
   set-mode!
   "The person setting drain `drain-id`'s mode — `:autonomous`, an :autonomy-granted citing its
    current recipe version, or `:supervised`, an :autonomy-revoked — as record-drain refuses them;
@@ -501,7 +501,7 @@
   [project]
   (into [] (filter drain/drain?) (ws/project-records project)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   wakes!
   "Post to each open drain's coordinator the wake for each event it has not been woken for, keyed by
    the event, so each is posted once; and close in the core each drain whose ledger is closed while
@@ -524,7 +524,7 @@
                  (println (str "nido drain: closing " (:id w) " in the core failed — " (ex-message e))))
                nil)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :any]}
   wake-pending?
   "Whether drain `drain-id`'s coordinator has not yet heard one of its wakes — its charter, a census
    reading, a landing or a failed landing: a wake not posted, or posted and still in its conductor's
@@ -737,7 +737,7 @@
     ((:spend! core) project slice-id (some-> key (str "/spend"))))
   ((:grant! core) project slice-id by (some-> key (str "/give"))))
 
-(defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :map :project/id :workstream/id] :map]}
   land!
   "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed
    (:rests-unlanded), or until its newest review under the recipe version it runs under passed — the
@@ -826,7 +826,7 @@
     (boolean (and c (zero? (:remaining c))
                   (empty? (drain/uncovered-residue w #(source-drain/landed? project %)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   advance!
   "nido's acts on each of `project`'s open autonomous drains, through `core`: complete the newest
    landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by

@@ -13,7 +13,6 @@
             [canvas.coordinator.view.host :refer [HostModel]]
             [canvas.coordinator.view.machine :refer [MachineModel]]
             [canvas.coordinator.view.spend :refer [SpendModel]]
-            [canvas.coordinator.record.state :refer [SessionName WorkstreamId]]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.work :as work :refer [Screen]]
             [canvas.integration.acp :as acp]
@@ -23,7 +22,6 @@
             [canvas.ui.reload :as reload]
             [canvas.ui.structure :as structure]
             [canvas.ui.domain :as domain]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind ViewState
@@ -432,10 +430,10 @@
   (Operation needs-fragment "The home column: what needs the person in the focused project, one section per kind — or the one kind the request names — each headed by its mark and count."
     {:signature [:=> [:catn [:ctx :map]] :any]})
   (Operation gate-action-confirm-fragment "The immediate confirmation a gate action swaps in."
-    {:signature [:=> [:catn [:action-id :any] [:project ProjectName] [:ws-id WorkstreamId]
+    {:signature [:=> [:catn [:action-id :any] [:project :project/id] [:ws-id :workstream/id]
                             [:pane-id :string]] :any]})
   (Operation gate-action-skip-fragment "What is rendered when a gate action is not offered."
-    {:signature [:=> [:catn [:msg :string] [:project ProjectName] [:ws-id WorkstreamId]
+    {:signature [:=> [:catn [:msg :string] [:project :project/id] [:ws-id :workstream/id]
                             [:pane-id :string]] :any]})
   (Operation needs-page "The home page: the list of what waits on you beside the pane of the workstream a row selects."
     {:signature [:=> [:catn [:ctx :map] [:data :map]] :any]
@@ -447,7 +445,7 @@
      :delegates [status-heading state-mark
                  report/report->markdown render]})
   (Operation pickup-bar "The paste-a-ticket bar."
-    {:signature [:=> [:catn [:project ProjectName]] :any]})
+    {:signature [:=> [:catn [:project :project/id]] :any]})
   (Operation pickup-result-fragment "What a pickup attempt swaps in."
     {:signature [:=> [:catn [:result :map] [:opts :map]] :string]})
   (Operation workstreams-page "The Legacy slice: the focused project's board and its ledger pane."
@@ -695,17 +693,17 @@
     {:signature [:=> [:catn [:wt-path :any] [:instance-id :any] [:registry :map] [:probe :any]
                             [:alive? :any] [:app-state-fn :any]] :map]})
   (Operation session-dev-state "The derived dev state for one session."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id [:maybe :string]] [:session :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id [:maybe :string]] [:session :any]
                             [:registry [:? :map]]] :map]
      :delegates [dev-state-for]})
   (Operation ws-session-dev-states "Dev state for every session of a workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:ws :map]] :map] :delegates [session-dev-state]})
+    {:signature [:=> [:catn [:project :project/id] [:ws :map]] :map] :delegates [session-dev-state]})
   (Operation app-port-for-instance "The app port an instance holds."
     {:signature [:=> [:catn [:instance-id :any]] [:maybe :int]]})
   (Operation stop-session! "Bring one session down."
-    {:signature [:=> [:catn [:project ProjectName] [:session :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:session :any]] :any]})
   (Operation dev-action! "Run a dev-environment lever against a session."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:session :any]
                             [:action :keyword]] :any]
      :delegates [set-app-state!]}))
 

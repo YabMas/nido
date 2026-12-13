@@ -488,7 +488,7 @@
            last
            :seq))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :int]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :int]]}
   owed-blocker
   "The :seq of the blocker `:blocked` places the workstream on — the current generation's
    newest blocker no :blocker-answered names — or nil.
@@ -523,7 +523,7 @@
     (when (and (contains? notion-done (:status seen)) (> (:seq seen) moved))
       seen)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :Workstream] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :Workstream] [:maybe :map]]}
   settled-in-notion
   "The :notion-status entry by which a person settled the ticket of `whole` — the workstream as
    read, every generation — in Notion, or nil: nil once it is closed, and while the current
@@ -586,7 +586,7 @@
       :goal-retracted    :intent-retracted
       nil)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
   baseline-verified?
   "True when the workstream's newest baseline is still footing a design may be
    written on: a review found it sufficient, and the goal it was scoped for has
@@ -642,7 +642,7 @@
   ;; read as declared (`ws/declared`, observed), so a held reading moves with the declaration
   (some? (ws/declared :qa project)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   qa
   "Workstream `ws-id`'s QA reading — `standing/qa`'s answer, told whether its project declares
    :qa as this module reads the registry beside the landing declaration. With :declaration, what
@@ -976,7 +976,7 @@
                       design (assoc :supersedes design)))
       decide? (conj {:stage :decide-design :intent goal :design (when-not design? design)}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :int] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int] [:vector :map]]}
   amendment-owed
   "The stages the amendment of the goal at `goal-seq` still owes its unit, in order, each
    carrying the live goal it serves as :intent and the seqs its record cites, supersedes or
@@ -1300,7 +1300,7 @@
 
 ;; ── The arc, at stage granularity ───────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   reviewed-under-version?
   "Whether slice `w`'s newest review judged against the recipe version it runs under passed —
    `ws/slice-review-passed?`, the one reading of a slice's readiness its landing reads too."
@@ -1371,7 +1371,7 @@
     {:stage :clear-refusal :mode :working-copy}
     {:stage :answer-refusal :mode :human}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   of
   "Where workstream `ws-id` is, and what should happen to it next.
 
@@ -1595,7 +1595,7 @@
   (or (standing/activated? w)
       (and (drain/slice? w) (not (standing/deactivated? w)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :WorkstreamStatus]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :WorkstreamStatus]}
   status
   "What a workstream's records say about where it stands and who owes it: its position, who owes
    the next move, and whether a person's pause stands. Whether anything runs is not here: that is

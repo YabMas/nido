@@ -6,8 +6,7 @@
             [canvas.design.check :as design]
             [canvas.platform.clutch :as clutch]
             [canvas.session.commit-gate :as commit-gate]
-            [canvas.platform.project :refer [ProjectName]]
-            [canvas.session.state :as sstate :refer [InstanceId]]
+            [canvas.session.state :as sstate :refer []]
             [fukan.common.typing.malli]))
 
 (Module session-launcher
@@ -21,29 +20,29 @@
    written here would be true at session:up and wrong by the agent's first edit, and a stale
    green is worse than no green at all — so the section says how to ask instead."
   (Operation mcp-path "A session's MCP config."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]
      :delegates [sstate/session-home-dir]})
   (Operation claude-md-path "A session's CLAUDE.md."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]
      :delegates [sstate/session-home-dir]})
   (Operation agents-md-path "A session's AGENTS.md."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]
      :delegates [sstate/session-home-dir]})
   (Operation worktree-link "The link from a session home back to its worktree."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]
      :delegates [sstate/session-home-dir]})
   (Operation session-mcp-path
     "A session's rendered MCP config — a launch input, keyed by the session, not its runtime."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]
      :delegates [sstate/session-key]})
   (Operation write-session-mcp! "Render and write a session's MCP config."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string] [:worktree Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string] [:worktree Path]
                             [:pg-svc :any] [:pg-port :any]] [:maybe Path]]
      :delegates [session-mcp-path]})
   (Operation read-project-briefing
     "A project's own briefing markdown, spliced in verbatim. Kept to domain rules nido's generic
      briefing cannot state."
-    {:signature [:=> [:catn [:project-name ProjectName]] [:maybe :string]]})
+    {:signature [:=> [:catn [:project-name :project/id]] [:maybe :string]]})
   (Operation nido-add-dirs "The directories an agent needs beyond its worktree."
     {:signature [:=> [:catn] [:vector :string]]})
   (Operation ensure-worktree-baseline!
@@ -78,22 +77,22 @@
      left, and this is the part of the briefing that has to reach it: which services this session
      already provisions, and on which ports — and, when its JVM runs out of another working copy,
      how the reader loads what it changes from its own, by that copy's path when it is given."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:worktree [:maybe Path]]] [:maybe :string]]
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:worktree [:maybe Path]]] [:maybe :string]]
      :delegates [sstate/read-session]})
   (Operation session-briefing
     "The briefing text, from persisted state and live readings. Every nido command it gives
      carries shell-env of the child-env of the clutch this process acts for, the session's."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]
-                            [:instance-id [:maybe InstanceId]]] :string]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]
+                            [:instance-id [:maybe :session/instance-id]]] :string]
      :delegates [read-project-briefing design/describe clutch/child-env clutch/shell-env]})
   (Operation rerender-briefing!
     "Re-render only the briefing files — for when what it should say changed without the session
      restarting."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]
-                            [:instance-id InstanceId]] :any]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]
+                            [:instance-id :session/instance-id]] :any]
      :delegates [session-briefing claude-md-path agents-md-path]})
   (Operation remove-artifacts!
     "Remove a session home, first taking its hooks out of the worktree it points at. No-op when
      it is already gone."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] :any]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] :any]
      :delegates [sstate/session-home-dir release-worktree-baseline!]}))

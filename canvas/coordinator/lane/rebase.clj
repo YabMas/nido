@@ -3,7 +3,6 @@
    events."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module lane-rebase
@@ -18,4 +17,4 @@
      in the project, send :note-main-moved keyed by the event and the workstream, carrying the
      event's commit and the time it was observed, and naming the
      units whose working copy already holds the commit."
-    {:signature [:=> [:catn [:project ProjectName] [:event :map] [:core :map]] :any]}))
+    {:signature [:=> [:catn [:project :project/id] [:event :map] [:core :map]] :any]}))

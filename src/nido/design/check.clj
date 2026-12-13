@@ -66,14 +66,14 @@
   [project-name]
   (merge default-design (:design (project/get-project (name project-name)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :string]]}
   spec-dirs
   "The dirs, relative to a worktree root, where `project-name` keeps its design declaration —
    whether or not they hold one in any given tree. `design-of` answers whether they do."
   [project-name]
   (vec (:spec-dirs (config-of project-name))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] [:maybe :DesignConfig]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] [:maybe :DesignConfig]]}
   design-of
   "The design configuration for `project-name` in `worktree`, or nil when the project declares
    no design.
@@ -164,7 +164,7 @@
               " and record it as `:select` on the project's registry entry, or as `:scope` on"
               " the workstream's baseline."))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:? [:maybe :any]]] :DesignDocument]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:? [:maybe :any]]] :DesignDocument]}
   describe
   "The project's declared design as a document:
 
@@ -591,7 +591,7 @@
          (if (= ::busy done) ::timeout done))
        (run)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:? [:maybe :DesignConfig]]] :CheckResult]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:? [:maybe :DesignConfig]]] :CheckResult]}
   check
   "Run the checker over `worktree` and return what it found:
 
@@ -697,7 +697,7 @@
                (str "canvas namespace " n " does not load: " e)
                fukan-error)}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:? [:maybe [:vector :string]]]] :DeclaredElements]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:? [:maybe [:vector :string]]]] :DeclaredElements]}
   elements
   "The declared design's elements as data, as fukan lists them for `worktree`:
 
@@ -751,7 +751,7 @@
               :error (str "unreadable listing: " (str/trim (str out)))}))))
      {:status :unmodelled})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :DomainReadings]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :DomainReadings]}
   domain
   "The project's Lexicon readings as fukan answers them for the code in `worktree`:
 
@@ -854,7 +854,7 @@
                      (str/join "\n" (for [row offenders]
                                        (str "    " (offender-line vars row)))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :string]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :string]}
   unmodelled-line
   "The one sentence a terminal reading says when `project-name` declares no design.
 
@@ -921,7 +921,7 @@
         (when (< (long exit) 2) out))
       (finally (fs/delete-if-exists a) (fs/delete-if-exists b)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :string [:? [:maybe :any]]] :DesignDiff]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :string [:? [:maybe :any]]] :DesignDiff]}
   diff
   "What this worktree changes about the project's declared design, against `base-dir` — a
    directory holding the spec dirs as they were at some base revision:
@@ -990,7 +990,7 @@
    on nido's own tree, twice that cold — so this ceiling only catches a wedged reader."
   300000)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :LivenessInputs] :LivenessReading]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :LivenessInputs] :LivenessReading]}
   liveness
   "fukan's `liveness` over `worktree`: the design its canvas declares, when it declares one, the
    code at `(:src inputs)` (paths relative to `worktree`, directories or files), the ledger files

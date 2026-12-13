@@ -1358,7 +1358,7 @@
                  :loop (select-keys [:pid :started-at]))
          their))
 
-(defn ^{:malli/schema [:=> [:cat :map :any :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :map :any :project/id :workstream/id] :any]}
   join-or-refuse!
   "What a run does when the workstream is already claimed: JOIN the holder when
    it is doing the same work, refuse when it is doing something else.

@@ -153,7 +153,7 @@
       (when-let [by (goal-replaced ins goal-seq record-seq)]
         {:replaced-by by}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:sequential :map] :map]
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:sequential :map] :map]
                        [:maybe [:map [:merged :int] [:surveyed :int]]]]}
   survey-predates-merge
   "{:merged m :surveyed n} when `baseline` describes the area as it stood before this
@@ -230,7 +230,7 @@
        last
        :seq))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :Standing]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :Standing]}
   of-design
   "Whether `design` — a stamped :design record — stands, and what stops it.
 
@@ -474,7 +474,7 @@
                      :cleared?    (and buildable? (empty? unconfirmed))}
               blocked (assoc :blocked blocked))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   governing-design
   "The design that governs the workstream, stamped as `ws/entry-at-seq` gives it — the one
    `generation/current-design` names over the current span — or nil when the span holds none.
@@ -483,14 +483,14 @@
   [project ws-id]
   (some->> (ws/read-ws project ws-id) generation/current-design (ws/entry-at-seq project ws-id)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe [:map [:design :map] [:standing :Standing]]]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe [:map [:design :map] [:standing :Standing]]]]}
   governing
   "The governing design with its standing, or nil when none governs."
   [project ws-id]
   (when-let [d (governing-design project ws-id)]
     {:design d :standing (of-design project ws-id d)}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :int] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int] [:maybe :map]]}
   proceeding-decision
   "The newest decision round naming design `design-seq`, stamped, when it lets the design proceed
    (`proceeding?`); nil when it does not or no round named it."
@@ -500,7 +500,7 @@
            last
            (#(when (report/proceeds? %) %))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :int] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :int] :boolean]}
   proceeding?
   "Whether the newest decision round naming design `design-seq` lets it proceed — a :proceed,
    or a sendback over the advisory check alone. The NEWEST, not any: a design told to proceed
@@ -508,7 +508,7 @@
   [project ws-id design-seq]
   (some? (proceeding-decision project ws-id design-seq)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   of-baseline
   "Whether `baseline` — a stamped :baseline record — still stands, and whether a
    review found it sufficient: :verified? is both — a round found it sufficient at
@@ -608,7 +608,7 @@
                      :verified?   (and sufficient? (nil? blocked))}
               blocked (assoc :blocked blocked))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   of-intent
   "Whether `intent` — a stamped :intent record — is still a goal work may rest
    on. {:live? true} unless a retraction names it; retracted, :blocked says so,
@@ -644,7 +644,7 @@
                                         r " and not restated since")})}
               {:live? true})))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:set :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:set :string]]}
   open-findings
   "The ids of the newest findings round's items that no later :findings-resolved for that round
    names. Empty when there is no round, or every item of it was resolved.
@@ -680,7 +680,7 @@
    moving past it, so a choice and the act it starts are one stage."
   {:shipping #{:ship-submitted}})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] [:maybe :keyword]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] [:maybe :keyword]]}
   chosen-stage
   "The board stage a person or nido chose for the workstream, while that choice still says where
    the work is; nil when none was chosen, the choice names no board stage (a marker stage hands
@@ -704,7 +704,7 @@
                (or (nil? worked) (> (:seq move) worked)))
       chosen)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] :boolean]}
   ever-chose?
   "Whether a person or nido ever chose `stage` for the workstream — a :stage-set or :reopened
    naming it, whatever came after. Where a choice still holds is `chosen-stage`; this is whether
@@ -721,7 +721,7 @@
    tickets are, each on theirs."
   #{:triage :proposed-ticket :proposed-tickets})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :int]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :int]}
   restored-at
   "The :seq of the newest :reopened that undid a dismissal, or 0: what was recorded before it
    was set aside by the person who dismissed it, and restoring returns the ticket to triage as it
@@ -738,7 +738,7 @@
            last)
       0))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] [:maybe :map]]}
   verdict
   "The newest verdict report on the workstream as `{:seq n :kind k :accepted? bool}` — accepted
    when a :triage-accepted cites that :seq — or nil when it holds none that stands and nobody
@@ -811,7 +811,7 @@
          first
          :at)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] [:maybe :map]]}
   newest-findings
   "The newest findings round filed on the workstream, as written, or nil when none was. Throws,
    :reason :unreadable-ledger, when the index claims a round that cannot be read — the round
@@ -833,7 +833,7 @@
   [w]
   (last (filter #(contains? report/build-kinds (:kind %)) (:entries w))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] [:maybe :map]]}
   qa-yardstick
   "What workstream `ws-id`'s QA plans cite and its QA reading counts them by, given its whole
    ledger `w`: for a drain slice the recipe version it runs under on its drain, {:recipe {:seq v}}
@@ -846,7 +846,7 @@
     (some->> (drain/slice-version w) (hash-map :seq) (hash-map :recipe))
     (some->> (governing-design project ws-id) :seq (hash-map :seq) (hash-map :design))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:maybe :map] :any] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:maybe :map] :any] :map]}
   qa*
   "The QA reading of workstream `ws-id`, given its current span `w`, its QA yardstick `yardstick`
    (`qa-yardstick`, or nil) and whether its project declares :qa — `declared?`, which the caller
@@ -905,7 +905,7 @@
                              :detail (str "a QA plan or walk could not be read on " ws-id
                                           " — its QA cannot be derived, so it reads owed")}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :map]}
   qa
   "The QA reading of workstream `ws-id` as `qa*` answers it, reading the workstream's current
    span and QA yardstick itself; `declared?` is whether its project declares :qa."

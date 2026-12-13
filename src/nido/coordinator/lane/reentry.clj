@@ -306,7 +306,7 @@
                                      (str/join "; "))
                                 ")")}}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   of
   "Re-entry for a workstream, reading what it needs. The convenience arity, for
    callers holding nothing — a task, a test, a one-off. Everything on a render

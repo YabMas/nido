@@ -7,9 +7,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.session :as session]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind WorkstreamRow
@@ -63,16 +61,16 @@
   (Operation workstream-row
     "One display row: what the workstream is and where it came from. Where it sits on the board is
      status's answer, added above this."
-    {:signature [:=> [:catn [:project ProjectName] [:ws Workstream]] WorkstreamRow]
+    {:signature [:=> [:catn [:project :project/id] [:ws Workstream]] WorkstreamRow]
      :delegates [label tag last-activity ws-source workstream/sessions]})
   (Operation phase-progress
     "Where a workstream is in its standing design's phase plan — asked apart from the row
      because it reads the design's standing, which only a drawn row needs."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
      :delegates [workstream/read-ws]})
   (Operation workstream-rows
     "Every display row for a project."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector WorkstreamRow]]
+    {:signature [:=> [:catn [:project :project/id]] [:vector WorkstreamRow]]
      :delegates [workstream/project-records workstream-row]})
   (Operation grouped-by-stage
     "Rows partitioned by lifecycle stage."

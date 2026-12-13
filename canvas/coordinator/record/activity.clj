@@ -3,8 +3,6 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Claim
@@ -39,15 +37,15 @@
   (Operation read-live
     "The claim the core holds unexpired on this workstream right now — its holder's run-id, kind
      and target — or nothing."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]})
   (Operation held?
     "Whether an unexpired claim holds this workstream in the core."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]})
   (Operation with-claim
     "Run a body holding the claim, or refuse and hand back the holder's. Refusing rather than
      waiting is the whole point; the claim is renewed while the body runs and released on every
      exit path, and a core that cannot answer runs nothing."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:base :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:base :map]
                             [:f [:=> [:catn] :any]]] :any]
      :delegates [validate read-live]})
   (Operation live-run-ids

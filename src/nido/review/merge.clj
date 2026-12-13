@@ -30,7 +30,7 @@
                   " stage envisioned designs — envision it again (/design), superseding it, first")
              {:ws-id ws-id :seq (:seq design)})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :MergeProposal]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :MergeProposal]}
   proposal
   "What merging `child-ws` back into its parent would append, and everything standing in its way:
    `{:design :conflicts :parent :child}`.
@@ -97,7 +97,7 @@
    expects to cost, and why it supersedes. The rest is derived."
   #{:summary :rejected :open :effort})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:maybe :map]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:maybe :map]] :map]}
   merge!
   "Append to the parent the merged design, when no conflict stands. Returns `{:proposal p
    :appended <seq>}`, or `{:proposal p}` having appended nothing.

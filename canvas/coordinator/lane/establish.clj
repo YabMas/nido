@@ -4,9 +4,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
-            [canvas.coordinator.record.establish :refer [EstablishAppended]]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]))
+            [canvas.coordinator.record.establish :refer [EstablishAppended]]))
 
 (Kind EstablishActed
   "What an act on an Establish workstream answers: what record-establish's append answered — the
@@ -53,15 +51,15 @@
   (Operation start!
     "Start an Establish workstream on a candidate pattern: its :establish birth, then its unit
      opened in the core with session-brief as its first turn. Answers its ws-id."
-    {:signature [:=> [:catn [:core :map] [:project ProjectName] [:candidate [:string {:min 1}]]]
-                 WorkstreamId]})
+    {:signature [:=> [:catn [:core :map] [:project :project/id] [:candidate [:string {:min 1}]]]
+                 :workstream/id]})
   (Operation session-brief
     "What an Establish session is told when it starts: the Establish guideline, which names the
      verb it proposes its outcome through, and the candidate pattern."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :string]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :string]})
   (Operation propose!
     "The session proposing its outcome, parsed here into an EstablishOutcome."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal :any]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:proposal :any]]
                  EstablishActed]})
   (Operation confirm!
     "The person confirming the pending proposal: refused (:not-on-main) for an established one
@@ -71,18 +69,18 @@
      retired first, then concluded and closed on its ledger where it is still open — decided under
      the workstream's append lock, so no rejection lands between. Confirming the proposal already
      concluded finishes the closing an earlier confirm left undone."
-    {:signature [:=> [:catn [:core :map] [:project ProjectName] [:ws-id WorkstreamId]
+    {:signature [:=> [:catn [:core :map] [:project :project/id] [:ws-id :workstream/id]
                             [:proposal-seq [:int {:min 1}]]]
                  EstablishActed]})
   (Operation reject!
     "The person rejecting the pending proposal with their reason, which the workstream's conductor
      is told once, while the workstream is open — told from the ledger, so rejecting it again
      tells the recorded reason if an earlier telling never got through."
-    {:signature [:=> [:catn [:core :map] [:project ProjectName] [:ws-id WorkstreamId]
+    {:signature [:=> [:catn [:core :map] [:project :project/id] [:ws-id :workstream/id]
                             [:proposal-seq [:int {:min 1}]] [:reason [:string {:min 1}]]]
                  EstablishActed]})
   (Operation conclusion-text
     "An established workstream's conclusion as a drain's coordinator is told it — the pattern, the
      edge cases, the leveraged commits and the census counter — or nil for a workstream concluded
      no such thing."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :string]]}))
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :string]]}))

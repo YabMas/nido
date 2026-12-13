@@ -103,7 +103,7 @@
           (when comments
             ["" "## Comments" "" comments])))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :NotionToken] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :NotionToken] :any]}
   ensure-ticket-brief!
   "Append a `:ticket` entry carrying the ticket's body and comments to workstream
    `ws-id`, when — and only when — its ledger still owes one (`owed?`).

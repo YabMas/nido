@@ -128,7 +128,7 @@
     (boolean (some #(when-let [at (landed-at project (:ws-id %))] (not (.isBefore at taken)))
                    (drain/slices w)))))
 
-(defn ^{:malli/schema [:function [:=> [:cat :ProjectName :WorkstreamId] :any] [:=> [:cat :ProjectName :WorkstreamId :any] :any]]}
+(defn ^{:malli/schema [:function [:=> [:cat :project/id :workstream/id] :any] [:=> [:cat :project/id :workstream/id :any] :any]]}
   take-census!
   "Run drain `ws-id`'s current recipe's counter against the project's main checkout and append the
    reading, citing the recipe — unless it reads the same as the newest under that recipe (its
@@ -154,7 +154,7 @@
 
 ;; ── what a poll fires ───────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   landed?
   "Whether slice workstream `slice-ws-id` has landed: its ledger records a :merged, or it was
    closed done (`ws/stands-landed?`). What the source's scheduling, lane-drain's closing and the
@@ -199,7 +199,7 @@
            last :source-config :max-in-flight)
       default-cap))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any :any] :any]}
   next-start
   "The open plan of drain `w` a slice should start from now, or nil: the oldest whose rested-on
    plans stand as it asks — started for :on-top, landed for :after-landing, so a plan resting on a
@@ -217,7 +217,7 @@
                            (rests-satisfied? project by-seq %))
                      (drain/open-plans w))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   open-drains
   "The ids of `project`'s drains that are not closed."
   [project]
@@ -272,7 +272,7 @@
   [source-config]
   (sources/state-key source-config))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   last-poll
   "When the source last read drain `ws-id`'s census and what that reading came to — {:at
    :outcome}, the outcome {:census seq}, {:unchanged seq} or {:failed cause} — read from the

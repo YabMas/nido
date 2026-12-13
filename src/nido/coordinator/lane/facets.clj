@@ -25,7 +25,7 @@
           {}
           facet-props))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:? :NotionToken]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:? :NotionToken]] :any]}
   refresh-ws!
   "Re-read the workstream's :notion page and rewrite its :facets from the
    current property values. No-op (nil) for a ref-less / non-Notion workstream
@@ -40,7 +40,7 @@
                                        (notion/normalise-page page))]
              (ws/set-facets! project ws-id facets))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] :any]}
   refresh-for-ticket!
   "Resolve the workstream carrying Notion ref `br-id` and refresh its facets.
    No-op when no such workstream (e.g. a Slack-sourced ticket)."
@@ -48,7 +48,7 @@
   (when-let [w (ws/find-by-ref project :notion br-id)]
     (refresh-ws! project (:id w))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   refresh-project!
   "Refresh facets for every open Notion-ref workstream in `project`. Returns the
    count refreshed. Reads the keychain token once."

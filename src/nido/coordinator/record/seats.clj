@@ -71,7 +71,7 @@
   [w]
   (empty? (generation/fixed-ids w)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:sequential :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:sequential :map]]}
   tensions
   "The current generation's tensions, oldest first, each as {:seq :by :to :about :statement
    :state}, :to a seat id or :conductor and :state :open, :accorded or :withdrawn — with
@@ -82,7 +82,7 @@
     (read-tensions project ws-id w (seat-ids w))
     []))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:sequential :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:sequential :map]]}
   seats
   "The current generation's seats, sorted by id, each as {:id :interface :tensions}: :interface
    is what the governing design, laid over the baseline it cites, says that element offers — an
@@ -112,7 +112,7 @@
                 (sort ids)))))
     []))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   inherited
   "What the current generation inherited from the one before it — the :generation entry that
    opened it, as written: the re-cut it opens from, the person's words, the ids it fixes, the

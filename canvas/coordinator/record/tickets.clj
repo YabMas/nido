@@ -5,11 +5,10 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.clock :as clock]
             [canvas.coordinator.record.standing :as standing]
-            [canvas.coordinator.record.state :as state :refer [Path WorkstreamId]]
+            [canvas.coordinator.record.state :as state :refer [Path]]
             [canvas.coordinator.report :as report]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.platform.io :as io]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind TicketId
@@ -38,18 +37,18 @@
   {:child [Ticket TicketId]}
   (Operation ticket-dir
     "One ticket's directory."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] Path]})
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] Path]})
   (Operation read-meta
     "What is known about a ticket, or nil. Nil-safe for a blank id, because a caller resolving
      one from an event should get nothing rather than a throw."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] [:maybe Ticket]]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] [:maybe Ticket]]
      :delegates [ticket-dir]})
   (Operation list-ids
     "Every ticket id a project has a record for."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector TicketId]]})
+    {:signature [:=> [:catn [:project :project/id]] [:vector TicketId]]})
   (Operation write-meta!
     "Persist what is known about a ticket. A blank id writes nothing."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId] [:m Ticket]] [:maybe Ticket]]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId] [:m Ticket]] [:maybe Ticket]]
      :delegates [ticket-dir]})
   (Operation update-meta!
     "Read a ticket's meta, apply a function to it, write the result back — as one locked
@@ -60,56 +59,56 @@
      an update can decline to conjure a record for a ticket that never had one. An update that may
      decline to write is not a function from the old value to the new one, and moving that
      decision outside the lock is the race this exists to prevent."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]
                             [:f [:=> [:cat :any] :any]]] [:maybe Ticket]]
      :delegates [ticket-dir io/with-file-lock io/lock-path-for]})
   (Operation status-of
     "Where triage of the ticket a workstream carries stands — dismissed, planning, implementing,
      triaged, investigating, awaiting input, or nil when it is re-triable — read off that
      workstream's ledger and the core's runs."
-    {:signature [:=> [:catn [:project ProjectName] [:w :any]] [:maybe :keyword]]
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] [:maybe :keyword]]
      :delegates [workstream/closure standing/verdict standing/chosen-stage
                  standing/restored-at]})
   (Operation status
     "`status-of` the workstream carrying the ticket, or nil when none does."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] [:maybe :keyword]]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] [:maybe :keyword]]
      :delegates [status-of workstream/find-by-ref-id]})
   (Operation open!
     "Create a ticket record, or refresh the descriptive fields of one that exists."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId] [:base :map]] Ticket]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId] [:base :map]] Ticket]
      :delegates [update-meta!]})
   (Operation held-by-gate? "Whether an unaccepted Slack proposal holds the ticket, read off the ledger."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] :boolean]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] :boolean]
      :delegates [workstream/find-by-ref-id standing/verdict status-of]})
   (Operation mark! "Set one field on an existing ticket record."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId] [:k :keyword] [:v :any]] [:maybe Ticket]]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId] [:k :keyword] [:v :any]] [:maybe Ticket]]
      :delegates [update-meta!]})
   (Operation unmark! "Drop one field from an existing ticket record."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId] [:k :keyword]] [:maybe Ticket]]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId] [:k :keyword]] [:maybe Ticket]]
      :delegates [update-meta!]})
   (Operation acceptance
     "The acceptance body for a report on a workstream that chose no fix: it cites the report and
      leaves each of its questions open; with no report, it cites and answers nothing."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:seq-n [:maybe :int]]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:seq-n [:maybe :int]]] :map]
      :delegates [workstream/entry-at-seq report/open-answers]})
   (Operation complete!
     "Terminal completion of a triage verdict: an acceptance of the newest verdict on the ticket's
      workstream — or of the ticket as reported, when it holds none — leaving its questions open."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] :any]
      :delegates [workstream/find-or-mint-by-ref! standing/verdict acceptance workstream/append-entry!]})
   (Operation dismiss!
     "Take a ticket off the triage radar: settle the workstream carrying it :dismissed, minting one
      when none does."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] :any]
      :delegates [workstream/find-or-mint-by-ref! workstream/closure workstream/close!]})
   (Operation latest-triage-report
     "The newest triage report on the workstream this ticket raised, or nil."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] [:maybe :map]]
      :delegates [workstream/find-by-ref-id]})
   (Operation gate-decision
     "What the coordinator may do about this ticket before spawning anything. The gate that stops
      a re-emitted event starting a second triage run."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] :map]})
   (Operation promote-decision
     "Whether this ticket may be promoted to a planning run, and why not when it may not."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] :map]}))
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] :map]}))

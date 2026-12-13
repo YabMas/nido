@@ -5,7 +5,6 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.fork :as fork]
             [canvas.coordinator.record.workstream :as workstream]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind MergeProposal
@@ -26,7 +25,7 @@
   (Operation proposal
     "Combine the fork's base delta, the parent's current design and the child's design, refusing
      a fork base outside the parent's current generation and a design that is not envisioned."
-    {:signature [:=> [:catn [:project ProjectName] [:child-ws :string]] MergeProposal]
+    {:signature [:=> [:catn [:project :project/id] [:child-ws :string]] MergeProposal]
      :delegates [fork/lineage workstream/inherited-delta]})
   (Operation conflicts-text
     "The conflicts for a person, each named by element or claim."
@@ -34,5 +33,5 @@
   (Operation merge!
     "Append to the parent the merged design while no conflict stands, its summary, rejected options,
      open questions, effort and :supersedes :why optionally reworded; nothing else is authored."
-    {:signature [:=> [:catn [:project ProjectName] [:child-ws :string] [:authored [:maybe :map]]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:child-ws :string] [:authored [:maybe :map]]] :map]
      :delegates [proposal]}))

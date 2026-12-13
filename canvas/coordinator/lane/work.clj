@@ -8,11 +8,9 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.session :refer [Session]]
             [canvas.coordinator.record.standing :as standing]
-            [canvas.coordinator.record.state :refer [WorkstreamId SessionName]]
             [canvas.coordinator.record.tickets :as tickets :refer [TicketId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [canvas.integration.notion :as notion :refer [NotionToken]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module lane-brief
@@ -25,7 +23,7 @@
   (Operation owed? "Whether the ticket's own words are still owed to the ledger: no entry tells it."
     {:signature [:=> [:catn [:w :any]] :boolean]})
   (Operation ensure-ticket-brief! "Append the ticket brief to a workstream, once."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:ref :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:ref :map]
                             [:token NotionToken]] :any]
      :delegates [ticket-brief workstream/append-entry!]}))
 
@@ -37,14 +35,14 @@
   (Operation select-facets "The facets a normalised page carries, keeping only configured ones."
     {:signature [:=> [:catn [:facet-props :any] [:normalised :map]] :map]})
   (Operation refresh-ws! "Re-read a workstream's page and rewrite its facets."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:token [:? NotionToken]]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:token [:? NotionToken]]] :any]
      :delegates [select-facets workstream/read-ws workstream/set-facets! notion/retrieve-page
                  notion/normalise-page ]})
   (Operation refresh-for-ticket! "Refresh the facets of whichever workstream carries a ticket."
-    {:signature [:=> [:catn [:project ProjectName] [:br-id TicketId]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:br-id TicketId]] :any]
      :delegates [refresh-ws!]})
   (Operation refresh-project! "Refresh every open Notion-linked workstream in a project."
-    {:signature [:=> [:catn [:project ProjectName]] :any]
+    {:signature [:=> [:catn [:project :project/id]] :any]
      :delegates [refresh-ws! workstream/project-records]}))
 
 (Module lane-findings
@@ -54,12 +52,12 @@
    they are the same work not being finished."
   (Operation file! "File a findings round on a shipped workstream, reopening it as the person's
      choice and starting its ticket again (lane-start's start-ticket!)."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:opts :map]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts :map]] :map]
      :delegates [workstream/read-ws workstream/closure workstream/append-entry!
                  workstream/reopen!]})
   (Operation resolve! "Record findings resolved by a pull request or commit; the ones still open
      afterwards are what the round owes."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:item-ids :any] [:by :any]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:item-ids :any] [:by :any]] :map]
      :delegates [workstream/read-ws workstream/append-entry! workstream/close!]}))
 
 (Module lane-phase
@@ -73,5 +71,5 @@
     "Record that the current phase's gate was met, with its evidence, and put the workstream back
      to work on the next phase of the plan its close names. Refused unless the workstream is
      settled between phases, and refused on blank evidence."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:opts :map]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts :map]] :map]
      :delegates [workstream/read-ws standing/governing-design workstream/open-phase!]}))

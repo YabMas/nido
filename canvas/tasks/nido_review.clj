@@ -10,8 +10,7 @@
             [canvas.coordinator.agent :as agent]
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.review.passes :as passes]
-            [canvas.coordinator.record.state :refer [Path WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]
+            [canvas.coordinator.record.state :refer [Path]]
             [fukan.common.typing.malli]))
 
 (Module nido-review
@@ -104,8 +103,8 @@
      TARGET. Asking for the round already running means you want to see it, so a join returns
      the holder's own terminal status; asking for anything else means you want work the holder
      is not doing, and running it anyway would put two agents on one tree."
-    {:signature [:=> [:catn [:mine :map] [:their :any] [:project ProjectName]
-                            [:ws-id WorkstreamId]] :any]
+    {:signature [:=> [:catn [:mine :map] [:their :any] [:project :project/id]
+                            [:ws-id :workstream/id]] :any]
      :delegates [refusal-lines]})
   (Operation claiming
     "Run a command holding the workstream's review claim, or hand the caller to whoever has

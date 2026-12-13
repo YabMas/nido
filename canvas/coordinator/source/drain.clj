@@ -3,9 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]))
+            [fukan.common.typing.malli]))
 
 (Kind Reading
   "One census reading as a counter's output is trusted: the count remaining, the counted groups,
@@ -28,13 +26,13 @@
   {:child [Reading]}
   (Operation landed?
     "Whether slice workstream `slice-ws-id` has landed: its ledger records a :merged, or it was closed done. What the source's scheduling, lane-drain's closing and the drains page read as landed."
-    {:signature [:=> [:catn [:project ProjectName] [:slice-ws-id :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:slice-ws-id :any]] :any]})
   (Operation next-start
     "The open plan of drain `w` a slice should start from now, or nil: the oldest whose rested-on plans stand as it asks — started for :on-top, landed for :after-landing, so a plan resting on a withdrawn plan or on a slice closed without landing is never started — and whose start lane-drain has not refused, while fewer than `cap` of the drain's slices are in flight. What the source starts, and what the drain page reads nido's next move off."
-    {:signature [:=> [:catn [:project ProjectName] [:w :any] [:cap :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:w :any] [:cap :any]] :any]})
   (Operation open-drains
     "The ids of `project`'s drains that are not closed."
-    {:signature [:=> [:catn [:project ProjectName]] :any]})
+    {:signature [:=> [:catn [:project :project/id]] :any]})
   (Operation poll-once!
     "One poll over the project's open drains: take each one's census, fire at most one thing for it, and answer the state to persist. A drain whose poll throws is logged and skipped."
     {:signature [:function [:=> [:catn [:source-config :any] [:emit-fn :any]] :any] [:=> [:catn [:source-config :any] [:emit-fn :any] [:run :any]] :any]]})
@@ -49,7 +47,7 @@
     {:signature [:=> [:catn [:dir :any] [:command :any]] :any]})
   (Operation last-poll
     "When the source last read drain `ws-id`'s census and what that reading came to — {:at :outcome}, the outcome {:census seq}, {:unchanged seq} or {:failed cause} — read from the source instance's state; nil before any poll of it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]})
   (Operation take-census!
     "Run drain `ws-id`'s current recipe's counter against the project's main checkout and append the reading, citing the recipe — unless it reads the same as the newest under that recipe (its :remaining, :groups and :exempt, whether present included) and no slice of the drain has landed since that one was taken. `run` (default `run-counter`) is the injection seam a test substitutes. Answers {:census seq} for an appended reading, {:unchanged seq} for a repeated one, {:failed cause} for a failed one, and {:failed :no-recipe} for a drain with none."
-    {:signature [:function [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any] [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:run :any]] :any]]}))
+    {:signature [:function [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any] [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:run :any]] :any]]}))

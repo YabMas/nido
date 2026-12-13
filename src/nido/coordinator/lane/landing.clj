@@ -18,7 +18,7 @@
 
 (defn- refusal [detail] {:error :refused :detail detail})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:or :boolean [:map [:error :keyword]]]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:or :boolean [:map [:error :keyword]]]]}
   names-pr?
   "Whether `project`'s declared landing lands a pull request — what a caller must hand land! as
    :pr, and what it must check is the workstream's own — without saying which procedure it is:
@@ -331,7 +331,7 @@
            :open     (vec (for [[q b] (:ok branches) :when (= "open" (:state b))]
                             {:pr q :branches b}))})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   land!
   "Land workstream `ws-id` of `project` by the procedure the project declares (`project/landing`):
    :pr-auto lands the PR as one merge — collapsing the GitHub stack it tops, then auto-merge, its

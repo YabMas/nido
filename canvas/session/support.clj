@@ -6,8 +6,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.platform.io :as io]
-            [canvas.platform.project :refer [ProjectName]]
-            [canvas.session.state :as sstate :refer [InstanceId]]
+            [canvas.session.state :as sstate :refer []]
             [fukan.common.typing.malli]))
 
 (Kind SessionContext
@@ -50,20 +49,20 @@
    links kept there were swept an hour after every `down`. They are the one thing here that
    cannot be rebuilt, so nothing sweeps them and `destroy` is the only verb that ends them."
   (Operation links-path "Where a session's links live — under the durable links root."
-    {:signature [:=> [:catn [:instance-id InstanceId]] Path]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] Path]})
   (Operation delete-links! "Drop a session's links. Only destroy! ends a session's claim on them."
-    {:signature [:=> [:catn [:instance-id InstanceId]] :any] :delegates [links-path]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] :any] :delegates [links-path]})
   (Operation read-links "A session's links. Empty rather than nil when there are none."
-    {:signature [:=> [:catn [:instance-id InstanceId]] [:vector :map]] :delegates [links-path]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id]] [:vector :map]] :delegates [links-path]})
   (Operation add!
     "Add a link, deduping on its URL so re-adding updates rather than repeats.
 
      One locked update rather than a read and a write: an abandoned `nido session:link:add`
      that unwinds later would otherwise write its stale list over every link added since."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:link-input :map]] [:vector :map]]
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:link-input :map]] [:vector :map]]
      :delegates [links-path io/update-edn!]})
   (Operation remove-by-url! "Drop a link by URL."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:url :string]] [:vector :map]]
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:url :string]] [:vector :map]]
      :delegates [links-path io/update-edn!]})
   (Operation group-by-type "Links grouped by type, in display order."
     {:signature [:=> [:catn [:links [:vector :map]]] :any]}))
@@ -72,7 +71,7 @@
   "The per-project profile registry: what `:full` and `:lite` mean here."
   {:child [Profile]}
   (Operation load-registry "A project's profile registry."
-    {:signature [:=> [:catn [:project ProjectName]] [:maybe :map]]})
+    {:signature [:=> [:catn [:project :project/id]] [:maybe :map]]})
   (Operation services-provisioned? "Whether a resolved profile brings services up."
     {:signature [:=> [:catn [:profile Profile]] :boolean]})
   (Operation profile-weight
@@ -80,7 +79,7 @@
      provisions services cannot also claim to be light."
     {:signature [:=> [:catn [:profile Profile]] :keyword] :delegates [services-provisioned?]})
   (Operation resolve-profile "A profile keyword resolved for a project."
-    {:signature [:=> [:catn [:project ProjectName] [:profile-kw :keyword]] [:maybe Profile]]
+    {:signature [:=> [:catn [:project :project/id] [:profile-kw :keyword]] [:maybe Profile]]
      :delegates [load-registry]}))
 
 (Module session-template
@@ -90,21 +89,21 @@
    copy-on-write clone of a cluster that already has the schema, which is the difference between
    seconds and minutes."
   (Operation init! "Build a fresh template cluster from scratch."
-    {:signature [:=> [:catn [:project-name ProjectName] [:opts [:* :any]]] :any]
+    {:signature [:=> [:catn [:project-name :project/id] [:opts [:* :any]]] :any]
      :delegates [sstate/template-pg-data-dir sstate/write-template-meta!]})
   (Operation refresh! "Bring the template up to date by running the project's declared refresh."
-    {:signature [:=> [:catn [:project-name ProjectName]] :any]
+    {:signature [:=> [:catn [:project-name :project/id]] :any]
      :delegates [sstate/template-pg-data-dir sstate/write-template-meta!]})
   (Operation rollback! "Restore the template a killed refresh left half-built from its pre-refresh
      snapshot. Refuses while the template runs: a live refresh has a snapshot too."
-    {:signature [:=> [:catn [:project-name ProjectName]] :any]
+    {:signature [:=> [:catn [:project-name :project/id]] :any]
      :delegates [sstate/template-pg-data-dir sstate/refresh-snapshot-dir]})
   (Operation status "What state a project's template is in."
-    {:signature [:=> [:catn [:project-name ProjectName]] :any] :delegates [sstate/read-template-meta]})
+    {:signature [:=> [:catn [:project-name :project/id]] :any] :delegates [sstate/read-template-meta]})
   (Operation stop! "Stop the template cluster. No-op when it was never initialised."
-    {:signature [:=> [:catn [:project-name ProjectName]] :any] :delegates [sstate/template-pg-data-dir]})
+    {:signature [:=> [:catn [:project-name :project/id]] :any] :delegates [sstate/template-pg-data-dir]})
   (Operation destroy! "Stop and delete the template cluster."
-    {:signature [:=> [:catn [:project-name ProjectName]] :any]}))
+    {:signature [:=> [:catn [:project-name :project/id]] :any]}))
 
 (Module session-commands
   "Project-declared commands: a keyword-addressable layer over shell invocations.

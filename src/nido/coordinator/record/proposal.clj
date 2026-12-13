@@ -34,7 +34,7 @@
 (def ^{:doc "The name of a project's improvement journal: decisions, landings, reservations."}
   journal-name "improvement")
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   journal-of
   "The records of `project`'s improvement journal, in append order."
   [project]
@@ -89,7 +89,7 @@
                                    :schema-mismatch
                                    :unknown-kind)}))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   active-ledger
   "The workstream's own ledger — the single event store. {:ledger <the record|nil>
    :entries <vector>}, oldest-first; `entry->report` reads an entry's content through :ledger."
@@ -118,7 +118,7 @@
                         m))
             m journal)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:vector :map]] [:set :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:vector :map]] [:set :string]]}
   declined
   "The address of every proposal of `project` whose latest decision is a decline, as of the
    improvement journal's records `journal` — what a reservation decides from, so the records it
@@ -129,7 +129,7 @@
           (keep (fn [[[holder s o] d]] (when (= :declined (:verdict d)) (str holder "/" s "." o))))
           (latest-by-address (records/holders pk) journal :improvement-decision))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   of-project
   "Every proposal this project's review-loop analyses have made, newest analysis
    first, each with whatever was decided about it.
@@ -221,7 +221,7 @@
   (or (some #(when (= :closed (:kind %)) (:outcome %)) (rseq (:records r)))
       (case (:status r) :done :dropped (:failed :cancelled) :orphaned nil)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   attempts
   "Every improvement attempt in `project` — a holder an improvement fire started
    (`records/holders`) — as `{:address :ws-id :open? :outcome :title :started-at :blocker}`, `:ws-id`
@@ -392,7 +392,7 @@
         (seq miss)  (assoc :uncovered (vec (sort miss)))
         (seq extra) (assoc :unowed (vec (sort extra)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   plans-of
   "Every `:improvement-plan` of this project — a holder's record (`records/holders`) — oldest
    first, each with its holder under `:ws-id` and the `:seq` it was appended at.
@@ -406,7 +406,7 @@
        (sort-by :at)
        vec))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   claim-attempts
   "Every claim the sweep has attempted, as `{:address :ws-id :open? :outcome
    :addresses}`.

@@ -263,7 +263,7 @@
     (boolean (and c (zero? (:remaining c))
                   (empty? (uncovered-residue w #(ws/stands-landed? project %)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :keyword]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
   drain-position
   "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending,
    otherwise its drain-standing, except that an exhausted drain the person made autonomous is
@@ -279,7 +279,7 @@
       (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? project w)) :drain-closing
       :else                                                                    standing)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :keyword]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
   slice-position
   "Where slice `w` stands on the slice recipe — :slice-landing while its landing is under way
    (`landing-grants`: a :merge grant held whose landing has not failed), whoever gave it and
@@ -342,7 +342,7 @@
   "How many times nido requests one slice's landing: past it, landing the slice is the person's."
   3)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any :any] :any]}
   landing-grants
   "Slice `slice-ws-id`'s landing as drain `w` and the slice say it: `:requests`, every
    :landing-granted on the drain for it, oldest first; and from the slice's units as
@@ -395,7 +395,7 @@
   (report/validate-event (:format payload) payload)
   nil)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   start-drain!
   "Mint a drain workstream: its :drain birth, naming what established the pattern
    (`{:ws-id …}` or `{:commit …}`) and the exit criterion. Whether the named workstream or commit
@@ -407,7 +407,7 @@
     (ws/appending-drain! project (:id w) (fn [{:keys [append!]}] (append! birth)))
     (:id w)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   propose-recipe!
   "The coordinator's :recipe-proposed. Answers its seq."
   [project ws-id {:keys [reason recipe]}]
@@ -415,7 +415,7 @@
              (fn [{:keys [append!]}]
                (append! {:format :recipe-proposed :reason reason :recipe recipe :by :coordinator}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   approve-recipe!
   "The person's approval of a pending proposal: a :recipe carrying its recipe, whose seq is the new
    version. Refuses a proposal already approved or older than the current recipe. Answers the seq."
@@ -429,7 +429,7 @@
                             {:ws-id ws-id :proposal proposal-seq}))
                  (append! {:format :recipe :proposal proposal-seq :recipe (:recipe p) :by :person})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   reject-proposal!
   "The person's rejection of a pending proposal, with their reason: a :recipe-rejected citing it.
    Refuses a proposal that is not pending. Answers the seq."
@@ -443,7 +443,7 @@
                (append! {:format :recipe-rejected :proposal proposal-seq
                          :reason (str reason) :by :person}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   record-census!
   "nido's census reading under the recipe it cites, which must be the current one, carrying the
    reading's exempt list exactly when the reading has one. Answers its seq."
@@ -457,7 +457,7 @@
                                  :groups (vec groups) :by :nido}
                           (contains? reading :exempt) (assoc :exempt (vec exempt)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   plan-slice!
   "The coordinator's :slice-planned. Refuses one planned from any census but the newest citing the
    current recipe, resting on anything but a plan of this drain, or replacing a plan that is not
@@ -480,7 +480,7 @@
                             replaces (assoc :replaces replaces)
                             note     (assoc :note note)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   withdraw-plan!
   "The coordinator withdrawing an open plan. Answers the entry's seq."
   [project ws-id plan-seq why]
@@ -501,7 +501,7 @@
     (not (some #(= plan-seq (:seq %)) (open-plans w)))
     (str "plan " plan-seq " is not open")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   start-slice!
   "Start a slice from an open plan: refuse, naming what is missing, before anything is made when
    the drain has no recipe, no census under it, or the plan is not open; otherwise mint the slice
@@ -523,7 +523,7 @@
                    (append! (started (:id slice)))
                    (:id slice))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   rebase-slice!
   "Move a slice to its drain's current recipe: a :slice-rebased citing it, when the slice runs an
    older one. Answers the version the slice now runs under."
@@ -538,7 +538,7 @@
                              (append! {:format :slice-rebased :recipe v :by :nido}))
                            v))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any :any] :any]}
   refuse-start!
   "lane-drain's :start-refused of plan `plan-seq`, refused for `cause` (:base-failed), once per
    plan. Answers its seq, or nil when the plan's start was refused already."
@@ -549,7 +549,7 @@
                (when-not (contains? (refused-plans w) plan-seq)
                  (append! {:format :start-refused :plan plan-seq :cause cause :detail (str detail) :by :nido})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   grant-autonomy!
   "The person's grant of autonomy: an :autonomy-granted citing the drain's current recipe version.
    Refuses a drain with no version, a closed drain, and one already autonomous — a drain whose
@@ -564,7 +564,7 @@
                    (autonomous? w) (refuse! (str ws-id " is autonomous already") {:ws-id ws-id}))
                  (append! {:format :autonomy-granted :recipe v :by :person})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   revoke-autonomy!
   "The person's return of the drain to supervised: an :autonomy-revoked. Refuses unless the newest
    of the drain's :autonomy-granted and :autonomy-revoked entries is a grant — a lapsed one
@@ -578,7 +578,7 @@
                  (refuse! (str ws-id " was granted no autonomy to revoke") {:ws-id ws-id}))
                (append! {:format :autonomy-revoked :by :person}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   grant-landing!
   "nido's :landing-granted of a slice of an autonomous drain, naming the slice and nido — the key
    nido's :merge grant on the slice is then given under. Refuses a slice that is no slice of the
@@ -601,7 +601,7 @@
                (append! (cond-> {:format :landing-granted :slice slice :by :nido}
                           renews (assoc :renews renews))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   record-misfit!
   "A slice's :misfit on its drain. Answers its seq."
   [project ws-id {:keys [slice site note]}]
@@ -653,7 +653,7 @@
     (append! {:format :residue-disposed :residue n :disposition disposition :by :coordinator})
     n))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   answer-misfit!
   "The coordinator's answer to an open misfit. `answer` is `{:as :proposed :proposal n}`,
    `{:as :carved :site s :disposition d}` — whose residue item is appended with its disposition in
@@ -678,7 +678,7 @@
                      (append-residue! append! (:site answer) n (:disposition answer)))
                    n)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   clear-slice!
   "The coordinator clearing a slice of this drain for landing, naming the residue it leaves —
    `[{:site s :disposition d} …]` — each appended as a residue item with its disposition in the
@@ -720,7 +720,7 @@
                          (not (and sw (ws/closure sw) (not (ws/stands-landed? project (:slice %)))))))
                  (covering-plans w item))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   dispose-residue!
   "The coordinator disposing again of a residue item no started plan covers yet. Answers the seq."
   [project ws-id residue-seq disposition]
@@ -746,7 +746,7 @@
              (not (some #(and (:slice %) (landed? (:slice %))) (covering-plans w item))))
            (residue w)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:enum :person :nido]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:enum :person :nido]] :any]}
   observe-exit!
   "The exit criterion observed against the newest census, which must read zero, with every residue
    item covered by a landed slice, `by` the person — or by :nido closing an autonomous drain, whose

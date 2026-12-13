@@ -4,8 +4,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.agent :as agent]
-            [canvas.coordinator.record.state :refer [Path WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]
+            [canvas.coordinator.record.state :refer [Path]]
             [canvas.review.core :refer [Finding]]
             [fukan.common.typing.malli]))
 
@@ -591,7 +590,7 @@
      left, whether it finished or was settled from its loop stream. A run killed mid-fix may be
      holding exactly the rulings the next run needs, and `:review` alone would inherit from the
      run before it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]})
   (Operation fixer-log
     "Where one fixer's log goes, per layer and per round — the only record of which fixer wrote
      what, and so what a settled run's refusal reads to say whether the fixer it stopped under
@@ -711,9 +710,9 @@
      target open does not take its reading back."
     {:signature [:=> [:catn [:ctx :map] [:statuses :any] [:quiet :any]] :map]})
   (Operation stance-path "Where a project's stance text lives."
-    {:signature [:=> [:catn [:project ProjectName]] Path]})
+    {:signature [:=> [:catn [:project :project/id]] Path]})
   (Operation read-stance "A project's stance text."
-    {:signature [:=> [:catn [:project ProjectName]] [:maybe :string]] :delegates [stance-path]})
+    {:signature [:=> [:catn [:project :project/id]] [:maybe :string]] :delegates [stance-path]})
   (Operation answered-by-layer
     "What earlier rounds already answered, for the layers UNDER REVIEW — which is why the
      recording side must cover more than convergence: a converged patch is one this round

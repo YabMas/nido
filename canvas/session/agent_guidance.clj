@@ -3,7 +3,6 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
-            [canvas.platform.project :refer [ProjectName]]
             [canvas.session.state :as sstate]
             [fukan.common.typing.malli]))
 

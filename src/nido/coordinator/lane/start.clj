@@ -93,10 +93,10 @@
 
 ;; ── a ticket start ──────────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName
-                             [:or [:map [:ws-id :WorkstreamId]]
+(defn ^{:malli/schema [:=> [:cat :project/id
+                             [:or [:map [:ws-id :workstream/id]]
                                   [:map [:ref [:map [:adapter [:enum :notion :github-issue]] [:id :string]]]]]]
-                       [:or [:map [:decision [:enum :started]] [:ws-id :WorkstreamId]]
+                       [:or [:map [:decision [:enum :started]] [:ws-id :workstream/id]]
                             [:map [:decision [:enum :no-such-workstream :closed :ticket-unreadable]]]]]}
   start-ticket!
   "A person starts a ticket's workstream, `start` being {:ws-id} or {:ref {:adapter :notion :id

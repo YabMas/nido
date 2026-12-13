@@ -75,7 +75,7 @@
         (and (= "issue-unassigned" kind) (not= "issue-unassigned" (:kind v))
              (= (instant updated-at) (instant (:updated-at v))) (some? (instant updated-at))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   on-assignment!
   "Consume one GitHub issue event of `project` ({:kind :issue :event-id :updated-at …}), which
    the :github source adapter delivers — applied only when it is newer, by the issue's update

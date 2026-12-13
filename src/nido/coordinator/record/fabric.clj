@@ -24,24 +24,24 @@
 
 ;; ── where ────────────────────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Path]}
   fabric-dir
   [project ws-id]
   (str (fs/path (state/workstream-dir project ws-id) "fabric")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Path]}
   ledger-path
   "The workstream's fabric ledger — what fukan's `liveness` reads as `--ledger`."
   [project ws-id]
   (str (fs/path (fabric-dir project ws-id) "ledger.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string] :Path]}
   facts-path
   "The facts nido puts on `plane` for the workstream — what `liveness` reads as `--facts`."
   [project ws-id plane]
   (str (fs/path (fabric-dir project ws-id) (str plane ".facts.edn"))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   design-store-path
   "The design nido holds for `project`, when no canvas of its own declares one."
   [project]
@@ -87,13 +87,13 @@
     (into [] (comp (remove str/blank?) (map edn/read-string)) (str/split-lines (slurp path)))
     []))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:vector :map]]}
   read-records
   "The workstream's fabric ledger, in order."
   [project ws-id]
   (read-lines (ledger-path project ws-id)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:sequential :map]] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:sequential :map]] [:vector :map]]}
   write-records!
   "Append `records` to the workstream's fabric ledger, each unless a record with its id is already
    there, and return those written. A record not in fukan's format throws, naming why, before any
@@ -111,7 +111,7 @@
         (spit p (str/join (map #(str (pr-str %) "\n") new)) :append true))
       new)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Path]}
   touch-ledger!
   "Make sure the workstream's fabric ledger exists — empty until its first record — so a reading
    that names it reads an empty ledger rather than refusing a missing file. Its path."
@@ -121,7 +121,7 @@
     (when-not (fs/exists? p) (spit p ""))
     p))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string [:vector :map]] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:vector :map]] :Path]}
   write-facts!
   "Write `nodes` as the workstream's facts on `plane`, whole; the path written."
   [project ws-id plane nodes]
@@ -197,14 +197,14 @@
     {:delta     (compose nil (merge (:delta e) (:delta c)))
      :conflicts (into (:conflicts e) (:conflicts c))}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :map]}
   read-design
   "The design nido holds for `project` — empty until a workstream lands one."
   [project]
   (let [p (design-store-path project)]
     (if (fs/exists? p) (overlay nil (edn/read-string (slurp p))) {:elements {} :claims {}})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:maybe :map]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:maybe :map]] :map]}
   fold-design!
   "Fold a landed workstream's design `delta` into the design nido holds for `project`, and return
    the store as written."

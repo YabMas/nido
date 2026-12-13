@@ -8,7 +8,6 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind NotionToken
@@ -126,12 +125,12 @@
    Local because the Notion API will not say — it does not expose view filter definitions at
    all. That makes drift possible, which is why the checker below is not optional politeness."
   (Operation load-registry "A project's raw view registry."
-    {:signature [:=> [:catn [:project ProjectName]] [:maybe :map]]})
+    {:signature [:=> [:catn [:project :project/id]] [:maybe :map]]})
   (Operation resolve-view "The database and filter behind a view keyword."
-    {:signature [:=> [:catn [:project ProjectName] [:view-kw :keyword]] [:maybe NotionView]]
+    {:signature [:=> [:catn [:project :project/id] [:view-kw :keyword]] [:maybe NotionView]]
      :delegates [load-registry]})
   (Operation facet-properties "The project's configured facet property names."
-    {:signature [:=> [:catn [:project ProjectName]] :any] :delegates [load-registry]}))
+    {:signature [:=> [:catn [:project :project/id]] :any] :delegates [load-registry]}))
 
 (Module notion-preprocess
   "Walk a ticket for videos and transcribe them, so an agent reads what was said rather than
@@ -155,7 +154,7 @@
   {:child [NotionView]}
   (Operation check-registry
     "Every property the registry references, checked against the database that must have them."
-    {:signature [:=> [:catn [:project ProjectName] [:token NotionToken]] :map]}))
+    {:signature [:=> [:catn [:project :project/id] [:token NotionToken]] :map]}))
 
 (Module notion-markdown
   "A Notion block tree as markdown — a ticket's own words, where an agent will read them."

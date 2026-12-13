@@ -146,7 +146,7 @@
 (defn- ball-ids [{:keys [ball-ids ballholders]}]
   (set (or ball-ids (map :id ballholders))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any :map] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any :map] [:vector :map]]}
   status-events
   "The page-status event of every page in `pages` whose status or ball holders differ from what
    this instance's own cursor `prior` last saw for it — each {:event-id :payload}, its payload

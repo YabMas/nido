@@ -2,8 +2,7 @@
   "Self-spec: `nido.coordinator.view.establish` — the Establish tab's reading, read-only."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]
-            [canvas.platform.project :refer [ProjectName]]))
+            [fukan.common.typing.malli]))
 
 (Module view-establish
   "Each Establish workstream of a project as the Establish tab shows it: its candidate pattern,
@@ -16,4 +15,4 @@
    either itself."
   (Operation establishes
     "Every Establish workstream of `project`, open ones first, newest first within each."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]}))
+    {:signature [:=> [:catn [:project :project/id]] [:vector :map]]}))

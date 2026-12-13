@@ -21,7 +21,7 @@
   [dir]
   (fs/regular-file? (str (fs/path dir ".jj" "repo"))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :Path]}
   checkout-dir
   "Where runtime `instance-id`'s checkout lives: inside its state directory, which no worktree is."
   [instance-id]
@@ -201,7 +201,7 @@
            (throw e)))
     {:from from :merge merge :fixed fixed}))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId [:map-of :string [:maybe :string]] :any] :string]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id [:map-of :string [:maybe :string]] :any] :string]}
   examine!
   "Refuse, as `refresh!` would, a refresh of runtime `instance-id`'s checkout with `members`
    under `admit!` — a conflict or a throw from `admit!` goes to the caller — writing nothing: no
@@ -216,10 +216,10 @@
     fixed))
 
 (defn ^{:malli/schema [:function
-                       [:=> [:cat :InstanceId [:map-of :string [:maybe :string]]] :Path]
-                       [:=> [:cat :InstanceId [:map-of :string [:maybe :string]] :any] :Path]
-                       [:=> [:cat :InstanceId [:map-of :string [:maybe :string]] :any :any] :Path]
-                       [:=> [:cat :InstanceId [:map-of :string [:maybe :string]] :any :any [:maybe :string]] :Path]]}
+                       [:=> [:cat :session/instance-id [:map-of :string [:maybe :string]]] :Path]
+                       [:=> [:cat :session/instance-id [:map-of :string [:maybe :string]] :any] :Path]
+                       [:=> [:cat :session/instance-id [:map-of :string [:maybe :string]] :any :any] :Path]
+                       [:=> [:cat :session/instance-id [:map-of :string [:maybe :string]] :any :any [:maybe :string]] :Path]]}
   refresh!
   "Bring runtime `instance-id`'s checkout up to date with `members` (worktree to session name) —
    every one a jj workspace — creating it on first use, or when its directory is gone though jj
@@ -286,7 +286,7 @@
                  (throw e))))))
      dir)))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId [:maybe :Path]] [:maybe :string]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id [:maybe :Path]] [:maybe :string]]}
   remove!
   "Forget runtime `instance-id`'s checkout workspace and delete its directory, abandoning its
    working-copy commit. `from` is any working copy of the project, used when the checkout's own

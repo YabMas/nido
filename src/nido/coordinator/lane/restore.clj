@@ -101,7 +101,7 @@
                      :note    (str/trim (str (ex-message t)))}
               left (assoc :failure-left left))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :map]}
   restore!
   "Restore every failure of recovery run `unit-of-work-key`'s cause still owed, and record one
    :session-restored on the run with each failure's outcome.
@@ -235,7 +235,7 @@
            (:id (phonehome/send! {:kind :defect :body body :id id}))))
     []))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:maybe :string]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:maybe :string]] :map]}
   dismiss!
   "Record that a person dismissed recovery run `run-id` of `project`, settling every failure it
    named without restoring it (report/RecoveryDismissed). Answers {:recovery run-id :settles ids},

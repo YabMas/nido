@@ -7,7 +7,6 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.source.core :as source] [canvas.integration.notion :as notion]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module source-notion
@@ -26,7 +25,7 @@
     "The page-status event of each observed page the linked-pages reading names — one the view query returned, or one outside the view, read by retrieving it — whose status or ball holders differ from those the
      instance's own cursor last saw, carrying the page's edit time. Lane-only: they reach
      notion-sync, which orders and records them, and no trigger."
-    {:signature [:=> [:catn [:project ProjectName] [:pages :any] [:prior :map]] [:vector :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:pages :any] [:prior :map]] [:vector :map]]})
   (Operation start-instance!
     "Start one configured instance on its deliver function: a poller of its own runs each pass,
      and the handle answers {:stop!} to the host (and :poll-now! to a test)."

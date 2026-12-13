@@ -60,7 +60,7 @@
       (catch Exception _ nil)
       (finally (fs/delete-if-exists log) (fs/delete-if-exists (str log ".err"))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:? [:=> [:cat :string] [:maybe :string]]]] :int]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:? [:=> [:cat :string] [:maybe :string]]]] :int]}
   refresh-project!
   "Generate a title for every open workstream in `project` whose basis differs from
    the one its stored title was generated from, and clear the title of one that no
@@ -100,7 +100,7 @@
   []
   (str (fs/path (core/nido-root) "tab-titles.tsv")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector [:tuple :string :string]]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector [:tuple :string :string]]]}
   tab-titles
   "[dir title] pairs for every session of every open workstream in `project`: its
    session home, and its worktree when the live registry holds one. The title is the
@@ -124,7 +124,7 @@
                             (some-> (get worktrees [(name project) sname]) list))]
             [(str dir) title]))))))
 
-(defn ^{:malli/schema [:=> [:cat [:sequential :ProjectName]] :boolean]}
+(defn ^{:malli/schema [:=> [:cat [:sequential :project/id]] :boolean]}
   write-tab-titles!
   "Rewrite `tab-titles-path` from every project in `projects`. Atomic (temp file then
    rename), so a prompt never reads half a file, and skipped when the content is

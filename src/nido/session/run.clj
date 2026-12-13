@@ -24,7 +24,7 @@
    [nido.session.service-job :as service-job]
    [nido.platform.project :as project]))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :Path :string :Path] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :Path :string :Path] :map]}
   session-context
   "Substitution context for a session-scoped project-command. Adds the
    :session layer (so commands can template {{session.worktree}}) on top of
@@ -75,7 +75,7 @@
      :commit  (sh! worktree "git" "rev-parse" "HEAD")
      :git-dir (sh! worktree "git" "rev-parse" "--path-format=absolute" "--git-common-dir")}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   checkout-root
   "Where one run's committed checkout is made. Under nido's home, not the system
    temp dir: Docker Desktop shares the home directory by default, and a project
@@ -107,7 +107,7 @@
         (binding [*out* *err*]
           (println (str "nido: could not keep " rel " from the checkout: " (ex-message e))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :Path [:sequential :string] [:=> [:cat :Path] :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :Path [:sequential :string] [:=> [:cat :Path] :any]] :any]}
   with-committed-checkout*
   "Call (f checkout-dir) with a detached git worktree of `worktree`'s committed
    tip, removing it afterwards whatever f does. The checkout's directory has the
@@ -156,8 +156,8 @@
                              " is " project-name "'s test suite, run only as a :test-suite Job")
                         {:reason :no-job-port :ref ref})))))
 
-(defn ^{:malli/schema [:function [:=> [:cat :ProjectName :string :any] :any]
-                       [:=> [:cat :ProjectName :string :any [:map-of :string :string]] :any]]}
+(defn ^{:malli/schema [:function [:=> [:cat :project/id :string :any] :any]
+                       [:=> [:cat :project/id :string :any [:map-of :string :string]] :any]]}
   run-command-in-session!
   "Resolve the session worktree and run the named :project-commands entry there
    with live (inherited) IO — as a :test-suite Job when it is the project's declared

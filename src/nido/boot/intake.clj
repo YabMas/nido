@@ -524,7 +524,7 @@
       (catch Throwable t
         (warn "release of held fire " (:trigger r) " / " (:identity r) " — " (ex-message t))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   linked-pages
   "The linked-pages reading the intake host hands the Notion adapters: for each open workstream of
    `project` carrying a Notion ref (`notion-sync/open-notion-workstreams`, open as its ledger
@@ -638,7 +638,7 @@
                     {:project project :consumer consumer})))
   (str project "|" (name consumer) "|" event-id))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string fn?] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword :string fn?] :any]}
   apply-once!
   "Run `project`'s Lane consumer `consumer` on event `event-id` once: not at all when the applied
    store holds its mark; else under its write key (record-workstream's with-write-key), the mark

@@ -6,11 +6,10 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.session :as session :refer [Session]]
             [canvas.coordinator.record.standing :as standing]
-            [canvas.coordinator.record.state :as cstate :refer [Path RunId SessionName WorkstreamId]]
+            [canvas.coordinator.record.state :as cstate :refer [Path RunId]]
             [canvas.coordinator.record.tickets :as tickets :refer [TicketId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [canvas.platform.io :as io]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind WorkstreamStatus
@@ -45,7 +44,7 @@
   (Operation baseline-verified?
     "Whether the newest baseline was found sufficient and is scoped for a goal nothing has replaced
      since — standing's answer, read by the surface; nothing on the arc routes on it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :boolean]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :boolean]
      :delegates [workstream/latest-entry standing/of-baseline]})
   (Operation implementation-review-passed?
     "Whether the newest review over the implementation written after the newest restart passed,
@@ -60,7 +59,7 @@
   (Operation qa
     "A workstream's QA reading, the one record-standing answers, told whether its project declares
      :qa as the registry says beside the landing declaration."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]})
   (Operation next-action "The stage to run next and the mode it runs in, or nil at a terminus."
     {:signature [:=> [:catn [:position :any] [:kind :keyword]] [:maybe :map]]})
   (Operation amendment-owed
@@ -72,7 +71,7 @@
      names; a next action whose stage is the first owed by its newest survey's unit carries them
      as :owed. Read off the ledger's goal-amendment reading, with whether standing lets the
      unit's newest design proceed."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:goal-seq :int]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:goal-seq :int]]
                  [:vector :map]]
      :delegates [workstream/goal-amendment standing/proceeding?]})
   (Operation disposition "What a finished status means for the workstream it finished on."
@@ -81,19 +80,19 @@
     "The Notion status by which a person settled a workstream's ticket since its last stage choice,
      or nil — nil once it is closed, and while its current generation holds an unanswered
      blocker. `of` places a workstream this answers for where a close is."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:whole Workstream]] [:maybe :map]]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:whole Workstream]] [:maybe :map]]})
   (Operation owed-blocker
     "The :seq of the blocker `:blocked` places a workstream on — its current generation's newest
      blocker no answer names — or nil. Public because the gate must answer the blocker the
      position halts on, not whatever record was appended on top of it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :int]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :int]]
      :delegates [workstream/read-ws]})
   (Operation reviewed-under-version?
     "Whether a drain slice passed a review judged against the recipe version it runs under — a
      :review citing that version whose status advances the work. What a slice's landing waits on."
-    {:signature [:=> [:catn [:project ProjectName] [:w :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] :any]})
   (Operation of "Where a workstream stands and what should happen to it next."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
      :delegates [workstream/read-ws intake-kind next-action baseline-verified? settled-in-notion]})
   (Operation owed-by
     "Who owes a position's next move, by its mode: what a row reads off the one position it is
@@ -108,7 +107,7 @@
     "A workstream's position, who owes its next move, whether nido's recipe runs on it and
      whether a person's pause stands: the record facts every surface's activity is read beside the
      core's."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] WorkstreamStatus]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] WorkstreamStatus]
      :delegates [of owed-by activated?]}))
 
 (Module lane-runs-clean

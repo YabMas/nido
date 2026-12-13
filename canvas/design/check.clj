@@ -3,7 +3,7 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.platform.project :as project :refer [ProjectName]]
+            [canvas.platform.project :as project :refer []]
             [fukan.common.typing.malli]))
 
 (Kind DesignConfig
@@ -189,12 +189,12 @@
            LivenessInputs ReadingScope LivenessReading DomainReadings]}
   (Operation design-of
     "A project's design configuration, or nil when it declares none."
-    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]] [:maybe DesignConfig]]
+    {:signature [:=> [:catn [:project-name :project/id] [:worktree :string]] [:maybe DesignConfig]]
      :delegates [project/get-project]})
   (Operation spec-dirs
     "Where a project keeps its declaration, whether or not a given tree holds one there —
      `design-of` is what says whether it does."
-    {:signature [:=> [:catn [:project-name ProjectName]] [:vector :string]]
+    {:signature [:=> [:catn [:project-name :project/id]] [:vector :string]]
      :delegates [project/get-project]})
   (Operation fukan-argv
     "The argv that runs one fukan verb through the configured command. Every fukan verb nido starts
@@ -211,7 +211,7 @@
      got it from a baseline that read the code and the default was set by someone who had not.
 
      A render that did not finish answers `:undecidable`, never `:unmodelled`."
-    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]
+    {:signature [:=> [:catn [:project-name :project/id] [:worktree :string]
                             [:scope [:? [:maybe :any]]]] DesignDocument]
      :delegates [design-of]})
   (Operation fukan-revision
@@ -224,13 +224,13 @@
   (Operation check
     "Run the checker and return what it found — its status, its violations, the files the
      declaration is written in, and which fukan answered. Never an exit code."
-    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]
+    {:signature [:=> [:catn [:project-name :project/id] [:worktree :string]
                             [:design [:? [:maybe DesignConfig]]]] CheckResult]
      :delegates [design-of fukan-argv fukan-revision]})
   (Operation liveness
     "The fabric's liveness reading of the declaration, the code, and a workstream's ledger and
      facts — or why there is none."
-    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string] [:inputs LivenessInputs]]
+    {:signature [:=> [:catn [:project-name :project/id] [:worktree :string] [:inputs LivenessInputs]]
                  LivenessReading]
      :delegates [design-of fukan-argv fukan-revision]})
   (Operation reading-src
@@ -255,7 +255,7 @@
      twice, in the change whose own record had promised not to add a fourth. A sentence three
      readings compose separately is a sentence they can come to disagree about, and the seam is
      the only place that knows what declaring no design MEANS."
-    {:signature [:=> [:catn [:project-name ProjectName]] :string]})
+    {:signature [:=> [:catn [:project-name :project/id]] :string]})
   (Operation refusal
     "A refusal as both terminal readings state it: the offending-row count, and the body they
      say identically — the offenders, that one of the two sides is wrong, and where the
@@ -279,7 +279,7 @@
      Composed from two renderings and a textual diff. nido gains no opinion about what a design
      IS by doing this: it never parses the model, names no sort, and would diff a vocabulary it
      has never heard of."
-    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string] [:base-dir :string]
+    {:signature [:=> [:catn [:project-name :project/id] [:worktree :string] [:base-dir :string]
                             [:scope [:? [:maybe :any]]]] DesignDiff]
      :delegates [describe]})
   (Operation claim-text
@@ -296,7 +296,7 @@
     "The project's Lexicon readings as fukan answers them for the code in a tree — a vocabulary
      declared, none, or why fukan did not answer. A heavy reading like the check: it takes a slot,
      and an identical earlier reading answers it. Reads; never judges."
-    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]] DomainReadings]
+    {:signature [:=> [:catn [:project-name :project/id] [:worktree :string]] DomainReadings]
      :delegates [fukan-argv fukan-revision]})
   (Operation elements
     "The declared elements and their code correspondents, as fukan lists them for this worktree.
@@ -306,6 +306,6 @@
      A listing refused because a canvas namespace does not load is traced to the namespace that
      broke, by requiring the `changed` canvas files a caller names, then the one fukan named, on
      their own — fukan's own error names whichever namespace required the broken one first."
-    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]
+    {:signature [:=> [:catn [:project-name :project/id] [:worktree :string]
                             [:changed [:? [:maybe [:vector :string]]]]] DeclaredElements]
      :delegates [design-of]}))

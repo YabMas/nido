@@ -6,7 +6,6 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :as cstate :refer [Path]]
             [canvas.coordinator.record.triggers :refer [Trigger]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Envelope
@@ -25,7 +24,7 @@
    plugin's :type and its :project, and beside them whatever keys that type needs, which the
    plugin's own :schema states (the map is open). A clutch-wide plugin's config — one source
    started once for the clutch, whatever project files the triggers on it — carries no :project."
-  [:map [:type :keyword] [:project {:optional true} ProjectName]])
+  [:map [:type :keyword] [:project {:optional true} :project/id]])
 
 ;; ---------------------------------------------------------------------------------------------
 ;; The event and its payload union — the one schema deliver! parses against.

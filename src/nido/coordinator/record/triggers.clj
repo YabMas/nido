@@ -88,7 +88,7 @@
   [:map {:closed true}
    [:triggers [:vector Trigger]]])
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :Trigger]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :Trigger]]}
   load-for-project
   "Read triggers.edn for a project. Returns a vector of trigger maps
    (possibly empty). Invalid entries are skipped with a stderr warning."

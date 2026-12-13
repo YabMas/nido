@@ -54,7 +54,7 @@
     (do (future-cancel (:answer job))
         (when-let [enc (deref (:enclosure job) 10000 nil)] (enclosure/end! launch/call! enc)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:? [:maybe :map]]] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string [:? [:maybe :map]]] [:maybe :map]]}
   start!
   "Start fukan's explorer over the declaration in `dir`, read the way `project-name` configures,
    and answer the handle `address` and `stop!` take — nil when `dir` declares no design.

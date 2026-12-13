@@ -15,7 +15,7 @@
    [nido.coordinator.record.standing :as standing]
    [nido.coordinator.record.workstream :as ws]))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   advance!
   "Assert the current phase's gate with `(:evidence opts)` and open the next phase
    of the design whose plan waits on it (`standing/governing-design` — the one the close names).

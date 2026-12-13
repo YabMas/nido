@@ -53,12 +53,12 @@
    [clojure.edn :as edn]
    [nido.coordinator.record.state :as cstate]))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :Path]}
   path
   [project ws-id]
   (str (fs/path (cstate/workstream-dir project ws-id) "review-cache.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   read-cache
   "The workstream's cache, or {} — for a workstream that has none, and for one
    whose file is unreadable or corrupt. A cache that cannot be read must degrade
@@ -165,7 +165,7 @@
     (converged? cache patch-hash)
     (update patch-hash assoc :status :partial :at at)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :any]}
   write!
   "Persist the cache. Best-effort: a cache that cannot be written costs the next
    run some duplicated review, which is never a reason to fail a finished one."

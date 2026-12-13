@@ -9,7 +9,6 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.patterns.fulfilment :refer [Fulfilment]]
             [canvas.session.service :as service]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module session-test-pg
@@ -29,7 +28,7 @@
   (Operation ensure-ready!
     "Bring the project's test cluster up and its template database to `main@origin`, under the
      project's test lock. Returns the cluster's port."
-    {:signature [:=> [:catn [:project-name ProjectName] [:opts :map]] :map]})
+    {:signature [:=> [:catn [:project-name :project/id] [:opts :map]] :map]})
   (Operation session-db-name
     "The test database name for one session: the declared stem and the session's instance, within
      Postgres's identifier limit. Distinct sessions never share one."
@@ -37,7 +36,7 @@
   (Operation ensure-session-db!
     "Create a session's test database from the template if it does not exist. Idempotent; an
      existing database is left as the session last left it."
-    {:signature [:=> [:catn [:project-name ProjectName] [:opts :map]] :map]
+    {:signature [:=> [:catn [:project-name :project/id] [:opts :map]] :map]
      :delegates [ensure-ready! session-db-name]})
   (Operation member-context
     "The test database a session sharing a runtime is handed: its own, keyed by the session rather
@@ -48,12 +47,12 @@
     "Bring the project's test cluster up and drop a session's test database if it exists. A
      cluster that is down cannot drop anything, and its databases would be back when it next
      started."
-    {:signature [:=> [:catn [:project-name ProjectName] [:opts :map]] :any]
+    {:signature [:=> [:catn [:project-name :project/id] [:opts :map]] :any]
      :delegates [ensure-ready! session-db-name]})
   (Operation status "What state the project's test cluster is in, and which databases it holds."
-    {:signature [:=> [:catn [:project-name ProjectName]] :any]})
+    {:signature [:=> [:catn [:project-name :project/id]] :any]})
   (Operation reset! "Delete the test cluster and rebuild it from the migrations."
-    {:signature [:=> [:catn [:project-name ProjectName]] :any]}))
+    {:signature [:=> [:catn [:project-name :project/id]] :any]}))
 
 ;; The test cluster is reached by sessions as one implementation of the session-service
 ;; protocol, by dispatch on :test-pg. Declared beside the supplier because the protocol must not

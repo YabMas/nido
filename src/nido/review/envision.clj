@@ -158,7 +158,7 @@
 
 ;; ── the reading ──────────────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] [:enum :canvas :facts]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] [:enum :canvas :facts]]}
   home
   "Where `project`'s design lives in `worktree`: its own canvas, or the facts nido holds."
   [project worktree]
@@ -187,7 +187,7 @@
                     (:elements store))]
       (vec (sort (distinct (keep #(ns->path worktree %) nss)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :map]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :map]] :map]}
   design-delta
   "The delta the workstream's envisioned `design` lays over the design nido holds: its own
    `:design`, over what it inherited when the workstream was forked (`workstream/inherited-delta`)."
@@ -211,7 +211,7 @@
               :when (string? doc)]
           [(str nm) {:doc doc :owner (when (map? opts) (some-> (:owner opts) str))}])))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:maybe :WorkstreamId] :string :map] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:maybe :workstream/id] :string :map] [:vector :map]]}
   rested-on
   "The claims envisioned `design` rests on, each {:id :statement :owner}: the premises its :argue
    names, then the claims its delta gives — its own, over what a fork inherited (`design-delta`) —
@@ -234,7 +234,7 @@
                 owner (assoc :owner (str owner)))))
           (distinct (concat (mapcat :premises (:argue design)) (sort (keys given)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string :map [:maybe :map]] :LivenessReading]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string :map [:maybe :map]] :LivenessReading]}
   read!
   "The fabric's reading of the workstream now, at `worktree`: its facts rewritten from `intent` and
    `design` — and, in a project with no canvas, the design nido holds with the workstream's delta
@@ -511,7 +511,7 @@
                   (assoc routed :status :stalled :rounds round :reading reading)
                   (recur (inc round)))))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map :string] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string] [:vector :map]]}
   accept!
   "The person accepts the assumption `id` at `reading`'s digest — and every finding open against it
    — as residual risk: the acceptances written."

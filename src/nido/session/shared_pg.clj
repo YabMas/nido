@@ -36,7 +36,7 @@
    with a worktree's deterministic port (different seed → different value)."
   [5500 7500])
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :int]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :int]}
   resolve-shared-port
   "Deterministic port for a project's shared cluster, seeded by its shared dir
    so it is stable across runs and distinct from per-session ports, within the clutch's band; the
@@ -141,7 +141,7 @@
           (pos-int? v) v
           :else        (invalid-field! project-name :max-connections v "a positive integer"))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   validated-budget
   "The connection budget a shared-mode :postgresql definition declares, parsed:
    {:max-connections :reserved-connections :session-connections}. Touches no cluster.
@@ -172,7 +172,7 @@
              last
              parse-long)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :int]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :int]}
   started-with-limit
   "The max_connections the project's running shared cluster started with: what nido's
    settings file says, else — a postmaster started before nido wrote one — what
@@ -247,7 +247,7 @@
                             max-connections ", data-dir=" data-dir ")"))
         port))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:maybe :map]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:maybe :map]] :any]}
   ensure-up!
   "Ensure the project's shared cluster exists and is running. Seeds it by
    cloning the template (copy-on-write) on first call; a start runs it with the
@@ -306,7 +306,7 @@
      :claimed   (+ (reduce + 0 (map :connections (vals claims)))
                    (* share (count unclaimed)))}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
   admit!
   "Admit runtime `instance-id` onto the project's shared cluster under `budget` (as
    `validated-budget` answers it). Brings the cluster up first, without opening a client
@@ -355,7 +355,7 @@
                 "(bb nido:shared:pg:down, then bb nido:shared:pg:up).")
            (assoc figures :refused :connection-budget :reason :over-budget)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :any]}
   release-claim!
   "Release runtime `instance-id`'s claim on the project's shared cluster. No-op when it
    holds none. Never throws: a release that fails is a known gap the design accepts — the
@@ -391,7 +391,7 @@
               :when (fs/exists? (fs/path dir "claims.edn"))]
         (release-claim! (str (fs/file-name dir)) instance-id)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:maybe :map]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:maybe :map]] :any]}
   status
   "Print shared-cluster status for a project: the cluster, and its connection budget —
    the limit it started with, the reserve and share `service-def` declares, and each
@@ -427,7 +427,7 @@
       (doseq [id (sort unclaimed)]
         (println (str "    " id "  " (or share "?") "  up, no claim (counted at the declared share)"))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   down!
   "Stop the shared cluster (preserve data). Cleans a stale postmaster.pid if the
    cluster died uncleanly. No-op if not seeded or already stopped."
@@ -444,7 +444,7 @@
           (do (fs/delete-if-exists pid-file)
               (core/log-step (str "Removed stale shared postmaster.pid for " project-name))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:maybe :map]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:maybe :map]] :any]}
   reset!
   "Stop, drop PGDATA, re-clone from template, start with the :max-connections
    `service-def` declares. Recovery path."
@@ -459,7 +459,7 @@
   ;; ensure-up! re-takes the lock; keep reset! simple by composing.
   (ensure-up! project-name service-def))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   destroy!
   "Stop and remove the shared cluster PGDATA + metadata. The claims of runtimes on it are
    kept: a runtime's claim is held until nido stops that runtime, not the cluster, so a
@@ -861,7 +861,7 @@
      {:refused :migration-on-shared-db :reason :branch-migration
       :project project :paths (vec paths)})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   ensure-ready!
   "Bring the shared cluster up — a start runs it with opts' :max-connections, nido's
    default when absent — and, when opts opts-in (has :app-user or :source-repo), advance

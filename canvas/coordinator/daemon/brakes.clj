@@ -10,7 +10,6 @@
             [canvas.coordinator.record.clock :as clock]
             [canvas.coordinator.record.state :as state]
             [canvas.platform.io :as io]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind HaltInfo
@@ -84,12 +83,12 @@
      :delegates [state/breakers-path]})
   (Operation consecutive-failures
     "How many times in a row this trigger has failed."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword]] :int]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword]] :int]
      :delegates [read-all]})
   (Operation tripped?
     "Whether this trigger's breaker is open — auto-tripped OR disabled by a person, because
      both stop the daemon processing it."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword]] :boolean]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword]] :boolean]
      :delegates [read-all]})
   (Operation record-failure!
     "Count a failure, tripping the breaker at the threshold.
@@ -97,25 +96,25 @@
      One locked update rather than a read and a write: `bb nido:trigger:enable` clears breakers
      from a separate process while the loop is recording failures, and the surviving write is
      what decides whether the trigger fires at all."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword] [:max-failures :int]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword] [:max-failures :int]] :any]
      :delegates [state/breakers-path io/update-edn!]})
   (Operation record-success!
     "Clear the failure count and any auto-trip. A user disable SURVIVES a success — it was a
      decision, not a symptom."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword]] :any]
      :delegates [state/breakers-path io/update-edn!]})
   (Operation disable-by-user!
     "Pause a trigger deliberately, with a note. Persists across successes."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword] [:note :string]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword] [:note :string]] :any]
      :delegates [state/breakers-path io/update-edn!]})
   (Operation enable!
     "Clear both the auto-trip and the user disable for one trigger."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword]] :any]
      :delegates [state/breakers-path io/update-edn!]})
   (Operation take-projects!
     "Remove every breaker record of the named projects' triggers and answer them as they were —
      split's half in the clutch it moves them out of. Other projects' records are untouched."
-    {:signature [:=> [:catn [:projects [:sequential ProjectName]]] [:vector Breaker]]
+    {:signature [:=> [:catn [:projects [:sequential :project/id]]] [:vector Breaker]]
      :delegates [state/breakers-path io/update-edn!]})
   (Operation put-records!
     "Add breaker records exactly as take-projects! answered them, so a trigger stopped where it

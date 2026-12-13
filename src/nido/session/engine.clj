@@ -174,11 +174,11 @@
 ;; Session lifecycle
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   session-edn-path [project-name]
   (str (fs/path (core/nido-home) "projects" project-name "session.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :map]]}
   read-session-edn
   "Soft read: the project's session.edn, or nil when it has no session.edn.
    For read-only callers that can still answer from defaults — a project can be
@@ -190,7 +190,7 @@
     (when (fs/exists? path)
       (io/read-edn path))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :map]}
   load-session-edn [project-name]
   (let [path (session-edn-path project-name)]
     (when-not (fs/exists? path)
@@ -199,7 +199,7 @@
                        :hint "Create a session.edn in ~/.nido/projects/<name>/session.edn"})))
     (io/read-edn path)))
 
-(defn ^{:malli/schema [:=> [:cat :Path] :ProjectName]}
+(defn ^{:malli/schema [:=> [:cat :Path] :project/id]}
   resolve-project-name
   "Resolve a project-dir to its registered project name, falling back to the
    leaf path component."
@@ -230,7 +230,7 @@
          (= (str (fs/normalize (fs/path project-dir)))
             (str (fs/normalize (fs/path reg-dir)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :InstanceId]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :session/instance-id]}
   instance-id-for-key
   "The instance id of `project-name`'s runtime keyed by `runtime-key`: `<project>--<key>`, spelled by
    `state/keyed-id`, which keeps distinct keys distinct. The key is the caller's, taken
@@ -245,7 +245,7 @@
     (or (get registry (str project-dir))
         (get registry (str (fs/normalize (fs/path project-dir)))))))
 
-(defn ^{:malli/schema [:=> [:cat :Path] [:maybe :InstanceId]]}
+(defn ^{:malli/schema [:=> [:cat :Path] [:maybe :session/instance-id]]}
   resolve-instance-id
   "The instance id of the runtime the session in `project-dir` is on: the one the registry
    recorded when it came up, else the project name for the project's own checkout, else nil — a
@@ -262,7 +262,7 @@
   [project-dir]
   (:runtime-key (registry-entry project-dir)))
 
-(defn ^{:malli/schema [:=> [:cat :Path :ProjectName [:maybe :string]] :InstanceId]}
+(defn ^{:malli/schema [:=> [:cat :Path :project/id [:maybe :string]] :session/instance-id]}
   runtime-instance-id
   "The instance id a session in `project-dir` comes up on for `runtime-key`: the project name for
    the project's own checkout, else the key's. Throws when a worktree is given no key."
@@ -374,7 +374,7 @@
 ;; registry edits between up and destroy).
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :any] :any]}
   write-profile-for-session!
   "Persist the resolved profile the session `session-name` was brought up with, under its own key
    rather than the runtime it is on, so cleanup paths can read it back without re-resolving —
@@ -382,7 +382,7 @@
   [project-name session-name profile]
   (io/write-edn! (state/session-profile-path project-name session-name) profile))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] [:maybe :any]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] [:maybe :any]]}
   read-profile-for-session
   "Return the resolved profile the session `session-name` was brought up with. nil if absent
    (e.g. legacy sessions predating this feature)."
@@ -927,7 +927,7 @@
                  (not (proc/tcp-open? (:app-port saved))))))
         (:service-defs existing)))
 
-(defn ^{:malli/schema [:=> [:cat :Path [:maybe :InstanceId]] [:sequential :string]]}
+(defn ^{:malli/schema [:=> [:cat :Path [:maybe :session/instance-id]] [:sequential :string]]}
   sessions-backed-by
   "The sessions, other than the one in `project-dir`, on a runtime other than `except` that runs
    out of `project-dir`: the worktree of the session that started it, which its JVM, classpath and
@@ -943,7 +943,7 @@
                 (mapcat #(vals (dissoc (state/members %) (str project-dir) dir))))
           (when (fs/exists? (state/state-dir)) (fs/list-dir (state/state-dir))))))
 
-(defn ^{:malli/schema [:=> [:cat :keyword [:maybe :string] :Path [:maybe :InstanceId]] :nil]}
+(defn ^{:malli/schema [:=> [:cat :keyword [:maybe :string] :Path [:maybe :session/instance-id]] :nil]}
   refuse-backing-worktree!
   "Refuse `verb` on the worktree `project-dir` of the session `name` — removing it, or provisioning
    a runtime other than `except` in it — while another session is on a runtime that runs out of
@@ -958,7 +958,7 @@
                            "; bring those down first.")
                       {:reason :runtime-backed :verb verb :session name :with (vec others)})))))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :string] :Path :InstanceId] :nil]}
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] :Path :session/instance-id] :nil]}
   refuse-start-in-backing-worktree!
   "Refuse bringing the session `name` in `project-dir` up on runtime `instance-id` when that
    would start the runtime there — it is not up with another session on it, so this session
@@ -971,7 +971,7 @@
                    (seq (dissoc (state/members existing) (str project-dir))))
       (refuse-backing-worktree! :start name project-dir instance-id))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] [:sequential :string]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] [:sequential :string]]}
   sessions-on
   "The names of the sessions on runtime `instance-id`; empty when it is not up."
   [instance-id]
@@ -1381,7 +1381,7 @@
         (println "Stopped session" instance-id)))))
 
 (defn ^{:malli/schema [:function [:=> [:cat :Path] [:maybe :Path]]
-                       [:=> [:cat :Path [:maybe :InstanceId]] [:maybe :Path]]]}
+                       [:=> [:cat :Path [:maybe :session/instance-id]] [:maybe :Path]]]}
   sync-runtime!
   "Bring the checkout of the runtime the session in `project-dir` is on up to date with every
    member's working copy, snapshotting each, so what they changed — code or not — is what the

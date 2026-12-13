@@ -155,19 +155,19 @@
        (sort-by :fired-at #(compare %2 %1))
        vec))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   plan-runs
   "Every plan run for `project`, newest first."
   [project]
   (runs-of project plan-trigger))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :map]]}
   latest-plan-run
   "The newest plan run for `project`, or nil when it has never been groomed."
   [project]
   (first (plan-runs project)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:map-of :RunId :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:map-of :RunId :map]]}
   apply-runs-by-plan
   "The newest apply run fired for each plan run of `project`, keyed by the plan run's id."
   [project]
@@ -175,7 +175,7 @@
                       (cond-> m (and k (not (contains? m k))) (assoc k r))))
           {} (runs-of project apply-trigger)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :RunId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :RunId] [:maybe :map]]}
   apply-run-for
   "The newest apply run fired for plan run `plan-run-id`, or nil."
   [project plan-run-id]

@@ -46,7 +46,7 @@
 (defn- config-path [project]
   (core/project-file project "github.edn"))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :map]]}
   load-config
   "Read + validate github.edn for a project. Returns the config map, or nil
    when the file is absent (feature off). Throws on a malformed file."

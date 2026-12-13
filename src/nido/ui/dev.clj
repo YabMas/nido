@@ -117,7 +117,7 @@
   (lifecycle/session-coords session (cond-> {:project project}
                                       ws-id (assoc :runtime-key ws-id))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:maybe :string] :any [:? :map]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:maybe :string] :any [:? :map]] :map]}
   session-dev-state
   "Derived dev-resource state for one session of `project`, held by workstream `ws-id`. The
    3-arity reads the live registry; the 4-arity reuses a pre-read registry so batch callers
@@ -130,7 +130,7 @@
      (dev-state-for wt-path instance-id registry proc/tcp-open? proc/process-alive?
                     current-app-state))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   ws-session-dev-states
   "Map of session-name → derived dev-resource state for a workstream's sessions.
    Reads the registry once (not once per session) so a pane poll is O(1) registry
@@ -158,7 +158,7 @@
   (lifecycle/down! session opts)
   (clear-app-state! instance-id))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   stop-session!
   "Bring ONE session down on a background thread, tracking optimistic state under
    its canonical instance-id and capturing a failure into it.
@@ -180,7 +180,7 @@
                              (or (:error-msg (ex-data e)) (ex-message e))))))
     instance-id))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :keyword] :any]}
   dev-action!
   "Run a DEV-ENVIRONMENT lifecycle action for one session on a background
    thread, tracking optimistic state in app-states (keyed by the canonical

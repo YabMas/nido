@@ -5,9 +5,7 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.typing.malli]
-            [canvas.coordinator.report :refer [EstablishOutcome EstablishBirth]]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]))
+            [canvas.coordinator.report :refer [EstablishOutcome EstablishBirth]]))
 
 (Kind EstablishAppended
   "What an Establish append answers: the new entry's seq, or a refusal naming why — :not-establish
@@ -68,15 +66,15 @@
   (Operation start-establish!
     "Mint an Establish workstream: its :establish birth naming the candidate pattern. Answers the
      new workstream's id."
-    {:signature [:=> [:catn [:project ProjectName] [:candidate [:string {:min 1}]]] WorkstreamId]})
+    {:signature [:=> [:catn [:project :project/id] [:candidate [:string {:min 1}]]] :workstream/id]})
   (Operation propose-outcome!
     "The session's :establish-proposed. Refused once an outcome is concluded, or while another
      proposal is pending."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal EstablishOutcome]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:proposal EstablishOutcome]]
                  EstablishAppended]})
   (Operation reject-proposal!
     "The person's :establish-rejected of the pending proposal, with their reason."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal-seq [:int {:min 1}]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:proposal-seq [:int {:min 1}]]
                             [:reason [:string {:min 1}]]]
                  EstablishAppended]})
   (Operation conclude!
@@ -85,6 +83,6 @@
      lock once the proposal is found pending, so no rejection or other conclusion lands between its
      reading and the append: nil lets the conclusion be appended, and anything else is answered
      instead, nothing appended."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:proposal-seq [:int {:min 1}]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:proposal-seq [:int {:min 1}]]
                             [:decide [:? :any]]]
                  :map]}))

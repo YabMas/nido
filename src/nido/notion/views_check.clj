@@ -59,7 +59,7 @@
   [db-props]
   (set (map #(if (keyword? %) (clojure.core/name %) %) (keys db-props))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :NotionToken] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :NotionToken] :map]}
   check-registry
   "Validates the notion-views.edn registry for `project` against the live
    Notion data source. (In Notion API 2025-09-03 the property schema lives

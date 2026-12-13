@@ -137,7 +137,7 @@
     (not= proposal-seq (:seq (pending-proposal w)))
     (refused :not-pending (str "Proposal " proposal-seq " is not the one awaiting the person on " (:id w)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:string {:min 1}]] :WorkstreamId]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:string {:min 1}]] :workstream/id]}
   start-establish!
   "Mint an Establish workstream: its :establish birth naming the candidate pattern. Answers the
    new workstream's id."
@@ -148,7 +148,7 @@
                                (append! {:format :establish :candidate candidate :by :person})))
     (:id w)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :EstablishOutcome] :EstablishAppended]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :EstablishOutcome] :EstablishAppended]}
   propose-outcome!
   "The session's :establish-proposed. Refused once an outcome is concluded, or while another
    proposal is pending."
@@ -161,7 +161,7 @@
                                                                 " still awaits the person"))
                     :else {:seq (append! {:format :establish-proposed :proposal proposal :by :session})}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:int {:min 1}] [:string {:min 1}]]
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:int {:min 1}] [:string {:min 1}]]
                        :EstablishAppended]}
   reject-proposal!
   "The person's :establish-rejected of the pending proposal, with their reason."
@@ -172,7 +172,7 @@
                       {:seq (append! {:format :establish-rejected :proposal proposal-seq
                                       :reason reason :by :person})}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:int {:min 1}] [:? :any]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:int {:min 1}] [:? :any]] :map]}
   conclude!
   "The person's :establish-concluded confirming the pending proposal — an EstablishAppended. Given
    `decide`, a function of the workstream and the pending proposal, it is called under the append

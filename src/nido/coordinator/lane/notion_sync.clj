@@ -67,7 +67,7 @@
 ;; not on every tick (load-config runs each tick, upstream of the poll throttle).
 (defonce ^:private !warned-missing-me (atom #{}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :map]]}
   load-config
   "Read + default-merge notion-sync.edn for a project. Returns nil when the file
    is absent (feature off) or when :me is missing (logs a WARN — the poller cannot
@@ -130,7 +130,7 @@
   [ws]
   (some #(when (= :notion (:adapter %)) (ref-page-id %)) (:external-refs ws)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:? [:maybe :map]]] [:sequential :Workstream]]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:? [:maybe :map]]] [:sequential :Workstream]]}
   open-notion-workstreams
   "Open workstreams carrying a :notion ref — a page-id, or only the BR it names: open as `core`'s
    :open? says when given, else as the ledger's closure does. The intake host composes from it the
@@ -216,7 +216,7 @@
                                 :event-id event-id :edited-time edited-time :by :poller}))
      true)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :any]}
   record-status!
   "Append a :notion-status carrying `event`'s status, event id and edit time to workstream
    `ws-id`, for a report `newer-report?` admits and not yet recorded there — whatever status it
@@ -289,7 +289,7 @@
         (throw e)))
     nil))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:maybe :map] [:? [:maybe :map]]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map [:maybe :map] [:? [:maybe :map]]] :any]}
   on-page-status!
   "Consume a Notion view's page-status event of `project` — a linked page's report of its status
    and ball holders at an edit, the same sync facts the :notion-pages report of that edit carries:
@@ -300,7 +300,7 @@
   [project {:keys [br] :as event} cfg & [core]]
   (settle-report! project event cfg core (some->> br (ws/find-by-ref-id project) :id)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:maybe :map] [:? [:maybe :map]]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map [:maybe :map] [:? [:maybe :map]]] :any]}
   on-page-changed!
   "Consume a linked page's status-or-ball-holder change of `project`, which the :notion-pages
    source adapter delivers ({:event-id :page-id :edited-time :status :ballholders}): settled as

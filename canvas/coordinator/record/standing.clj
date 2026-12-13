@@ -6,9 +6,7 @@
             [canvas.coordinator.record.drain :as drain]
             [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.report.model :as model]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.coordinator.record.workstream :as workstream]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Standing
@@ -33,14 +31,14 @@
      decisions it weighs read from the current generation's span, intents and baselines whole.
      Cleared only when its clearance records every premise the design rests on as confirmed; no
      baseline round's verdict enters it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:design :map]] Standing]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:design :map]] Standing]
      :delegates [workstream/entries-of generation/current-span model/premises survey-predates-merge]})
   (Operation survey-predates-merge
     "Whether a baseline describes the area as it stood before the workstream's own change landed:
      the newest :merged, and the baseline in its :supersedes chain appended before it, or nil. A
      restatement carries its source's reading of the code whatever revision it is stamped with, so
      a record written after the merge over such a survey no longer stands."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any] [:bls [:sequential :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any] [:bls [:sequential :map]]
                         [:baseline :map]]
                  [:maybe [:map [:merged :int] [:surveyed :int]]]]
      :delegates [workstream/entry-at-seq]})
@@ -48,58 +46,58 @@
     "The design that governs a workstream — the one record-generation's current-design names over
      the current span — read whole, or nil. Every reader of the governing design takes it from
      here or from `governing`, never from the newest :design entry."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
      :delegates [workstream/read-ws workstream/entry-at-seq generation/current-design]})
   (Operation governing
     "The governing design with its standing, or nil when none governs."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe [:map [:design :map] [:standing Standing]]]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe [:map [:design :map] [:standing Standing]]]]
      :delegates [governing-design of-design]})
   (Operation proceeding-decision
     "The newest decision round naming a design, when it lets the design proceed — the record a
      person owes the grant over; nil when it does not or none named it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:design-seq :int]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:design-seq :int]] [:maybe :map]]
      :delegates [workstream/entries-of]})
   (Operation proceeding?
     "Whether the newest decision round naming a design lets it proceed — the round's answer as
      it stands now, so a later sendback retracts an earlier proceed."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:design-seq :int]] :boolean]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:design-seq :int]] :boolean]
      :delegates [proceeding-decision]})
   (Operation of-baseline
     "Whether a stamped baseline still stands — scoped for a goal nothing has replaced since, and not
      retracted — and whether a review found it sufficient at its own number, which nothing on the
      arc routes on."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:baseline :map]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:baseline :map]] :map]
      :delegates [workstream/entries-of survey-predates-merge]})
   (Operation of-intent
     "Whether an intent is still a goal work may rest on: not retracted, or retracted and replaced
      by an intent superseding it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:intent :map]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:intent :map]] :map]
      :delegates [workstream/entries-of]})
   (Operation open-findings
     "The items of the newest findings round of the current generation's span that no later
      resolution entry names — the one reading of what a findings round still owes, for the
      position and the board's count alike."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:set :string]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:set :string]]
      :delegates [workstream/entries-of generation/current-span]})
   (Operation ever-chose?
     "Whether a stage was ever chosen for the workstream — what tells work started once from work
      never started."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:stage :keyword]] :boolean]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:stage :keyword]] :boolean]
      :delegates [workstream/entries-of]})
   (Operation chosen-stage
     "The board stage a person or nido chose, while that choice still says where the work is: no
      record of the work is newer than it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any]] [:maybe :keyword]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any]] [:maybe :keyword]]
      :delegates [workstream/entry-at-seq]})
   (Operation restored-at
     "The number of the newest reopen that undid a dismissal, or 0: what was recorded before it
      no longer counts toward where the ticket's triage stands."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any]] :int]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any]] :int]
      :delegates [workstream/entry-at-seq]})
   (Operation verdict
     "The newest verdict a person accepts or dismisses, and whether one did — or that the ticket
      was accepted as reported, with no verdict to cite."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any]] [:maybe :map]]
      :delegates [restored-at workstream/entries-of]})
   (Operation born-scratch?
     "Whether the workstream was born a one-off: its ledger holds the birth entry."
@@ -127,7 +125,7 @@
     "The newest findings round of the current generation's span as written — its number and the
      phase it belongs to are what the next round and its settling derive from. Fails closed on a
      round that cannot be read."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any]] [:maybe :map]]
      :delegates [workstream/entries-of generation/current-span]})
   (Operation newest-build
     "The index row of the newest record of the change being built — a kind the registry's
@@ -138,17 +136,17 @@
      version it runs under on its drain, as {:recipe {:seq v}}; for every other workstream its
      governing design, as {:design {:seq n}} — or nil when it has neither. A slice's yardstick is
      never a :design, and nothing is written on its ledger to make one."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any]] [:maybe :map]]
      :delegates [drain/slice? drain/slice-version governing-design]})
   (Operation qa*
     "The QA reading over a workstream's current span and QA yardstick, told by its caller
      whether the project declares :qa: its state — :off, :not-applicable, :owed, :failed or :passed
      — the newest plan citing that yardstick it stands on, with that plan's surface, the
      plan's walks recorded after the newest build, and, as :earlier, those recorded before it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:w :any] [:yardstick [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:w :any] [:yardstick [:maybe :map]]
                         [:declared? :any]] :map]
      :delegates [workstream/entries-of newest-build]})
   (Operation qa
     "The QA reading, reading the workstream's current span and QA yardstick itself."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:declared? :any]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:declared? :any]] :map]
      :delegates [qa* qa-yardstick generation/current-span]}))

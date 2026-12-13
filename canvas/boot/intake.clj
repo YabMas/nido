@@ -7,8 +7,7 @@
             [canvas.coordinator.source.core :as queue]
             [canvas.coordinator.daemon.brakes :as brakes]
             [canvas.coordinator.lane.restore :as restore]
-            [canvas.platform.clutch :as clutch]
-            [canvas.platform.project :refer [ProjectName]]))
+            [canvas.platform.clutch :as clutch]))
 
 (Module boot-intake
   "The intake host: the supervised bb process that runs the sources and triggers and turns each
@@ -68,7 +67,7 @@
      consumer and the event id without its source-config — the mark committed once it returns. One that throws, or is cut
      off, is run again whole by the next dispatch, its committed writes answered by the core with
      what they recorded ([applied-once-per-identity])."
-    {:signature [:=> [:catn [:project ProjectName] [:consumer :keyword] [:event-id :string] [:f fn?]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:consumer :keyword] [:event-id :string] [:f fn?]] :any]})
   (Operation retry-pass!
     "One pass of the retry rule beside dispatch: hear how each awaited reaction ended, put each
      exhausted one to the person on its owner, read the answers to the blockers it kept, and
@@ -96,7 +95,7 @@
     "The linked-pages reading the intake host hands the Notion adapters at registration: the BR
      and page id of each Notion ref an open workstream of the project carries, composed from
      notion-sync's open-notion-workstreams — so neither adapter reads nido's own records."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]})
+    {:signature [:=> [:catn [:project :project/id]] [:vector :map]]})
   (Operation sources-for
     "The source configs intake would start in a home holding the named projects alone, the
      built-ins included: by default every declared trigger enabled — what moves

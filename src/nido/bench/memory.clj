@@ -403,7 +403,7 @@
              (fmt-mb (:classpath-bytes row))
              (if (:boot-ms row) (format "%.1f" (/ (:boot-ms row) 1000.0)) "—")))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:* :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:* :any]] :any]}
   run-all!
   "Run all levers for a project and write a CSV with per-lever memory
    facts. Single positional arg: project-name. Options:

@@ -7,13 +7,12 @@
             [canvas.coordinator.record.generation :as generation]
             [canvas.coordinator.record.session :as session]
             [canvas.coordinator.record.phase :as phase]
-            [canvas.coordinator.record.state :as state :refer [Path WorkstreamId]]
+            [canvas.coordinator.record.state :as state :refer [Path]]
             [canvas.coordinator.record.entry :as entry]
             [canvas.coordinator.report :as report]
             [canvas.core.client :as client]
             [canvas.core.replica :as replica]
             [canvas.core.images :as images]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Workstream
@@ -121,7 +120,7 @@
     "A workstream id, dated: outside a bound write key, with enough randomness that two minted in
      the same second do not collide; inside one (with-write-key), made from that key, so a create
      issued again under it mints the same id."
-    {:signature [:=> [:catn] WorkstreamId]
+    {:signature [:=> [:catn] :workstream/id]
      :delegates [clock/now-iso]})
   (Operation turn-ws
     "The workstream the core turn this process runs in works on, from the environment the core
@@ -130,41 +129,41 @@
   (Operation sessions
     "The sessions of a workstream: one per unit the core holds for it, whatever became of the
      unit; none for a workstream the core holds none of."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:vector UnitSession]]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:vector UnitSession]]})
   (Operation units
     "The units of a workstream: the trigger that opened each, whether it is open, whether a
      landing is granted on it, and whether that landing failed since the grant was last given — a
      turn of the unit, or a :landing step refused, the core marked with the occurrence of the
      grant held now; none for a workstream
      the core holds none of."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:vector WorkstreamUnit]]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:vector WorkstreamUnit]]})
   (Operation session-places
     "Where each session of every workstream of a project ran — its workstream, its name, the
      unit's worktree and the session home nido writes for it — whether the unit is open or not,
      read in one request: what a reader of spend joins a person's conversation to its workstream
      by."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector :map]]})
+    {:signature [:=> [:catn [:project :project/id]] [:vector :map]]})
   (Operation of-session
     "The open workstream one of whose units has the named session, or nil — a person's own session
      is no workstream's."
-    {:signature [:=> [:catn [:project ProjectName] [:session-name state/SessionName]] [:maybe WorkstreamId]]})
+    {:signature [:=> [:catn [:project :project/id] [:session-name :session/name]] [:maybe :workstream/id]]})
   (Operation read-ws
     "One workstream by id, or nil: its identity and its ledger's index as the core holds them,
      without the stored status fields older records carry — read through this process's copy of
      the core; a read under the workstream's lock always asks the core."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe Workstream]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe Workstream]]
      :delegates [replica/state]})
   (Operation project-records
     "Every workstream record of a project the core holds, in id order, read in one request — the
      open ones only on request, as the core's summary says — with every closure's entry fetched
      beside it."
-    {:signature [:=> [:catn [:project ProjectName] [:opts [:? :map]]] [:vector Workstream]]
+    {:signature [:=> [:catn [:project :project/id] [:opts [:? :map]]] [:vector Workstream]]
      :delegates [replica/project entry/prime!]})
   (Operation project-work
     "Every workstream of a project the core holds, in id order, read in one request: each its
      record, its units' sessions and its turns, each turn's id, unit and status — the work a
      read model joins measured use to."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector [:map [:record Workstream]
+    {:signature [:=> [:catn [:project :project/id]] [:vector [:map [:record Workstream]
                                                               [:sessions [:vector UnitSession]]
                                                               [:turns [:vector :map]]]]]
      :delegates [replica/project entry/prime!]})
@@ -177,59 +176,59 @@
     "Call a function with a project's records read in one request, inside a view of this process's
      copy of the core: every read-ws of one of them in its extent answers from that read outside
      the append lock."
-    {:signature [:=> [:catn [:project ProjectName] [:f fn?]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:f fn?]] :any]
      :delegates [project-records replica/within]})
   (Operation ledger-stamps
     "A stamp for every workstream of a project, read off its summaries in one request: a value
      that moves whenever its ledger, identity or coordination does."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector [:tuple WorkstreamId :any]]]
+    {:signature [:=> [:catn [:project :project/id]] [:vector [:tuple :workstream/id :any]]]
      :delegates [client/summaries]})
   (Operation record-of-state
     "The workstream record a committed core state holds for an id — what read-ws answers for it —
      or nil, for a reader the core handed states in bulk."
-    {:signature [:=> [:catn [:ws-id WorkstreamId] [:state :map]] [:maybe Workstream]]})
+    {:signature [:=> [:catn [:ws-id :workstream/id] [:state :map]] [:maybe Workstream]]})
   (Operation create!
     "Mint an id and persist a fresh workstream, holding no status — where it is placed, chosen to
      be or settled is what its ledger comes to record. Inside a bound write key (with-write-key)
      the id is minted from that key and the command keyed from it."
-    {:signature [:=> [:catn [:project ProjectName] [:base :map]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:base :map]] Workstream]
      :delegates [mint-id validate client/command! clock/now-iso]})
   (Operation advance-stage!
     "Choose a stage for a workstream: append a :stage-set entry naming it and who decided. A no-op
      when the newest choice already names it, so a repeated event does not litter the ledger —
      save that a person's choice is recorded even then, validated like any other."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:new-stage :keyword]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:new-stage :keyword]
                       [:by [:? [:enum :person :nido :backfill]]]] Workstream]
      :delegates [read-ws newest-choice append-lock-path]})
   (Operation set-facets!
     "Overwrite a workstream's classification facets."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:facets :map]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:facets :map]] Workstream]
      :delegates [read-ws client/command!]})
   (Operation set-title!
     "Overwrite a workstream's generated display title, with the basis it was generated from."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:text :string]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:text :string]
                       [:basis :string]] Workstream]
      :delegates [read-ws client/command!]})
   (Operation clear-title!
     "Remove a workstream's generated display title."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Workstream]
      :delegates [read-ws client/command!]})
   (Operation close!
     "Settle a workstream: append a :closed entry naming the outcome."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:outcome :keyword]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:outcome :keyword]] Workstream]
      :delegates [read-ws append-lock-path]})
   (Operation close-when!
     "Settle a workstream with the outcome, as close! does, when a decision on the workstream read
      under its append lock answers truthy — the reading, the decision and the close one step, so
      what the decision does on that reading is taken on a ledger no other append moves until the
      close is written. Answers whether it closed."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:outcome :keyword]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:outcome :keyword]
                             [:decide [:=> [:cat Workstream] :any]]] :boolean]
      :delegates [read-ws append-lock-path]})
   (Operation reopen!
     "Un-settle a workstream: append a :reopened entry naming the stage chosen for it, after which
      its close no longer stands."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:stage :keyword]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:stage :keyword]] Workstream]
      :delegates [read-ws closure newest-choice append-lock-path]})
   (Operation activation
     "A person's last word on nido's recipe for a workstream — :activated or :deactivated, the
@@ -240,7 +239,7 @@
      only while the recipe does not run and never on a closed workstream. Given a function, it runs
      under the append lock once the grant stands, so a core command it issues follows from a ledger
      no close has moved since."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session [:maybe :string]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:session [:maybe :string]]
                             [:then [:? :any]]] Workstream]
      :delegates [read-ws closure activation append-lock-path]})
   (Operation pause
@@ -251,24 +250,24 @@
     "Record a person's choice not to push a workstream forward for now: a :paused entry with
      their note, written only while no pause stands and never on a closed workstream. Given a
      function, it runs under the append lock once the pause stands."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:note [:maybe :string]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:note [:maybe :string]]
                             [:then [:? :any]]] Workstream]
      :delegates [read-ws closure pause append-lock-path]})
   (Operation resume!
     "Lift a person's pause: a :resumed entry, written only while a pause stands. Given a function,
      it runs under the append lock once the pause is lifted."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:then [:? :any]]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:then [:? :any]]] Workstream]
      :delegates [read-ws pause append-lock-path]})
   (Operation deactivate!
     "Record a person taking nido's recipe off a workstream: a :deactivated entry, written only
      while the recipe runs. Given a function, it runs under the append lock once the recipe is off."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:session [:maybe :string]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:session [:maybe :string]]
                             [:then [:? :any]]] Workstream]
      :delegates [read-ws activation append-lock-path]})
   (Operation append-lock-path
     "The lock serialising appends to ONE workstream — per workstream, so two unrelated ones
      never queue behind each other."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Path]
      :delegates [state/append-lock-path]})
   (Operation newest-record
     "The index row of the newest entry that records the work rather than a status decision —
@@ -282,7 +281,7 @@
     "Append an immutable entry and record it in the index, under the workstream's lock. Answers
      the seq the core committed it at — which entry this append wrote, since the ledger's newest
      entry, reread once the lock is released, may be another writer's."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:entry :map] [:content :string]] :int]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:entry :map] [:content :string]] :int]
      :delegates [append-lock-path read-ws client/command! report/entry-payload
                  generation/opened-by generation/current generation/generation-of
                  generation/closed-design generation/fixed-ids generation/defining-ids]})
@@ -292,14 +291,14 @@
      while a review run of it is live — naming the run — or unless it cites a :recut of the
      generation it closes. The tensions that re-cut names are
      carried on it by value from the ledger."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:gen :map]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:gen :map]] Workstream]
      :delegates [append-lock-path read-ws generation/current generation/generation-of]})
   (Operation append-stamped!
     "Append a :tension, :accord, :withdrawal, :recut or :conduct-decision whose writer its caller stamped — with
      appending!, the one path these kinds join a ledger by, which the generic appends refuse. Every other check an
      append makes holds. The payload may be a function of the workstream read under the lock, so
      a writer is stamped against the generation its entry joins."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]
                        [:payload [:or :map [:=> [:cat Workstream] :map]]]] :int]
      :delegates [append-lock-path read-ws
                  generation/opened-by generation/current generation/generation-of
@@ -310,23 +309,23 @@
      ledger as the last append left it — a stamped kind on append-stamped!'s terms — so a caller
      checks every entry before writing any, writes several, and acts on each once it is taken, as
      one step no other append, generation's opening or design approval falls between."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:f [:=> [:cat :map] :any]]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat :map] :any]]] :any]
      :delegates [append-lock-path read-ws]})
   (Operation appending-drain!
     "Answer a function, under the workstream's append lock, of the workstream read under it and an
      append that takes only a drain's kinds — the one path they join a ledger by, which the generic
      appends refuse. Every other check an append makes holds."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:f [:=> [:cat :map] :any]]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat :map] :any]]] :any]
      :delegates [append-lock-path read-ws]})
   (Operation appending-establish!
     "Answer a function, under the workstream's append lock, of the workstream read under it and an
      append that takes only an Establish workstream's kinds — the one path they join a ledger by,
      which the generic appends refuse. Every other check an append makes holds."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:f [:=> [:cat :map] :any]]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat :map] :any]]] :any]
      :delegates [append-lock-path read-ws]})
   (Operation stands-landed?
     "Whether a workstream stands landed: its ledger holds a :merged, or it is closed done. The one landed reading of a slice."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id :any]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :any]] :any]
      :delegates [read-ws]})
   (Operation slice-review-passed?
     "Whether a slice's newest review citing the recipe version it runs under passed — :clean or
@@ -337,12 +336,12 @@
     "Why a slice may not land yet — a plan its plan rests on not started as a landed slice
      (:rests-unlanded), else its review not passed (:not-ready) — or nil. The one predicate of a
      slice being landable: its landing's append, lane-drain's ask and the pre-push gate read it."
-    {:signature [:=> [:catn [:project ProjectName] [:w :any]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] :any]
      :delegates [read-ws slice-review-passed?]})
   (Operation holding-ledger
     "Answer a function of the workstream read under its append lock — the lock every append and a
      generation's opening hold — so what it decides from that read stays true while it runs."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:f [:=> [:cat Workstream] :any]]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:f [:=> [:cat Workstream] :any]]] :any]
      :delegates [append-lock-path read-ws]})
   (Operation append-sent-back!
     "Append a :sent-back — the person's word sending a landing back for rework — only if the
@@ -350,28 +349,28 @@
      core's one :send-back commit that also withdraws the operator asks named and spends the :merge
      grant the verb read held. The kind's one writer: every generic append refuses it. Answers the
      seq committed, or a refusal — the ledger moved, or the core refused — having written nothing."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:expected-seq :int] [:sent-back :map] [:opts :map]] [:or :int :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:expected-seq :int] [:sent-back :map] [:opts :map]] [:or :int :map]]
      :delegates [append-lock-path read-ws client/command! report/entry-payload]})
   (Operation append-landing-refused!
     "Append a :landing :refused, under the workstream's lock, leaving the core's :merge grant held.
      Answers the seq committed, or a refusal, having written nothing."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:refused :map]] [:or :int :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:refused :map]] [:or :int :map]]
      :delegates [append-lock-path read-ws report/entry-payload]})
   (Operation open-phase!
     "Append a :phase-gate and reopen the workstream, under its lock and in one write of the
      record — the kind's one writer. Refused unless the workstream is closed :between-phases, the evidence is not blank, and the
      gate opens the phase immediately after the current one of the plan it cites."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:gate :map]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:gate :map]] Workstream]
      :delegates [append-lock-path read-ws client/command! phase/progress]})
   (Operation latest-seq
     "The seq of the newest entry on a workstream's ledger as the core holds it now, or 0 — what an
      author names as the entry it read before appending after it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :int]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :int]
      :delegates [read-ws]})
   (Operation ledger-stamp
     "A value that moves whenever a workstream's ledger or identity does, for a cache keyed on what
      changed."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
      :delegates [read-ws]})
   (Operation entry-text
     "The content of one entry of a workstream record, as it was written, or nil."
@@ -380,13 +379,13 @@
   (Operation check-entry
     "Throw what an append of this entry would throw now, and write nothing — for an author checking
      a record before handing it over, never a guard in place of the append's own."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:entry :map] [:content :string]] :nil]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:entry :map] [:content :string]] :nil]
      :delegates [read-ws report/entry-payload]})
   (Operation append-entry-at!
     "Append only if the ledger's latest entry is still the one the caller read. The optimistic
      lock that stops two people deciding the same thing from both writing the decision. Answers
      the seq committed, or a refusal naming the ledger's latest seq."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:expected-seq :int] [:entry :map] [:content :string]] [:or :int :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:expected-seq :int] [:entry :map] [:content :string]] [:or :int :map]]
      :delegates [append-lock-path read-ws client/command! report/entry-payload
                  generation/opened-by generation/current generation/generation-of
                  generation/closed-design generation/fixed-ids generation/defining-ids]})
@@ -394,14 +393,14 @@
     "Append an entry only when none of its kind is already the one the caller's identity names — an
      entry an interrupted append wrote included, which a read holds — rather than write a second.
      Answers {:appended seq} or {:existing seq}."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:entry :map] [:content :string] [:same? :any]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:entry :map] [:content :string] [:same? :any]] :map]
      :delegates [append-lock-path read-ws report/parse-event
                  generation/opened-by generation/current generation/generation-of
                  generation/closed-design generation/fixed-ids generation/defining-ids]})
   (Operation latest-entry
     "The most recent entry of a kind, parsed through the READ contract. nil when there is none,
      and nil when the one that is there no longer parses."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:kind :keyword]] [:maybe LedgerEntry]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:kind :keyword]] [:maybe LedgerEntry]]
      :delegates [read-ws report/parse-event]})
   (Operation unstamp
     "Strip what the readers ADD on the way out, leaving what was written. What you hand back to
@@ -409,18 +408,18 @@
     {:signature [:=> [:catn [:entry LedgerEntry]] :map]})
   (Operation entries-of
     "Every entry of a kind, oldest first, each parsed through the READ contract."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:kind :keyword]] [:sequential LedgerEntry]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:kind :keyword]] [:sequential LedgerEntry]]
      :delegates [read-ws report/parse-event]})
   (Operation entry-at-seq
     "The entry at one position, parsed through the READ contract — how a record cites another
      and gets back what it cited rather than what has since been written."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:seq-n :int]] [:maybe LedgerEntry]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:seq-n :int]] [:maybe LedgerEntry]]
      :delegates [read-ws report/parse-event]})
   (Operation inherited-delta
     "The design delta a forked unit's own design is laid over: the delta of the design its :fork
      cites, over what that design's workstream inherited in turn. nil for a unit not forked, or
      forked from a design written before the Design stage, which holds no delta."
-    {:signature [:=> [:catn [:project ProjectName] [:w :any]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] [:maybe :map]]
      :delegates [read-ws]})
   (Operation design-claim-ids
     "The claim ids of the design at a position, as its effective model holds them — the one set a
@@ -430,22 +429,22 @@
   (Operation amended-seqs
     "The positions of the entries a review loop's amender wrote, read off the index stamp the loop
      alone sets — how a reader tells an amender's rewrite from a person's reply."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:set :int]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:set :int]]
      :delegates [read-ws]})
   (Operation list-ids
     "Every workstream id a project has in the core, from one read of every workstream of it."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector WorkstreamId]]
+    {:signature [:=> [:catn [:project :project/id]] [:vector :workstream/id]]
      :delegates [replica/project]})
   (Operation delete!
     "Discard a workstream in the core, then remove its directory and everything in it — its
      sessions and Runs. Idempotent. An open unit or a turn still running on it stops the
      discard — a merged or retracted unit does not: the core refuses, the refusal is
      thrown, and nothing is removed."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]
      :delegates [client/command! state/workstream-dir]})
   (Operation find-by-ref
     "The workstream answering to an external ref from a named adapter, or nil."
-    {:signature [:=> [:catn [:project ProjectName] [:adapter :keyword] [:external-id :string]] [:maybe Workstream]]
+    {:signature [:=> [:catn [:project :project/id] [:adapter :keyword] [:external-id :string]] [:maybe Workstream]]
      :delegates [project-records]})
   (Operation own-pr
     "The :github ref of a workstream naming a pull request — as `owner/repo#n`, or as `n` when
@@ -459,12 +458,12 @@
      its act's spending kind follows it (:intent by an :intent, :merge by a :merged or a :sent-back). The one
      reading of a grant's spending: the conductor's refusal and instruction and the pipeline's
      position all read it here."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]]
                  [:sequential [:map [:kind :keyword] [:seq :int]]]]
      :delegates [entries-of]})
   (Operation find-by-ref-id
     "The workstream carrying this external id, whichever adapter raised it."
-    {:signature [:=> [:catn [:project ProjectName] [:external-id :string]] [:maybe Workstream]]
+    {:signature [:=> [:catn [:project :project/id] [:external-id :string]] [:maybe Workstream]]
      :delegates [project-records]})
   (Operation newest-choice
     "The newest stage choice on a workstream, whatever has been recorded since."
@@ -476,12 +475,12 @@
   (Operation find-or-mint-by-ref!
     "The workstream carrying this external id, minting a minimal one when none does — the spine
      every ticket-keyed write shares, so intake-triage and pickup-drive land on one workstream."
-    {:signature [:=> [:catn [:project ProjectName] [:external-id :string]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:external-id :string]] Workstream]
      :delegates [find-by-ref-id create!]})
   (Operation append-to-ref!
     "Append to whichever workstream carries this external id, minting it when none does — how an
      inbound event reaches its workstream without the caller knowing the id."
-    {:signature [:=> [:catn [:project ProjectName] [:external-id :string] [:entry :map] [:content :string]] [:maybe :int]]
+    {:signature [:=> [:catn [:project :project/id] [:external-id :string] [:entry :map] [:content :string]] [:maybe :int]]
      :delegates [find-or-mint-by-ref! append-entry!]})
   (Operation add-ref!
     "Append an external ref, deduped on adapter and id.
@@ -504,7 +503,7 @@
 
      `:opts` is OPTIONAL rather than a second arity: the two-arity form is a defaults chain, and
      `[:?]` describes the contract where `[:function …]` would describe the implementation."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:ref :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:ref :map]
                             [:opts [:? [:maybe :map]]]] Workstream]
      :delegates [read-ws client/command! append-entry!]})
   (Operation unit-of

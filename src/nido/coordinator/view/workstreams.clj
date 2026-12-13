@@ -181,7 +181,7 @@
                (:buildable? (standing/of-design project ws-id d)))
       d)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :Workstream] :WorkstreamRow]}
+(defn ^{:malli/schema [:=> [:cat :project/id :Workstream] :WorkstreamRow]}
   workstream-row
   "One display row for a workstream: what it is and where it came from — label, links, source,
    priorities, activity, open findings. Where it sits on the board, whether it needs a person and
@@ -214,7 +214,7 @@
                         (count (standing/open-findings project (:id ws)))
                         0)}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   phase-progress
   "Where workstream `ws-id` is in its standing design's phase plan, nil for an
    unphased one, one whose design no longer stands, or no workstream at all.
@@ -226,7 +226,7 @@
   (when-let [ws (workstream/read-ws project ws-id)]
     (phase/progress (standing-design project ws-id) (:entries ws))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :WorkstreamRow]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :WorkstreamRow]]}
   workstream-rows
   "All display rows for a project: one per workstream."
   [project]

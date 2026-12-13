@@ -4,7 +4,6 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :as state]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Trigger
@@ -26,7 +25,7 @@
   (Operation load-for-project
     "Every valid trigger a project declares. Invalid entries are skipped with a warning rather
      than failing the load: one bad trigger should not take the other twelve down with it."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector Trigger]]
+    {:signature [:=> [:catn [:project :project/id]] [:vector Trigger]]
      :delegates [state/triggers-path]})
   (Operation find-by-name
     "The trigger with this name among ones already loaded, or nil."

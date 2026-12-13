@@ -6,7 +6,6 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module github-client
@@ -77,7 +76,7 @@
   "Per-project GitHub configuration. Absent means the merge poller is simply off for that
    project, which is why nil is an answer rather than an error."
   (Operation load-config "A project's GitHub configuration, validated, or nil."
-    {:signature [:=> [:catn [:project ProjectName]] [:maybe :map]]}))
+    {:signature [:=> [:catn [:project :project/id]] [:maybe :map]]}))
 
 (Module github-react
   "Pure helpers for the Notion reaction to a merged pull request."

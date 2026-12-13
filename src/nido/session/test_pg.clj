@@ -159,7 +159,7 @@
 ;; Public
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   ensure-ready!
   "Bring the project's test cluster up and its template database to
    main@origin, under the project's test lock. Returns {:port p}.
@@ -192,7 +192,7 @@
         slug (subs slug 0 (max 0 (min room (count slug))))]
     (str/join "_" (remove str/blank? [stem slug hash]))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   ensure-session-db!
   "Create a session's test database from the template when it does not exist.
    Idempotent: an existing database is left as the session last left it.
@@ -214,7 +214,7 @@
                      (str "ALTER DATABASE " db-name " SET search_path TO " schema ", public"))))
           {:port port :db-name db-name})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   drop-session-db!
   "Drop a session's test database if it exists, bringing the test cluster up
    to do so. A project with no test cluster has nothing to drop.
@@ -229,7 +229,7 @@
             (psql! port db-user "postgres"
                    (str "DROP DATABASE IF EXISTS " db-name " WITH (FORCE)"))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   status
   "Print what state the project's test cluster is in, and which databases it holds."
   [project-name]
@@ -250,7 +250,7 @@
                       (remove str/blank?))]
         (println "   " db (if (= db template-db) "(template)" ""))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   reset!
   "Stop the test cluster and delete it, with every session's test database in
    it. The next session start, or a session's next test run, rebuilds what it

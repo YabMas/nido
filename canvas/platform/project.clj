@@ -7,14 +7,6 @@
             [canvas.platform.config :as config]
             [canvas.platform.clutch :as clutch]))
 
-(Kind ProjectName
-  "A registered project, by the name it was registered under. A keyword everywhere it is
-   addressed and a string on disk, which is why the seam that resolves it takes either.
-
-   Owned HERE because this is the registry: a name is a project's name because this module says
-   it is, and nothing else may mint one."
-  :keyword)
-
 (Kind TestCommand
   "How a project's full test suite is run, as its registry entry declares it under :test-command:
    an argv, run in the session's worktree, or the session's declared project-command by its
@@ -26,7 +18,7 @@
 
 (Module platform-project
   "Add, remove and look up the projects nido drives."
-  {:child [ProjectName TestCommand]}
+  {:child [TestCommand]}
   (Operation add-refusal
     "Why add! would refuse registering a project — by its name alone, or at a directory too — or
      nil: the one statement of what add! refuses, so a split asks it of every project it moves before

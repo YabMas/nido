@@ -3,7 +3,6 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Path
@@ -16,39 +15,18 @@
   :string)
 
 ;; ── the identifiers the layout is addressed by ───────────────────────────────
-;; Owned HERE rather than where they are MINTED, and that is the decision rather than an
-;; oversight. Each is constructed in exactly one place — `record-workstream/mint-id` is the only
-;; source of a `ws-` id anywhere in nido — and by Parnas that module hides the format and should
-;; own it. It cannot: the path functions below TAKE these ids, so ownership there would add
-;; `state ⟶ workstream` while `workstream ⟶ state` already exists, and the module graph would
-;; cycle. The format has TWO knowers — the minting module decides it, this one embeds it in a
-;; directory name — which is why neither owns it comfortably.
+;; A workstream's id, a project's name and a session's name are words of nido's vocabulary
+;; (`nido.domain.vocabulary`): a signature passing one names it by its attribute —
+;; `[:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Path]` — and no module owns a
+;; Kind for it. What this module owns is the layout they address, and `Path`, which is not the
+;; domain's.
 ;;
-;; So it goes to the knower that nothing reaches THROUGH: everything taking one of these already
-;; depends on this module for its paths, so the edges ownership adds point the way they already
-;; pointed. The alternative is a leaf module that mints all three and depends only on the clock,
-;; which everything else depends on — the shape `platform-project` already uses for
-;; `ProjectName`, and a bigger move. This is revisitable, and the trade to weigh when revisiting
-;; is that centralising the layout is what lets it MOVE (no caller anywhere builds a path, and a
-;; test redirects a whole run by redefining one root) while centralising it puts each record's
-;; layout knowledge outside that record.
-;;
-;; They earn their place in the model by appearing in signatures. `[:=> [:catn
-;; [:project ProjectName] [:ws-id WorkstreamId]] Path]` says what a path function is for;
-;; `[:cat :keyword :string]` says it takes a keyword and a string, which every function in the
-;; file also does.
-
-(Kind WorkstreamId
-  "A workstream's identity — `ws-<date>-<hash>`, minted once and never derived from anything that
-   can change."
-  :string)
+;; RunId stays a Kind, and here: the Factory dropped Run as a core entity (ws-20261205-0d3cbd),
+;; so it is no word of the vocabulary, but the directories under `runs/` that a review loop and a
+;; legacy fire still write are named by it.
 
 (Kind RunId
   "One execution of a trigger against a workstream. The directory under `runs/` is named by it."
-  :string)
-
-(Kind SessionName
-  "A work-episode's name within its workstream, unique per workstream rather than globally."
   :string)
 
 (Module record-state
@@ -58,9 +36,9 @@
    one of them but that no caller anywhere builds a path itself — which is what lets the whole
    layout move, and what lets a test point a run at a temp directory by redefining one root.
 
-   It also owns the three identifiers the layout is addressed by, for the reason set out above
-   them: not because it mints them, but because it is the knower nothing else reaches through."
-  {:child [Path WorkstreamId RunId SessionName]}
+   It also owns RunId, the legacy identifier the `runs/` layout is addressed by, for the reason
+   set out above it."
+  {:child [Path RunId]}
   (Operation nido-root
     "The nido home. Every other path here is derived from it, which is what makes a whole coordinator relocatable by moving one directory."
     {:signature [:=> [:catn ] Path]})
@@ -125,20 +103,20 @@
     {:signature [:=> [:catn [:run-id RunId]] Path]})
   (Operation triggers-path
     "A project's trigger configuration."
-    {:signature [:=> [:catn [:project ProjectName]] Path]})
+    {:signature [:=> [:catn [:project :project/id]] Path]})
   (Operation workstreams-dir
     "Where a project's workstreams live."
-    {:signature [:=> [:catn [:project ProjectName]] Path]})
+    {:signature [:=> [:catn [:project :project/id]] Path]})
   (Operation pre-unification-dir
     "Where a project's records lived before the workstream unification. Read-only; kept so an old record stays findable."
-    {:signature [:=> [:catn [:project ProjectName]] Path]})
+    {:signature [:=> [:catn [:project :project/id]] Path]})
   (Operation workstream-dir
     "One workstream's directory."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Path]})
   (Operation append-lock-path
     "The lock serialising appends to ONE workstream — per workstream, so two unrelated ones never
      queue behind each other."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Path]
      :delegates [workstream-dir]})
   (Operation session-events-path
     "One Claude Code session's event log, keyed by its claude session id."

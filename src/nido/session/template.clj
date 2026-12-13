@@ -159,7 +159,7 @@
                                   "the old template is kept as the rollback "
                                   "snapshot.")})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   rollback!
   "Restore the template a killed refresh left half-built from its pre-refresh
    snapshot. No-op when there is no snapshot. Refuses while the template is
@@ -185,7 +185,7 @@
 ;; init
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:* :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:* :any]] :any]}
   init!
   "Create a fresh template cluster from scratch: initdb, start, apply
    extensions/schema, stop. Idempotent: if the template already exists, does
@@ -243,7 +243,7 @@
 ;; refresh
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   refresh!
   "Start the template cluster and run project-declared :refresh-steps against
    it (e.g. :db/get-dump then :db/restore). Stops the cluster cleanly at the
@@ -301,7 +301,7 @@
 ;; status / destroy
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   status
   "Print template status for a project."
   [project-name]
@@ -322,7 +322,7 @@
       (when-let [t (:initialized-at meta)] (println "  initialized-at:" t))
       (when-let [t (:last-refresh-at meta)] (println "  last-refresh-at:" t)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   stop!
   "Stop the template cluster if running. No-op when not initialized or already
    stopped. Handles a stale postmaster.pid (e.g. left over from an aborted
@@ -340,7 +340,7 @@
       (do (pg/pg-ctl-stop! data-dir)
           (core/log-step (str "Template stopped at " data-dir))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   destroy!
   "Stop (if running) and delete the template cluster entirely."
   [project-name]

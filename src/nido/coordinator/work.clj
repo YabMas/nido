@@ -805,7 +805,7 @@
                     (fn [_] (par-mapv #(with-status project %)
                                       (wsv/workstream-rows project)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   list-workstreams
   "All of a project's workstreams as enriched rows on the single spine.
 
@@ -851,7 +851,7 @@
          (sort-by :ws-id)
          vec)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any [:? :any]] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any [:? :any]] [:vector :map]]}
   winding-down
   "Workstreams of `project` that are FINISHED and still holding ≥1 live session —
    resources you're paying for on work that is over. Never gates (:needs-you
@@ -901,7 +901,7 @@
                             :needs-you false}))))))
            vec))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:? :any]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:? :any]] :map]}
   grouped
   "Workstreams grouped along the single spine for the board:
    {:triage {:in-flight [..] :queued [..]} :ready [..] :in-progress [..]}.
@@ -919,7 +919,7 @@
               ;; without nido ever writing :closed (see winding-down).
               :winding-down (winding-down project live-names rows))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   board-stamp
   "A value that changes whenever what `grouped` answers for `project` may have changed, cheap
    enough to take on every board tick — so a board can skip a rebuild while it is equal: the held
@@ -1080,7 +1080,7 @@
          {:project pname :ws-id ws-id :address address :title title :state :working
           :started-at started-at})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   proposals
   "Every proposal this project's review-loop analyses have made, newest analysis
    first, each with whatever was decided about it and whatever became of it.
@@ -1219,7 +1219,7 @@
            :title    (first-heading text)
            :markdown text})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   latest-report
   "The workstream's most recent record of its work as a `:format`-tagged gate report,
    or nil. Resolves the active ledger (the workstream's own event store), reads
@@ -1268,7 +1268,7 @@
   [project ws-id]
   (answered-report project ws-id (latest-report project ws-id) (pipeline/of project ws-id)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   environment
   "The workstream's single current environment: the session of its last open unit the core has
    ready (`cws/sessions`), or nil when no open unit's session is up yet. Callers use (:name env)
@@ -1278,7 +1278,7 @@
        (filter #(and (:open? %) (= :ready (:status %))))
        last))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   holds
   "The three records that CURRENTLY hold — what this workstream is for, what it
    found, and what it committed to — each with how many revisions it took to get
@@ -1492,7 +1492,7 @@
          :tally       {:passed (count (filter #(= :pass (:outcome %)) steps))
                        :of     (count steps)}}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:? [:maybe :map]]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:? [:maybe :map]]] :map]}
   workstream-qa
   "Workstream `ws-id`'s QA as the surfaces read it: {:reading :plan :report} — its QA reading
    (`reading` when the caller already holds one, else `pipeline/qa`'s), the plan record that reading
@@ -1577,7 +1577,7 @@
       (and (= :current state) (not needs) live? (not marked?)) (assoc :now :running)
       doing                                             (assoc :doing doing))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:? :any]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:? :any]] :map]}
   workstream
   "Full detail for one workstream: origin, spine stage, label, a light ledger
    facet, a newest-first entry INDEX, the report of the entry `selected-seq` names
@@ -1713,7 +1713,7 @@
         :sessions     (mapv session-facet sessions)}))))
 
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
   replyable?
   "Whether a :reply has someone to reach on the workstream: an ask the core holds open for the
    person. What every surface offering Reply reads."
@@ -2224,7 +2224,7 @@
   ([project only] (:gates (asking-reading project only))))
 
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :Gate]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :Gate]]}
   gates
   "A project's gates: workstreams that owe a person a move now (needs-you), each hydrated
    with its report, its follow-actions and the question it asks. A PAUSED workstream is
@@ -2284,7 +2284,7 @@
       (some-> (record-gate project ws-id row)
               (#(when (and (nil? (:core-ask %)) (not (get-in % [:status :stalled]))) %)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :Gate]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :Gate]]}
   gate
   "Full gate detail for one workstream, answered afresh on each call: the core's ask for it, else
    its stall, both read from its project's states as the core holds them now (`asking-gates`,
@@ -2733,7 +2733,7 @@
   []
   (some? @model))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :boolean]}
   held?
   "Whether this process holds `project`'s rows yet. False until their first build has
    finished — a full read when no usable snapshot seeds it, as after every upgrade, which
@@ -2742,7 +2742,7 @@
   [project]
   (some? (held-value project)))
 
-(defn ^{:malli/schema [:=> [:cat [:? :ProjectName]] :any]}
+(defn ^{:malli/schema [:=> [:cat [:? :project/id]] :any]}
   refresh-list!
   "The list refresh, for `project` or every registered project: what the feed makes after a
    catch-up and the TUI board makes before it renders; no dashboard render makes it. Reaches
@@ -2765,7 +2765,7 @@
          (when-not (= :unreachable (:core (ex-data e))) (throw e))))
      nil)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   refresh-selected!
   "The selection refresh: that workstream's row alone, against its own sessions; every other
    row stays as held. The feed makes one for each workstream a core commit changes, and a
@@ -2906,7 +2906,7 @@
         (let [u (owed-revivals)] (swap! model #(when % (assoc % :casualties u))) u))
     (owed-revivals)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :string]]}
   newest-workstream
   "The id of `project`'s newest minted workstream the core holds — the greatest `ws-<day>-…` id —
    or nil when it holds none. Throws when the core is unreachable."
@@ -2961,7 +2961,7 @@
       (get projects (keyword (name project)))
       (get projects (name project))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] :keyword]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] :keyword]}
   default-target
   "Default target stage for a `new`/`promote` gesture in `project`. `action` is
    :promote or :new. A value configured under the project's :workstream-defaults
@@ -2977,7 +2977,7 @@
 
 (declare drain-act!)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword] :any]}
   set-stage!
   "Move a workstream to `target` stage — the single mutation behind the
    new/promote/done surface verbs. A workstream-less ws-id is a no-op: {:decision
@@ -3012,7 +3012,7 @@
           {:decision :advanced}))
     {:decision :no-workstream}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   dismiss!
   "Take a workstream off the triage radar: settle it :dismissed — which frees its trigger's
    in-flight slot, removes it from the queue and is what makes its ticket read :dismissed, so
@@ -3028,7 +3028,7 @@
       {:decision :dismissed})
     {:decision :no-workstream}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   restore!
   "Undo a dismiss: reopen the workstream, by a person. The reopen is what returns its ticket to
    triage — nothing recorded before the dismissal counts toward the ticket's status any more
@@ -3279,7 +3279,7 @@
         {:decision :fanned-out :tickets results}))
     {:decision :error :error :no-slack-ref}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   conclude!
   "Carry the workstream's concluded Slack proposal out before anyone accepts it. A :doubt is
    put to the owner as a thread reply mentioning them, and nothing is filed. A :product is
@@ -3556,7 +3556,7 @@
           outcome)))
     {:decision :applied}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:? :map]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:? :map]] :any]}
   apply!
   "ACCEPT a triage verdict — execute it, then record that a human accepted it.
    Resumes nobody: the verdict is already written and nido is what carries it out.
@@ -3591,7 +3591,7 @@
   ([project ws-id {:keys [at-seq answers]}]
    (accept! project ws-id at-seq answers true)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string]] :map]}
   advance-phase!
   "Assert a phased workstream's gate with `evidence` and open its next phase.
    Returns {:decision :phase-opened :opened <claim> :phase n :of m}, or
@@ -3722,7 +3722,7 @@
         (cws/read-ws project (:id w)))
     w))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:? [:maybe :map]]] :Workstream]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map [:? [:maybe :map]]] :Workstream]}
   ensure-workstream!
   "The workstream an arrival's `payload` is for: the one its ref already names, or a new one
    stamped with the payload's facets, born running nido's recipe. A payload naming no ref is
@@ -3901,7 +3901,7 @@
 
 (def ^:private busy-turn #{:running :asked :resolved})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   reaction-reading
   "How the reaction at `target` stands in the core — {:kind :unit :ws-id :unit :turn} or {:kind
    :run :run-id :turn} — as {:idle? :outcome :owner-closed?}. Idle when no turn of it runs and no
@@ -3983,7 +3983,7 @@
                 (if (wcore/admitted? (wcore/committed! (wcore/act! project (:ws-id t) (fire-unit routed (:unit t) goal) {:key k})))
                   :opened :refused)))})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:set :int]] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map [:set :int]] :boolean]}
   triage-settled?
   "Whether a bug-report triage reaction to `payload` is settled, over the ticket's workstream with
    the entries the retry rule caused (`caused`) left out: a standing verdict holds, or the
@@ -4028,7 +4028,7 @@
         (pen! (:id w))
         (cws/read-ws project (:id w))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :int :int] [:vector :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :int :int] [:vector :string]]}
   expire-stale!
   "Drop every penned workstream of `project` still at :incoming and older than `max-age-ms` at
    `now-ms`, in the core where it holds it open and then in its work records — one the core
@@ -4100,7 +4100,7 @@
     (when-let [t (triggers/find-by-name (triggers/load-for-project project) trigger)]
       {:project project :trigger t :payload payload})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
   core-open?
   "Whether the core holds workstream `ws-id` open: it has heard of it — created it, or opened a
    unit on it — and has neither closed nor discarded it. A workstream queued at intake, no unit
@@ -4109,14 +4109,14 @@
   (let [s (wcore/state project ws-id)]
     (boolean (and (or (:identity s) (seq (:units s))) (not (:closed? s)) (not (:discarded? s))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :boolean]}
   core-landing?
   "Whether the core holds workstream `ws-id`'s :merge grant — the person's Land, which a merge
    spends — so its landing is under way."
   [project ws-id]
   (contains? (:grants (wcore/state project ws-id)) :merge))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :string] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string] :boolean]}
   core-merged!
   "Tell the core that what `ws-id`'s open units built has landed — `landing` names the landing, so
    a retry is answered rather than repeated — and close it. Whether it is closed. Inside a bound
@@ -4162,7 +4162,7 @@
                       (when (= :landing-refused (:at (pipeline/of p ws-id)))
                         (append! {:kind :landing} (pr-str {:format :landing :step :renewed})))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:? :any]] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:? :any]] [:maybe :map]]}
   core-resolve!
   "Do what gate action `action-id` asks of the core, as the person's keyed command; nil when the
    action is not one the core answers. An answer acts on the ask the click names (`click-ask`) —
@@ -4269,7 +4269,7 @@
 
       :else nil)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string] [:maybe [:sequential :keyword]]
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string] [:maybe [:sequential :keyword]]
                            [:? [:maybe [:sequential :string]]]]
                      :map]}
   person-says!
@@ -4404,7 +4404,7 @@
                                   "and land again, as the recipe says.")}
               {:key (str "renewed/" (name p) "/" ws-id "/" n)}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   renewal-wakes!
   "Post again the notice of each Try again whose post committed nothing after its :renewed did:
    for every open workstream of `project` placed at a refused landing (`pipeline/of`) whose newest
@@ -4474,7 +4474,7 @@
         (notice! n)
         {:decision :option-stale}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any [:? :any]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:? :any]] :map]}
   resolve-gate!
   "Apply a gate follow-action, dispatching on `action-id`. A workstream-less ws-id is a no-op —
    {:decision :no-workstream}.
@@ -4555,7 +4555,7 @@
        :dismiss      (dismiss! project ws-id)
        (throw (ex-info "Unknown gate action" {:action-id action-id :ws-id ws-id}))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:? [:map [:brief {:optional true} [:maybe :string]]
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:? [:map [:brief {:optional true} [:maybe :string]]
                                                                    [:unit {:optional true} :string]]]] :map]}
   activate!
   "Hand `ws-id` to the core for a person: their :activated entry on its ledger — the grant every
@@ -4585,7 +4585,7 @@
                       {:ws-id ws-id :outcome @o})))
     {:ws-id ws-id :already? @already?}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :SessionName :string] :WorkstreamId]}
+(defn ^{:malli/schema [:=> [:cat :project/id :session/name :string] :workstream/id]}
   start-goal!
   "Start work on a goal: a workstream minted for it, handed to the core with `brief` as its unit's
    first turn, in a session named `session` that the core provisions. The way an exploration
@@ -4606,7 +4606,7 @@
     {:at (:at p) :note (:note (cws/entry-at-seq project ws-id (:seq p)))}
     (when (get-in row [:status :paused]) {})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string]] :map]}
   pause!
   "Pause `ws-id` for a person — their choice not to push it forward for now. Both records of it
    are written together: the ledger's :paused, with `note`, which the pane and the pipeline read,
@@ -4619,7 +4619,7 @@
                   (wcore/act! project ws-id {:command :hold-unit :unit (:id u)}))))
   {:ws-id ws-id})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   resume!
   "Lift the person's pause on `ws-id`, whichever record carries it: a standing ledger :paused
    answered with :resumed — including one written before the core held anything — and each held
@@ -4632,7 +4632,7 @@
                    (wcore/act! project ws-id {:command :release-unit :unit (:id u)}))))
   {:ws-id ws-id})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :string]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :string]] :map]}
   deactivate!
   "Take nido's recipe off `ws-id` for a person: their :deactivated entry on its ledger — so its
    designs stop gating its landing and nothing is owed on it — and each open unit held by their
@@ -4651,7 +4651,7 @@
 
 
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :SessionName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :session/name :map] :any]}
   start!
   "Bring a person's own session `session-name` up: no workstream's, and recorded as no work — a
    workstream's session is the core's to provision. Heavy and slow: surfaces wrap it in their own
@@ -4661,7 +4661,7 @@
   (lifecycle/up! session-name (assoc opts :project (name project))))
 
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   open-target
   "Where `open` lands for a workstream: the session of an open unit the core has ready, else of
    any unit it has ready, else nil — the latest unit first. Returns {:project :session}."
@@ -4673,7 +4673,7 @@
 
 
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName [:? :any]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:? :any]] :any]}
   facet-dimensions
   "Ordered facet keys (kebab keywords) for `source` in `project`. :notion and :all
    resolve to the configured Notion dimensions (today the only configured source);
@@ -4717,7 +4717,7 @@
           (coll? v) (seq v)
           :else [v])))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] :any]}
   facet-values
   "Ordered distinct values present for facet `k` across the project's non-done
    workstreams, with :unclassified appended when any such row lacks a value."
@@ -4744,7 +4744,7 @@
              (boolean (some #(= v %) vals))))))
    facet-filter))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   live-session-names
   "Set of session names for `project` that are up, as the core knows it: the members of the
    project's Sessions `domain/session-members-up` reads as up — a member that runs no service while
@@ -4813,7 +4813,7 @@
                         [#{} []])
                 second))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   bring-down!
   "Down every live session of a workstream — the winding-down band's one action.
    Synchronous and slow (lifecycle/down! per session); callers own async + UI
@@ -4827,7 +4827,7 @@
       (lifecycle/down! n {:project (name project)}))
     {:downed names}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :Path] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :Path] [:vector :map]]}
   machine-rows
   "Machine facts for every worktree of one project: registry entry, liveness as the core knows it
    (`live-session-names`),
@@ -4863,7 +4863,7 @@
                      :repl-rss repl-rss :pg-rss pg-rss :heap-max heap-max})))
            (sort-by :name)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] :map]}
   machine-facts
   "Machine facts for `names` (sessions of `project`), keyed by session name.
    The workstream pane's per-session ports/RSS/heap column feed."
@@ -4889,7 +4889,7 @@
 (defn- improvement-journal [project]
   (records/journal project proposal/journal-name))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
   decide-proposal!
   "Record a human decision about one proposal, held by `holder` (`<holder>/<seq>.<obs>` its
    address). Returns {:decision :recorded} or {:decision :stale :latest <n>} when the improvement
@@ -4917,7 +4917,7 @@
                   (not (str/blank? (str note))) (assoc :note note))
         :then {:decision :recorded :seq (inc (count rs))}}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
   record-landing!
   "Record that an approved proposal is now carried by `rev`. Returns
    {:landed :recorded :seq <seq>}.
@@ -4965,7 +4965,7 @@
    once, into the vocabulary that replaced it. No reader sniffs prose."
   ["implemented" "already closed" "CORRECTION" "no change proposed"])
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :map]}
   backfill-landings!
   "Discharge every approval whose note already says what became of it. Returns
    {:landed <n> :skipped <n>}.
@@ -5073,7 +5073,7 @@
    them — which is no stage. What a surface checks a row key it was handed against."
   (conj arc-stages :land))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :NotionToken] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :NotionToken] :map]}
   pickup!
   "Resolve a pasted Notion URL / page-id / BR-#### and start its ticket: its workstream
    activated, its impl session brought up."
@@ -5091,7 +5091,7 @@
    neither side should hardcode the answer."
   :start-intent)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :map]}
   start-intent!
   "Start work from a description: enqueue it at the project's `:start-intent` leg. The daemon
    resolves the envelope into a ref-less workstream and a session holding the text as its first
@@ -5122,7 +5122,7 @@
                                             :trigger start-intent-trigger}
                                   :payload {:description text}})})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   file-findings!
   "File a staging findings round on a shipped workstream. `opts` = {:items […] :staging-ref?
    :note? :session?}. Appends the event, seeds the tracker, reopens to :in-progress, and — for a
@@ -5141,7 +5141,7 @@
   [unit-of-work-key]
   (get-in (core-client/value! (core-client/state unit-of-work-key) :state) [:unit-of-work :payload]))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
   record-plan!
   "Record one day's plan as what plan run `unit-of-work-key` did, or refuse it. Returns
    {:plan :recorded :seq <seq>} or {:plan :refused :defect <map>}.
@@ -5164,7 +5164,7 @@
        :seq (records/append-to-run! unit-of-work-key {:kind :improvement-plan :date date
                                              :frontier frontier :claims (vec claims)})})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
   reserve-claim!
   "Fix the veto deadline of the claim claim run `unit-of-work-key` carries, or refuse it. Returns
    {:reserved :recorded} or {:reserved :vetoed :declined [<address> ...]}.
@@ -5210,7 +5210,7 @@
 
 (declare discharge-claim*)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
   discharge-claim!
   "Push `rev` for the claim claim run `unit-of-work-key` carries and record what it carried, or refuse.
    Returns {:discharged :recorded :addresses [...]}, {:discharged :unreserved} or
@@ -5303,7 +5303,7 @@
   (let [w (cws/read-ws project ws-id)]
     (cons ws-id (when (and w (rdrain/drain? w)) (map :ws-id (rdrain/slices w))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   drain
   "One drain as its page shows it: view-drains' value with what runs on the drain and on each of
    its slices, composed from view-activity's reading of each row as the board composes it — and
@@ -5332,7 +5332,7 @@
                          [{:project pname :unreadable (or (ex-message t) (str (class t)))}])))))
                (project/list-projects))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   drain-census!
   "The person's take of a drain's census now: source-drain's take-census! started off the
    request, at most one at a time per drain in this process. Answers {:started true}, or
@@ -5435,7 +5435,7 @@
   [fire]
   (drain-lane/handle-fire! drain-core fire))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   drain-wakes!
   "The intake host's drain pass: wake each open drain's coordinator for each event it has not been
    woken for, then carry out nido's acts on each autonomous drain (`lane-drain/advance!`) — a
@@ -5445,13 +5445,13 @@
   (let [woken (drain-lane/wakes! project drain-core)]
     (into woken (drain-lane/advance! project drain-core))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   drain-land!
   "The person landing slice `slice-id` (`lane-drain/land!`)."
   [project slice-id]
   (drain-lane/land! drain-core project slice-id))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword [:maybe :string]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword [:maybe :string]] :map]}
   drain-act!
   "Carry out one of the person's acts on drain `ws-id` — from the drains page, the drain verbs, or a
    drain marked done: :approve the recipe proposal whose seq is `arg`, :reject the proposal `arg`
@@ -5523,7 +5523,7 @@
       (catch clojure.lang.ExceptionInfo e
         {:refused (ex-message e)}))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :keyword [:maybe :string]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :keyword [:maybe :string]] :map]}
   establish-act!
   "Carry out one of the person's acts on Establish workstream `ws-id` — from the Establish tab or
    the establish verbs: :confirm the pending proposal whose seq is `arg`, or :reject the proposal

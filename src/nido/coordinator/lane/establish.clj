@@ -121,7 +121,7 @@
 
 ;; ── briefs ──────────────────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] :string]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :string]}
   session-brief
   "What an Establish session is told when it starts: the Establish guideline, which names the verb
    it proposes its outcome through, and the candidate pattern."
@@ -151,7 +151,7 @@
                                  (filter #(= :merged (:kind %)) (:entries w))))
     true (into (get-in outcome [:leverages :commits]))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :string]]}
   conclusion-text
   "An established workstream's conclusion as a drain's coordinator is told it — the pattern, the
    edge cases, the leveraged commits and the census counter — or nil for a workstream concluded
@@ -182,7 +182,7 @@
       :else {::invalid (str "not an Establish outcome: "
                             (pr-str (me/humanize (m/explain report/EstablishOutcome v))))})))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :EstablishActed]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :EstablishActed]}
   propose!
   "The session proposing its outcome, parsed here into an EstablishOutcome — refused :invalid
    otherwise. Refused (a throw, :not-the-session) from any session but the workstream's own."
@@ -196,7 +196,7 @@
 
 ;; ── the person's acts ───────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :map :ProjectName [:string {:min 1}]] :WorkstreamId]}
+(defn ^{:malli/schema [:=> [:cat :map :project/id [:string {:min 1}]] :workstream/id]}
   start!
   "Start an Establish workstream on a candidate pattern: its :establish birth, then its unit
    opened in the core, activated, with session-brief as its first turn. Answers its ws-id. An open
@@ -237,7 +237,7 @@
   (when-not (ws/closure (ws/read-ws project ws-id))
     (ws/close! project ws-id :done nil :person)))
 
-(defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId [:int {:min 1}]] :EstablishActed]}
+(defn ^{:malli/schema [:=> [:cat :map :project/id :workstream/id [:int {:min 1}]] :EstablishActed]}
   confirm!
   "The person confirming the pending proposal, decided under the workstream's append lock — so no
    rejection lands between the decision and the conclusion: refused (:not-on-main) for an
@@ -264,7 +264,7 @@
         (when (:seq r) (close-on-ledger! project ws-id))
         r))))
 
-(defn ^{:malli/schema [:=> [:cat :map :ProjectName :WorkstreamId [:int {:min 1}] [:string {:min 1}]]
+(defn ^{:malli/schema [:=> [:cat :map :project/id :workstream/id [:int {:min 1}] [:string {:min 1}]]
                        :EstablishActed]}
   reject!
   "The person rejecting the pending proposal with their reason, which the workstream's conductor

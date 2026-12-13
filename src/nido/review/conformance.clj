@@ -51,7 +51,7 @@
    would not give. The same tree that timed out beside a round's reviewers decides alone."
   2)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :Path] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :Path] :map]}
   reading
   "What the declared design says of `worktree`, for one round: `:findings`, one per broken LAW
    rather than one per offending row, `:undecided`, the checker's error when it could not

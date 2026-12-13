@@ -3,7 +3,6 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.workstream :as workstream]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module lane-github-issue-intake
@@ -16,5 +15,5 @@
      assigned issue gets its :ready workstream; an applied unassigned one is deleted while it is
      still unpromoted — read past its conductor's record. A repeat of the event is dispatch's
      guard ([applied-once-per-identity])."
-    {:signature [:=> [:catn [:project ProjectName] [:issue :map]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:issue :map]] :any]
      :delegates [workstream/find-by-ref workstream/create! workstream/delete!]}))

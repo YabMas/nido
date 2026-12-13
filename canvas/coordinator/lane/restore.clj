@@ -2,7 +2,6 @@
   "Self-spec: `nido.coordinator.lane.restore` — bringing back what a failed session start stopped."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.platform.project :refer [ProjectName]]
             [canvas.platform.phonehome :as phonehome]
             [canvas.coordinator.source.start-failures :as start-failures]
             [canvas.coordinator.record.workstream :as workstream]
@@ -32,7 +31,7 @@
      the clutch runs, and record one :session-restored on the run saying what happened to each.
      Refuses for a run that is not a recovery, or has recorded no :session-diagnosis, or whose
      cause's owed failures are all held."
-    {:signature [:=> [:catn [:project ProjectName] [:run-key :string]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:run-key :string]] :map]
      :delegates [continuation workstream/of-session]})
   (Operation recovery-run-key
     "The core key of the run the calling turn runs in, or nothing — never a run a caller names, so
@@ -64,4 +63,4 @@
     "Record a person's dismissal of a recovery run in the project's recovery journal, settling every
      failure it named without restoring it. Refuses for a run that is no recovery, one still queued
      or running, and one already settled — so two dismissals of one run record one."
-    {:signature [:=> [:catn [:project ProjectName] [:run-id :string] [:note [:maybe :string]]] :map]}))
+    {:signature [:=> [:catn [:project :project/id] [:run-id :string] [:note [:maybe :string]]] :map]}))

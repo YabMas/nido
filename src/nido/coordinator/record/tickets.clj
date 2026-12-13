@@ -16,7 +16,7 @@
    [nido.coordinator.report :as report]
    [nido.platform.io :as io]))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] :Path]}
   ticket-dir [project br-id]
   (str (fs/path (cstate/nido-root) "projects" (name project) "tickets" br-id)))
 
@@ -30,7 +30,7 @@
   [br-id]
   (or (nil? br-id) (str/blank? br-id)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] [:maybe :Ticket]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] [:maybe :Ticket]]}
   read-meta
   "Read a ticket's meta.edn, or nil if absent. Nil-safe for a nil/blank br-id
    (e.g. a triage run whose event-payload predates the :id field): such a run
@@ -39,7 +39,7 @@
   (when-not (blank-br? br-id)
     (io/read-edn (meta-path project br-id))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :TicketId]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :TicketId]]}
   list-ids
   "Vector of ticket ids (dir names, e.g. BR-####) under a project's tickets
    dir; [] if the dir is absent."
@@ -49,7 +49,7 @@
       (->> (fs/list-dir d) (filter fs/directory?) (mapv #(str (fs/file-name %))))
       [])))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId :Ticket] [:maybe :Ticket]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId :Ticket] [:maybe :Ticket]]}
   write-meta!
   "Persist a ticket's meta.edn wholesale. No-op (returns nil) for a nil/blank
    br-id — a run with no ticket has nothing to write.
@@ -67,7 +67,7 @@
    out of every write so a record written before carries them no further."
   #{:status :disposition :triaged-at})
 
-(defn- ^{:malli/schema [:=> [:cat :ProjectName :TicketId [:=> [:cat :any] :any]]
+(defn- ^{:malli/schema [:=> [:cat :project/id :TicketId [:=> [:cat :any] :any]]
                        [:maybe :Ticket]]}
   update-meta!
   "Read a ticket's meta, apply `f` to it (nil when there is no record yet), and
@@ -103,7 +103,7 @@
    being worked past its triage."
   #{:ticket :issue :triage :triage-accepted :proposed-ticket :proposed-tickets :note})
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :any] [:maybe :keyword]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :any] [:maybe :keyword]]}
   status-of
   "Where triage of the ticket whose workstream is `w` stands, read off that workstream's ledger
    and the units the core holds for it — nothing stored says it. The first that holds:
@@ -142,14 +142,14 @@
         (some investigating-skills open)                            :investigating
         v                                                           :awaiting-input))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] [:maybe :keyword]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] [:maybe :keyword]]}
   status
   "`status-of` the workstream carrying `br-id` as a ref, or nil when none does. O(workstreams)."
   [project br-id]
   (when-not (blank-br? br-id)
     (status-of project (cws/find-by-ref-id project br-id))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId :map] :Ticket]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId :map] :Ticket]}
   open!
   "Create (or refresh the descriptive fields of) a ticket record. `base` carries
    {:notion-page-id :url :title :opened-by :notion-last-edited-at}. Idempotent on re-open:
@@ -163,7 +163,7 @@
                          (select-keys base [:notion-page-id :url :title
                                             :opened-by :notion-last-edited-at])))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] :boolean]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] :boolean]}
   held-by-gate?
   "Whether an unaccepted Slack proposal holds the ticket: the newest verdict on the workstream
    carrying it is a :proposed-ticket nobody has accepted, and nothing has moved the ticket past
@@ -177,19 +177,19 @@
        (and (= :proposed-ticket (:kind v)) (not (:accepted? v))
             (contains? #{:investigating :awaiting-input} (status-of project w)))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId :keyword :any] [:maybe :Ticket]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId :keyword :any] [:maybe :Ticket]]}
   mark!
   "Set one field on an EXISTING ticket record; a ticket with no record is left without one."
   [project br-id k v]
   (update-meta! project br-id #(when % (assoc % k v))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId :keyword] [:maybe :Ticket]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId :keyword] [:maybe :Ticket]]}
   unmark!
   "Drop one field from an existing ticket record."
   [project br-id k]
   (update-meta! project br-id #(when % (dissoc % k))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId [:maybe :int]] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :int]] :map]}
   acceptance
   "The :triage-accepted body for an acceptance of the report at `seq-n` on `ws-id` that chose no
    fix: it cites the report and leaves each of its questions open. nil `seq-n` — the ticket
@@ -200,7 +200,7 @@
       seq-n          (assoc :triage-seq seq-n)
       (seq answers)  (assoc :answers answers))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] :any]}
   complete!
   "Terminal completion of a triage verdict: accept the newest verdict on the ticket's workstream
    — a :triage-accepted citing it, or citing nothing when the ledger holds no verdict, so the
@@ -214,7 +214,7 @@
         (cws/append-entry! project (:id w) {:kind :triage-accepted}
                            (pr-str (acceptance project (:id w) (:seq v))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] :any]}
   dismiss!
   "Take a ticket off the triage radar: settle the workstream carrying it :dismissed — minting one
    by its ref when none does, so a never-triaged ticket can be dismissed. The gate then skips it
@@ -226,7 +226,7 @@
       (when-not (= :dismissed (:outcome (cws/closure w)))
         (cws/close! project (:id w) :dismissed nil :person)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] [:maybe :map]]}
   latest-triage-report
   "The latest workstream-ledger entry (workstream resolved by the BR-#### ref)
    parsed as a TriageReport map, or nil when the latest entry isn't EDN
@@ -237,7 +237,7 @@
       (when (= "edn" (:ext e))
         (some-> (cws/entry-text w (:seq e)) edn/read-string)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] :map]}
   gate-decision
   "Decide the coordinator pre-spawn action from the ticket's derived `status`:
      :skip-completed — terminally handled (:triaged | :dismissed)
@@ -253,7 +253,7 @@
      :planning :implementing)        :skip-active
     :spawn))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :TicketId] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :TicketId] :map]}
   promote-decision
   "Decide whether a ticket may be promoted to a planning Run, from its derived
    `status`:

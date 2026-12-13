@@ -96,7 +96,7 @@
     :breaker-count (count (breakers/auto-tripped-triggers))
     :status        (read-edn-safe (cstate/status-path))}))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] [:maybe :keyword]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] [:maybe :keyword]]}
   read-queue-blocker
   "Impure: read the coordinator files and derive what, if anything, blocks a
    queued envelope for `project`/`trigger`. nil means it will run."
@@ -151,7 +151,7 @@
   []
   (breakers/tripped-triggers))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] :any]}
   clear-breaker!
   "Clear one (project, trigger)'s automatic trip — its failure count and the trip
    it caused. A person's pause, and its note, are left as they are: clearing a
@@ -159,7 +159,7 @@
   [project trigger]
   (breakers/record-success! project trigger))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] :any]}
   resume-trigger!
   "Undo a person's pause on one (project, trigger), and any trip with it — the
    explicit act a surface offers only for a trigger a person paused."
@@ -173,7 +173,7 @@
 ;; already one family of "ambient ops levers". Firing an envelope at a trigger is something you
 ;; do to the daemon, not something you do to a workstream.
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:vector :Trigger]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :Trigger]]}
   triggers-for
   "Every trigger configured for `project`. Unfiltered — a caller that wants only the manual ones
    says so, because the TUI's fire picker and the dashboard's fire form disagree about that."
@@ -186,7 +186,7 @@
   [payload]
   (triggers/placeholder-keys payload))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :map [:? :string]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword :map [:? :string]] :any]}
   fire!
   "Queue an envelope at `project`/`trigger` with `payload`.
 
@@ -216,7 +216,7 @@
   (mapv #(assoc % :breaker-open? (boolean (breakers/tripped? (:project %) (:trigger %))))
         (held/awaiting)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword :string] :map]}
   fire-held!
   "A person's Fire on the fire `trigger` of `project` held under `identity`. Refused — writing
    nothing, {:refused why} — on a record that is not :held, while the trigger's breaker is open,
@@ -236,7 +236,7 @@
       {:refused (str "no trigger " (name trigger) " is configured for " (name project) " any more")}
       :else (held/decide! project trigger identity :fire))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword :string] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword :string] :map]}
   discard-held!
   "A person's Discard on the fire `trigger` of `project` held under `identity`: :discarded, never
    dispatched. Refused — writing nothing, {:refused why} — only on a record that is not :held."

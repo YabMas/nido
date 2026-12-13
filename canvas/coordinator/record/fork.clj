@@ -3,16 +3,14 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Lineage
   "Where a child unit came from: the parent workstream, and the design on its ledger the child was
    forked from — with the baseline a fork written before the Design stage also cited. Read off the
    child's `:fork` entry, which is the only place it is written."
-  [:map [:parent WorkstreamId] [:design-seq :int] [:baseline-seq {:optional true} :int]])
+  [:map [:parent :workstream/id] [:design-seq :int] [:baseline-seq {:optional true} :int]])
 
 (Module record-fork
   "A fork is a CHILD WORKSTREAM, never a second unit on the parent's.
@@ -37,5 +35,5 @@
      and its `:fork` entry citing that design. Refuses a parent with no design, a design that does
      not stand and a goal the ledger would not accept; every refusal is decided before the child
      exists. Writes nothing on the parent."
-    {:signature [:=> [:catn [:project ProjectName] [:parent WorkstreamId] [:opts :map]] Workstream]
+    {:signature [:=> [:catn [:project :project/id] [:parent :workstream/id] [:opts :map]] Workstream]
      :delegates [workstream/create! workstream/append-entry!]}))

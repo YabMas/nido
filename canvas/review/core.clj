@@ -5,9 +5,8 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.control :as control]
-            [canvas.coordinator.record.state :refer [Path WorkstreamId]]
+            [canvas.coordinator.record.state :refer [Path]]
             [canvas.design.check :as design]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind Finding
@@ -71,9 +70,9 @@
    nothing owed: `:read-once` is one such reading, recorded so that a later run at identical
    content pairs with it rather than paying for a second fan-out of its own. It grants no skip."
   (Operation path "Where a workstream's review cache lives."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] Path]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Path]})
   (Operation read-cache "A workstream's cache, or an empty one."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map] :delegates [path]})
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map] :delegates [path]})
   (Operation converged? "Whether this exact patch has already converged — the only skip."
     {:signature [:=> [:catn [:cache :map] [:patch-hash :string]] :boolean]})
   (Operation read-quiet?
@@ -95,7 +94,7 @@
     {:signature [:=> [:catn [:cache :map] [:patch-hash :string] [:at :string]] :map]
      :delegates [converged?]})
   (Operation write! "Persist the cache. Best-effort — a lost cache costs time, not correctness."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:cache :map]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:cache :map]] :any]
      :delegates [path]}))
 
 (Module review-digest
@@ -112,7 +111,7 @@
    violation is fixed the way a review finding is rather than through a separate ceremony."
   (Operation reading "The design violations in a worktree, as findings, and the checker's error
     when it could not decide in two attempts — a gap of the round, never a finding."
-    {:signature [:=> [:catn [:project ProjectName] [:worktree Path]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:worktree Path]] :map]
      :delegates [design/check design/design-of]}))
 
 (Module review-provenance

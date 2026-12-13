@@ -34,7 +34,7 @@
   (cond-> p
     (-> p :worktree :target) (update-in [:worktree :target] expand-tilde)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :map]]}
   load-registry [project]
   (let [path (registry-path project)]
     (if (fs/exists? path)
@@ -68,7 +68,7 @@
   (when (some? profile)
     (if (services-provisioned? profile) :heavy :light)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] [:maybe :Profile]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] [:maybe :Profile]]}
   resolve-profile
   "Resolve a profile keyword (e.g. :full, :lite) for a project."
   [project profile-kw]

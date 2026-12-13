@@ -16,7 +16,7 @@
 ;; templates) stays shared per project.
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :string]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :string]}
   keyed-id
   "`<project>--<key>`, a `/` in `key` written `~` so the id is one path segment. The one spelling
    of a key-derived id: a runtime's instance id, and a session's own key. A `%` or `~` already in
@@ -43,13 +43,13 @@
                         (format "_%02X" (bit-and b 0xff)))))
                   (.getBytes (str id) "UTF-8"))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :string]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :string]}
   session-key
   "The key of one session, whatever runtime it is on: what its links are kept under."
   [project-name session-name]
   (keyed-id project-name session-name))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   session-profile-path
   "Where the profile the session `session-name` was brought up with is kept:
    ~/.nido/profiles/<session-key>.edn. Keyed by the session, not the runtime it is on —
@@ -64,31 +64,31 @@
   []
   (str (fs/path (core/nido-home) "state")))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :Path]}
   instance-state-dir
   "Per-instance state directory: ~/.nido/state/<instance-id>/"
   [instance-id]
   (str (fs/path (state-dir) instance-id)))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :Path]}
   session-state-file
   "Session state file: ~/.nido/state/<instance-id>/session.edn"
   [instance-id]
   (str (fs/path (instance-state-dir instance-id) "session.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :Path]}
   log-dir
   "Log directory: ~/.nido/state/<instance-id>/logs/"
   [instance-id]
   (str (fs/path (instance-state-dir instance-id) "logs")))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :any] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :any] :Path]}
   log-file
   "Log file for a named service: ~/.nido/state/<instance-id>/logs/<name>.log"
   [instance-id service-name]
   (str (fs/path (log-dir instance-id) (str (name service-name) ".log"))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :any] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :any] :Path]}
   pid-file
   "Pid of a named process service: ~/.nido/state/<instance-id>/<name>.pid
 
@@ -100,7 +100,7 @@
   [instance-id service-name]
   (str (fs/path (instance-state-dir instance-id) (str (name service-name) ".pid"))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :any] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :any] :Path]}
   front-config-file
   "What the front of an on-demand :process service is told at its start:
    ~/.nido/state/<instance-id>/<name>-front.edn. Its presence is also what keeps the front
@@ -108,7 +108,7 @@
   [instance-id service-name]
   (str (fs/path (instance-state-dir instance-id) (str (name service-name) "-front.edn"))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :any] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :any] :Path]}
   repl-socket-path
   "The filesystem socket an on-demand JVM's nREPL listens on, which only its front and nido's own
    app start reach: ~/.nido/state/<instance-id>/<name>.sock, or a path under the temp dir when that
@@ -120,7 +120,7 @@
       (str (fs/path (System/getProperty "java.io.tmpdir")
                     (str "nido-" (Integer/toHexString (hash p)) ".sock"))))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] [:vector :Path]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] [:vector :Path]]}
   pid-files
   "Every pid file an instance holds, whatever service wrote it; [] when it has
    none or no state dir. One left after its session was stopped names a process
@@ -131,7 +131,7 @@
       (mapv str (fs/glob dir "*.pid"))
       [])))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :Path]}
   pg-data-dir
   "PostgreSQL data directory: ~/.nido/state/<instance-id>/pg-data/"
   [instance-id]
@@ -152,7 +152,7 @@
   [project-name session-name]
   (str project-name "--" (fs/file-name (fs/path session-name))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] [:maybe :any]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] [:maybe :any]]}
   read-session-profile
   "The profile the session `session-name` was brought up with, or nil. A session brought up
    before profiles were kept by session has its profile in the state directory of the runtime it
@@ -176,7 +176,7 @@
   []
   (str (fs/path (core/nido-home) "sessions")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string] :Path]}
   session-home-dir
   "~/.nido/sessions/<project>/<session>/"
   [project-name session-name]
@@ -192,13 +192,13 @@
   []
   (str (fs/path (core/nido-home) "templates")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   project-template-dir
   "Per-project template directory: ~/.nido/templates/<project-name>/"
   [project-name]
   (str (fs/path (templates-dir) project-name)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   template-pg-data-dir
   "Template PostgreSQL data directory: ~/.nido/templates/<project-name>/pg-data/"
   [project-name]
@@ -213,23 +213,23 @@
   [data-dir]
   (str data-dir ".refresh-bak"))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   template-meta-file
   "Template metadata file: ~/.nido/templates/<project-name>/template.edn"
   [project-name]
   (str (fs/path (project-template-dir project-name) "template.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   template-log-file
   "Template log file: ~/.nido/templates/<project-name>/pg.log"
   [project-name]
   (str (fs/path (project-template-dir project-name) "pg.log")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :map]]}
   read-template-meta [project-name]
   (io/read-edn (template-meta-file project-name)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   write-template-meta! [project-name data]
   (io/write-edn! (template-meta-file project-name) data))
 
@@ -244,37 +244,37 @@
   []
   (str (fs/path (core/nido-home) "shared")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   project-shared-dir
   "Per-project shared dir: ~/.nido/shared/<project-name>/"
   [project-name]
   (str (fs/path (shared-dir) project-name)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   shared-pg-data-dir
   "Shared cluster PGDATA: ~/.nido/shared/<project-name>/pg-data/"
   [project-name]
   (str (fs/path (project-shared-dir project-name) "pg-data")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   shared-log-file
   "Shared cluster log: ~/.nido/shared/<project-name>/pg.log"
   [project-name]
   (str (fs/path (project-shared-dir project-name) "pg.log")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   shared-meta-file
   "Shared cluster metadata: ~/.nido/shared/<project-name>/shared.edn"
   [project-name]
   (str (fs/path (project-shared-dir project-name) "shared.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   shared-lock-file
   "Lock file guarding shared-cluster creation: ~/.nido/shared/<project-name>/shared.lock"
   [project-name]
   (str (fs/path (project-shared-dir project-name) "shared.lock")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   shared-claims-file
   "Connection claims on the shared cluster, instance-id → claim:
    ~/.nido/shared/<project-name>/claims.edn. Outlives the cluster's destruction: a
@@ -282,11 +282,11 @@
   [project-name]
   (str (fs/path (project-shared-dir project-name) "claims.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :map]]}
   read-shared-meta [project-name]
   (io/read-edn (shared-meta-file project-name)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   write-shared-meta! [project-name data]
   (io/write-edn! (shared-meta-file project-name) data))
 
@@ -296,26 +296,26 @@
 ;; ~/.nido/state/<instance-id>/pg-mode-override.edn and survives down/up.
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :Path]}
   pg-mode-override-file
   "Per-session PG mode override file: ~/.nido/state/<instance-id>/pg-mode-override.edn"
   [instance-id]
   (str (fs/path (instance-state-dir instance-id) "pg-mode-override.edn")))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] [:maybe :map]]}
   read-pg-mode-override
   "Return the override map {:mode <kw>} for a session, or nil if none set."
   [instance-id]
   (let [f (pg-mode-override-file instance-id)]
     (when (fs/exists? f) (io/read-edn f))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :keyword] :any]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :keyword] :any]}
   write-pg-mode-override!
   "Persist {:mode <kw>} as this session's PG mode override."
   [instance-id mode]
   (io/write-edn! (pg-mode-override-file instance-id) {:mode mode}))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :any]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :any]}
   clear-pg-mode-override!
   "Remove a session's PG mode override (if any)."
   [instance-id]
@@ -325,7 +325,7 @@
 ;; Session read/write
 ;; ---------------------------------------------------------------------------
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] [:maybe :map]]}
   read-session [instance-id]
   (io/read-edn (session-state-file instance-id)))
 
@@ -354,7 +354,7 @@
     (when-let [wts (seq (remove clojure.string/blank? (concat prior (keys (members data)))))]
       (io/write-edn! file {:worktrees (vec (sort (distinct wts)))}))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :map] :any]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :map] :any]}
   write-session!
   "Persist an instance's record, and its members' worktrees in a record of their own that
    outlives it."
@@ -366,7 +366,7 @@
       #(do (record-worktrees! instance-id data)
            (io/write-edn! path data)))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId [:=> [:cat [:maybe :map]] [:maybe :map]]] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id [:=> [:cat [:maybe :map]] [:maybe :map]]] [:maybe :map]]}
   update-session!
   "Replace an instance's record with `f` applied to it as it is now — read and written under the
    record's file lock, the one every other writer of it (an on-demand front's) takes, so nothing
@@ -381,7 +381,7 @@
          (io/write-edn! path data)
          data))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :any]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :any]}
   delete-session!
   "Drop an instance's record; its worktree record stays, brought up to date from the record
    first, so a down session's state dir still says whose it is whatever wrote the worktree
@@ -501,7 +501,7 @@
   [project-dir f]
   (update-registry! #(assoc % project-dir (f (get % project-dir)))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId [:=> [:cat :map] :map]] :any]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id [:=> [:cat :map] :map]] :any]}
   update-runtime-entries!
   "Apply `f` to every registry entry of a session on runtime `instance-id`, as one locked write —
    the sessions sharing a runtime each carry its facts in an entry of their own."
@@ -551,7 +551,7 @@
   (str (fs/path (core/nido-home) "casualties")))
 
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] [:vector :Path]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] [:vector :Path]]}
   read-instance-worktrees
   "Every worktree an instance's state dir records a session of: those in its worktree record —
    the single :worktree of one written before it held several, too — and its session record's

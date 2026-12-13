@@ -5,8 +5,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
             [canvas.platform.desk :as desk]
-            [canvas.platform.project :refer [ProjectName]]
-            [canvas.session.state :as sstate :refer [InstanceId]]
+            [canvas.session.state :as sstate :refer []]
             [canvas.session.test-pg :as tpg]
             [fukan.common.typing.malli]))
 
@@ -36,11 +35,11 @@
    platform-admission, held for that start: a bring-up waits for memory measured to fit it."
   {:child [BootHandoff]}
   (Operation resolve-project "The active project: explicit, then cwd, then registry."
-    {:signature [:=> [:catn [:opts :map]] [:maybe ProjectName]]})
+    {:signature [:=> [:catn [:opts :map]] [:maybe :project/id]]})
   (Operation worktrees-dir "Where this project's worktrees live."
-    {:signature [:=> [:catn [:project-name ProjectName] [:project-dir Path]] Path]})
+    {:signature [:=> [:catn [:project-name :project/id] [:project-dir Path]] Path]})
   (Operation worktree-path "A named session's worktree."
-    {:signature [:=> [:catn [:project-name ProjectName] [:project-dir Path] [:name :string]] Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:project-dir Path] [:name :string]] Path]
      :delegates [worktrees-dir]})
   (Operation canonical "An absolute, symlink-resolved path — how two spellings of one worktree
      are recognised as the same worktree."
@@ -63,7 +62,7 @@
     "Run a function holding one runtime's lifecycle lock, the one every verb that starts or stops
      its services takes — for what changes a runtime's services outside a verb: an on-demand
      front starting or stopping its JVM."
-    {:signature [:=> [:catn [:instance-id InstanceId] [:verb :keyword] [:f [:=> [:cat] :any]]] :any]})
+    {:signature [:=> [:catn [:instance-id :session/instance-id] [:verb :keyword] [:f [:=> [:cat] :any]]] :any]})
   (Operation session-coords "A named session's worktree path and instance id."
     {:signature [:=> [:catn [:name :string] [:opts :map]] :map]
      :delegates [resolve-project worktree-path]})

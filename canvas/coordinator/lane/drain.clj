@@ -2,9 +2,7 @@
   "Self-spec: `nido.coordinator.lane.drain` — running a drain."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]))
+            [fukan.common.typing.malli]))
 
 (Module lane-drain
   "A drain's life: how a drain is started, how the coordinator's slice plan is recorded and when a
@@ -34,60 +32,60 @@
    coordinator's or a slice's turn land or close."
   (Operation answer-misfit!
     "The coordinator answering an open misfit."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:misfit-seq :any] [:answer :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:misfit-seq :any] [:answer :any]] :any]})
   (Operation approve!
     "The person approving a recipe proposal. Answers the new version."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:proposal-seq :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:proposal-seq :any]] :any]})
   (Operation clear!
     "The coordinator clearing a slice for landing with the residue it leaves."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:slice-id WorkstreamId] [:residue-items :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:slice-id :workstream/id] [:residue-items :any]] :any]})
   (Operation close!
     "The person closing the drain — or nido's advance! closing an autonomous one: the exit observed — the newest census reads zero and every residue item is covered by a landed slice, or it is refused — then the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no more, then the drain closed done on its ledger, the :exit-observed naming who closed it. Answers the :exit-observed seq."
-    {:signature [:=> [:catn [:core :map] [:project ProjectName] [:drain-id WorkstreamId]] :any]})
+    {:signature [:=> [:catn [:core :map] [:project :project/id] [:drain-id :workstream/id]] :any]})
   (Operation coordinator-brief
     "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its recipe and pending proposals, its census series, its plans, its slices and their positions, its misfits and residue, and its open escalations as record-drain reads them — and, through lane-establish, from the charter's origin workstream: the conclusion of the Establish workstream that established its pattern, where one did; and the levers it pulls, each printed runnable from the core's workstream directory. nido's drain brief verb prints it for a conductor turn on the drain."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id]] :any]})
   (Operation dispose!
     "The coordinator disposing of a residue item again."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:residue-seq :any] [:disposition :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:residue-seq :any] [:disposition :any]] :any]})
   (Operation handle-fire!
     "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with the census failure it reports. A start refused because what it decided from has moved is logged, not thrown: the next poll decides again."
     {:signature [:=> [:catn [:core :map] [:fire :any]] :any]})
   (Operation land!
     "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed (:rests-unlanded) or its newest review under its recipe version has not passed (:not-ready). Then the landing is granted on the slice in the core, whose conductor lands it in the slice's own session, beside its siblings. A slice whose grant the core already holds has it renewed when its landing failed since the grant was given, and is otherwise refused as a landing under way. A slice the coordinator has not cleared is landed as the person's override. Answers {:slice :override? :granted}."
-    {:signature [:=> [:catn [:core :map] [:project ProjectName] [:slice-id WorkstreamId]] :map]})
+    {:signature [:=> [:catn [:core :map] [:project :project/id] [:slice-id :workstream/id]] :map]})
   (Operation misfit!
     "A slice's session recording a site its recipe version does not cover, on its drain. Refused from any session but one of a slice of the drain it names — or, given none, of the drain its session's slice belongs to. Answers {:drain :misfit}."
-    {:signature [:function [:=> [:catn [:project ProjectName] [:arg1 :any]] :any] [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:arg2 :any]] :any]]})
+    {:signature [:function [:=> [:catn [:project :project/id] [:arg1 :any]] :any] [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:arg2 :any]] :any]]})
   (Operation plan!
     "The coordinator planning a slice. Answers the plan's seq."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:plan :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:plan :any]] :any]})
   (Operation propose!
     "The coordinator proposing a recipe, or a change to it. Answers the proposal's seq."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:proposal :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:proposal :any]] :any]})
   (Operation slice-brief!
     "Slice `slice-id`'s brief, composed from its drain's current recipe — steps, ready gates and standing orders verbatim — and the plan it was started from, the slice first moved to that recipe with a :slice-rebased when it ran an older version, so every brief a slice session is given is of the version its ledger records."
-    {:signature [:=> [:catn [:project ProjectName] [:slice-id WorkstreamId]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:slice-id :workstream/id]] :any]})
   (Operation start-drain!
     "The person starting a drain from a pattern established elsewhere: a commit the project holds,
      or an Establish workstream whose concluded outcome is established — any other workstream is
      refused (:not-established). Answers its ws-id."
-    {:signature [:=> [:catn [:project ProjectName] [:charter :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:charter :any]] :any]})
   (Operation wake-pending?
     "Whether drain `drain-id`'s coordinator has not yet heard one of its wakes — its charter, a census, a landing or a failed landing: a wake not posted, or posted and still in its conductor's inbox. While one is pending, no slice of the drain starts."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:core :map]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:core :map]] :any]})
   (Operation wakes!
     "Post to each drain the core holds open the wake for each event its coordinator has not been woken for — a notice to its conductor whose id is the event's key, so each is posted once — and close in the core each drain whose ledger is closed while the core holds it open. Answers what each post and close answered."
-    {:signature [:=> [:catn [:project ProjectName] [:core :map]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]})
   (Operation reject!
     "The person rejecting a recipe proposal with their reason; the drain's coordinator is woken with it. Answers the :recipe-rejected seq."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:proposal-seq :any] [:reason :any]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:proposal-seq :any] [:reason :any]] :any]})
   (Operation set-mode!
     "The person setting drain `drain-id`'s mode — `:autonomous`, an :autonomy-granted citing its current recipe version, or `:supervised`, an :autonomy-revoked — as record-drain refuses them. Answers the entry's seq."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:mode :keyword]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:mode :keyword]] :any]})
   (Operation advance!
     "nido's acts on each of `project`'s open autonomous drains, through `core`: complete the newest landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by making its keyed core writes again under the same keys, then grant the landing of each cleared slice slice-unlandable admits, neither landed nor closed, that holds no grant, renew the failed landing of such a slice — whether nido or the person gave its grant — once no turn of the slice runs, neither path past three grants by nido per slice, and close the drain once its newest census reads zero and every residue item is covered by a landed slice. Nothing on a supervised drain. Answers what each grant and close answered."
-    {:signature [:=> [:catn [:project ProjectName] [:core :map]] :any]})
+    {:signature [:=> [:catn [:project :project/id] [:core :map]] :any]})
   (Operation withdraw!
     "The coordinator withdrawing an open plan."
-    {:signature [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:plan-seq :any] [:why :any]] :any]}))
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:plan-seq :any] [:why :any]] :any]}))

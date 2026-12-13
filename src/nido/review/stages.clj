@@ -2951,7 +2951,7 @@
      (some #(and (contains? person-answers (:kind %)) (> (:seq %) since))
            (try (:entries (ws/read-ws project ws-id)) (catch Exception _ nil))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   last-review
   "The newer of `ws-id`'s last `:review` and last `:review-settled` in its current
    generation — what the last run on this workstream left, whether it finished or
@@ -3106,7 +3106,7 @@
    where the stance says it is amendable, so nido's tests refuse any shipped stance longer than this."
   16000)
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :Path]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   stance-path
   "Where `project`'s stance text lives: its own file if it has one, otherwise the
    common `default.md`.
@@ -3126,7 +3126,7 @@
         own (fs/path dir (str (name project) ".md"))]
     (if (fs/exists? own) own (fs/path dir "default.md"))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :string]]}
   read-stance
   "The project's stance text, from nido's own tree, capped so it can't blow up the
    warden prompt. Read from the source dir rather than cwd: the review runs in the

@@ -7,9 +7,7 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.lane.drive :as pipeline]
             [canvas.coordinator.record.activity :as activity]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.coordinator.work :as work]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module nido-owed
@@ -34,7 +32,7 @@
      does, and whoever holds the claim. The person's stage is a stage rather than a flag because
      the two readers want different halves — a boundary wants to know THAT somebody does, a
      person wants to know WHAT — and nil already answers the first."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]
      :delegates [pipeline/of activity/read-live work/awaiting-human]})
   (Operation owed-line
     "One line saying what is owed, read by a person and by a model alike — which is why it names

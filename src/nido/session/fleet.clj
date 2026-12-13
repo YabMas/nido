@@ -313,7 +313,7 @@
          (sort-by (comp - #(or % 0) :bytes))
          vec)))
 
-(defn ^{:malli/schema [:=> [:cat [:vector :map] [:maybe :ProjectName]] :map]}
+(defn ^{:malli/schema [:=> [:cat [:vector :map] [:maybe :project/id]] :map]}
   totals
   "Fleet arithmetic for a snapshot: what the sessions hold, what the machine
    holds, and the typical cost of one more.

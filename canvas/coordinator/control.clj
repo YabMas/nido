@@ -6,7 +6,6 @@
             [canvas.coordinator.daemon.brakes :as brakes]
             [canvas.coordinator.daemon.lifecycle :as lifecycle]
             [canvas.coordinator.record.triggers :as triggers :refer [Trigger]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Kind DaemonHealth
@@ -47,7 +46,7 @@
      :delegates [daemon-health]})
   (Operation read-queue-blocker
     "Read the daemon's files and derive what, if anything, blocks an envelope for this trigger."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword]] [:maybe :keyword]]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword]] [:maybe :keyword]]
      :delegates [queue-blocker]})
   (Operation coordinator-pid
     "The live coordinator's pid, or nil when no coordinator runs — what a host reading needs to
@@ -72,17 +71,17 @@
   (Operation clear-breaker!
     "Clear one trigger's automatic trip. A person's pause, and its note, stay: clearing a trip is a
      repair, and a pause is a decision only resume-trigger! undoes."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword]] :any]
      :delegates [brakes/record-success!]})
   (Operation resume-trigger!
     "Undo a person's pause on one trigger, and any trip with it — the explicit act a surface offers
      only for a trigger a person paused."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword]] :any]
      :delegates [brakes/enable!]})
   (Operation triggers-for
     "Every trigger a project declares. Unfiltered — the TUI's picker and the dashboard's form
      disagree about which subset they want."
-    {:signature [:=> [:catn [:project ProjectName]] [:vector Trigger]]
+    {:signature [:=> [:catn [:project :project/id]] [:vector Trigger]]
      :delegates [triggers/load-for-project]})
   (Operation trigger-placeholders
     "The fields a fire form has to collect for this trigger."
@@ -97,17 +96,17 @@
     "A person's Fire on one held fire: refused, writing nothing, while its trigger's breaker is
      open, when the trigger is no longer configured, or on a record not :held; else :firing, for
      the intake host to release ([held-fire-decided])."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword] [:identity :string]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword] [:identity :string]] :map]
      :delegates [brakes/decide! brakes/tripped? triggers/load-for-project]})
   (Operation discard-held!
     "A person's Discard on one held fire: :discarded, never dispatched; refused only on a record
      not :held ([held-fire-decided])."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword] [:identity :string]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword] [:identity :string]] :map]
      :delegates [brakes/decide!]})
   (Operation fire!
     "Queue an envelope at a trigger. Takes the three things a caller HAS rather than the envelope
      map four call sites were each building by hand — the queue's wire shape was leaking into
      two surfaces and a review loop. With a key the fire is idempotent: it queues once, and every
      later fire with that key queues nothing and says so."
-    {:signature [:=> [:catn [:project ProjectName] [:trigger :keyword] [:payload :map]
+    {:signature [:=> [:catn [:project :project/id] [:trigger :keyword] [:payload :map]
                           [:key [:? :string]]] :any]}))

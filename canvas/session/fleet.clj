@@ -3,7 +3,6 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.state :refer [Path]]
-            [canvas.platform.project :refer [ProjectName]]
             [canvas.session.state :as sstate]
             [fukan.common.typing.malli]))
 
@@ -39,7 +38,7 @@
     {:signature [:=> [:catn] [:vector :map]]
      :delegates [session-homes agent-last-seen transcripts-available?]})
   (Operation totals "What the fleet holds, and what one more would cost."
-    {:signature [:=> [:catn [:rows [:vector :map]] [:project [:maybe ProjectName]]] :map]
+    {:signature [:=> [:catn [:rows [:vector :map]] [:project [:maybe :project/id]]] :map]
      :delegates [machine-bytes in-use-bytes]})
   (Operation over-budget? "Whether booting one more is projected to cross the budget."
     {:signature [:=> [:catn [:totals :map]] :boolean]})

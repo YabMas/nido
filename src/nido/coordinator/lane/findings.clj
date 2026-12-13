@@ -31,7 +31,7 @@
   [w]
   (some #(#{:notion :github-issue} (:adapter %)) (:external-refs w)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :map] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   file!
   "File a staging findings round on a shipped (settled) workstream. `opts` =
    {:items [{:summary :severity (:id) (:area)} …] :staging-ref? :note? :session?}.
@@ -84,7 +84,7 @@
                (not (published-since-round? w)))
       (ws/close! project ws-id :between-phases (:between-phases round)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :any] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :map]}
   resolve!
   "Mark items of the newest findings round resolved by PR/commit `by`: record the ones still
    open as a :findings-resolved entry; unknown and already-resolved ids are ignored, and a call

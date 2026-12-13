@@ -10,8 +10,7 @@
             [canvas.coordinator.lane.drive :as drive]
             [canvas.coordinator.record.activity :as activity]
             [canvas.coordinator.record.workstream :as workstream]
-            [canvas.coordinator.record.state :refer [Path WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]
+            [canvas.coordinator.record.state :refer [Path]]
             [canvas.review.core :as review]
             [fukan.common.typing.malli]))
 
@@ -32,7 +31,7 @@
      The stage is read off the POSITION rather than off the decision, because the decision carries
      one only on some branches — :waiting-on-a-human has none, and that is exactly where a person
      most needs telling what they owe."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:position :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:position :any]
                             [:decision :map]] [:vector :string]]
      :delegates [workstream/sessions]})
   (Operation amendment-lines
@@ -54,11 +53,11 @@
      says whether the report answers this caller. The join protocol calls that case detached
      because its caller named work a replacement may not be doing — this one named none, so the
      replacement is followed in turn and only a free claim ends the follow."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:holder :any]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:holder :any]] :any]
      :delegates [review/follow! activity/read-live]})
   (Operation attach!
     "Follow what is live, or say what is owed, for the workstream the caller is standing in."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:cwd Path]] :any]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:cwd Path]] :any]
      :delegates [activity/read-live follow-holder! skip-lines]})
   (Operation attach-cmd*
     "Resolve the workstream from where the caller is standing, then attach THERE — the resolved

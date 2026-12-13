@@ -8,9 +8,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.standing :as standing :refer [Standing]]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
-            [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
 (Module lane-reentry
@@ -66,5 +64,5 @@
      :delegates [trail-standing]})
   (Operation of
     "Re-entry for a workstream, reading what it needs."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId]] [:maybe :map]]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]
      :delegates [of* workstream/read-ws standing/governing-design standing/of-design standing/of-baseline]}))

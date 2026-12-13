@@ -246,7 +246,7 @@
                              (:id ref) ") with no resolvable page-id — closed on " id
                              ", but the ticket was NOT nudged."))))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map :map [:? [:maybe :map]]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map :map [:? [:maybe :map]]] :any]}
   on-merged!
   "Consume one pull-request-merged event of `project` — `pr` its payload {:repo :number :url
    :title :merged-at :base}, `cfg` the project's github.edn — reacting to a merge that landed on
@@ -279,7 +279,7 @@
     (when (and id (str/starts-with? id prefix))
       (parse-long (subs id (count prefix))))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string :any] [:sequential :int]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :string :any] [:sequential :int]]}
   landing-prs
   "The pull requests on `repo` whose merge queue the :github source reads for `project`: for every
    open workstream `landing?` reports, at this reading, as landing — holding the person's :merge
@@ -317,7 +317,7 @@
     (or (seq (of (ws/project-records project {:open? true})))
         (of (ws/project-records project)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :map [:? [:maybe :map]]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :map [:? [:maybe :map]]] :any]}
   on-queue-step!
   "Consume one merge-queue-step event of `project` — `step` its payload {:repo :pr :number :step
    \"added\"|\"removed\" :queue-event :at (:reason)} — recording it on the workstream one of whose

@@ -45,7 +45,7 @@
    :session       "nido session"
    :other         "other"})
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :Path]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :Path]}
   links-path
   "Path to a session's links file, under the durable links root."
   [instance-id]
@@ -86,7 +86,7 @@
     (:links data)
     []))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] [:vector :map]]}
   read-links
   "Read the links vector for an instance. Empty vector if the file is
    missing or malformed."
@@ -130,7 +130,7 @@
     (cond-> {:type t :url (normalize-url url)}
       (and title (seq (str title))) (assoc :title (str title)))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :map] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :map] [:vector :map]]}
   add!
   "Append a link, deduping on :url. If a link with the same :url already
    exists, replace it (in place — order preserved). Returns the updated
@@ -153,7 +153,7 @@
                     (assoc current idx link)
                     (conj current link))}))))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId :string] [:vector :map]]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id :string] [:vector :map]]}
   remove-by-url!
   "Drop the first link whose :url equals `url`. Returns the updated
    vector. Throws if no match."
@@ -174,7 +174,7 @@
                              :existing (mapv :url current)})))
           {:links next}))))))
 
-(defn ^{:malli/schema [:=> [:cat :InstanceId] :any]}
+(defn ^{:malli/schema [:=> [:cat :session/instance-id] :any]}
   delete-links!
   "Drop a session's links. Called by `destroy!` — the only verb that ends a
    session's claim on them. Removes the legacy copy too, so a destroy cannot

@@ -7,12 +7,10 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.lane.work :as lanes]
-            [canvas.coordinator.record.state :refer [WorkstreamId SessionName]]
             [canvas.coordinator.record.tickets :as tickets]
             [canvas.coordinator.record.workstream :as workstream]
             [canvas.integration.github :as github]
             [canvas.integration.notion :as notion]
-            [canvas.platform.project :refer [ProjectName]]
             [canvas.session.lifecycle :as lifecycle]
             [fukan.common.typing.malli]))
 
@@ -33,11 +31,11 @@
      that took the person's input. Answers {:decision :started :ws-id}, or, before writing
      anything, one refusal: :no-such-workstream, :closed, or :ticket-unreadable (the ticket's words
      are owed to the ledger and cannot be read)."
-    {:signature [:=> [:catn [:project ProjectName]
-                       [:start [:or [:map [:ws-id WorkstreamId]]
+    {:signature [:=> [:catn [:project :project/id]
+                       [:start [:or [:map [:ws-id :workstream/id]]
                                     [:map [:ref [:map [:adapter [:enum :notion :github-issue]]
                                                       [:id :string]]]]]]]
-                 [:or [:map [:decision [:enum :started]] [:ws-id WorkstreamId]]
+                 [:or [:map [:decision [:enum :started]] [:ws-id :workstream/id]]
                       [:map [:decision [:enum :no-such-workstream :closed :ticket-unreadable]]]]]
      :delegates [workstream/find-or-mint-by-ref! lanes/ensure-ticket-brief! tickets/status-of workstream/advance-stage!
                  notion/retrieve-page notion/update-page-properties! github/view-issue]}))

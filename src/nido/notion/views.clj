@@ -20,7 +20,7 @@
 (defn- registry-path [project]
   (core/project-file project "notion-views.edn"))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id] [:maybe :map]]}
   load-registry [project]
   (let [path (registry-path project)]
     (when-not (fs/exists? path)
@@ -29,7 +29,7 @@
                       {:project project :path path})))
     (io/read-edn path)))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :keyword] [:maybe :NotionView]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :keyword] [:maybe :NotionView]]}
   resolve-view
   "Returns {:database <id> :filter <map>} for the given (project, view-kw).
    Throws on missing registry or unknown view."
@@ -40,7 +40,7 @@
         (throw (ex-info (str "Unknown Notion view " view-kw " for project " project)
                         {:project project :view view-kw :known (keys views)})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   facet-properties
   "The project's configured facet property display-names (the registry's
    :facets), or [] when the registry or key is absent. Unlike load-registry,

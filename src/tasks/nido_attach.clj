@@ -40,7 +40,7 @@
                      (name project) "/" ws-id)]
       (fn [report now] (render/record-frame report now {:title title})))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   follow-holder!
   "Paint the holder's own run until its loop stream ends — for a holder that
    died, once `reconcile` ends it — then answer with what it ended on.
@@ -129,7 +129,7 @@
     :mechanical :conducted
     :not-mechanical))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :any :map] [:vector :string]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :map] [:vector :string]]}
   skip-lines
   "What to tell a person about a position nothing will fire for them.
 
@@ -177,7 +177,7 @@
 
        [(str "nothing to do: " (name skip))]))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId :Path] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :Path] :any]}
   attach!
   "Follow what is live, or say what is owed and who runs it. Nothing is run here: a stage the
    machine runs is the workstream's conductor's, in the core, and following comes first so a live

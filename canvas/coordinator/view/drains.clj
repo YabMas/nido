@@ -3,15 +3,13 @@
   (:require [fukan.common.vocab.code.kind :refer [Kind]]
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [fukan.common.typing.malli]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
-            [canvas.platform.project :refer [ProjectName]]))
+            [fukan.common.typing.malli]))
 
 (Kind Observed
   "What runs on a drain and on each of its slices, keyed by ws-id: for each, the Activity
    view-activity's of answered over that workstream's observation in the work plane, trusted as
    given. A workstream absent from it has nothing running."
-  [:map-of WorkstreamId [:map [:engagement :keyword]]])
+  [:map-of :workstream/id [:map [:engagement :keyword]]])
 
 (Kind Need
   "One decision a drain owes the person, tagged by :kind, each kind carrying what deciding it
@@ -21,9 +19,9 @@
    where the slice's ledger records none) and the residue its clearance leaves; a close the
    census at zero and the uncovered residue."
   [:multi {:dispatch :kind}
-   [:escalation [:map [:kind [:= :escalation]] [:ws-id WorkstreamId] [:questions [:vector :map]]]]
+   [:escalation [:map [:kind [:= :escalation]] [:ws-id :workstream/id] [:questions [:vector :map]]]]
    [:proposal   [:map [:kind [:= :proposal]] [:seq :int] [:reason :any] [:counts :any] [:diff :any]]]
-   [:land       [:map [:kind [:= :land]] [:ws-id WorkstreamId] [:checks :map] [:sites :any]
+   [:land       [:map [:kind [:= :land]] [:ws-id :workstream/id] [:checks :map] [:sites :any]
                  [:pr [:maybe :string]] [:residue :any]]]
    [:close      [:map [:kind [:= :close]] [:census :any] [:residue :any]]]])
 
@@ -56,10 +54,10 @@
     "Drain `drain-id` of `project` as its page shows it, with `observed` — what runs on the drain
      and on each of its slices, keyed by ws-id — as the work plane read it; nil when it is no drain."
     {:signature [:function
-                 [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId]] :any]
-                 [:=> [:catn [:project ProjectName] [:drain-id WorkstreamId] [:observed Observed]] :any]]})
+                 [:=> [:catn [:project :project/id] [:drain-id :workstream/id]] :any]
+                 [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:observed Observed]] :any]]})
   (Operation drains
     "Every open drain of `project`, as `drain` reads it."
     {:signature [:function
-                 [:=> [:catn [:project ProjectName]] :any]
-                 [:=> [:catn [:project ProjectName] [:observed Observed]] :any]]}))
+                 [:=> [:catn [:project :project/id]] :any]
+                 [:=> [:catn [:project :project/id] [:observed Observed]] :any]]}))

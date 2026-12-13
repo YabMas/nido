@@ -2,9 +2,8 @@
   "Self-spec: `nido.coordinator.lane.landing` — landing a workstream by its project's procedure."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
-            [canvas.coordinator.record.state :refer [WorkstreamId]]
             [canvas.integration.github :as github]
-            [canvas.platform.project :as project :refer [ProjectName]]))
+            [canvas.platform.project :as project :refer []]))
 
 (Module lane-landing
   "Land a workstream's change on its project's main by the procedure the project declares.
@@ -26,7 +25,7 @@
      refused before anything is written.
      {:status :ok :procedure … :via …} or {:error … :detail}, :detail a sentence saying what
      blocked the landing and what the person does next, :github GitHub's own words beside it."
-    {:signature [:=> [:catn [:project ProjectName] [:ws-id WorkstreamId] [:opts :map]] :map]
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts :map]] :map]
      :delegates [project/landing github/land-pr! github/squash-pr! github/pr-stack
                  github/pr-branches github/head-contains? github/retarget-pr!]})
   (Operation names-pr?
@@ -34,5 +33,5 @@
      commit gate checks against the workstream's own PR — without saying which procedure it is:
      true for a PR procedure, false for one that pushes main; project/landing's refusal for a
      declaration it refuses."
-    {:signature [:=> [:catn [:project ProjectName]] [:or :boolean [:map [:error :keyword]]]]
+    {:signature [:=> [:catn [:project :project/id]] [:or :boolean [:map [:error :keyword]]]]
      :delegates [project/landing]}))

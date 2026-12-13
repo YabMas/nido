@@ -335,7 +335,7 @@
     (assoc claim :progress p)
     claim))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :WorkstreamId] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe :map]]}
   observe
   "The activity claim held against workstream `ws-id` right now, with its round's :progress when
    its loop stream holds one, or nil. Asked only while the core's turn on it is :working: a claim is

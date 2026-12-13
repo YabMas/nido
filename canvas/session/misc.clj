@@ -5,7 +5,6 @@
             [fukan.common.vocab.code.operation :refer [Operation]]
             [fukan.common.vocab.patterns.fulfilment :refer [Fulfilment]]
             [canvas.coordinator.record.state :refer [Path]]
-            [canvas.platform.project :refer [ProjectName]]
             [canvas.session.service :as service]
             [canvas.session.state :as sstate]
             [fukan.common.typing.malli]))
@@ -37,7 +36,7 @@
 (Module session-run
   "Running a project-declared command inside a session's worktree."
   (Operation session-context "The substitution context for a session-scoped command."
-    {:signature [:=> [:catn [:project-name ProjectName] [:project-dir Path] [:session-name :string]
+    {:signature [:=> [:catn [:project-name :project/id] [:project-dir Path] [:session-name :string]
                             [:worktree Path]] :map]})
   (Operation committed-tip
     "What a committed checkout of a worktree is made from: the git directory holding its commits,
@@ -47,12 +46,12 @@
   (Operation checkout-root
     "Where one run's committed checkout is made — under nido's home, which Docker shares by
      default, so a command may bind-mount the checkout's files."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string]] Path]})
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string]] Path]})
   (Operation with-committed-checkout*
     "Call a function with a throwaway git checkout of a worktree's committed tip, keeping the
      paths it names and removing the checkout whatever the function does. Refuses a dirty working
      copy: a command on the checkout would report on code nobody committed."
-    {:signature [:=> [:catn [:project-name ProjectName] [:session-name :string] [:worktree Path]
+    {:signature [:=> [:catn [:project-name :project/id] [:session-name :string] [:worktree Path]
                             [:keep [:sequential :string]] [:f [:=> [:cat Path] :any]]] :any]
      :delegates [committed-tip checkout-root]})
   (Operation run-command-in-session!
@@ -61,8 +60,8 @@
      caller holding something its command must see cannot change from inside itself. The project's
      declared test suite runs as the :test-suite Job it is, through the job port."
     {:signature [:function
-                 [:=> [:catn [:project-name ProjectName] [:session-name :string] [:ref :any]] :any]
-                 [:=> [:catn [:project-name ProjectName] [:session-name :string] [:ref :any]
+                 [:=> [:catn [:project-name :project/id] [:session-name :string] [:ref :any]] :any]
+                 [:=> [:catn [:project-name :project/id] [:session-name :string] [:ref :any]
                              [:extra-env [:map-of :string :string]]] :any]]
      :delegates [session-context with-committed-checkout*]}))
 
@@ -128,7 +127,7 @@
   (Operation snapshot "A process's memory, broken down."
     {:signature [:=> [:catn [:pid :any]] :map]})
   (Operation run-all! "Run every lever for a project and write the per-lever results."
-    {:signature [:=> [:catn [:project-name ProjectName] [:opts [:* :any]]] :any]
+    {:signature [:=> [:catn [:project-name :project/id] [:opts [:* :any]]] :any]
      :delegates [snapshot]})
   (Operation measure-costs!
     "Measure each admitted job kind's peak and write the admission cost table, every entry with
