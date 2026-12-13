@@ -44,8 +44,12 @@
   {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain view-drains] :kind "guarantee" :source "judged"})
 
 (Claim next-move-derived-from-the-value-shown
-  "The drain page's header shows the drain's next move on every tab, and an empty Needs you section is replaced by it."
-  {:evidence "round" :owner ui-views :reads [drain-page] :kind "guarantee" :source "judged"})
+  "The drain page's header shows the drain's next move on every tab."
+  {:evidence "round" :owner drain-page :reads [drain-page] :kind "guarantee" :source "judged"})
+
+(Claim next-move-derived-from-the-value-shown-replaces-empty-needs-you
+  "An empty Needs you section of the drain page is replaced by the drain's next move."
+  {:evidence "round" :owner ui-views :reads [drain-page ui-views] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-carries-each-decision
   "A drain value's :needs is exactly its open escalations (the drain's and those of its slices not closed), its pending proposals, each cleared slice record-workstream's slice-unlandable admits that [positions-owed-by-mode] places as the person's move, and its close while that claim places its exhausted position as the person's; and, on a drain whose autonomy lapsed, the offer to run autonomously under the current version. Each is a Need tagged by its :kind."
@@ -181,7 +185,7 @@
 
 (Claim exemption-apart-from-residue-labelled
   "The drain page labels exemptions and residue items apart wherever it shows them."
-  {:evidence "round" :owner ui-views :reads [drain-fragment] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-views :reads [drain-fragment ui-views] :kind "guarantee" :source "judged"})
 
 (Claim brians-counter-proposed-with-exemptions
   "brian's drain ws-20261126-815f7b is offered a recipe proposal whose counter prints a reading read-counter keeps with an :exempt list: each namespace its exemption takes wholly out of scope, with why; a namespace its current exempt set names that another of its rules still counts stays counted and is not listed. Approving it remains the person's act."

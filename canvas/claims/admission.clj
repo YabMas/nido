@@ -55,7 +55,7 @@
 
 (Claim fukan-and-bringup-take-leases-explorer
   "Every fukan process design-explorer starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none."
-  {:evidence "round" :owner explorer/design-explorer :reads [explorer/start!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner explorer/design-explorer :reads [explorer/start! explorer/design-explorer] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-lifecycle
   "Every start of a session's services or JVM a session-lifecycle verb makes, and an on-demand JVM's start on its first connection, runs under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none."

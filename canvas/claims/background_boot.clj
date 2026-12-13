@@ -33,7 +33,7 @@
 
 (Claim starting-is-derived-from-the-placeholder
   "A session reads :starting in every process while its registry entry names a live boot pid and its app port does not answer; once the boot ends it reads running or down from the same probe as before."
-  {:evidence "round" :owner ui-dev :reads [dev-state-for] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-dev :reads [dev-state-for ui-dev] :kind "guarantee" :source "judged"})
 
 (Claim briefing-never-claims-unstarted-services
   "The briefing says services are running only when a port for them is known; a session whose profile provisions services and has no known port is briefed that they are starting and how to check, and a profile with none is briefed as lite."

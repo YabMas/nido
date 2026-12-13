@@ -19,8 +19,12 @@
   {:evidence "round" :owner chat/session-change :reads [chat/publish! chat/session-change] :kind "guarantee" :source "judged"})
 
 (Claim refusal-read-whole
-  "ui-chat-change reads a refusal in a landing's output as a block: a line `<verb> REFUSED · <headline>`, for any verb, opens one, and it holds every line after it up to the next line that is a verdict (`<verb> ok · …` or `<verb> REFUSED · …`), a step (`land · …`), a push (`land pushed · …`), or the output's end, less blank lines at its end. A publish's outcome carries every block the output holds, in the order printed."
-  {:evidence "round" :owner change/ui-chat-change :reads [change/publish!] :kind "guarantee" :source "judged"})
+  "ui-chat-change reads a refusal in a landing's output as a block: a line `<verb> REFUSED · <headline>`, for any verb, opens one, and it holds every line after it up to the next line that is a verdict (`<verb> ok · …` or `<verb> REFUSED · …`), a step (`land · …`), a push (`land pushed · …`), or the output's end, less blank lines at its end."
+  {:evidence "round" :owner change/ui-chat-change :reads [change/publish! change/ui-chat-change] :kind "guarantee" :source "judged"})
+
+(Claim refusal-read-whole-publish-carries-every-block
+  "A publish's outcome carries every refusal block the landing's output holds, in the order printed."
+  {:evidence "round" :owner change/publish! :reads [change/publish!] :kind "guarantee" :source "judged"})
 
 (Claim refusal-said-whole
   "A publish whose landing ran and did not land, or landed and then exited non-zero, ends with a chat note and a bar state that carry each refusal block of its outcome [refusal-read-whole] line for line and its kept output's path [publish-keeps-its-output], with the exit code in place of the blocks when the output holds none. One that landed and exited zero says `Published to main as <commit>.` with no refusal. A Publish that starts no landing — another chat's publish runs, the change cannot be sealed, or its output file cannot be made — has no output: its note and the bar say why it did not start, naming no path, and the bar holds that only until the next publish or a dashboard restart."
@@ -36,13 +40,21 @@
 
 (Claim agent-hears-its-publish
   "outcome-refs reads, at each send, from the session's newest kept output [publish-keeps-its-output] by the reader of [refusal-read-whole] over the landing's output before its exit line: the file's path; whether that landing run has recorded an end, with the exit code it recorded; the commit of any push it made; and every refusal block it holds, whether or not it pushed. It is read from that file at each send and kept nowhere else, so a dashboard restart since changes nothing it says, and it answers none when the session has no kept output."
-  {:evidence "round" :owner change/ui-chat-change :reads [change/outcome-refs] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner change/ui-chat-change :reads [change/outcome-refs change/ui-chat-change] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish-side-chat
-  "Every send a UI specialist's chat accepts carries, among its references, what ui-chat-change's outcome-refs reads at that send, and the agent's instructions there say that a send carries how the session's last landing run went and name the directory its kept outputs are in."
-  {:evidence "round" :owner side-chat/ui-side-chat :reads [side-chat/handle!] :kind "guarantee" :source "judged"})
+  "Every send a UI specialist's chat accepts carries, among its references, what ui-chat-change's outcome-refs reads at that send."
+  {:evidence "round" :owner side-chat/handle! :reads [side-chat/handle!] :kind "guarantee" :source "judged"})
+
+(Claim agent-hears-its-publish-side-chat-instructions-say
+  "A UI specialist agent's instructions in the side chat say that a send carries how the session's last landing run went and name the directory its kept outputs are in."
+  {:evidence "round" :owner side-chat/ui-side-chat :reads [side-chat/handle! side-chat/ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim agent-hears-its-publish-catalog-chat
-  "Every send the catalog chat accepts carries, among its references, what ui-chat-change's outcome-refs reads at that send, and the agent's instructions there say that a send carries how the session's last landing run went and name the directory its kept outputs are in."
-  {:evidence "round" :owner catalog-chat/ui-catalog-chat :reads [catalog-chat/handle!] :kind "guarantee" :source "judged"})
+  "Every send the catalog chat accepts carries, among its references, what ui-chat-change's outcome-refs reads at that send."
+  {:evidence "round" :owner catalog-chat/handle! :reads [catalog-chat/handle!] :kind "guarantee" :source "judged"})
+
+(Claim agent-hears-its-publish-catalog-chat-instructions-say
+  "The catalog chat agent's instructions say that a send carries how the session's last landing run went and name the directory its kept outputs are in."
+  {:evidence "round" :owner catalog-chat/ui-catalog-chat :reads [catalog-chat/handle! catalog-chat/ui-catalog-chat] :kind "guarantee" :source "judged"})
 

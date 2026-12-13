@@ -15,7 +15,7 @@
 
 (Claim render-never-builds
   "A dashboard render never builds or seeds a project's held rows: for a project whose rows are not held yet (coordinator-work's held? false) derive-screen answers without waiting, reads no row of it, and draws that project's rows as still loading, never as a project with no workstreams, leaving the first build to the sweep's thread."
-  {:evidence "round" :owner ui-server :reads [derive-screen] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-server :reads [derive-screen ui-server] :kind "guarantee" :source "judged"})
 
 (Claim acting-post-refreshes
   "handle-request makes a POST to /workstreams/<project>/<ws-id>/… run coordinator-work's refresh-selected! of that workstream once its act has taken effect and before the act can read as done: for an act made on the request thread, before the response is written; for an act run on a background thread (a gate resolve, a wind-down), on that thread after the act returns and before the workstream's pending mark is cleared. So a render made after the pending mark clears draws the act's effect on the held row."

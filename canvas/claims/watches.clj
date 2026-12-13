@@ -44,8 +44,12 @@
   {:evidence "round" :owner core-buffer :reads [core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim intake-fires-event-watches
-  "For each event a source the intake host runs from configuration delivers, after an open :event watch naming that source was set, that the watch's filter accepts, the intake host submits :fire-watch carrying the event, so an external arrival and a core event retire a watch by the same command; a watch starts no source, and a new external condition is a source configured as any other plus an :event watch, needing no change to the core."
-  {:evidence "round" :owner boot-intake :reads [event-watches!] :kind "guarantee" :source "judged"})
+  "For each event a source the intake host runs from configuration delivers, after an open :event watch naming that source was set, that the watch's filter accepts, the intake host submits :fire-watch carrying the event; a watch starts no source."
+  {:evidence "round" :owner event-watches! :reads [event-watches!] :kind "guarantee" :source "judged"})
+
+(Claim intake-fires-event-watches-same-command
+  "An external arrival and a core event retire a watch by the same command, :fire-watch, and a new external condition is a source configured as any other plus an :event watch, needing no change to the core."
+  {:evidence "round" :owner boot-intake :reads [event-watches! boot-intake] :kind "guarantee" :source "judged"})
 
 (Claim conductor-can-watch
   "The conductor's tools include watch (a condition, a why and an optional lapse, sent as :set-watch) and unwatch (:withdraw-watch). The brief tells the conductor that a turn which ends waiting on anything ends by setting a watch on it, never by saying it will check again, and, where a run holds the workstream, to watch the review claim being free instead of looking again later."

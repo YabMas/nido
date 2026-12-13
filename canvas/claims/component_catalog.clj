@@ -49,6 +49,10 @@
   {:evidence "round" :owner ui-catalog :reads [canvas.ui.surface/catalog-page canvas.ui.surface/chat-page] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-unlinked-served-by-the-handler
-  "GET /_catalog is served by the one dashboard handler, handle-request, on every dashboard, and the product reaches it only through the Development page's tile."
-  {:evidence "round" :owner ui-server :reads [handle-request] :kind "guarantee" :source "judged"})
+  "GET /_catalog is served by the one dashboard handler, handle-request, on every dashboard."
+  {:evidence "round" :owner handle-request :reads [handle-request] :kind "guarantee" :source "judged"})
+
+(Claim catalog-is-unlinked-served-by-the-handler-only-through-development-tile
+  "The product reaches /_catalog only through the Development page's tile."
+  {:evidence "round" :owner ui-server :reads [handle-request ui-server] :kind "guarantee" :source "judged"})
 

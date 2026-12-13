@@ -28,8 +28,12 @@
   {:evidence "round" :owner handle! :reads [handle!] :kind "guarantee" :source "judged"})
 
 (Claim stream-follows-a-shrinking-transcript
-  "When a transcript has fewer items than the one a stream last sent, the stream re-renders the whole log, status row and busy signal; otherwise it patches only what changed at each position. So every open panel on a reset conversation shows an empty log without reloading."
-  {:evidence "round" :owner ui-chat-host :reads [changed-events] :kind "guarantee" :source "judged"})
+  "When a transcript has fewer items than the one a stream last sent, the stream re-renders the whole log, status row and busy signal; otherwise it patches only what changed at each position."
+  {:evidence "round" :owner changed-events :reads [changed-events] :kind "guarantee" :source "judged"})
+
+(Claim stream-follows-a-shrinking-transcript-every-panel-shows-empty-log
+  "Every open panel on a reset conversation shows an empty log without reloading."
+  {:evidence "round" :owner ui-chat-host :reads [changed-events ui-chat-host] :kind "guarantee" :source "judged"})
 
 (Claim new-conversation-is-confirmed-and-withheld-while-busy
   "A side panel whose props carry :reset? shows a 'New conversation' control in its bar; choosing it asks in place, saying the conversation cannot be brought back, before anything posts, and the control and its confirm are hidden while the panel's busy signal is set. A panel without it shows none, and the block still reads nothing but its arguments."

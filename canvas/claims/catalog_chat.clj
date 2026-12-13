@@ -47,8 +47,12 @@
   {:evidence "round" :owner ui-components-chat :reads [ui-components-chat] :kind "guarantee" :source "judged"})
 
 (Claim chat-leads-the-catalog
-  "The chat panel's group is the first in groups, and the catalog test covers the chat block's namespace, so the catalog renders every one of the panel's scenes."
-  {:evidence "round" :owner ui-catalog-scenes :reads [canvas.ui.surface/groups] :kind "guarantee" :source "judged"})
+  "The chat panel's group is the first in groups."
+  {:evidence "round" :owner canvas.ui.surface/groups :reads [canvas.ui.surface/groups] :kind "guarantee" :source "judged"})
+
+(Claim chat-leads-the-catalog-catalog-covers-chat
+  "The catalog test covers the chat block's namespace, so the catalog renders every one of the panel's scenes."
+  {:evidence "round" :owner ui-catalog-scenes :reads [canvas.ui.surface/groups ui-catalog-scenes] :kind "guarantee" :source "judged"})
 
 (Claim pick-is-stable
   "A picked element is named by its block, its scene and a path of child steps from the scene's frame. The same element gets the same path on every render of the same code, so a mark is redrawn on the same element after the frame reloads."

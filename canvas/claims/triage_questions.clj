@@ -64,7 +64,7 @@
 
 (Claim accept-once-checked-what-accept-carries
   "A triage choice reaches a record only in a gate Accept, which carries the :seq it was rendered at and one letter or blank per question; a choice made before Accept stays page state."
-  {:evidence "test" :owner ui-server :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner ui-server :reads [canvas.ui.surface/handle-request ui-server] :kind "guarantee" :source "judged"})
 
 (Claim acceptance-per-question
   "Accepting a report with questions appends one :triage-accepted whose :answers holds one entry per question, in report order, each with the question's words when it has any and either the chosen direction's letter, label, shape and effort (:squirrel included) or no direction for a question left open; the append comes only after the Notion write lands, and only while the report is not yet accepted."
@@ -95,8 +95,12 @@
   {:evidence "test" :owner ui-components-ask :reads [ui-components-ask] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card
-  "workstream-pane over a map whose :gate carries an :ask renders the card registration over that gate's :ask, :actions and :session, routed to pane-route, after its status section — the status heading, the plan, the stage list, holds and denials — and before History, passing it the pane's :error-msg and, as :pending?, the reading work/screen gives a needs gate (the gate's :working?, or a gate action on the workstream still resolving), and then renders no error line of its own and no pane-action-bar, the card's step and choices surviving the pane's refresh; a pane over a map whose :gate carries no :ask, or that carries no :gate, renders pane-action-bar without the actions that answer an Ask's questions (an action with :answers :questions, and :defer), none of its actions a link to another page; no other pane renders an Ask."
-  {:evidence "test" :owner canvas.ui.surface/ui-views :reads [workstream-pane] :kind "guarantee" :source "judged"})
+  "workstream-pane over a map whose :gate carries an :ask renders the card registration over that gate's :ask, :actions and :session, routed to pane-route, after its status section — the status heading, the plan, the stage list, holds and denials — and before History, passing it the pane's :error-msg and, as :pending?, the reading work/screen gives a needs gate (the gate's :working?, or a gate action on the workstream still resolving), and then renders no error line of its own and no pane-action-bar, the card's step and choices surviving the pane's refresh; a pane over a map whose :gate carries no :ask, or that carries no :gate, renders pane-action-bar without the actions that answer an Ask's questions (an action with :answers :questions, and :defer), none of its actions a link to another page."
+  {:evidence "test" :owner workstream-pane :reads [workstream-pane] :kind "guarantee" :source "judged"})
+
+(Claim panes-use-the-card-only-pane-with-ask
+  "No pane other than workstream-pane renders an Ask."
+  {:evidence "test" :owner canvas.ui.surface/ui-views :reads [workstream-pane canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim panes-use-the-card-gate-from-gates
   "The workstream map carries :gate exactly when gates lists a gate for the workstream, and it is that gate."

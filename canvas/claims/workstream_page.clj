@@ -16,8 +16,12 @@
   {:evidence "round" :owner canvas.ui.surface/ui-server :reads [handle-request canvas.ui.surface/ui-server] :kind "guarantee" :source "judged"})
 
 (Claim pane-links-to-page
-  "workstream-pane, for any workstream but a bare watched-view row, renders a link to /workstreams/<p>/<ws-id> in its heading on every host, and takes no argument saying which page it is drawn on; the page hides that link by a stylesheet rule scoped to the page."
-  {:evidence "test" :owner ui-views :reads [workstream-pane] :kind "guarantee" :source "judged"})
+  "workstream-pane, for any workstream but a bare watched-view row, renders a link to /workstreams/<p>/<ws-id> in its heading on every host, and takes no argument saying which page it is drawn on."
+  {:evidence "test" :owner workstream-pane :reads [workstream-pane] :kind "guarantee" :source "judged"})
+
+(Claim pane-links-to-page-page-hides-link
+  "The workstream page hides the pane's link to /workstreams/<p>/<ws-id> by a stylesheet rule scoped to the page."
+  {:evidence "test" :owner ui-views :reads [workstream-pane ui-views] :kind "guarantee" :source "judged"})
 
 (Claim page-full-width
   "The workstream page lays the pane out as the only column of the shell's content area — no grid column beside it and no width rule narrower than the content area on the pane's container; prose inside keeps its reading measure."

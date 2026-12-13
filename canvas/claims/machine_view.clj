@@ -15,7 +15,7 @@
 
 (Claim one-model-two-readers
   "The dashboard's Machine page renders the MachineModel that view-machine's model returns for what gather read, and computes no figure of its own."
-  {:evidence "round" :owner surface/ui-views :reads [surface/machine-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner surface/ui-views :reads [surface/machine-page surface/ui-views] :kind "guarantee" :source "judged"})
 
 (Claim one-model-two-readers-task
   "bb nido:machine:show renders the MachineModel that view-machine's model returns for what gather read, computes no figure of its own, and prints every section the Machine page shows."

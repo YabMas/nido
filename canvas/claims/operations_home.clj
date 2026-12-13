@@ -7,5 +7,9 @@
             [canvas.ui.surface :refer [handle-request operations-home-cards]]))
 
 (Claim home-cards-read-what-pages-read
-  "operations-home-cards renders one card per concern — the improvement backlog, session recovery, and the review queue wherever a project declares its trigger — each linking to that concern's own page and computed from the same work readings that page renders; a concern whose reading failed says so on its card rather than showing zero."
-  {:evidence "round" :owner canvas.ui.surface/ui-views :reads [operations-home-cards] :kind "guarantee" :source "judged"})
+  "operations-home-cards renders one card per concern — the improvement backlog, session recovery, and the review queue wherever a project declares its trigger — each linking to that concern's own page; a concern whose reading failed says so on its card rather than showing zero."
+  {:evidence "round" :owner operations-home-cards :reads [operations-home-cards] :kind "guarantee" :source "judged"})
+
+(Claim home-cards-read-what-pages-read-same-readings-as-pages
+  "Each card operations-home-cards renders is computed from the same work readings that its concern's own page renders."
+  {:evidence "round" :owner canvas.ui.surface/ui-views :reads [operations-home-cards canvas.ui.surface/ui-views] :kind "guarantee" :source "judged"})

@@ -46,12 +46,16 @@
   {:evidence "round" :owner nido-design/check :reads [nido-design/check] :kind "guarantee" :source "judged"})
 
 (Claim nido-never-moves-fukan
-  "nido reads the revision of the root fukan resolves to and never moves the pinned fukan workspace — the jj workspace the documented recipe keeps for the pin: no nido code moves its working copy, so the pin advances only when a person runs that recipe. Fukan roots that are not the pin are outside this claim; a check run against fukan's registered checkout reports :working-copy true."
-  {:evidence "round" :owner design-check/design-check :reads [design-check/fukan-revision] :kind "guarantee" :source "judged"})
+  "nido reads the revision of the root fukan resolves to. Fukan roots that are not the pin are outside this claim; a check run against fukan's registered checkout reports :working-copy true."
+  {:evidence "round" :owner design-check/fukan-revision :reads [design-check/fukan-revision] :kind "guarantee" :source "judged"})
+
+(Claim nido-never-moves-fukan-never-moves
+  "nido never moves the pinned fukan workspace — the jj workspace the documented recipe keeps for the pin: no nido code moves its working copy, so the pin advances only when a person runs that recipe."
+  {:evidence "round" :owner design-check/design-check :reads [design-check/fukan-revision design-check/design-check] :kind "guarantee" :source "judged"})
 
 (Claim fukan-pinned-on-mothership
   "On the mothership the host's :fukan alias resolves to a jj workspace of fukan kept for the pin, not fukan's registered checkout, so a check there reports :working-copy false and a commit made in fukan's working copy leaves the :fukan a check reports unchanged, as one check before and one after such a commit show; nido's docs give the recipe for advancing the pin."
-  {:evidence "round" :owner design-check/design-check :reads [design-check/fukan-revision] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner design-check/design-check :reads [design-check/fukan-revision design-check/design-check] :kind "guarantee" :source "judged"})
 
 (Claim change-gates-green
   "With the change, bb nido:test passes and bb nido:design:check reports nido's design :satisfied."

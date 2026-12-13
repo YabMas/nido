@@ -24,8 +24,12 @@
   {:evidence "round" :owner lib/libraries-ui-action :reads [lib/expression lib/decode] :kind "guarantee" :source "judged"})
 
 (Claim actions-are-data-handlers-take-decoded
-  "ui-server calls a block action's handler only with the declared fields the library's decoder returns, never on a named failure, and no handler reads a field a block posts by a literal of its own."
-  {:evidence "round" :owner surface/ui-server :reads [surface/handle-request] :kind "guarantee" :source "judged"})
+  "ui-server calls a block action's handler only with the declared fields the library's decoder returns, never on a named failure."
+  {:evidence "round" :owner surface/handle-request :reads [surface/handle-request] :kind "guarantee" :source "judged"})
+
+(Claim actions-are-data-handlers-take-decoded-no-literal-reads
+  "No block action handler reads a field a block posts by a literal of its own."
+  {:evidence "round" :owner surface/ui-server :reads [surface/handle-request surface/ui-server] :kind "guarantee" :source "judged"})
 
 (Claim names-derive-from-an-instance
   "Every DOM id, signal and patch target a block emits, and every patch target the server names for a block, is derived by the library from one instance id the caller gives — ids as <scope>:<id>:<part>, signals in a namespace under the instance — so two instances on one page share neither and no target is retyped."
@@ -68,12 +72,16 @@
   {:evidence "round" :owner lib/libraries-ui-catalog-page :reads [lib/catalog-page lib/libraries-ui-catalog-page] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-the-library-over-nidos-registry
-  "nido's registry holds every block registration of nido's component namespaces with the scenes that registration carries, and, for each public function of nido.ui.components.state, the scenes ui-catalog-scenes supplies, that function staying a plain function, not a registration; no public block registration or public function of a component namespace is without a scene, the library's block refusing a registration with none and nido's test suite failing on the rest."
-  {:evidence "round" :owner surface/ui-registry :reads [surface/registry] :kind "guarantee" :source "judged"})
+  "nido's registry holds every block registration of nido's component namespaces with the scenes that registration carries, and, for each public function of nido.ui.components.state, the scenes ui-catalog-scenes supplies, that function staying a plain function, not a registration."
+  {:evidence "round" :owner surface/registry :reads [surface/registry] :kind "guarantee" :source "judged"})
+
+(Claim catalog-is-the-library-over-nidos-registry-every-block-has-a-scene
+  "No public block registration or public function of a component namespace is without a scene, the library's block refusing a registration with none and nido's test suite failing on the rest."
+  {:evidence "round" :owner surface/ui-registry :reads [surface/registry surface/ui-registry] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-the-library-over-nidos-registry-page
   "/_catalog is the library's catalog over nido's registry, in nido's stylesheet, both as ui-registry holds them."
-  {:evidence "round" :owner surface/ui-catalog :reads [surface/catalog-page] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner surface/ui-catalog :reads [surface/catalog-page surface/ui-catalog] :kind "guarantee" :source "judged"})
 
 (Claim catalog-is-the-library-over-nidos-registry-scenes
   "Every scene calls the block or function the dashboard calls, over literal values, and any router it hands a block is one that goes nowhere."

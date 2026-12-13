@@ -11,8 +11,12 @@
             [canvas.ui.surface :refer [ui-catalog ui-components-chat ui-server ui-views]]))
 
 (Claim one-toggle-rides-the-edge
-  "A side panel is opened and closed by one toggle, the first thing in its bar at the panel's top-left; closed, the panel shows that toggle and nothing else, so the toggle sits at the panel's left edge open or closed and moves with it, and no other on-page control opens or closes it."
-  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
+  "A side panel is opened and closed by one toggle, the first thing in its bar at the panel's top-left; closed, the panel shows that toggle and nothing else, so the toggle sits at the panel's left edge open or closed and moves with it."
+  {:evidence "round" :owner canvas.ui.side-chat/panel :reads [canvas.ui.side-chat/panel] :kind "guarantee" :source "judged"})
+
+(Claim one-toggle-rides-the-edge-no-other-control
+  "No on-page control other than the side panel's toggle opens or closes it."
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/panel ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim one-way-to-serve-a-panel
   "Keeping a chat panel live — its stream, a send, a stop, a permission answer — is ui-chat-host's alone: the catalog's chat and the dashboard's chat each name a host for their conversation and answer none of those four themselves."

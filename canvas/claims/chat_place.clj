@@ -16,7 +16,7 @@
 
 (Claim place-is-derived-at-send
   "The place a side-chat message carries is derived on the server while the send is handled, from the location of the page the send came from as the request states it and from the work plane at that moment. That location, with the pane's writes to it, is the one thing held in the browser the place is read from; no posted signal and no value computed when the page was rendered enters it."
-  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/handle!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ui-side-chat :reads [canvas.ui.side-chat/handle! ui-side-chat] :kind "guarantee" :source "judged"})
 
 (Claim workstream-subject-named
   "On the Workstreams surface with a workstream selected, the place names that workstream by project and id with its title and stage, the gate open on it with its question when one is, and the ledger entry open in its pane when one is."
