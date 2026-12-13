@@ -42,6 +42,22 @@
    requires. Only the bands that consume it may reach it."
   {:prefix ["nido.libraries."]})
 
+(Band Domain
+  "Nido's domain, declared: one vocabulary of what a workstream holds — Workstream, Unit and the
+   Session embedded in it, Job and its call, OperatorAsk, Grant, Watch, the landing order, the
+   inbox — and the operations and invariants over it, as literal Lexicon declarations
+   (`nido.domain.vocabulary`, `nido.domain.operations`). It is the reading of the core's state a
+   person, a test and a design share; the core is held to it by a generative property
+   (`nido.domain.operations-test`), never by a call.
+
+   It depends on NO band of nido's: it requires Lexicon alone, so it states what the domain is
+   without reaching into how any band keeps it. No band depends on it either, Core included —
+   the core keeps its own state shape for its folds, and the projection from that state onto
+   these words lives beside the tests, where a mismatch fails a run instead of a build. A band
+   that comes to speak these words (a reading on Surface, a check in Design) reaches it by
+   adding it to its :may-depend."
+  {:prefix ["nido.domain."]})
+
 (Band Design
   "Reading a project's declared design and checking its code against it.
 
