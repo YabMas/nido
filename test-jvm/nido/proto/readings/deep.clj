@@ -1,7 +1,7 @@
 (ns nido.proto.readings.deep
-  "The R2 bench vocabulary: the deep per-workstream readings — standing per (ws, design-seq),
-   `pipeline/of` and `pipeline/status`, and the board row — declared beside the R1 slice
-   (`nido.proto.readings.vocab`) as group functions.
+  "The R2 bench vocabulary, as R3 reshaped it: the deep per-workstream readings — standing per
+   (ws, design-seq), `pipeline/of` and `pipeline/status`, and the board row — declared beside the
+   R1 slice (`nido.proto.readings.vocab`) as group functions.
 
    Each is today's function, run inside its group (`nido.proto.readings.group`): the one
    definition of the reading, handed only what the declaration names —
@@ -12,15 +12,30 @@
      `ws/activation` from `:ws-status`, the unanswered blocker from `:owed-blocker`,
      `ws/unspent-grants` from `:unspent-grants`, and the board row's `pipeline/status` from
      `:pipeline`;
-   - the project registry's :qa and :landing (`ws/declared`), as `:declared`, a base relation the
-     bench posts at load, read as a broadcast;
+   - the recipe the workstream runs, bound when it opened and again at each activation (`:binding`,
+     over the bench-posted `:recipe-binding`): what `ws/declared` answered of the registry's :qa
+     and :landing when it was bound — R3's recommended shape, which replaces R2's registry
+     broadcast (`:declared`);
+   - the cross-workstream readings R3 declares (`nido.proto.readings.across`): a drain's or a
+     slice's position (`:drain-position`, `:slice-position`) and the claim's loop progress
+     (`:claim-progress`), which answer `drain/drain-position`, `drain/slice-position` and the
+     activity reading's progress;
    - the discard rule (`:ws-live`): a stream that does not read as a workstream answers nothing,
-     as `ws/read-ws` answers nil for it. Its broadcast is withheld under the tier `:ws-gone`.
-   Every other read is undeclared: recorded and answered as nothing, as the oracle answers it."
+     as `ws/read-ws` answers nil for it.
+   Every other read is undeclared: recorded and answered as nothing. The oracle answers it from
+   the whole store, so an undeclared read that matters is a disagreement.
+
+   R3 reshaped three of R2's relations, each measured against R2's run: standing is grouped per
+   (ws, design-seq), reading the entries that cite its design and the span-wide ones, so an
+   approval, a verdict or a clearance repairs one design; the pipeline reads the units' sessions
+   (`:ws-sessions`), not the core with its Jobs, so a Job's step repairs no placement; and the
+   registry is read as each workstream's binding."
   (:require [nido.coordinator.lane.pipeline :as pl]
             [nido.coordinator.record.generation :as generation]
             [nido.coordinator.record.standing :as st]
             [nido.coordinator.record.workstream :as ws]
+            [nido.coordinator.record.drain :as dr]
+            [nido.coordinator.view.activity :as act]
             [nido.coordinator.work :as work]
             [nido.platform.project :as project]
             [nido.proto.readings.group :as group]
@@ -55,22 +70,26 @@
   [g w]
   (and (= (:id g) (:id w)) (= (:entries g) (:entries w))))
 
+(defn default-binding
+  "What `ws/declared` answers for a project the registry does not name: `project/qa` and
+   `project/landing` of no entry."
+  []
+  (with-redefs-fn {#'project/get-project (constantly nil)}
+    #(hash-map :qa (project/qa :none) :landing (project/landing :none))))
+
 (defn- declared-of
-  "`ws/declared` answered from the `:declared` rows: what `project/qa` and `project/landing` read
-   of a project's registry entry, with the entry the rows hold for it — none for a project the
-   registry does not name, which each reads as its default."
-  [decl]
-  (let [entries (into {} (map (fn [r] [(:project r) (into {} (remove (comp nil? val)) (dissoc r :project))])) (vals decl))]
-    (fn [what project]
-      (with-redefs-fn {#'project/get-project (fn [n] (get entries n))}
-        #(case what
-           :qa (project/qa project)
-           :landing (project/landing project))))))
+  "`ws/declared` answered from the workstream's binding row (`:binding`): what was bound for it —
+   `project/qa` and `project/landing` as the registry answered them when it was bound — or, for a
+   workstream bound to nothing, the registry's defaults (`default-binding`)."
+  [binding]
+  (let [b (or (first (vals binding)) (default-binding))]
+    (fn [what _project]
+      (case what :qa (:qa b) :landing (:landing b)))))
 
 (defn- cell-overrides
   "The functions today's readings call that a declared cell answers, for group workstream `g`:
    {var f}, each answering from the cell for `g`'s workstream and as before for any other."
-  [g {:keys [standing status owed grants decl]}]
+  [g {:keys [standing status owed grants binding slice-pos drain-pos]}]
   (let [designs (into {} (map (fn [r] [(:design-seq r) (:standing r)])) (vals standing))
         s (first (vals status))
         whole {:id (:id g) :entries (get-in g [:whole :entries])}
@@ -80,7 +99,12 @@
         unanswered @#'pl/unanswered-blocker
         unspent @#'ws/unspent-grants
         mine? (fn [p id] (and (= (name p) (name (:project g))) (= id (:id g))))]
-    (cond-> {#'ws/declared (declared-of decl)}
+    (cond-> {#'ws/declared (declared-of binding)
+             ;; a drain's and a slice's positions, from the relations R3 declares across groups
+             #'dr/slice-position (let [orig @#'dr/slice-position]
+                                   (fn [p w] (if (= (:id w) (:id g)) (:position (first (vals slice-pos))) (orig p w))))
+             #'dr/drain-position (let [orig @#'dr/drain-position]
+                                   (fn [p w] (if (= (:id w) (:id g)) (:position (first (vals drain-pos))) (orig p w))))}
       standing (assoc #'st/of-design
                       (fn [p id d] (if (and (mine? p id) (contains? designs (:seq d)))
                                      (get designs (:seq d))
@@ -120,22 +144,72 @@
 
 (defn standing-entry? [row] (contains? standing-kinds (:kind row)))
 
-(defn standing-rows
-  "`:standing`'s group function: one row per design in the current span, keyed [:ws :design-seq],
-   over the entries of `standing-kinds` alone (`:standing-entries`) — an entry of any other kind
-   repairs no standing — and the workstream's identity: no state of the core."
+(def cite-kinds
+  "The kinds of standing entry that are about one design, and how each names it: an approval and a
+   clearance under [:design :seq], a verdict under :design-seq (`standing/of-design` filters each by
+   the design it asks of, so one naming another design changes nothing it answers)."
+  {:design-approved #(get-in % [:design :seq])
+   :design-cleared #(get-in % [:design :seq])
+   :design-verdict :design-seq})
+
+(defn cited-design
+  "The design index row `row` is about: a design is about itself (`standing/of-design` reads the
+   design it is asked of, never another), and an entry of `cite-kinds` that parses is about the
+   design it names; nil otherwise — an entry of every other kind, and one that does not parse,
+   which `standing/readable` counts against every design."
+  [row]
+  (if (= :design (:kind row))
+    (:seq row)
+    (when-let [f (cite-kinds (:kind row))]
+      (some-> (rv/parsed (:kind row) (:content-digest row)) f))))
+
+(defn span-wide?
+  "Whether standing entry `row` bears on every design of its workstream: it is about no one design
+   (`cited-design`)."
+  [row]
+  (nil? (cited-design row)))
+
+(defn design-cite
+  "`:design-cites`'s group function: the standing entry at [ws seq], with the design it is about
+   (:design-seq), when it is about one."
+  [_ {:keys [e]}]
+  (for [row (vals e)
+        :let [d (cited-design row)]
+        :when d]
+    (assoc row :design-seq d)))
+
+(defn design-span
+  "`:design-span`'s group function: one row per design in the workstream's current span, over its
+   standing entries (the designs, and the generation openings and retractions the span is cut by)."
   [{k :ws} {:keys [live rec ix]}]
   (when-let [g (workstream-of k live rec nil ix)]
-    (group/run :standing k (:state g) (:digests g) {}
-               #(mapv (fn [r] (assoc r :ws k)) (standing-of (:project g) (:id g))))))
+    (for [n (designs-in-span (:whole g))] {:ws k :design-seq n})))
+
+(defn standing-row
+  "`:standing`'s group function, one design's: today's `standing/of-design` of design `d` of the
+   group's workstream, over the span-wide standing entries and the entries about `d` alone — an
+   approval, a verdict or a clearance about another design is not handed to it, and repairs
+   nothing here. No row when `d` is not in the current span or does not read."
+  [{k :ws d :design-seq} {:keys [span live rec wide cited]}]
+  (when (seq span)
+    (when-let [g (workstream-of k live rec nil (merge wide (update-vals cited #(dissoc % :design-seq))))]
+      (group/run :standing k (:state g) (:digests g) {}
+                 #(when-let [dd (ws/entry-at-seq (:project g) (:id g) d)]
+                    [{:ws k :design-seq d :standing (st/of-design (:project g) (:id g) dd)}])))))
+
+(defn never-cold
+  "The tier of a relation whose groups all stay warm: it holds no row."
+  [_ _]
+  nil)
 
 ;; ── pipeline/of and pipeline/status ──────────────────────────────────────────
 
 (defn pipeline-row
   "`:pipeline`'s group function: the workstream's `pipeline/status`, whose :position is
-   `pipeline/of`, over the R1 cells and the standing rows."
-  [{k :ws} {:keys [live rec core ix] :as reads}]
-  (when-let [g (workstream-of k live rec core ix)]
+   `pipeline/of`, over its units' sessions (`:ws-sessions`), the R1 cells, the standing rows, its
+   binding and — for a drain or a slice — its position across groups."
+  [{k :ws} {:keys [live rec sessions ix] :as reads}]
+  (when-let [g (workstream-of k live rec sessions ix)]
     (group/run :pipeline k (:state g) (:digests g) (cell-overrides g reads)
                #(vector {:ws k :status (pl/status (:project g) (:id g))}))))
 
@@ -148,18 +222,45 @@
   [project ws-id]
   (some-> (#'work/compute-entry project ws-id) (dissoc :reads)))
 
+(defn gate-parts
+  "The two cards `work/row-gate` chooses between for board row `entry` of workstream `ws-id`, each
+   where it is made: the core's ask (`work/core-gate`) and the card its needs make (a landing, a
+   failed start or else a stall, a move its position owes) — read only where the row owes a card,
+   as `compute-entry` reads its :gate. `row-gate` is the first of them that is there.
+   A SECOND DEFINITION of `row-gate`'s dispatch (as across's `slice-unlandable` is of
+   `ws/slice-unlandable`): `:gate-ops`'s agreement with `gates*` shows that this split, put back
+   together as a keyed union with an anti-join, gives today's cards on these copies — not that it
+   splits `row-gate` as `row-gate` would, where the two never both occur."
+  [project entry]
+  (let [row (:row entry)
+        needs (get-in row [:status :needs])]
+    (when (and needs (#'work/owes-card? row (:settled? entry)))
+      (let [tag #(some-> % (assoc :needs needs))]
+        {:ask (tag (#'work/core-gate project row))
+         :needs (tag (case needs
+                       :landing (#'work/landing-gate project row)
+                       :system-error (or (#'work/failure-gate project row) (#'work/stall-gate project row))
+                       :ask (#'work/ledger-gate project row)
+                       nil))}))))
+
 (defn board-row
   "`:board-row`'s group function: the workstream's held board row, over its `:pipeline` row (the
    status `with-status` reads for an unsettled row; a settled row short-circuits on its closure,
-   `work/finished?`, and reads none), the R1 cells and the standing rows."
-  [{k :ws} {:keys [live rec core ix pipeline] :as reads}]
+   `work/finished?`, and reads none), the R1 cells, the standing rows, its binding and its claim's
+   loop progress."
+  [{k :ws} {:keys [live rec core ix pipeline progress] :as reads}]
   (when-let [g (workstream-of k live rec core ix)]
     (let [status (:status (first (vals pipeline)))
-          pl-status @#'pl/status]
+          pl-status @#'pl/status
+          p (:progress (first (vals progress)))]
       (group/run :board-row k (:state g) (:digests g)
                  (assoc (cell-overrides g reads)
-                        #'pl/status (fn [p id] (if (and status (= id (:id g))) status (pl-status p id))))
-                 #(vector {:ws k :entry (entry-of (:project g) (:id g))})))))
+                        #'pl/status (fn [p id] (if (and status (= id (:id g))) status (pl-status p id)))
+                        ;; the claim's round's progress, from its loop's newest :progress record
+                        ;; joined on the claim's loop (`:claim-progress`)
+                        #'act/with-progress (fn [_ claim] (if p (assoc claim :progress p) claim)))
+                 #(let [e (entry-of (:project g) (:id g))]
+                    [{:ws k :entry e :gate-parts (gate-parts (:project g) e)}])))))
 
 ;; ── the declaration ──────────────────────────────────────────────────────────
 
@@ -169,28 +270,39 @@
   8192)
 
 (def slice
-  "The R2 relations."
-  {;; the registry's declarations, posted by the bench at load: {project qa landing}
-   ;; (a base relation; see `base`)
+  "The R2 relations, as R3 reshaped them."
+  {:standing-entries {:select {:from :ledger-index :where `standing-entry?}}
+   ;; the standing entries about one design, keyed by it, and those about every design
+   :design-cites {:group [:ws :seq] :key [:ws :seq] :fn `design-cite
+                  :reads {:e {:rel :standing-entries :bounded 1}}}
+   :standing-wide {:select {:from :standing-entries :where `span-wide?}}
+   :design-span {:group [:ws] :key [:ws :design-seq] :fn `design-span
+                 :reads {:live {:rel :ws-live :bounded 1}
+                         :rec {:rel :ws-record :bounded 1}
+                         :ix {:rel :standing-entries :bounded ix-bound}}}
+   :standing-cold {:group [:ws :design-seq] :key [:ws :design-seq] :fn `never-cold
+                   :reads {:span {:rel :design-span :bounded 1}}}
+   :standing {:group [:ws :design-seq] :key [:ws :design-seq] :fn `standing-row :tier :standing-cold
+              :reads {:span {:rel :design-span :bounded 1}
+                      :cited {:rel :design-cites :by [:ws :design-seq] :bounded ix-bound}
+                      :wide {:rel :standing-wide :by [:ws] :on [:ws] :broadcast true :bounded ix-bound}
+                      :live {:rel :ws-live :by [:ws] :on [:ws] :broadcast true :bounded 1}
+                      :rec {:rel :ws-record :by [:ws] :on [:ws] :broadcast true :bounded 1}}}
 
-   :standing-entries {:select {:from :ledger-index :where `standing-entry?}}
-   :standing {:group [:ws] :key [:ws :design-seq] :fn `standing-rows
+   :pipeline {:group [:ws] :key [:ws] :fn `pipeline-row
               :reads {:live {:rel :ws-live :bounded 1}
                       :rec {:rel :ws-record :bounded 1}
-                      :ix {:rel :standing-entries :bounded ix-bound}}}
-
-   :pipeline {:group [:ws] :key [:ws] :fn `pipeline-row :tier :ws-gone
-              :reads {:live {:rel :ws-live :bounded 1}
-                      :rec {:rel :ws-record :bounded 1}
-                      :core {:rel :ws-core :bounded 1}
+                      :sessions {:rel :ws-sessions :bounded 1}
                       :ix {:rel :ledger-index :bounded ix-bound}
                       :standing {:rel :standing :bounded ix-bound}
                       :status {:rel :ws-status}
                       :owed {:rel :owed-blocker}
                       :grants {:rel :unspent-grants}
-                      :decl {:rel :declared :by [] :on [] :broadcast true :bounded 256}}}
+                      :binding {:rel :binding}
+                      :slice-pos {:rel :slice-position :bounded 1}
+                      :drain-pos {:rel :drain-position :bounded 1}}}
 
-   :board-row {:group [:ws] :key [:ws] :fn `board-row :tier :ws-gone
+   :board-row {:group [:ws] :key [:ws] :fn `board-row
                :reads {:live {:rel :ws-live :bounded 1}
                        :rec {:rel :ws-record :bounded 1}
                        :core {:rel :ws-core :bounded 1}
@@ -200,19 +312,11 @@
                        :status {:rel :ws-status}
                        :owed {:rel :owed-blocker}
                        :grants {:rel :unspent-grants}
-                       :decl {:rel :declared :by [] :on [] :broadcast true :bounded 256}}}})
-
-(def base
-  "The base relation the bench posts: the registry's declarations."
-  {:declared {:key [:project] :attrs {:project :string :qa :any :landing :any}
-              :append-only true}})
-
-(def declaration
-  "The R1 declaration with the R2 relations and the registry beside it."
-  (-> rv/declaration
-      (update :base merge base)
-      (update :derived merge slice)))
+                       :binding {:rel :binding}
+                       :slice-pos {:rel :slice-position :bounded 1}
+                       :drain-pos {:rel :drain-position :bounded 1}
+                       :progress {:rel :claim-progress :bounded 1}}}})
 
 (def relations
   "The R2 relations, in the order the report lists them."
-  [:standing-entries :standing :pipeline :board-row])
+  [:standing-entries :design-cites :standing-wide :design-span :standing :pipeline :board-row])

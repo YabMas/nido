@@ -17,11 +17,17 @@
    outside input read through `replica/observed` is recorded too, and read for real, as the
    oracle reads it (the registry never reaches it: `ws/declared` is answered from `:declared`).
 
+   Every entry the group's functions read — its text (`entry/text`) or its parse (`entry/parsed`) —
+   is read through the one digest-keyed place the engine keeps parsed entries in
+   (`nido.proto.readings.vocab/parsed`), by the digest the index row names: today's per-purpose
+   caches, keyed by home, stream and seq, are not filled (R3; R2 filled them, ~0.96 GB).
+
    Where a reading the group needs is itself a declared relation (an R1 cell, the standing rows),
    the function today's code would call to derive it is answered from the cell instead
    (`overrides`), so the composition is the relations', and the oracle is what checks the cells
    say what today's functions say."
-  (:require [nido.core.domain :as d]
+  (:require [nido.coordinator.record.entry :as entry]
+            [nido.core.domain :as d]
             [nido.core.local :as local]
             [nido.core.replica :as replica]
             [nido.proto.readings.vocab :as rv]))
@@ -81,6 +87,25 @@
             (reset! cores {})
             (try (answer req) (finally (reset! cores saved))))))))
 
+(defn- entry-overrides
+  "`entry/text` and `entry/parsed` of stream `k`'s entries answered from the digest each names
+   (`digests`, seq → content digest): the text fetched by digest and never kept, the parse kept in
+   the one parse cache (`rv/parsed`). Any other stream's entry is read as before."
+  [k digests]
+  (let [text @#'entry/text
+        parsed @#'entry/parsed
+        mine? (fn [w] (= k (str (name (:project w)) "/" (:id w))))
+        row-at (fn [w n] (some #(when (= n (:seq %)) %) (:entries w)))]
+    {#'entry/text (fn [w n]
+                    (if (mine? w)
+                      (when (row-at w n) (some-> (get digests n) rv/*fetch*))
+                      (text w n)))
+     #'entry/parsed (fn [w n]
+                      (if (mine? w)
+                        (when-let [row (row-at w n)]
+                          (some-> (rv/parsed (:kind row) (get digests n)) (assoc :seq (:seq row) :at (:at row))))
+                        (parsed w n)))}))
+
 (declare run*)
 
 (defn run
@@ -98,6 +123,7 @@
         observed replica/observed]
     (with-redefs-fn (merge {#'local/answer (group-answer k state digests answer)
                             #'replica/observed (fn [kk] (record! k {:op :observed :what kk}) (observed kk))}
+                           (entry-overrides k digests)
                            overrides)
       (fn []
         (try (f)

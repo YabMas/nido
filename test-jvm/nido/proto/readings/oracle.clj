@@ -3,18 +3,26 @@
    oracle.
 
    The copy is opened by `nido.core.store/open-reader`, with the log's reads capped at a position
-   to read the store as it stood there. Each workstream's readings are then computed under a
-   per-group shim: the in-process core (`nido.core.local`) is emptied and handed that workstream
-   alone — its state and its entries' contents — and every request today's functions make of it
-   that is not about that workstream is recorded as an undeclared input and answered as the
-   shim's core answers it: as nothing. Every outside input they read (`replica/observed`) is
-   recorded as an undeclared input too, and read for real.
+   to read the store as it stood there. Each workstream's readings are then computed with every
+   core request answered from that whole store, as the core's read sessions answer it
+   (`nido.core.feed/session`, `nido.core.api`): R3 reads across workstreams, so the oracle reads
+   what today's functions read, everything included (R1 and R2 answered another stream's reads as
+   nothing on both sides). Every request about another stream is recorded, by the reading that made
+   it, as a cross-stream read — what a reading reads beyond its own group, which a relation must
+   declare: the engine's groups answer an undeclared one as nothing, so one that matters is a
+   disagreement. Every outside input they read (`replica/observed`) is recorded too, and read.
 
    The process answers every core request locally (`client/use-local!`) and its home is the
    copy's; nothing here reaches a daemon."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
             [nido.coordinator.lane.pipeline :as pl]
+            [nido.coordinator.record.activity :as claims]
+            [nido.coordinator.record.drain :as dr]
+            [nido.coordinator.view.activity :as act]
+            [nido.coordinator.work :as work]
+            [nido.core.api :as api]
+            [nido.core.feed :as feed]
             [nido.coordinator.record.workstream :as ws]
             [nido.core.client :as client]
             [nido.core.domain :as d]
@@ -86,17 +94,41 @@
   (reset! @#'replica/copies {})
   nil)
 
+(defn whole-answer
+  "A core answer for every request, read from store `s` as the core's read sessions answer it."
+  [s]
+  (let [session (atom (feed/session nil s))]
+    (fn [req] (#'api/read-answer session req))))
+
+(defn- empty-entry-caches!
+  "Today's entry caches are the process's, keyed by home, stream and seq: emptied, so every text a
+   workstream's readings read comes from the store (paths resolved), never from what the engine's
+   group functions fetched raw by digest."
+  []
+  (run! #(reset! % {}) [@#'nido.coordinator.record.entry/texts @#'nido.coordinator.record.entry/parsed-cache]))
+
+(defn- answered-by
+  "Call `f` with every core request answered by `answer`, every one not about stream `k` recorded
+   into `reads` with the reading `reading` names, and every outside input read recorded too."
+  [answer k reads reading f]
+  (let [observed replica/observed]
+    (with-redefs [local/answer (fn [req]
+                                 (when-not (and (= k (:ws req)) (own-ops (:op req)))
+                                   (swap! reads conj (assoc (select-keys req [:op :ws :prefix :project])
+                                                            :reading @reading)))
+                                 (answer req))
+                  replica/observed (fn [kk] (swap! reads conj {:op :observed :what kk :reading @reading}) (observed kk))]
+      (f))))
+
 (defn readings
-  "Today's readings of workstream `k` on the store `s`, computed under the shim:
-   {:readings {…} :undeclared [request …] :threw {reading message}}."
-  [s k]
+  "Today's readings of workstream `k` on the store `s`, every core request answered by `answer`
+   (`whole-answer`): {:readings {…} :undeclared [request …] :threw {reading message} :context {…}} —
+   :undeclared every read about another stream or outside the core, by reading; :context what the
+   bench's classes read of the store beside the readings."
+  [s answer k]
   (let [[project ws-id] (split-key k)
         st (store/state s k)
-        seqs (mapv :seq (:ledger st))
-        contents (store/entry-contents s k seqs)
-        undeclared (atom [])
-        answer local/answer
-        observed replica/observed
+        reads (atom [])
         threw (atom {})
         reading (volatile! nil)
         try* (fn [what f]
@@ -104,23 +136,12 @@
                (try (f) (catch Throwable t (swap! threw assoc what (str (class t) ": " (ex-message t))) ::threw)
                     (finally (vreset! reading nil))))]
     (reset-local!)
-    ;; today's entry caches are the process's, keyed by home, stream and seq: emptied, so every
-    ;; text this workstream's readings read comes from the store (paths resolved), never from
-    ;; what the engine's group functions fetched raw by digest
-    (run! #(reset! % {}) [@#'nido.coordinator.record.entry/texts @#'nido.coordinator.record.entry/parsed-cache])
-    (local/put! k (constantly st) contents)
-    (with-redefs [local/answer (fn [req]
-                                 (when-not (and (= k (:ws req)) (own-ops (:op req)))
-                                   (swap! undeclared conj (assoc (select-keys req [:op :ws :prefix :project])
-                                                                 :reading @reading)))
-                                 (if (and (= k (:ws req)) (own-ops (:op req)))
-                                   (answer req)
-                                   ;; a foreign read: what an empty core answers
-                                   (let [cores @#'local/cores saved @cores]
-                                     (reset! cores {})
-                                     (try (answer req) (finally (reset! cores saved))))))
-                  replica/observed (fn [kk] (swap! undeclared conj {:op :observed :what kk :reading @reading}) (observed kk))]
-      (let [w (ws/read-ws project ws-id)]
+    (empty-entry-caches!)
+    (answered-by answer k reads reading
+     (fn []
+      (let [w (ws/read-ws project ws-id)
+            drain? (and w (dr/drain? w))
+            slice? (and w (dr/slice? w))]
         {:readings
          {:activation (try* :activation #(ws/activation w))
           :pause-seq (try* :pause #(:seq (ws/pause w)))
@@ -136,12 +157,39 @@
           :standing (try* :standing #(not-empty (deep/standing-of project ws-id)))
           :pipeline-of (try* :pipeline-of #(pl/of project ws-id))
           :pipeline-status (try* :pipeline-status #(pl/status project ws-id))
-          :board-row (try* :board-row #(deep/entry-of project ws-id))}
-         :undeclared (vec (distinct @undeclared))
-         :threw @threw}))))
+          :board-row (try* :board-row #(deep/entry-of project ws-id))
+          ;; R3
+          :binding (try* :binding #(hash-map :qa (ws/declared :qa project) :landing (ws/declared :landing project)))
+          :slice-of (try* :slice-of #(when slice? (some->> (dr/drain-of w) (str (name project) "/"))))
+          :slice-position (try* :slice-position #(when slice? (dr/slice-position project w)))
+          :drain-position (try* :drain-position #(when drain? (dr/drain-position project w)))
+          :drain-mode (try* :drain-mode #(when drain? (dr/autonomy w)))
+          :landed (try* :landed #(when (ws/stands-landed? project ws-id) true))
+          :claim-progress (try* :claim-progress #(:progress (#'act/with-progress project (claims/read-live project ws-id))))
+          :rebases-owed (try* :rebases-owed #(not-empty (vec (sort-by :unit (d/rebases-owed st)))))
+          :claim-held (try* :claim-held #(some-> (:review-claim st) (select-keys [:loop])))}
+         :context {:mains (:mains st) :units (:units st) :closed? (boolean (:closed? st))
+                   :review-claim (:review-claim st)}
+         :undeclared (vec (distinct @reads))
+         :threw @threw})))))
+
+(defn project-gates
+  "Today's Needs you cards of every project the store holds workstreams of, by workstream key:
+   `work/gates*` — the cards of the rows the project's listing builds, each `row-gate`'s — never
+   `project-gates`, which reads the rows a process holds. Read with every core request answered by
+   `answer`, today's entry caches emptied first."
+  [s answer]
+  (let [projects (distinct (keep #(first (str/split % #"/" 2)) (workstream-keys s)))]
+    (empty-entry-caches!)
+    (reset-local!)
+    (with-redefs [local/answer answer]
+      (into {} (for [p projects
+                     g (#'work/gates* (keyword p))]
+                 [(str p "/" (:ws-id g)) g])))))
 
 (defn all
   "Every workstream's readings on store `s`, by key."
   [s]
   (client/use-local!)
-  (into (sorted-map) (map (fn [k] [k (readings s k)])) (workstream-keys s)))
+  (let [answer (whole-answer s)]
+    (into (sorted-map) (map (fn [k] [k (readings s answer k)])) (workstream-keys s))))
