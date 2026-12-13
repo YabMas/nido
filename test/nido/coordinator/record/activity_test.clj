@@ -297,7 +297,9 @@
                 (suspend! 1500)
                 @taker)
               (is (= :ended (deref stopped 5000 :still-running)))
-              (is (re-find #"^the core refused its renewal as no longer held \(other holds it\); the holder did not run for [12]s from \d{4}-\S+ \(host suspended or frozen\); 1 renewal sent since the last grant; the core went unanswered from"
+              ;; The pause it reports is the gap between two heartbeat ticks: the 1.5 s suspend
+              ;; plus however late the next tick ran, which a loaded host can push past 2.5 s.
+              (is (re-find #"^the core refused its renewal as no longer held \(other holds it\); the holder did not run for \d+s from \d{4}-\S+ \(host suspended or frozen\); 1 renewal sent since the last grant; the core went unanswered from"
                            (activity/lapse-cause))))))))))
 
 (deftest a-dead-holders-claim-lapses-without-anyone-releasing-it
