@@ -949,8 +949,12 @@
              (loop [told? false]
                (let [r (with-gate*
                          (fn []
-                           (let [now (System/currentTimeMillis)
-                                 {:keys [admit? unmeasured why excess]} (decide rec (read-records) (*read-host*) now)]
+                           ;; The clock is read after the host: the moment an admission is logged
+                           ;; at is never earlier than the reading that admitted it.
+                           (let [records (read-records)
+                                 host    (*read-host*)
+                                 now     (System/currentTimeMillis)
+                                 {:keys [admit? unmeasured why excess]} (decide rec records host now)]
                              (if admit?
                                (let [leased (cond-> (assoc rec :state :leased :admitted-at now)
                                               (pos-int? excess) (assoc :excess excess))]
