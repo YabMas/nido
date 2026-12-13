@@ -14,8 +14,12 @@
             [canvas.tasks.nido-workstream :refer [pr-land*]]))
 
 (Claim landing-declared-per-project
-  "landing answers the procedure a project's registry entry declares under :landing — :pr-auto, :pr-squash or :push-main — and :pr-auto for an entry that declares none; any other value it answers as {:error :undeclared-landing :value v}, never as the default. CLAUDE.md's landing section states the three values and the default."
-  {:evidence "test" :owner platform-project :reads [landing] :kind "guarantee" :source "judged"})
+  "landing answers the procedure a project's registry entry declares under :landing — :pr-auto, :pr-squash or :push-main — and :pr-auto for an entry that declares none; any other value it answers as {:error :undeclared-landing :value v}, never as the default."
+  {:evidence "test" :owner landing :reads [landing] :kind "guarantee" :source "judged"})
+
+(Claim landing-declared-per-project-claude-md-states-it
+  "CLAUDE.md's landing section states the three :landing values and the default."
+  {:evidence "test" :owner platform-project :reads [landing platform-project] :kind "guarantee" :source "judged"})
 
 (Claim one-place-chooses-the-procedure
   "land! chooses the landing procedure by the project's landing alone — :pr-auto puts the PR on auto-merge or its merge queue, :pr-squash squash-merges it after marking a draft ready, :push-main runs bb nido:land in the workstream's worktree — and names-pr? tells a caller only whether that landing names a PR."

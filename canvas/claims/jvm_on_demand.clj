@@ -15,7 +15,7 @@
 
 (Claim jvm-absent-until-first-byte
   "When a project's :process service declares :on-demand, a cold runtime start starts every other declared service and the front, and no JVM; the JVM is started only when a client sends at least one byte to the front's nREPL or app port, and a connection opened and closed with nothing sent starts nothing."
-  {:evidence "round" :owner session-engine :reads [canvas.session.provisioning/start-session!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-engine :reads [canvas.session.provisioning/start-session! session-engine] :kind "guarantee" :source "judged"})
 
 (Claim front-ports-are-the-sessions
   "For an on-demand runtime, the registry entries name the front's nREPL and app ports, allocated before the runtime starts and stable for its life whether or not the JVM runs, so session-live? reads the session as up while the front answers."

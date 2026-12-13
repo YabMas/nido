@@ -50,7 +50,7 @@
 
 (Claim a-refused-run-is-resource-exhausted
   "An Attempt the core executes that ended failed, whether it was watched to its end, ended by the reaper or the host refused to start it, is reported as :failed {:reason :resource-exhausted}, with its original detail under :was, when any of three kinds of evidence, each read over the Attempt's whole life from just before its launch to its end, shows the host refused it: (a) its text matches the refusal signature (EAGAIN, Resource temporarily unavailable, errno 11, thread limit, pthread_create, unable to create native thread, fork: retry, Cannot fork), its text being its stderr, anywhere in it, or, for a start the host refused, the refusal's message; (b) its own Enclosure refused it a fork, as the launcher's wrapper keeps in its kept record (a start the host refused has no Enclosure sample); (c) the forks refused at the core's cgroup and at each of its ancestors rose between a count taken just before its launch, kept with its record, and a count taken at its end, when its start was refused or when its watch saw it end; an Attempt that ended while no core held it has no count at its end, so (c) does not apply to it. Each refusal in that count is counted once, at the level whose limit refused it: where the kernel has pids.events.local, pids.events is hierarchical, so the local count is read at each level; without it, pids.events. A refusal at a sibling's own cap (another Attempt's Enclosure) is not in it. Where there is no cgroup v2 (macOS), only (a) applies. A run that failed with none of this evidence keeps its reason. Bun's abort at start (`panic(main thread): abort() called`) carries no refusal text, so it is :resource-exhausted only when (b) or (c) shows a refusal; on macOS it stays an ordinary failure. The person decided on 2026-11-25, answering round 1 of design-loop-12430750, that a run is reclassified only on evidence the host refused it: a startup abort with no such evidence stays an ordinary failure. An Attempt that completed, asked or was cancelled is never reclassified."
-  {:evidence "test" :owner turn/core-turn :reads [turn/classify-exhaustion] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner turn/classify-exhaustion :reads [turn/classify-exhaustion] :kind "guarantee" :source "judged"})
 
 (Claim a-refused-start-is-an-outcome
   "When platform-launch answers :host-refused to an Attempt's start, core-turn immediately makes that the Attempt's outcome: :failed {:reason :launch-failed} carrying the refusal's message, which classify-exhaustion classifies [a-refused-run-is-resource-exhausted], so a fork the host refused (error=11, Resource temporarily unavailable) is reported :resource-exhausted and the Job does not stay :running on it."
@@ -66,11 +66,15 @@
 
 (Claim an-exhausted-unit-turn-goes-to-its-conductor
   "A UnitOfWork's Job (a seat's) whose Attempt ends :resource-exhausted is handled like any failed Job of it. The conductor hears that Job ended failed, and the :resource-exhausted detail stays on its Attempt. No backoff applies, and no rule starts it again."
-  {:evidence "round" :owner domain/core-domain :reads [domain/evolve] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner domain/core-domain :reads [domain/evolve domain/core-domain] :kind "guarantee" :source "judged"})
 
 (Claim project-shells-run-without-a-callers-startup-file
-  "project-shell-env is the environment a project command (nido:run), a :process service and a :shell setup step each run `bash -lc` under: the calling process's environment minus BASH_ENV and ENV, plus the variables the call site sets for that command, so a BASH_ENV or ENV in such a shell is one those variables set, never one inherited from the caller."
-  {:evidence "test" :owner process/platform-process :reads [process/project-shell-env] :kind "guarantee" :source "judged"})
+  "project-shell-env is the calling process's environment minus BASH_ENV and ENV, plus the variables the call site sets for that command, so a BASH_ENV or ENV in a shell run under it is one those variables set, never one inherited from the caller."
+  {:evidence "test" :owner process/project-shell-env :reads [process/project-shell-env] :kind "guarantee" :source "judged"})
+
+(Claim project-shells-run-without-a-callers-startup-file-every-project-shell-uses-it
+  "project-shell-env is the environment a project command (nido:run), a :process service and a :shell setup step each run `bash -lc` under."
+  {:evidence "test" :owner process/platform-process :reads [process/project-shell-env process/platform-process] :kind "guarantee" :source "judged"})
 
 (Claim a-seats-agent-keeps-its-projects-env
   "nido does not clear BASH_ENV or ENV for a seat's agent: no setting nido composes, no executor :env entry and no launch step sets or removes either, so the project's .claude/settings.json env stays among the seat's agent's settings sources unchanged (in a brian seat it includes BASH_ENV=env.sh). How the claude CLI applies those settings to its tool shells is not nido's and is not claimed here (see :open)."

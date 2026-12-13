@@ -36,4 +36,4 @@
 
 (Claim grants-from-the-persons-words
   "core-domain admits a grant into a workstream's state only from a core command [person-acts-by-command] carrying a person's act — their pick of an option carrying it, :grants they pass beside their words, the gate's Land, or a drain slice's Land through its drain (lane-drain's land!) — or, for a cleared slice of an autonomous drain, nido's drain pass (lane-drain's advance!) as [autonomous-pass-grants-cleared-landings] (canvas.claims.drain-autonomy) says; it reads no ledger entry and no text for a grant."
-  {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [canvas.core.domain/decide core-domain] :kind "guarantee" :source "judged"})

@@ -35,11 +35,11 @@
 
 (Claim agent-points-stamped-at-the-pass-first-reading
   "agent-points places a conversation it reads for the first time whole at that pass when its first message is later than the store's first :agents pass; only a conversation whose first message is at or before the store's first :agents pass keeps its spend before its first reading in its lifetime total alone."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/agent-points] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner sample/agent-points :reads [sample/agent-points] :kind "guarantee" :source "judged"})
 
 (Claim agent-points-stamped-at-the-pass-read-span
   "read-span answers each series' last point before a span, so a conversation's tokens over a span are read from the store alone."
-  {:evidence "round" :owner store/metrology-store :reads [store/read-span] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner store/metrology-store :reads [store/read-span store/metrology-store] :kind "guarantee" :source "judged"})
 
 (Claim agents-pass-once-per-machine
   "The collector runs the :agents pass every 60 seconds, and only in the first clutch the machine's clutch registry lists, or the legacy home where there is no registry; no other clutch's store holds agent series."

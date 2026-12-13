@@ -60,7 +60,7 @@
 
 (Claim whole-request-admission-one-machine-start
   "A Job's memory and CPU Requests are asked of the machine's gate as one start and decided at once."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/try-admit!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner admission/try-admit! :reads [admission/try-admit!] :kind "guarantee" :source "judged"})
 
 (Claim measured-admission-costs
   "measured-request answers a JobType's memory Request as the 95th-percentile peak its AccountingRows measured over the last fourteen days once at least five rows measured one, and the static cost table's figure before that; the dispatcher does not ask it yet — every agent Job requests memory-request, the memory gate's static figure for its kind, a seam spun out as FU-1022. cpu-request answers a JobType's CPU Request as its static figure raised to the 95th-percentile CPU peak its rows measured over the last fourteen days once at least five measured one, never lowered by them; every Job requests its JobType's static figure, or the figure its opener declared, and the core's machine port raises an undeclared one to the measured figure, read at most once every ten minutes, as it asks the gate."
@@ -80,7 +80,7 @@
 
 (Claim cpu-admission-macos-nice
   "On macOS a Job's process runs under `nice -n 10`, never macOS's background policy."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/wrap-command] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner admission/platform-admission :reads [admission/wrap-command admission/platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim tokens-metered-only
   "Tokens are recorded on every AccountingRow and never requested: no admission, dispatch or abort decision reads a token count."
@@ -216,7 +216,7 @@
 
 (Claim kept-verb-outlives-starter-landing-job-launcher
   "A landing Job that a kept landing opens through job-client has the landing's own process as its Launcher, so neither the dashboard's end nor a core restart the landing performs ends that Job."
-  {:evidence "round" :owner launch/platform-launch :reads [launch/launcher] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner launch/platform-launch :reads [launch/launcher launch/platform-launch] :kind "guarantee" :source "judged"})
 
 (Claim desk-owned-by-its-lifetime
   "On a machine that holds no clutch, every process the desk starts — itself or through an Effect it performs there — is owned by the desk process's lifetime and nothing records its owner: one that lives on is started through platform-launch's start-tethered!, ending with the desk as the desk's ssh connection ends today [desk-connection-ends-with-desk]; any other is a bounded call under a deadline in no Enclosure; and no ownership store, clutch or core is set up on that machine for the desk."

@@ -28,8 +28,12 @@
   {:evidence "round" :owner wakes! :reads [wakes!] :kind "guarantee" :source "judged"})
 
 (Claim landing-turn-marked
-  "A unit turn that ends other than completed while its workstream holds the :merge grant and its unit has not merged is marked in state as having ended under the grant, by whichever fold ends it — :turn-ended, :operator-ask-raised cancelling a concerned unit's running turns, or :unit-held cancelling a held unit's active turn — and no other unit turn is; whether a turn was a failed landing is read off that mark, never inferred later from the grants state holds then."
-  {:evidence "round" :owner core-domain :reads [evolve] :kind "guarantee" :source "judged"})
+  "A unit turn that ends other than completed while its workstream holds the :merge grant and its unit has not merged is marked in state as having ended under the grant, by whichever fold ends it — :turn-ended, :operator-ask-raised cancelling a concerned unit's running turns, or :unit-held cancelling a held unit's active turn."
+  {:evidence "round" :owner evolve :reads [evolve] :kind "guarantee" :source "judged"})
+
+(Claim landing-turn-marked-read-off-the-mark
+  "No unit turn other than one that ends other than completed while its workstream holds the :merge grant and its unit has not merged is marked as having ended under the grant; whether a turn was a failed landing is read off that mark, never inferred later from the grants state holds then."
+  {:evidence "round" :owner core-domain :reads [evolve core-domain] :kind "guarantee" :source "judged"})
 
 (Claim wakes-posted-as-keyed-chat
   "The core keeps every notice id posted to a workstream in its state's :notices for the workstream's life: decide refuses a :post-notice whose id :notices already holds, and evolve folds a notice into :notices and into an inbox item of kind :notice, which is not a person's input, and never into :chat."

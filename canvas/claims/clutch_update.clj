@@ -37,7 +37,7 @@
 
 (Claim update-brings-its-own-checkout-to-main-rebase-undoes-itself
   "rebase-onto-main! undoes its own rebase when it fails or conflicts."
-  {:evidence "round" :owner jj/platform-jj :reads [jj/rebase-onto-main!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner jj/rebase-onto-main! :reads [jj/rebase-onto-main!] :kind "guarantee" :source "judged"})
 
 (Claim update-puts-its-checkout-back
   "When the bb nido:core:upgrade an update runs as a child exits non-zero, the update, still under its upgrade lock, reverts the operation platform-jj's rebase-onto-main! answered for its rebase, when that rebase recorded one, so the checkout the release still serving hands its sessions and turns holds again what it held before the update; it prints whether it put the checkout back, which control-release's last-update reports as its restored and unrestored outcomes."
@@ -90,7 +90,7 @@
 
 (Claim upgrade-restores-or-says-it-could-not
   "Once upgrade! has stopped the core, every failure leads to the restore — a core that does not serve in time, :start-others! answering why, or an exception from :start!, :rebuild! or :start-others! — and each restore step runs even when one before it threw, except that the previous core is not started when converting the store back failed; it answers {:restored <previous> :why} only when the core then serves as the previous release and :restore-others! answers nil, and otherwise {:unrestored <previous> :why} naming each step that did not come back."
-  {:evidence "round" :owner release/core-release :reads [release/upgrade!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner release/upgrade! :reads [release/upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-restores-or-says-it-could-not-printed
   "nido:core:upgrade prints `core upgrade REFUSED — <why> — restored <previous>` for upgrade!'s {:restored …} and `core upgrade FAILED — <why> — previous <previous> not restored` for its {:unrestored …}, and exits 1 for both."
@@ -98,7 +98,7 @@
 
 (Claim upgrade-refuses-before-it-stops
   "A failure of upgrade! before it stops the core — in its own steps, installing the release and a store format with no way back among them — changes no release, never throws, leaves current on the release that ran and no service stopped, and is answered as {:refused <why>}."
-  {:evidence "round" :owner release/core-release :reads [release/upgrade!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner release/upgrade! :reads [release/upgrade!] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-refuses-before-it-stops-verb
   "bb nido:core:upgrade answers a failure in its own steps, before it calls upgrade!, as upgrade! answers one before it stops the core — changing no release, never throwing, leaving current on the release that ran and no service stopped — and for either prints `core upgrade REFUSED — <why> — restored <previous>`, <previous> being the release current still names, only when the core serves as that release and the intake host and the dashboard serve, and otherwise `core upgrade FAILED — <why> — previous <previous> not restored` naming what does not serve; it exits 1 for both, so an update reads it as restored or unrestored [update-reported-after-the-restart] and puts its checkout back [update-puts-its-checkout-back]."

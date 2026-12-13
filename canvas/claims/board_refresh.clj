@@ -14,4 +14,4 @@
 
 (Claim update-edn-writes-only-change
   "update-edn! leaves an existing file untouched when f returns a value equal to the one it read, and writes it otherwise."
-  {:evidence "test" :owner platform-io :reads [update-edn!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner update-edn! :reads [update-edn!] :kind "guarantee" :source "judged"})

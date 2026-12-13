@@ -11,8 +11,12 @@
             [canvas.tasks.nido-land :as nido-land]))
 
 (Claim publish-keeps-its-output
-  "Before it starts the landing, session-change's publish! makes a file under the home's publishes/<project>/<session>/, outside every worktree, whose name sorts by when the publish started and carries the revision it lands; the landing's whole output — its own lines and every check and test run's — goes to it, and once the landing exits a process in the landing's own session appends `publish exited · <code>`, whether or not the publisher still runs. publish! returns {:exit :log}, :log that path; it throws, starting nothing, only when the file cannot be made. At each publish's start the session's files beyond its newest ten are deleted, and nothing else deletes one."
-  {:evidence "round" :owner chat/session-change :reads [chat/publish!] :kind "guarantee" :source "judged"})
+  "Before it starts the landing, session-change's publish! makes a file under the home's publishes/<project>/<session>/, outside every worktree, whose name sorts by when the publish started and carries the revision it lands; the landing's whole output — its own lines and every check and test run's — goes to it, and once the landing exits a process in the landing's own session appends `publish exited · <code>`, whether or not the publisher still runs. publish! returns {:exit :log}, :log that path; it throws, starting nothing, only when the file cannot be made. At each publish's start the session's files beyond its newest ten are deleted."
+  {:evidence "round" :owner chat/publish! :reads [chat/publish!] :kind "guarantee" :source "judged"})
+
+(Claim publish-keeps-its-output-nothing-else-deletes
+  "Nothing but publish!'s deletion at each publish's start, of the session's files beyond its newest ten, deletes a publish's output file."
+  {:evidence "round" :owner chat/session-change :reads [chat/publish! chat/session-change] :kind "guarantee" :source "judged"})
 
 (Claim refusal-read-whole
   "ui-chat-change reads a refusal in a landing's output as a block: a line `<verb> REFUSED · <headline>`, for any verb, opens one, and it holds every line after it up to the next line that is a verdict (`<verb> ok · …` or `<verb> REFUSED · …`), a step (`land · …`), a push (`land pushed · …`), or the output's end, less blank lines at its end. A publish's outcome carries every block the output holds, in the order printed."

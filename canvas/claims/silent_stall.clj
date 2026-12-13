@@ -38,7 +38,7 @@
 
 (Claim stall-card-wakes-core-admits
   "An admitted :wake-conductor command's event puts a :woken item, one of person-input-kinds, in the conductor's inbox; the command is refused on a closed workstream, a stopped conductor (its stop ask is how that one is woken) and a conductor turn already running or resolved."
-  {:evidence "test" :owner core-domain :reads [canvas.core.domain/decide] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.core.domain/decide :reads [canvas.core.domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim conductor-hears-what-woke-it
   "The conductor's brief describes a blocker-answer item as the person's answer at that ledger seq, to read and act on, and a :woken item as the person waking a stalled workstream with nothing running or owed. Neither is rendered as its raw kind."

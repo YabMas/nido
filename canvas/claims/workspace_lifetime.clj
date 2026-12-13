@@ -13,4 +13,4 @@
 
 (Claim forgetting-keeps-what-was-written
   "forget-dangling-workspaces! never forgets the default workspace or a workspace whose directory exists, and issues no abandon: a forgotten workspace's working-copy commit is left to jj's forget, which drops an empty, undescribed one and keeps a non-empty one as a visible head."
-  {:evidence "round" :owner session-reclaim :reads [forget-dangling-workspaces!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner forget-dangling-workspaces! :reads [forget-dangling-workspaces!] :kind "guarantee" :source "judged"})

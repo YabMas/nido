@@ -47,8 +47,12 @@
   {:evidence "round" :owner canvas.ui.surface/handle-request :reads [canvas.ui.surface/handle-request] :kind "guarantee" :source "judged"})
 
 (Claim wrapper-grace-carried
-  "wrap-command given :end-grace-ms puts that grace on the wrapper's command line, and the wrapper ends what it runs that long after being asked to stop; without it the wrapper uses wrapper-end-grace-ms (5000ms), and wrapper-stop-ms stays twice that default."
-  {:evidence "test" :owner platform-admission :reads [wrap-command] :kind "guarantee" :source "judged"})
+  "wrap-command given :end-grace-ms puts that grace on the wrapper's command line, and the wrapper ends what it runs that long after being asked to stop; without it the wrapper uses wrapper-end-grace-ms (5000ms)."
+  {:evidence "test" :owner wrap-command :reads [wrap-command] :kind "guarantee" :source "judged"})
+
+(Claim wrapper-grace-carried-stop-covers-grace
+  "wrapper-stop-ms stays twice the wrapper-end-grace-ms default."
+  {:evidence "test" :owner platform-admission :reads [wrap-command platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim repo-template-copied
   "A test namespace that needs a jj/git repository builds each distinct starting repository once and gives each test a copy of it at a path of the test's own; in the copy every workspace resolves inside the copy and an origin remote names the copy's own origin, so no test reads or writes the template or another test's copy."

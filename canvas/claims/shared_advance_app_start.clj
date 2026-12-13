@@ -22,5 +22,5 @@
 
 (Claim private-runtimes-not-advanced
   "For a runtime whose :postgresql service is in :clone or :isolated mode, or which declares no :postgresql service, ready-shared-for-app! does nothing. It starts no cluster, takes no shared lock and runs no jj or psql."
-  {:evidence "round" :owner services-postgresql :reads [ready-shared-for-app!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner ready-shared-for-app! :reads [ready-shared-for-app!] :kind "guarantee" :source "judged"})
 

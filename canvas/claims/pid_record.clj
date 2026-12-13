@@ -16,11 +16,11 @@
 
 (Claim pid-recorded-as-the-attempt-starts
   "The :process start-service! starts its program as its service Job's Attempt through platform-launch's start-service!, in the exit-keeping wrapper's foreground and never detached from it, so the exit the wrapper keeps is the program's own; the instance's pid file names that Attempt's process."
-  {:evidence "test" :owner session-service :reads [start-service!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner start-service! :reads [start-service!] :kind "guarantee" :source "judged"})
 
 (Claim one-recorded-process-per-service
   "When a :process start-service! starts its service Attempt, no process its instance's pid file named on entry and that started no later than the file was written is still running; if one cannot be stopped, the start throws without starting it."
-  {:evidence "test" :owner session-service :reads [start-service!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner start-service! :reads [start-service!] :kind "guarantee" :source "judged"})
 
 (Claim ownership-before-signal
   "In the :process service's methods, a process known only through a pid file is signalled only when it started no later than the file's last write; a later-started process is left running and only the stale file is removed; a process whose start instant cannot be read is left running, its file is kept, and the call throws."
@@ -31,9 +31,13 @@
   {:evidence "test" :owner session-service :reads [stop-service! stop-recorded!] :kind "guarantee" :source "judged"})
 
 (Claim down-reaches-the-record
-  "stop-session! is run for a Session's down only once that down is committed [service-launch-unawaited], and stops each process a declared :process service's pid file names that is shown to be this instance's own, whether or not session.edn exists and whether or not session.edn's saved pid is the one the file names; a named process whose ownership cannot be shown, or that survives its stop, is left running with its pid file kept and the failure reported."
-  {:evidence "test" :owner session-engine :reads [stop-session!] :kind "guarantee" :source "judged"})
+  "stop-session! stops each process a declared :process service's pid file names that is shown to be this instance's own, whether or not session.edn exists and whether or not session.edn's saved pid is the one the file names; a named process whose ownership cannot be shown, or that survives its stop, is left running with its pid file kept and the failure reported."
+  {:evidence "test" :owner stop-session! :reads [stop-session!] :kind "guarantee" :source "judged"})
+
+(Claim down-reaches-the-record-after-down-committed
+  "stop-session! is run for a Session's down only once that down is committed [service-launch-unawaited]."
+  {:evidence "test" :owner session-engine :reads [stop-session! session-engine] :kind "guarantee" :source "judged"})
 
 (Claim destroy-keeps-a-live-record
   "destroy! deletes an instance's state dir only when its stop left no pid file in it (session-state's pid-files); a pid file left names a process the stop could not show was gone, and the dir stays as its record."
-  {:evidence "test" :owner canvas.session.lifecycle/session-lifecycle :reads [destroy!] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner destroy! :reads [destroy!] :kind "guarantee" :source "judged"})

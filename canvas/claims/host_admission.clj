@@ -50,7 +50,7 @@
 
 (Claim order-is-class-then-arrival-core-stamps-class
   "The core stamps each turn's admission class from its committed state when it launches it."
-  {:evidence "round" :owner turn/core-turn :reads [turn/start] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner turn/start :reads [turn/start] :kind "guarantee" :source "judged"})
 
 (Claim nested-work-runs-on-its-allocation
   "A helper process started inside an allocation (on Linux, one whose cgroup is inside an allocation's; elsewhere, one that inherits its wrapper's marker) — a bounded call, or any process of the allocation's tree that is no Job, such as a test JVM or a browser an agent starts — is never admitted again and is never placed: it runs in its allocation, on that allocation's request and under its memory cap; a Job opened from inside an allocation — a judge or a fukan check among them — is no helper: its Attempt is admitted as an allocation of its own, nested in the one it was opened from, and runs in an Enclosure of its own. Prior art: Slurm job steps running inside their allocation, and the Kubernetes pod. Deviation: helpers do not queue inside their allocation; its cap bounds them."
@@ -98,11 +98,15 @@
 
 (Claim bypass-is-closed-unadmitted-reading
   "The throughput reading counts as unadmitted every process outside an allocation in the jobs slice, and every process of a named kind one of nido's long-running services starts outside an allocation — one whose command is a form a declared launcher starts; the services' own processes, their tool calls and the light verbs they run are not counted."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/admissions] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner admission/platform-admission :reads [admission/admissions admission/platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim throughput-is-a-separate-reading
-  "bb nido:throughput :day <d> reports, per kind and class, allocations admitted, ended, killed by the kernel, and of :unknown outcome; wait and run time p50/p95; mean allocations live (L), throughput (λ) and run time (W), so L = λW can be checked; and the day's PSI memory and CPU. It reads metrology's unit records and admission's append-only log; a missing line is :unknown, never an error, and nothing that admits, orders or ends work reads it. Prior art: Little's law for the knee, Gregg's USE method (utilisation, saturation, errors)."
-  {:evidence "round" :owner throughput/metrology-throughput :reads [throughput/day] :kind "guarantee" :source "judged"})
+  "bb nido:throughput :day <d> reports, per kind and class, allocations admitted, ended, killed by the kernel, and of :unknown outcome; wait and run time p50/p95; mean allocations live (L), throughput (λ) and run time (W), so L = λW can be checked; and the day's PSI memory and CPU. It reads metrology's unit records and admission's append-only log; a missing line is :unknown, never an error. Prior art: Little's law for the knee, Gregg's USE method (utilisation, saturation, errors)."
+  {:evidence "round" :owner throughput/day :reads [throughput/day] :kind "guarantee" :source "judged"})
+
+(Claim throughput-is-a-separate-reading-read-by-nothing
+  "Nothing that admits, orders or ends work reads the throughput reading."
+  {:evidence "round" :owner throughput/metrology-throughput :reads [throughput/day throughput/metrology-throughput] :kind "guarantee" :source "judged"})
 
 (Claim one-description-parse
   "A start's description is parsed in one place, platform-admission's reading of the descriptions, into one trusted shape: kind (keyword), class (:person, :unit or :background), request bytes (positive integer), arrival, its container (a cgroup path where the host places, else a wrapper pid) and state (:waiting or :admitted); nothing else reads a description file. A file that does not parse is :unparsed — it orders no waiter, adds nothing outstanding beyond its cgroup's current memory, and the gate's status names it; one whose container is gone is :stale and is deleted; a cgroup whose population cannot be read counts as held. Entering admission returns :admitted after the start's description is written and admitted, returns :inside at once when the process is already in an allocation, and otherwise fails before admitting anything, naming why (the description could not be written, the lock could not be taken); a reading the host will not give waives only its own condition, as [admit-on-observed-headroom] says."

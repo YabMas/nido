@@ -11,7 +11,7 @@
 
 (Claim host-read-without-a-process
   "read-host reads only files and JVM APIs — /proc/loadavg, /proc/meminfo, /proc/<pid>/status, /cmdline and /stat, Runtime.availableProcessors and the volume's total and usable space — and starts no process; it never throws. Load, memory and processes come from /proc alone, so on a host without it they are nil; cores and disk come from the JVM, so they are read there too, and disk is nil only when the volume itself cannot be read."
-  {:evidence "round" :owner platform-host :reads [read-host] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner read-host :reads [read-host] :kind "guarantee" :source "judged"})
 
 (Claim host-model-pure
   "view-host reads nothing and stores nothing: host-model is a function of the two readings and the pid it is handed."

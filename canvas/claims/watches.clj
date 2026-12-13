@@ -37,7 +37,7 @@
 
 (Claim fire-is-heard-in-the-brief
   "The brief renders a :watch-fired item in its words — the watch, its why, and what was observed or that it lapsed — never as its raw kind."
-  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim buffer-fires-core-watches
   "The buffer issues a :fire-watch for every open watch that core-domain's watch-fires says fires over committed state at now, keyed by the observation the attempt was made over — the workstream, the watch's number, whether it fires or lapses, the committed position of each workstream it read, and for a fire the time decides the moment it fell due — as its other rules key by committed position, so a refusal the writer committed under one attempt's key is never replayed for a later observation, while :watch-fired removing the watch keeps its retirement once-only; it does so on every commit, the commit that set the watch included, so a watch set while X already holds fires at once, and for a condition the core decides over another workstream's state it attests what it read there; between commits it waits no longer than watch-next-due over every workstream's committed state, beside the exhaustion backoff."
@@ -77,7 +77,7 @@
 
 (Claim event-names-running-source-stamped
   "The writer stamps the core's running-source set onto each :set-watch as it stamps :now."
-  {:evidence "round" :owner core-writer :reads [canvas.core.writer/submit!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-writer :reads [canvas.core.writer/submit! core-writer] :kind "guarantee" :source "judged"})
 
 (Claim event-names-running-source-recorded
   "The intake host records in the core, by a command, the ids of the source instances it runs from configuration whenever that set changes."

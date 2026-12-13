@@ -57,7 +57,7 @@
 
 (Claim suite-children-isolated-from-slot-env-shape
   "isolated-env answers, for a child, the environment it would otherwise start with, less NIDO_TEST_SLOT_LEASE and with NIDO_TEST_SLOT_ROOT naming a slot directory inside its own machine directory."
-  {:evidence "round" :owner test-slot/platform-test-slot :reads [test-slot/isolated-env] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner test-slot/isolated-env :reads [test-slot/isolated-env] :kind "guarantee" :source "judged"})
 
 (Claim test-gate-env-unchanged
   "This change leaves test-gate-env — the admission gate directory and declared reading the runner gives each suite child — as it is; the slot reaches each child through isolated-env beside it, never through test-gate-env."

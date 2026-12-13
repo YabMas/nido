@@ -38,11 +38,11 @@
 
 (Claim conductor-directs-the-rebase
   "For every unit rebases-owed names, every conductor brief says it owes a rebase onto the noted commit and directs: if the unit has no active turn, start its next turn as the rebase, before any other direction to that unit; while a turn of it is active — running, asked and awaiting the person's answer, or resolved and awaiting resumption — direct nothing to that unit and wait to hear that turn end. It never tells the conductor to ask the person whether to rebase, and says nothing of a rebase for a unit that owes none. This rebase is told only for a main rebases-owed names, and every line of the brief telling the conductor to direct no unit because a landing stands refused or the move is the person's excepts this rebase in its own text, as [conductor-told-the-refusal] states; the rebase a refused landing's direction gives is that direction's own and unchanged here."
-  {:evidence "round" :owner buffer/core-buffer :reads [buffer/brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner buffer/brief :reads [buffer/brief] :kind "guarantee" :source "judged"})
 
 (Claim rebase-turn-contract
   "The rebase direction the brief gives tells the unit to: run nido's rebase verb onto the owed commit; resolve every conflict itself; run the project's checks; record the rebase with the verb; and, when it cannot finish, abandon the rebase with the verb and, unless it asks the person as below, record the failure with the verb, giving its reason, before ending — a failure that leaves the design intact, such as a broken main whose checks fail, is recorded and not retried onto the same commit. It asks the person through the core instead only when it can name, by id, the intent's done-when condition or the design claim that the conflicts or the new main break, naming it in the ask."
-  {:evidence "round" :owner buffer/core-buffer :reads [buffer/brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner buffer/brief :reads [buffer/brief] :kind "guarantee" :source "judged"})
 
 (Claim rebase-is-undoable
   "holds?, rebase-onto! and abandon-rebase! each name a failure in what they answer, never throwing it. A rebase's own commits are the commits of the session's arc — those its working copy sits on and its own layers above it — save any commit another workspace's working copy stands on, which is that workspace's. holds? answers whether a session's working copy already contains a commit, fetching it first when the repository does not know it, or that the fetch or the read failed. rebase-onto! brings the session's unlanded arc onto a named commit — in a jj workspace or a plain git worktree — and answers the paths left conflicted in its own commits, or that it could not; while an earlier rebase-onto! of the session is not abandoned and its own commits still hold conflicts it left, a rebase onto a commit the working copy does not hold answers that it could not, changing nothing and keeping the record of that earlier rebase, so the undo always reaches the commits the arc had before the rebase still unresolved. abandon-rebase! returns the arc to the commits it had before that rebase and puts each other workspace whose working copy that rebase carried along, and that still stands where the rebase put it, back on the commit it had; it changes no other workspace or worktree of the repository, and answers that the arc is restored only once it holds those commits again, and that restoration failed otherwise."
@@ -62,8 +62,8 @@
 
 (Claim code-held-admits-the-rebase-in-brief
   "The read-only preamble a held unit turn carries names nido's rebase verb as allowed and lets the rebase turn resolve the conflicts the rebase leaves, in whichever paths the arc touches, and where the brief, at a refused landing under code-held, tells the conductor to direct no unit to rebase until the design clears, it excepts the owed main rebase."
-  {:evidence "round" :owner buffer/core-buffer :reads [buffer/brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner buffer/core-buffer :reads [buffer/brief buffer/core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim first-turn-waits-for-the-rebase
   "first-jobs-owed names no unit that rebases-owed names, so a unit's automatic first Job — the instructions a trigger opened it with — is not started while the unit owes a rebase. A Job started as that rebase is not the unit's first Job: once the unit owes no rebase, first-jobs-owed names it again, and its first Job starts on the main it was brought onto."
-  {:evidence "round" :owner domain/core-domain :reads [domain/first-jobs-owed] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner domain/core-domain :reads [domain/first-jobs-owed domain/core-domain] :kind "guarantee" :source "judged"})

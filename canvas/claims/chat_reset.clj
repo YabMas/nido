@@ -13,7 +13,7 @@
 
 (Claim reset-forgets-the-conversation
   "An accepted reset leaves the chat as one never started: no agent process held, no id file, an empty transcript that every subscriber is told of, and started? false. The next send starts a new ACP session and writes its id; no agent is started for the chat before that send. Notes and errors nido put in the transcript go with it, so every panel shows an empty log."
-  {:evidence "round" :owner session-chat :reads [reset!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-chat :reads [reset! session-chat] :kind "guarantee" :source "judged"})
 
 (Claim reset-refused-while-working
   "A reset is refused — nil, nothing changes — while a turn runs or while a send accepted before it has not yet started its turn; a reset and an agent start or load for the same chat never interleave."

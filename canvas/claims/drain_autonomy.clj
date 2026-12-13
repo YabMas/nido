@@ -47,7 +47,7 @@
 
 (Claim landing-refusal-marked
   "A unit turn [landing-turn-marked] marks as ended under the :merge grant, and a :landing entry whose step is refused or ejected, appended to a workstream's ledger while the workstream holds the :merge grant and its unit has not merged, are each marked in state, by the fold that ends the turn or appends the entry, with the occurrence of the grant held then."
-  {:evidence "round" :owner canvas.core.domain/core-domain :reads [evolve] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner evolve :reads [evolve] :kind "guarantee" :source "judged"})
 
 (Claim landing-refusal-marked-units-read-marks
   "units answers a unit's granted landing as failed only off a turn or landing-step mark citing the occurrence of the :merge grant the core holds now, and never reads the ledger's steps itself."

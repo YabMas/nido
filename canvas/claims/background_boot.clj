@@ -13,15 +13,19 @@
 
 (Claim addressable-before-services
   "up! with :wait false returns once the worktree, the profile snapshot, the session home and a registry entry naming a live boot process exist, without waiting on any service of the session."
-  {:evidence "round" :owner session-lifecycle :reads [up!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
 (Claim blocking-up-is-the-default
-  "up! without :wait false returns only after start-session! has returned, exactly as before; only the person-facing starts — the session:up task, the TUI's up and add (work/start! and work/new!) — pass :wait false."
-  {:evidence "round" :owner session-lifecycle :reads [up!] :kind "guarantee" :source "judged"})
+  "up! without :wait false returns only after start-session! has returned, exactly as before."
+  {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
+
+(Claim blocking-up-is-the-default-person-facing-callers
+  "Only the person-facing starts — the session:up task, the TUI's up and add (work/start! and work/new!) — pass up! :wait false."
+  {:evidence "round" :owner session-lifecycle :reads [up! session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim the-boot-is-an-ordinary-up
   "The background boot is a detached process running the blocking up! for the same session on the same runtime key, under the same lifecycle locks; it does not depend on the process that spawned it staying alive, and nothing in it is specific to having been spawned."
-  {:evidence "round" :owner session-lifecycle :reads [up!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-lifecycle :reads [up! session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim placeholder-names-a-boot-and-no-port
   "A registry entry written before services are up is a RegistryEntry boot placeholder — the boot process's pid, the runtime key and session name the boot comes up under, and no app, nREPL or Postgres port — which the boot's own final upsert replaces whole; entry-phase reads a placeholder :booting, so no liveness reading treats it as up."
@@ -37,9 +41,9 @@
 
 (Claim a-failed-boot-is-kept-and-cleared
   "A background boot whose start throws keeps the failure as any start does, rolls back what it started and removes its placeholder."
-  {:evidence "round" :owner session-lifecycle :reads [up!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})
 
 
 (Claim one-boot-per-session
   "A :wait false up! on a session whose placeholder names a live boot process, or whose runtime is already up — which it joins in place, as a blocking up! would — spawns no boot."
-  {:evidence "round" :owner session-lifecycle :reads [up!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner up! :reads [up!] :kind "guarantee" :source "judged"})

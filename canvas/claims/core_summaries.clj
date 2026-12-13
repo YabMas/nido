@@ -16,11 +16,11 @@
 
 (Claim asking-is-open-ask-not-closed
   "asking answers, for a project, exactly the workstreams whose state holds an open operator ask and is not closed, with their whole states, reading no other workstream's state."
-  {:evidence "round" :owner core-store :reads [asking] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner asking :reads [asking] :kind "guarantee" :source "judged"})
 
 (Claim asking-serves-the-cards-in-time
   "One :asking request answers everything a project's core asks' cards show — each open ask's question, who owes the move, the workstream's title — read from the states it returns."
-  {:evidence "round" :owner core-store :reads [asking] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-store :reads [asking core-store] :kind "guarantee" :source "judged"})
 
 (Claim gates-from-the-core
   "all-gates reads each project's core asks with one :asking request and builds each such gate from that workstream's record, its sessions and its open asks; beside them it takes, of the rows this process holds, the card of each whose activity answers :needs-you with no core ask open [needs-you-list-is-the-activity]. It builds and refreshes no row and folds no other workstream's ledger, and a slice's gate is a card of its own."

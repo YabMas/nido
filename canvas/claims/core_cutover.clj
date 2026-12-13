@@ -20,11 +20,11 @@
 
 (Claim start-is-recovery
   "Starting the core daemon with run! is its only recovery path, and it assumes nothing a crash left in flight done or not done: it opens the store, has core-turn take back the turns the store records running, and then hands the conductor rules and core-provision the committed state of every workstream not closed, read through the store's existing reads, as a commit hands them a change, so whatever they owed at a kill is issued again and nothing already done is done twice, their commands being keyed and admitted against that state and the session verb a provisioning attempt calls being idempotent. It starts no turn over, replays no event history or legacy ledger — a rebuild under a changed fold is the upgrade verb's, before the release starts [upgrade-is-a-gated-restart] — and needs no shutdown step, so a kill at any instant loses no acknowledged command."
-  {:evidence "round" :owner core-release :reads [canvas.core.release/run!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-release :reads [canvas.core.release/run! core-release] :kind "guarantee" :source "judged"})
 
 (Claim start-is-recovery-takes-back-turns
   "At the core's start core-turn takes back each turn the store records running by its recorded handle: reattached while its run still runs, recorded with the outcome its run left, or failed with its actions unknown when the run left none."
-  {:evidence "round" :owner core-turn :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.core.turn/start :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim upgrade-is-a-gated-restart
   "A release goes live by a restart onto it that binds the command socket only after passing its health gate — the store opens at its schema, the fold of a sample of workstreams equals their stored state, and the executors and the session verb answer — else the previous release is restored and started. A release that changes the fold goes live through the upgrade verb, which, while neither release serves, rebuilds the stored state from the event history under the new fold before the new release starts, so its gate compares its fold with state that fold wrote; when the gate fails, the verb rebuilds the stored state under the previous release's fold before restoring it, so the restored release reads only state its own fold wrote. A release commits nothing before its gate passes. Schema changes are expand-then-contract, so the previous release reads the store the new one wrote. Turns in flight are not stopped by the restart; whichever release binds the socket takes them back as [start-is-recovery] says."

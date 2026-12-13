@@ -16,5 +16,5 @@
 
 (Claim design-seam-takes-a-directory
   "A declaration at a revision is resolved to a directory by materialize-spec-dirs!, and nido.design.* is handed that directory, never a revision."
-  {:evidence "round" :owner platform-jj :reads [materialize-spec-dirs!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner platform-jj :reads [materialize-spec-dirs! platform-jj] :kind "guarantee" :source "judged"})
 

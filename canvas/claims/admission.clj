@@ -87,7 +87,7 @@
 
 (Claim runs-wait-inside-themselves
   "An agent run waits for admission inside its own launched process, after its directory, lock and pid exist, so the runner still launches every committed :running turn at once and take-back still reads an absent directory as never started; the run's deadline counts its wait, and a run that is waiting reads as waiting for memory, not as agent working."
-  {:evidence "round" :owner turn/core-turn :reads [turn/start] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner turn/core-turn :reads [turn/start turn/core-turn] :kind "guarantee" :source "judged"})
 
 (Claim unreadable-admits-and-says-so
   "A host reading the gate cannot take waives only its own condition: an unreadable MemAvailable never by itself holds a start back, nor does an unreadable pressure reading, while a reading that was taken still refuses as [admit-only-when-it-fits] and [pressure-pauses-never-kills] say; the status then says the gate is unmeasured, naming the readings it could not take."

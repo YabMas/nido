@@ -26,7 +26,7 @@
 
 (Claim refusal-says-how-to-isolate
   "migration-refusal's message names every offending migration path and the runtime's sessions, gives `bb nido:session:isolate :project <project> <session>` and its `nido session:isolate` form, and says what isolating does: the session restarts on a private copy-on-write clone of the project's template database, the shared cluster and every other session are untouched, it is refused while another session is on the same runtime, and `nido:session:share` returns the session to the shared cluster, dropping the private copy; it also names the other way out: take the migration out of the working copy, or land it on main first."
-  {:evidence "round" :owner session-shared-pg :reads [canvas.session.postgres/migration-refusal] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.session.postgres/migration-refusal :reads [canvas.session.postgres/migration-refusal] :kind "guarantee" :source "judged"})
 
 (Claim only-shared-runtimes-compared
   "A refresh of a runtime whose effective pg mode is :isolated or :clone is never compared with

@@ -16,15 +16,15 @@
 
 (Claim conductor-hears-the-answer-in-brief
   "The conductor's brief prints an :ask-answered item's answer value beside the ask's id."
-  {:evidence "test" :owner core-buffer :reads [canvas.core.buffer/brief] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.core.buffer/brief :reads [canvas.core.buffer/brief] :kind "guarantee" :source "judged"})
 
 (Claim askers-told-notes-may-push-back
   "The ask guidance every ask tool and raise_operator_ask describes says that an answer may carry the person's comment on a question, with or without an option, and tells its reader to answer a comment that disputes the question or its options by re-asking or reframing, not by proceeding on an option nobody chose."
-  {:evidence "test" :owner core-ask-tool :reads [canvas.core.ask-tool/briefing] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner core-ask-tool :reads [canvas.core.ask-tool/briefing core-ask-tool] :kind "guarantee" :source "judged"})
 
 (Claim askers-told-notes-may-push-back-in-brief
   "The conductor's brief says that an answer may carry the person's comment on a question, with or without an option, and tells the conductor to answer a comment that disputes the question or its options by re-asking or reframing, not by proceeding on an option nobody chose."
-  {:evidence "test" :owner core-buffer :reads [canvas.core.buffer/brief] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.core.buffer/brief :reads [canvas.core.buffer/brief] :kind "guarantee" :source "judged"})
 
 (Claim pick-is-choice-and-or-note
   "The dashboard decodes a Send answers post into one pick per question, in question order, each a map holding a letter, a note, both, or neither; a note is the trimmed words, and blank words are no note."

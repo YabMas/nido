@@ -58,7 +58,7 @@
 
 (Claim clone-is-cheap-where-the-filesystem-allows
   "clone-pgdata! clones a stopped cluster's directory with the filesystem's copy-on-write (clonefile on APFS, reflink elsewhere) and falls back to a full copy only where the filesystem has none, saying so in the session's log; the clone never fails because copy-on-write is missing."
-  {:evidence "round" :owner services-postgresql :reads [canvas.session.postgres/clone-pgdata!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.session.postgres/clone-pgdata! :reads [canvas.session.postgres/clone-pgdata!] :kind "guarantee" :source "judged"})
 
 (Claim pg-found-on-linux
   "Postgres binaries are found on PATH, under a Homebrew keg, or under a Debian-layout /usr/lib/postgresql/<major>/bin, the highest major first."

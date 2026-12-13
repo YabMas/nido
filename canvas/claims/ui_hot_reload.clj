@@ -43,7 +43,7 @@
 
 (Claim published-landing-outlives-its-dashboard
   "A landing the dashboard publishes (publish!) runs in a session of its own and, where a user systemd manager can start one, a transient scope of its own, so the end of the dashboard process that published it — ended by that landing after an unconfirmed reload, or restarted by the core upgrade — does not end the landing, and its restart-daemon! still runs."
-  {:evidence "round" :owner chat/session-change :reads [chat/publish!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner chat/publish! :reads [chat/publish!] :kind "guarantee" :source "judged"})
 
 (Claim surface-load-shape
   "Every Surface source — a file under src/ whose namespace is under a prefix the declaration in canvas/ gives the Surface band — has the one shape the reload is built on: no reader conditional anywhere in it; exactly one ns form, its first top-level form, naming its own namespace, whose only clauses are :require — each libspec a namespace with at most :as — and :import; and after it only top-level def, defn, defn-, declare and defonce forms, each headed by that bare symbol and naming a symbol that is none of those five, with no symbol named defonce or defmulti anywhere else. One predicate in ui-reload decides it. The suite runs that predicate over every Surface source, in a test whose requires reach Surface, so every landing's gate runs it — a Surface-only one included. The reload runs the same predicate over every namespace it would evaluate. The rule is about the shape of what loading evaluates, never about what a definition calls."

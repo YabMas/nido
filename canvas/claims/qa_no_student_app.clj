@@ -16,12 +16,12 @@
 
 (Claim walk-replans-unwalkable
   "The :walk-qa direction says that a step of the plan which needs the Student App is not walked and recorded :blocked: the unit first records a newer :qa-plan citing the same design without that step, and walks that plan."
-  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim plan-page-resolvable
   "The :plan-qa direction names the QA brief page by a path that resolves from any project's worktree — nido's own tree, ~/Code/nido/docs/reference/qa-brief.md, as the direction already names nido's verbs by ~/Code/nido/bb.edn."
-  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim direction-wording-tested
   "A test in test/nido/core/buffer_test.clj asserts that the brief at :plan-qa carries the rule of [plan-steps-walkable], naming the Student App, and that the brief at :walk-qa carries the re-planning of [walk-replans-unwalkable]; bb nido:test passes with it."
-  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-buffer :reads [brief core-buffer] :kind "guarantee" :source "judged"})

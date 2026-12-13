@@ -58,7 +58,7 @@
 
 (Claim refusal-names-budget-one-cause
   "cause gives every budget refusal of one project one cause."
-  {:evidence "round" :owner session-failure :reads [canvas.session.failure/cause] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.session.failure/cause :reads [canvas.session.failure/cause] :kind "guarantee" :source "judged"})
 
 (Claim demand-declared-not-derived
   "A runtime's connection demand is the :session-connections its project declares on its :postgresql service; nido neither reads pool sizes out of a project's configuration or templates to derive it nor rewrites them to fit."

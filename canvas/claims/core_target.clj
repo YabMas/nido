@@ -41,7 +41,7 @@
 
 (Claim asks-equal-asked-turns-table-constraints
   "core-store's declared table constraints refuse, whatever was decided, a commit whose open asks are not exactly the asks of asked turns, one per asked turn, that gives a unit more than one active turn or a running turn while an open operator ask concerns it, or that gives a workstream's conductor more than one running turn."
-  {:evidence "round" :owner core-store :reads [canvas.core.store/commit!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-store :reads [canvas.core.store/commit! core-store] :kind "guarantee" :source "judged"})
 
 (Claim buffer-answers-first
   "Every ask a unit's turn raises is resolved in exactly one way: by its workstream's core-buffer — answered (the turn resumes with the answer), returned for exploration (the turn resumes with instructions), or raised in one operator ask, alone or consolidated with asks from sibling units, bound to its pending call — or closed as taken over by a hold on its unit [attach-is-a-hold]. A unit's ask is shown as awaiting the person only inside an operator ask core-buffer raised bound to its call; conversation in a resident chat may carry its question, and resolves it only as one of those recorded dispositions."
@@ -133,7 +133,7 @@
 
 (Claim events-are-inputs-legacy-import
   "core-domain reads a :workstream-created event the retired legacy-ledger import committed, which is marked imported, and the entries committed with it, as the legacy records they are, holding their content as written."
-  {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve core-domain] :kind "guarantee" :source "judged"})
 
 (Claim executor-state-is-a-handle
   "What core-turn records for a turn is its executor handle, never the provider's session state, and a handle the executor can no longer resume or take back is that turn's failed outcome, recorded like any other."

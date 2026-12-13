@@ -21,11 +21,11 @@
 
 (Claim image-reaches-agent-as-image
   "send! prompts with the blocks acp-transcript's prompt-blocks builds: the one text block for the message's words and references, then one ACP image block — base64 data and media type — per image, in order, in that one session/prompt; for a message without images that is the one text block alone."
-  {:evidence "round" :owner canvas.session.chat/session-chat :reads [send!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner send! :reads [send!] :kind "guarantee" :source "judged"})
 
 (Claim images-only-to-an-agent-that-sees
   "send! sends images only to an agent whose initialize answer advertised promptCapabilities.image, as acp-client's accepts-images? says; to any other it ends the turn as an error item saying the agent does not accept images, and sends nothing."
-  {:evidence "round" :owner canvas.session.chat/session-chat :reads [send!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner send! :reads [send!] :kind "guarantee" :source "judged"})
 
 (Claim transcript-holds-a-message-s-images
   "A :user item carries :images, a vector of Images in order, empty when it has none. Folding the local :user event sets it to the images the message was sent with. Folding a replayed user_message_chunk whose content is of type image appends an Image of that chunk's data and media type to the user item a text chunk with the same messageId would join, starting a user item when there is none; that image does not pass through parse-image. The transcript writes no image to disk."

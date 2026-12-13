@@ -29,7 +29,7 @@
 
 (Claim recommendation-optional
   "decide admits an operator ask or a conductor stop without a recommendation, and requires explored."
-  {:evidence "round" :owner core-domain :reads [decide] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner decide :reads [decide] :kind "guarantee" :source "judged"})
 
 (Claim recommendation-optional-ask-tool
   "The ask tool's schema does not require recommendation, and requires explored."
@@ -37,7 +37,7 @@
 
 (Claim recommendation-optional-raise
   "raise_operator_ask's schema does not require recommendation, and requires explored."
-  {:evidence "round" :owner core-buffer :reads [canvas.core.buffer/mcp-server] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.core.buffer/mcp-server :reads [canvas.core.buffer/mcp-server] :kind "guarantee" :source "judged"})
 
 (Claim explored-is-context-only
   "The schemas describe explored as only the context the answer depends on, and say it never tells
@@ -56,7 +56,7 @@
 
 (Claim hook-denies-malformed
   "hook-decision answers an unanswered ask call whose content has problems under core-domain's ask-problems with a deny whose reason is those instructions, and defers one with none; the resolved call is allowed."
-  {:evidence "round" :owner canvas.core.executor-claude/executor-claude :reads [hook-decision] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner hook-decision :reads [hook-decision] :kind "guarantee" :source "judged"})
 
 (Claim conductor-tightens-raised-asks
   "The brief, through the core addendum, tells the conductor that raising a unit's ask means
@@ -64,11 +64,11 @@
    carrying its text over, while keeping each decision as its own question with its options; it
    points at ask.md for those rules rather than restating them, and no longer says to carry the ask
    over as the unit wrote it."
-  {:evidence "round" :owner core-buffer :reads [brief] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner brief :reads [brief] :kind "guarantee" :source "judged"})
 
 (Claim one-question-cap
   "The question cap ask-problems enforces is the cap ask.md states."
-  {:evidence "round" :owner core-domain :reads [ask-problems] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-domain :reads [ask-problems core-domain] :kind "guarantee" :source "judged"})
 
 (Claim one-question-cap-ledger
   "The question cap the ledger's write contract enforces in validate-event is the cap ask.md states."

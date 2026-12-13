@@ -16,7 +16,7 @@
 
 (Claim hook-found-in-either-worktree
   "The hook the gate runs is the executable commit-msg hook at git's hooks path for the repository behind the command's directory: the repository `jj git root` names in a jj workspace, the worktree's own repository in a plain-git worktree."
-  {:evidence "round" :owner session-commit-gate :reads [commit-msg-hook] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner commit-msg-hook :reads [commit-msg-hook] :kind "guarantee" :source "judged"})
 
 (Claim rule-is-borrowed
   "The gate holds no commit convention of its own: whether a message passes is exactly the project's hook's exit status."

@@ -22,8 +22,12 @@
   {:evidence "round" :owner person-says! :reads [person-says!] :kind "guarantee" :source "judged"})
 
 (Claim a-relay-carries-images-by-digest-store
-  "The core's image store holds only images a relay passed on, each kept only when its bytes hash to its digest."
-  {:evidence "round" :owner core-images :reads [canvas.core.images/put!] :kind "guarantee" :source "judged"})
+  "The core's image store keeps each image only when its bytes hash to its digest."
+  {:evidence "round" :owner canvas.core.images/put! :reads [canvas.core.images/put!] :kind "guarantee" :source "judged"})
+
+(Claim a-relay-carries-images-by-digest-store-relay-only
+  "The core's image store holds only images a relay passed on."
+  {:evidence "round" :owner core-images :reads [canvas.core.images/put! core-images] :kind "guarantee" :source "judged"})
 
 (Claim the-conductor-sees-relayed-images
   "A conductor run whose spec carries image digests is first prompted with the brief followed by one image block per image, read from the core's image store at launch into one of the run's files, which the run's own command line redirects to its stdin; a run whose spec carries none is prompted with the brief alone."
@@ -31,11 +35,11 @@
 
 (Claim the-conductor-sees-relayed-images-spec
   "A conductor turn that hears a chat message carrying images is given their digests in its spec, each once in order."
-  {:evidence "round" :owner core-buffer :reads [canvas.core.buffer/conductor-spec-fn] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.core.buffer/conductor-spec-fn :reads [canvas.core.buffer/conductor-spec-fn] :kind "guarantee" :source "judged"})
 
 (Claim the-conductor-sees-relayed-images-launch
   "The runner launches a conductor run carrying images as any other run."
-  {:evidence "round" :owner core-turn :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.core.turn/start :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim history-folds-unchanged
   "A :chat-posted carrying no images folds exactly as it did before images, adding no key to the chat entry or the inbox item, so the upgrade's rebuild leaves every recorded workstream's state as it was."

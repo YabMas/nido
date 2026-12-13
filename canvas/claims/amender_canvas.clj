@@ -19,7 +19,7 @@
 
 (Claim held-turns-write-only-the-declaration-tools
   "In a :read-only? turn carrying :writable, the file-editing tools are admitted for a path under one of the :writable dirs and denied for every other path inside the turn's working copy."
-  {:evidence "test" :owner executor-claude :reads [canvas.core.executor-claude/hook-decision] :kind "guarantee" :source "judged"})
+  {:evidence "test" :owner canvas.core.executor-claude/hook-decision :reads [canvas.core.executor-claude/hook-decision] :kind "guarantee" :source "judged"})
 
 (Claim core-knows-no-canvas
   "The core reads no project's design configuration: the declaration dirs reach it only as opaque absolute paths in the provision verb's :up result."

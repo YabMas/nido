@@ -50,11 +50,11 @@
 
 (Claim clutch-registry-desk-in-temp
   "The desk on the person's machine, which acts for no clutch, keeps what it makes under the system temp directory."
-  {:evidence "round" :owner desk/platform-desk :reads [desk/run!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner desk/platform-desk :reads [desk/run! desk/platform-desk] :kind "guarantee" :source "judged"})
 
 (Claim one-clutch-per-process
   "A process acts for exactly one clutch, which platform-clutch's current alone chooses: the clutch registered in the machine directory's clutches.edn whose home NIDO_HOME names, else the one whose home holds the working directory; a NIDO_HOME naming no clutch registered there, or no clutch resolved at all, is refused with the list of clutches, and no verb falls back to a default."
-  {:evidence "round" :owner clutch/platform-clutch :reads [clutch/current] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner clutch/platform-clutch :reads [clutch/current clutch/platform-clutch] :kind "guarantee" :source "judged"})
 
 (Claim one-clutch-per-process-child-machine-dir
   "A home is handed to a child only with a machine directory that registers it, through child-env; a machine directory a verb gives a child, as nido:test and nido:bench:surfaces do, holds the child's home <that machine directory>-<name>, written into only before register! given that directory registers it, is set as the child's NIDO_MACHINE, and once the child has exited is removed by remove-machine! before the home."
@@ -74,11 +74,11 @@
 
 (Claim disjoint-port-bands-child-bands
   "A verb that makes a machine directory for a child it runs gives the child's clutch as its band a range that reserve-band! takes from the rest of the band of the clutch the verb runs for and holds in that clutch's port ledger until the child has exited, so no two clutches running at once, a child and its parent or two children included, can pick one port."
-  {:evidence "round" :owner process/platform-process :reads [process/reserve-band!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner process/platform-process :reads [process/reserve-band! process/platform-process] :kind "guarantee" :source "judged"})
 
 (Claim disjoint-port-bands-register-refuses-overlap
   "register! refuses a band that shares a port with another clutch's in the list it writes."
-  {:evidence "round" :owner clutch/platform-clutch :reads [clutch/register!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner clutch/register! :reads [clutch/register!] :kind "guarantee" :source "judged"})
 
 (Claim services-run-a-release
   "A clutch's core, intake host and dashboard each run their own code from the one release <home>/core/current points at, and no service is ever started from the checkout in place of a release: upgrade! points current at the new release and restarts the core, whose definition it does not rewrite, then installs the intake host's and the dashboard's definitions anew from the new release and starts them, so a service an earlier revision installed to run the checkout runs the release too; it keeps the new release once each serves — the core binds its socket, the intake host writes a heartbeat after its restart from a live process, and the dashboard answers on its port, the first sign of each within a bounded wait being enough — and otherwise links the previous release back and starts all three on it, installing the intake host and the dashboard from that release's bb.edn when it carries one and, when it carries none, giving them back the definitions they were installed under before the upgrade began, which it read before rewriting them, removing a service that had no definition then."
@@ -86,11 +86,11 @@
 
 (Claim services-run-a-release-loaded-root
   "A reading of the code a service runs is taken from where that code was loaded: loaded-root in the intake host and the dashboard, and in the core, a JVM that cannot load platform-core, its own files' location."
-  {:evidence "round" :owner core/platform-core :reads [core/loaded-root] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core/platform-core :reads [core/loaded-root core/platform-core] :kind "guarantee" :source "judged"})
 
 (Claim services-run-a-release-verbs-run-the-checkout
   "The nido verbs a service starts, and the hooks and skills it hands an agent, run nido's live source, the checkout, never a release's copy, as CLI verbs and hooks do: the intake host and the dashboard take nido-source-dir, and the core takes nido-dir, its run argument, the checkout nido:core:install ran in, which an upgrade leaves as it was."
-  {:evidence "round" :owner core/platform-core :reads [core/nido-source-dir] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core/platform-core :reads [core/nido-source-dir core/platform-core] :kind "guarantee" :source "judged"})
 
 (Claim landing-upgrades-the-mothership
   "nido:land lands only from the mothership, or from the legacy home on a machine not yet adopted: gate! refuses in any other clutch."
@@ -238,7 +238,7 @@
 
 (Claim defect-message-reaches-fix-nido-defect-message-shape
   "Every :defect message send! hands off, a recovery's or a person's report, carries only its id, kind, body, origin clutch and when it was sent."
-  {:evidence "round" :owner phonehome/platform-phonehome :reads [phonehome/send!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner phonehome/send! :reads [phonehome/send!] :kind "guarantee" :source "judged"})
 
 (Claim phonehome-verb-describes-and-tests-the-persons-path
   "The bb nido:phonehome task's :doc, phonehome-cmd's docstring and CLAUDE.md — its paragraph on failed starts recovering themselves and its Clutches paragraph on phonehome — describe the person-requested path — a :defect run in no core turn, with the person's words under :asked — beside a recovery's, so none presents the verb as a recovery's alone. bb nido:test runs tests of the verb's four behaviours: a person's report handed off once under its header, a missing or blank :asked or body refused with nothing sent, a turn that names no run refused with nothing sent, and a recovery run's turn going to phone-home! with :asked refused there; those tests pass, and bb nido:design:check and bb nido:land:check pass on the landing."

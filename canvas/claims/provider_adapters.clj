@@ -24,11 +24,11 @@
 
 (Claim spec-names-no-executor
   "A turn spec may name no executor; core-turn runs such a turn on the default executor it was started with."
-  {:evidence "round" :owner core-turn :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner canvas.core.turn/start :reads [canvas.core.turn/start] :kind "guarantee" :source "judged"})
 
 (Claim spec-names-no-executor-buffer
   "core-buffer writes a turn spec's executor only when a person's configuration (a conductor's executor argument) names one."
-  {:evidence "round" :owner core-buffer :reads [canvas.core.buffer/conductor-spec-fn] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner core-buffer :reads [canvas.core.buffer/conductor-spec-fn core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim spec-names-no-executor-work
   "coordinator-work writes a turn spec's executor only when a person's configuration (a trigger's :agent) names one."

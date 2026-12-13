@@ -107,4 +107,4 @@
 
 (Claim test-db-own-on-shared-runtime-destroy-drops
   "destroy! drops a session's own test database, and the runtime's only once no other session is on the runtime."
-  {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/destroy!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner lifecycle/destroy! :reads [lifecycle/destroy!] :kind "guarantee" :source "judged"})

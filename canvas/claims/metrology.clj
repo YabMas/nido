@@ -60,19 +60,19 @@
 
 (Claim sampler-tools-are-time-limited
   "Every subprocess sample! starts — df on a :fast pass, jstat twice per JVM on a :jvm pass, psql once per cluster on a :pg pass, du once per directory on a :dirs pass — runs under a per-call time limit (df 5 s, jstat 10 s, psql 10 s, du 300 s). A call that has not exited at its limit is killed with every process it started and answers nothing: it costs that pass only the points that call would have read — the host's free-space points for df, that JVM's for jstat, that cluster's for psql, that directory's for du — and sample! still answers every other point, so the pass appends as any pass does and the :fast pass, the downsample after it and the store's 15-minute hold deadline never wait on a hung tool. A test runs each of the four through a fixture tool that hangs and asserts the pass ends within the limit, with that call's points missing and the others present."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/sample!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/sample! sample/metrology-sample] :kind "guarantee" :source "judged"})
 
 (Claim counters-at-rest-rates-derived
   "The store keeps a counter as the cumulative value read and a gauge as sampled, and stores no rate."
-  {:evidence "round" :owner store/metrology-store :reads [store/append!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner store/metrology-store :reads [store/append! store/metrology-store] :kind "guarantee" :source "judged"})
 
 (Claim counters-at-rest-rates-derived-catalog
   "Whether a metric is a counter or a gauge lives in metric-catalog."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/metric-catalog] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner sample/metrology-sample :reads [sample/metric-catalog sample/metrology-sample] :kind "guarantee" :source "judged"})
 
 (Claim counters-at-rest-rates-derived-at-read
   "rates derives per-second rates from stored counters at read, treating a decrease as a reset."
-  {:evidence "round" :owner series/metrology-series :reads [series/rates] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner series/rates :reads [series/rates] :kind "guarantee" :source "judged"})
 
 (Claim the-store-only-appends
   "The store appends raw points and, once a bucket closes, one aggregate per series — unit, metric and label — and bucket — min, max, sum, count, last — for each coarser tier (1 minute, 1 hour); it never rewrites what it wrote, and retention removes whole expired segments, each tier keeping its own span (raw 48 hours, 1 minute 14 days, 1 hour 400 days)."
@@ -80,15 +80,15 @@
 
 (Claim a-window-says-its-tier
   "read-window answers one series — a unit, a metric and a label, or none — from the finest tier whose retention covers the window, and says which tier."
-  {:evidence "round" :owner store/metrology-store :reads [store/read-window] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner store/read-window :reads [store/read-window] :kind "guarantee" :source "judged"})
 
 (Claim a-window-says-its-tier-coarse-stats
   "window-stats over a coarse tier's buckets is computed over the bucket aggregates (p50 and p95 of the bucket means, max of the bucket maxima) and is labelled with that tier, never presented as raw."
-  {:evidence "round" :owner series/metrology-series :reads [series/window-stats] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner series/window-stats :reads [series/window-stats] :kind "guarantee" :source "judged"})
 
 (Claim spikes-are-median-and-mad
   "spikes flags a point when its distance from the trailing window's median exceeds a threshold: 3 x 1.4826 x the window's median absolute deviation; where that MAD is 0, 3 x 1.2533 x the window's mean absolute deviation from its median; and where both are 0 — every value in the window equal, the median 0 included — a point is flagged exactly when it differs from that common value."
-  {:evidence "round" :owner series/metrology-series :reads [series/spikes] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner series/spikes :reads [series/spikes] :kind "guarantee" :source "judged"})
 
 (Claim series-math-on-known-inputs
   "window-stats, rates and spikes are each tested against series whose p50, p95, max, per-second rates and spike flags are known in advance, a counter reset, a zero-MAD window and a constant window among them."
@@ -132,4 +132,4 @@
 
 (Claim a-catalog-entry-says-its-source
   "Each metric in metric-catalog states its layer (host, unit, jvm, pg or dir), whether it is a counter or a gauge, its unit of measure, what its label names where its points carry one, and the source it is read from — the /proc or cgroup file, jstat column, catalog query, du line or captured df/statvfs line its sampler reads it from."
-  {:evidence "round" :owner sample/metrology-sample :reads [sample/metric-catalog] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner sample/metric-catalog :reads [sample/metric-catalog] :kind "guarantee" :source "judged"})

@@ -68,5 +68,5 @@
 
 (Claim streams-are-scoped-to-a-panel-patches
   "A chat panel's stream subscription patches only the transcript items, the status row and the busy signal that changed, and is unsubscribed when the browser goes away."
-  {:evidence "round" :owner session-chat :reads [canvas.session.chat/subscribe!] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner session-chat :reads [canvas.session.chat/subscribe! session-chat] :kind "guarantee" :source "judged"})
 
