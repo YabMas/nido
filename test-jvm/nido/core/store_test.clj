@@ -11,6 +11,7 @@
             [nido.core.domain-test :as dt]
             [nido.core.store :as store]
             [nido.libraries.murmur.log :as mlog]
+            [nido.libraries.murmur.store :as mstore]
             [next.jdbc :as jdbc]
             [next.jdbc.result-set :as rs])
   (:import [java.nio.file Files]
@@ -76,6 +77,41 @@
 (deftest every-commit-is-what-step-folds-and-a-replay-reads-test
   (let [r (tc/quick-check 60 every-commit-is-what-step-folds-and-a-replay-reads)]
     (is (:pass? r) (pr-str (select-keys r [:shrunk :result-data])))))
+
+(def a-stream-state-reads-back-as-a-snapshot-holds-it
+  ;; An engine stepped over the vocabulary keeps :ws-state as a fold, and its snapshot is refused
+  ;; unless every value reads back as the type it was held as: a count boxed as an Integer reads
+  ;; back a Long, so `evolve` must store counts as longs.
+  (prop/for-all [commands (gen/vector dt/gen-command 0 40)]
+    (let [st (reduce (fn [st c]
+                       (let [[s' _ refused] (d/step st (assoc (dt/resolve-command st c) :now 1000 :stream "w"))]
+                         (if refused st s')))
+                     d/empty-state commands)]
+      (@#'mstore/reads-back? st (@#'mstore/printed st)))))
+
+(deftest a-stream-state-reads-back-as-a-snapshot-holds-it-test
+  (let [r (tc/quick-check 200 a-stream-state-reads-back-as-a-snapshot-holds-it)]
+    (is (:pass? r) (pr-str (select-keys r [:shrunk :result-data])))))
+
+(deftest a-record-count-is-a-long
+  ;; `count` answers an int, boxed an Integer wherever it is kept: the case the property guards.
+  (is (instance? Long (:record-count (d/without-records {:records [{:kind :a} {:kind :b}]})))))
+
+(deftest a-client-jobs-place-among-the-jobs-is-a-long
+  ;; :job-opened, a client Job's opening, is reached by no command `dt/gen-command` generates, so
+  ;; the property above never steps it: its :started is counted here, for the second Job too.
+  (let [owner {:kind :workstream :id "nido/ws-1"}
+        open (fn [id] {:command :open-job :job id :type :review-judge :owner owner :budget-ms 60000
+                       :spec {} :now 1000})
+        born (assoc d/empty-state :identity {:project :nido :created-at "2026-12-10T00:00:00Z"})
+        [s1 es1 r1] (d/step born (open "j1"))
+        [s2 _ r2] (d/step s1 (open "j2"))]
+    (is (nil? r1)) (is (nil? r2))
+    (is (= [:job-opened] (mapv :event es1)))
+    (is (instance? Long (get-in s2 [:jobs "j1" :started])))
+    (is (instance? Long (get-in s2 [:jobs "j2" :started])))
+    (is (= [0 1] (map #(get-in s2 [:jobs % :started]) ["j1" "j2"])))
+    (is (@#'mstore/reads-back? s2 (@#'mstore/printed s2)) "its state reads back as a snapshot holds it")))
 
 (deftest the-same-failure-again-before-it-is-heard-is-one-item-live-and-replayed
   ;; the case the property shrank to on 2026-12-11: the log writes no repeat of an unheard

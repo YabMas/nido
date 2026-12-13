@@ -596,7 +596,7 @@
   [state]
   (if-let [rs (:records state)]
     (-> (dissoc state :records)
-        (assoc :record-count (count rs))
+        (assoc :record-count (long (count rs)))
         (assoc :record-newest (into {} (map-indexed (fn [i r] [(:kind r) (inc i)])) rs)))
     state))
 
@@ -861,7 +861,7 @@
         (assoc-in [:jobs job] (cond-> {:id job :unit unit :status :running :spec spec :attempt 1
                                          ;; Its place among the workstream's jobs, by start —
                                          ;; what tells a unit's latest job; jobs are never removed.
-                                         :started (count (:jobs state))}
+                                         :started (long (count (:jobs state)))}
                                   (nil? unit) (assoc :hears heard)
                                   ;; committed under the writer's clock: a Job core-job moves
                                   at          (assoc :machine {:id job :state :pending :opened-at at
@@ -873,7 +873,7 @@
 (defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts review launcher]}]
   ;; A client Job: no unit and no inbox — its opener starts its Attempt and awaits it.
   (assoc-in state [:jobs job] {:id job :unit nil :owner owner :type type :status :running :spec spec
-                               :attempt 1 :started (count (:jobs state))
+                               :attempt 1 :started (long (count (:jobs state)))
                                :review review :opener launcher
                                :machine {:id job :type type :owner owner :state :pending :opened-at at
                                          :admissions [] :attempts []
