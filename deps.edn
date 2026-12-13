@@ -14,14 +14,14 @@
         ;; Lexicon declares nido's domain (nido.domain.*); verdict, a module in Lexicon's
         ;; repository, holds the core to its declared operations in tests. One commit pins both.
         io.github.YabMas/lexicon            {:git/url "https://github.com/YabMas/lexicon.git"
-                                             :git/sha "0a4ef4e43028f840b3be731a630d0c1fca4b8e8b"}}
+                                             :git/sha "1addfbd84ec67c25b10f0e30ff8dbe29c7d64068"}}
  :aliases
  {;; JVM tests live in test-jvm/, apart from test/, so `bb nido:test`'s own discovery never
   ;; tries to load them under bb; it runs this alias for them instead.
   :core-test {:extra-paths ["test-jvm" "test"]
               :extra-deps  {org.clojure/test.check {:mvn/version "1.1.1"}
                             io.github.YabMas/verdict {:git/url "https://github.com/YabMas/lexicon.git"
-                                                      :git/sha "0a4ef4e43028f840b3be731a630d0c1fca4b8e8b"
+                                                      :git/sha "1addfbd84ec67c25b10f0e30ff8dbe29c7d64068"
                                                       :deps/root "verdict"}
                             io.github.cognitect-labs/test-runner
                             {:git/tag "v0.5.1" :git/sha "dfb30dd"}}

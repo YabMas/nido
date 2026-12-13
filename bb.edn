@@ -7,9 +7,9 @@
         ;; repository, holds the core to its declared operations (nido.domain.operations-test).
         ;; One commit pins both; babashka ships test.check, which verdict draws with.
         io.github.YabMas/lexicon {:git/url "https://github.com/YabMas/lexicon.git"
-                                  :git/sha "0a4ef4e43028f840b3be731a630d0c1fca4b8e8b"}
+                                  :git/sha "1addfbd84ec67c25b10f0e30ff8dbe29c7d64068"}
         io.github.YabMas/verdict {:git/url "https://github.com/YabMas/lexicon.git"
-                                  :git/sha "0a4ef4e43028f840b3be731a630d0c1fca4b8e8b"
+                                  :git/sha "1addfbd84ec67c25b10f0e30ff8dbe29c7d64068"
                                   :deps/root "verdict"}}
 
  :tasks

@@ -12,7 +12,6 @@
             [nido.domain.vocabulary :as v]
             [verdict.check :as check]
             [verdict.coverage :as cov]
-            [verdict.generate :as gen]
             [verdict.operation :as op]))
 
 (def adapter
@@ -97,20 +96,28 @@
       (is (< 0.8 (/ admitted steps)) (str admitted " of " steps " admitted")))))
 
 (defn- resumed-and-completed?
-  "Whether `trace` ends with a job completed on its second Attempt or later: asked, answered,
+  "Whether `state` holds a job completed on its second Attempt or later: asked, answered,
    resumed and completed."
-  [trace]
-  (some #(and (= :completed (:status %)) (<= 2 (:attempt %)))
-        (vals (:jobs (:state (check/replay spec trace))))))
+  [state]
+  (boolean (some #(and (= :completed (:status %)) (<= 2 (:attempt %))) (vals (:jobs state)))))
+
+(def ^:private reached-resumption
+  "Folds a case's steps into whether any admitted step left a job completed after resuming — read
+   in the run's own pass, so no case is replayed. A completed job stays in the state, so the case's
+   last state would answer too; the fold also sees one a later step took away."
+  {:init false
+   :step (fn [seen? {:keys [admitted? state]}]
+           (or seen? (and admitted? (resumed-and-completed? state))))})
 
 (deftest generated-workstreams-reach-every-operation
   ;; The property is only as good as what it reaches: every operation admitted and, where its
   ;; `requires` can refuse it, refused; every invariant checked; asks answered that resume and
-  ;; complete. A fixed seed keeps this deterministic.
-  (let [{:keys [coverage]} (check/run spec {:cases cases :seed 42})
+  ;; complete. A fixed seed keeps this deterministic; one run of 400 cases answers all three.
+  (let [{:keys [coverage observed failures]}
+        (check/run spec {:cases 400 :seed 42 :observe reached-resumption})
         missing (cov/missing coverage ops/operations-vocabulary ops/operations ops/invariants)
-        traces (for [i (range 400)] (:trace (check/run-case spec (gen/engine (+ 42 i)) {})))
-        n (count (filter resumed-and-completed? traces))]
+        n (count (filter true? observed))]
+    (is (empty? (unknown-failures {:failures failures})))
     (is (empty? (:never-admitted missing)) (pr-str missing))
     (is (empty? (:invariants-never-checked missing)) (pr-str missing))
     (is (<= 20 n) (str n " of 400 generated workstreams reached an answered call that resumed and completed"))))
