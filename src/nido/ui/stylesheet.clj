@@ -500,6 +500,23 @@
         .drain-board td, .drain-mr td, .drain-activity td { vertical-align:top; }
         .drain-filters { display:flex; gap:var(--space-12); margin:var(--space-8) 0; max-width:var(--measure); }
         .drain-area { margin:var(--space-4) 0; }
+        .domain-vocab { margin:0 0 var(--space-28); }
+        .domain-vocab-h { margin:0 0 var(--space-6); display:flex; gap:var(--space-10); align-items:baseline; }
+        .domain-cover { display:flex; gap:var(--space-10); align-items:center; margin:0 0 var(--space-10); }
+        .domain-meter { width:12ch; }
+        .domain-shapes td, .domain-pairs td { vertical-align:top; }
+        .domain-shape summary { cursor:pointer; }
+        .domain-attrs { margin:var(--space-6) 0 var(--space-4); }
+        .domain-attrs th, .domain-attrs td { padding:var(--space-3) var(--space-8); }
+        .domain-num { text-align:right; white-space:nowrap; }
+        .domain-spoken { color:var(--text-muted); }
+        .domain-through { color:var(--text-muted); font-style:italic; }
+        .domain-unspoken { color:var(--warning); }
+        .domain-reading { margin:var(--space-20) 0 0; max-width:var(--measure); }
+        .domain-reading-h { margin:0 0 var(--space-6); color:var(--text-strong); font-size:var(--fs-xs); font-weight:normal;
+                            text-transform:uppercase; letter-spacing:0.04em; }
+        .domain-drawing { margin:var(--space-28) 0 0; }
+        .domain-frame { width:100%; height:70vh; border:1px solid var(--border); border-radius:var(--radius-6); display:block; }
         .drain-sites { list-style:none; margin:var(--space-2) 0 var(--space-8) var(--space-16); padding:0; }
         .drain-site-detail { border-left:2px solid var(--border); padding-left:var(--space-10); margin:var(--space-10) 0; }
         .drain-gates { list-style:none; padding-left:0; }

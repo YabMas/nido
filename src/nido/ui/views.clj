@@ -16,6 +16,7 @@
             [nido.ui.components.row :as row]
             [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
+            [nido.ui.components.domain :as domain]
             [nido.ui.components.drain :as drain]
             [nido.coordinator.work :as work]
             [nido.ui.live :as live]))
@@ -102,8 +103,9 @@
   "The sidebar: the focused project seen as a system, one slice per perspective.
 
    Legacy is the workstream board, standing in until the other three have
-   content — Domain and Functionality render a placeholder (see
-   `slice-page`); Structure frames fukan's explorer (`structure-page`); Presentation frames the
+   content — Functionality renders a placeholder (see `slice-page`); Domain shows the project's
+   Lexicon vocabulary as fukan reads it from main, with fukan's explorer drawing it
+   (`domain-page`); Structure frames fukan's explorer (`structure-page`); Presentation frames the
    project's component catalog as its own app serves it (`presentation-page`). It comes first and stands apart from them, because it is not
    a perspective on the system but the work as it was listed before there were
    any. It keeps the /workstreams path because every workstream link in the
@@ -469,6 +471,49 @@
            [:p.meta (if (= :no-main status)
                       (str scope " has no main bookmark to read a design from.")
                       (str scope " declares no design on main — nothing for fukan to draw."))])))
+
+(defn ^{:malli/schema [:=> [:cat :map :map :string] :any]}
+  domain-page
+  "The Domain slice: the focused project's Lexicon vocabulary as fukan reads it from the code on
+   `main` — each vocabulary's shapes, their attributes and how much of each the code speaks, and
+   the readings across them — then fukan's explorer drawing the vocabulary's plane, framed at
+   `view`. `answer` is what `nido.ui.domain/ensure!` answered. While fukan reads, the page says so
+   and reloads itself until it is done; a project with no vocabulary, no `main`, or a reading
+   fukan did not finish gets a sentence instead."
+  [{:keys [scope] :as ctx} {:keys [status readings drawing error]} view]
+  (shell
+   (assoc ctx :active :domain :title "Domain")
+   [:h1 "Domain"]
+   (case status
+     :read
+     (list
+      (domain/readings readings)
+      [:section.domain-drawing
+       [:h3.domain-reading-h "The drawing"]
+       (if drawing
+         [:iframe.domain-frame
+          {:src   (str "/domain/explorer/" (java.net.URLEncoder/encode (str scope) "UTF-8") "/?" view)
+           :title (str scope "'s vocabulary, drawn")}]
+         [:p.meta (str scope " declares no design for fukan's explorer to draw the vocabulary on.")])])
+
+     :reading
+     (list [:p.meta (str "fukan is reading " scope "'s vocabulary on main. On a large project that "
+                         "takes a minute; this page reloads until it is done.")]
+           [:div {:hidden true "data-on-interval__duration.3s" "window.location.reload()"}])
+
+     :unmodelled
+     (list [:p (str "No Lexicon vocabulary is declared on " scope "'s main.")]
+           [:p.meta (str "A project declares one in its source with lexicon.core/vocabulary — its "
+                         "entities, value shapes and the references between them — and fukan reads "
+                         "it from there.")])
+
+     :no-main
+     [:p.meta (str scope " has no main bookmark to read a vocabulary from.")]
+
+     (list [:p.meta.meta-failed (str "fukan could not read " scope "'s vocabulary: " error)]
+           (c/link-button {:href (str "/domain?scope=" (java.net.URLEncoder/encode (str scope) "UTF-8")
+                                      "&reread=1")}
+                          "Read again")))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :any]}
   presentation-page

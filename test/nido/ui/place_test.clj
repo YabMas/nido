@@ -36,11 +36,11 @@
           (is (contains? table (:surface page)) "a chat page whose surface the table does not declare"))))))
 
 (deftest a-new-page-carrying-the-chat-is-listed-here
-  ;; The shell is given the side chat's panel at rail-ctx, once per page handler; the slices share
-  ;; one, and the catalog's drops the panel. A count that moves means a page was added or removed:
+  ;; The shell is given the side chat's panel at rail-ctx, once per page handler; the slices still
+  ;; placeholders share one, and the catalog's drops the panel. A count that moves means a page was added or removed:
   ;; list its route in chat-pages above, then move this number.
   (let [src (slurp (io/file "src/nido/ui/server.clj"))]
-    (is (= 19 (count (re-seq #"\(rail-ctx req" src))))))
+    (is (= 20 (count (re-seq #"\(rail-ctx req" src))))))
 
 (deftest a-selected-workstream-is-named-with-its-gate-and-open-entry
   (with-redefs [work/workstream

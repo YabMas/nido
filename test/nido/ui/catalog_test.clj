@@ -30,7 +30,7 @@
 (def ^:private component-namespaces
   ['nido.ui.components.state 'nido.ui.components.row 'nido.ui.components.ask
    'nido.ui.components.chat 'nido.ui.components.dialog 'nido.ui.components.control
-   'nido.ui.components.drain])
+   'nido.ui.components.drain 'nido.ui.components.domain])
 
 (def ^:private not-a-block
   "Public vars of a component namespace that are not something to render: the control set's

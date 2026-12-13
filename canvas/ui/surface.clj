@@ -22,6 +22,7 @@
             [canvas.ui.presentation :as presentation]
             [canvas.ui.reload :as reload]
             [canvas.ui.structure :as structure]
+            [canvas.ui.domain :as domain]
             [canvas.platform.project :refer [ProjectName]]
             [fukan.common.typing.malli]))
 
@@ -346,6 +347,22 @@
    so its title labels it. The slots — trigger, body, footer — are render functions each handed
    the attrs its part must spread; which control closed it is its one signal, `returned`.")
 
+(Module ui-components-domain
+  "A project's Lexicon vocabulary as fukan reads it from the code, as one function, `readings`,
+   over the value fukan's `domain` verb prints.
+
+   HIDES how a vocabulary is laid out: each vocabulary's shapes — entities, then value shapes —
+   with what each refers to and what holds it, how much of it the code speaks as a meter, and the
+   words nothing speaks; a shape opening onto its attributes, each spoken by name, through what
+   embeds it, or not at all; then the readings across vocabularies, each only when non-empty.
+   Every figure is fukan's, as printed: it judges no reading and reads nothing else. Built from the
+   control set."
+  (Operation readings
+    "A project's vocabulary as fukan reads it: each vocabulary, its shapes and attributes and how
+     much of each the code speaks, then where the words are written, how far they travel, who
+     speaks which vocabulary, the translators and the unread claims."
+    {:signature [:=> [:catn [:readings :map]] :any]}))
+
 (Module ui-components-drain
   "A drain as the person operates it, as four functions over the value `View` reads a drain as:
    `index`, the open drains one row each; `start-form`, the start of a drain; `tab`, one tab of a
@@ -528,6 +545,13 @@
     {:signature [:=> [:catn [:result :map] [:proposals :any]] :any] :delegates [operations-fragment]})
   (Operation slice-page "A slice nothing populates yet, pointing at the Legacy board."
     {:signature [:=> [:catn [:ctx :map] [:slice :keyword]] :any] :delegates [shell]})
+  (Operation domain-page
+    "The Domain slice: the focused project's vocabulary as fukan reads it from `main`, then fukan's
+     explorer drawing it — or that fukan is still reading, with the page reloading until it is
+     done, that there is no vocabulary or no `main`, or why fukan did not answer, with a way to
+     ask again."
+    {:signature [:=> [:catn [:ctx :map] [:answer :map] [:view :string]] :any]
+     :delegates [shell readings]})
   (Operation structure-page
     "The Structure slice's Explore tab: fukan's explorer framed edge to edge, or why there is
      nothing to draw, beneath the slice's three tabs — Explore, Establish, Drain — and the start
@@ -617,6 +641,7 @@
                  work/improvement-holds
                  work/with-request-read
                  structure/ensure! structure/forward
+                 domain/ensure! domain/forward
                  presentation/target presentation/forward
                  reload/reload!
                  control-release/standing control-release/update! control-release/last-update]})

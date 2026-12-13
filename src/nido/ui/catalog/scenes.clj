@@ -19,6 +19,7 @@
             [nido.ui.components.chat :as chat]
             [nido.ui.components.control :as c]
             [nido.ui.components.dialog :as dialog]
+            [nido.ui.components.domain :as domain]
             [nido.ui.components.drain :as drain]
             [nido.ui.components.row :as row]
             [nido.ui.components.state :as state]))
@@ -650,6 +651,45 @@
              (drain-tab-scene "an act refused" "What an act was refused for, under the header."
                               draining-drain :overview "Land refused: the slice has not passed its review")]}])
 
+;; A vocabulary as fukan's `domain` verb reads it from fukan's reference shop: one vocabulary
+;; drawing on another, a value shape spoken only through the attribute that embeds it, and
+;; words nothing speaks.
+(def ^:private shop-readings
+  (let [attr (fn [kind spoken? & {:as more}]
+               (merge {:kind kind :spoken? spoken? :takes 0 :gives 0 :views 0 :namespaces []} more))]
+    {:vocabularies {"shop" {:draws-on ["web"] :shapes {"address" :value "customer" :entity "order" :entity
+                                                       "line" :entity}}
+                    "web"  {:draws-on [] :shapes {"web.session" :entity}}}
+     :coverage
+     {"shop" {:spoken 6 :total 10 :through 2
+              :shapes {"address"  {:sort :value :spoken 2 :total 2 :through 2
+                                   :attributes {"address/city"   (attr "stored" true :through ["customer/address"])
+                                                "address/street" (attr "stored" true :through ["customer/address"])}}
+                       "customer" {:sort :entity :spoken 3 :total 4 :through 0
+                                   :attributes {"customer/id"      (attr "stored" true :takes 6 :gives 4 :views 1)
+                                                "customer/name"    (attr "stored" true :takes 2 :gives 6 :views 2)
+                                                "customer/address" (attr "stored" true :gives 4 :views 1)
+                                                "customer/orders"  (attr "many" false :refers-to "order")}}
+                       "order"    {:sort :entity :spoken 1 :total 2 :through 0
+                                   :attributes {"order/id"    (attr "stored" true :takes 12 :gives 8 :views 3)
+                                                "order/lines" (attr "many" false :refers-to "line")}}
+                       "line"     {:sort :entity :spoken 0 :total 2 :through 0
+                                   :attributes {"line/id"    (attr "stored" false)
+                                                "line/order" (attr "ref" false :refers-to "order")}}}}
+      "web"  {:spoken 0 :total 1 :through 0
+              :shapes {"web.session" {:sort :entity :spoken 0 :total 1 :through 0
+                                      :attributes {"web.session/id" (attr "stored" false)}}}}}
+     :domain-map  {:entities ["customer" "line" "order" "web.session"]
+                   :parts [["customer" "order"] ["order" "line"]]
+                   :references [["customer" "order"] ["line" "order"] ["order" "line"]]}
+     :context-map [["shop.billing" "customer"] ["shop.checkout" "order"]]
+     :footprint   [["shop.billing" "customer"] ["shop.checkout" "customer"] ["shop.checkout" "order"]]
+     :languages   [["shop.billing" "shop"] ["shop.front" "shop"] ["shop.front" "web"]]
+     :translators [{:ns "shop.front" :fn "receipt" :vocabularies ["shop" "web"]}]
+     :unread-claims []
+     :unspoken [["shop" "customer" "customer/orders"] ["shop" "order" "order/lines"]
+                ["shop" "line" "line/id"] ["shop" "line" "line/order"] ["web" "web.session" "web.session/id"]]}))
+
 ;; ---------------------------------------------------------------------------
 ;; The registry
 
@@ -692,6 +732,23 @@
     :note "A drain as the person operates it: the index of open drains, the start of one, and a
            drain's page one tab at a time, over two sample drains. Every act posts to a dead end."
     :blocks (drain-scenes)}
+   {:id "domain" :title "Domain"
+    :note "A project's Lexicon vocabulary as fukan reads it from the code: what the Domain slice
+           shows over the value fukan's domain verb prints."
+    :blocks [{:name "readings"
+              :note "Each vocabulary with its shapes — entities, then value shapes — how much of each
+                     the code speaks, and the words nothing speaks; a shape opens onto its
+                     attributes. Then where the words are written, how far they travel, who speaks
+                     which vocabulary and the translators between them, each only when non-empty."
+              :scenes [{:title "fukan's reference shop"
+                        :note "Two vocabularies; the address value shape is spoken only through
+                               customer/address, and the web vocabulary not at all."
+                        :render #(domain/readings shop-readings)}
+                       {:title "a vocabulary nothing speaks yet"
+                        :note "No signature speaks a word, so every cross-vocabulary reading is
+                               empty and left out."
+                        :render #(domain/readings (assoc shop-readings :context-map [] :footprint []
+                                                         :languages [] :translators []))}]}]}
    {:id "dialog" :title "Dialog"
     :note "A native dialog the platform opens, focuses and closes. Open one and press Escape."
     :blocks [(registered "dialog" dialog/dialog)]}])

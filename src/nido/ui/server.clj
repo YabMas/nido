@@ -25,6 +25,7 @@
             [nido.ui.presentation :as presentation]
             [nido.ui.reload :as reload]
             [nido.ui.structure :as structure]
+            [nido.ui.domain :as domain]
             [nido.libraries.ui.block :as block]
             [nido.ui.components.ask :as ask]
             [nido.ui.components.drain :as drain]
@@ -1179,6 +1180,8 @@
     {:route "/_fragment/…" :why "SSE fragments a page's own polls request after it has loaded"}
     {:route "/structure/explorer/:project/…"
      :why "fukan's explorer, forwarded; loaded inside /structure's frame"}
+    {:route "/domain/explorer/:project/…"
+     :why "fukan's explorer drawing the vocabulary, forwarded; loaded inside /domain's frame"}
     {:route "/presentation/app/:project/…"
      :why "the project's own catalog app, forwarded; loaded inside /presentation's frame"}
     {:route "/_chat/…, /_catalog/chat/…"
@@ -1233,9 +1236,23 @@
                                     (rail-ctx req :presentation (:scope vs) (needs-screen vs))
                                     (presentation/target (:scope vs)))))
 
-      ;; GET /domain, /functionality — the focused project's other slices.
-      ;; Nothing populates them yet; the board (/workstreams) holds the work meanwhile.
-      (["domain"] ["functionality"])
+      ;; GET /domain — the focused project's Lexicon vocabulary on main, as fukan reads it
+      ;; (?reread=1 reads a reading fukan did not finish again, then lands on the plain page so
+      ;; the page's own reload while it reads never asks again)
+      ["domain"]
+      (let [vs (view-state req)]
+        (if (re-find #"(?:^|&)reread=1(?:&|$)" (str (:query-string req)))
+          (do (domain/ensure! (:scope vs) {:reread? true})
+              {:status 302 :headers {"Location" (str "/domain?scope="
+                                                     (java.net.URLEncoder/encode (str (:scope vs)) "UTF-8"))}})
+          (page-response (:scope vs) (views/domain-page
+                                      (rail-ctx req :domain (:scope vs) (needs-screen vs))
+                                      (domain/ensure! (:scope vs))
+                                      domain/default-view))))
+
+      ;; GET /functionality — the focused project's other slice. Nothing populates it yet; the
+      ;; board (/workstreams) holds the work meanwhile.
+      ["functionality"]
       (let [vs (view-state req)]
         (page-response (:scope vs) (views/slice-page
                                     (rail-ctx req (:surface vs) (:scope vs) (needs-screen vs))
@@ -1391,6 +1408,14 @@
           (if (and (= 3 (count segments)) (not (str/ends-with? uri "/")))
             {:status 302 :headers {"Location" (str uri "/" (some->> (:query-string req) (str "?")))}}
             (structure/forward project (str/join "/" (drop 3 segments)) (:query-string req))))
+
+        ;; GET /domain/explorer/:project/… — the drawing the Domain slice frames, as the
+        ;; Structure slice's explorer is forwarded.
+        (and (<= 3 (count segments)) (= ["domain" "explorer"] (subvec segments 0 2)))
+        (let [project (nth segments 2)]
+          (if (and (= 3 (count segments)) (not (str/ends-with? uri "/")))
+            {:status 302 :headers {"Location" (str uri "/" (some->> (:query-string req) (str "?")))}}
+            (domain/forward project (str/join "/" (drop 3 segments)) (:query-string req))))
 
         ;; GET /structure/drains/:project/:ws-id?tab= — one drain's page, on the tab the URL names
         (and (= 4 (count segments)) (= ["structure" "drains"] (subvec segments 0 2)))
