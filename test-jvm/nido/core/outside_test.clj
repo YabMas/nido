@@ -76,13 +76,25 @@
      (try ~@body
           (finally (turn/stop! runner#) (writer/stop! w#) (store/close s#)))))
 
+(defn inside-an-enclosure
+  "The Enclosure this JVM runs in, as the launcher reads it: the one it was started inside, or —
+   for a JVM started in none, as `clojure -M:core-test` is — a test Enclosure of its own. `bb
+   nido:test` starts the suite inside one, and an Attempt's end reads its Enclosure's members
+   through bounded calls, which run only inside their caller's Enclosure: started in none, every
+   such read was refused, retried for the whole kill grace, and a settled Attempt ended only after
+   it — past the 10 s these tests wait."
+  []
+  (or (not-empty (System/getenv "NIDO_ENCLOSURE")) "nido-enc-test-outside"))
+
 (defmacro with-core
   "`binding` destructures {:s store :w writer :runner :root :cmd!}: a writer publishing to an
    executor over `root`, and `cmd!` to submit a command to a stream and await its outcome. Every
    Job is admitted as soon as it waits. The launcher keeps its records under a home of the test's
-   own, so one test's Attempt of a Job is never another's."
+   own, so one test's Attempt of a Job is never another's, and runs inside an Enclosure however
+   the JVM was started (`inside-an-enclosure`)."
   [[binding opts] & body]
-  `(with-redefs [pcore/nido-root (let [h# (temp-dir)] (fn [] h#))]
+  `(with-redefs [pcore/nido-root (let [h# (temp-dir)] (fn [] h#))
+                 launch/inherited-enclosure inside-an-enclosure]
     (with-core* [~binding ~opts] ~@body)))
 
 (defn- turn-of [s ws t] (get-in (store/state s ws) [:jobs t]))
