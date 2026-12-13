@@ -932,6 +932,19 @@
   [job attempt]
   (str "job " job " attempt " attempt))
 
+(defn- heard-again
+  "`state` with what a conductor job heard, `hears`, back in its inbox — save a :main-moved item
+   no longer naming its project's main, or for a project whose main moved again meanwhile: as when
+   main moves, one unheard :main-moved item per project names the newest main, and an older one is
+   moot."
+  [state hears]
+  (let [unheard (into #{} (comp (filter #(= :main-moved (:kind %))) (map :project)) (vals (:inbox state)))
+        moot? (fn [{:keys [kind project commit]}]
+                (and (= :main-moved kind)
+                     (or (contains? unheard project)
+                         (not= commit (get-in state [:mains project :commit])))))]
+    (update state :inbox merge (into {} (remove (comp moot? val)) hears))))
+
 (defmethod evolve :job-ended [state {:keys [job outcome detail actions-unknown? at] :as e}]
   (let [{:keys [unit attempt hears] :as t} (get-in state [:jobs job])
         disposed? (= :completed outcome)]
@@ -949,7 +962,7 @@
 
       ;; A client Job is heard by nobody here: its opener awaits it.
       (and (conductor-job? t) disposed?)       conductor-settled
-      (and (conductor-job? t) (not disposed?)) (update :inbox merge hears)
+      (and (conductor-job? t) (not disposed?)) (heard-again hears)
       (and (conductor-job? t) (not disposed?)) (update :conductor-failures inc))))
 
 (defmethod evolve :job-exhausted [state {:keys [job detail at]}]
@@ -963,7 +976,7 @@
                                              :detail detail)
                                     (move {:event :attempt-ended :at at :n attempt
                                            :outcome {:ended :exited :exit 1} :report {:status :exhausted}})))
-        (update :inbox merge hears)
+        (heard-again hears)
         (conductor-exhausted (cond-> detail (nil? (:at detail)) (assoc :at at))))))
 
 (defmethod evolve :attempt-recorded [state {:keys [job attempt enclosure bound executor-state at]}]

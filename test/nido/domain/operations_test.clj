@@ -69,16 +69,10 @@
 (def known-findings
   "Failures the property finds in the core that are not fixed yet, by verdict's signature, each
    with the shrunk trace that shows it. A failure outside this map fails the run; a finding here
-   that no longer occurs is reported, so it is removed once fixed.
-
-   - :project/main-moved-heard-once (`:main-moved-twice`): main moves, a conductor job hears the
-     :main-moved item, main moves again (a new item, the heard one being out of the inbox), and the
-     conductor job fails or is cancelled: `evolve :job-ended` merges what it heard back into the
-     inbox beside the newer item, so the conductor is told of the old main too. `:job-exhausted`
-     merges back the same way. Shrunk: open-unit p2, note-main-moved c1, start-job (conductor,
-     hears it), note-main-moved c3, record-outcome :cancelled."
-  {{:kind :invariant :invariant :project/main-moved-heard-once}
-   "a failed conductor job puts a stale :main-moved back beside a newer one"})
+   that no longer occurs is reported, so it is removed once fixed. Empty: the two it found when it
+   landed — a unit job resumed into a session lost while it asked, and a stale :main-moved put back
+   by a failed conductor job — are fixed in the core."
+  {})
 
 (def cases
   "How many generated workstreams this suite's run checks, under babashka on every `bb nido:test`;

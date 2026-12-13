@@ -1096,6 +1096,33 @@
       (is (= :running (get-in back [:jobs "t1" :status])) "resumed once the session is back")
       (is (empty? (d/violations back))))))
 
+;; What a failed conductor job heard goes back in its inbox, save a :main-moved naming a main
+;; since moved past: one unheard :main-moved per project names the newest main.
+(deftest a-failed-conductor-job-puts-back-no-stale-main-moved
+  (let [opened [{:command :create-workstream :identity id*}
+                {:command :open-unit :unit "u" :project "p2" :goal "g"}
+                {:command :note-main-moved :project "p2" :commit "c1" :observed-at 1}]
+        [s0] (run opened)
+        item (some (fn [[id i]] (when (= :main-moved (:kind i)) id)) (:inbox s0))
+        _ (is item "main moving puts a :main-moved item in the inbox")
+        heard (steps s0 [{:command :start-job :job "k1" :unit nil :spec spec :hears [item]}
+                         {:command :note-main-moved :project "p2" :commit "c3" :observed-at 2}])]
+    (doseq [outcome [:cancelled :failed]]
+      (testing (str "a conductor job " (name outcome))
+        (let [s (steps heard [{:command :record-outcome :job "k1" :outcome outcome}])
+              moved (filter #(= :main-moved (:kind %)) (vals (:inbox s)))]
+          (is (= ["c3"] (map :commit moved)) "only the newest main is in the inbox")
+          (is (empty? (d/violations s))))))
+    (testing "main moved away and back: the newer item for the same main stands alone"
+      (let [s (steps heard [{:command :note-main-moved :project "p2" :commit "c1" :observed-at 3}
+                            {:command :record-outcome :job "k1" :outcome :cancelled}])]
+        (is (= 1 (count (filter #(= :main-moved (:kind %)) (vals (:inbox s))))))
+        (is (empty? (d/violations s)))))
+    (testing "an item naming the main still current goes back"
+      (let [s (steps s0 [{:command :start-job :job "k1" :unit nil :spec spec :hears [item]}
+                         {:command :record-outcome :job "k1" :outcome :failed}])]
+        (is (= ["c1"] (map :commit (filter #(= :main-moved (:kind %)) (vals (:inbox s))))))))))
+
 ;; [landing-refusal-marked]: both halves of a failed landing carry the occurrence of the grant
 ;; held when the fold marked them, so a reader tells a failure of the grant held now from one of a
 ;; grant since spent and given again.
