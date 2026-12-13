@@ -19,8 +19,11 @@
    revision and materializes it."
   (Operation start!
     "Start an explorer over a directory's declaration and answer its handle at once, or nil when
-     the directory declares no design. Its Job ends with the process that started it."
-    {:signature [:=> [:catn [:project-name ProjectName] [:dir :string]] [:maybe :map]]
+     the directory declares no design. Its Job ends with the process that started it. Given a
+     plane, the model is built with that plane as well, read from the code the directory holds,
+     so a request may draw it."
+    {:signature [:=> [:catn [:project-name ProjectName] [:dir :string] [:opts [:? [:maybe :map]]]]
+                 [:maybe :map]]
      :delegates [check/design-of check/fukan-argv]})
   (Operation address
     "Where an explorer is as far as it has said: starting, serving on a port, or failed with why."

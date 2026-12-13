@@ -665,3 +665,30 @@
   (let [wt (str (worktree-with {"src/main/app/x.clj" "(ns app.x)" "src/app/y.clj" "(ns app.y)"}))]
     (is (= ["src/app/y.clj"] (design/reading-src wt {:scope ["app.x" "app.y"]})))
     (is (= ["src/main/app/x.clj"] (design/reading-src wt {:scope ["app.x"] :roots ["src/main"]})))))
+
+(deftest the-domain-readings-are-read-as-data
+  (let [wt       (worktree-with {"src/shop/vocab.clj" "(ns shop.vocab)"})
+        readings {:vocabularies {"shop" {:draws-on [] :shapes {"order" :entity}}}
+                  :coverage {} :unspoken []}]
+    (try
+      (with-redefs [project/get-project (constantly {:design {:cmd (answering (pr-str readings) 0)}})]
+        (testing "a vocabulary declared, read with no canvas at all"
+          (is (= {:status :read :readings readings} (design/domain "p" wt)))))
+      (with-redefs [project/get-project (constantly {:design {:cmd (answering (pr-str {:vocabularies {}}) 0)}})]
+        (testing "the same keys, empty: the code declares no vocabulary"
+          (is (= :unmodelled (:status (design/domain "p" wt))))))
+      (with-redefs [project/get-project (constantly {:design {:cmd (answering "not edn {" 0)}})]
+        (testing "an answer that is no reading is never read as an empty one"
+          (is (= :undecidable (:status (design/domain "p" wt))))))
+      (with-redefs [project/get-project (constantly {:design {:cmd (answering "" 2)}})]
+        (is (= :undecidable (:status (design/domain "p" wt))) "fukan could not answer"))
+      (finally (fs/delete-tree wt)))))
+
+(deftest a-tree-with-no-source-root-has-no-domain-reading
+  (let [wt (worktree-with {"canvas/bands.clj" "(ns canvas.bands)"})]
+    (try
+      (with-redefs [project/get-project (constantly nil)]
+        (let [r (design/domain "p" wt)]
+          (is (= :undecidable (:status r)))
+          (is (str/includes? (:error r) "no src"))))
+      (finally (fs/delete-tree wt)))))

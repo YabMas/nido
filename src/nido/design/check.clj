@@ -751,6 +751,54 @@
               :error (str "unreadable listing: " (str/trim (str out)))}))))
      {:status :unmodelled})))
 
+(defn ^{:malli/schema [:=> [:cat :ProjectName :string] :DomainReadings]}
+  domain
+  "The project's Lexicon readings as fukan answers them for the code in `worktree`:
+
+     {:status :read        :readings {...}}           a vocabulary is declared, and here is what it is
+     {:status :unmodelled  :readings {...}}           the code declares no vocabulary — the same keys, empty
+     {:status :undecidable :cause c :error \"…\"}     fukan did not answer
+
+   `:readings` is fukan's `domain` answer as it printed it — the vocabularies, the domain map, the
+   context map, the footprint, the languages, the translators, the unread claims, the coverage and
+   the unspoken words — read and never judged here. The code read is the design's `:src`, which
+   must exist in `worktree`; the spec dirs are passed only where they do, since a vocabulary needs
+   no canvas. A heavy reading like `check`: in one of the host's slots, and answered from what was
+   printed for the same inputs before.
+
+   `:cause` says why there is no reading, as data: `:timeout` when fukan did not finish,
+   `:unanswered` for any other run that printed no reading. An empty answer is a reading only when
+   fukan printed one, so a vocabulary is never reported absent because nothing looked."
+  [project-name worktree]
+  (let [{:keys [src spec-dirs] :as design} (config-of project-name)
+        present (filterv #(fs/directory? (fs/path worktree %)) spec-dirs)]
+    (if-not (fs/directory? (fs/path worktree src))
+      {:status :undecidable :cause :unanswered
+       :error  (str "no " src " in " worktree " for fukan to read the vocabulary from")}
+      (let [done (run-reading design worktree "domain"
+                              (cond-> ["--src" src "--format" "edn"]
+                                (seq present) (into ["--spec-dirs" (str/join "," present)]))
+                              check-timeout-ms)]
+        (if (= ::timeout done)
+          {:status :undecidable :cause :timeout
+           :error  (str "the domain readings did not finish within " (quot check-timeout-ms 1000) "s")}
+          (let [{:keys [exit out err]} done
+                readings (parse-report out)]
+            (cond
+              (and (zero? (long exit)) (map? (:vocabularies readings)))
+              {:status   (if (seq (:vocabularies readings)) :read :unmodelled)
+               :readings readings}
+
+              (zero? (long exit))
+              {:status :undecidable :cause :unanswered
+               :error  (str "unreadable readings: " (str/trim (str out)))}
+
+              :else
+              {:status :undecidable :cause :unanswered
+               :error  (or (some-> (:error readings) str str/trim not-empty)
+                           (not-empty (str/trim (str err)))
+                           (str "fukan exited " exit))})))))))
+
 (defn ^{:malli/schema [:=> [:cat :any] :string]}
   claim-text
   "`s` with every run of whitespace one space — the form a claim's statement is compared in. A

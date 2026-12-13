@@ -155,6 +155,20 @@
                                                    [:file {:optional true} :string]]]]
         [:error {:optional true} :string]])
 
+(Kind DomainReadings
+  "What fukan reads of a project's Lexicon vocabulary from its code, as DATA: the vocabularies and
+   their shapes, the domain map, the context map, the footprint, the languages and translators,
+   the unread claims, and how much of each vocabulary the code speaks — under `:readings`, as
+   fukan printed them, read and never judged by nido.
+
+   `:unmodelled` is a reading too — the code declares no vocabulary, and the keys come back empty
+   — while `:undecidable` is not: fukan did not answer, and a `:cause` says why, as data
+   (`:timeout`, `:unanswered`). Nothing is reported absent because nothing looked."
+  [:map [:status [:enum :read :unmodelled :undecidable]]
+        [:readings {:optional true} :map]
+        [:cause {:optional true} [:enum :timeout :unanswered]]
+        [:error {:optional true} :string]])
+
 (Module design-check
   "Does this worktree's code still stand up the design its project declared?
 
@@ -172,7 +186,7 @@
    for its process's life; the wait for that lease is the Job's queue wait, and spends none of its
    budget [budget-counts-admitted-time]."
   {:child [DesignConfig FukanRevision CheckResult DesignDocument Refusal DesignDiff DeclaredElements
-           LivenessInputs ReadingScope LivenessReading]}
+           LivenessInputs ReadingScope LivenessReading DomainReadings]}
   (Operation design-of
     "A project's design configuration, or nil when it declares none."
     {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]] [:maybe DesignConfig]]
@@ -278,6 +292,12 @@
      before a judge reads the record. Empty for a listing that is not `:listed`."
     {:signature [:=> [:catn [:listing DeclaredElements]] [:map-of :string :map]]
      :delegates [claim-text]})
+  (Operation domain
+    "The project's Lexicon readings as fukan answers them for the code in a tree — a vocabulary
+     declared, none, or why fukan did not answer. A heavy reading like the check: it takes a slot,
+     and an identical earlier reading answers it. Reads; never judges."
+    {:signature [:=> [:catn [:project-name ProjectName] [:worktree :string]] DomainReadings]
+     :delegates [fukan-argv fukan-revision]})
   (Operation elements
     "The declared elements and their code correspondents, as fukan lists them for this worktree.
      A reading, like the rest: an element the declaration holds is listed whether or not its code

@@ -54,7 +54,7 @@
     (do (future-cancel (:answer job))
         (when-let [enc (deref (:enclosure job) 10000 nil)] (enclosure/end! launch/call! enc)))))
 
-(defn ^{:malli/schema [:=> [:cat :ProjectName :string] [:maybe :map]]}
+(defn ^{:malli/schema [:=> [:cat :ProjectName :string [:? [:maybe :map]]] [:maybe :map]]}
   start!
   "Start fukan's explorer over the declaration in `dir`, read the way `project-name` configures,
    and answer the handle `address` and `stop!` take — nil when `dir` declares no design.
@@ -66,51 +66,57 @@
    --port, so two explorers, or an explorer and another server, never contend for one. It runs as
    a :fukan-check Job of its own (`*runner*`), owned by the calling Job or its clutch's operator,
    in a :job Enclosure capped as every fukan verb is (`nido.design.check/fukan-caps`)
-   [fukan-runs-as-a-capped-job]."
-  [project-name dir]
-  (when-let [{:keys [cmd spec-dirs]} (design/design-of project-name dir)]
-    (let [owner  (str "explorer:" (name project-name) ":" dir)
-          port   (binding [proc/*port-owner* owner]
-                   (proc/find-available-port (proc/deterministic-port owner 20000 30000) 200))
-          tmp    (str (fs/create-temp-dir {:prefix "nido-explorer-"}))
-          out    (str (fs/path tmp "out"))
-          err    (str (fs/path tmp "err"))
-          ;; in `dir`, which the configured command reads its deps from
-          argv   (into ["sh" "-c" "cd \"$0\" && exec \"$@\"" (str dir)]
-                       (design/fukan-argv cmd (str dir) "explore"
-                                          ["--spec-dirs" (str/join "," spec-dirs)
-                                           "--port" (str port)]))
-          job    (if-let [run *runner*]
-                   (try (run argv {:dir (str dir) :caps design/fukan-caps :budget explorer-budget
-                                   :out-file out :err-file err})
-                        (catch Exception e {:because (or (ex-message e) (str e))}))
-                   {:because "no job port is bound in this process: the explorer runs only as a Job"})
-          status (atom (if (:answer job)
-                         {:status :starting}
-                         {:status :failed :error (str "the explorer could not be started: " (:because job))}))]
-      (if-not (:answer job)
-        (do (proc/release-ports! owner) (fs/delete-tree tmp))
-        (future
-          (let [said    (read-announcement out (:answer job))
-                failure (cond
-                          (nil? said) nil
-                          (= port (parse-long said)) (do (reset! status {:status :serving :port port}) nil)
-                          ;; a port it chose itself lies outside what the clutch's ledger holds for it
-                          :else (do (end-job! job)
-                                    (str "fukan announced port " said ", not " port ", the port it was given")))
-                ;; once its Job has ended nothing listens on its port any more; a failure is said
-                ;; only then, so a start the failure prompts never has its own pick released here
-                a       (try @(:answer job) (catch Exception e {:answer :cancelled :because (ex-message e)}))]
-            (proc/release-ports! owner)
-            (when (or failure (nil? said))
-              (reset! status {:status :failed
-                              :error  (or failure
-                                          (let [e (str/trim (try (slurp err) (catch Exception _ "")))]
-                                            (if (str/blank? e)
-                                              (str "fukan's Job ended: " (pr-str (select-keys a [:answer :state :outcome :refused :because])))
-                                              e)))}))
-            (try (fs/delete-tree tmp) (catch Exception _ nil)))))
-      {:job (when (:answer job) job) :status status :owner owner})))
+   [fukan-runs-as-a-capped-job].
+
+   `:plane` in `opts` names a plane fukan's producers read from the code under `dir`'s source root
+   — `\"domain\"`, the Lexicon vocabulary — and builds the model with it, so a request may draw
+   that plane; `dir` must then hold the code as well as the declaration."
+  ([project-name dir] (start! project-name dir nil))
+  ([project-name dir {:keys [plane]}]
+   (when-let [{:keys [cmd spec-dirs]} (design/design-of project-name dir)]
+     (let [owner  (str "explorer:" (name project-name) ":" (when plane (str plane ":")) dir)
+           port   (binding [proc/*port-owner* owner]
+                    (proc/find-available-port (proc/deterministic-port owner 20000 30000) 200))
+           tmp    (str (fs/create-temp-dir {:prefix "nido-explorer-"}))
+           out    (str (fs/path tmp "out"))
+           err    (str (fs/path tmp "err"))
+           ;; in `dir`, which the configured command reads its deps from
+           argv   (into ["sh" "-c" "cd \"$0\" && exec \"$@\"" (str dir)]
+                        (design/fukan-argv cmd (str dir) "explore"
+                                           (cond-> ["--spec-dirs" (str/join "," spec-dirs)
+                                                    "--port" (str port)]
+                                             plane (into ["--plane" plane]))))
+           job    (if-let [run *runner*]
+                    (try (run argv {:dir (str dir) :caps design/fukan-caps :budget explorer-budget
+                                    :out-file out :err-file err})
+                         (catch Exception e {:because (or (ex-message e) (str e))}))
+                    {:because "no job port is bound in this process: the explorer runs only as a Job"})
+           status (atom (if (:answer job)
+                          {:status :starting}
+                          {:status :failed :error (str "the explorer could not be started: " (:because job))}))]
+       (if-not (:answer job)
+         (do (proc/release-ports! owner) (fs/delete-tree tmp))
+         (future
+           (let [said    (read-announcement out (:answer job))
+                 failure (cond
+                           (nil? said) nil
+                           (= port (parse-long said)) (do (reset! status {:status :serving :port port}) nil)
+                           ;; a port it chose itself lies outside what the clutch's ledger holds for it
+                           :else (do (end-job! job)
+                                     (str "fukan announced port " said ", not " port ", the port it was given")))
+                 ;; once its Job has ended nothing listens on its port any more; a failure is said
+                 ;; only then, so a start the failure prompts never has its own pick released here
+                 a       (try @(:answer job) (catch Exception e {:answer :cancelled :because (ex-message e)}))]
+             (proc/release-ports! owner)
+             (when (or failure (nil? said))
+               (reset! status {:status :failed
+                               :error  (or failure
+                                           (let [e (str/trim (try (slurp err) (catch Exception _ "")))]
+                                             (if (str/blank? e)
+                                               (str "fukan's Job ended: " (pr-str (select-keys a [:answer :state :outcome :refused :because])))
+                                               e)))}))
+             (try (fs/delete-tree tmp) (catch Exception _ nil)))))
+       {:job (when (:answer job) job) :status status :owner owner}))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map]] :map]}
   address

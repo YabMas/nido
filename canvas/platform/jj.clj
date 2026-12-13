@@ -71,4 +71,12 @@
      handed that directory, never the revision."
     {:signature [:=> [:catn [:worktree :string] [:rev :string] [:spec-dirs [:vector :string]]]
                  [:maybe :string]]
+     :delegates [jj!]})
+  (Operation materialize-tree!
+    "Every file under the named dirs as it stood at a revision, written into a fresh directory the
+     caller deletes, with everything else the worktree holds linked in beside them — nil when the
+     revision names nothing. For a reading that needs the code as well as the declaration; read
+     without snapshotting the working copy, which may be a person's checkout."
+    {:signature [:=> [:catn [:worktree :string] [:rev :string] [:dirs [:vector :string]]]
+                 [:maybe :string]]
      :delegates [jj!]}))
