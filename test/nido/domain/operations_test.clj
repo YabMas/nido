@@ -35,14 +35,11 @@
    :operator-ask/raise 2 :operator-ask/answer 3})
 
 (def spec
-  (let [s (check/spec {:vocab ops/operations-vocabulary
-                       :operations ops/operations
-                       :invariants ops/invariants
-                       :adapter adapter})]
-    ;; verdict draws uniformly from the spec's :operations and checks against the operations it
-    ;; was built from (by name), so an operation repeated in the list is drawn that much more
-    ;; often and checked the same. verdict has no weight of its own yet.
-    (assoc s :operations (vec (mapcat #(repeat (weights (:operation/name %) 1) %) ops/operations)))))
+  (check/spec {:vocab ops/operations-vocabulary
+               :operations ops/operations
+               :invariants ops/invariants
+               :weights weights
+               :adapter adapter}))
 
 (deftest the-declarations-are-well-formed
   (is (= [] (op/problems ops/operations-vocabulary ops/operations ops/invariants))))
