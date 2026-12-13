@@ -1075,6 +1075,27 @@
     (testing "no new job starts on the merged unit"
       (is (= :unit-not-open (refusal merged {:command :start-job :job "t2" :unit "u" :spec spec}))))))
 
+;; A host boot records lost the session of a unit whose job waits on its ask (the job is not
+;; running, so nothing holds the loss back); answering the ask must not resume the job into the
+;; session that is gone. The resume waits for the session control owes back up.
+(deftest a-job-whose-session-was-lost-while-it-asked-resumes-once-the-session-is-back
+  (let [[asked] (run (into [{:command :create-workstream :identity id*}]
+                           (concat (unit-ready-at "u" "/w/u")
+                                   [{:command :start-job :job "t1" :unit "u" :spec spec}
+                                    {:command :record-outcome :job "t1" :outcome :asked
+                                     :call (assoc ready :id "c1")}
+                                    {:command :record-session-lost :unit "u"}
+                                    {:command :answer-call :job "t1" :answer "yes"}])))]
+    (is (= :resolved (get-in asked [:jobs "t1" :status])))
+    (is (= :session-not-ready (refusal asked {:command :resume-job :job "t1"}))
+        "no resume into a lost session")
+    (is (= [:up] (map :want (d/sessions-owed asked))) "the session is owed up again")
+    (let [back (steps asked [{:command :record-provision-outcome :unit "u" :attempt "up-again"
+                              :want :up :outcome :done :cwd "/w/u"}
+                             {:command :resume-job :job "t1"}])]
+      (is (= :running (get-in back [:jobs "t1" :status])) "resumed once the session is back")
+      (is (empty? (d/violations back))))))
+
 ;; [landing-refusal-marked]: both halves of a failed landing carry the occurrence of the grant
 ;; held when the fold marked them, so a reader tells a failure of the grant held now from one of a
 ;; grant since spent and given again.

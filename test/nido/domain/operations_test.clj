@@ -68,25 +68,16 @@
 
 (def known-findings
   "Failures the property finds in the core that are not fixed yet, by verdict's signature, each
-   with the shrunk trace that shows it. Both are the core breaking its OWN invariant (its
-   `violations` agree), not a declaration out of step with it. A failure outside this map fails
-   the run; a finding here that no longer occurs is reported, so it is removed once fixed.
+   with the shrunk trace that shows it. A failure outside this map fails the run; a finding here
+   that no longer occurs is reported, so it is removed once fixed.
 
-   - :job/runs-in-its-units-session (`:unit-job-outside-its-session`): a unit's job asks, its
-     session is lost (`:record-session-lost` refuses only a RUNNING job), the ask is answered and
-     `:resume-job` resumes the job into a session that is not up — `:resume-job` checks the unit
-     is released, free of asks and settled, but not that its session is ready, as `:start-job`
-     does. Shrunk: open-unit, provision :up done, start-job, record-outcome :asked,
-     record-session-lost, raise-operator-ask, answer-operator-ask, resume-job.
    - :project/main-moved-heard-once (`:main-moved-twice`): main moves, a conductor job hears the
      :main-moved item, main moves again (a new item, the heard one being out of the inbox), and the
      conductor job fails or is cancelled: `evolve :job-ended` merges what it heard back into the
      inbox beside the newer item, so the conductor is told of the old main too. `:job-exhausted`
      merges back the same way. Shrunk: open-unit p2, note-main-moved c1, start-job (conductor,
      hears it), note-main-moved c3, record-outcome :cancelled."
-  {{:kind :invariant :invariant :job/runs-in-its-units-session}
-   "resume-job does not require the unit's session ready"
-   {:kind :invariant :invariant :project/main-moved-heard-once}
+  {{:kind :invariant :invariant :project/main-moved-heard-once}
    "a failed conductor job puts a stale :main-moved back beside a newer one"})
 
 (def cases

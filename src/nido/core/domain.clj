@@ -2101,6 +2101,11 @@
       (get-in state [:units (:unit t) :held?])        (refuse :unit-held :unit (:unit t))
       (concerns-open-ask? state (:unit t))            (refuse :unit-has-open-operator-ask :unit (:unit t))
       (seq (get-in state [:units (:unit t) :unknowns])) (refuse :unit-has-unknowns :unit (:unit t))
+      ;; A unit job works in its unit's session, as `:start-job` requires: a session lost while the
+      ;; job waited on its ask (a host boot) is brought up again first, and the resume offered
+      ;; again then.
+      (not= :ready (get-in state [:units (:unit t) :session :status]))
+      (refuse :session-not-ready :unit (:unit t))
       :else (apply accept (resumed t now)))))
 
 (defn- waiting-job

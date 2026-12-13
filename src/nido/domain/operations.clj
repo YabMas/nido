@@ -484,7 +484,12 @@
     :operation/input :session-came-up
     :operation/on :session-came-up/unit
     :operation/requires true
-    :operation/assumes [:some :session-came-up/unit owed-up]
+    ;; control brings an owed session up at the cwd the core holds for it, once it holds one
+    ;; (`sessions-owed` hands it on, and a lost session keeps its worktree): the same session
+    :operation/assumes [:and [:some :session-came-up/unit owed-up]
+                        [:not [:some :session-came-up/unit
+                               [:some :unit/session [:and [:not [:= :session/cwd nil]]
+                                                     [:not [:= :session/cwd [:param :session-came-up/cwd]]]]]]]]
     :operation/ensures [:some :session-came-up/unit
                         [:some :unit/session [:and [:= :session/status :ready]
                                               [:= :session/cwd [:param :session-came-up/cwd]]]]]
@@ -659,7 +664,8 @@
                          [:and [:= :job/status :resolved]
                           [:or [:and [:= :job/unit nil] [:some :job/workstream no-conductor-running]]
                                [:some :job/unit [:and [:= :unit/held? false] unit-free-of-asks
-                                                 [:= :unit/unknowns []]]]]]]
+                                                 [:= :unit/unknowns []]
+                                                 [:some :unit/session [:= :session/status :ready]]]]]]]
     :operation/ensures [:some :on-job/job
                         [:and [:= :job/status :running] [:= :job/attempt [:+ [:before :job/attempt] 1]]]]
     :operation/enacts {:command :resume-job :keys {:on-job/job :job}}}
