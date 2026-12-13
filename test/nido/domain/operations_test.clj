@@ -29,7 +29,7 @@
    is rare: its unit must be open, released, settled, free of asks and its session up, and the
    other forty-odd operations each undo one of those, so a run reaches a unit's call and its
    resumption in about 2 of 400 cases. Drawn by these weights it reaches it in over 30."
-  {:job/start-in-unit 6 :session/came-up 3 :unit/settle-unknown 3 :unit/release 2
+  {:job/start-in-unit 6 :session/came-up 3 :unit-of-work/settle-unknown 3 :unit-of-work/release 2
    :job/asked 3 :job/answer-call 3 :job/return-call 2 :job/resume 4 :job/ended 3
    :operator-ask/raise 2 :operator-ask/answer 3})
 

@@ -53,35 +53,52 @@
             (for [p projects :let [m (get-in state [:mains p])]]
               {:project/id p :project/main (:commit m) :project/main-observed-at (:observed-at m)}))
 
-     :unit
-     (keyed :unit/id
+     :unit-of-work
+     (keyed :unit-of-work/id
             (for [u (vals (:units state))]
-              {:unit/id (:id u)
-               :unit/workstream ws-id                                         ; ≠ implicit
-               :unit/project (:project u)
-               :unit/goal (:goal u)
-               :unit/status (:status u)
-               :unit/held? (boolean (:held? u))
-               :unit/landing? (boolean (:landing? u))
-               :unit/session (let [s (:session u)]
-                               (cond-> {:session/status (:status s)}
-                                 (:cwd s) (assoc :session/cwd (:cwd s))
-                                 (:gave-up s) (assoc :session/gave-up (:gave-up s))))
-               :unit/session-want (d/session-want state u)                    ; ≠ derived by a fn
-               :unit/unknowns (mapv (fn [k] {:unknown/key k}) (sort (:unknowns u)))
-               :unit/base (:base u)
-               :unit/rebase-failed (:rebase-failed u)}))
+              {:unit-of-work/id (:id u)
+               :unit-of-work/workstream ws-id                                         ; ≠ implicit
+               :unit-of-work/project (:project u)
+               :unit-of-work/goal (:goal u)
+               :unit-of-work/status (:status u)
+               :unit-of-work/held? (boolean (:held? u))
+               :unit-of-work/landing? (boolean (:landing? u))
+               :unit-of-work/session (:id u)                                  ; ≠ named by its UnitOfWork
+               :unit-of-work/session-want (d/session-want state u)                    ; ≠ derived by a fn
+               :unit-of-work/unknowns (mapv (fn [k] {:unknown/key k}) (sort (:unknowns u)))
+               :unit-of-work/base (:base u)
+               :unit-of-work/rebase-failed (:rebase-failed u)}))
+
+     ;; ≠ a UnitOfWork's state holds its session's status, with no id of its own
+     :session
+     (keyed :session/id
+            (for [u (vals (:units state)) :let [s (:session u)]]
+              (cond-> {:session/id (:id u) :session/unit-of-work (:id u)
+                       :session/project (:project u)
+                       :session/status (:status s)}
+                (:cwd s) (assoc :session/cwd (:cwd s))
+                (:gave-up s) (assoc :session/gave-up (:gave-up s)))))
 
      :job
      (keyed :job/id
             (for [t jobs]
               (cond-> {:job/id (:id t) :job/workstream ws-id
-                       :job/unit (:unit t) :job/status (:status t)
-                       :job/attempt (:attempt t)
+                       :job/unit-of-work (:unit t) :job/status (:status t)
+                       :job/latest-attempt (:attempt t)
                        :job/exited (:exited t)
                        :job/cwd (get-in t [:spec :cwd])                       ; ≠ nested in :spec
                        :job/machine (get-in t [:machine :state])}
                 (:call t) (assoc :job/call (ask-content (:call t))))))
+
+     ;; ≠ the core holds a Job's Attempts as a vector on its machine
+     :attempt
+     (keyed :attempt/id
+            (for [t jobs, a (get-in t [:machine :attempts])]
+              (cond-> {:attempt/id (str (:id t) "|" (:n a)) :attempt/job (:id t)
+                       :attempt/n (:n a) :attempt/started-at (:started-at a)}
+                (:enclosure a) (assoc :attempt/enclosure (:enclosure a))
+                (:ended-at a) (assoc :attempt/ended-at (:ended-at a))
+                (:ended a) (assoc :attempt/ended (:ended a)))))
 
      :operator-ask
      (keyed :operator-ask/id
@@ -108,7 +125,7 @@
             (for [w (vals (:watches state)) :let [on (:on w)]]
               {:watch/id (:id w) :watch/workstream ws-id
                :watch/kind (:kind on)
-               :watch/unit (when (= :session (:kind on)) (:unit on))
+               :watch/unit-of-work (when (= :session (:kind on)) (:unit on))
                :watch/status (:status on)
                :watch/elsewhere? (some? (:ws on))
                :watch/by (:by w)
