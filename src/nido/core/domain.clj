@@ -2424,7 +2424,9 @@
       :else (accept {:event :landing-begun :unit unit}))))
 
 ;; A merge is an observed fact about the outside world, so it is recorded even when the landing
-;; order was not followed; only beginning a landing is gated on the order.
+;; order was not followed; only beginning a landing is gated on the order. It leaves the unit's
+;; running job running: the merge is recorded from inside the job that ran the landing, which has
+;; more to do, and the session is owed taken down once that job ends (`sessions-owed`).
 (defmethod decide :record-merge [state {:keys [unit]}]
   (if (= :open (get-in state [:units unit :status]))
     (accept {:event :unit-merged :unit unit})

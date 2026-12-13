@@ -1119,6 +1119,30 @@
                                        {:command :record-merge :unit "u"}]))]
       (is (nil? (get-in s [:jobs "t1" :ended-under-merge?]))))))
 
+;; A merge is recorded from inside the unit job that ran the landing (`land:record` under
+;; `nido:workstream:pr:land`), and that job has more to do after it — a push-main landing upgrades
+;; the core next. So a merge never ends the unit's job: the job runs on to its own end, and only then
+;; is the session owed taken down.
+(deftest a-merge-lets-its-units-running-job-finish-before-the-session-goes
+  (let [running (into [{:command :create-workstream :identity id*}] (unit-ready-at "u" "/w/u"))
+        running (conj running {:command :start-job :job "t1" :unit "u" :spec spec})
+        [merged] (run (conj running {:command :record-merge :unit "u"}))]
+    (is (= :merged (get-in merged [:units "u" :status])))
+    (is (= :running (get-in merged [:jobs "t1" :status])) "the merge does not end the job")
+    (is (empty? (d/sessions-owed merged)) "nor is the session owed taken down under it")
+    (is (empty? (d/violations merged)))
+    (testing "once the job ends, the stop is owed"
+      (let [ended (steps merged [{:command :record-outcome :job "t1" :outcome :completed}])]
+        (is (= [{:unit "u" :want :stopped :project "p" :cwd "/w/u"}] (d/sessions-owed ended)))))
+    (testing "closed meanwhile, the destroy waits for the job too"
+      (let [closed (steps merged [{:command :close-workstream}])]
+        (is (:closed? closed))
+        (is (empty? (d/sessions-owed closed)))
+        (is (= [:destroyed] (map :want (d/sessions-owed (steps closed [{:command :record-outcome :job "t1"
+                                                                           :outcome :completed}])))))))
+    (testing "no new job starts on the merged unit"
+      (is (= :unit-not-open (refusal merged {:command :start-job :job "t2" :unit "u" :spec spec}))))))
+
 ;; [landing-refusal-marked]: both halves of a failed landing carry the occurrence of the grant
 ;; held when the fold marked them, so a reader tells a failure of the grant held now from one of a
 ;; grant since spent and given again.
