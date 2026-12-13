@@ -1,6 +1,8 @@
 (ns tasks.nido-bench-readings
   "Bb task entry points for the readings bench (`nido.proto.readings.bench`, in test-jvm/): Murmur
-   stepped over a read-only copy of a clutch's log, its derived readings compared with today's.
+   stepped over a read-only copy of a clutch's log, its derived readings — the R1 ledger folds,
+   the discard rule, and the R2 readings (standing, pipeline/of and status, the board row) —
+   compared with today's.
 
    `copy :clutch mothership` takes a copy of the clutch's log into /tmp/mr0/<clutch> — /tmp/mr0
    made mode 700, and refused when it is a symlink or another user's — made in a
@@ -16,9 +18,9 @@
    which lives on this machine, is copied here.
 
    `run :home <copy> [:at <pos> …] [:out <file>]` replaces this process with the bench's JVM
-   (deps.edn alias :readings-bench), with the copy as its home and every core request answered in
-   that process. :home and :out are read against the caller's working directory. It never reads
-   or writes the live store.
+   (deps.edn alias :readings-bench), with the copy as its home — the copy's projects.edn its
+   registry — and every core request answered in that process. :home and :out are read against
+   the caller's working directory. It never reads or writes the live store.
 
    Examples:
      bb nido:bench:readings copy :clutch mothership

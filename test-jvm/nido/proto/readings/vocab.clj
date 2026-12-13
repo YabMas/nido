@@ -12,7 +12,12 @@
    Two readings are written twice, to judge relational operators against functions:
    owed-blocker as one fold (`:owed-blocker`) and as six relations ending in an `:anti-join`
    (`:owed-blocker-ops`). Unspent grants are a fold only (`:unspent-grants`): the operators that
-   would write it — flat-map, an inequality anti-join — do not exist."
+   would write it — flat-map, an inequality anti-join — do not exist.
+
+   The discard rule (R2) is declared once, as `:ws-live`: a stream is a workstream a reading
+   answers for while its state holds an identity and is not discarded (`live-state?`, the rule
+   `ws/record-of` applies). Every R1 reading is read through it, as a join with `:ws-live`
+   (`discard-rels`), and every R2 reading (`nido.proto.readings.deep`) reads it."
   (:require [clojure.edn :as edn]
             [nido.coordinator.report :as report]
             [nido.core.domain :as d]
@@ -58,20 +63,111 @@
 ;; ── :ws-state, keyed by aspect ───────────────────────────────────────────────
 
 (defn ws-touches
-  "Every fact can move the stream's head and its open asks."
+  "Every fact can move each of the stream's aspects."
   [r]
-  [[(:ws r) :head] [(:ws r) :asks]])
+  [[(:ws r) :head] [(:ws r) :asks] [(:ws r) :record] [(:ws r) :core]])
+
+(def ^:private completed-cache
+  "The one accumulator whose completed state (`fold/state`, which runs the transaction's cascade
+   again) was last computed, and that state: the aspects of one fact read it in turn."
+  (atom [nil nil]))
+
+(defn- completed
+  "`fold/state` of `acc`, computed once for the aspects one fact touches. Pure: an accumulator is
+   a value, so the state completed from it is."
+  [acc]
+  (let [[a s] @completed-cache]
+    (if (identical? a acc)
+      s
+      (let [s (fold/state acc)]
+        (reset! completed-cache [acc s])
+        s))))
+
+(defn live-state?
+  "THE DISCARD RULE, as today's readers apply it (`ws/record-of`): a stream is a workstream a
+   reading answers for exactly when its state holds an identity and is not discarded. A discarded
+   workstream, and every stream that is no workstream (a journal, a loop, a unit of work), reads
+   as none — `ws/read-ws` answers nil, and every reading built on it answers nothing."
+  [st]
+  (boolean (and (:identity st) (not (:discarded? st)))))
+
+(def core-keys
+  "What the R2 readings read of a workstream's state besides its identity, ledger and Jobs, as the
+   code they call reads it (`ws/units`, `ws/sessions`, `d/activity` and its `first-jobs-owed`,
+   `wcore/failure`, `with-status`'s watches and grants, `act/observe`'s claim) — read off the
+   code, and checked only by the bench's agreement with today's functions over the whole state."
+  [:units :grants :closed? :operator-asks :inbox :conductor-stopped? :watches :review-claim :mains])
+
+(defn- job-view
+  "A Job as the R2 readings read it: what `d/activity`, `ws/units`, `wcore/position` and
+   `d/first-jobs-owed` read of it — never its spec, but whether it is a rebase."
+  [j]
+  (cond-> (select-keys j [:id :unit :owner :status :attempt :exited :machine :stuck :started
+                          :ended-under-merge? :merge-occurrence])
+    (get-in j [:spec :rebase-onto]) (assoc :spec {:rebase-onto (get-in j [:spec :rebase-onto])})))
+
+(defn- jobs-view
+  "The Jobs of state `st` every R2 reading's question about Jobs is answered by alone, so the view
+   is bounded by the units and what runs, never by the history: every Job not ended or whose
+   Attempt's end is still awaited (`d/attempt-awaited?` — what `d/activity` and its stuck reading
+   ask of); every Job that ended under the merge grant held now (`ws/units`'s :landing-failed?);
+   and, of each unit, its newest Job and its newest that is not a rebase (whether a unit has run
+   at all, `wcore/position`, and whether its first Job is owed, `d/first-jobs-owed`)."
+  [st]
+  (let [jobs (vals (:jobs st))
+        occ (get-in st [:grants :merge :occurrence])
+        newest (fn [js] (when (seq js) (apply max-key #(or (:started %) 0) (sort-by :id js))))
+        kept (concat
+              (filter #(or (not (d/job-ended-statuses (:status %))) (d/attempt-awaited? %)) jobs)
+              (filter #(and occ (:ended-under-merge? %) (= occ (:merge-occurrence %))) jobs)
+              (for [[_ js] (group-by :unit (filter :unit jobs))
+                    j [(newest js) (newest (remove #(get-in % [:spec :rebase-onto]) js))]
+                    :when j]
+                j))]
+    (into {} (map (fn [j] [(:id j) (job-view j)])) kept)))
+
+(defn core-view
+  "The part of state `st` the R2 readings read: `core-keys`, and the Jobs `jobs-view` keeps — not
+   the ledger, which `:ledger-index` holds, nor a Job's spec, which only the executor reads and is
+   most of what a stream's state weighs."
+  [st]
+  (cond-> (select-keys st core-keys)
+    (seq (:jobs st)) (assoc :jobs (jobs-view st))))
 
 (defn ws-extract
   "The stream's row at `aspect`: :head as `fold/head` answers it; :asks the ids of its open
-   operator asks (`d/awaiting-person` over the completed state), absent when none is open."
+   operator asks (`d/awaiting-person` over the completed state), absent when none is open;
+   :record its identity while it is a workstream (`live-state?`), absent otherwise; :core what the
+   R2 readings read of its state (`core-view`), while it is a workstream."
   [acc [ws aspect]]
   (case aspect
     :head (assoc (fold/head acc [ws]) :aspect :head)
-    :asks (let [open (sort (map :id (d/awaiting-person (fold/state acc))))]
-            (when (seq open) {:ws ws :aspect :asks :asks (vec open)}))))
+    :asks (let [open (sort (map :id (d/awaiting-person (completed acc))))]
+            (when (seq open) {:ws ws :aspect :asks :asks (vec open)}))
+    :record (let [st (completed acc)]
+              (when (live-state? st) {:ws ws :aspect :record :identity (:identity st)}))
+    :core (let [st (completed acc)]
+            (when (live-state? st) {:ws ws :aspect :core :state (core-view st)}))))
 
 (defn asks-aspect? [row] (= :asks (:aspect row)))
+(defn record-aspect? [row] (= :record (:aspect row)))
+(defn core-aspect? [row] (= :core (:aspect row)))
+
+;; ── the discard rule, as a relation ──────────────────────────────────────────
+
+(defn live-ws
+  "`:ws-live`'s group function: the workstream's one row while its state reads as a workstream
+   (`live-state?`, which the :record aspect is present for)."
+  [{:keys [ws]} {:keys [st]}]
+  (when (some #(= :record (:aspect %)) (vals st))
+    [{:ws ws}]))
+
+(defn gone-ws
+  "`:ws-gone`'s group function: the stream's one row while its state does not read as a
+   workstream — the tier every per-workstream reading that reads a broadcast reads as cold."
+  [{:keys [ws]} {:keys [st]}]
+  (when-not (some #(= :record (:aspect %)) (vals st))
+    [{:ws ws}]))
 
 ;; ── the ledger entry index ───────────────────────────────────────────────────
 
@@ -242,7 +338,31 @@
 
    ;; 5. unspent grants as one fold
    :unspent-grants {:group [:ws] :key [:ws] :reads {:e {:rel :ledger-entry}}
-                    :fold {:init {} :add `grants-add :extract `grants-extract}}})
+                    :fold {:init {} :add `grants-add :extract `grants-extract}}
+
+   ;; the aspects the R2 readings read, apart, so a fact that moves only the head moves none
+   :ws-record {:select {:from :ws-state :where `record-aspect?}}
+   :ws-core {:select {:from :ws-state :where `core-aspect?}}
+
+   ;; the discard rule: a workstream a reading answers for, and every other stream
+   :ws-live {:group [:ws] :key [:ws] :fn `live-ws :reads {:st {:rel :ws-record :bounded 1}}}
+   :ws-gone {:group [:ws] :key [:ws] :fn `gone-ws :reads {:st {:rel :ws-state}}}
+
+   ;; every R1 reading as it is read: through the discard rule
+   :ledger-index-live {:join {:left :ledger-index :right :ws-live :on [[:ws :ws]] :bounded {:left 8192}}
+                       :key [:ws :seq]}
+   :ws-status-live {:join {:left :ws-status :right :ws-live :on [[:ws :ws]]} :key [:ws]}
+   :open-asks-live {:join {:left :open-asks :right :ws-live :on [[:ws :ws]] :bounded {:left 8}}
+                    :key [:ws :aspect]}
+   :owed-blocker-live {:join {:left :owed-blocker :right :ws-live :on [[:ws :ws]]} :key [:ws]}
+   :owed-blocker-ops-live {:join {:left :owed-blocker-ops :right :ws-live :on [[:ws :ws]]} :key [:ws]}
+   :unspent-grants-live {:join {:left :unspent-grants :right :ws-live :on [[:ws :ws]]} :key [:ws]}})
+
+(def discard-rels
+  "Each R1 reading's relation, and the relation reading it through the discard rule."
+  {:ledger-index :ledger-index-live :ws-status :ws-status-live :open-asks :open-asks-live
+   :owed-blocker :owed-blocker-live :owed-blocker-ops :owed-blocker-ops-live
+   :unspent-grants :unspent-grants-live})
 
 (def declaration
   "The core's declaration with the slice beside it, :ws-state replaced."
@@ -252,4 +372,5 @@
   "The slice's relations, in the order the report lists them."
   [:ledger-index :ws-status :open-asks :owed-blocker :owed-blocker-ops :unspent-grants
    :ledger-blockers :generation-opening :blockers-opened :span-blockers :blocker-answers
-   :unanswered-blockers])
+   :unanswered-blockers :ws-record :ws-core :ws-live :ws-gone :ledger-index-live :ws-status-live :open-asks-live
+   :owed-blocker-live :owed-blocker-ops-live :unspent-grants-live])

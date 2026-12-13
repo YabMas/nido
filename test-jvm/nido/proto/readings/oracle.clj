@@ -22,7 +22,9 @@
             [nido.core.replica :as replica]
             [nido.core.store :as store]
             [nido.libraries.murmur.log :as mlog]
-            [nido.platform.clutch :as clutch]))
+            [nido.coordinator.record.entry]
+            [nido.platform.clutch :as clutch]
+            [nido.proto.readings.deep :as deep]))
 
 (defn- canonical [p] (.getCanonicalPath (io/file (str p))))
 
@@ -96,19 +98,28 @@
         answer local/answer
         observed replica/observed
         threw (atom {})
-        try* (fn [what f] (try (f) (catch Throwable t (swap! threw assoc what (str (class t) ": " (ex-message t))) ::threw)))]
+        reading (volatile! nil)
+        try* (fn [what f]
+               (vreset! reading what)
+               (try (f) (catch Throwable t (swap! threw assoc what (str (class t) ": " (ex-message t))) ::threw)
+                    (finally (vreset! reading nil))))]
     (reset-local!)
+    ;; today's entry caches are the process's, keyed by home, stream and seq: emptied, so every
+    ;; text this workstream's readings read comes from the store (paths resolved), never from
+    ;; what the engine's group functions fetched raw by digest
+    (run! #(reset! % {}) [@#'nido.coordinator.record.entry/texts @#'nido.coordinator.record.entry/parsed-cache])
     (local/put! k (constantly st) contents)
     (with-redefs [local/answer (fn [req]
                                  (when-not (and (= k (:ws req)) (own-ops (:op req)))
-                                   (swap! undeclared conj (select-keys req [:op :ws :prefix :project])))
+                                   (swap! undeclared conj (assoc (select-keys req [:op :ws :prefix :project])
+                                                                 :reading @reading)))
                                  (if (and (= k (:ws req)) (own-ops (:op req)))
                                    (answer req)
                                    ;; a foreign read: what an empty core answers
                                    (let [cores @#'local/cores saved @cores]
                                      (reset! cores {})
                                      (try (answer req) (finally (reset! cores saved))))))
-                  replica/observed (fn [kk] (swap! undeclared conj {:op :observed :what kk}) (observed kk))]
+                  replica/observed (fn [kk] (swap! undeclared conj {:op :observed :what kk :reading @reading}) (observed kk))]
       (let [w (ws/read-ws project ws-id)]
         {:readings
          {:activation (try* :activation #(ws/activation w))
@@ -117,7 +128,15 @@
           :open-asks (try* :open-asks #(not-empty (vec (sort (map :id (d/awaiting-person st))))))
           :owed-blocker (try* :owed-blocker #(pl/owed-blocker project ws-id))
           :unspent-grants (try* :unspent-grants #(not-empty (ws/unspent-grants project ws-id)))
-          :ledger (not-empty (mapv #(dissoc % :ws) (:ledger st)))}
+          ;; each entry with the digest of its content, as the store's log holds it
+          :ledger (let [digests (get-in @(:db s) [:entries (@#'store/current-key k)])]
+                    (not-empty (mapv #(-> % (dissoc :ws) (assoc :content-digest (get digests (:seq %))))
+                                     (:ledger st))))
+          ;; R2
+          :standing (try* :standing #(not-empty (deep/standing-of project ws-id)))
+          :pipeline-of (try* :pipeline-of #(pl/of project ws-id))
+          :pipeline-status (try* :pipeline-status #(pl/status project ws-id))
+          :board-row (try* :board-row #(deep/entry-of project ws-id))}
          :undeclared (vec (distinct @undeclared))
          :threw @threw}))))
 
