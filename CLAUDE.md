@@ -441,6 +441,29 @@ layer one`) opened to work out `gh stack link`'s behaviour for the `/stack`
 skill. Nido *builds* the PR machinery; the projects it manages are what consume
 it.
 
+## The declared domain — `nido.domain`
+
+The **Domain** band holds nido's domain in Lexicon's words: one vocabulary of what a workstream
+holds (`src/nido/domain/vocabulary.clj` — Workstream, Unit with its Session embedded, Job,
+OperatorAsk, Grant, Watch, the landing order, the inbox) and the operations and invariants over it
+(`src/nido/domain/operations.clj`), all literal data. It requires Lexicon alone, and no band
+depends on it — the core keeps its own state shape.
+
+The core is held to it by verdict's generative property, `nido.domain.operations-test`: verdict
+draws operations from the declarations alone, enacts each as the core command it names
+(`:operation/enacts`, read by the adapter in `test/nido/domain/projection.clj`), and checks that
+`nido.core.domain/step` admits it exactly when its `:operation/requires` holds, that its
+`:operation/ensures` holds after, that every declared invariant holds and agrees with
+`d/violations`, and that the state is the fold of its events. 150 cases run under bb in
+`bb nido:test`; `test-jvm/nido/domain/operations_jvm_test.clj` runs 2000 more. A failure is a
+declaration bug (fix the declaration) or a core bug — never fixed silently: an unfixed one is
+listed in the test's `known-findings` with its shrunk trace. Commands no operation declares are
+listed, with why, in `nido.domain.operations/left-out`, and a test fails on any the core decides
+that is neither.
+
+Lexicon and verdict are git deps on github.com/YabMas/lexicon (verdict under `verdict/`),
+pinned to one sha in both `deps.edn` and `bb.edn`; move the two pins together.
+
 ## Closing a work arc
 
 **End every work arc by rebasing the root `~/Code/nido` checkout onto local `main`** — `jj rebase -d main` (or `jj rebase -r @ -d main@origin` to carry uncommitted working-copy changes forward). Work lands from session worktrees, which share the store but not the root workspace's working copy, so the root checkout stays wherever it was and silently drifts behind `main` as arcs land elsewhere.
