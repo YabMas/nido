@@ -1,8 +1,9 @@
 (ns nido.review.envision-fabric-test
   "The Design stage end to end, on fukan itself: a project with no canvas establishes the part of
    its design a change needs, converges with a judge, and reconverges after a small edit by asking
-   only what the edit moved. The judge is scripted; fukan is real — the one the nido project's
-   registry entry runs, unless `*fukan-cmd*` says otherwise."
+   only what the edit moved. The judge is scripted; fukan is real — the one a design check runs by
+   default (the host's `:fukan` alias), unless `*fukan-cmd*` says otherwise. The live projects
+   registry is never read: a test must not follow the host's configuration."
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.string :as str]
@@ -13,11 +14,11 @@
             [nido.review.envision :as ev]))
 
 (def ^:dynamic *fukan-cmd*
-  "The command fukan runs through; nil for the nido project's own."
+  "The command fukan runs through; nil for a design check's default."
   nil)
 
 (defn- fukan-cmd []
-  (or *fukan-cmd* (get-in (project/get-project "nido") [:design :cmd]) ["clojure" "-M:fukan-pin" "-m" "fukan.cli"]))
+  (or *fukan-cmd* (:cmd design/default-design)))
 
 (defn- run [argv {:keys [dir timeout-ms]}]
   (let [r (deref (p/process argv {:dir dir :out :string :err :string}) (or timeout-ms 300000) ::timeout)]
