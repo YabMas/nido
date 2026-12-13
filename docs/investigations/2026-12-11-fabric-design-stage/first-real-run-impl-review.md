@@ -112,6 +112,113 @@ pin 10c5b0e4 (#59). `NIDO_HOME=~/.nido/homes/mothership bb nido:review:loop` in 
   edits into four commits and left L4 conflicted, so the stack was restored to its pre-run trees;
   the fixer now keeps its repair as one commit of its own for the author to fold.
 
+## Attempt 4 — stalled on a fix the fabric could not see (run fabric-review-1797103845369)
+
+- 32m30s wall, exit 1, :stalled. 8 judge launches, 4 fixer launches; the lens answered.
+- `catalog-publish/landing-names-its-revision` stayed failing through every round. Its failing
+  evidence (attempt 3, `impl-e1850a0d-ev-1797091904215-33`) blamed `claims-check`'s project-name
+  comparison, but its 36-entry trace held only what `[gate! land]` reaches, and `claims-check` is
+  not among them: the landing runs the check as a process (`bb nido:land:check`), not a call. The
+  fix (in `claims-check`) moved nothing the evidence was traced at, so the evidence stayed valid,
+  and the fixer, three times, answered "already fixed, edited nothing". Loop fix (L3): a claim the
+  fixer reports as holding while writing nothing for it goes back to the judge once, for a fresh
+  verdict at the current digests.
+- One fixer launch also (i) recorded the lens-raised claims in the outcome so the landing routes
+  them (kept, in L3/L4) and (ii) made an unaccepted assumption hold the change (dropped, as in
+  attempt 3; the claim `unit-of-work/landing-holds-what-the-change-put-at-stake` restated to say an
+  unaccepted assumption does not hold the landing). Its "Review repairs" commit was folded by hand
+  and abandoned.
+- Second defect: when the final tip reading failed, the review routed nothing and read as clear.
+  Fixed in L3: `read-change!` returns the reading's error and the review ends :undecidable.
+
+**Follow-up (not in this stack): the claim's reads are incomplete.** The judge was right to look at
+`claims-check`: the claim's text commits to it ("the check takes its workstream from the landing's
+cwd"). Its `:reads [gate! land]` do not reach it, because the reach is a subprocess the call graph
+cannot follow. So the evidence was in scope and the footprint short. Either the claim reads
+`claims-check` too, or the sentence moves to a claim owned by the check. The fabric did not notice
+a judgement leaning on code outside its trace — the same gap as the Claim<T> spec's open Q-c (a
+footprint that gains members after judgement is not noticed); the rejudge only papers over it.
+
+## Attempts 5–14 — to a converged review
+
+Each attempt ran on the stack as the previous one's findings left it; each finding was fixed in the
+layer it belonged to, a fixer's "Review repairs" commit read and folded by hand. Attempt 9 is the
+run the thread also called attempt 10.
+
+| # | run | ended | at stake / live | judgements | pre-existing |
+|---|---|---|---|---|---|
+| 5 | fabric-review-1797113247452 | :agent | 178 / 144 | 6 launches | 33 |
+| 6 | fabric-review-1797153856756 | :stalled — the core was down | 183 / 142 | 0 | — |
+| 7 | fabric-review-1797164453825 | :agent | 184 / 144 | 35 | 34 |
+| 8 | fabric-review-1797171552617 | :undecidable — the core was down | 0 / 0 | 0 | — |
+| 9 | fabric-review-1797183809353 | :agent | 197 / 158 | 87 | 37 |
+| 11 | fabric-review-1797198473974 | :agent | 239 / 182 | 195 | 51 |
+| 12 | fabric-review-1797200528579 | :stalled | 241 / 187 | 62 | 53 |
+| 13 | fabric-review-1797201621358 | :agent | 241 / 184 | 10 | 53 |
+| 14 | fabric-review-1797203026798 | **:converged** | 242 / 189 | 11 | 53 |
+
+What each found, and what changed for it:
+
+- **5** — the lens: the new verb ignored the project's configured `:reviewer`, and exited 0 when its
+  :review entry was refused. Both fixed, each a claim owned by `review-cmd`
+  (`tasks.nido-envision` adopted as Module nido-envision for it). A loop defect seen in the run: a
+  claim the lens raised that the base does not declare was sent to the base's judge with an empty
+  statement (three launches answering "the named Claim is absent"); a claim with no base row is
+  now the change's own. The fixer read source roots from `deps.edn :paths`.
+- **6** — every launch refused: the core was being upgraded by other sessions' landings (about ten
+  releases that day). The run still printed some 30 claims "still broken after the fixer's rounds"
+  — stale evidence nobody had looked at again. A launch the core never ran (`launch/*refused*`)
+  now ends the round :undecidable naming the outage, routing nothing; the fixer is not launched.
+- **7** — the lens: fabric reviews were missing from the review trend (`fabric-review-` run ids),
+  and the review claim was released before the :review entry was appended. Both fixed and
+  claimed. The fixer: the base read against main@origin as well as local main; `change-key`
+  counting presence, kind and mode; outcomes written atomically and an unreadable one refusing
+  the landing; gaps surviving a later failed reading.
+- **8** — the core was down again; the new outage path reported it as designed.
+- **9** — an undeclared public `append-entry-holding-claim!`; an `:agent` review still offered
+  Land (`pipeline/of` ignored the disposition — now `:review-owed`, next `:address-findings`); a
+  review that threw or died left its stream :running (ended :failed on a throw; intake ends
+  dead streams :abandoned again, the sweep the deleted reconcile used to run); the claim fence
+  was a read then a write — the core now decides `:append-entry :holding <run>` in one step.
+  Between 9 and 11 the suite went red on the host's `:fukan-pin` alias being renamed to `:fukan`;
+  the fabric tests now fall back to `design/default-design`'s command.
+- **11** — the conductor brief gave `:findings-open` the review's direction (one direction per
+  position now); `qa-stage/qa-gates-the-candidate` "still broken" with no reason recorded: the
+  fixer had moved `:qa-failed` above `:review-owed` and back again, between two claims that
+  contradicted each other. Decided: a failed walk first, `:review-owed` above owed QA; both
+  claims restated. The fixer: a claim the change redefined is never pre-existing.
+- **12** — a forked workstream's tip overlaid only its own delta, not the parent's unlanded one
+  (`ev/design-delta` now). The fixer had turned the bounded stream-end retry into retry-forever;
+  dropped, the claim restated: past three minutes the stream is left to intake's sweep.
+- **13** — a claim whose base classification went unanswered was still sent to the fixer; it is
+  now nobody's to repair, asked of the base again, and the review ends :stalled naming it. The
+  fixer bounded each end and the claim's release on a daemon thread.
+- **14** — converged. Its fixer extended the unanswered-base rule to the round cap and the wall
+  clock. land:check on the exact tree it reviewed, before anything was folded:
+  `land:check ok · the code obeys nido's declared design` and `land:check ok · the fabric holds
+  every claim this change put at stake (242 — 53 failing on main already) on this tree`. Full
+  suite 4650 tests, 0 failures.
+
+**The landing went past a review-key refusal.** Rebased onto main 8592f147, the stack conflicted
+only with main's vocabulary renames (`:ProjectName` → `:project/id`, `:WorkstreamId` →
+`:workstream/id`) and a fix main had made to the same test fallback; resolving them edited files
+of the change, so attempt 14's outcome no longer matched the tree, and land:check refused —
+`what this change put at stake is not clear on this tree — no review has seen the change as it
+is`, listing 85 claims, most moved by main's own renames. The suite (4650 tests, 0 failures) and
+design:check were green. The stack landed as aa92379b under the person's waiver of that gate,
+because the rebase renamed vocabulary and changed no behaviour.
+
+What the runs say about the loop:
+
+- **The fixer ran tests through raw `bb -e` three times** (attempts 5, 11 and 14), believing
+  `bb nido:test` refuses. Bare `bb nido:test` from a session worktree runs that project's
+  declared `:test-command`, and the nido project declares none, so it refuses there; only
+  `:suite :own` or `:namespaces '[…]'` run nido's own suite. The fixer's prompt names neither.
+- **A fixer facing two claims that contradict each other flip-flops** between them and leaves one
+  "still broken" with no reason; only a person can say which claim gives.
+- **Any rebase that touches the change's files voids the review**, by design of the change key; a
+  vocabulary rename on main is enough.
+
 ## The backlog: the 55 claims whose last verdict failed in attempt 2
 
 Seed for the work that follows this stack. Each with the judge's reason as it was recorded. Most
