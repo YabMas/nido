@@ -529,9 +529,10 @@
 
 (defn- cpu-capacity
   "The centicores starts may be admitted into on a host of `cores`: all of them less
-   `cpu-headroom`, never less than one core."
+   `cpu-headroom`, never below none. On a one-core host that is none: every request is clamped
+   to nothing, so no start is held on CPU there."
   [cores]
-  (max 100 (- (* 100 (or cores 1)) cpu-headroom)))
+  (max 0 (- (* 100 (or cores 1)) cpu-headroom)))
 
 (defn- own-cpu
   "The CPU `rec` requests, clamped to `cap` so that every request can fit; 0 for none."

@@ -657,7 +657,10 @@
 (deftest the-cpu-capacity-is-the-hosts-cores-less-one
   (is (= {:capacity 1300 :load 0 :reserved 0} (:cpu (admission/status))))
   (swap! reading assoc :cores 1)
-  (is (= 100 (get-in (admission/status) [:cpu :capacity])) "never less than one core"))
+  (is (= 0 (get-in (admission/status) [:cpu :capacity])) "one core less one is none")
+  (let [a @(admit-async :light {:cpu 800})]
+    (is (:id a) "a request clamped to a capacity of none is never held on CPU")
+    (admission/release! a)))
 
 (deftest a-start-is-held-while-its-cpu-does-not-fit-what-leases-reserve
   (let [a @(admit-async :light {:cpu 800})
