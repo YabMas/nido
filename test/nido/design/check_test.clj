@@ -734,7 +734,7 @@
       (is (= :satisfied (:status (check (stating "{:violations []}")))))
       (let [[r] (logged)]
         (is (= {:project "p" :verb "check" :fukan "abc" :src 1 :scope :whole :remembered false :exit 0
-                :phases {:build 5 :laws 7 :total 12} :queries 3 :rows 40 :held 2}
+                :phases {:build 5 :laws 7 :total 12} :queries 3 :rows 40 :held [{} {}]}
                (dissoc r :at :ms :wait-ms :admission-ms))
             "the project, the verb, which fukan, and what fukan's --stats said it cost")
         (is (nat-int? (:ms r))))

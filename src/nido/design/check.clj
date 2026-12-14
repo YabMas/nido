@@ -621,7 +621,8 @@
         (cond-> {}
           (:phases st)  (assoc :phases (:phases st))
           (:queries st) (assoc :queries (get-in st [:queries :count]) :rows (get-in st [:queries :rows]))
-          (:held st)    (assoc :held (count (:held st))))))
+          ;; every held relation as fukan reported it — its name, what deriving it cost, its rows
+          (:held st)    (assoc :held (vec (:held st))))))
     (catch Exception _ nil)))
 
 (defn- run-measured!
@@ -631,7 +632,9 @@
    from before `--stats` refuses the flag, and is asked again without it — that run's admission
    counted too."
   [design worktree verb flags timeout-ms]
-  (let [stats (fs/create-temp-file {:prefix "nido-fukan-stats-" :suffix ".edn"})
+  (let [;; nowhere to write the stats is no reason not to read: fukan is then asked without them
+        stats (try (fs/create-temp-file {:prefix "nido-fukan-stats-" :suffix ".edn"})
+                   (catch Exception _ nil))
         admission (atom nil)
         run!  (fn [flags]
                 (let [asked (System/currentTimeMillis)]
@@ -639,8 +642,8 @@
                              #(swap! admission (fnil + 0) (- (System/currentTimeMillis) asked)))))]
     (try
       (let [t0   (System/currentTimeMillis)
-            done (run! (into (vec flags) ["--stats" (str stats)]))
-            done (if (and (map? done) (= 2 (some-> (:exit done) long))
+            done (run! (cond-> (vec flags) stats (into ["--stats" (str stats)])))
+            done (if (and stats (map? done) (= 2 (some-> (:exit done) long))
                           (str/includes? (str (:out done) (:err done)) "--stats"))
                    (run! flags)
                    done)
@@ -651,8 +654,8 @@
                      ;; a Job that never started ran no fukan: logged as unrun, so no median
                      ;; counts its exit -1 as a reading
                      (when (and (map? done) (:not-started done)) {:unrun :start})
-                     (stats-of stats))])
-      (finally (fs/delete-if-exists stats)))))
+                     (some-> stats stats-of))])
+      (finally (when stats (try (fs/delete-if-exists stats) (catch Exception _ nil)))))))
 
 (defn- run-reading
   "Run heavy fukan verb `verb` (`check`, `elements`) over `worktree` as `run-fukan` does, but
@@ -726,10 +729,12 @@
    \"the design holds\" from \"nobody could tell\" will eventually wave through the branch that
    broke the checker."
   ([project-name worktree] (check project-name worktree (design-of project-name worktree)))
-  ([_project-name worktree design]
+  ([project-name worktree design]
    (if-not design
      {:status :unmodelled}
-     (let [{:keys [src spec-dirs files]} design
+     (let [;; the project the reading is logged under, when the config handed in names none
+           design (cond-> design (nil? (:project design)) (assoc :project (some-> project-name name)))
+           {:keys [src spec-dirs files]} design
            ;; read as the check starts, in the worktree the check is about to run fukan in, so it
            ;; names the fukan that run resolves
            fukan (fukan-revision design worktree)
