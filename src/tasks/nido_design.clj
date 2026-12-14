@@ -185,7 +185,7 @@
   "The readings log as rows and call-outs. A row per project, verb, scope (`:whole` when fukan was
    given the design's code root, `:part` when it was given anything else) and fukan commit: how
    many readings were asked for, how many a remembered one answered, how many fukan ran to an
-   exit, how many timed out — running, or waiting for a turn and never started — and, over the
+   exit, how many timed out — running, or waiting for a turn — or never started, and, over the
    runs that exited, the median and p95 wall clock, the median build and work phase (`laws` for
    check, `reading` for liveness), the median time outside fukan's own phases (admission, JVM
    start) and the query count. A call-out names every project, verb and scope whose newest fukan
@@ -195,8 +195,8 @@
   (let [groups (group-by (juxt :project :verb scope-of) rs)
         row    (fn [[project verb scope] fukan xs]
                  (let [;; a run fukan finished: not answered from memory, not a request that
-                       ;; never got a turn, not one its budget ended
-                       ran (filter :exit (remove #(or (:remembered %) (:unrun %)) xs))
+                       ;; never got a turn or never started, not one its budget ended
+                       ran (filter #(nat-int? (:exit %)) (remove #(or (:remembered %) (:unrun %)) xs))
                        ph  #(keep (fn [r] (get-in r [:phases %])) ran)]
                    {:project project :verb verb :scope scope :fukan fukan
                     :first (reduce min (map :at xs))

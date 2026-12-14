@@ -41,4 +41,7 @@
                                          :src 1 :scope :whole :remembered false :ms 30000 :exit -1 :unrun :start})
             {:keys [rows slower]} (d/readings-summary (vec (concat old new refused)))]
         (is (empty? slower))
-        (is (zero? (:ran (last rows))))))))
+        (is (zero? (:ran (last rows))))))
+    (testing "a Job that never started is no run, however it was logged"
+      (let [refused (for [i (range 3)] (r (+ 40 i) "eeeeeeeeeeeeeeee" 20000 :exit -1))]
+        (is (empty? (:slower (d/readings-summary (vec (concat old refused))))))))))
