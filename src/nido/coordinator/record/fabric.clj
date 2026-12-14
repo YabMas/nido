@@ -226,11 +226,19 @@
 
 ;; ── the design nido holds ────────────────────────────────────────────────────
 
+(def sections
+  "The sections of a design held as data, each a map by name: elements, claims, roles and
+   generics."
+  [:elements :claims :roles :generics])
+
 (def DesignStore
   "A design as data: elements by name (`:doc`, the namespace or function `:code` realizing it, its
    `:children`), claims by name (`:doc`, the element `:owner`, the elements it `:reads`, `:kind`,
-   `:source`). The shape of the project's store and of a :design record's `:design` delta, where a
-   name mapped to nil removes it."
+   `:source`), roles by name (`:doc`, the elements that `:plays` it) and generics by name (`:doc`,
+   the statement; the element `:owner` holding it; `:kind`, `:source`; `:select`, the datalog
+   selection binding `?n` that chooses the elements it is stated of — fukan's instantiation pass
+   makes one claim per element it chooses). The shape of the project's store and of a :design
+   record's `:design` delta, where a name mapped to nil removes it."
   [:map {:closed true}
    [:elements {:optional true}
     [:map-of :string [:maybe [:map {:closed true}
@@ -243,35 +251,48 @@
                               [:owner :string]
                               [:reads [:vector {:min 1} :string]]
                               [:kind {:optional true} [:enum "guarantee" "assumption"]]
+                              [:source {:optional true} [:enum "judged" "computed"]]]]]]
+   [:roles {:optional true}
+    [:map-of :string [:maybe [:map {:closed true}
+                              [:doc :string]
+                              [:plays [:vector :string]]]]]]
+   [:generics {:optional true}
+    [:map-of :string [:maybe [:map {:closed true}
+                              [:doc :string]
+                              [:owner :string]
+                              [:select [:vector :any]]
+                              [:kind {:optional true} [:enum "guarantee" "assumption"]]
                               [:source {:optional true} [:enum "judged" "computed"]]]]]]])
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] :map]}
   overlay
-  "The design `base` with `delta` laid over it: each element and claim `delta` names replaces
-   `base`'s, and one it maps to nil is removed."
+  "The design `base` with `delta` laid over it: each element, claim, role and generic `delta`
+   names replaces `base`'s, and one it maps to nil is removed."
   [base delta]
   (letfn [(m [a b] (reduce (fn [acc [k v]] (if (nil? v) (dissoc acc k) (assoc acc k v))) (or a {}) b))]
-    {:elements (m (:elements base) (:elements delta))
-     :claims   (m (:claims base) (:claims delta))}))
+    (into {} (for [k sections] [k (m (get base k) (get delta k))]))))
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe :map]] :map]}
   compose
   "The delta `b` laid over the delta `a`, as one delta: each name `b` gives — removals, mapped to
    nil, included — replaces `a`'s. Laying the result over a design is laying `a`, then `b`."
   [a b]
-  (into {} (for [k [:elements :claims]
+  (into {} (for [k sections
                  :let [m (merge (get a k) (get b k))]
                  :when (seq m)]
              [k m])))
+
+(def ^:private diverged
+  {:elements :element-diverged :claims :claim-diverged :roles :role-diverged :generics :generic-diverged})
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe :map] [:maybe :map]] :map]}
   combine
   "The three-way combination of two deltas that each grew from `base`: `{:delta :conflicts}`.
 
-   Per element and claim name, a side that left it as `base` has it (given or not, a removal
-   included) takes the other side's; two sides that agree take that; two that changed it
-   differently are a conflict — `{:kind :element-diverged|:claim-diverged :names [name]}` — and
-   the name is left out of `:delta`."
+   Per element, claim, role and generic name, a side that left it as `base` has it (given or not,
+   a removal included) takes the other side's; two sides that agree take that; two that changed it
+   differently are a conflict — `{:kind :element-diverged|:claim-diverged|:role-diverged|
+   :generic-diverged :names [name]}` — and the name is left out of `:delta`."
   [base ours theirs]
   (let [at   (fn [d k n] (if (contains? (get d k) n) [:given (get-in d [k n])] [:absent]))
         sect (fn [k]
@@ -280,23 +301,21 @@
                                v (cond (= o t) o (= o b) t (= t b) o)]
                            (cond
                              (nil? v)            (update acc :conflicts conj
-                                                         {:kind  (if (= k :elements) :element-diverged :claim-diverged)
-                                                          :names [n]})
+                                                         {:kind  (diverged k) :names [n]})
                              (= :given (first v)) (assoc-in acc [:delta k n] (second v))
                              :else               acc)))
                        {:delta {} :conflicts []}
                        (sort (distinct (mapcat #(keys (get % k)) [base ours theirs])))))
-        e    (sect :elements)
-        c    (sect :claims)]
-    {:delta     (compose nil (merge (:delta e) (:delta c)))
-     :conflicts (into (:conflicts e) (:conflicts c))}))
+        each (map sect sections)]
+    {:delta     (compose nil (apply merge (map :delta each)))
+     :conflicts (vec (mapcat :conflicts each))}))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] :map]}
   read-design
   "The design nido holds for `project` — empty until a workstream lands one."
   [project]
   (let [p (design-store-path project)]
-    (if (fs/exists? p) (overlay nil (edn/read-string (slurp p))) {:elements {} :claims {}})))
+    (if (fs/exists? p) (overlay nil (edn/read-string (slurp p))) (overlay nil nil))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id [:maybe :map]] :map]}
   fold-design!

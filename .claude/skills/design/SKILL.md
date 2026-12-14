@@ -156,7 +156,13 @@ One `:design` entry, appended to the ledger:
                                   :children ["store-runs"]}
                          "store-runs" {:doc "runs: the runs kept." :code "app.store/runs"}}
               :claims   {"runs-ids" {:doc "runs never returns a run without an id."
-                                     :owner "store" :reads ["store-runs"]}}}
+                                     :owner "store" :reads ["store-runs"]}}
+              ;; a role names the elements that play it; a generic states one claim of every
+              ;; element its :select chooses — fukan makes one instance per element, owned by it
+              :roles    {"readers" {:doc "Elements that read the run store." :plays ["store-runs"]}}
+              :generics {"reads-by-id" {:doc "The reader looks runs up by id, never by scan."
+                                        :owner "store"
+                                        :select [(plays ?r ?n) [?r :entity/id "design:readers"]]}}}
  :rejected   [{:alternative "…" :why-not "…"}]   ; optional
  :open       ["…"]                               ; optional
  :supersedes {:seq 4 :why "…"}                   ; when it replaces an earlier design
@@ -164,7 +170,10 @@ One `:design` entry, appended to the ledger:
 ```
 
 Element and claim ids: in a canvas, the canvas identity (`canvas.ns/name`); in a
-held design, the bare names its `:design` declares.
+held design, the bare names its `:design` declares. A generic's `:select` is read by
+fukan, so it names a held role or element by its design identity, `design:<name>`. A
+generic's instances are never written: fukan makes one per element its selection
+chooses, `<generic>@<element>`, each owned by its element.
 
 ```bash
 cat > /tmp/design.edn <<'EDN'

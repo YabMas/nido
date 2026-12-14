@@ -135,8 +135,11 @@
 (defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]}
   design-facts
   "The facts a design nido holds puts on the \"design\" plane: the levels — intent above design
-   above the code — every element, every claim, and a realization link from each element's code."
-  [{:keys [elements claims]}]
+   above the code — every element, every claim, every role and generic, and a realization link
+   from each element's code. A generic's instances are not among them: fukan's instantiation pass
+   makes those from its selection when the design is read. A generic's `:select` names held
+   elements and roles by their design identity, `design:<name>`."
+  [{:keys [elements claims roles generics]}]
   (let [eid #(element-id :facts %)]
     (vec (concat
           [{:sort :fukan.fabric.level/Level :id "design:level-intent" :doc "What a change is for."
@@ -151,6 +154,13 @@
           (for [[nm {:keys [doc owner reads kind source]}] (sort-by key claims)]
             {:sort :fukan.fabric.claim/Claim :id (eid nm) :doc doc
              :slots {:owner (eid owner) :reads (mapv eid reads)
+                     :kind (or kind "guarantee") :source (or source "judged")}})
+          (for [[nm {:keys [doc plays]}] (sort-by key roles)]
+            {:sort :fukan.common.vocab.role/Role :id (eid nm) :doc doc
+             :slots {:plays (mapv eid plays)}})
+          (for [[nm {:keys [doc owner select kind source]}] (sort-by key generics)]
+            {:sort :fukan.fabric.generic/Generic :id (eid nm) :doc doc
+             :slots {:owner (eid owner) :select select
                      :kind (or kind "guarantee") :source (or source "judged")}})
           (for [[nm {:keys [code]}] (sort-by key elements) :when code]
             {:sort :fukan.fabric.realizes/Realizes :id (str "design:realization:" nm)

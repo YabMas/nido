@@ -83,7 +83,9 @@
 
 (def ^:private conflict-heads
   {:element-diverged "an element each side changed differently"
-   :claim-diverged   "a claim each side changed differently"})
+   :claim-diverged   "a claim each side changed differently"
+   :role-diverged    "a role each side changed differently"
+   :generic-diverged "a generic each side changed differently"})
 
 (defn ^{:malli/schema [:=> [:cat :MergeProposal] :string]}
   conflicts-text

@@ -80,3 +80,35 @@
                 (is (= :cleared (:status again)))
                 (is (= [] @asked)))))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-held-design-states-a-generic-of-the-players-of-a-role
+  (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+        wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (let [held {:scope ["sim.board"]
+                      :design {:elements {"board" {:doc "The board." :code "sim.board"}
+                                          "feed"  {:doc "The feed."}
+                                          "rule"  {:doc "The rule: every renderer is pure."}}
+                               :roles    {"renderers" {:doc "Elements that render runs." :plays ["board" "feed"]}}
+                               :generics {"pure" {:doc "The renderer has no side effects."
+                                                  :owner "rule"
+                                                  :select '[(plays ?r ?n) [?r :entity/id "design:renderers"]]}}}
+                      :serves {"board" [1]}}
+                r    (ev/read! "p" "ws-1" wt intent held)]
+            (testing "the role and the generic are read from the design nido holds"
+              (is (= :read (:status r)) (pr-str (:error r)))
+              (is (= [{:generic "design:pure" :holder "design:rule" :instances 2}]
+                     (mapv #(select-keys % [:generic :holder :instances]) (:generics r)))))
+            (testing "fukan made one instance per player, the generic's text, and only the built one reads code"
+              (let [rows (into {} (for [n (:nodes r) :when (re-find #"^design:pure@" (:node n))] [(:node n) n]))]
+                (is (= #{"design:pure@design:board" "design:pure@design:feed"} (set (keys rows))))
+                (is (= "The renderer has no side effects." (:doc (rows "design:pure@design:board"))))
+                (is (true? (:realized (rows "design:pure@design:board"))))
+                (is (false? (:realized (rows "design:pure@design:feed")))))))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+

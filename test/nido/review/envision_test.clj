@@ -40,6 +40,21 @@
     (is (= {:lower "sim.board" :upper "design:board"} (get-in by ["design:realization:board" :slots])))
     (is (= "guarantee" (get-in by ["design:board-lists" :slots :kind])))))
 
+(deftest a-held-design-puts-its-roles-and-generics-on-the-design-plane
+  (let [facts (ev/design-facts {:elements {"board" {:doc "The board."} "rule" {:doc "The rule."}}
+                                :roles {"renderers" {:doc "Render runs." :plays ["board"]}}
+                                :generics {"pure" {:doc "The renderer is pure." :owner "rule"
+                                                   :select '[(plays ?r ?n)]}}})
+        by    (into {} (map (juxt :id identity)) facts)]
+    (testing "a role names its players by their design identity"
+      (is (= :fukan.common.vocab.role/Role (get-in by ["design:renderers" :sort])))
+      (is (= ["design:board"] (get-in by ["design:renderers" :slots :plays]))))
+    (testing "a generic carries its holder, its selection, and a guarantee judged by default"
+      (is (= {:owner "design:rule" :select '[(plays ?r ?n)] :kind "guarantee" :source "judged"}
+             (get-in by ["design:pure" :slots]))))
+    (testing "no instance is written: fukan makes those from the selection"
+      (is (not-any? #(re-find #"@" (:id %)) facts)))))
+
 (def ^:private ob "ws-1:realizes:board:1⊗ws-1:done-when-1")
 
 (defn- reading [& rows]

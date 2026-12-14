@@ -51,3 +51,22 @@
             (is (= 20 (count (filter #(str/starts-with? (:id %) "proc") (rf/read-project-records "p")))))
             (is (empty? (fs/glob dir ".*.tmp")) "no temporary file is left behind"))))
       (finally (fs/delete-tree home)))))
+
+(deftest a-design-delta-carries-roles-and-generics-like-elements-and-claims
+  (let [g {:doc "Pure." :owner "rule" :select '[(plays ?r ?n)]}
+        r {:doc "Renderers." :plays ["board"]}]
+    (testing "overlay lays roles and generics over the store, nil removing"
+      (is (= {"renderers" r} (:roles (rf/overlay {:roles {"old" r}} {:roles {"renderers" r "old" nil}}))))
+      (is (= {"pure" g} (:generics (rf/overlay nil {:generics {"pure" g}})))))
+    (testing "compose keeps the later delta's word on each"
+      (is (= {"pure" (assoc g :doc "Still pure.")}
+             (:generics (rf/compose {:generics {"pure" g}} {:generics {"pure" (assoc g :doc "Still pure.")}})))))
+    (testing "combine names a generic or a role two sides changed differently"
+      (let [{:keys [conflicts delta]} (rf/combine {:generics {"pure" g} :roles {"renderers" r}}
+                                                  {:generics {"pure" (assoc g :doc "A.")} :roles {"renderers" (assoc r :doc "A.")}}
+                                                  {:generics {"pure" (assoc g :doc "B.")} :roles {"renderers" r}})]
+        (is (= #{{:kind :generic-diverged :names ["pure"]}} (set conflicts)))
+        (is (= {"renderers" (assoc r :doc "A.")} (:roles delta)))))
+    (testing "the store reads empty in every section before any workstream lands one"
+      (is (= {:elements {} :claims {} :roles {} :generics {}} (rf/overlay nil nil))))))
+
