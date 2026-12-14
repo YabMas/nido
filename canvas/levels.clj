@@ -4,9 +4,10 @@
 
    - `intent`, the top: what a workstream is for. Its claims are per workstream and never in the
      canvas — a producer puts them on the \"intent\" plane from each workstream's intent record.
-   - `design`: the declared elements. Its members are listed, because the fabric places an element
-     by membership alone. Every element that owns a claim must be here — the fabric's law that an
-     owner is at some level refuses one that is not — so a claim given a new owner adds it.
+   - `design`: the declared elements. Its members are the modules, listed; the fabric places every
+     element a module contains at the module's level by containment (F5), so an Operation made a
+     claim's owner, or an element a generic's selector binds, needs no line of its own here — only a
+     new module does.
    - `implementation`: the code, produced on the \"code\" plane."
   (:require [fukan.fabric.level :refer [Level]]
             [canvas.boot.attention :as boot-attention]
