@@ -183,15 +183,20 @@
 (defn ^{:malli/schema [:=> [:cat [:vector :map]] :map]}
   readings-summary
   "The readings log as rows and call-outs. A row per project, verb, scope (`:whole` when fukan was
-   given the design's code root, `:part` when it was given anything else) and fukan commit: how many
-   readings ran and how many a remembered one answered, the median and p95 wall clock of those
-   that ran, the median build and work phase (`laws` for check, `reading` for liveness), the
-   median time spent outside fukan's own phases (admission, JVM start) and the query count. A call-out names every project, verb and scope whose newest fukan, with at least
-   `enough` readings, has a median `slower-by` the fukan before it with as many."
+   given the design's code root, `:part` when it was given anything else) and fukan commit: how
+   many readings were asked for, how many a remembered one answered, how many fukan ran to an
+   exit, how many timed out — running, or waiting for a turn and never started — and, over the
+   runs that exited, the median and p95 wall clock, the median build and work phase (`laws` for
+   check, `reading` for liveness), the median time outside fukan's own phases (admission, JVM
+   start) and the query count. A call-out names every project, verb and scope whose newest fukan
+   has at least `enough` runs that exited and a median `slower-by` the latest fukan before it that
+   has as many; a newest fukan with fewer gets none, whatever the fukans before it did."
   [rs]
   (let [groups (group-by (juxt :project :verb scope-of) rs)
         row    (fn [[project verb scope] fukan xs]
-                 (let [ran (remove :remembered xs)
+                 (let [;; a run fukan finished: not answered from memory, not a request that
+                       ;; never got a turn, not one its budget ended
+                       ran (filter :exit (remove #(or (:remembered %) (:unrun %)) xs))
                        ph  #(keep (fn [r] (get-in r [:phases %])) ran)]
                    {:project project :verb verb :scope scope :fukan fukan
                     :first (reduce min (map :at xs))
@@ -203,7 +208,7 @@
                     ;; what the run cost beyond fukan's own phases: the Job's admission, the
                     ;; JVM's start, the classpath
                     :outside (p (keep #(when-let [t (get-in % [:phases :total])] (- (:ms %) t)) ran) 0.5)
-                    :timeouts (count (filter :timeout ran))
+                    :timeouts (count (filter :timeout xs))
                     :ran (count ran)}))
         rows   (vec (for [[k xs] (sort-by key groups)
                           [fukan ys] (sort-by (fn [[_ ys]] (reduce min (map :at ys))) (group-by fukan-of xs))]

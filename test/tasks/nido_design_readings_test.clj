@@ -3,7 +3,7 @@
             [tasks.nido-design :as d]))
 
 (defn- r [at fukan ms & {:as more}]
-  (merge {:at at :project "nido" :verb "liveness" :fukan fukan :src 1 :scope :whole :remembered false :ms ms
+  (merge {:at at :project "nido" :verb "liveness" :fukan fukan :src 1 :scope :whole :remembered false :exit 0 :ms ms
           :phases {:build 3000 :reading 4000 :total (- ms 4000)}}
          more))
 
@@ -28,4 +28,11 @@
         (is (empty? (:slower (d/readings-summary (vec (concat old part))))))))
     (testing "a newer fukan with too few readings silences the call-out about the one before it"
       (let [newest [(r 30 "cccccccccccccccc" 9000)]]
-        (is (empty? (:slower (d/readings-summary (vec (concat old new newest))))))))))
+        (is (empty? (:slower (d/readings-summary (vec (concat old new newest))))))))
+    (testing "requests that never ran, or ran out of budget, are not runs to compare"
+      (let [one     [(r 30 "dddddddddddddddd" 20000)]
+            waited  (for [i (range 2)] {:at (+ 31 i) :project "nido" :verb "liveness" :fukan "dddddddddddddddd"
+                                         :src 1 :scope :whole :remembered false :timeout true :unrun :slot})
+            {:keys [rows slower]} (d/readings-summary (vec (concat old new one waited)))]
+        (is (empty? slower) "one run and two that never started are not three runs")
+        (is (= [1 2] ((juxt :ran :timeouts) (last rows))))))))

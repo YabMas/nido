@@ -17,5 +17,5 @@
   {:evidence "round" :owner nido-design/readings-summary :reads [nido-design/readings-summary] :kind "guarantee" :source "judged"})
 
 (Claim readings-slower-names-newest-fukan
-  "The summary calls a project, verb and scope slower only of its newest fukan, when that fukan has at least three readings that ran and a median more than 25% above the latest earlier fukan with as many; a newest fukan with fewer readings gets no call-out, whatever the fukans before it did."
+  "The summary calls a project, verb and scope slower only of its newest fukan, when that fukan has at least three runs that exited — not answered from memory, not timed out, not left waiting for a turn — and a median more than 25% above the latest earlier fukan with as many; a newest fukan with fewer readings gets no call-out, whatever the fukans before it did."
   {:evidence "round" :owner nido-design/readings-summary :reads [nido-design/readings-summary] :kind "guarantee" :source "judged"})
