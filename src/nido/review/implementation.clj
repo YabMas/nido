@@ -7,8 +7,8 @@
    same files: a claim is AT STAKE when the digest of the claim, or of anything its footprint holds
    (the elements it reads, the code realizing them and the private functions that code calls), is
    not the same in both — the change moved what the claim is about, or the claim itself. With it,
-   a public function the tip leaves unaccounted for that the base did not, in a namespace the
-   change touched. Nothing else is asked: a claim the change did not move was settled wherever it
+   a public function the tip leaves unaccounted for that the change added or altered, or stopped
+   accounting for, in a namespace it touched. Nothing else is asked: a claim the change did not move was settled wherever it
    was settled, and is nobody's here.
 
    THE ACTORS (`route`, by `envision/claim-actor`):
@@ -178,8 +178,9 @@
   agenda
   "What the change put at stake, from its `base` and `tip` readings: `:claims`, every claim the tip
    holds whose own digest or a footprint member's differs between the two, and `:unaccounted`, the
-   public functions of the namespaces in `changed-nss` the tip leaves unaccounted for and the base
-   did not, and `:redefined`, every claim the tip holds whose own digest differs from the base's
+   public functions of the namespaces in `changed-nss` the tip leaves unaccounted for that are the
+   change's (`ev/unaccounted-of-change` — both readings carry those namespaces' function digests),
+   and `:redefined`, every claim the tip holds whose own digest differs from the base's
    (or that the base does not hold): its statement or subjects are the change's.
 
    The tip reads the whole code and the base only the change's files: a member the base does not
@@ -204,7 +205,7 @@
      ;; about, or brought them: what the base found of them was found of another guarantee. The
      ;; Design stage reads the same claims as the change's own (`ev/own-claims`)
      :redefined   (ev/own-claims base tip)
-     :unaccounted (ev/unaccounted-since base tip (comp nss ns-of))}))
+     :unaccounted (ev/unaccounted-of-change base tip (comp nss ns-of))}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   read-change!
@@ -244,27 +245,32 @@
         design-of (fn [store] (when store {"design" (ev/design-facts store)}))
         none   (str (fs/create-temp-file {:prefix "nido-tip-ledger-" :suffix ".edn"}))
         ledger (cond-> (conj (rf/project-ledger-files project) none) ws-id (conj (rf/touch-ledger! project ws-id)))
-        read-tip (fn [src keeps]
-                   (design/liveness project worktree
-                                    {:ledger ledger :src src
-                                     :facts (write-facts! project (str label ".tip")
-                                                          (ev/with-standing project
-                                                                            (merge (design-of tip-st)
-                                                                                   (when (seq keeps) (change-facts worktree keeps)))))}))
+        changed (vec (distinct (keep #(file-ns roots %) (:files chg))))
+        ;; the plain tip and the base carry the digest of every function of the namespaces the
+        ;; change touched (`ev/probe-facts`): what tells one it wrote from one it left as it was
+        read-tip (fn [src keeps probe]
+                   (ev/without-probes
+                    (design/liveness project worktree
+                                     {:ledger ledger :src src
+                                      :facts (write-facts! project (str label ".tip")
+                                                           (merge (ev/with-standing project
+                                                                                    (merge (design-of tip-st)
+                                                                                           (when (seq keeps) (change-facts worktree keeps))))
+                                                                  (ev/probe-facts (ev/probed-nss worktree probe))))})))
         k      [(:base chg) bsrc]
         base   (or (get (some-> bases deref) k)
-                   (let [r (ev/read-base! project worktree (:base chg) bsrc (str label ".base"))]
+                   (let [r (ev/read-base! project worktree (:base chg) bsrc changed (str label ".base"))]
                      (when (and bases (= :read (:status r))) (swap! bases assoc k r))
                      r))
-        plain  (try (read-tip (filterv #(fs/exists? (fs/path worktree %)) bsrc) nil)
+        plain  (try (read-tip (filterv #(fs/exists? (fs/path worktree %)) bsrc) nil changed)
                     (catch Exception e (fs/delete-if-exists none) (throw e)))
         out    {:base base :change chg :src src :home home}]
     (if-let [bad (some #(when (not= :read (:status %)) %) [plain base])]
       (assoc out :tip bad :error (:error bad))
-      (let [ag    (agenda base plain (keep #(file-ns roots %) (:files chg)) (code-nss worktree src))
+      (let [ag    (agenda base plain changed (code-nss worktree src))
             keeps (concat (:claims ag) raised)]
         (try
-          (let [tip (if (seq keeps) (read-tip src keeps) plain)]
+          (let [tip (if (seq keeps) (read-tip src keeps nil) plain)]
             ;; a tip the fabric could not read routes nothing — every claim at stake would drop out
             ;; and the change read as clear — so it is this reading's error, never a reading
             (cond-> (assoc out :agenda ag :tip tip)

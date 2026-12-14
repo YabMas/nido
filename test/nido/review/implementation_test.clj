@@ -19,18 +19,19 @@
    :flags {:compound [] :unaccounted [] :unformed [] :unresolved []}})
 
 (deftest a-claim-is-at-stake-when-the-change-moved-it-or-what-it-reads
-  (let [base (reading {"c-body" "1" "c-doc" "1" "c-other" "1" "a/f" "x" "a/g" "y" "b/h" "z"}
+  (let [base (reading {"c-body" "1" "c-doc" "1" "c-other" "1" "a/f" "x" "a/g" "y" "b/h" "z"
+                       "a/old" "o" "a/as-was" "w" "a/altered" "t1"}
                       (claim "c-body" :due :footprint ["a/f"])
                       (claim "c-doc" :due :footprint ["b/h"])
                       (claim "c-other" :live :footprint ["b/h"]))
         tip  (-> (reading {"c-body" "1" "c-doc" "2" "c-other" "1" "c-new" "1" "a/f" "x2" "a/g" "y" "b/h" "z"
-                           "c-moot" "1"}
+                           "c-moot" "1" "a/old" "o" "a/as-was" "w" "a/altered" "t2" "a/new-fn" "n"}
                           (claim "c-body" :due :footprint ["a/f"])
                           (claim "c-doc" :due :footprint ["b/h"])
                           (claim "c-other" :live :footprint ["b/h"])
                           (claim "c-new" :due :footprint ["a/g"])
                           (claim "c-moot" :moot :footprint ["a/f"]))
-                 (assoc-in [:flags :unaccounted] ["a/new-fn" "a/old" "c/elsewhere"]))
+                 (assoc-in [:flags :unaccounted] ["a/new-fn" "a/old" "a/as-was" "a/altered" "c/elsewhere"]))
         base (assoc-in base [:flags :unaccounted] ["a/old"])
         ag   (impl/agenda base tip ["a" "b"] #{"a" "b" "z"})]
     (is (= ["c-body" "c-doc" "c-moot" "c-new"] (:claims ag))
@@ -38,8 +39,9 @@
          footprint did not move is not asked")
     (is (= ["c-doc" "c-moot" "c-new"] (:redefined ag))
         "its own text moved, or it is new: what the base found of it was found of another claim")
-    (is (= ["a/new-fn"] (:unaccounted ag))
-        "a public function newly unaccounted for, in a namespace the change touched"))
+    (is (= ["a/altered" "a/new-fn"] (:unaccounted ag))
+        "a public function the change added or altered, in a namespace it touched — never one it left
+         as main had it, whether main flagged it (`a/old`) or not (`a/as-was`)"))
   (testing "the base reads only the change's files: code it does not hold moved only in a namespace
             the change touched"
     (let [base (reading {"c" "1" "a/f" "x"} (claim "c" :due :footprint ["a/f"]))

@@ -305,24 +305,72 @@
       (throw (ex-info (str "jj log -r " base-revision ": " err) {:dir worktree})))
     (str/trim (str out))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :string :string [:sequential :string] :string] :map]}
+(def ^:private probe-prefix "nido-probe:")
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string]] [:map-of :string [:vector :map]]]}
+  probe-facts
+  "Facts that make a reading carry the digest of every function of each namespace of `nss`: per
+   namespace an element its code realizes and a claim reading that element, owned by it. A claim's
+   footprint holds the namespace's public functions and the private ones they call, and a reading
+   carries the digest of every footprint member — what tells a function the change wrote from one
+   it left as main had it. Nothing wants either, so neither is anybody's to answer; `without-probes`
+   takes them out of the reading again, leaving the digests. Empty for none."
+  [nss]
+  (if (empty? nss)
+    {}
+    {"probe" (vec (mapcat (fn [n]
+                            (let [el (str probe-prefix n)]
+                              [{:sort :fukan.common.vocab.grouping/Grouping :id el
+                                :doc (str "The functions of " n ", read for their digests.")}
+                               {:sort :fukan.fabric.realizes/Realizes :id (str el ":code")
+                                :slots {:lower n :upper el}}
+                               {:sort :fukan.fabric.claim/Claim :id (str el ":reads")
+                                :doc (str "The functions of " n " are read.")
+                                :slots {:owner el :reads [el] :kind "guarantee" :source "judged"}}]))
+                          (sort (distinct nss))))}))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  without-probes
+  "`reading` with what `probe-facts` put in it taken out — its rows, the elements it says code
+   realizes, its flags and generics — keeping the digests it carried."
+  [reading]
+  (let [probe? #(and (string? %) (str/starts-with? % probe-prefix))
+        named? (fn [x] (if (map? x) (some probe? (vals x)) (probe? x)))]
+    (cond-> reading
+      (:nodes reading)    (update :nodes #(vec (remove (comp probe? :node) %)))
+      (:realized reading) (update :realized (fn [m] (into (sorted-map)
+                                                          (for [[k es] m :let [es (vec (remove probe? es))] :when (seq es)]
+                                                            [k es]))))
+      (:flags reading)    (update :flags #(update-vals % (fn [v] (if (sequential? v) (vec (remove named? v)) v)))))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] [:vector :string]]}
+  probed-nss
+  "The namespaces of `nss` whose source `dir` holds: those `probe-facts` may name, since a
+   realization of code a reading does not hold would name something nothing answers to."
+  [dir nss]
+  (filterv #(seq (design/reading-src dir {:scope [%]})) (distinct nss)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string :string [:sequential :string] [:sequential :string] :string] :map]}
   read-base!
   "The project's own design as it stood at `base`, the commit `worktree`'s change left main at,
    read on the fabric over the files `src` names (relative to the worktree) as they stood there:
    its canvas at that commit, or the design nido holds — never a workstream's delta, which is the
    change's — with the standing intent and an empty ledger, since only its digests and flags are
-   read. A file the base does not hold is left out. Its facts are written under `label`."
-  [project worktree base src label]
+   read. A file the base does not hold is left out. It carries the digest of every function of the
+   namespaces of `probe` the base holds (`probe-facts`). Its facts are written under `label`."
+  [project worktree base src probe label]
   (let [held  (when (= :facts (home project worktree)) (rf/read-design project))
         dir   (jj/materialize-files! worktree base (design/spec-dirs project) (vec src))
         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
     (try
       (if dir
-        (design/liveness project dir
-                         {:ledger [empty]
-                          :src    (filterv #(fs/exists? (fs/path dir %)) src)
-                          :facts  (into {} (for [[plane nodes] (with-standing project (if held {"design" (design-facts held)} {}))]
-                                             [plane [(rf/write-project-facts! project (str label "." plane) nodes)]]))})
+        (without-probes
+         (design/liveness project dir
+                          {:ledger [empty]
+                           :src    (filterv #(fs/exists? (fs/path dir %)) src)
+                           :facts  (into {} (for [[plane nodes] (merge (with-standing project (if held {"design" (design-facts held)} {}))
+                                                                       (probe-facts (probed-nss dir probe)))]
+                                              [plane [(rf/write-project-facts! project (str label "." plane) nodes)]]))}))
         {:status :undecidable :error (str "the base " base " could not be read")})
       (finally
         (when dir (fs/delete-tree dir))
@@ -341,26 +389,35 @@
                  id)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map fn?] [:vector :string]]}
-  unaccounted-since
-  "The public functions the `tip` reading leaves unaccounted for and the `base` did not, of those
-   `in?` admits: what the change made unaccounted — added, or stopped accounting for — rather than
-   what main already left so."
+  unaccounted-of-change
+  "The public functions the `tip` reading leaves unaccounted for that are the change's, of those
+   `in?` admits: one the change added or whose code it altered — its digest differs from the
+   `base` reading's, or the base does not hold it — or one main accounted for (`:realized` at the
+   base) and the change stopped accounting for. A function the base holds as it is stays main's
+   whether or not main's design itemized its namespace — fukan flags a namespace's functions only
+   once its design names one of them. One the tip carries no digest for is the change's: what
+   cannot be told apart is owed. Both readings must carry the functions' digests (`probe-facts`)."
   [base tip in?]
-  (let [was (set (get-in base [:flags :unaccounted]))]
-    (vec (sort (for [f (get-in tip [:flags :unaccounted]) :when (and (in? f) (not (was f)))] f)))))
+  (let [bd (:digests base) td (:digests tip) acc (:realized base)]
+    (vec (sort (for [f (get-in tip [:flags :unaccounted])
+                     :when (and (in? f)
+                                (or (nil? (get td f)) (not= (get bd f) (get td f)) (contains? acc f)))]
+                 f)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:maybe :map]] :map]}
   design-base!
   "Main's design for the workstream's change at `worktree`: `read-base!` over the files of the
-   design's `:scope` (`nido.design.check/reading-src`) — what its claims say there and which of the
-   scope's public functions it left unaccounted for. A reading whose `:status` is not `:read`, with
-   its `:error`, when it could not be read — the worktree is no jj workspace, or fukan did not
-   answer."
+   design's `:scope` (`nido.design.check/reading-src`) — what its claims say there, the digests of
+   the scope's functions and which of them it accounted for. A reading whose `:status` is not
+   `:read`, with its `:error`, when it could not be read — the worktree is no jj workspace, or fukan
+   did not answer."
   [project ws-id worktree design]
   (try
-    (read-base! project worktree (base-of worktree)
-                (design/reading-src worktree {:changed [] :scope (mapv str (:scope design)) :held []})
-                (str ws-id ".design-base"))
+    (let [scope (mapv str (:scope design))]
+      (read-base! project worktree (base-of worktree)
+                  (design/reading-src worktree {:changed [] :scope scope :held []})
+                  scope
+                  (str ws-id ".design-base")))
     (catch Exception e {:status :undecidable :error (or (ex-message e) (str e))})))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string :map [:maybe :map] [:? :any]] :LivenessReading]}
@@ -368,33 +425,39 @@
   "The fabric's reading of the workstream now, at `worktree`: its facts rewritten from `intent` and
    `design` — and, in a project with no canvas, the design nido holds with the workstream's delta
    over it — then fukan's liveness over the declaration, the code, the facts and the ledger.
-   Carries `:home`.
+   Carries `:home`, and the digests of the scope's functions (`probe-facts`).
 
    Read beside main's design (`base`: a `design-base!` reading, read here when not given), it
-   carries `:own` — the claims the change states itself (`own-claims`) — and `:base-unaccounted`,
-   the public functions main already left unaccounted for. With `base` false, or a base that could
-   not be read (said in `:base-error`), it carries neither, and `route` reads every claim as main's
-   and every unaccounted function as the change's."
+   carries `:own` — the claims the change states itself (`own-claims`) — and `:main-unaccounted`,
+   the unaccounted functions in scope that are main's rather than the change's
+   (`unaccounted-of-change`). With `base` false, or a base that could not be read (said in
+   `:base-error`), it carries neither, and `route` reads every claim and every unaccounted
+   function in scope as owed as before."
   ([project ws-id worktree intent design]
    (read! project ws-id worktree intent design nil))
   ([project ws-id worktree intent design base]
    (let [h       (home project worktree)
          store   (when (= :facts h) (rf/overlay (rf/read-design project) (design-delta project ws-id design)))
-         planes  (with-standing project
-                                (cond-> (workstream-facts ws-id intent design h)
-                                  store (assoc "design" (design-facts store))))
+         planes  (merge (with-standing project
+                                       (cond-> (workstream-facts ws-id intent design h)
+                                         store (assoc "design" (design-facts store))))
+                        (when-not (false? base) (probe-facts (probed-nss worktree (map str (:scope design))))))
          facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))
          ledger  (into [(rf/touch-ledger! project ws-id)] (rf/project-ledger-files project))
-         reading (assoc (design/liveness project worktree {:ledger ledger :facts facts
-                                                           :src (code-paths worktree h design store)})
+         reading (assoc (without-probes
+                         (design/liveness project worktree {:ledger ledger :facts facts
+                                                            :src (code-paths worktree h design store)}))
                         :home h)
-         base    (if (nil? base) (when (= :read (:status reading)) (design-base! project ws-id worktree design)) base)]
+         base    (if (nil? base) (when (= :read (:status reading)) (design-base! project ws-id worktree design)) base)
+         scope   (set (map str (:scope design)))
+         in-scope? #(scope (first (str/split % #"/")))]
      (cond
        (or (false? base) (not= :read (:status reading))) reading
        (not= :read (:status base)) (assoc reading :base-error (or (:error base) "main's design could not be read"))
-       :else (assoc reading
-                    :own (own-claims base reading)
-                    :base-unaccounted (vec (sort (get-in base [:flags :unaccounted]))))))))
+       :else (let [mine (set (unaccounted-of-change base reading in-scope?))]
+               (assoc reading
+                      :own (own-claims base reading)
+                      :main-unaccounted (vec (sort (remove mine (filter in-scope? (get-in reading [:flags :unaccounted])))))))))))
 
 ;; ── affirm: what the design already covers ───────────────────────────────────
 
@@ -501,14 +564,15 @@
      due only because such claims wait lets the design clear (`obligation-clears?`). A claim main
      already holds is judged for its truth against the code as it is, as before.
    - the designer answers for a public function in scope only when main did not already leave it
-     unaccounted for (`:base-unaccounted`): what the change added, or stopped accounting for.
+     unaccounted for (`:main-unaccounted`): what the change added or altered, or stopped
+     accounting for.
 
    A reading that carries neither reads every claim as main's and every unaccounted function in
    scope as owed."
   [reading ws-id intent design]
   (let [rows      (:nodes reading)
         own       (set (:own reading))
-        was-unacc (set (:base-unaccounted reading))
+        was-unacc (set (:main-unaccounted reading))
         by-id     (into {} (map (juxt :node identity)) rows)
         ws-obs    (into (sorted-map)
                         (for [r rows :when (and (= :obligation (:kind r))

@@ -273,10 +273,18 @@
               :digests {"design:kept" "k" "design:reworded" "r1" "design:new" "n"}}]
     (is (= ["design:new" "design:reworded"] (ev/own-claims base tip))
         "one main does not hold, and one whose statement moved; never one main holds as it is"))
-  (is (= ["sim.board/new"]
-         (ev/unaccounted-since {:flags {:unaccounted ["sim.board/old"]}}
-                               {:flags {:unaccounted ["sim.board/old" "sim.board/new" "sim.other/x"]}}
-                               #(str/starts-with? % "sim.board/")))))
+  (is (= ["sim.board/altered" "sim.board/new" "sim.board/unlinked" "sim.board/unread"]
+         (ev/unaccounted-of-change
+          {:flags {:unaccounted ["sim.board/old"]}
+           :digests {"sim.board/old" "o" "sim.board/kept" "k" "sim.board/altered" "a1" "sim.board/unlinked" "u"}
+           :realized {"sim.board/unlinked" ["design:board"]}}
+          {:flags {:unaccounted ["sim.board/old" "sim.board/kept" "sim.board/altered" "sim.board/new"
+                                 "sim.board/unread" "sim.board/unlinked" "sim.other/x"]}
+           :digests {"sim.board/old" "o" "sim.board/kept" "k" "sim.board/altered" "a2" "sim.board/new" "n"
+                     "sim.board/unlinked" "u"}}
+          #(str/starts-with? % "sim.board/")))
+      "added, altered, one with no digest to tell by, or one main accounted for; never one main holds
+       as it is — flagged by main (`old`) or not (`kept`, its namespace not itemized there)"))
 
 (deftest a-claim-the-change-states-is-argued-not-judged-true-and-the-design-clears
   (testing "a new claim whose truth fails today waits for the build, and the design clears"
@@ -353,7 +361,7 @@
 (deftest the-designer-owes-only-what-the-change-made-unaccounted
   (let [r (ev/route (-> (reading claim)
                         (assoc-in [:flags :unaccounted] ["sim.board/stray" "sim.board/added" "sim.other/x"])
-                        (assoc :base-unaccounted ["sim.board/stray"]))
+                        (assoc :main-unaccounted ["sim.board/stray"]))
                     ws intent design)]
     (is (some #(= {:id "sim.board/added" :why :unaccounted} %) (:designer r))
         "a public function the change adds in a scope namespace is owed")

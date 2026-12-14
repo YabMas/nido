@@ -178,6 +178,39 @@
             (is (= :cleared (:status r)) (pr-str (dissoc r :reading)))
             (is (not-any? #(= "sim.board/legacy" (:id %)) (:designer r))
                 "what main already left unaccounted for is not owed")
-            (is (= ["sim.board/legacy"] (:base-unaccounted rd)))
+            (is (= ["sim.board/legacy"] (:main-unaccounted rd)))
             (is (some #{"sim.board/legacy"} (get-in rd [:flags :unaccounted])) "still unaccounted at the tip"))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-change-naming-a-namespace-main-never-itemized-owes-only-what-it-wrote
+  ;; main's design names nothing in sim.queue, so fukan flags none of its functions there; the
+  ;; change names one, which flags them all at the tip. Only what it added or altered is owed.
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
+        queue "(ns sim.queue \"The queue.\")\n(defn enqueue \"Adds a run.\" [q r] (conj q r))\n(defn size \"How many.\" [q] (count q))\n(defn peek-run \"The next run.\" [q] (first q))\n"]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "queue.clj")) queue)
+      (jj! wt "git" "init")
+      (jj! wt "describe" "-m" "main")
+      (jj! wt "bookmark" "create" "main" "-r" "@")
+      (jj! wt "new")
+      (spit (str (fs/path wt "src" "sim" "queue.clj"))
+            (-> queue
+                (str/replace "(first q)" "(peek q)")
+                (str "(defn drain \"Empties it.\" [q] (empty q))\n")))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (let [design {:scope ["sim.queue"]
+                        :design {:elements {"queue-add" {:doc "Adding a run to the queue." :code "sim.queue/enqueue"}}}}
+                rd     (ev/read! "p" "ws-1" wt intent design)
+                r      (ev/route rd "ws-1" intent design)
+                owed   (set (keep #(when (= :unaccounted (:why %)) (:id %)) (:designer r)))]
+            (is (nil? (:base-error rd)) (str (:base-error rd)))
+            (is (= #{"sim.queue/size" "sim.queue/peek-run" "sim.queue/drain"}
+                   (set (get-in rd [:flags :unaccounted])))
+                "naming one function flags every other in the namespace")
+            (is (= #{"sim.queue/drain" "sim.queue/peek-run"} owed) "added, and altered")
+            (is (= ["sim.queue/size"] (:main-unaccounted rd)) "left as main had it: main's"))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
