@@ -34,6 +34,9 @@
    registry — and every core request answered in that process. :home and :out are read against
    the caller's working directory. It never reads or writes the live store.
 
+   `measure :home <copy> …` runs the R4 measurements on the engine alone, and `holds :home <copy>`
+   the start-failure holds (both in `nido.proto.readings.bench`'s JVM, held apart as `run` is).
+
    Examples:
      bb nido:bench:readings copy :clutch mothership
      bb nido:bench:readings copy :clutch brian :host devbox
@@ -109,6 +112,15 @@
                                "sqlite3 -readonly \"$1/control.db\" \".backup '$tmp/core/control.db'\""
                                "cp -cR \"$1/blobs\" \"$tmp/core/\""
                                "[ ! -e \"$1/accounting.edn\" ] || cp \"$1/accounting.edn\" \"$tmp/core/\""
+                               ;; the release the clutch runs, as a symlink naming the same release
+                               ;; under the copy's own releases/ — which the copy does not hold, so it
+                               ;; dangles and never reaches the live home — so the start-failure holds
+                               ;; read the same release on both sides
+                               "[ ! -L \"$1/current\" ] || ln -s \"releases/$(basename \"$(readlink \"$1/current\")\")\" \"$tmp/core/current\""
+                               ;; the recovery state a split keeps beside the store, which the start-failure
+                               ;; holds read (start-failures/kept-settled, kept-held), when present
+                               "mkdir -m 700 \"$tmp/state\""
+                               "for f in recovery-kept-settled.edn recovery-kept-held.edn; do [ ! -e \"$2/state/$f\" ] || { cp \"$2/state/$f\" \"$tmp/state/\"; chmod 600 \"$tmp/state/$f\"; }; done"
                                "cp \"$2/projects.edn\" \"$tmp/\""
                                "printf '%s\\n' \"$6\" > \"$tmp/copy.edn\""
                                "if [ -e \"$4\" ]; then echo \"$4 appeared meanwhile; not replaced\" >&2; exit 1; fi"
@@ -195,6 +207,18 @@
                              "if $ssh_ -n \"$host\" test -e \"$2/core/accounting.edn\"; then"
                              "  rsync -a -e \"$ssh_\" \"$host:$2/core/accounting.edn\" \"$tmp/core/\""
                              "else rc=$?; [ \"$rc\" -eq 1 ] || { echo \"could not ask $host whether accounting.edn exists ($rc)\" >&2; exit 1; }; fi"
+                             ;; the release the clutch runs, as a symlink naming it under the copy's own
+                             ;; releases/, which it does not hold: it dangles (absent on the host: 1)
+                             "if cur=$($ssh_ -n \"$host\" readlink \"$2/core/current\"); then"
+                             "  ln -s \"releases/$(basename \"$cur\")\" \"$tmp/core/current\""
+                             "else rc=$?; [ \"$rc\" -eq 1 ] || { echo \"could not read $host's core/current ($rc)\" >&2; exit 1; }; fi"
+                             ;; the recovery state the start-failure holds read, when present (absent: 1)
+                             "mkdir -m 700 \"$tmp/state\""
+                             "for f in recovery-kept-settled.edn recovery-kept-held.edn; do"
+                             "  if $ssh_ -n \"$host\" test -e \"$2/state/$f\"; then"
+                             "    rsync -a -e \"$ssh_\" \"$host:$2/state/$f\" \"$tmp/state/\"; chmod 600 \"$tmp/state/$f\""
+                             "  else rc=$?; [ \"$rc\" -eq 1 ] || { echo \"could not ask $host whether state/$f exists ($rc)\" >&2; exit 1; }; fi"
+                             "done"
                              "rsync -a -e \"$ssh_\" \"$host:$2/projects.edn\" \"$tmp/\""
                              "printf '%s\\n' \"$6\" > \"$tmp/copy.edn\""
                              "chmod -R go-rwx \"$tmp\""
@@ -234,20 +258,23 @@
       (recur (rest more) (conj out a (str (fs/absolutize (first more)))))
       :else (recur more (conj out a)))))
 
-(defn- run-bench! [args]
+(defn- run-bench! [verb args]
   (refuse-root-inside-a-home!)
   (launch/exec! (into ["env" "-u" "NIDO_HOME" "NIDO_CORE_LOCAL=1"
-                       "clojure" "-J-Djava.io.tmpdir=/tmp" "-M:readings-bench" "run"]
+                       "clojure" "-J-Djava.io.tmpdir=/tmp" "-M:readings-bench" verb]
                       (absolute-paths args))
                 root))
 
 (defn readings
-  "`copy :clutch <name> [:host <ssh host> [:home <its home there>]]` | `run :home <copy> [:at <pos> …] [:out <file>]`."
+  "`copy :clutch <name> [:host <ssh host> [:home <its home there>]]` | `run :home <copy> [:at <pos> …] [:out <file>] [:variant jobs-split] [:renewals simulated]` | `measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]`."
   [& args]
   (case (first args)
     "copy" (copy! (opts-of (rest args)))
-    "run"  (run-bench! (rest args))
+    "run"  (run-bench! "run" (rest args))
+    "measure" (run-bench! "measure" (rest args))
+    "holds" (run-bench! "holds" (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")
         (println "       bb nido:bench:readings copy :clutch <name> :host <ssh host> [:home <its home there>]")
-        (println "       bb nido:bench:readings run :home <copy> [:at <pos> ...] [:out <file>]")
+        (println "       bb nido:bench:readings run :home <copy> [:at <pos> ...] [:out <file>] [:variant jobs-split] [:renewals simulated]")
+        (println "       bb nido:bench:readings measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]")
         (System/exit 2))))

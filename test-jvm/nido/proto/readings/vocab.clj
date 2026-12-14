@@ -23,7 +23,8 @@
             [nido.core.domain :as d]
             [nido.core.fold :as fold]
             [nido.core.vocab :as cv]
-            [nido.platform.io :as io]))
+            [nido.platform.io :as io]
+            [nido.proto.readings.blobcache :as blobcache]))
 
 ;; ── reading blobs from a derivation ──────────────────────────────────────────
 
@@ -57,11 +58,19 @@
   (try (when text (report/parse-event kind (edn/read-string text)))
        (catch Throwable _ nil)))
 
+(defonce ^{:doc "R4: the byte-bounded parse service (`nido.proto.readings.blobcache`) the host
+             runs under the engine, or nil — then `parse-cache`, R3's count-bounded atom, is read."}
+  parse-service
+  (atom nil))
+
 (defn parsed
   "The entry of `kind` whose content is the blob `digest`, parsed through the read contract — nil
-   when it holds no content or does not parse. Kept in `parse-cache` by [digest kind]."
+   when it holds no content or does not parse. Kept by [digest kind]: in the host's parse service
+   when one runs (`parse-service`, R4), else in `parse-cache` (R3)."
   [kind digest]
   (when digest
+    (if-let [svc @parse-service]
+      (blobcache/parsed svc kind digest #(parse-text kind (*fetch* digest)))
     (let [k [digest kind]
           hit (io/cache-lookup parse-cache k)]
       (if (nil? hit)
@@ -70,7 +79,7 @@
           (io/cache-store parse-cache parse-cap k (if (nil? v) ::unparsed v))
           v)
         (do (swap! stats update :hits inc)
-            (when-not (= ::unparsed hit) hit))))))
+            (when-not (= ::unparsed hit) hit)))))))
 
 ;; ── :ws-state, keyed by aspect ───────────────────────────────────────────────
 
@@ -454,3 +463,143 @@
    :ledger-blockers :generation-opening :blockers-opened :span-blockers :blocker-answers
    :unanswered-blockers :ws-record :ws-core :ws-sessions :ws-live :ws-gone :ledger-index-live :ws-status-live :open-asks-live
    :owed-blocker-live :owed-blocker-ops-live :unspent-grants-live])
+
+;; ── R4 item 10c: Jobs split out of :core, keyed [ws job] ─────────────────────
+
+(def job-families
+  "The families whose facts name the one Job they move, by :job."
+  #{:job :job-step :attempt :call-resolution})
+
+(def jobs-moving-families
+  "The families whose facts can move Jobs they do not name. R4's first cut named two (an operator
+   ask raised cancels the running Jobs of the units it holds, a unit held its active Jobs); the
+   exhaustive touches check then found Job rows moved, unnamed, by facts of fourteen families on
+   brian (a client Job's state follows its owner's steps, a watch, a grant, a ledger entry…). So
+   every family is stamped: the bench stamps each fact with the Jobs folding its transaction moved
+   in its stream (:moves-jobs) as it reads it — what the writer would record, a production change
+   (`stamp-moved-jobs`)."
+  (set (keys cv/families)))
+
+(defn job-aspect? [row] (vector? (:aspect row)))
+
+(defn ws-touches-split
+  "`ws-touches` with the Jobs split out: a fact also moves the row of the Job it names, and of every
+   Job it is stamped as moving (:moves-jobs)."
+  [r]
+  (let [ws (:ws r)
+        jobs (cond-> (vec (:moves-jobs r))
+               (and (job-families (:f r)) (:job r)) (conj (:job r)))]
+    (into (ws-touches r) (map (fn [j] [ws [:job j]])) (distinct jobs))))
+
+(defn job-row
+  "Job `j` as its own row: `job-view` of it, and whether its Attempt's end is still awaited
+   (`d/attempt-awaited?`, which reads fields `job-view` drops) — what `jobs-view` decides on."
+  [ws j]
+  {:ws ws :aspect [:job (:id j)] :job (job-view j) :awaited (d/attempt-awaited? j)})
+
+(defn jobs-view-of
+  "`jobs-view`'s choice over Job rows (`job-row`) by id, under the :merge grant occurrence `occ`:
+   the same Jobs, each as `job-view` gives it."
+  [occ rows]
+  (let [jobs (vals rows)
+        newest (fn [js] (when (seq js) (apply max-key #(or (:started (:job %)) 0) (sort-by (comp :id :job) js))))
+        kept (concat
+              (filter #(or (not (d/job-ended-statuses (get-in % [:job :status]))) (:awaited %)) jobs)
+              (filter #(and occ (get-in % [:job :ended-under-merge?]) (= occ (get-in % [:job :merge-occurrence]))) jobs)
+              (for [[_ js] (group-by (comp :unit :job) (filter (comp :unit :job) jobs))
+                    j [(newest js) (newest (remove #(get-in % [:job :spec :rebase-onto]) js))]
+                    :when j]
+                j))]
+    (into {} (map (fn [r] [(get-in r [:job :id]) (:job r)])) kept)))
+
+(defn ws-extract-split
+  "`ws-extract` with the Jobs split out: :core without its Jobs, and each Job's own row at
+   [:job id] — held whether or not the stream reads as a workstream, so no discard has to name
+   every Job; `:ws-core` joins them back only for a workstream."
+  [acc [ws aspect]]
+  (if (vector? aspect)
+    (when-let [j (get-in (completed acc) [:jobs (second aspect)])]
+      (job-row ws j))
+    (if (= :core aspect)
+      (let [st (completed acc)]
+        (when (live-state? st) {:ws ws :aspect :core :state (select-keys st core-keys)}))
+      (ws-extract acc [ws aspect]))))
+
+(defn core-joined
+  "`:ws-core` with the Jobs split out: the :core aspect with the Jobs `jobs-view` keeps chosen from
+   the workstream's Job rows — the row R3's `:ws-core` holds, built from parts."
+  [_ {:keys [core jobs]}]
+  (when-let [c (first (vals core))]
+    (let [rows (into {} (map (fn [r] [(get-in r [:job :id]) r])) (vals jobs))
+          kept (jobs-view-of (get-in c [:state :grants :merge :occurrence]) rows)]
+      ;; as `core-view` writes it: :jobs present, maybe empty, whenever the state holds a Job
+      [(cond-> c (seq rows) (assoc-in [:state :jobs] kept))])))
+
+(defn jobs-split
+  "Declaration `decl` (R3's, with `slice` in it) with the Jobs split out of `:ws-core`: `:ws-state`
+   touches and extracts each Job as its own row (`ws-touches-split`, `ws-extract-split`); `:ws-jobs`
+   selects them; `:ws-core-part` is the :core aspect without them; `:ws-core` joins the two back
+   (`core-joined`), so every reader of `:ws-core` reads what it read. The two base relations whose
+   facts move Jobs unnamed declare the stamp the bench adds (:moves-jobs)."
+  [decl]
+  (-> decl
+      (update :base (fn [b] (reduce #(update-in %1 [%2 :attrs] assoc :moves-jobs [:maybe [:vector :string]])
+                                    b jobs-moving-families)))
+      (update :derived merge
+              {:ws-state {:group [:ws] :key [:ws :aspect] :reads {:facts {:rel :fact}}
+                          :fold {:init nil :add `fold/add :extract `ws-extract-split :order `fold/order
+                                 :touches `ws-touches-split}}
+               :ws-jobs {:select {:from :ws-state :where `job-aspect?}}
+               :ws-core-part {:select {:from :ws-state :where `core-aspect?}}
+               :ws-core {:group [:ws] :key [:ws :aspect] :fn `core-joined
+                         :reads {:core {:rel :ws-core-part :bounded 1}
+                                 :jobs {:rel :ws-jobs :bounded 65536}}}})))
+
+(def stamped
+  "How many Jobs the bench stamped as moved, unnamed, by family (`stamp-moved-jobs`)."
+  (atom {}))
+
+(defn stamp-moved-jobs
+  "The changes `changes` of one transaction with each fact of `jobs-moving-families` stamped with
+   the Jobs folding the transaction moves in its stream (:moves-jobs): read off the stream's
+   accumulator before it (`acc-of`, ws → accumulator) and after its facts are added — what the
+   writer would record with the fact."
+  [acc-of changes]
+  (let [movers (filter #(and (jobs-moving-families (:rel %)) (= :assert (:op %))) changes)]
+    (if (empty? movers)
+      changes
+      (let [moved (into {}
+                        (for [ws (distinct (map #(get-in % [:row :ws]) movers))]
+                          (let [acc (acc-of ws)
+                                before (:jobs (when acc (fold/state acc)))
+                                facts (->> changes
+                                           (filter #(and (= :assert (:op %)) (= ws (get-in % [:row :ws]))
+                                                         (contains? cv/families (:rel %))))
+                                           (map #(assoc (:row %) :f (:rel %)))
+                                           (sort-by fold/order))
+                                after (:jobs (fold/state (reduce fold/add acc facts)))]
+                            [ws (vec (sort (for [[id j] after :when (not= j (get before id))] id)))])))]
+        (mapv (fn [c]
+                (if (and (jobs-moving-families (:rel c)) (= :assert (:op c)))
+                  (let [unnamed (vec (remove #{(get-in c [:row :job])} (get moved (get-in c [:row :ws]))))]
+                    (when (seq unnamed) (swap! stamped update (:rel c) (fnil + 0) (count unnamed)))
+                    (cond-> c (seq unnamed) (assoc-in [:row :moves-jobs] unnamed)))
+                  c))
+              changes)))))
+
+(defn running-stamp
+  "A stamping function (`stamp-moved-jobs`) for a stretch of transactions read in order before any
+   of them is applied — a cold start's batch, which reads its whole tail first: each stream's
+   accumulator is taken from `acc0-of` (ws → the accumulator the stretch starts from, nil for a
+   stream it does not hold) and carried forward over every transaction stamped, so a fact in the
+   tail is stamped against the state the facts before it left, as stepping would stamp it."
+  [acc0-of]
+  (let [accs (atom {})]
+    (fn [changes]
+      (let [acc-of #(if (contains? @accs %) (get @accs %) (acc0-of %))
+            out (stamp-moved-jobs acc-of changes)]
+        (doseq [[ws cs] (group-by #(get-in % [:row :ws])
+                                  (filter #(and (= :assert (:op %)) (contains? cv/families (:rel %))) out))]
+          (swap! accs assoc ws (reduce fold/add (acc-of ws) (sort-by fold/order (map :row cs)))))
+        out))))
+
