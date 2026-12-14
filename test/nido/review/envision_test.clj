@@ -381,3 +381,7 @@
         "main's unanswered name is the designer's; the change's waits")
     (is (true? (:cleared? (ev/route (update-in rd [:flags :unresolved] (partial remove #{"sim.board/gone"}))
                                     ws one-part design))))))
+
+(deftest an-argument-is-judged-on-its-premises-as-if-true
+  (let [prompt (ev/judge-prompt (reading claim argument) {:judge-just ["ws-1:fulfils:board:1"]})]
+    (is (str/includes? prompt "would suffice if true, never whether the code does this today"))))

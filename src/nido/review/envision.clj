@@ -734,7 +734,9 @@
             "Each argument says why a design element meets one Done-when part, resting on the\n"
             "claims it names. `holds` when those claims, if true, are enough for the part to be\n"
             "met by that element; `fails` when they are not, saying what is missing. Answer aspect\n"
-            "\"truth\".\n\n"
+            "\"truth\".\n"
+            "The premises may be the change's own claims about code not built yet: judge whether\n"
+            "they would suffice if true, never whether the code does this today.\n\n"
             (str/join "\n" (for [j (:judge-just routed)
                                  :let [{:keys [target premises]} (n j)
                                        part (second (str/split target #"⊗"))]]
