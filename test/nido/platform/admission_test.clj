@@ -825,6 +825,20 @@
         (#'admission/read-records)
         (is (fs/exists? (f)) "the gate does not take the shared reading for a dead record")))))
 
+(deftest concurrent-readers-of-a-stale-cpu-reading-measure-it-once
+  (when mac?
+    (let [calls (atom 0)
+          slow  (fn [_ cmd & _]
+                  (swap! calls inc)
+                  (Thread/sleep 200)
+                  {:exit 0 :out "x\n 1 2 3 10 10 50 5 5 5\n"})]
+      (fs/delete-if-exists (fs/path @root "cpu-busy.reading"))
+      (with-redefs [launch/sh! slow]
+        (let [rs (mapv deref (mapv (fn [_] (future (admission/measured-cpu-busy 14))) (range 4)))]
+          (is (= 1 @calls) "one measures; the others wait for it and read what it wrote")
+          (is (apply = rs) "every reader answers the one shared reading")))
+      (fs/delete-if-exists (fs/path @root "cpu-busy.reading")))))
+
 (deftest on-macos-the-gate-reads-the-measured-cpu-not-the-load-average
   (when mac?
     ;; the suite's gate may declare a reading of its own; this test is about the host's

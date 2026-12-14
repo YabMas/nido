@@ -269,6 +269,28 @@
   []
   (file (*root*) "cpu-busy.reading"))
 
+(defn- open-channel ^FileChannel [f]
+  (FileChannel/open (.toPath (io/file f))
+                    (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE])))
+
+(def ^:private cpu-busy-monitor
+  "File locks exclude processes, not threads: the shared reading's refresh is also serialized
+   in-process."
+  (Object.))
+
+(defn- with-cpu-busy-lock
+  "Call `f` holding the shared CPU reading's own lock, `cpu-busy.lock` in the gate's directory —
+   apart from `gate.lock`, since status and Metrology read it without admitting. Under it a reader
+   reads the reading, measures where it is stale and writes the fold, so a reading is measured
+   once per freshness span and no fold is lost to, or overwrites, another's. Taken inside
+   `gate.lock` by admission and never the other way round."
+  [f]
+  (locking cpu-busy-monitor
+    (.mkdirs (io/file (str (*root*))))
+    (with-open [ch (open-channel (file (*root*) "cpu-busy.lock"))]
+      (.lock ch)
+      (f))))
+
 (defn ^{:malli/schema [:=> [:cat :int] [:maybe :double]]}
   measured-cpu-busy
   "The CPU busy on this macOS host of `cores`, in cores, averaged over about a minute: what
@@ -283,24 +305,26 @@
   [cores]
   (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
     (try
-      (let [f      (cpu-busy-file)
-            now    (System/currentTimeMillis)
-            before (try (let [r (edn/read-string (slurp f))] (when (and (map? r) (number? (:cores r))) r))
-                        (catch Exception _ nil))]
-        (if (and before (< (- now (long (:at before))) cpu-busy-fresh-ms))
-          (double (:cores before))
-          (let [{:keys [exit out]} (launch/sh! {:timeout-ms 10000} "/usr/sbin/iostat" "-c" "2" "-w" "1")
-                sample (when (zero? exit) (some-> (darwin-cpu-busy out cores) (/ 100.0)))]
-            (when sample
-              (let [dt  (if before (- now (long (:at before))) cpu-busy-window-ms)
-                    w   (- 1.0 (Math/exp (- (/ (double dt) cpu-busy-window-ms))))
-                    avg (if before (+ (* w sample) (* (- 1.0 w) (double (:cores before)))) sample)
-                    tmp (file (*root*) (str "cpu-busy.reading.tmp" (System/nanoTime)))]
-                (.mkdirs (io/file (str (*root*))))
-                (spit tmp (pr-str {:at now :cores avg :last sample}))
-                (Files/move (.toPath tmp) (.toPath f)
-                            (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))
-                avg)))))
+      (with-cpu-busy-lock
+       (fn []
+        (let [f      (cpu-busy-file)
+              now    (System/currentTimeMillis)
+              before (try (let [r (edn/read-string (slurp f))] (when (and (map? r) (number? (:cores r))) r))
+                          (catch Exception _ nil))]
+          (if (and before (< (- now (long (:at before))) cpu-busy-fresh-ms))
+            (double (:cores before))
+            (let [{:keys [exit out]} (launch/sh! {:timeout-ms 10000} "/usr/sbin/iostat" "-c" "2" "-w" "1")
+                  sample (when (zero? exit) (some-> (darwin-cpu-busy out cores) (/ 100.0)))]
+              (when sample
+                (let [dt  (if before (- now (long (:at before))) cpu-busy-window-ms)
+                      w   (- 1.0 (Math/exp (- (/ (double dt) cpu-busy-window-ms))))
+                      avg (if before (+ (* w sample) (* (- 1.0 w) (double (:cores before)))) sample)
+                      tmp (file (*root*) (str "cpu-busy.reading.tmp" (System/nanoTime)))]
+                  (.mkdirs (io/file (str (*root*))))
+                  (spit tmp (pr-str {:at now :cores avg :last sample}))
+                  (Files/move (.toPath tmp) (.toPath f)
+                              (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))
+                  avg)))))))
       (catch Exception _ nil))))
 
 (defn- canonical [f] (.getCanonicalPath (io/file (str f))))
@@ -379,10 +403,6 @@
   (Object.))
 
 (defn- self-pid [] (.pid (java.lang.ProcessHandle/current)))
-
-(defn- open-channel ^FileChannel [f]
-  (FileChannel/open (.toPath (io/file f))
-                    (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE])))
 
 (defn- write-record!
   "Replace `id`'s record in one rename, so a reader sees the old record or the new, never half."
