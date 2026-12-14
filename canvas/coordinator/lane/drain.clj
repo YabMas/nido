@@ -36,6 +36,12 @@
   (Operation approve!
     "The person approving a recipe proposal. Answers the new version."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:proposal-seq :any]] :any]})
+  (Operation approve-claim!
+    "The person approving the drain's claim as design, by where the project declares its design: folded into the held design where it has no canvas; in a canvas project, the canvas-only commit on main naming the drain that landed it, checked first."
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:approval :map]] :any]})
+  (Operation canvas-landing-problem
+    "Why a commit is not the canvas-only landing of a drain's claim — it changes nothing, changes beyond the spec dirs, or its message does not name the drain — or nil when it is."
+    {:signature [:=> [:catn [:paths [:sequential :string]] [:spec-dirs [:sequential :string]] [:message :string] [:drain-id :string]] [:maybe :string]]})
   (Operation clear!
     "The coordinator clearing a slice for landing with the residue it leaves."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:slice-id :workstream/id] [:residue-items :any]] :any]})

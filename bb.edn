@@ -959,6 +959,11 @@
    :doc "The person approves a recipe proposal; its seq becomes the recipe version. :proposal <seq> [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/approve-cmd *command-line-args*)}
 
+  nido:drain:claim
+  {:requires ([tasks.nido-drain :as nido-drain])
+   :doc "The person approves the drain's claim — the generic(s) a :design entry on it states — as design, before any recipe. A project whose design nido holds folds it in now; a canvas project names the canvas-only commit, on main and naming the drain, that landed it. :design <seq> [:commit <rev>] [:project <p> :drain <ws-id>]"
+   :task (apply nido-drain/claim-cmd *command-line-args*)}
+
   nido:drain:reject
   {:requires ([tasks.nido-drain :as nido-drain])
    :doc "The person rejects a pending recipe proposal with their reason; the coordinator is woken with it. :proposal <seq> :reason \"…\" [:project <p> :drain <ws-id>]"

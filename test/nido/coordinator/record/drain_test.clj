@@ -6,6 +6,7 @@
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.workstream :as ws]
    [nido.core.client :as client]
    [nido.test.units :as units]))
@@ -461,3 +462,61 @@
         (ws/append-entry! p s {:kind :landing} (pr-str {:format :landing :step :refused :words "conflict"}))
         (is (= {:under-way? false :failed? true} (select-keys (g) [:under-way? :failed?]))
             "a refused step under the grant fails the landing")))))
+
+;; ── the drain's claim ───────────────────────────────────────────────────────
+
+(defn- claim-design!
+  "Append to drain `d` the intent and a :design entry stating `generics` through the held design,
+   established by the holder `rule`; its seq."
+  [d generics]
+  (let [first? (not-any? #(= :intent (:kind %)) (:entries (ws/read-ws p d)))]
+    (ws/append-entry! p d {:kind :intent}
+                      (pr-str (cond-> {:format :intent :goal "Every renderer is pure."
+                                       :done-when ["Every renderer is pure."]}
+                                (not first?) (assoc :independent true)))))
+  (ws/append-entry! p d {:kind :design}
+                    (pr-str {:format :design :envisioned true
+                             :intent {:seq (count (:entries (ws/read-ws p d)))}
+                             :summary "Every renderer is pure." :scope ["app.render"]
+                             :serves {} :argue [] :establishes {"rule" [1]}
+                             :design (cond-> {:elements {"rule" {:doc "The rule."}}}
+                                       (seq generics) (assoc :generics generics))}))
+  (count (:entries (ws/read-ws p d))))
+
+(def ^:private pure {"pure" {:doc "The renderer has no side effects." :owner "rule"
+                             :select '[(plays ?r ?n)]}})
+
+(deftest a-held-claim-is-folded-into-the-held-design-at-approval
+  (with-tmp
+    (fn [_]
+      (let [d   (chartered)
+            dsn (claim-design! d pure)]
+        (testing "before approval the held design has no generic"
+          (is (empty? (:generics (rf/read-design p)))))
+        (let [n (drain/approve-claim! p d {:design dsn :held true})]
+          (testing "approval folds the claim's delta in now — before any recipe or code — and records it"
+            (is (= pure (:generics (rf/read-design p))))
+            (is (contains? (:elements (rf/read-design p)) "rule"))
+            (is (= {:design dsn :held true :seq n}
+                   (select-keys (drain/claim-approval (ws/read-ws p d)) [:design :held :seq])))))))))
+
+(deftest a-claim-approval-refuses-what-it-cannot-cite
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)]
+        (testing "a seq that is no :design entry"
+          (is (refused? #(drain/approve-claim! p d {:design 1 :held true}))))
+        (let [bare (claim-design! d nil)]
+          (testing "a held design stating no generic: there is nothing to establish, and nothing is folded"
+            (is (refused? #(drain/approve-claim! p d {:design bare :held true})))
+            (is (empty? (:elements (rf/read-design p)))))
+          (testing "neither, or both, of a fold and a commit"
+            (is (refused? #(drain/approve-claim! p d {:design bare})))
+            (is (refused? #(drain/approve-claim! p d {:design bare :held true :commit "abcdef12"})))))
+        (testing "a canvas commit is cited, with no fold"
+          (let [dsn (claim-design! d nil)
+                n   (drain/approve-claim! p d {:design dsn :commit "abcdef1234"})]
+            (is (= "abcdef1234" (:commit (drain/claim-approval (ws/read-ws p d)))))
+            (is (= n (:seq (drain/claim-approval (ws/read-ws p d)))))
+            (is (empty? (:elements (rf/read-design p))))))))))
+

@@ -17,6 +17,7 @@
   (:require
    [clojure.string :as str]
    [nido.coordinator.report :as report]
+   [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.generation :as generation]
    [nido.coordinator.record.status-file :as status-file]
    [nido.coordinator.record.workstream :as ws]))
@@ -406,6 +407,49 @@
         w     (ws/create! project {:external-refs external-refs})]
     (ws/appending-drain! project (:id w) (fn [{:keys [append!]}] (append! birth)))
     (:id w)))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  claim-approval
+  "The drain's newest :claim-approved — the claim it establishes, approved as design — stamped with
+   :seq, or nil while none is."
+  [w]
+  (last (entries-in w :claim-approved)))
+
+(defn- stated-generics
+  "The generics the :design entry `d` states: its own delta's, in a design nido holds, or — in a
+   canvas — nil, its generics being canvas edits the approval cites by commit."
+  [d]
+  (seq (remove (comp nil? val) (get-in d [:design :generics]))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
+  approve-claim!
+  "The person's approval of the drain's CLAIM as design (`ClaimApproved`): the :design entry at
+   seq `design` on the drain is what the drain establishes. `{:design n :held true}` — a design nido
+   holds — folds that entry's `:design` delta into the project's held design now, before any recipe
+   or code (D8), and refuses an entry whose delta states no generic. `{:design n :commit sha}` — a
+   canvas project — records the canvas-only commit that landed the claim, which the lane has
+   checked. Refuses a closed drain, a seq that is no :design entry of it, and an approval with
+   neither or both of `:held` and `:commit`. Answers the :claim-approved seq."
+  [project ws-id {:keys [design held commit]}]
+  (in-drain! project ws-id
+             (fn [{:keys [w append!]}]
+               (when (ws/closure w) (refuse! (str ws-id " is closed") {:ws-id ws-id}))
+               (when-not (= :design (entry-kind-at w design))
+                 (refuse! (str "Entry " design " is not a :design on " ws-id) {:ws-id ws-id :design design}))
+               (when (= (boolean held) (boolean commit))
+                 (refuse! "A claim is approved as folded into a held design or as a landed canvas commit, one of them"
+                          {:ws-id ws-id}))
+               (let [d       (ws/entry-at-seq project ws-id design)
+                     entry   (cond-> {:format :claim-approved :design design :by :person}
+                               held   (assoc :held true)
+                               commit (assoc :commit (str commit)))]
+                 (valid! entry)
+                 (when held
+                   (when-not (stated-generics d)
+                     (refuse! (str "Design " design " states no generic: there is no claim to establish")
+                              {:ws-id ws-id :design design}))
+                   (rf/fold-design! project (:design d)))
+                 (append! entry)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   propose-recipe!

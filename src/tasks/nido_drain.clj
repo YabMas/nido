@@ -85,6 +85,15 @@
         [p id]   (drain-target opts)]
     (refusing #(drain-lane/approve! p id (int-arg (:proposal opts))))))
 
+(defn claim-cmd
+  "The person approving the drain's claim — the :design entry `:design <seq>` — as design. A
+   canvas project names the canvas-only commit that landed it, `:commit <rev>`."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)
+        [p id]   (drain-target opts)]
+    (refusing #(drain-lane/approve-claim! p id (cond-> {:design (int-arg (:design opts))}
+                                                 (:commit opts) (assoc :commit (str (:commit opts))))))))
+
 (defn reject-cmd
   "The person rejecting recipe proposal `:proposal <seq>` with `:reason \"…\"`; the drain's
    coordinator is woken with it."

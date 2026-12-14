@@ -5042,6 +5042,19 @@
    [:census pos-int?]
    [:by     [:enum :person :nido]]])
 
+(def ClaimApproved
+  "The person approving the drain's CLAIM — the generic(s) a :design entry on the drain states — as
+   design, before any recipe: what the drain establishes. Where the design is held by nido (no
+   canvas), the entry's `:design` delta was folded into the project's held design at once
+   (`:held true`). In a canvas project the claim landed on main as a canvas-only commit naming the
+   drain, which `:commit` cites."
+  [:map {:closed true}
+   [:format [:= :claim-approved]]
+   [:design pos-int?]
+   [:held   {:optional true} [:= true]]
+   [:commit {:optional true} [:string {:min 7}]]
+   [:by     [:= :person]]])
+
 (def AutonomyGranted
   "The person granting the drain autonomy under the recipe version it cites: while that version is
    the drain's current one and no :autonomy-revoked is newer, nido lands its cleared slices and
@@ -5139,7 +5152,8 @@
    appended only through `nido.coordinator.record.drain`."
   #{:drain :slice :recipe-proposed :recipe-rejected :recipe :census :slice-planned :slice-withdrawn :slice-started
     :slice-rebased :misfit :misfit-answered :slice-cleared :residue :residue-disposed
-    :exit-observed :start-refused :autonomy-granted :autonomy-revoked :landing-granted})
+    :exit-observed :start-refused :autonomy-granted :autonomy-revoked :landing-granted
+    :claim-approved})
 
 (def Generation
   "A person opening a new generation of the workstream's design from a :recut.
@@ -5264,6 +5278,7 @@
    :residue                  Residue
    :residue-disposed         ResidueDisposed
    :exit-observed            ExitObserved
+   :claim-approved           ClaimApproved
    :start-refused            StartRefused
    :autonomy-granted         AutonomyGranted
    :autonomy-revoked         AutonomyRevoked
@@ -7310,6 +7325,8 @@
      :residue                  (str "Residue: " (first-line (:site report)))
      :residue-disposed         (str "Residue " (:residue report) " → " (name (get-in report [:disposition :to])))
      :exit-observed            (str "Exit observed at census " (:census report))
+     :claim-approved           (str "Claim approved: design " (:design report)
+                                    (if (:commit report) (str ", landed as " (subs (:commit report) 0 8)) ", folded into the held design"))
      :start-refused            (str "Start of plan " (:plan report) " refused: " (first-line (:detail report)))
      :autonomy-granted         (str "Autonomy granted under recipe " (:recipe report))
      :autonomy-revoked         "Returned to supervised"

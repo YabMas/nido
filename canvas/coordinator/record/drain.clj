@@ -25,6 +25,12 @@
   (Operation approve-recipe!
     "The person's approval of a pending proposal: a :recipe carrying its recipe, whose seq is the new version. Refuses a proposal already approved or older than the current recipe. Answers the seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:proposal-seq :any]] :any]})
+  (Operation approve-claim!
+    "The person's approval of the drain's claim — the :design entry at seq `:design` — as design: a held claim's delta folded into the project's held design now, or the canvas commit that landed it cited. Refuses a seq that is no :design of the drain, a held claim stating no generic, neither or both forms, and a closed drain. Answers the :claim-approved seq."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:approval :any]] :any]})
+  (Operation claim-approval
+    "The drain's newest :claim-approved, stamped with :seq, or nil while none is."
+    {:signature [:=> [:catn [:w :any]] :any]})
   (Operation censuses
     "Every census reading, oldest first."
     {:signature [:=> [:catn [:w :any]] :any]})

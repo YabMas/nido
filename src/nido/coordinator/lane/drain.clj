@@ -372,6 +372,79 @@
     (refuse! "A rejection gives its reason" :no-reason {:ws-id drain-id}))
   (drain/reject-proposal! project drain-id proposal-seq (str/trim (str reason))))
 
+;; ── the drain's claim ───────────────────────────────────────────────────────
+
+(defn- spec-dirs
+  "The directories the project declares its design in — its registry entry's `:design
+   :spec-dirs`, `canvas` by convention."
+  [project]
+  (or (seq (get-in (project/list-projects) [(name project) :design :spec-dirs])) ["canvas"]))
+
+(defn- canvas-project?
+  "Whether the project declares its design in a canvas of its own: some spec dir exists in its
+   checkout. A project without one has its design held by nido."
+  [project]
+  (let [dir (project-dir project)]
+    (boolean (and dir (some #(fs/directory? (fs/path dir %)) (spec-dirs project))))))
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string] [:sequential :string] :string :string] [:maybe :string]]}
+  canvas-landing-problem
+  "Why the commit whose changed `paths` and `message` are given is not the canvas-only landing of
+   drain `drain-id`'s claim, or nil when it is: it changes something, only under `spec-dirs`, and
+   its message names the drain — so the drain's record can cite it, and a reader of main can find
+   the drain from it."
+  [paths spec-dirs message drain-id]
+  (let [under? (fn [p] (some #(or (= p %) (str/starts-with? p (str % "/"))) spec-dirs))
+        beyond (remove under? paths)]
+    (cond
+      (empty? paths)                       "it changes nothing"
+      (seq beyond)                         (str "it changes more than the canvas: " (str/join ", " (take 5 beyond)))
+      (not (str/includes? message drain-id)) (str "its message does not name the drain " drain-id))))
+
+(defn- commit-facts
+  "`{:on-main? :paths :message}` of commit `id` in the project's repository."
+  [project id]
+  (let [dir (project-dir project)
+        jj? (jj-repo? dir)
+        run #(let [r (sh dir %)] (when (zero? (:exit r)) (:out r)))]
+    (if jj?
+      {:on-main? (not (str/blank? (run ["jj" "--ignore-working-copy" "log" "--no-graph" "-r"
+                                        (str id " & ::main@origin") "-T" "commit_id"])))
+       :paths    (vec (remove str/blank? (str/split-lines (str (run ["jj" "--ignore-working-copy" "diff" "-r" (str id) "--name-only"])))))
+       :message  (str (run ["jj" "--ignore-working-copy" "log" "--no-graph" "-r" (str id) "-T" "description"]))}
+      {:on-main? (some? (run ["git" "merge-base" "--is-ancestor" (str id) "origin/main"]))
+       :paths    (vec (remove str/blank? (str/split-lines (str (run ["git" "diff-tree" "--no-commit-id" "--name-only" "-r" (str id)])))))
+       :message  (str (run ["git" "log" "-1" "--format=%B" (str id)]))})))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :any]}
+  approve-claim!
+  "The person approving the drain's CLAIM — the generic(s) the :design entry at `:design` states —
+   as design, before any recipe (D6, D8). A project whose design nido holds folds the entry's delta
+   into the held design now. A canvas project's claim has landed on main as its own canvas-only
+   commit naming the drain, given as `:commit`, which is checked: on main, changing only the spec
+   dirs, its message naming the drain. Answers the :claim-approved seq."
+  [project drain-id {:keys [design commit]}]
+  (if (canvas-project? project)
+    (do
+      (when-not commit
+        (refuse! (str (name project) " declares its design in a canvas: the claim lands as its own canvas-only commit naming "
+                      drain-id ", which the approval names as :commit")
+                 :no-commit {:ws-id drain-id}))
+      (when-not (commit-held? project commit)
+        (refuse! (str (name project) " holds no commit " commit) :no-such-commit {:commit commit}))
+      (let [{:keys [on-main? paths message]} (commit-facts project commit)]
+        (when-not on-main?
+          (refuse! (str "Commit " commit " is not on main yet: the claim is approved once it has landed")
+                   :not-landed {:commit commit}))
+        (when-let [why (canvas-landing-problem paths (spec-dirs project) message drain-id)]
+          (refuse! (str "Commit " commit " is not the drain's claim landing: " why) :not-a-claim-landing {:commit commit}))
+        (drain/approve-claim! project drain-id {:design design :commit (str commit)})))
+    (do
+      (when commit
+        (refuse! (str (name project) " has no canvas: its claim is folded into the design nido holds, with no commit")
+                 :commit-without-canvas {:ws-id drain-id}))
+      (drain/approve-claim! project drain-id {:design design :held true}))))
+
 (declare close-as!)
 
 (defn ^{:malli/schema [:=> [:cat :map :project/id :workstream/id] :any]}

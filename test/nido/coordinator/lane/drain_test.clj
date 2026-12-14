@@ -10,6 +10,7 @@
    [nido.coordinator.lane.drain :as lane]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.drain :as drain]
+   [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.establish :as establish]
    [nido.test.units :as units]
    [nido.coordinator.record.workstream :as ws]
@@ -875,3 +876,46 @@
             (is (str/includes? b "- sites: a, b\n"))
             (is (str/includes? b "taken off this slice by the drain's coordinator, as residue: c")))))
       (finally (fs/delete-tree tmp)))))
+
+;; ── the drain's claim ───────────────────────────────────────────────────────
+
+(deftest a-canvas-claim-lands-as-its-own-canvas-only-commit-naming-the-drain
+  (is (nil? (lane/canvas-landing-problem ["canvas/claims/pure.clj"] ["canvas"] "State the purity claim\n\nDrain: ws-d" "ws-d")))
+  (is (re-find #"changes nothing" (lane/canvas-landing-problem [] ["canvas"] "Drain: ws-d" "ws-d")))
+  (is (re-find #"more than the canvas: src/app.clj"
+               (lane/canvas-landing-problem ["canvas/claims/pure.clj" "src/app.clj"] ["canvas"] "Drain: ws-d" "ws-d")))
+  (is (re-find #"does not name the drain ws-d" (lane/canvas-landing-problem ["canvas/x.clj"] ["canvas"] "a claim" "ws-d")))
+  (testing "a path merely starting like a spec dir is not under it"
+    (is (re-find #"more than the canvas" (lane/canvas-landing-problem ["canvas-old/x.clj"] ["canvas"] "ws-d" "ws-d")))))
+
+(defn- held-claim! [d]
+  (ws/append-entry! p d {:kind :intent}
+                    (pr-str {:format :intent :goal "Every renderer is pure." :done-when ["Every renderer is pure."]}))
+  (ws/append-entry! p d {:kind :design}
+                    (pr-str {:format :design :envisioned true :intent {:seq (count (:entries (ws/read-ws p d)))}
+                             :summary "Every renderer is pure." :scope ["app.render"]
+                             :serves {} :argue [] :establishes {"rule" [1]}
+                             :design {:elements {"rule" {:doc "The rule."}}
+                                      :generics {"pure" {:doc "Pure." :owner "rule" :select '[(plays ?r ?n)]}}}}))
+  (count (:entries (ws/read-ws p d))))
+
+(deftest a-claim-is-approved-by-where-the-project-declares-its-design
+  (with-tmp
+    (fn []
+      (let [checkout (str (fs/create-temp-dir {:prefix "nido-claim-checkout"}))]
+        (try
+          (with-redefs [project/list-projects (fn [] {"brian" {:directory checkout}})]
+            (let [d   (drain/start-drain! p {:established-by {:ws-id "ws-pattern"} :exit "every renderer pure"})
+                  dsn (held-claim! d)]
+              (testing "no canvas: a commit is refused, and the claim is folded into the held design"
+                (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no canvas" (lane/approve-claim! p d {:design dsn :commit "abcdef12"})))
+                (lane/approve-claim! p d {:design dsn})
+                (is (contains? (:generics (rf/read-design p)) "pure")))
+              (testing "with a canvas: the approval names the commit that landed it"
+                (fs/create-dirs (fs/path checkout "canvas"))
+                (is (thrown-with-msg? clojure.lang.ExceptionInfo #"lands as its own canvas-only commit naming"
+                      (lane/approve-claim! p d {:design dsn})))
+                (is (thrown-with-msg? clojure.lang.ExceptionInfo #"holds no commit"
+                      (lane/approve-claim! p d {:design dsn :commit "abcdef12"}))))))
+          (finally (fs/delete-tree checkout)))))))
+
