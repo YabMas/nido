@@ -595,7 +595,12 @@
               #(let [r (design/elements "p" wt)]
                  (is (= :undecidable (:status r)))
                  (is (= :timeout (:cause r)))
-                 (is (zero? (runs counter)) "nothing ran while every slot was held")))
+                 (is (zero? (runs counter)) "nothing ran while every slot was held")
+                 (let [[line :as lines] (design/readings)]
+                   (is (= 1 (count lines)) "a reading that never got its turn is logged all the same")
+                   (is (= {:verb "elements" :remembered false :timeout true :unrun :slot}
+                          (select-keys line [:verb :remembered :timeout :unrun])))
+                   (is (>= (:wait-ms line) 1000) "with how long it waited"))))
             (doseq [^java.nio.channels.FileChannel ch held] (.close ch))
             (is (= :listed (:status (design/elements "p" wt))) "a freed slot is taken")
             (is (= 1 (runs counter)))))
@@ -715,7 +720,7 @@
       (let [[r] (logged)]
         (is (= {:project "p" :verb "check" :fukan "abc" :src 1 :scope :whole :remembered false :exit 0
                 :phases {:build 5 :laws 7 :total 12} :queries 3 :rows 40 :held 2}
-               (dissoc r :at :ms :wait-ms))
+               (dissoc r :at :ms :wait-ms :admission-ms))
             "the project, the verb, which fukan, and what fukan's --stats said it cost")
         (is (nat-int? (:ms r))))
       (testing "a reading answered from memory is logged as one"
@@ -729,4 +734,22 @@
         (let [r (last (logged))]
           (is (= 0 (:exit r)))
           (is (nil? (:phases r)) "it said nothing of its cost")))
+      (finally (fs/delete-tree wt) (fs/delete-tree gate)))))
+
+(deftest a-logged-reading-says-how-long-its-job-waited-to-be-admitted
+  (let [wt   (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+        gate (fs/create-temp-dir)]
+    (try
+      (binding [design/*runner* (fn [_argv {:keys [on-start]}]
+                                  (Thread/sleep 300)
+                                  (when on-start (on-start {:enclosure "e"}))
+                                  {:exit 0 :out "{:violations []}" :err ""})]
+        (with-redefs-fn {#'project/get-project (constantly {:design {:cmd ["fukan"]}})
+                         #'design/fukan-revision (constantly pinned-fukan)
+                         #'design/gate-dir (constantly (fs/path gate "g"))}
+          #(do (is (= :satisfied (:status (design/check "p" wt))))
+               (let [[r] (design/readings)]
+                 (is (>= (:admission-ms r) 300) "the time before its Job started, apart from the slot wait")
+                 (is (>= (:ms r) (:admission-ms r)) "inside the call's whole wall clock")
+                 (is (nat-int? (:wait-ms r)))))))
       (finally (fs/delete-tree wt) (fs/delete-tree gate)))))

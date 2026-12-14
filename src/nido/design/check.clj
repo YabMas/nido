@@ -125,10 +125,11 @@
 (defn- run-check!
   "Run fukan `argv` in `dir` for at most `timeout-ms` through the job port: its {:exit :out :err},
    or `::timeout` once its budget ended it. A check that could not be started answers exit -1 with
-   why on :err."
-  [argv dir timeout-ms]
+   why on :err. `on-start`, when given, is called once its Job is admitted and runs."
+  [argv dir timeout-ms & [on-start]]
   (let [r (if-let [f *runner*]
-            (f (vec argv) {:dir (str dir) :timeout-ms timeout-ms :caps fukan-caps})
+            (f (vec argv) (cond-> {:dir (str dir) :timeout-ms timeout-ms :caps fukan-caps}
+                            on-start (assoc :on-start (fn [_] (on-start)))))
             {:not-started true :message "no job port is bound in this process: a fukan check runs only as a Job"})]
     (cond (:timed-out r)   ::timeout
           (:not-started r) {:exit -1 :out "" :err (str (:message r))}
@@ -138,11 +139,11 @@
   "Run one fukan verb over `worktree`, once its Job is admitted, or `::timeout`.
    The verb is appended to the configured `:cmd`, so a project that consumes fukan differently
    overrides one thing rather than two; it runs as a :fukan-check Job in a :job Enclosure capped
-   by `fukan-caps`."
-  [{:keys [cmd]} worktree verb flags timeout-ms]
+   by `fukan-caps`. `on-start`, when given, is called once its Job is admitted and runs."
+  [{:keys [cmd]} worktree verb flags timeout-ms & [on-start]]
   ;; The Job's admission is its memory gate: the program runs on that allocation and takes no
   ;; lease of its own inside it [nested-work-runs-on-its-allocation].
-  (run-check! (vec (fukan-argv cmd (str worktree) verb flags)) worktree timeout-ms))
+  (run-check! (vec (fukan-argv cmd (str worktree) verb flags)) worktree timeout-ms on-start))
 
 (defn- unrendered-message
   "Why a render that ran out of time did, and what to do about it.
@@ -625,19 +626,27 @@
 
 (defn- run-measured!
   "Run fukan verb `verb` as `run-fukan` does, with `--stats` asked for, and the record of what it
-   cost beside its answer: [done rec]. A fukan from before `--stats` refuses the flag, and is asked
-   again without it."
+   cost beside its answer: [done rec]. `:ms` is the call's whole wall clock, and `:admission-ms`
+   how much of it its Job waited to be admitted, when the job port said when it started. A fukan
+   from before `--stats` refuses the flag, and is asked again without it — that run's admission
+   counted too."
   [design worktree verb flags timeout-ms]
-  (let [stats (fs/create-temp-file {:prefix "nido-fukan-stats-" :suffix ".edn"})]
+  (let [stats (fs/create-temp-file {:prefix "nido-fukan-stats-" :suffix ".edn"})
+        admission (atom nil)
+        run!  (fn [flags]
+                (let [asked (System/currentTimeMillis)]
+                  (run-fukan design worktree verb flags timeout-ms
+                             #(swap! admission (fnil + 0) (- (System/currentTimeMillis) asked)))))]
     (try
       (let [t0   (System/currentTimeMillis)
-            done (run-fukan design worktree verb (into (vec flags) ["--stats" (str stats)]) timeout-ms)
+            done (run! (into (vec flags) ["--stats" (str stats)]))
             done (if (and (map? done) (= 2 (some-> (:exit done) long))
                           (str/includes? (str (:out done) (:err done)) "--stats"))
-                   (run-fukan design worktree verb flags timeout-ms)
+                   (run! flags)
                    done)
             ms   (- (System/currentTimeMillis) t0)]
         [done (merge {:remembered false :ms ms}
+                     (when-let [a @admission] {:admission-ms a})
                      (if (map? done) {:exit (:exit done)} {:timeout true})
                      (stats-of stats))])
       (finally (fs/delete-if-exists stats)))))
@@ -648,28 +657,34 @@
    reading already in flight, and in one of the host's `fukan-slots`. `timeout-ms` is the run's
    own budget and starts once it holds a slot; `::timeout` when it ran out, or when no turn came
    within `slot-wait-ms`. Every reading answered is recorded in the readings log
-   (`record-reading!`), a remembered one too."
+   (`record-reading!`) — a remembered one, and one that timed out waiting for its turn, too —
+   with `:wait-ms` the time it waited for the in-flight reading and a slot."
   ([design worktree verb flags timeout-ms]
    (run-reading design worktree verb flags timeout-ms (fukan-revision design worktree)))
   ([design worktree verb flags timeout-ms revision]
    (let [k        (reading-key design worktree verb flags revision)
-         deadline (+ (System/currentTimeMillis) slot-wait-ms)
+         t0       (System/currentTimeMillis)
+         deadline (+ t0 slot-wait-ms)
          slots    (for [i (range fukan-slots)] (fs/path (gate-dir) "slots" (str i ".lock")))
          log!     #(record-reading! design verb flags revision %)
+         unrun!   (fn [waiting-for]
+                    (log! {:remembered false :timeout true :unrun waiting-for
+                           :wait-ms (- (System/currentTimeMillis) t0)})
+                    ::timeout)
          run      (fn []
                     (if-let [r (some-> k remembered)]
                       (do (log! {:remembered true}) r)
-                      (let [t0   (System/currentTimeMillis)
-                            done (with-any-lock slots deadline
-                                   #(let [[done rec] (run-measured! design worktree verb flags timeout-ms)]
-                                      (log! (assoc rec :wait-ms (- (System/currentTimeMillis) t0 (:ms rec))))
+                      (let [done (with-any-lock slots deadline
+                                   #(let [waited (- (System/currentTimeMillis) t0)
+                                          [done rec] (run-measured! design worktree verb flags timeout-ms)]
+                                      (log! (assoc rec :wait-ms waited))
                                       done))]
-                          (if (map? done)
-                            (do (remember! k done) done)
-                            ::timeout))))]
+                        (cond (= ::busy done) (unrun! :slot)
+                              (map? done)     (do (remember! k done) done)
+                              :else           ::timeout))))]
      (if k
        (let [done (with-any-lock [(fs/path (gate-dir) "inflight" (str k ".lock"))] deadline run)]
-         (if (= ::busy done) ::timeout done))
+         (if (= ::busy done) (unrun! :inflight) done))
        (run)))))
 
 (defn ^{:malli/schema [:=> [:cat [:? [:maybe :int]]] [:vector :map]]}
