@@ -347,6 +347,7 @@
     (str "last checked " (ago at) " — "
          (cond (:census outcome)    "a new reading"
                (:unchanged outcome) "unchanged"
+               (:skipped outcome)   "nothing to read: the drain's claim is not approved"
                (:failed outcome)    (str "failed (" (name (:failed outcome)) ")"
                                          (when-let [x (:detail outcome)] (str ": " x)))
                :else                "no outcome"))))
@@ -357,6 +358,7 @@
     outcome  (str "your take " (ago at) ": "
                   (cond (:census outcome)    (str "a new reading, #" (:census outcome))
                         (:unchanged outcome) "unchanged"
+                        (:skipped outcome)   "nothing to read: the drain's claim is not approved"
                         :else                (str "failed (" (some-> (:failed outcome) name) ")"
                                                   (when-let [x (:detail outcome)] (str ": " x)))))))
 

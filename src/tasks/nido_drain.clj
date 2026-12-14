@@ -28,15 +28,17 @@
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   census-cmd*
   "Take the drain's census now — the take-census stage — and answer :census-taken for a reading,
-   appended or unchanged, or the failure's cause (:no-claim, :reading-failed,
-   :no-recipe; :no-workstream when nothing resolves)."
+   appended or unchanged, :no-claim for a drain whose claim is not approved — nothing to read — or
+   the failure's cause (:reading-failed, :no-recipe; :no-workstream when nothing resolves)."
   [opts]
   (let [[p id] (target opts)]
     (if-not id
       (do (println "census: no drain resolves here — pass :project <p> :drain <ws-id>") :no-workstream)
       (let [r (source-drain/take-census! p id envision/read-drain)]
         (println (str "census: " (pr-str r)))
-        (if (:failed r) (:failed r) :census-taken)))))
+        (cond (:failed r)  (:failed r)
+              (:skipped r) (:skipped r)
+              :else        :census-taken)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   census-cmd [& args]

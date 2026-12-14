@@ -134,6 +134,23 @@
         (is (m/validate sd/events (first @fired)))
         (is (empty? (drain/censuses (ws/read-ws p d))))))))
 
+(deftest a-drain-without-an-approved-claim-is-skipped-quietly
+  ;; [census-measured-by-nido]: :claim-owed already tells its coordinator; the census adds no signal
+  (with-tmp
+    (fn [_]
+      (let [d     (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+            read  (atom 0)
+            fired (atom [])]
+        (is (= {:skipped :no-claim} (sd/take-census! p d (fn [_ _] (swap! read inc) (census 1)))))
+        (is (zero? @read) "nothing is read")
+        (sd/poll-once! {:type :drain :project p} (partial swap! fired conj) (counting 1))
+        (is (empty? @fired) "no census-failed is fired")
+        (is (empty? (drain/censuses (ws/read-ws p d))) "and no census appended")
+        (is (= :claim-owed (drain/drain-position p (ws/read-ws p d))) "its position stays")
+        (testing "a reader answering :no-claim is skipped the same way"
+          (let [d2 (with-recipe)]
+            (is (= {:skipped :no-claim} (sd/take-census! p d2 (fn [_ _] {:failed :no-claim}))))))))))
+
 (deftest a-drain-without-a-recipe-fires-nothing
   (with-tmp
     (fn [_]

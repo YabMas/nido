@@ -5,8 +5,10 @@
    THE CENSUS IS THE DRAIN'S READING. The reader this source is registered with (`register!`'s
    `:read`) takes the fabric's liveness reading of the project's main for the drain's approved
    claim and answers it as record-drain's `census-of` — the claim's instances bound, due and exempt
-   — or a failure naming its cause: :no-claim (the drain's claim is not approved) or
-   :reading-failed (the reading did not complete). A failure appends no :census. No recipe's
+   — or a failure naming its cause, :reading-failed (the reading did not complete), which appends
+   no :census and is fired. A drain whose claim is not approved has nothing to read: it is skipped
+   quietly — no census, no failure — since its position, :claim-owed, already tells its coordinator
+   to establish one. No recipe's
    counter is run: the census is no longer a counter's.
 
    A reading is appended only when it differs from the drain's newest one under the same recipe,
@@ -60,16 +62,20 @@
    reads the same as the newest under that recipe (its :bound, :remaining, :due and :exempt) and
    no slice of the drain has landed since that one was taken (`landed-since?`). Answers {:census
    seq} for an appended reading, {:unchanged seq} for a repeated one, {:failed cause} for a failed
-   one, and {:failed :no-recipe} for a drain with none."
+   one, {:failed :no-recipe} for a drain with none, and {:skipped :no-claim} — read nothing, fire
+   nothing — for one whose claim is not approved."
   [project ws-id read]
   (let [w (ws/read-ws project ws-id)
         v (drain/version w)]
-    (if-not v
-      {:failed :no-recipe}
+    (cond
+      (nil? (drain/claim-approval w)) {:skipped :no-claim}
+      (nil? v)                        {:failed :no-recipe}
+      :else
       (let [reading (read project w)
             newest  (drain/newest-census w)
             same    [:bound :remaining :due :exempt]]
         (cond
+          (= :no-claim (:failed reading)) {:skipped :no-claim}
           (:failed reading) reading
           (and newest (= (select-keys newest same) (select-keys reading same))
                (not (landed-since? project w newest)))
@@ -233,7 +239,7 @@
    [:map [:kind [:= "census-failed"]] [:adapter [:= adapter]] [:id :string] [:project :string]
     ;; :counter-failed, :unreadable and :invalid are a counter's, from before claims: a fire queued
     ;; then is still read back as this variant
-    [:drain :string] [:cause [:enum :no-claim :reading-failed :counter-failed :unreadable :invalid]] [:detail :string]]])
+    [:drain :string] [:cause [:enum :reading-failed :counter-failed :unreadable :invalid]] [:detail :string]]])
 
 (defn ^{:malli/schema [:=> [:cat [:map [:read fn?]]] :any]}
   register!

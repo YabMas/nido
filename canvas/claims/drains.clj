@@ -43,7 +43,7 @@
   {:evidence "round" :owner record-drain :reads [record-drain] :kind "guarantee" :source "judged"})
 
 (Claim census-measured-by-nido
-  "source-drain reads the drain on the project's main through the reader it is registered with — the fabric's reading with the drain's approved claim over it, as census-of — and appends it as a :census citing the current recipe's seq; a reading that fails (:no-claim or :reading-failed) appends no :census, and source-drain fires that failure instead, naming the drain and its cause. A drain's progress is its newest :census; no recipe's counter is run."
+  "source-drain reads the drain on the project's main through the reader it is registered with — the fabric's reading with the drain's approved claim over it, as census-of — and appends it as a :census citing the current recipe's seq; a reading that fails (:reading-failed) appends no :census, and source-drain fires that failure instead, naming the drain and its cause; a drain whose claim is not approved is skipped quietly — no census, no failure fired — its :claim-owed position already owing the coordinator the claim. A drain's progress is its newest :census; no recipe's counter is run."
   {:evidence "round" :owner canvas.coordinator.source.drain/take-census! :reads [canvas.coordinator.source.drain/take-census!] :kind "guarantee" :source "judged"})
 
 (Claim drain-kinds-appended-only-stamped
