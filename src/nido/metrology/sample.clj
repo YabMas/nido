@@ -23,6 +23,7 @@
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
+   [nido.platform.admission :as admission]
    [nido.platform.core :as core]
    [nido.platform.enclosure :as enclosure]
    [nido.platform.launch :as launch]
@@ -38,6 +39,7 @@
    :host/load1                 {:layer :host :kind :gauge :uom "runnable tasks" :source "/proc/loadavg field 1"}
    :host/load5                 {:layer :host :kind :gauge :uom "runnable tasks" :source "/proc/loadavg field 2"}
    :host/load15                {:layer :host :kind :gauge :uom "runnable tasks" :source "/proc/loadavg field 3"}
+   :host/cpu-busy              {:layer :host :kind :gauge :uom "cores" :source "macOS: `iostat -c 2 -w 1` busy share × cores, its 1-minute decaying average — the reading the admission gate admits on (nido.platform.admission/measured-cpu-busy)"}
    :host/psi-cpu-some-us       {:layer :host :kind :counter :uom "µs" :source "/proc/pressure/cpu `some` total="}
    :host/psi-memory-some-us    {:layer :host :kind :counter :uom "µs" :source "/proc/pressure/memory `some` total="}
    :host/psi-memory-full-us    {:layer :host :kind :counter :uom "µs" :source "/proc/pressure/memory `full` total="}
@@ -311,14 +313,17 @@
 
 ;; ── macOS: host and launchd services ─────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat :string :string :string :string :int] [:vector :Point]]}
+(defn ^{:malli/schema [:=> [:cat :string :string :string :string :int [:? [:maybe :double]]] [:vector :Point]]}
   darwin-host-points
   "The host's points at `t` on macOS, where there is no /proc: load from `sysctl -n vm.loadavg`
    (`{ 1.0 2.0 3.0 }`), swap used from `sysctl -n vm.swapusage`, total memory from
    `sysctl -n hw.memsize`, and available memory from `vm_stat` — free, inactive and speculative
-   pages times its page size, the pages the kernel hands out without paging anything out. A figure
-   its output does not hold yields no point."
-  [loadavg-out swap-out memsize-out vmstat-out t]
+   pages times its page size, the pages the kernel hands out without paging anything out; and
+   `cpu-busy`, the cores busy as the admission gate measured them, when given. A figure its output
+   does not hold yields no point."
+  ([loadavg-out swap-out memsize-out vmstat-out t]
+   (darwin-host-points loadavg-out swap-out memsize-out vmstat-out t nil))
+  ([loadavg-out swap-out memsize-out vmstat-out t cpu-busy]
   (let [[l1 l5 l15] (map ->num (re-seq #"\d+(?:\.\d+)?" (str loadavg-out)))
         swap (some->> (re-find #"used = ([\d.]+)M" (str swap-out)) second parse-double)
         total (some-> (str/trim (str memsize-out)) parse-long)
@@ -330,7 +335,8 @@
     (vec (keep (fn [[m v]] (when v (point "host" m t v)))
                [[:host/load1 l1] [:host/load5 l5] [:host/load15 l15]
                 [:host/swap-used-bytes (some-> swap (* 1024 1024) long)]
-                [:host/mem-total-bytes total] [:host/mem-available-bytes avail]]))))
+                [:host/mem-total-bytes total] [:host/mem-available-bytes avail]
+                [:host/cpu-busy cpu-busy]])))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:map-of :string :int]]}
   launchd-services
@@ -1347,7 +1353,12 @@
                       ps (when (seq svcs)
                            (call "ps" (into ["/bin/ps" "-o" "pid=,rss=,%cpu=" "-p"]
                                             [(str/join "," (vals svcs))])))]
-                  [(darwin-host-points (str la) (str sw) (str ms) (str vm) t) svcs
+                  [(darwin-host-points (str la) (str sw) (str ms) (str vm) t
+                                       ;; what the processors measured, as the admission gate
+                                       ;; reads it: macOS's load average counts more than
+                                       ;; CPU-runnable work
+                                       (admission/measured-cpu-busy (.availableProcessors (Runtime/getRuntime))))
+                   svcs
                    (service-points svcs (str ps) t)]))]
           {:kind :fast :at t :covered (-> (set (keys units)) (into (keys encs)) (into (keys svcs)))
            :points (-> (host-points proc-root cgroup-root df t)

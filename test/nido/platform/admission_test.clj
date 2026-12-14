@@ -6,7 +6,8 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
-   [nido.platform.admission :as admission]))
+   [nido.platform.admission :as admission]
+   [nido.platform.launch :as launch]))
 
 (def ^:private GiB (* 1024 1024 1024))
 (def ^:private headroom @#'admission/headroom-bytes)
@@ -779,3 +780,59 @@
     (is (= [250] (mapv :cpu (:leases (admission/status)))))
     (is (= 250 (:cpu (last (admission/admissions (- t0 1000) (+ (System/currentTimeMillis) 1000))))))
     (admission/release! l)))
+
+(def ^:private iostat-out
+  (str "              disk0       cpu    load average\n"
+       "    KB/t  tps  MB/s  us sy id   1m   5m   15m\n"
+       "    7.10  811  5.62   9  5 87  12.13 15.02 25.84\n"
+       "    6.86    7  0.05  13 15 71  12.13 15.02 25.84\n"))
+
+(deftest macos-cpu-busy-is-read-off-iostats-second-sample
+  (is (= (* 29 14) (admission/darwin-cpu-busy iostat-out 14))
+      "100 less the idle share of the second sample, of every core — never the load average beside it")
+  (is (nil? (admission/darwin-cpu-busy "" 14)))
+  (is (nil? (admission/darwin-cpu-busy "garbage\n" 14)))
+  (is (nil? (admission/darwin-cpu-busy "  1 2 3 4 5 x 7 8 9\n" 14))))
+
+(def ^:private mac? (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac"))
+
+(defn- stub-sh
+  "A launch/sh! answering iostat with `idle`'s idle share and sysctl with a 48 GiB host whose load
+   average reads 25, counting the iostat calls in `calls`."
+  [idle calls]
+  (fn [_ cmd & _]
+    (if (str/ends-with? cmd "iostat")
+      (do (swap! calls inc) {:exit 0 :out (str "x\n 1 2 3 10 10 " @idle " 5 5 5\n")})
+      {:exit 0 :out (str (* 48 GiB) "\n87\n1\n{ 25.00 20.00 15.00 }\n")})))
+
+(deftest macos-cpu-busy-is-shared-and-averaged-over-a-minute
+  (when mac?
+    (let [calls (atom 0)
+          idle  (atom 71)
+          f     #(fs/path @root "cpu-busy.reading")]
+      (with-redefs [launch/sh! (stub-sh idle calls)]
+        (is (= (* 0.29 14) (admission/measured-cpu-busy 14)) "the first measurement is the reading")
+        (reset! idle 0)
+        (is (= (* 0.29 14) (admission/measured-cpu-busy 14)) "a fresh reading answers without measuring")
+        (is (= 1 @calls))
+        (spit (str (f)) (pr-str {:at (- (System/currentTimeMillis) 59000) :cores (* 0.29 14) :last (* 0.29 14)}))
+        (let [r (admission/measured-cpu-busy 14)]
+          (is (= 2 @calls) "a stale reading is measured again")
+          (is (< (* 0.29 14) r 14.0) "a busy second moves the minute average, and does not take it over"))
+        (#'admission/read-records)
+        (is (fs/exists? (f)) "the gate does not take the shared reading for a dead record")))))
+
+(deftest on-macos-the-gate-reads-the-measured-cpu-not-the-load-average
+  (when mac?
+    ;; the suite's gate may declare a reading of its own; this test is about the host's
+    (with-redefs [launch/sh! (stub-sh (atom 71) (atom 0))
+                  admission/declared-reading (constantly nil)]
+      (is (= (* 0.29 14) (:load (real-read-host)))
+          "4 cores busy, though the load average reads 25"))
+    (fs/delete-if-exists (fs/path @root "cpu-busy.reading"))
+    (with-redefs [admission/declared-reading (constantly nil)
+                  launch/sh! (fn [_ cmd & _]
+                               (if (str/ends-with? cmd "iostat")
+                                 {:exit 1 :out ""}
+                                 {:exit 0 :out (str (* 48 GiB) "\n87\n1\n{ 25.00 20.00 15.00 }\n")}))]
+      (is (= 25.0 (:load (real-read-host))) "iostat answering nothing, the load average is read instead"))))

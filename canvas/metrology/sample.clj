@@ -62,10 +62,10 @@
     {:signature [:=> [:catn [:samples [:map-of :string :map]] [:t :int]] [:vector Point]]})
   (Operation darwin-host-points
     "The host's points on a host with no /proc (macOS): load, swap used, total memory and the memory
-     handed out without paging, from captured sysctl and vm_stat outputs. A figure an output lacks
-     yields no point."
+     handed out without paging, from captured sysctl and vm_stat outputs, and the cores busy as the
+     admission gate measured them, when given. A figure an output lacks yields no point."
     {:signature [:=> [:catn [:loadavg-out :string] [:swap-out :string] [:memsize-out :string]
-                      [:vmstat-out :string] [:t :int]]
+                      [:vmstat-out :string] [:t :int] [:cpu-busy [:? [:maybe :double]]]]
                  [:vector Point]]})
   (Operation launchd-services
     "nido's running launchd services, from a captured launchctl list, as {label pid}."

@@ -16,7 +16,9 @@
    system (`cpu-capacity`), and a request larger than it is clamped to it, so every request can
    fit. What a live lease still reserves is its CPU less what the leases nested in it draw from it
    (`cpu-owed`). A start not nested in a live lease is admitted while the larger of what the
-   leases reserve and the 1-minute load average, plus its request, fits the capacity — the
+   leases reserve and the CPU busy — the 1-minute load average, or on macOS, whose load average
+   counts more than CPU-runnable work, the minute average of what its processors measured
+   (`measured-cpu-busy`) — plus its request, fits the capacity — the
    reservations cover the load average's lag behind starts just admitted, the load covers CPU used
    outside every lease — or whatever either reads while no lease reserves CPU, so the gate always
    admits one. A start nested in a live lease draws on its parent's unspent CPU first; what it
@@ -239,6 +241,68 @@
   []
   (io/file (root-for (System/getenv root-env))))
 
+(defn ^{:malli/schema [:=> [:cat :string :int] [:maybe :int]]}
+  darwin-cpu-busy
+  "The centicores busy on a host of `cores`, from what `iostat -c 2 -w 1` prints: its last line,
+   the second sample, covers the one second between them, and its `us sy id` columns sit just
+   before the three load averages that end it — busy is 100 less `id`, of every core. Nil where
+   the last line holds no such columns."
+  [text cores]
+  (let [cols (some-> (last (remove str/blank? (str/split-lines (str text)))) str/trim (str/split #"\s+"))
+        idle (when (>= (count cols) 6) (parse-long (nth cols (- (count cols) 4))))]
+    (when (and idle (<= 0 idle 100) (pos-int? cores))
+      (* (- 100 idle) cores))))
+
+(def ^:private cpu-busy-fresh-ms
+  "How long a measured CPU reading answers every process on the host before one measures again:
+   a measurement costs its taker a second, and a waiting start reads once a second."
+  5000)
+
+(def ^:private cpu-busy-window-ms
+  "The span the CPU reading averages over, as the 1-minute load average does: each measurement
+   moves it by 1 − e^(−Δt/60s), so one busy second moves it little and a busy minute fully."
+  60000)
+
+(defn- cpu-busy-file
+  "Where the shared CPU reading is kept: in the gate's directory, under a name that is no `.edn` —
+   every `.edn` there is a record, and `read-records` removes one it does not know as dead."
+  []
+  (file (*root*) "cpu-busy.reading"))
+
+(defn ^{:malli/schema [:=> [:cat :int] [:maybe :double]]}
+  measured-cpu-busy
+  "The CPU busy on this macOS host of `cores`, in cores, averaged over about a minute: what
+   `iostat` measured over its last second (`darwin-cpu-busy`) folded into the reading every
+   process on the host shares, in the gate's directory — kept `cpu-busy-fresh-ms`, so a burst of
+   starts measures once. Nil off macOS, or where iostat answers nothing; the caller then reads the
+   load average instead.
+
+   The gate admits on this rather than macOS's load average because that average counts more than
+   CPU-runnable work: on 2026-12-14 it read 12-19 on a 14-core host whose nido processes used 4-5
+   cores, and held every fukan reading 200-260s waiting for it to fall below 10."
+  [cores]
+  (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
+    (try
+      (let [f      (cpu-busy-file)
+            now    (System/currentTimeMillis)
+            before (try (let [r (edn/read-string (slurp f))] (when (and (map? r) (number? (:cores r))) r))
+                        (catch Exception _ nil))]
+        (if (and before (< (- now (long (:at before))) cpu-busy-fresh-ms))
+          (double (:cores before))
+          (let [{:keys [exit out]} (launch/sh! {:timeout-ms 10000} "/usr/sbin/iostat" "-c" "2" "-w" "1")
+                sample (when (zero? exit) (some-> (darwin-cpu-busy out cores) (/ 100.0)))]
+            (when sample
+              (let [dt  (if before (- now (long (:at before))) cpu-busy-window-ms)
+                    w   (- 1.0 (Math/exp (- (/ (double dt) cpu-busy-window-ms))))
+                    avg (if before (+ (* w sample) (* (- 1.0 w) (double (:cores before)))) sample)
+                    tmp (file (*root*) (str "cpu-busy.reading.tmp" (System/nanoTime)))]
+                (.mkdirs (io/file (str (*root*))))
+                (spit tmp (pr-str {:at now :cores avg :last sample}))
+                (Files/move (.toPath tmp) (.toPath f)
+                            (into-array CopyOption [StandardCopyOption/REPLACE_EXISTING StandardCopyOption/ATOMIC_MOVE]))
+                avg)))))
+      (catch Exception _ nil))))
+
 (defn- canonical [f] (.getCanonicalPath (io/file (str f))))
 
 (defn- host-gate?
@@ -270,7 +334,8 @@
   "One reading: `{:available-bytes :pressure :processes :load :cores}` — each but `:cores` nil
    where the host will not give it. `:processes` is `[{:pid :ppid :rss-bytes}]`, read from /proc
    and so nil on macOS: there no lease is netted off what it covers, and each owes its whole cost
-   while it lives. `:load` is the 1-minute load average, in runnable threads. A gate of its own
+   while it lives. `:load` is the CPU busy, in cores: the 1-minute load average where /proc gives
+   it, the measured minute average on macOS (`measured-cpu-busy`). A gate of its own
    may declare its reading instead (`declared-reading`)."
   []
   (or (declared-reading (str (*root*)) (System/getenv reading-env))
@@ -279,7 +344,9 @@
         {:available-bytes (or (get-in h [:memory :available-bytes]) (:available-bytes d))
          :pressure        (or (read-pressure) (:pressure d))
          :processes       (:processes h)
-         :load            (or (get-in h [:load :one]) (:load d))
+         ;; CPU busy, in cores: /proc's load average where there is one; on macOS what the
+         ;; processors measured (`measured-cpu-busy`), its load average only if that failed
+         :load            (or (get-in h [:load :one]) (measured-cpu-busy (:cores h)) (:load d))
          :cores           (:cores h)})))
 
 ;; ---------------------------------------------------------------------------
@@ -1061,7 +1128,8 @@
 (defn ^{:malli/schema [:=> [:cat] :GateStatus]}
   status
   "The gate now: measured, carrying every reading, or unmeasured, naming the readings it could not
-   take; its CPU — :capacity, :load (the 1-minute load in centicores, nil unread) and :reserved,
+   take; its CPU — :capacity, :load (the CPU busy in centicores as the gate reads it — the
+   1-minute load, or on macOS the measured minute average — nil unread) and :reserved,
    what the live leases reserve (`cpu-owed`), all in centicores; with every live lease and every
    waiter, the waiters in the order they will be admitted."
   []

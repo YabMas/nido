@@ -117,6 +117,17 @@
     {:signature [:=> [:catn [:text :string]]
                  [:map [:available-bytes [:maybe :int]] [:pressure [:maybe :double]]
                   [:load [:maybe :double]]]]})
+  (Operation darwin-cpu-busy
+    "The centicores busy on a host of `cores`, from the output of `iostat -c 2 -w 1`: 100 less the
+     idle share of its second sample, the one second between them, of every core. Nil where that
+     line holds no such columns."
+    {:signature [:=> [:catn [:text :string] [:cores :int]] [:maybe :int]]})
+  (Operation measured-cpu-busy
+    "The CPU busy on this macOS host, in cores, averaged over about a minute: each measurement folded
+     into one reading every process on the host shares, kept a few seconds so a burst of starts
+     measures once. What the gate reads as busy on macOS, whose load average counts more than
+     CPU-runnable work. Nil off macOS or where the measurement fails."
+    {:signature [:=> [:catn [:cores :int]] [:maybe :double]]})
   (Operation admit!
     "Wait until a start of `kind` is admitted, then return its lease; a kind with no measured
      cost is refused at once, unless the start is the cost bench's first measurement of it."

@@ -183,7 +183,9 @@
 
 (deftest every-catalogued-metric-states-its-source-and-is-read-here
   (let [cat (sut/metric-catalog)
-        read (set (map :metric (concat host units enclosures jvms pg dirs agents)))
+        read (set (map :metric (concat host units enclosures jvms pg dirs agents
+                                       ;; macOS's own host figures, which /proc has no file for
+                                       (sut/darwin-host-points "" "" "" "" 7 4.5))))
         labelled (set (keep #(when (:label %) (:metric %)) (concat host units jvms pg dirs agents)))]
     (doseq [[m e] cat]
       (is (#{:host :unit :jvm :pg :dir :agent} (:layer e)) (str m " has a layer"))
@@ -1105,7 +1107,9 @@
             :host/mem-available-bytes (* 16384 (+ 289756 1104588 37936))}
            by))
     (testing "a figure its output lacks yields no point, never a zero"
-      (is (empty? (sut/darwin-host-points "" "" "" "" 7))))))
+      (is (empty? (sut/darwin-host-points "" "" "" "" 7)))
+      (is (= [{:unit "host" :metric :host/cpu-busy :t 7 :v 4.5}] (sut/darwin-host-points "" "" "" "" 7 4.5))
+          "the cores busy as the gate measured them, when given"))))
 
 (deftest a-launchd-services-figures-are-recorded-under-its-label
   (let [svcs (sut/launchd-services (str "PID\tStatus\tLabel\n"
