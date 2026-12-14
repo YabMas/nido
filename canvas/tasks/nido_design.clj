@@ -12,7 +12,8 @@
 
 (Module nido-design
   "`bb nido:design:check` — does this worktree's code stand up the project's declared design?
-   `bb nido:design:diff` — what does this branch change about the declaration it stands up?"
+   `bb nido:design:diff` — what does this branch change about the declaration it stands up?
+   `bb nido:design:readings` — what did the heavy fukan readings cost on this machine?"
   (Operation coords
     "[project worktree] for `cwd`: a nido session's if cwd is inside one, otherwise the project's"
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
@@ -28,4 +29,14 @@
      :delegates [coords jj/materialize-spec-dirs!]})
   (Operation diff-cmd
     "bb entry point for the diff."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]}))
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
+  (Operation readings-summary
+    "The readings log as a row per project, verb, scope and fukan commit — how many ran, how many a
+     remembered reading answered, the median and p95 wall clock, the median build, work and
+     outside-fukan time — and a call-out for each whose newest fukan is markedly slower than the
+     fukan before it."
+    {:signature [:=> [:catn [:readings [:vector :map]]] :map]})
+  (Operation readings-cmd
+    "bb entry point: print the summary of the last `:days`. A reading, not a gate: exits 0."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [readings-summary]}))

@@ -444,6 +444,11 @@
    :doc "Show what this branch changes about the project's declared design, rendered by fukan at both ends. A reading, not a gate: exits 0 whatever it finds. [:from main] [:cwd <dir>] [:scope <selection>]"
    :task (apply nido-design/diff-cmd *command-line-args*)}
 
+  nido:design:readings
+  {:requires ([tasks.nido-design :as nido-design])
+   :doc "What the heavy fukan readings (check, elements, domain, liveness) cost on this machine, per project, verb, scope and fukan commit, and which got slower when the pin moved. A reading, not a gate. [:days 7]"
+   :task (apply nido-design/readings-cmd *command-line-args*)}
+
   nido:desk
   {:requires ([tasks.nido-desk :as nido-desk])
    :doc "Run the desk on the person's machine: hold an ssh connection to nido's host, perform the terminal tabs, URLs and notifications it asks for here, and forward its dashboard. :host <ssh-host> [:remote-dir ~/Code/nido] [:remote-home <NIDO_HOME>] [:dashboard-port 8800] [:local-port <port, default the dashboard's>]"

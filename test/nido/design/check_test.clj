@@ -692,3 +692,41 @@
           (is (= :undecidable (:status r)))
           (is (str/includes? (:error r) "no src"))))
       (finally (fs/delete-tree wt)))))
+
+(defn- stating
+  "A `:cmd` that prints `out`, exits 0, and writes fukan's `--stats` to the file the flag names."
+  [out]
+  ["sh" "-c" (str "while [ $# -gt 0 ]; do if [ \"$1\" = --stats ]; then "
+                  "echo '{:phases {:build 5 :laws 7 :total 12} :queries {:count 3 :rows 40} :held [{} {}]}' > \"$2\"; fi; shift; done\n"
+                  "cat <<'EOF'\n" out "\nEOF\nexit 0")
+   "fukan"])
+
+(deftest every-heavy-reading-is-logged-with-what-it-cost
+  (let [wt    (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+        gate  (fs/create-temp-dir)
+        check (fn [cmd]
+                (with-redefs-fn {#'project/get-project (constantly {:design {:cmd cmd}})
+                                 #'design/fukan-revision (constantly pinned-fukan)
+                                 #'design/gate-dir (constantly (fs/path gate "g"))}
+                  #(design/check "p" wt)))
+        logged #(with-redefs-fn {#'design/gate-dir (constantly (fs/path gate "g"))} design/readings)]
+    (try
+      (is (= :satisfied (:status (check (stating "{:violations []}")))))
+      (let [[r] (logged)]
+        (is (= {:project "p" :verb "check" :fukan "abc" :src 1 :scope :whole :remembered false :exit 0
+                :phases {:build 5 :laws 7 :total 12} :queries 3 :rows 40 :held 2}
+               (dissoc r :at :ms :wait-ms))
+            "the project, the verb, which fukan, and what fukan's --stats said it cost")
+        (is (nat-int? (:ms r))))
+      (testing "a reading answered from memory is logged as one"
+        (check (stating "{:violations []}"))
+        (is (= [false true] (map :remembered (logged)))))
+      (testing "a fukan from before --stats is asked again without it, and still logged"
+        (fs/delete-tree (fs/path gate "g" "cache"))
+        (is (= :satisfied (:status (check ["sh" "-c" (str "case \" $* \" in *' --stats '*) echo 'unknown flag --stats' >&2; exit 2;; esac\n"
+                                                           "echo '{:violations []}'")
+                                           "fukan"]))))
+        (let [r (last (logged))]
+          (is (= 0 (:exit r)))
+          (is (nil? (:phases r)) "it said nothing of its cost")))
+      (finally (fs/delete-tree wt) (fs/delete-tree gate)))))

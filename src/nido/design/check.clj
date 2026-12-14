@@ -64,7 +64,8 @@
 (defn- config-of
   "The design configuration `project-name`'s registry entry lays over the defaults."
   [project-name]
-  (merge default-design (:design (project/get-project (name project-name)))))
+  (assoc (merge default-design (:design (project/get-project (name project-name))))
+         :project (name project-name)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] [:vector :string]]}
   spec-dirs
@@ -567,22 +568,102 @@
             (fs/delete-if-exists f))))
       (catch Exception _ nil))))
 
+(def ^:private readings-keep-ms
+  "How long the readings log keeps a day: long enough to compare one fukan pin with the next."
+  (* 120 24 3600 1000))
+
+(defn- readings-dir [] (fs/path (gate-dir) "readings"))
+
+(defn- day-of [ms] (str (.toLocalDate (.atZone (java.time.Instant/ofEpochMilli ms) (java.time.ZoneOffset/UTC)))))
+
+(defn- flag-values
+  "Every value `flags` gives flag `f`, comma lists split."
+  [flags f]
+  (->> (partition 2 1 flags) (filter #(= f (first %))) (mapcat #(str/split (second %) #","))))
+
+(defn- record-reading!
+  "Append what one heavy reading cost to the machine's readings log, one EDN map per line in a
+   file per UTC day: when, the project and verb, which fukan answered, how many code paths it was
+   given and whether they were the design's code root (`:scope` `:whole`) or anything else
+   (`:part`), whether a remembered reading answered it, and — for one fukan ran — its exit, its wall
+   clock and the phases, queries and held relations its `--stats` said. Never throws: a log that
+   could not be written loses a line, never a reading."
+  [design verb flags revision rec]
+  (try
+    (let [now  (System/currentTimeMillis)
+          dir  (readings-dir)
+          src  (vec (flag-values flags "--src"))
+          ;; whole when fukan was given the design's code root (or no code at all), part when it
+          ;; was given anything else — a change's files, however few
+          line (cond-> (merge {:at now :project (:project design) :verb verb
+                               :fukan (:commit revision) :src (count src)
+                               :scope (if (or (empty? src) (= src [(:src design)])) :whole :part)}
+                              rec)
+                 (:edited revision) (assoc :fukan-edited true))]
+      (fs/create-dirs dir)
+      (java.nio.file.Files/write (fs/path dir (str (day-of now) ".edn"))
+                                 (.getBytes (str (pr-str line) "\n") "UTF-8")
+                                 ^"[Ljava.nio.file.OpenOption;"
+                                 (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/APPEND]))
+      (let [oldest (day-of (- now readings-keep-ms))]
+        (doseq [f (fs/list-dir dir)
+                :when (neg? (compare (fs/file-name f) oldest))]
+          (fs/delete-if-exists f))))
+    (catch Exception _ nil)))
+
+(defn- stats-of
+  "What a run's `--stats` file says, cut to what the readings log keeps; nil when it says nothing."
+  [f]
+  (try
+    (let [st (edn/read-string (slurp (fs/file f)))]
+      (when (map? st)
+        (cond-> {}
+          (:phases st)  (assoc :phases (:phases st))
+          (:queries st) (assoc :queries (get-in st [:queries :count]) :rows (get-in st [:queries :rows]))
+          (:held st)    (assoc :held (count (:held st))))))
+    (catch Exception _ nil)))
+
+(defn- run-measured!
+  "Run fukan verb `verb` as `run-fukan` does, with `--stats` asked for, and the record of what it
+   cost beside its answer: [done rec]. A fukan from before `--stats` refuses the flag, and is asked
+   again without it."
+  [design worktree verb flags timeout-ms]
+  (let [stats (fs/create-temp-file {:prefix "nido-fukan-stats-" :suffix ".edn"})]
+    (try
+      (let [t0   (System/currentTimeMillis)
+            done (run-fukan design worktree verb (into (vec flags) ["--stats" (str stats)]) timeout-ms)
+            done (if (and (map? done) (= 2 (some-> (:exit done) long))
+                          (str/includes? (str (:out done) (:err done)) "--stats"))
+                   (run-fukan design worktree verb flags timeout-ms)
+                   done)
+            ms   (- (System/currentTimeMillis) t0)]
+        [done (merge {:remembered false :ms ms}
+                     (if (map? done) {:exit (:exit done)} {:timeout true})
+                     (stats-of stats))])
+      (finally (fs/delete-if-exists stats)))))
+
 (defn- run-reading
   "Run heavy fukan verb `verb` (`check`, `elements`) over `worktree` as `run-fukan` does, but
    answered from a remembered reading of the same inputs when there is one, behind an identical
    reading already in flight, and in one of the host's `fukan-slots`. `timeout-ms` is the run's
    own budget and starts once it holds a slot; `::timeout` when it ran out, or when no turn came
-   within `slot-wait-ms`."
+   within `slot-wait-ms`. Every reading answered is recorded in the readings log
+   (`record-reading!`), a remembered one too."
   ([design worktree verb flags timeout-ms]
    (run-reading design worktree verb flags timeout-ms (fukan-revision design worktree)))
   ([design worktree verb flags timeout-ms revision]
    (let [k        (reading-key design worktree verb flags revision)
          deadline (+ (System/currentTimeMillis) slot-wait-ms)
          slots    (for [i (range fukan-slots)] (fs/path (gate-dir) "slots" (str i ".lock")))
+         log!     #(record-reading! design verb flags revision %)
          run      (fn []
-                    (or (some-> k remembered)
-                        (let [done (with-any-lock slots deadline
-                                     #(run-fukan design worktree verb flags timeout-ms))]
+                    (if-let [r (some-> k remembered)]
+                      (do (log! {:remembered true}) r)
+                      (let [t0   (System/currentTimeMillis)
+                            done (with-any-lock slots deadline
+                                   #(let [[done rec] (run-measured! design worktree verb flags timeout-ms)]
+                                      (log! (assoc rec :wait-ms (- (System/currentTimeMillis) t0 (:ms rec))))
+                                      done))]
                           (if (map? done)
                             (do (remember! k done) done)
                             ::timeout))))]
@@ -590,6 +671,24 @@
        (let [done (with-any-lock [(fs/path (gate-dir) "inflight" (str k ".lock"))] deadline run)]
          (if (= ::busy done) ::timeout done))
        (run)))))
+
+(defn ^{:malli/schema [:=> [:cat [:? [:maybe :int]]] [:vector :map]]}
+  readings
+  "The heavy readings this machine ran in the last `days` (7 by default), oldest first, as
+   `record-reading!` logged them. A line that does not read is skipped."
+  ([] (readings 7))
+  ([days]
+   (let [days   (or days 7)
+         oldest (day-of (- (System/currentTimeMillis) (* days 24 3600 1000)))
+         dir    (readings-dir)]
+     (if-not (fs/directory? dir)
+       []
+       (->> (fs/list-dir dir)
+            (filter #(not (neg? (compare (fs/file-name %) oldest))))
+            (sort-by fs/file-name)
+            (mapcat #(str/split-lines (slurp (fs/file %))))
+            (keep #(try (let [m (edn/read-string %)] (when (map? m) m)) (catch Exception _ nil)))
+            vec)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :string [:? [:maybe :DesignConfig]]] :CheckResult]}
   check

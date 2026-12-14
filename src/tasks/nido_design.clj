@@ -155,3 +155,95 @@
   [& args]
   (let [code (apply diff args)]
     (when-not (zero? code) (System/exit code))))
+
+;; ── readings: what the heavy fukan readings cost on this machine ─────────────────────────────
+
+(defn- p
+  "The `q` quantile of `xs` by nearest rank, or nil for none."
+  [xs q]
+  (when (seq xs)
+    (let [v (vec (sort xs))]
+      (nth v (max 0 (dec (long (Math/ceil (* q (count v))))))))))
+
+(defn- scope-of
+  "Whether a reading was over the design's code root or a part of it, as the log recorded it."
+  [r]
+  (:scope r :whole))
+
+(defn- fukan-of [r] (some-> (:fukan r) (subs 0 (min 12 (count (:fukan r))))))
+
+(def ^:private slower-by
+  "How much slower a fukan's median reading must be than the fukan before it to be called out."
+  1.25)
+
+(def ^:private enough
+  "How many readings a fukan must have answered for its median to be compared."
+  3)
+
+(defn ^{:malli/schema [:=> [:cat [:vector :map]] :map]}
+  readings-summary
+  "The readings log as rows and call-outs. A row per project, verb, scope (`:whole` when fukan was
+   given the design's code root, `:part` when it was given anything else) and fukan commit: how many
+   readings ran and how many a remembered one answered, the median and p95 wall clock of those
+   that ran, the median build and work phase (`laws` for check, `reading` for liveness), the
+   median time spent outside fukan's own phases (admission, JVM start) and the query count. A call-out names every project, verb and scope whose newest fukan, with at least
+   `enough` readings, has a median `slower-by` the fukan before it with as many."
+  [rs]
+  (let [groups (group-by (juxt :project :verb scope-of) rs)
+        row    (fn [[project verb scope] fukan xs]
+                 (let [ran (remove :remembered xs)
+                       ph  #(keep (fn [r] (get-in r [:phases %])) ran)]
+                   {:project project :verb verb :scope scope :fukan fukan
+                    :first (reduce min (map :at xs))
+                    :n (count xs) :remembered (count (filter :remembered xs))
+                    :p50 (p (keep :ms ran) 0.5) :p95 (p (keep :ms ran) 0.95)
+                    :build (p (ph :build) 0.5)
+                    :work (p (concat (ph :laws) (ph :reading)) 0.5)
+                    :queries (p (keep :queries ran) 0.5)
+                    ;; what the run cost beyond fukan's own phases: the Job's admission, the
+                    ;; JVM's start, the classpath
+                    :outside (p (keep #(when-let [t (get-in % [:phases :total])] (- (:ms %) t)) ran) 0.5)
+                    :timeouts (count (filter :timeout ran))
+                    :ran (count ran)}))
+        rows   (vec (for [[k xs] (sort-by key groups)
+                          [fukan ys] (sort-by (fn [[_ ys]] (reduce min (map :at ys))) (group-by fukan-of xs))]
+                      (row k fukan ys)))
+        ;; the NEWEST fukan, never the newest with enough readings: a pin moved since is what
+        ;; the reader is asking about, and until it has enough there is nothing to say yet
+        sampled? #(and (>= (:ran %) enough) (:p50 %))
+        slower (vec (for [[_ rs*] (group-by (juxt :project :verb :scope) rows)
+                          :let [now (last rs*)
+                                was (last (filter sampled? (butlast rs*)))]
+                          :when (and was (sampled? now) (> (:p50 now) (* slower-by (:p50 was))))]
+                      {:project (:project now) :verb (:verb now) :scope (:scope now)
+                       :was (:fukan was) :was-p50 (:p50 was) :now (:fukan now) :now-p50 (:p50 now)}))]
+    {:rows rows :slower slower}))
+
+(defn- secs [ms] (if ms (format "%.1fs" (/ ms 1000.0)) "-"))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  readings-cmd
+  "bb entry point: what the heavy fukan readings — check, elements, domain, liveness — cost on this
+   machine over the last `:days` (7), per project, verb, scope and fukan commit, and which got
+   slower when the pin moved. A reading, not a gate: exits 0."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)
+        days     (some-> (:days opts) str parse-long)
+        rs       (design/readings (or days 7))
+        {:keys [rows slower]} (readings-summary rs)]
+    (println (str "fukan readings · last " (or days 7) " days · " (count rs) " readings, "
+                  (count (filter :remembered rs)) " answered from a remembered one"))
+    (when (seq rows)
+      (println)
+      (println (format "%-8s %-9s %-6s %-13s %4s %4s %8s %8s %8s %8s %8s %8s %4s"
+                       "project" "verb" "scope" "fukan" "n" "mem" "p50" "p95" "build" "work" "outside" "queries" "t/o"))
+      (doseq [{:keys [project verb scope fukan n remembered p50 p95 build work outside queries timeouts]} rows]
+        (println (format "%-8s %-9s %-6s %-13s %4d %4d %8s %8s %8s %8s %8s %8s %4d"
+                         (str project) (str verb) (name scope) (str fukan) n remembered
+                         (secs p50) (secs p95) (secs build) (secs work) (secs outside)
+                         (str (or queries "-")) timeouts))))
+    (doseq [{:keys [project verb scope was was-p50 now now-p50]} slower]
+      (println (str "\nSLOWER · " project " " verb " (" (name scope) "): fukan " now " takes " (secs now-p50)
+                    " at the median, against " (secs was-p50) " under " was
+                    (format " (+%.0f%%)" (* 100.0 (dec (/ (double now-p50) was-p50)))))))
+    0))

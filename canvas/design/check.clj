@@ -18,6 +18,7 @@
         [:cmd [:vector :string]]
         [:select [:maybe :any]]
         [:load-cmd {:optional true} [:vector :string]]
+        [:project {:optional true} :string]
         [:files {:optional true} [:vector :string]]])
 
 (Kind FukanRevision
@@ -292,6 +293,14 @@
      before a judge reads the record. Empty for a listing that is not `:listed`."
     {:signature [:=> [:catn [:listing DeclaredElements]] [:map-of :string :map]]
      :delegates [claim-text]})
+  (Operation readings
+    "The heavy readings — check, elements, domain, liveness — this machine ran in the last `days`,
+     oldest first, as each was logged when it answered: the project, verb and fukan, whether a
+     remembered reading answered it, and for one fukan ran its exit, wall clock, admission wait and
+     the phases, queries and held relations its `--stats` reported. The log is the machine's, kept
+     for 120 days beside the remembered readings, so one fukan pin can be compared with the next on
+     the readings consumers actually ask."
+    {:signature [:=> [:catn [:days [:? [:maybe :int]]]] [:vector :map]]})
   (Operation domain
     "The project's Lexicon readings as fukan answers them for the code in a tree — a vocabulary
      declared, none, or why fukan did not answer. A heavy reading like the check: it takes a slot,

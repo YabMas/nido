@@ -1,0 +1,31 @@
+(ns tasks.nido-design-readings-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [tasks.nido-design :as d]))
+
+(defn- r [at fukan ms & {:as more}]
+  (merge {:at at :project "nido" :verb "liveness" :fukan fukan :src 1 :scope :whole :remembered false :ms ms
+          :phases {:build 3000 :reading 4000 :total (- ms 4000)}}
+         more))
+
+(deftest a-row-per-fukan-and-a-call-out-when-the-pin-got-slower
+  (let [old  (for [i (range 3)] (r i "aaaaaaaaaaaaaaaa" 10000))
+        new  (for [i (range 3)] (r (+ 10 i) "bbbbbbbbbbbbbbbb" 14000))
+        {:keys [rows slower]} (d/readings-summary (vec (concat old new [(r 20 "bbbbbbbbbbbbbbbb" 0 :remembered true)])))]
+    (is (= ["aaaaaaaaaaaa" "bbbbbbbbbbbb"] (map :fukan rows)) "oldest fukan first, its commit cut short")
+    (is (= [3 4] (map :n rows)))
+    (is (= [0 1] (map :remembered rows)))
+    (is (= [10000 14000] (map :p50 rows)) "a remembered reading is no run")
+    (is (= [4000 4000] (map :outside rows)) "the wall clock fukan's own phases do not account for")
+    (is (= [{:project "nido" :verb "liveness" :scope :whole
+             :was "aaaaaaaaaaaa" :was-p50 10000 :now "bbbbbbbbbbbb" :now-p50 14000}]
+           slower))
+    (testing "too few readings, or within the margin, is no call-out"
+      (is (empty? (:slower (d/readings-summary (vec (concat old (take 2 new)))))))
+      (is (empty? (:slower (d/readings-summary
+                            (vec (concat old (for [i (range 3)] (r (+ 10 i) "cccccccccccccccc" 12000)))))))))
+    (testing "a reading over the change's files is not compared with one over the whole tree"
+      (let [part (for [i (range 3)] (r (+ 10 i) "bbbbbbbbbbbbbbbb" 14000 :scope :part))]
+        (is (empty? (:slower (d/readings-summary (vec (concat old part))))))))
+    (testing "a newer fukan with too few readings silences the call-out about the one before it"
+      (let [newest [(r 30 "cccccccccccccccc" 9000)]]
+        (is (empty? (:slower (d/readings-summary (vec (concat old new newest))))))))))

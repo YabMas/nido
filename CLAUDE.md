@@ -418,6 +418,16 @@ something a check should see:
 bb nido:design:check                   # prints the fukan it ran against
 ```
 
+**What the readings cost** is logged, not guessed. Every heavy reading — check, elements, domain,
+liveness — appends a line to the machine's readings log (`<machine>/fukan-gate/readings/`, 120
+days): the project, verb and fukan commit, whether a remembered reading answered it, and for one
+fukan ran its wall clock, admission wait and the phases and queries its `--stats` reported.
+`bb nido:design:readings [:days 7]` summarizes it per project, verb, scope and fukan commit,
+including the time spent outside fukan's own phases (the Job's admission, the JVM's start), and
+calls out a reading whose newest fukan is markedly slower than the one before. Read it a few days
+after advancing the pin. fukan's own count gate (its `bench` check, required on its main) catches
+a change in what a reading costs fukan; this log catches what it costs here.
+
 A check that prints `fukan's registered checkout, not a pin` is running
 against the working copy; another machine's alias stays wherever its person
 left it.
