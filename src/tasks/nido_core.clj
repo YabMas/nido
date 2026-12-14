@@ -135,8 +135,11 @@
     (when (seq failed) (str/join "; " failed))))
 
 (def ^:private ready-timeout-ms
-  "How long the intake host and the dashboard each have to serve once restarted."
-  180000)
+  "How long the intake host and the dashboard each have to serve once restarted. The intake host's
+   first heartbeat comes only after its first pass, which on a clutch holding a large project (brian)
+   takes over three minutes: a shorter wait rolls back a release that serves, and restores the old
+   one onto the same wait."
+  600000)
 
 (defn- dashboard-port
   "The port the current clutch's dashboard binds: its band's first, or 8800 on a machine not yet
