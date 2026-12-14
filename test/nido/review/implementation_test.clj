@@ -296,3 +296,20 @@
         (is (= [[:composed "p" "ws-child" 4] [:overlay composed]] (take 2 @laid))
             "the delta laid over the held design is the composed one, the fork's inheritance first"))
       (finally (babashka.fs/delete-tree wt)))))
+
+(deftest the-fixer-is-told-to-run-tests-the-way-its-project-declares
+  (let [tip (reading {} (claim "c" :due))
+        ask #(impl/fix-prompt tip [{:id "c" :found ["broken"]}] ["src/a.clj"] %)]
+    (let [p (ask "nido")]
+      (is (str/includes? p "`bb nido:test :namespaces '[ns …]'`") "a targeted run in nido")
+      (is (str/includes? p "`bb nido:test` for the whole suite"))
+      (is (str/includes? p "Never run a test through `bb -e`")
+          "and never a bb -e runner, which writes into the live core")
+      (is (str/includes? p "writes its fixtures into the person's core") "saying why"))
+    (with-redefs [nido.platform.project/test-command (constantly ["make" "test"])]
+      (let [p (ask "brian")]
+        (is (str/includes? p "`make test`") "another project's tests run with what it declares")
+        (is (not (str/includes? p "bb nido:test")) "and are told nothing of nido's own")))
+    (with-redefs [nido.platform.project/test-command (constantly nil)]
+      (is (str/includes? (ask "brian") "the way its own instructions name")
+          "a project that declares none is pointed at its own instructions"))))

@@ -47,6 +47,7 @@
             [nido.coordinator.record.records :as records]
             [nido.design.check :as design]
             [nido.platform.jj :as jj]
+            [nido.platform.project :as project]
             [nido.review.envision :as ev]
             [nido.review.launch :as launch]))
 
@@ -464,11 +465,34 @@
                            :items {:type "object" :additionalProperties false :required ["claim" "why"]
                                    :properties {:claim {:type "string"} :why {:type "string"}}}}}})
 
-(defn ^{:malli/schema [:=> [:cat :map [:sequential :map] [:sequential :string]] :string]}
+(defn- tests-instruction
+  "How the fixer is told to run tests in project `project`'s working copy: through the suite the
+   project's registry declares under :test-command, and in nido — whose tests, run any other way,
+   reach the live nido home — through `bb nido:test` alone, never a `bb -e` runner."
+  [project]
+  (let [declared (try (project/test-command project) (catch Exception _ nil))]
+    (str
+     (cond
+       (= "nido" (some-> project name))
+       (str "Run the tests through `bb nido:test` from this working copy, and no other way: "
+            "`bb nido:test :namespaces '[ns …]'` for the test namespaces that cover what you change, "
+            "`bb nido:test` for the whole suite. Never run a test through `bb -e` "
+            "(`clojure.test/run-tests` or any runner of your own): outside `bb nido:test` a test runs "
+            "against the live nido home and writes its fixtures into the person's core.\n")
+       (and (vector? declared) (seq declared))
+       (str "Run the project's tests with its declared test command, from this working copy: `"
+            (str/join " " declared) "`.\n")
+       (and (map? declared) (not (:error declared)))
+       (str "Run the project's tests with `nido test` from this working copy: it runs the test "
+            "command the project declares.\n")
+       :else
+       "Run the project's tests the way its own instructions name.\n"))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :map] [:sequential :string] :any] :string]}
   fix-prompt
   "What the fixer is asked to repair: each claim in `items` (`{:id :found}`) at `reading`, in the
-   files `allowed` — the change's own — alone."
-  [reading items allowed]
+   files `allowed` — the change's own — alone, told how project `project` runs its tests."
+  [reading items allowed project]
   (let [rows (claims-by-node reading)]
     (str
      "The change in this working copy breaks the design claims below: each held before it, and a\n"
@@ -476,7 +500,8 @@
      "each holds. Edit ONLY these files, the change's own — an edit to any other file is undone:\n"
      (str/join "\n" (map #(str "  " %) allowed)) "\n"
      "Do not edit the design (canvas/, or any claim's text) to make a claim hold, and change nothing\n"
-     "the claims do not need. Do not run jj or git. Run the tests that cover what you change.\n\n"
+     "the claims do not need. Do not run jj or git. Run the tests that cover what you change.\n"
+     (tests-instruction project) "\n"
      "If you find a claim is wrong rather than the code — it asks for something the change rightly\n"
      "does differently — do not repair it: report it under `disputed` with why, and the workstream\n"
      "will amend its design. Report under `fixed` the claims you repaired.\n\n"
@@ -526,7 +551,7 @@
         f       #(str (fs/path dir (str "fix-" stamp %)))
         _       (spit (f "-schema.json") (json/generate-string fix-schema))
         res     (try
-                  (launch (cond-> {:cwd worktree :first-message (fix-prompt reading items (sort allowed))
+                  (launch (cond-> {:cwd worktree :first-message (fix-prompt reading items (sort allowed) (:project ctx))
                                    :schema (json/generate-string fix-schema) :out-path (f "-out.json")
                                    :out-file (f ".log") :tools :full
                                    :budget (str (max 1 (quot (+ (launch/budget-left-ms (launch/budget-ms! (or budget "30m"))) 999) 1000)) "s")
