@@ -844,8 +844,10 @@
     ;; the suite's gate may declare a reading of its own; this test is about the host's
     (with-redefs [launch/sh! (stub-sh (atom 71) (atom 0))
                   admission/declared-reading (constantly nil)]
-      (is (= (* 0.29 14) (:load (real-read-host)))
-          "4 cores busy, though the load average reads 25"))
+      ;; the reading takes this host's own cores, so the expectation does too
+      (let [cores (.availableProcessors (Runtime/getRuntime))]
+        (is (= (/ (* 29 cores) 100.0) (:load (real-read-host)))
+            "29% of every core busy, though the load average reads 25")))
     (fs/delete-if-exists (fs/path @root "cpu-busy.reading"))
     (with-redefs [admission/declared-reading (constantly nil)
                   launch/sh! (fn [_ cmd & _]
