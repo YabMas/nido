@@ -29,6 +29,11 @@
     (testing "a newer fukan with too few readings silences the call-out about the one before it"
       (let [newest [(r 30 "cccccccccccccccc" 9000)]]
         (is (empty? (:slower (d/readings-summary (vec (concat old new newest))))))))
+    (testing "a pin restored to an earlier fukan makes that fukan the newest again"
+      (let [back [(r 30 "aaaaaaaaaaaaaaaa" 10000)]
+            {:keys [rows slower]} (d/readings-summary (vec (concat old new back)))]
+        (is (= ["bbbbbbbbbbbb" "aaaaaaaaaaaa"] (map :fukan rows)))
+        (is (empty? slower) "the abandoned fukan is not called slower")))
     (testing "requests that never ran, or ran out of budget, are not runs to compare"
       (let [one     [(r 30 "dddddddddddddddd" 20000)]
             waited  (for [i (range 2)] {:at (+ 31 i) :project "nido" :verb "liveness" :fukan "dddddddddddddddd"

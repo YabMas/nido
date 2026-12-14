@@ -188,7 +188,8 @@
    exit, how many timed out — running, or waiting for a turn — or never started, and, over the
    runs that exited, the median and p95 wall clock, the median build and work phase (`laws` for
    check, `reading` for liveness), the median time outside fukan's own phases (admission, JVM
-   start) and the query count. A call-out names every project, verb and scope whose newest fukan
+   start) and the query count. Fukans are ordered by their latest reading, so the newest is the one
+   that answered the most recent reading. A call-out names every project, verb and scope whose newest fukan
    has at least `enough` runs that exited and a median `slower-by` the latest fukan before it that
    has as many; a newest fukan with fewer gets none, whatever the fukans before it did."
   [rs]
@@ -199,7 +200,7 @@
                        ran (filter #(nat-int? (:exit %)) (remove #(or (:remembered %) (:unrun %)) xs))
                        ph  #(keep (fn [r] (get-in r [:phases %])) ran)]
                    {:project project :verb verb :scope scope :fukan fukan
-                    :first (reduce min (map :at xs))
+                    :last (reduce max (map :at xs))
                     :n (count xs) :remembered (count (filter :remembered xs))
                     :p50 (p (keep :ms ran) 0.5) :p95 (p (keep :ms ran) 0.95)
                     :build (p (ph :build) 0.5)
@@ -211,7 +212,9 @@
                     :timeouts (count (filter :timeout xs))
                     :ran (count ran)}))
         rows   (vec (for [[k xs] (sort-by key groups)
-                          [fukan ys] (sort-by (fn [[_ ys]] (reduce min (map :at ys))) (group-by fukan-of xs))]
+                          ;; ordered by each fukan's LATEST reading: a pin restored to an
+                          ;; earlier fukan makes that one the newest again
+                          [fukan ys] (sort-by (fn [[_ ys]] (reduce max (map :at ys))) (group-by fukan-of xs))]
                       (row k fukan ys)))
         ;; the NEWEST fukan, never the newest with enough readings: a pin moved since is what
         ;; the reader is asking about, and until it has enough there is nothing to say yet
