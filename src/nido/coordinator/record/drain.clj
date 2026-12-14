@@ -451,9 +451,11 @@
   "The person's approval of the drain's CLAIM as design (`ClaimApproved`): the :design entry at
    seq `design` on the drain is what the drain establishes. `{:design n :held true}` — a design nido
    holds — folds that entry's `:design` delta into the project's held design now, before any recipe
-   or code (D8), and refuses an entry whose delta states no generic. `{:design n :commit sha}` — a
-   canvas project — records the canvas-only commit that landed the claim, which the lane has
-   checked. Refuses a closed drain, a seq that is no :design entry of it, and an approval with
+   or code (D8), and stands each holder its generics name (`rf/stand!`), in the same act — the
+   Pattern stays wanted after the drain exits (D9) — and refuses an entry whose delta states no
+   generic. `{:design n :commit sha}` — a canvas project — records the canvas-only commit that
+   landed the claim, which the lane has checked; it stands nothing, the claim on main's canvas
+   keeping it wanted by itself. Refuses a closed drain, a seq that is no :design entry of it, and an approval with
    neither or both of `:held` and `:commit`. Answers the :claim-approved seq."
   [project ws-id {:keys [design held commit]}]
   (in-drain! project ws-id
@@ -473,7 +475,9 @@
                    (when-not (stated-generics d)
                      (refuse! (str "Design " design " states no generic: there is no claim to establish")
                               {:ws-id ws-id :design design}))
-                   (rf/fold-design! project (:design d)))
+                   (rf/fold-design! project (:design d))
+                   (doseq [holder (sort (distinct (keep (comp :owner val) (stated-generics d))))]
+                     (rf/stand! project holder)))
                  (append! entry)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}

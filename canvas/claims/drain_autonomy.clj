@@ -10,7 +10,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drain :refer [advance! coordinator-brief land! lane-drain set-mode!]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline]]
-            [canvas.coordinator.record.drain :refer [autonomy drain-standing grant-landing! landing-grants propose-recipe! record-drain]]
+            [canvas.coordinator.record.drain :refer [approve-claim! autonomy drain-standing grant-landing! landing-grants propose-recipe! record-drain]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable units]]
             [canvas.coordinator.work :refer [drain-act! drain-wakes!]]
             [canvas.core.buffer :refer [brief]]
@@ -37,6 +37,10 @@
 (Claim the-claim-comes-first
   "A drain's claim comes before its recipe: propose-recipe! refuses a drain whose claim is not approved, and each :recipe-proposed cites the claim approval it is a method for."
   {:evidence "round" :owner propose-recipe! :reads [propose-recipe!] :kind "guarantee" :source "judged"})
+
+(Claim a-held-claim-stands-at-approval
+  "approve-claim! of a held claim folds its delta into the held design and stands each holder its generics name, in the same act, so the Pattern stays wanted after the drain exits; a claim cited by canvas commit stands nothing, the canvas on main keeping it wanted."
+  {:evidence "round" :owner approve-claim! :reads [approve-claim!] :kind "guarantee" :source "judged"})
 
 (Claim the-claim-places-the-drain
   "drain-standing reads a drain whose envisioned claim waits on the person as :claim-proposed, and one no claim was ever approved for as :claim-owed, before any recipe standing; drain-position answers either whatever recipe proposal is pending."

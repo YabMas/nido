@@ -514,6 +514,8 @@
           (testing "approval folds the claim's delta in now — before any recipe or code — and records it"
             (is (= pure (:generics (rf/read-design p))))
             (is (contains? (:elements (rf/read-design p)) "rule"))
+            (is (= ["rule"] (rf/read-standing p))
+                "in the same act the generic's holder stands, so its Pattern stays wanted after exit")
             (is (= {:design dsn :held true :seq n}
                    (select-keys (drain/claim-approval (ws/read-ws p d)) [:design :held :seq])))))))))
 
@@ -526,7 +528,8 @@
         (let [bare (claim-design! d nil)]
           (testing "a held design stating no generic: there is nothing to establish, and nothing is folded"
             (is (refused? #(drain/approve-claim! p d {:design bare :held true})))
-            (is (empty? (:elements (rf/read-design p)))))
+            (is (empty? (:elements (rf/read-design p))))
+            (is (empty? (rf/read-standing p)) "and nothing stands"))
           (testing "neither, or both, of a fold and a commit"
             (is (refused? #(drain/approve-claim! p d {:design bare})))
             (is (refused? #(drain/approve-claim! p d {:design bare :held true :commit "abcdef12"})))))
@@ -534,6 +537,7 @@
           (let [dsn (claim-design! d nil)
                 n   (drain/approve-claim! p d {:design dsn :commit "abcdef1234"})]
             (is (= "abcdef1234" (:commit (drain/claim-approval (ws/read-ws p d)))))
+            (is (empty? (rf/read-standing p)) "a claim cited by commit stands nothing: the canvas keeps it wanted")
             (is (= n (:seq (drain/claim-approval (ws/read-ws p d)))))
             (is (empty? (:elements (rf/read-design p))))))))))
 
