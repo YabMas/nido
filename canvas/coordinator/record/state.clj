@@ -16,7 +16,7 @@
 
 ;; ── the identifiers the layout is addressed by ───────────────────────────────
 ;; A workstream's id, a project's name and a session's name are words of nido's vocabulary
-;; (`nido.domain.vocabulary`): a signature passing one names it by its attribute —
+;; (`nido.domain.model`): a signature passing one names it by its attribute —
 ;; `[:=> [:catn [:project :project/id] [:ws-id :workstream/id]] Path]` — and no module owns a
 ;; Kind for it. What this module owns is the layout they address, and `Path`, which is not the
 ;; domain's.

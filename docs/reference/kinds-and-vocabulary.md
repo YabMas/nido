@@ -1,8 +1,9 @@
 # Kinds and the domain vocabulary
 
 Every name in a signature is a word of one of two kinds. A word of nido's domain is a word of its
-Lexicon vocabulary (`nido.domain.vocabulary`). A shape that is no part of the domain is a fukan
-`Kind` declared in `canvas/`. Both are written the same way, under one convention:
+Lexicon vocabulary (`nido.domain.model`, one namespace per noun under `nido.domain.`). A shape
+that is no part of the domain is a fukan `Kind` declared in `canvas/`. Both are written the same
+way, under one convention:
 
 - **One value passes as its attribute.** `[:=> [:catn [:project :project/id] [:ws-id
   :workstream/id]] Path]`. The parameter's name is local and carries no meaning.

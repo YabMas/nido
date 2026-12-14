@@ -43,12 +43,12 @@
   {:prefix ["nido.libraries."]})
 
 (Band Domain
-  "Nido's domain, declared: one vocabulary of what a workstream holds — Workstream, Unit and the
-   Session embedded in it, Job and its call, OperatorAsk, Grant, Watch, the landing order, the
-   inbox — and the operations and invariants over it, as literal Lexicon declarations
-   (`nido.domain.vocabulary`, `nido.domain.operations`). It is the reading of the core's state a
-   person, a test and a design share; the core is held to it by a generative property
-   (`nido.domain.operations-test`), never by a call.
+  "Nido's domain, declared: one vocabulary of what a workstream holds — Workstream, UnitOfWork,
+   Session, Job and its call, OperatorAsk, Grant, Watch, ReviewClaim, the inbox — each noun in a
+   namespace of its own with its behaviour beside it, and the actors and scenarios over them, as
+   literal Lexicon declarations assembled in `nido.domain.model`. It is the reading of the core's
+   state a person, a test and a design share; the core is held to it by a generative property
+   (`nido.domain.model-test`), never by a call.
 
    It depends on NO band of nido's: it requires Lexicon alone, so it states what the domain is
    without reaching into how any band keeps it. No band depends on it either, Core included —

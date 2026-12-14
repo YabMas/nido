@@ -455,23 +455,30 @@ it.
 
 ## The declared domain — `nido.domain`
 
-The **Domain** band holds nido's domain in Lexicon's words: one vocabulary of what a workstream
-holds (`src/nido/domain/vocabulary.clj` — Workstream, Unit with its Session embedded, Job,
-OperatorAsk, Grant, Watch, the landing order, the inbox) and the operations and invariants over it
-(`src/nido/domain/operations.clj`), all literal data. It requires Lexicon alone, and no band
-depends on it — the core keeps its own state shape.
+The **Domain** band holds nido's domain in Lexicon's words, all literal data, one namespace per
+noun under `src/nido/domain/`: World, Project, Workstream, UnitOfWork, Session, Job (with its Call),
+OperatorAsk, Grant, Watch, ReviewClaim and InboxItem. Each file holds the entity's schema (its
+lifecycles, its references and their multiplicities) and its behaviour beside it: queries,
+requirements, actions, consequences, obligations, invariants and scenarios. `actors.clj` declares
+who acts (the person, the conductor, control, a job), what each sees (Lexicon views) and what each
+promises (`:assumes`). `model.clj` assembles the domain, with the input values and the clock. It
+requires Lexicon alone, and no band depends on it; the core keeps its own state shape.
 
-The core is held to it by verdict's generative property, `nido.domain.operations-test`: verdict
-draws operations from the declarations alone, enacts each as the core command it names
-(`:operation/enacts`, read by the adapter in `test/nido/domain/projection.clj`), and checks that
-`nido.core.domain/step` admits it exactly when its `:operation/requires` holds, that its
-`:operation/ensures` holds after, that every declared invariant holds and agrees with
-`d/violations`, and that the state is the fold of its events. 150 cases run under bb in
-`bb nido:test`; `test-jvm/nido/domain/operations_jvm_test.clj` runs 2000 more. A failure is a
-declaration bug (fix the declaration) or a core bug — never fixed silently: an unfixed one is
-listed in the test's `known-findings` with its shrunk trace. Commands no operation declares are
-listed, with why, in `nido.domain.operations/left-out`, and a test fails on any the core decides
-that is neither.
+The core is held to it by verdict's generative property, `nido.domain.model-test`. verdict draws
+actions from the declarations alone and enacts each as the core command it names (`:enacts`, read
+by the adapter in `test/nido/domain/projection.clj`). For every step it checks that
+`nido.core.domain/step` admits it exactly when its requirements hold, refusing it for the reason
+the first failing one names; that the world it leaves is the declared one; that every declared
+invariant holds and agrees with `d/violations`; and that the state is the fold of its events.
+Every scenario is replayed the same way. 150 cases run under bb in `bb nido:test`, and a 400-case
+run asserts what the draws reach (every action, case and edge). The draws need no weights: verdict
+looks for steps that reach what a run has not. `test-jvm/nido/domain/model_jvm_test.clj` runs 2000
+more under `clojure -M:core-test`.
+
+A failure is a declaration bug (fix the declaration) or a core bug. Neither is fixed silently: an
+unfixed one is listed in the test's `known-findings` with its shrunk trace. Commands no action
+enacts are listed, with why, in `nido.domain.model/left-out`, and a test fails on any command the
+core decides that is neither.
 
 Lexicon and verdict are git deps on github.com/YabMas/lexicon (verdict under `verdict/`),
 pinned to one sha in both `deps.edn` and `bb.edn`; move the two pins together.

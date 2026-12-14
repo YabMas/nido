@@ -303,8 +303,8 @@
 
 ;; `gen-command` is single commands from fixed pools, kept for the store's property
 ;; (`nido.core.store-test`), which commits them through the log. The property that holds the
-;; core to its invariants over generated workstreams is `nido.domain.operations-test`: it draws
-;; operations from the declared domain (`nido.domain.operations`) and checks admission, effects
+;; core to its invariants over generated workstreams is `nido.domain.model-test`: it draws
+;; actions from the declared domain (`nido.domain.model`) and checks admission, effects
 ;; and invariants of every step.
 
 (deftest an-outcome-names-its-run-and-an-unknown-run-stops-the-unit

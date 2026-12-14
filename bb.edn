@@ -4,12 +4,12 @@
  :deps {de.timokramer/charm.clj {:mvn/version "0.2.71"}
         metosin/malli           {:mvn/version "0.16.4"}
         ;; Lexicon declares nido's domain (nido.domain.*); verdict, a module in Lexicon's
-        ;; repository, holds the core to its declared operations (nido.domain.operations-test).
-        ;; One commit pins both; babashka ships test.check, which verdict draws with.
+        ;; repository, holds the core to it (nido.domain.model-test). One commit pins both;
+        ;; babashka ships test.check, which verdict draws with.
         io.github.YabMas/lexicon {:git/url "https://github.com/YabMas/lexicon.git"
-                                  :git/sha "1addfbd84ec67c25b10f0e30ff8dbe29c7d64068"}
+                                  :git/sha "85901d0ddb913c5dd029a83efc708c1913c5faa0"}
         io.github.YabMas/verdict {:git/url "https://github.com/YabMas/lexicon.git"
-                                  :git/sha "1addfbd84ec67c25b10f0e30ff8dbe29c7d64068"
+                                  :git/sha "85901d0ddb913c5dd029a83efc708c1913c5faa0"
                                   :deps/root "verdict"}}
 
  :tasks
