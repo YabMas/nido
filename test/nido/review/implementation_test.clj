@@ -313,3 +313,55 @@
     (with-redefs [nido.platform.project/test-command (constantly nil)]
       (is (str/includes? (ask "brian") "the way its own instructions name")
           "a project that declares none is pointed at its own instructions"))))
+
+(defn- review-past-the-wall-clock
+  "Run `review!` over the worktree `wt` (its fabric under `home`) on the one tip `tip`, every round,
+   with a wall clock that has run out by the second round — the first round's judge and lens each
+   take longer than all of it — and the judge, lens and base stubbed. `[review outcome]`, the
+   outcome the landing reads."
+  [home wt tip {:keys [based lens]}]
+  (with-redefs [nido.coordinator.record.fabric/project-fabric-dir (constantly (str (fs/path home "fabric")))
+                nido.coordinator.record.fabric/read-project-records (constantly [])
+                nido.coordinator.record.fabric/write-project-records! (fn [_ _ rs] rs)
+                impl/read-change! (constantly {:tip tip :change {:base "b" :files []}
+                                               :agenda {:claims ["c"] :unaccounted []}})
+                nido.review.envision/records (fn [& _] [{:id "e" :subject "c"}])]
+    [(impl/review! {:project "p" :worktree wt :max-rounds 4 :wall-clock-ms 1
+                    :judge (fn [& _] (Thread/sleep 20) [{:id "c" :verdict :holds}])
+                    :lens (fn [& a] (Thread/sleep 20) (if lens (apply lens a) []))
+                    :base (or based (fn [& _] {:pre {} :regress #{} :unknown #{}}))
+                    :fix (fn [& _] (throw (ex-info "no fixer past the wall clock" {})))})
+     (impl/outcome-of "p" (impl/change-key wt {:files []}))]))
+
+(deftest a-review-past-its-wall-clock-ends-timed-out-naming-why
+  ;; round 1 judges and moves the fabric; by round 2 the wall clock has run out
+  (let [home (str (fs/create-temp-dir {:prefix "nido-impl-clock"}))
+        wt   (str (fs/create-dirs (fs/path home "wt")))]
+    (try
+      (let [[r o] (review-past-the-wall-clock home wt (reading {"c" "1"} (claim "c" :due :footprint [])) {})]
+        (is (= :timed-out (:status r)) "a review that ran out of time is not owed by anyone")
+        (is (= 2 (:rounds r)) "it ends at the first reading past the deadline")
+        (is (= "the review's wall clock ran out" (:error r)) "and says why")
+        (is (= :timed-out (:status o)) "the landing reads the same outcome"))
+      (finally (fs/delete-tree home)))))
+
+(deftest a-review-past-its-wall-clock-with-claims-the-base-never-classified-ends-stalled-naming-them
+  ;; round 1: the base cannot say whether "c" held, so nobody repairs it; the lens's finding moves
+  ;; the fabric. Round 2 is past the wall clock with "c" still unclassified.
+  (let [home (str (fs/create-temp-dir {:prefix "nido-impl-clock"}))
+        wt   (str (fs/create-dirs (fs/path home "wt")))]
+    (try
+      (let [tip   (reading {"c" "1"} (claim "c" :due :footprint [] :why [{:because :failed}]))
+            [r o] (review-past-the-wall-clock
+                   home wt tip
+                   {:based (fn [& _] {:pre {} :regress #{} :unknown #{"c"}})
+                    :lens  (fn [& _] [{:where "src/a.clj:1" :why "breaks c" :breaks "c" :missing nil}])})]
+        (is (= :stalled (:status r)) "a claim nobody could classify is nobody's to owe")
+        (is (= 2 (:rounds r)))
+        (is (str/includes? (:error r) "the base could not say whether 1 claim(s) held") "it names why")
+        (is (str/includes? (:error r) ": c") "and the claim")
+        (is (str/includes? (:error r) "the review's wall clock ran out") "and that the clock ran out")
+        (is (not-any? #(= "c" (:id %)) (:fixer r)) "never handing the claim to the fixer")
+        (is (false? (:clear? r)))
+        (is (= :stalled (:status o)) "the landing reads the same outcome"))
+      (finally (fs/delete-tree home)))))
