@@ -365,3 +365,37 @@
         (is (false? (:clear? r)))
         (is (= :stalled (:status o)) "the landing reads the same outcome"))
       (finally (fs/delete-tree home)))))
+
+(deftest a-claim-the-change-states-refuted-before-its-code-existed-is-judged-again
+  ;; At design time the claim's footprint held only the element; once built it reads the code
+  ;; realizing it. A failing verdict traced at no code says nothing of that code.
+  (let [failed  {:because :failed}
+        digests {"colours" "c1" "design:board" "e1" "sim.board/render" "r1"}
+        rd      (assoc (reading digests
+                                (claim "colours" :due :realized true :why [failed {:because :rebutted :by ["rb-1"]}]
+                                       :footprint ["design:board" "sim.board/render"]))
+                       :realized {"sim.board/render" ["design:board"]})
+        verdict (fn [trace] {:id "ev-1" :subject "colours" :aspect :truth :verdict :fails :by "judge"
+                             :at (java.util.Date. 1) :trace trace})
+        rb      {:id "rb-1" :aim "colours" :against :truth :text "the toolbar has no colour picker"}
+        route   (fn [agenda trace]
+                  (impl/route rd agenda {:records [(verdict trace) rb]}))]
+    (testing "an own claim failing only on evidence traced at [claim, element] goes to the judge"
+      (let [r (route {:claims ["colours"] :redefined ["colours"] :unaccounted []}
+                     [["colours" "c1"] ["design:board" "e1"]])]
+        (is (= ["colours"] (:judge r)))
+        (is (empty? (:fixer r)))))
+    (testing "one whose failing evidence read the code still goes to the fixer"
+      (let [r (route {:claims ["colours"] :redefined ["colours"] :unaccounted []}
+                     [["colours" "c1"] ["design:board" "e1"] ["sim.board/render" "r1"]])]
+        (is (empty? (:judge r)))
+        (is (= [{:id "colours" :found ["the toolbar has no colour picker"]}] (:fixer r)))))
+    (testing "a claim main already held, refuted at no code, is the fixer's as before"
+      (let [r (route {:claims ["colours"] :redefined [] :unaccounted []}
+                     [["colours" "c1"] ["design:board" "e1"]])]
+        (is (empty? (:judge r)))
+        (is (= ["colours"] (map :id (:fixer r))))))
+    (testing "evidence no longer current is not what fails it, and decides nothing here"
+      (let [r (route {:claims ["colours"] :redefined ["colours"] :unaccounted []}
+                     [["colours" "c0"] ["design:board" "e1"]])]
+        (is (= ["colours"] (map :id (:fixer r))))))))

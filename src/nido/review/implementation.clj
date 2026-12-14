@@ -16,7 +16,9 @@
    - the JUDGE: an at-stake guarantee nothing valid answers for — never judged at these digests,
      or with a finding open against it and no failing evidence beside it. Its verdict is recorded
      as the Design stage records one, traced at the tip's digests, in the project's fabric ledger,
-     so a reading of the same tree — the landing's — finds it live and asks nothing again.
+     so a reading of the same tree — the landing's — finds it live and asks nothing again. So is a
+     claim the change states itself whose failing evidence was traced at no code — taken before its
+     code existed — now that its code is read (`blind-refutations`).
    - the FIXER: an at-stake guarantee valid evidence says fails, with what was found. It repairs
      the code in a change of its own, which `jj absorb` folds into the layers that last touched
      each line; or it disputes the claim, which hands it to the workstream's agent.
@@ -280,6 +282,29 @@
                    :when (seq ts)]
                [(:node r) ts]))))
 
+(defn- blind-refutations
+  "The claims the change states itself (`agenda`'s `:redefined`) that `reading` holds failing only on
+   evidence traced at no code: their code is read now (`:realized`), and no valid failing truth
+   verdict among `records` traced any of it. Code is what the reading says realizes a design element
+   (its `:realized` keys); a judgement that read code read the code realizing what the claim reads,
+   so a trace holding none of it was taken before that code existed — at design time — and says
+   nothing of the code built since. Such a claim is the judge's to rule on again, never the fixer's
+   to repair as a regression."
+  [reading agenda records]
+  (let [code     (set (keys (:realized reading)))
+        dg       (:digests reading)
+        current? (fn [[id d]] (and (some? d) (= d (get dg id))))
+        own      (set (:redefined agenda))
+        fails    (group-by :subject (filter #(and (:subject %) (= :truth (keyword (:aspect %)))
+                                                  (= :fails (keyword (:verdict %))))
+                                            records))]
+    (set (for [[id r] (claims-by-node reading)
+               :let [valid (filter #(and (seq (:trace %)) (every? current? (:trace %))) (fails id))]
+               :when (and (own id) (:realized r) (some #{:failed} (map :because (:why r)))
+                          (seq valid)
+                          (not-any? (fn [e] (some (comp code first) (:trace e))) valid))]
+           id))))
+
 (defn ^{:malli/schema [:=> [:cat :map :map :map] :map]}
   route
   "Who must act on the change, read off the tip `reading`: `{:judge [id] :fixer [{:id :found}]
@@ -299,7 +324,10 @@
         must     (set must-hold)
         ids      (vec (sort (distinct (filter rows (concat (:claims agenda) raised must)))))
         at       (map rows ids)
-        actor    #(ev/claim-actor % (contains? compound (:node %)))
+        blind    (blind-refutations reading agenda records)
+        ;; refuted before its code existed: asked again of the judge, at the code there is now
+        actor    #(let [a (ev/claim-actor % (contains? compound (:node %)))]
+                    (if (and (= :refuted a) (blind (:node %))) :judge a))
         texts    (open-texts at records)
         of       (fn [a] (filter #(= a (actor %)) at))
         pre      (into #{} (remove must) pre)
