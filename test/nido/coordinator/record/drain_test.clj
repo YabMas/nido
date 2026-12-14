@@ -9,6 +9,7 @@
    [nido.coordinator.record.fabric :as rf]
    [nido.coordinator.record.workstream :as ws]
    [nido.core.client :as client]
+   [nido.test.drain-claim :refer [claimed!]]
    [nido.test.units :as units]))
 
 (defn- with-tmp [f]
@@ -29,8 +30,13 @@
 (defn- refused? [f]
   (try (f) false (catch clojure.lang.ExceptionInfo e (= :drain (:refused (ex-data e))))))
 
-(defn- chartered []
+(defn- unclaimed []
   (drain/start-drain! p {:established-by {:ws-id "ws-pattern"} :exit "wrap-conn deleted"}))
+
+(defn- chartered
+  "A drain whose claim the person approved: the claim comes first, so every recipe follows one."
+  []
+  (claimed! p (unclaimed)))
 
 (defn- with-recipe-and-census [d]
   (let [prop (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe})
@@ -297,9 +303,13 @@
 (deftest positions-are-read-in-record-drain
   (with-tmp
     (fn [_]
-      (let [d (chartered)
+      (let [d (unclaimed)
             at #(drain/drain-position p (ws/read-ws p d))
             standing #(drain/drain-standing (ws/read-ws p d))]
+        (is (= :claim-owed (at) (standing)) "the claim comes first")
+        (is (refused? #(drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe}))
+            "no recipe before an approved claim")
+        (claimed! p d)
         (is (= :drain-chartered (at) (standing)))
         (let [prop (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe})]
           (is (= :recipe-proposed (at)) "a pending proposal outranks the standing")
@@ -383,33 +393,40 @@
 
 ;; ── the mode, and nido's landing requests ───────────────────────────────────
 
-(deftest a-drains-mode-is-the-persons-and-of-a-recipe-version
-  ;; [drain-mode-is-the-persons] [trust-is-of-a-recipe-version]
+(deftest a-drains-mode-is-the-persons-and-of-its-claim
+  ;; [drain-mode-is-the-persons] autonomy is granted on the claim, and lapses only when it changes
   (with-tmp
     (fn [_]
-      (let [d (chartered)]
+      (let [d (unclaimed)]
         (is (= {:mode :supervised} (drain/autonomy (ws/read-ws p d))) "every drain starts supervised")
-        (is (refused? #(drain/grant-autonomy! p d)) "no recipe version to trust yet")
+        (is (refused? #(drain/grant-autonomy! p d)) "no claim to trust yet")
         (is (refused? #(drain/revoke-autonomy! p d)) "nothing granted to revoke")
-        (let [{:keys [version]} (with-recipe-and-census d)]
+        (claimed! p d)
+        (is (refused? #(drain/grant-autonomy! p d)) "no recipe version to run yet")
+        (let [{:keys [version]} (with-recipe-and-census d)
+              claim (:seq (drain/claim-approval (ws/read-ws p d)))]
           (drain/grant-autonomy! p d)
-          (is (= {:mode :autonomous :version version} (drain/autonomy (ws/read-ws p d))))
-          (is (= :person (:by (last (ws/entries-of p d :autonomy-granted)))))
+          (is (= {:mode :autonomous :version version :claim claim} (drain/autonomy (ws/read-ws p d))))
+          (is (= {:claim claim :recipe version :by :person}
+                 (select-keys (last (ws/entries-of p d :autonomy-granted)) [:claim :recipe :by])))
           (is (refused? #(drain/grant-autonomy! p d)) "autonomous already")
-          (testing "a pending proposal leaves the mode as it was"
-            (let [prop (drain/propose-recipe! p d {:reason "widen" :recipe a-recipe})]
-              (is (= :autonomous (:mode (drain/autonomy (ws/read-ws p d)))))
-              (testing "approving it lapses the mode, writing nothing"
-                (let [n  (count (:entries (ws/read-ws p d)))
-                      v2 (drain/approve-recipe! p d prop)]
-                  (is (= {:mode :supervised :lapsed-from version} (drain/autonomy (ws/read-ws p d))))
-                  (is (= (inc n) (count (:entries (ws/read-ws p d)))) "only the :recipe was written")
-                  (testing "and the person may trust the new version, or stay supervised"
-                    (drain/grant-autonomy! p d)
-                    (is (= {:mode :autonomous :version v2} (drain/autonomy (ws/read-ws p d))))
-                    (drain/revoke-autonomy! p d)
-                    (is (= {:mode :supervised} (drain/autonomy (ws/read-ws p d))))
-                    (is (refused? #(drain/revoke-autonomy! p d)) "revoked already"))))))
+          (testing "a recipe change the person signs off keeps the drain autonomous"
+            (let [v2 (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "widen" :recipe a-recipe}))]
+              (is (= {:mode :autonomous :version v2 :claim claim} (drain/autonomy (ws/read-ws p d))))))
+          (testing "a claim change lapses it, writing nothing more"
+            (claimed! p d)
+            (let [claim2 (:seq (drain/claim-approval (ws/read-ws p d)))]
+              (is (= {:mode :supervised :lapsed-from claim} (drain/autonomy (ws/read-ws p d))))
+              (testing "and the person may trust the new claim, or stay supervised"
+                (drain/grant-autonomy! p d)
+                (is (= claim2 (:claim (drain/autonomy (ws/read-ws p d)))))
+                (drain/revoke-autonomy! p d)
+                (is (= {:mode :supervised} (drain/autonomy (ws/read-ws p d))))
+                (is (refused? #(drain/revoke-autonomy! p d)) "revoked already"))))
+          (testing "a grant from before claims, citing only a recipe, has lapsed"
+            (with-redefs [ws/entry-at-seq (fn [_ _ _] {:format :autonomy-granted :recipe 3 :by :person})]
+              (is (= {:mode :supervised :lapsed-from 3}
+                     (drain/autonomy {:project p :id "ws-old" :entries [{:seq 1 :kind :autonomy-granted}]})))))
           (testing "a closed drain is granted nothing"
             (ws/append-entry! p d {:kind :closed} (pr-str {:format :closed :outcome :dropped :by :person}))
             (is (refused? #(drain/grant-autonomy! p d)))))))))
@@ -489,7 +506,7 @@
 (deftest a-held-claim-is-folded-into-the-held-design-at-approval
   (with-tmp
     (fn [_]
-      (let [d   (chartered)
+      (let [d   (unclaimed)
             dsn (claim-design! d pure)]
         (testing "before approval the held design has no generic"
           (is (empty? (:generics (rf/read-design p)))))
@@ -520,3 +537,21 @@
             (is (= n (:seq (drain/claim-approval (ws/read-ws p d)))))
             (is (empty? (:elements (rf/read-design p))))))))))
 
+(deftest a-claim-waiting-on-the-person-places-the-drain
+  (with-tmp
+    (fn [_]
+      (let [d (unclaimed)
+            at #(drain/drain-position p (ws/read-ws p d))]
+        (let [dsn (claim-design! d nil)]
+          (is (= dsn (:seq (drain/pending-claim (ws/read-ws p d)))))
+          (is (= :claim-proposed (at)) "envisioned, waiting on the person")
+          (drain/approve-claim! p d {:design dsn :commit "abcdef1234"})
+          (is (nil? (drain/pending-claim (ws/read-ws p d))))
+          (is (= :drain-chartered (at))))
+        (drain/propose-recipe! p d {:reason "r" :recipe a-recipe})
+        (is (= :recipe-proposed (at)))
+        (testing "every proposal cites the claim it is a method for"
+          (is (every? :claim (ws/entries-of p d :recipe-proposed))))
+        (testing "a newer claim outranks a pending recipe proposal"
+          (claim-design! d nil)
+          (is (= :claim-proposed (at))))))))

@@ -2,6 +2,7 @@
   "A drain and a slice are placed on recipes of their own, never the standard arc: a slice owes no
    intent, baseline or design, and both are classified as origins the overview does not draw."
   (:require
+   [nido.test.drain-claim]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
@@ -30,7 +31,7 @@
 (deftest a-drain-follows-the-drain-recipe
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})]
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))]
         (is (= :drain-chartered (at d)))
         (is (= :propose-recipe (next-stage d)))
         (let [prop (drain/propose-recipe! p d {:reason "r" :recipe a-recipe})]
@@ -48,7 +49,7 @@
 (deftest a-drain-at-zero-is-the-persons-to-close
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))]
         (drain/record-census! p d {:recipe v :remaining 0 :groups []})
         (is (= :drain-exhausted (at d)))
@@ -57,7 +58,7 @@
 (deftest a-slice-owes-no-intent-baseline-or-design
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
             plan (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c})
@@ -72,7 +73,7 @@
 (deftest a-slice-is-never-reviewed-against-no-yardstick
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
             s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
@@ -89,7 +90,7 @@
 (deftest drains-and-slices-are-their-own-origins
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
             s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
@@ -119,7 +120,7 @@
   ;; [positions-owed-by-mode]
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
             s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
@@ -151,7 +152,7 @@
   ;; [positions-owed-by-mode] [drain-closes-on-observed-exit]
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))]
         (drain/record-census! p d {:recipe v :remaining 0 :groups []})
         (drain/grant-autonomy! p d)
@@ -167,7 +168,7 @@
   ;; landed slice covers, so it comes back to the person as a supervised drain's close does.
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! p d {:recipe v :remaining 1 :groups []})
             s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
@@ -183,7 +184,7 @@
   ;; slice-unlandable refuses is never nido's to land, so it is owed as on a supervised drain.
   (with-tmp
     (fn [_]
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
             s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]

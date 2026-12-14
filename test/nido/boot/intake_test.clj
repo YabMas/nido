@@ -384,7 +384,7 @@
             census!     (requiring-resolve 'nido.coordinator.record.drain/record-census!)
             plan!       (requiring-resolve 'nido.coordinator.record.drain/plan-slice!)
             slice-birth (requiring-resolve 'nido.coordinator.record.drain/slice-birth)
-            d    (drain :brian {:established-by {:commit "abcdef1"} :exit "x"})
+            d    ((requiring-resolve 'nido.test.drain-claim/claimed!) :brian (drain :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             v    (approve! :brian d (propose! :brian d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"]
                                                                             :standing-orders []
                                                                             :counter {:command "c"}}}))
@@ -415,7 +415,7 @@
       ;; Registered here: the registry is process-wide and another namespace's test may reset it.
       ((requiring-resolve 'nido.coordinator.source.drain/register!))
       (let [rd   #(requiring-resolve (symbol "nido.coordinator.record.drain" %))
-            d    ((rd "start-drain!") :brian {:established-by {:commit "abcdef1"} :exit "x"})
+            d    ((requiring-resolve 'nido.test.drain-claim/claimed!) :brian ((rd "start-drain!") :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             v    ((rd "approve-recipe!") :brian d ((rd "propose-recipe!") :brian d
                                                    {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"]
                                                                          :standing-orders []

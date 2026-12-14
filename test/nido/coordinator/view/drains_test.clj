@@ -4,6 +4,7 @@
    the first status that holds — exempt among them, apart from residue — the decisions owed the
    person, and the next move from the value alone."
   (:require
+   [nido.test.drain-claim]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.drain :as drain]
@@ -42,7 +43,7 @@
   (ws/append-entry! p s {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "given up"})))
 
 (defn- drain-with [groups & [exempt]]
-  (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"})
+  (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"}))
         v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe}))
         c (drain/record-census! p d (cond-> {:recipe v :remaining (reduce + (map :n groups)) :groups groups}
                                       exempt (assoc :exempt exempt)))]
@@ -220,7 +221,7 @@
           (is (= "not now" (:rejection (second (:proposals r)))))
           (is (= (range 1 (inc (count (:entries r)))) (map :seq (:entries r))) "in the order appended")
           (is (every? :summary (:entries r)))
-          (let [d2 (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "y"})]
+          (let [d2 (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "y"}))]
             (drain/approve-recipe! p d2 (drain/propose-recipe! p d2 {:reason "r" :recipe a-recipe}))
             (is (= :recipe-approved (get-in (view/drain p d2) [:steps :current])) "no census yet")
             (is (= :nido (get-in (view/drain p d2) [:next :owner])) "nido takes the first census")))))))
@@ -283,11 +284,14 @@
           (is (not (contains? (kinds) :close)))
           (drain/revoke-autonomy! p d)
           (is (contains? (kinds) :close)))
-        (testing "a lapsed autonomy offers running autonomously under the current version"
+        (testing "a recipe change keeps it; a claim change lapses it, offering autonomy on the new claim"
           (drain/grant-autonomy! p d)
-          (let [v2 (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe a-recipe}))
+          (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe a-recipe}))
+          (is (not (contains? (kinds) :autonomy)))
+          (nido.test.drain-claim/claimed! p d)
+          (let [c2 (:seq (drain/claim-approval (ws/read-ws p d)))
                 n  (first (filter #(= :autonomy (:kind %)) (:needs (view/drain p d))))]
-            (is (= {:kind :autonomy :version v2} (select-keys n [:kind :version])))
+            (is (= {:kind :autonomy :claim c2} (select-keys n [:kind :claim])))
             (is (int? (:lapsed-from n)))
             (drain/revoke-autonomy! p d)
             (is (not (contains? (kinds) :autonomy)) "staying supervised settles it")))))))

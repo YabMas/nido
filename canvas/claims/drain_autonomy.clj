@@ -1,6 +1,7 @@
 (ns canvas.claims.drain-autonomy
   "The claims the drain-autonomy design (ws-20261204-fe4c8b) commits nido to: a drain's mode is
-   the person's, recorded on its ledger and tied to the recipe version they trusted; while it is
+   the person's, recorded on its ledger and tied to the claim they trusted — what the drain
+   establishes, approved as design; while it is
    autonomous nido grants each cleared slice's landing, renews a failed one up to a cap and closes
    the drain on its observed exit, and the brief, the page and Needs you follow the mode.
 
@@ -9,7 +10,7 @@
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drain :refer [advance! coordinator-brief land! lane-drain set-mode!]]
             [canvas.coordinator.lane.drive :refer [lane-pipeline]]
-            [canvas.coordinator.record.drain :refer [autonomy grant-landing! landing-grants record-drain]]
+            [canvas.coordinator.record.drain :refer [autonomy drain-standing grant-landing! landing-grants propose-recipe! record-drain]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable units]]
             [canvas.coordinator.work :refer [drain-act! drain-wakes!]]
             [canvas.core.buffer :refer [brief]]
@@ -18,20 +19,28 @@
             [canvas.ui.surface :refer [drain-page]]))
 
 (Claim drain-mode-is-the-persons
-  "record-drain's autonomy reads a drain's mode off its own ledger: autonomous under recipe version v while the newest of its :autonomy-granted and :autonomy-revoked entries is an :autonomy-granted citing v and v is the drain's current version, supervised otherwise — so a drain with neither entry is supervised, and every drain starts supervised."
+  "record-drain's autonomy reads a drain's mode off its own ledger: autonomous on claim c while the newest of its :autonomy-granted and :autonomy-revoked entries is an :autonomy-granted citing c, c is the drain's current claim approval and the drain has a recipe version, supervised otherwise — so a drain with neither entry is supervised, and every drain starts supervised."
   {:evidence "round" :owner autonomy :reads [autonomy] :kind "guarantee" :source "judged"})
 
 (Claim drain-mode-is-the-persons-set-mode
-  "set-mode! appends an :autonomy-granted citing the current version, refused on a drain with no recipe version, on a closed drain and on one already autonomous, or an :autonomy-revoked, refused unless the newest of the two is a grant; each entry is written :by :person, both kinds are the person's, and the verb that sets the mode is a person task."
+  "set-mode! appends an :autonomy-granted citing the drain's claim approval and its current version, refused on a drain whose claim is not approved, on one with no recipe version, on a closed drain and on one already autonomous, or an :autonomy-revoked, refused unless the newest of the two is a grant; each entry is written :by :person, both kinds are the person's, and the verb that sets the mode is a person task."
   {:evidence "round" :owner set-mode! :reads [set-mode!] :kind "guarantee" :source "judged"})
 
 (Claim drain-mode-is-the-persons-gate-refuses
   "The commit gate refuses the verb that sets a drain's mode from any turn the core runs."
   {:evidence "round" :owner refusal :reads [refusal] :kind "guarantee" :source "judged"})
 
-(Claim trust-is-of-a-recipe-version
-  "Approving a new recipe version makes an autonomous drain supervised with no entry written, because its grant cites an older version; autonomy then reads as lapsed from that version. A pending proposal leaves the mode as it was."
+(Claim trust-is-of-the-claim
+  "Autonomy lapses only on a claim change: approving a new claim makes an autonomous drain supervised with no entry written, because its grant cites the older claim, and autonomy then reads as lapsed from it. Approving a new recipe version — every one the person signs off — and a pending proposal leave the mode as it was. A grant from before claims, citing only a recipe version, reads as lapsed from that version."
   {:evidence "round" :owner autonomy :reads [autonomy] :kind "guarantee" :source "judged"})
+
+(Claim the-claim-comes-first
+  "A drain's claim comes before its recipe: propose-recipe! refuses a drain whose claim is not approved, and each :recipe-proposed cites the claim approval it is a method for."
+  {:evidence "round" :owner propose-recipe! :reads [propose-recipe!] :kind "guarantee" :source "judged"})
+
+(Claim the-claim-places-the-drain
+  "drain-standing reads a drain whose envisioned claim waits on the person as :claim-proposed, and one no claim was ever approved for as :claim-owed, before any recipe standing; drain-position answers either whatever recipe proposal is pending."
+  {:evidence "round" :owner drain-standing :reads [drain-standing] :kind "guarantee" :source "judged"})
 
 (Claim autonomous-pass-grants-cleared-landings
   "advance!, run by the intake host's drain pass after wakes!, acts only on autonomous drains and withdraws no grant given before one turned supervised. nido may grant a slice of an autonomous drain that the coordinator cleared, that record-workstream's slice-unlandable admits, that has neither landed nor closed and that has fewer than three :landing-granted on the drain. advance! first gives again, under its key, each :landing-granted of an autonomous drain the core holds no outcome for whose slice is still cleared, admitted, unlanded and unclosed; one the core answered, granted or refused, is done. It then grants each slice nido may grant holding no :merge grant: a :landing-granted naming it, then nido's :merge grant keyed by it, whose directive names nido as giver."
@@ -70,6 +79,6 @@
   {:evidence "round" :owner landing-grants :reads [landing-grants] :kind "guarantee" :source "judged"})
 
 (Claim brief-states-the-mode
-  "The coordinator brief states the drain's mode. Supervised, it says landing a slice and closing the drain are the person's; autonomous under a version, it says a slice it clears that passes its checks is landed by nido and that the drain closes itself once its exit holds. In either it says approving or rejecting a recipe is the person's, and that what it escalates reaches the person. The slice brief says landing is never the slice's to start."
+  "The coordinator brief states the drain's mode. Supervised, it says landing a slice and closing the drain are the person's; autonomous on its claim, it says a recipe change the person signs off keeps it so, and a slice it clears that passes its checks is landed by nido and that the drain closes itself once its exit holds. In either it says approving or rejecting a recipe is the person's, and that what it escalates reaches the person. The slice brief says landing is never the slice's to start."
   {:evidence "round" :owner lane-drain :reads [coordinator-brief lane-drain] :kind "guarantee" :source "judged"})
 

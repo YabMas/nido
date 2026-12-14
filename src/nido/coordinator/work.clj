@@ -146,7 +146,7 @@
    its descriptor, and a resolver that compares it before acting."
   [action-id]
   (or (option-action? action-id)
-      (contains? #{:apply :defer :land :answer-questions :approve-recipe :try-again} action-id)))
+      (contains? #{:apply :defer :land :answer-questions :approve-recipe :approve-claim :try-again} action-id)))
 
 (defn- lettered-actions
   "One button per branch of an enumerated question, lettered by position. `:kind
@@ -302,6 +302,9 @@
            ;; A drain's moves are the person's acts on it, the ones the drains page makes.
            (= :approve-recipe awaiting)
            [(cond-> {:id :approve-recipe :label "Approve recipe" :kind :mutation :style :primary}
+              entry-seq (assoc :seq entry-seq))]
+           (= :approve-claim awaiting)
+           [(cond-> {:id :approve-claim :label "Approve claim" :kind :mutation :style :primary}
               entry-seq (assoc :seq entry-seq))]
            (= :close-drain awaiting)
            [{:id :close-drain :label "Close drain" :kind :mutation :style :primary}]
@@ -4506,6 +4509,7 @@
 
      ;; A drain's acts, as the drains page makes them: approve its recipe, close it, land a slice.
      (= :approve-recipe action-id) (drain-decision (drain-act! project ws-id :approve payload))
+     (= :approve-claim action-id)  (drain-decision (drain-act! project ws-id :approve-claim payload))
      (= :close-drain action-id)    (drain-decision (drain-act! project ws-id :close nil))
      (= :land-slice action-id)
      (drain-decision (try {:ok (drain-land! (keyword (name project)) ws-id)}
@@ -5184,7 +5188,9 @@
   "Carry out one of the person's acts on drain `ws-id` — from the drains page, the drain verbs, or a
    drain marked done: :approve the recipe proposal whose seq is `arg`, :reject the proposal `arg`
    names as `<seq> <reason>` — its seq, then the person's reason — :land the slice `arg`, :mode
-   set the drain's mode to `arg`, autonomous or supervised (`lane-drain/set-mode!`), or
+   set the drain's mode to `arg`, autonomous or supervised (`lane-drain/set-mode!`),
+   :approve-claim the drain's claim — `arg` the :design seq, then, in a canvas project, the
+   canvas-only commit that landed it (`lane-drain/approve-claim!`) — or
    :close the drain, which closes it in the core too (`lane-drain/close!`, handed the drain-core
    map; every close of a drain comes through here). Answers {:ok result} or {:refused message}: a
    refusal names what the act's records did not support."
@@ -5193,6 +5199,12 @@
     (try
       {:ok (case act
              :approve (drain-lane/approve! project ws-id (parse-long (str arg)))
+             :approve-claim
+             (let [[_ n commit] (re-matches #"\s*(\d+)\s*(\S*)\s*" (str arg))]
+               (when-not n
+                 (throw (ex-info "Name the claim to approve: its :design seq, then the commit that landed it where the project has a canvas" {})))
+               (drain-lane/approve-claim! project ws-id (cond-> {:design (parse-long n)}
+                                                          (seq commit) (assoc :commit commit))))
              :reject  (let [[_ n reason] (re-matches #"(?s)\s*(\d+)\s*(.*)" (str arg))]
                         (when-not n
                           (throw (ex-info "Name the proposal to reject, then the reason" {})))

@@ -4,6 +4,7 @@
    beside its checks and primary only on a cleared slice, exemption said as its own status and
    never as zero, and every fold, filter and typed reason held in a signal outside the fragment."
   (:require
+   [nido.test.drain-claim]
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
@@ -32,7 +33,7 @@
   (reviews/review! p s :converged))
 
 (defn- a-drain [& [exempt]]
-  (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"})
+  (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"}))
         v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe}))
         c (drain/record-census! p d (cond-> {:recipe v :remaining 3 :groups [{:group "brian.a.x" :n 2} {:group "brian.b.y" :n 1}]}
                                       exempt (assoc :exempt exempt)))]
@@ -201,7 +202,7 @@
     (fn []
       (let [{:keys [d]} (a-drain)]
         (drain/grant-autonomy! p d)
-        (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe a-recipe}))
+        (nido.test.drain-claim/claimed! p d)
         (let [html (frag d :overview)]
           (is (str/includes? html "Needs you"))
           (is (str/includes? html "Stay supervised")))))))

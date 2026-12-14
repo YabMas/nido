@@ -293,11 +293,14 @@
    [:div.drain-acts
     (c/button {:emphasis :primary "data-on:click" (drain-act d tab "close")} "Close the drain")]])
 
-(defn- autonomy-card [d tab {:keys [lapsed-from version]}]
+(defn- autonomy-card [d tab {:keys [lapsed-from claim]}]
   [:div.drain-need
    [:h3.drain-section-h "Run autonomously again?"]
-   [:p (str "You trusted recipe v" lapsed-from " to land its slices and close the drain. Recipe v" version
-            " was approved since, so the drain is supervised until you trust it too.")]
+   [:p (str "You trusted the drain's claim (#" lapsed-from ") to land its slices and close the drain. "
+            (if claim
+              (str "A new claim (#" claim ") was approved since")
+              "Its claim has not been approved since claims came first")
+            ", so the drain is supervised until you trust it too.")]
    [:div.drain-acts
     (c/button {:emphasis :primary "data-on:click" (drain-act d tab "mode" "autonomous")}
               "Run autonomously")

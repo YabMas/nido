@@ -28,6 +28,9 @@
   (Operation approve-claim!
     "The person's approval of the drain's claim — the :design entry at seq `:design` — as design: a held claim's delta folded into the project's held design now, or the canvas commit that landed it cited. Refuses a seq that is no :design of the drain, a held claim stating no generic, neither or both forms, and a closed drain. Answers the :claim-approved seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:approval :any]] :any]})
+  (Operation pending-claim
+    "The drain's claim waiting on the person: its newest :design entry stating :establishes written after its newest claim approval (or with none), stamped with :seq, or nil."
+    {:signature [:=> [:catn [:w :any]] :any]})
   (Operation claim-approval
     "The drain's newest :claim-approved, stamped with :seq, or nil while none is."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -80,7 +83,7 @@
     "Every slice plan on the drain, oldest first, each marked with how it stands: `:started` (a start cites it, `:slice` naming the workstream), `:withdrawn`, `:replaced` (a newer plan replaces it), or `:open`."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation propose-recipe!
-    "The coordinator's :recipe-proposed. Answers its seq."
+    "The coordinator's :recipe-proposed, citing as :claim the drain's newest claim approval — the claim it is a method for. Refuses a drain whose claim is not approved. Answers its seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:arg2 :any]] :any]})
   (Operation rebase-slice!
     "Move a slice to its drain's current recipe: a :slice-rebased citing it, when the slice runs an older one. Answers the version the slice now runs under."
@@ -140,10 +143,10 @@
     "The coordinator withdrawing an open plan. Answers the entry's seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:plan-seq :any] [:why :any]] :any]})
   (Operation drain-position
-    "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending; else :drain-closing when its drain-standing is :drain-exhausted, it is autonomous and its uncovered-residue, landed read as record-workstream's stands-landed?, is empty; otherwise its drain-standing. It joins the drain's records and mode with whether its slices stand landed. The one reading of it: lane-pipeline places a drain by it, view-drains shows it and coordinator-work's :drain-pass wait keys on it."
+    "Where drain `w` stands on the drain recipe — its drain-standing while that is :claim-proposed or :claim-owed, whatever proposal is pending; else :recipe-proposed while a proposal is pending; else :drain-closing when its drain-standing is :drain-exhausted, it is autonomous and its uncovered-residue, landed read as record-workstream's stands-landed?, is empty; otherwise its drain-standing. It joins the drain's records and mode with whether its slices stand landed. The one reading of it: lane-pipeline places a drain by it, view-drains shows it and coordinator-work's :drain-pass wait keys on it."
     {:signature [:=> [:catn [:project :project/id] [:w :any]] :keyword]})
   (Operation drain-standing
-    "Where drain `w` stands beneath its pending proposals — :drain-chartered with no recipe version, else :awaiting-census with no census under it, :drain-exhausted at zero, :draining above — read off its records alone. The one reading of it: drain-position answers it whenever no proposal is pending, and view-drains marks the drain's phase step by it."
+    "Where drain `w` stands beneath its pending proposals — :claim-proposed while pending-claim answers a claim, else :claim-owed while no claim-approval is, else :drain-chartered with no recipe version, else :awaiting-census with no census under it, :drain-exhausted at zero, :draining above — read off its records alone. The one reading of it: drain-position answers it whenever no proposal is pending, and view-drains marks the drain's phase step by it."
     {:signature [:=> [:catn [:w :any]] :keyword]})
   (Operation slice-position
     "Where slice `w` stands on the slice recipe, the first case that holds deciding: :slice-landing while its landing is under way, as landing-grants reads it from the slice's units; else :slice-autonomous when its drain cleared it, is autonomous, holds fewer than three :landing-granted for it and record-workstream's slice-unlandable admits it; else :slice-cleared, :slice-reviewed, :slice-implemented, :implementing or :slice-started, off its records and its drain's. It joins those records and the drain's mode with the slice's units. The one reading of it: lane-pipeline places a slice by it, view-drains shows it and coordinator-work's :landing-under-way and :drain-pass waits key on it."
@@ -161,10 +164,10 @@
     "The person's rejection of a pending proposal, with their reason: a :recipe-rejected citing it. Refuses a proposal that is not pending. Answers the seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:proposal-seq :any] [:reason :any]] :any]})
   (Operation autonomy
-    "Drain `w`'s mode, read off its ledger alone: autonomous under recipe version v while the newest of its :autonomy-granted and :autonomy-revoked entries is a grant citing v and v is its current version; otherwise supervised — lapsed from the version a grant cites when a newer recipe was approved since. A drain with neither entry is supervised."
+    "Drain `w`'s mode, read off its ledger alone: autonomous — on claim c, running its current recipe version — while the newest of its :autonomy-granted and :autonomy-revoked entries is a grant citing claim c, c is its claim-approval and it has a recipe version; otherwise supervised — lapsed from the claim a grant cites when a newer claim was approved since, or from the recipe version a grant from before claims cites. A drain with neither entry is supervised."
     {:signature [:=> [:catn [:w :any]] :map]})
   (Operation grant-autonomy!
-    "The person's grant of autonomy: an :autonomy-granted citing the drain's current recipe version. Refuses a drain with no version, a closed drain, and one already autonomous. Answers the seq."
+    "The person's grant of autonomy: an :autonomy-granted citing the drain's claim approval as :claim and the recipe version it runs as :recipe. Refuses a drain whose claim is not approved, one with no version, a closed drain, and one already autonomous. Answers the seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :any]})
   (Operation revoke-autonomy!
     "The person's return of the drain to supervised: an :autonomy-revoked. Refuses unless the newest of the drain's :autonomy-granted and :autonomy-revoked entries is a grant. Answers the seq."

@@ -50,7 +50,7 @@
    [:land       [:map [:kind [:= :land]] [:ws-id :string] [:checks :map] [:sites :any]
                  [:pr [:maybe :string]] [:residue :any]]]
    [:close      [:map [:kind [:= :close]] [:census :any] [:residue :any]]]
-   [:autonomy   [:map [:kind [:= :autonomy]] [:lapsed-from :int] [:version :int]]]])
+   [:autonomy   [:map [:kind [:= :autonomy]] [:lapsed-from :int] [:claim [:maybe :int]]]]])
 
 ;; ── a recipe, line by line, against another ────────────────────────────────
 
@@ -342,7 +342,7 @@
           [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])
             :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}])
         (when-let [lapsed (:lapsed-from (drain/autonomy w))]
-          [{:kind :autonomy :lapsed-from lapsed :version (drain/version w)}])))))
+          [{:kind :autonomy :lapsed-from lapsed :claim (:seq (drain/claim-approval w))}])))))
 
 (defn- next-move
   "Who owes the drain's next move, read from the value alone: the owner of the first row that
@@ -361,6 +361,10 @@
 
       (or (= :active (:engagement conductor)) (:doing conductor))
       {:owner :coordinator :why "the coordinator is working"}
+      (= :claim-owed position)
+      {:owner :coordinator :why "the coordinator envisions the drain's claim"}
+      (= :claim-proposed position)
+      {:owner :person :why "the drain's claim awaits your approval as design"}
       (= :drain-chartered position)
       {:owner :coordinator :why "the coordinator proposes a recipe"}
       (seq (remove :answer misfits))
@@ -411,6 +415,8 @@
   (if (ws/closure w)
     :closed
     (case (drain/drain-standing w)
+      :claim-owed      :claim
+      :claim-proposed  :claim
       :drain-chartered :chartered
       :awaiting-census :recipe-approved
       :draining        :draining

@@ -4,6 +4,7 @@
    only once the coordinator heard its newest wake; and a slice lands by the person's grant,
    never before what it rests on or its review."
   (:require
+   [nido.test.drain-claim]
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
@@ -93,7 +94,7 @@
   "A drain with an approved recipe and a census of 4. [drain drain] — the second is the workstream
    its coordinator's turns run on."
   []
-  (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"})]
+  (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"}))]
     (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
     (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 4 :groups []})
     [d d]))
@@ -380,7 +381,7 @@
                                               {:exit 1 :out "" :err ""}))]
         (is (= :no-such-workstream (refused #(lane/start-drain! p {:established-by {:ws-id "ws-nope"} :exit "x"}))))
         (is (= :no-such-commit (refused #(lane/start-drain! p {:established-by {:commit "0000000"} :exit "x"}))))
-        (let [d (lane/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})]
+        (let [d (nido.test.drain-claim/claimed! p (lane/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))]
           (is (drain/drain? (ws/read-ws p d)))
           (is (= :not-established (refused #(lane/start-drain! p {:established-by {:ws-id d} :exit "y"})))
               "a workstream that concluded no pattern established starts no drain"))
@@ -388,7 +389,7 @@
           (is (= :not-established (refused #(lane/start-drain! p {:established-by {:ws-id e} :exit "y"})))
               "nor does one still stress-testing")
           (establish/conclude! p e (:seq (establish/propose-outcome! p e an-established-outcome)))
-          (let [d (lane/start-drain! p {:established-by {:ws-id e} :exit "y"})]
+          (let [d (nido.test.drain-claim/claimed! p (lane/start-drain! p {:established-by {:ws-id e} :exit "y"}))]
             (is (drain/drain? (ws/read-ws p d)) "one concluded established does")
             (is (re-find #"Pattern: every reader goes through the door" (lane/coordinator-brief p d))
                 "and its coordinator is told the conclusion")
@@ -459,7 +460,7 @@
 (deftest a-chartered-drain-wakes-its-coordinator-until-a-recipe-is-proposed
   (with-tmp
     (fn []
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"}))
             k (str "wake:charter:" (:seq (drain/charter (ws/read-ws p d))))]
         (is (lane/wake-pending? p d *core*) "the charter's wake is owed with no person's act")
         (lane/wakes! p *core*)
@@ -468,7 +469,7 @@
         (lane/wakes! p *core*)
         (is (= 1 (count (wakes d))) "posted once")
         (testing "a drain with a pending proposal is owed no charter wake"
-          (let [d2 (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})]
+          (let [d2 (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))]
             (drain/propose-recipe! p d2 {:reason "r" :recipe a-recipe})
             (lane/wakes! p *core*)
             (is (empty? (wakes d2)))))))))
@@ -559,7 +560,7 @@
 (deftest the-coordinator-brief-prints-runnable-levers-and-asks-for-a-recipe
   (with-tmp
     (fn []
-      (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             b (lane/coordinator-brief p d)
             levers (filter #(re-find #"nido:drain:" %) (str/split-lines b))]
         (is (str/includes? b "none approved yet — propose one"))
@@ -839,12 +840,13 @@
       (let [[d c] (coordinated-drain)]
         (let [b (lane/coordinator-brief p d)]
           (is (str/includes? b "Mode: supervised"))
+          (is (str/includes? b "Claim: approved (#") "the brief names the claim the recipe is a method for")
           (is (str/includes? b "Landing a slice and closing the drain are the person's"))
           (is (str/includes? b "Approving or rejecting a recipe is always the person's"))
           (is (str/includes? b "what you escalate reaches the person")))
         (lane/set-mode! p d :autonomous)
         (let [b (lane/coordinator-brief p d)]
-          (is (str/includes? b "Mode: autonomous under recipe version"))
+          (is (str/includes? b "Mode: autonomous on its claim"))
           (is (str/includes? b "is landed by nido"))
           (is (str/includes? b "closes itself"))
           (is (not (str/includes? b "Landing a slice and closing the drain are the person's"))))
@@ -859,7 +861,7 @@
   (let [tmp (fs/create-temp-dir)]
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
-        (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+        (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
               v (drain/approve-recipe!
                  p d (drain/propose-recipe!
                       p d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"] :standing-orders []

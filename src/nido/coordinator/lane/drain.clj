@@ -179,18 +179,33 @@
   "What the coordinator brief says of drain mode `m` (record-drain's `autonomy`): who lands a
    slice and closes the drain, and — in either mode — that a recipe is the person's to approve or
    reject and that an escalation reaches them."
-  [{:keys [mode version lapsed-from]}]
+  [{:keys [mode version claim lapsed-from]}]
   (str "Mode: "
        (if (= :autonomous mode)
-         (str "autonomous under recipe version " version ". A slice you clear that passes its checks "
+         (str "autonomous on its claim (#" claim "), running recipe version " version
+              " — a recipe change the person signs off keeps it so. A slice you clear that passes its checks "
               "is landed by nido — never ask the person to land it — and the drain closes itself "
               "once its newest census reads zero and every residue item is covered by a landed "
               "slice. A slice whose landing nido requested three times without it landing is the "
               "person's to land.")
-         (str "supervised" (when lapsed-from (str " — its autonomy under version " lapsed-from
-                                                  " lapsed when a newer recipe was approved"))
+         (str "supervised" (when lapsed-from (str " — its autonomy on claim #" lapsed-from
+                                                  " lapsed when the drain's claim changed"))
               ". Landing a slice and closing the drain are the person's: when one is due, ask the person."))
        " Approving or rejecting a recipe is always the person's, and what you escalate reaches the person."))
+
+(defn- claim-text
+  "What the brief says of the drain's claim — the claim comes first (D6): approved, waiting on the
+   person, or owed, with what owing it asks of the coordinator."
+  [w]
+  (let [a (drain/claim-approval w)
+        p (drain/pending-claim w)]
+    (str (cond
+           a    (str "approved (#" (:seq a) ", " (if (:held a) "folded into the held design" (str "landed as " (:commit a))) ")")
+           p    "none approved yet"
+           :else (str "owed — before any recipe, envision what the drain establishes in its Design stage (/design): "
+                      "a :design entry whose :establishes names the holders and whose design states the generic "
+                      "the drain makes hold of every player"))
+         (when p (str "; #" (:seq p) " waits on the person's approval as design")))))
 
 (def ^:private lever-verb
   "How the brief prints a lever: with nido's config, since the coordinator's turn runs in the core's
@@ -221,10 +236,13 @@
          "Charter: established by " (pr-str (:established-by ch)) "; exit criterion: " (:exit ch) "\n"
          (when-let [t (some->> (get-in ch [:established-by :ws-id]) (establish-lane/conclusion-text project))]
            (str t "\n"))
+         "Claim: " (claim-text w) "\n"
          "Recipe: " (if-let [v (drain/version w)]
                       (str "version " v "\n" (recipe-text (:recipe (drain/recipe w)))
                            "\nCounter: " (get-in (drain/recipe w) [:recipe :counter :command]))
-                      "none approved yet — propose one") "\n"
+                      (if (drain/claim-approval w)
+                        "none approved yet — propose one, as the method for the approved claim"
+                        "none approved yet — none can be proposed before the claim is approved")) "\n"
          "Pending proposals: " (or (seq (map :seq (drain/pending-proposals w))) "none") "\n"
          (when-let [rs (seq (filter #(= :rejected (:standing %)) (drain/proposals w)))]
            (str "Rejected proposals: " (str/join "; " (map #(str "#" (:seq %) " — " (:rejection %)) rs)) "\n"))

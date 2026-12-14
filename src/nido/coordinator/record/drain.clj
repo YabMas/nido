@@ -240,15 +240,21 @@
   (let [answered (into #{} (map :blocker-seq) (entries-in w :blocker-answered))]
     (filterv #(not (answered (:seq %))) (entries-in w :blocker))))
 
+(declare claim-approval pending-claim)
+
 (defn ^{:malli/schema [:=> [:cat :any] :keyword]}
   drain-standing
-  "Where drain `w` stands beneath its pending proposals — :drain-chartered with no recipe version,
-   else :awaiting-census with no census under it, :drain-exhausted at zero, :draining above — read
-   off its records alone. The one reading of it: drain-position answers it whenever no proposal is
+  "Where drain `w` stands beneath its pending proposals — read off its records alone. The claim
+   comes first: :claim-proposed while a claim its Design stage envisioned waits on the person's
+   approval (`pending-claim`, a newer claim included), :claim-owed while no claim was ever approved
+   — then :drain-chartered with no recipe version, else :awaiting-census with no census under it,
+   :drain-exhausted at zero, :draining above. The one reading of it: drain-position answers it whenever no proposal is
    pending, and view-drains marks the drain's phase step by it."
   [w]
   (let [census (newest-census w)]
     (cond
+      (pending-claim w)           :claim-proposed
+      (nil? (claim-approval w))   :claim-owed
       (nil? (version w))          :drain-chartered
       (nil? census)               :awaiting-census
       (zero? (:remaining census)) :drain-exhausted
@@ -266,7 +272,8 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
   drain-position
-  "Where drain `w` stands on the drain recipe — :recipe-proposed while a proposal is pending,
+  "Where drain `w` stands on the drain recipe — its claim first, :claim-proposed or :claim-owed
+   (`drain-standing`) whatever recipe proposal is pending, then :recipe-proposed while one is,
    otherwise its drain-standing, except that an exhausted drain the person made autonomous is
    :drain-closing, nido's to close rather than the person's, while its exit holds — every residue
    item covered by a landed slice. An exhausted autonomous drain whose exit does not hold stays
@@ -276,6 +283,7 @@
   [project w]
   (let [standing (drain-standing w)]
     (cond
+      (#{:claim-proposed :claim-owed} standing)                                standing
       (seq (pending-proposals w))                                              :recipe-proposed
       (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? project w)) :drain-closing
       :else                                                                    standing)))
@@ -314,20 +322,25 @@
 
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   autonomy
-  "Drain `w`'s mode, read off its ledger alone: `{:mode :autonomous :version v}` while the newest
-   of its :autonomy-granted and :autonomy-revoked entries is a grant citing v and v is its current
-   recipe version; otherwise `{:mode :supervised}`, with `:lapsed-from` the version a newest grant
-   cites when a newer recipe was approved since. A drain with neither entry is supervised, so every
-   drain starts supervised. A pending proposal moves nothing: only an approval makes a version."
+  "Drain `w`'s mode, read off its ledger alone. Autonomy is granted on the drain's CLAIM — what it
+   establishes, approved as design (`claim-approval`) — not on a recipe version: a recipe is the
+   method, every version of it the person signs off, and a signed-off recipe change keeps the drain
+   autonomous (D15). So `{:mode :autonomous :version v :claim c}` while the newest of its
+   :autonomy-granted and :autonomy-revoked entries is a grant citing claim c, c is the drain's
+   current claim approval and v its recipe version; otherwise `{:mode :supervised}`, with
+   `:lapsed-from` the claim approval a newest grant cites when a newer claim was approved since —
+   or the recipe version a grant from before claims cites, which lapsed when the drain's claim was
+   first approved. A drain with neither entry is supervised, so every drain starts supervised."
   [w]
   (let [newest (last (filter #(#{:autonomy-granted :autonomy-revoked} (:kind %)) (:entries w)))
         grant  (when (= :autonomy-granted (:kind newest))
                  (ws/entry-at-seq (:project w) (:id w) (:seq newest)))
-        v      (version w)]
+        c      (:seq (claim-approval w))]
     (cond
-      (nil? grant)            {:mode :supervised}
-      (= v (:recipe grant))   {:mode :autonomous :version v}
-      :else                   {:mode :supervised :lapsed-from (:recipe grant)})))
+      (nil? grant)                                {:mode :supervised}
+      (and c (= c (:claim grant)) (version w))    {:mode :autonomous :version (version w) :claim c}
+      :else                                       {:mode :supervised
+                                                   :lapsed-from (or (:claim grant) (:recipe grant))})))
 
 (defn- autonomous?
   "Whether drain `w` is autonomous now (`autonomy`)."
@@ -415,6 +428,18 @@
   [w]
   (last (entries-in w :claim-approved)))
 
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  pending-claim
+  "The drain's CLAIM waiting on the person: its newest :design entry, stamped with :seq, written
+   after its newest claim approval (or with none), that establishes something (`:establishes`) —
+   the claim the drain's Design stage envisioned. nil when there is none."
+  [w]
+  (let [after (or (:seq (claim-approval w)) 0)]
+    (last (for [{n :seq} (filter #(and (= :design (:kind %)) (> (:seq %) after)) (:entries w))
+                :let [d (ws/entry-at-seq (:project w) (:id w) n)]
+                :when (seq (:establishes d))]
+            d))))
+
 (defn- stated-generics
   "The generics the :design entry `d` states: its own delta's, in a design nido holds, or — in a
    canvas — nil, its generics being canvas edits the approval cites by commit."
@@ -453,11 +478,19 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   propose-recipe!
-  "The coordinator's :recipe-proposed. Answers its seq."
+  "The coordinator's :recipe-proposed, citing the claim it is a method for: the drain's newest claim
+   approval. The claim comes first (D6) — a recipe is worked out from what the drain establishes
+   and from how far each bound element is from holding it — so a drain whose claim is not approved
+   is refused. Answers its seq."
   [project ws-id {:keys [reason recipe]}]
   (in-drain! project ws-id
-             (fn [{:keys [append!]}]
-               (append! {:format :recipe-proposed :reason reason :recipe recipe :by :coordinator}))))
+             (fn [{:keys [w append!]}]
+               (let [c (claim-approval w)]
+                 (when-not c
+                   (refuse! (str ws-id "'s claim is not approved: a recipe is the method for an approved claim, worked out after it")
+                            {:ws-id ws-id}))
+                 (append! {:format :recipe-proposed :reason reason :recipe recipe :claim (:seq c)
+                           :by :coordinator})))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   approve-recipe!
@@ -595,18 +628,21 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   grant-autonomy!
-  "The person's grant of autonomy: an :autonomy-granted citing the drain's current recipe version.
-   Refuses a drain with no version, a closed drain, and one already autonomous — a drain whose
-   autonomy lapsed with a newer version is granted it anew. Answers the seq."
+  "The person's grant of autonomy: an :autonomy-granted citing the drain's claim approval — what it
+   establishes — and, for the reader, the recipe version it runs. Refuses a drain whose claim is
+   not approved, one with no recipe version, a closed drain, and one already autonomous — a drain
+   whose autonomy lapsed with a newer claim is granted it anew. Answers the seq."
   [project ws-id]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
-               (let [v (version w)]
+               (let [v (version w)
+                     c (:seq (claim-approval w))]
                  (cond
+                   (nil? c)        (refuse! (str ws-id "'s claim is not approved: there is nothing to trust yet") {:ws-id ws-id})
                    (nil? v)        (refuse! (str ws-id " has no recipe version to trust yet") {:ws-id ws-id})
                    (ws/closure w)  (refuse! (str ws-id " is closed") {:ws-id ws-id})
                    (autonomous? w) (refuse! (str ws-id " is autonomous already") {:ws-id ws-id}))
-                 (append! {:format :autonomy-granted :recipe v :by :person})))))
+                 (append! {:format :autonomy-granted :claim c :recipe v :by :person})))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   revoke-autonomy!

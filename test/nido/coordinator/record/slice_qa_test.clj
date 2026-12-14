@@ -2,6 +2,7 @@
   "A drain slice's QA: its plan cites the recipe version it runs under, the QA reading counts plans
    by that yardstick, and nothing writes a :design on the slice's ledger to make it so."
   (:require
+   [nido.test.drain-claim]
    [nido.test.old-records :as old-records]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
@@ -28,7 +29,7 @@
   "A drain with an approved recipe and a census under it, and one slice started on it:
    {:drain d :version v :slice s}."
   []
-  (let [d    (drain/start-drain! p {:established-by {:ws-id "ws-pattern"} :exit "wrap-conn deleted"})
+  (let [d    (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:ws-id "ws-pattern"} :exit "wrap-conn deleted"}))
         v    (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe}))
         c    (drain/record-census! p d {:recipe v :remaining 5 :groups []})
         plan (drain/plan-slice! p d {:sites ["quiz"] :rests-on [] :census c})]

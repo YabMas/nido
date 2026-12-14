@@ -116,7 +116,9 @@
    ;; went on past it is read by that work.
    :triage-awaiting
    ;; A drain and a slice follow recipes of their own (`class-position`), read after the halts
-   ;; above and in place of the standard arc, which neither owes.
+   ;; above and in place of the standard arc, which neither owes. A drain's claim comes first.
+   :claim-owed
+   :claim-proposed
    :drain-chartered
    :recipe-proposed
    :awaiting-census
@@ -876,6 +878,7 @@
     ;; The converged review that made it a candidate: what a Land is checked against.
     :release-candidate  (:seq (last (filter #(= :review (:kind %)) trail-records)))
     :recipe-proposed    (:proposal drain-records)
+    :claim-proposed     (:claim drain-records)
     :drain-exhausted    (:census drain-records)
     :establish-proposed (:proposal establish-records)
     nil))
@@ -946,6 +949,10 @@
    :release-candidate {:stage :land                  :mode :release}
    ;; A drain's recipe: the coordinator proposes a recipe, the person approves it, nido takes the
    ;; census, the coordinator runs the drain, and the person closes it once the census reads zero.
+   ;; The claim first: the coordinator's Design stage envisions what the drain establishes, and the
+   ;; person approves it as design, before any recipe.
+   :claim-owed        {:stage :establish-claim       :mode :authoring}
+   :claim-proposed    {:stage :approve-claim         :mode :human}
    :drain-chartered   {:stage :propose-recipe        :mode :authoring}
    :recipe-proposed   {:stage :approve-recipe        :mode :human}
    :awaiting-census   {:stage :take-census           :mode :mechanical}
@@ -1466,6 +1473,7 @@
                   ;; the newest census under the current recipe.
                   :drain-records  (when (drain/drain? whole)
                                     {:proposal (:seq (last (drain/pending-proposals whole)))
+                                     :claim    (:seq (drain/pending-claim whole))
                                      :census   (:seq (drain/newest-census whole))})
                   ;; record-establish's one reading of where an Establish workstream stands, and
                   ;; the proposal that placed it there.

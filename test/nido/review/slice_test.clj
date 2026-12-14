@@ -15,7 +15,7 @@
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
         (let [p :nido
-              d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+              d ((requiring-resolve 'nido.test.drain-claim/claimed!) p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
               v (drain/approve-recipe!
                  p d (drain/propose-recipe!
                       p d {:reason "r"

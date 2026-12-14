@@ -87,7 +87,7 @@
     "The person rejecting a recipe proposal with their reason; the drain's coordinator is woken with it. Answers the :recipe-rejected seq."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:proposal-seq :any] [:reason :any]] :any]})
   (Operation set-mode!
-    "The person setting drain `drain-id`'s mode — `:autonomous`, an :autonomy-granted citing its current recipe version, or `:supervised`, an :autonomy-revoked — as record-drain refuses them. Answers the entry's seq."
+    "The person setting drain `drain-id`'s mode — `:autonomous`, an :autonomy-granted citing its claim approval and current recipe version, or `:supervised`, an :autonomy-revoked — as record-drain refuses them. Answers the entry's seq."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:mode :keyword]] :any]})
   (Operation advance!
     "nido's acts on each of `project`'s open autonomous drains, through `core`: complete the newest landing request of each cleared slice slice-unlandable admits, neither landed nor closed, by making its keyed core writes again under the same keys, then grant the landing of each cleared slice slice-unlandable admits, neither landed nor closed, that holds no grant, renew the failed landing of such a slice — whether nido or the person gave its grant — once no turn of the slice runs, neither path past three grants by nido per slice, and close the drain once its newest census reads zero and every residue item is covered by a landed slice. Nothing on a supervised drain. Answers what each grant and close answered."

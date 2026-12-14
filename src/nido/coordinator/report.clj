@@ -4915,6 +4915,8 @@
    [:format [:= :recipe-proposed]]
    [:reason [:string {:min 1}]]
    [:recipe DrainRecipeBody]
+   ;; the claim approval it is a method for; absent on a proposal from before claims
+   [:claim  {:optional true} pos-int?]
    [:by     [:= :coordinator]]])
 
 (def RecipeRejected
@@ -5062,11 +5064,14 @@
    [:by     [:= :person]]])
 
 (def AutonomyGranted
-  "The person granting the drain autonomy under the recipe version it cites: while that version is
-   the drain's current one and no :autonomy-revoked is newer, nido lands its cleared slices and
-   closes it on its observed exit."
+  "The person granting the drain autonomy on the claim approval it cites (`:claim`): while that is
+   the drain's current claim and no :autonomy-revoked is newer, nido lands its cleared slices and
+   closes it on its observed exit, whatever recipe version — each signed off by the person — it
+   runs. `:recipe` is the version it ran when granted. A grant from before claims cites only
+   `:recipe`, and lapsed when the drain's claim was approved."
   [:map {:closed true}
    [:format [:= :autonomy-granted]]
+   [:claim  {:optional true} pos-int?]
    [:recipe pos-int?]
    [:by     [:= :person]]])
 

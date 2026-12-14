@@ -30,10 +30,11 @@
 (deftest steps-name-the-current-one
   (let [s (html (c/steps {} (state/drain-phase-steps :draining)))]
     (is (str/includes? s "aria-current=\"step\""))
-    (is (= ["Chartered" "Recipe approved" "Draining" "Exhausted" "Closed"]
+    (is (= ["Claim" "Chartered" "Recipe approved" "Draining" "Exhausted" "Closed"]
            (map :label (state/drain-phase-steps :draining))))
-    (is (= [:done :done :current :ahead :ahead] (map :state (state/drain-phase-steps :draining))))
-    (is (= [:done :done :done :done :current] (map :state (state/drain-phase-steps :closed))))))
+    (is (= [:done :done :done :current :ahead :ahead] (map :state (state/drain-phase-steps :draining))))
+    (is (= [:current :ahead :ahead :ahead :ahead :ahead] (map :state (state/drain-phase-steps :claim))))
+    (is (= [:done :done :done :done :done :current] (map :state (state/drain-phase-steps :closed))))))
 
 (deftest the-chart-breaks-per-segment-marks-events-and-never-draws-a-gap-at-zero
   (let [x (c/chart {:label "census"

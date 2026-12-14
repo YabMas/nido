@@ -3,6 +3,7 @@
    moved, and fires at most one thing per drain per poll: a census failure, or the start of the
    oldest plan whose rested-on slices stand as it asks, within the in-flight cap."
   (:require
+   [nido.test.drain-claim]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [malli.core :as m]
@@ -29,7 +30,7 @@
 (defn- counting [n] (fn [_dir _cmd] {:remaining n :groups []}))
 
 (defn- with-recipe []
-  (let [d (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})]
+  (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))]
     (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
     d))
 
@@ -140,7 +141,7 @@
 (deftest a-drain-without-a-recipe-fires-nothing
   (with-tmp
     (fn [_]
-      (let [_ (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [_ (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             fired (atom [])]
         (sd/poll-once! {:type :drain :project p} (partial swap! fired conj) (counting 1))
         (is (empty? @fired))))))

@@ -139,7 +139,9 @@
   "Each drain phase -> its words, the party that owes the next move, and what hovering it reads.
    The person owes it where a recipe waits on their approval or a drain on their close; nido or
    its coordinator otherwise; and a closed drain owes nothing."
-  {:chartered       ["chartered"        :working "the coordinator proposes a recipe"]
+  {:claim-owed      ["claim owed"       :working "the coordinator envisions what the drain establishes"]
+   :claim-proposed  ["claim to approve" :you     "a claim awaits your approval as design"]
+   :chartered       ["chartered"        :working "the coordinator proposes a recipe"]
    :recipe-proposed ["recipe to approve" :you    "a recipe proposal awaits your approval"]
    :awaiting-census ["awaiting census"  :working "nido takes its first census under the recipe"]
    :draining        ["draining"         :working "slices are under way"]
@@ -176,7 +178,7 @@
 
 (def ^:private drain-step-word
   "A drain's phase steps, in order, each with its words."
-  [[:chartered "Chartered"] [:recipe-approved "Recipe approved"] [:draining "Draining"]
+  [[:claim "Claim"] [:chartered "Chartered"] [:recipe-approved "Recipe approved"] [:draining "Draining"]
    [:exhausted "Exhausted"] [:closed "Closed"]])
 
 (def ^:private owed-tag-class

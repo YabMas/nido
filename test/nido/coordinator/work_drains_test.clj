@@ -2,6 +2,7 @@
   "A drain's acts from the drains page and the gate inbox, and the positions its records place it
    at."
   (:require
+   [nido.test.drain-claim]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
    [nido.coordinator.lane.pipeline :as pipeline]
@@ -33,7 +34,7 @@
       (is (:refused (work/start-drain! "brian" {:exit "" :established-by-ws "x"})) "an exit is named")
       (is (:refused (work/start-drain! "brian" {:exit "x"})) "what established the pattern is named")
       (is (re-find #"holds no workstream" (:refused (work/start-drain! "brian" {:exit "x" :established-by-ws "nope"}))))
-      (let [plain (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})]
+      (let [plain (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))]
         (is (re-find #"did not conclude its pattern established"
                      (:refused (work/start-drain! "brian" {:exit "y" :established-by-ws plain})))))
       (let [base (establish/start-establish! :brian "readers go through the door")
@@ -50,7 +51,7 @@
 (deftest marking-a-slice-done-is-no-landing
   (with-tmp
     (fn []
-      (let [d (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
             c (drain/record-census! :brian d {:recipe v :remaining 3 :groups []})
             s (drain/start-slice! :brian d (drain/plan-slice! :brian d {:sites ["a"] :rests-on [] :census c}) :nido)]
@@ -63,7 +64,7 @@
 (deftest a-pending-proposal-places-the-drain-whatever-lands-above-it
   (with-tmp
     (fn []
-      (let [d  (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d  (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             v  (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
             p2 (drain/propose-recipe! :brian d {:reason "again" :recipe a-recipe})
             _  (drain/record-census! :brian d {:recipe v :remaining 3 :groups []})
@@ -76,7 +77,7 @@
 (deftest the-page-rejects-a-proposal-with-its-reason
   (with-tmp
     (fn []
-      (let [d  (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d  (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             pr (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe})]
         (is (:refused (work/drain-act! :brian d :reject "")) "a proposal is named")
         (is (:refused (work/drain-act! :brian d :reject (str pr))) "a reason is given")
@@ -87,7 +88,7 @@
 (deftest a-census-taken-on-demand-runs-off-the-request-once-at-a-time
   (with-tmp
     (fn []
-      (let [d    (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})
+      (let [d    (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             _    (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
             gate (promise)]
         (with-redefs [source-drain/take-census! (fn [_ _] @gate {:census 9})]
@@ -109,7 +110,7 @@
   ;; The mode's act posts here, which runs set-mode!.
   (with-tmp
     (fn []
-      (let [d (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})]
+      (let [d (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))]
         (is (re-find #"no recipe version" (:refused (work/drain-act! "brian" d :mode "autonomous"))))
         (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
         (is (int? (:ok (work/drain-act! "brian" d :mode "autonomous"))))

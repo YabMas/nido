@@ -2,6 +2,7 @@
   "What a surface shows as awaiting the person is exactly the open operator asks the core holds,
    and what a person does at a gate is their keyed command to the core."
   (:require
+   [nido.test.drain-claim]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.record.state :as cstate]
@@ -808,7 +809,7 @@
     (fn [c ws-id]
       (fake-core/seed! c :brian ws-id
                        [{:command :open-unit :unit "u" :project "brian" :goal "g" :session-cwd "/w"}])
-      (let [d (nido.coordinator.record.drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"})]
+      (let [d (nido.test.drain-claim/claimed! :brian (nido.coordinator.record.drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))]
         (nido.coordinator.record.drain/approve-recipe!
          :brian d (nido.coordinator.record.drain/propose-recipe!
                    :brian d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"] :standing-orders []
