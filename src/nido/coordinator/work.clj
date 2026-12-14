@@ -10,6 +10,7 @@
    today's storage — no migration."
   (:require
    [babashka.fs :as fs]
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [cognitect.transit :as transit]
    [malli.core :as m]
@@ -28,7 +29,6 @@
    [nido.coordinator.lane.establish :as establish-lane]
    [nido.coordinator.lane.start :as start]
    [nido.coordinator.record.phase :as phase]
-   [nido.coordinator.record.proposal :as proposal]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.review-queue :as review-queue]
    [nido.coordinator.record.state :as cstate]
@@ -501,9 +501,8 @@
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   with-request-read
   "Call `f` — one render — with one request read open across it: every history derivation inside
-   it (`proposals`, `improvement-holds`, `session-recovery`, and what each reads) answers from one
-   read of each project's runs, so a page cannot show a proposal decided and its hold still
-   waiting on it. Nothing it reads outlives the call. For a read-only render: a run appended
+   it (`session-recovery`, and what it reads) answers from one read of each project's runs, so a
+   page cannot show two moments of them. Nothing it reads outlives the call. For a read-only render: a run appended
    inside it is not seen by a later read inside it."
   [f]
   (records/with-request-read f))
@@ -954,13 +953,62 @@
        :status       (tickets/status-of project w)
        :report-count (count (:entries w))})))
 
-;; What a ledger entry and a proposal ARE now lives one band down, in
-;; `record.proposal`, so the improvement source can ask the same question
-;; without reaching this facade. These are the names the rest of this namespace
-;; already used; aliasing them here keeps the move structural.
-(def ^:private first-heading proposal/first-heading)
-(def ^:private entry->report proposal/entry->report)
-(def ^:private active-ledger proposal/active-ledger)
+;; What a ledger entry renders as, read the same way by every reader below.
+
+(defn- first-heading
+  "The text of the first markdown heading in `md` (e.g. '# Verdict' -> \"Verdict\"),
+   or nil."
+  [md]
+  (some->> md
+           str/split-lines
+           (some #(second (re-matches #"#+\s+(.*)" %)))))
+
+(defn- entry->report
+  "Render the entry `entry` (an index row) of the workstream record `ledger` as a
+   `:format`-tagged gate report. An entry written as EDN is a typed event — read + validated against the schema for its `:kind`
+   (report/parse-event — the read contract, which accepts any shape that was
+   writable when the entry was written), :seq/:at stamped from the entry (the same
+   stamp cws/latest-entry applies); any other entry is markdown
+   (:format :markdown). A typed EDN entry that fails to read/validate degrades to a
+   :markdown payload of its raw text rather than blanking the pane.
+
+   :seq is load-bearing, not decoration: it is the ledger position a rendered
+   gate binds its buttons to, so a click can be checked against the report that
+   drew it (option-actions -> choose-option!)."
+  [ledger entry]
+  (let [text (when ledger (cws/entry-text ledger (:seq entry)))
+        edn? (= "edn" (:ext entry))]
+    (or (when edn?
+          (try (-> (report/parse-event (:kind entry) (edn/read-string text))
+                   (assoc :seq (:seq entry) :at (:at entry)))
+               (catch Throwable _ nil)))
+        (let [md text]
+          (cond-> {:format   :markdown
+                   :kind     (:kind entry)
+                   :seq      (:seq entry)
+                   :at       (:at entry)
+                   :title    (first-heading md)
+                   :markdown md}
+            ;; A typed entry that would not read is NOT freeform markdown, and
+            ;; rendering it as if it were is the same conflation this codebase
+            ;; keeps having to undo: the reader cannot tell a corrupt record from
+            ;; one it is simply too old to understand. Unmerged stacks writing
+            ;; kinds the running daemon has never heard of is a NORMAL condition
+            ;; here — the daemon reads src/ once at startup — so the honest answer
+            ;; is the common one, and it says which of the two it is.
+            edn? (assoc :degraded
+                        {:kind   (:kind entry)
+                         :reason (if (contains? report/event-schemas (:kind entry))
+                                   :schema-mismatch
+                                   :unknown-kind)}))))))
+
+(defn- active-ledger
+  "The workstream's own ledger — the single event store. {:ledger <the record|nil>
+   :entries <vector>}, oldest-first; `entry->report` reads an entry's content through :ledger."
+  [project ws-id]
+  (if-let [w (cws/read-ws project ws-id)]
+    {:ledger w :entries (vec (:entries w))}
+    {:ledger nil :entries []}))
 
 (defn ^{:malli/schema [:=> [:cat [:? [:maybe :map]]] :map]}
   session-recovery
@@ -1059,72 +1107,6 @@
   (review-queue/apply! run-id #(fire review-queue/apply-trigger
                                      (review-queue/apply-payload run-id)
                                      (review-queue/apply-key run-id))))
-
-(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
-  improvement-holds
-  "What holds each project's improvement sweep, as one map per open improvement attempt — a run
-   not yet over: `:project :ws-id :address :title :state :started-at`, `:ws-id` the run's id and
-   `:state` always `:working`, since a run's end is recorded whatever its agent did, so nothing is
-   waited on and nothing is stuck. Empty when nothing holds any sweep.
-
-   Reads the attempts rather than the `:held-by` the sweep's poll writes: they ARE the hold, and
-   the poll's copy is up to an hour stale. Only projects whose triggers declare an
-   :improvement-sweep source are read. Read on every call."
-  []
-  (vec (for [[pname _] (project/list-projects)
-             :let  [pk (keyword pname)]
-             :when (some #(= :improvement-sweep (-> % :source :type))
-                         (triggers/load-for-project pk))
-             {:keys [ws-id address open? title started-at]} (proposal/attempts pk)
-             :when open?]
-         {:project pname :ws-id ws-id :address address :title title :state :working
-          :started-at started-at})))
-
-(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
-  proposals
-  "Every proposal this project's review-loop analyses have made, newest analysis
-   first, each with whatever was decided about it and whatever became of it.
-
-   The derivation is `record.proposal/of-project`; this is the surface's door to
-   it, and the reason the door exists is that a surface wraps this vocabulary
-   and not the records beneath it.
-
-   `:reserved?` is added here rather than in the derivation because it is a fact
-   the SURFACE needs and no scheduling rule does. Once a claim covering an
-   address has been reserved, a decline recorded against it is late: the veto
-   deadline has passed and the landing will happen anyway. Without this the board
-   would render such a decline exactly like one that stopped something, which is
-   the honest reading of silence being the wrong one — a reader would believe
-   they had vetoed a change that lands minutes later.
-
-   `:disposition` is here for the same reason and answers the mirror question.
-   The sweep reads a plan to know what it may still claim; the board needs it to
-   know what it may stop showing. A proposal a plan disposed `:file` or `:no-op`
-   is finished — nothing landed and nothing is going to — and it records no
-   landing precisely because nothing landed, so the board had no way to tell it
-   from a row nobody had got to and kept it in the backlog forever.
-
-   `:blocked` is `{:run :summary :needs}` when the latest claim run covering the proposal is over
-   and stopped on a blocker: what it asked a person, which nothing else shows — the claim reads as
-   tried, so the sweep never carries the proposal again by itself."
-  [project]
-  (let [pk       (keyword (name project))
-        claims   (proposal/claim-attempts pk)
-        reserved (into #{} (comp (filter :open?) (mapcat :addresses)) claims)
-        blocked  (into {}
-                       (for [{:keys [ws-id blocker addresses]} (sort-by :started-at claims)
-                             a addresses]
-                         [a (when blocker
-                              (cond-> {:run ws-id :summary (:summary blocker)}
-                                (:needs blocker) (assoc :needs (:needs blocker))))]))
-        disposed (proposal/dispositions-by-address (proposal/plans-of pk))]
-    (mapv (fn [p]
-            (let [addr (proposal/address p)]
-              (cond-> p
-                (reserved addr)  (assoc :reserved? true)
-                (blocked addr)   (assoc :blocked (blocked addr))
-                (disposed addr)  (assoc :disposition (disposed addr)))))
-          (proposal/of-project pk))))
 
 (defn- review-detail
   "The review loop's own report — target, rounds, per-round phases and their findings — for a
@@ -3646,30 +3628,30 @@
       (:agent trigger) (assoc :executor (:agent trigger))
       (seq paths)      (assoc :paths paths))))
 
-(def ^:private sweep-skills
-  "The skills whose work takes the improvement sweep's one slot: its plan, its claims, and the
-   repair of a nido defect a clutch phoned home — each lands nido's main, one at a time."
-  #{:plan-improvements :implement-improvement :fix-nido-defect})
+(def ^:private slot-skills
+  "The skills whose work takes the catalogue's improvement-sweep exclusive: the repair of a nido
+   defect a clutch phoned home, which lands nido's main, one at a time. The exclusive kept its name
+   when the improvement sweep that once shared it was retired: Jobs opened before then request it
+   by that name."
+  #{:fix-nido-defect})
 
-(defn- serves-the-sweep?
-  "Whether a fire of `trigger` takes the improvement sweep's one slot: one of the sweep's own
-   source, or one running a skill of `sweep-skills` — whatever the trigger declares."
+(defn- takes-the-slot?
+  "Whether a fire of `trigger` takes the improvement-sweep exclusive: it runs a skill of
+   `slot-skills`, whatever the trigger declares."
   [trigger]
-  (boolean (or (= :improvement-sweep (get-in trigger [:source :type]))
-               (sweep-skills (some-> (:skill trigger) name keyword)))))
+  (boolean (slot-skills (some-> (:skill trigger) name keyword))))
 
 (defn- trigger-limits
   "What bounds the jobs of a unit `trigger`'s fire on `payload` opens in `project`, as the core
    admits them, or nil: its :max-in-flight as the capacity of the trigger's in-flight resource, its
    :exclusive — each rendered on the payload, as its :payload is — as the catalogue's exclusives
-   every job requests, and its :limits :budget as each job's :budget. A fire that serves the sweep
-   (`serves-the-sweep?`) — its plan's, a claim's or a phoned-home defect's, built in or declared —
-   requests the sweep's one slot whatever the trigger declares, so every Job serving it takes it
-   [exclusive-not-capacity]."
+   every job requests, and its :limits :budget as each job's :budget. A fire that repairs a
+   phoned-home nido defect (`takes-the-slot?`), built in or declared, requests the improvement-sweep
+   exclusive whatever the trigger declares, so every Job of it takes it [exclusive-not-capacity]."
   [project trigger payload]
   (let [cap    (:max-in-flight trigger)
         excl   (vec (distinct (concat (map #(triggers/render-payload % (or payload {})) (:exclusive trigger))
-                                      (when (serves-the-sweep? trigger) ["improvement-sweep"]))))
+                                      (when (takes-the-slot? trigger) ["improvement-sweep"]))))
         budget (some-> (get-in trigger [:limits :budget]) sources/duration-ms)]
     (not-empty (cond-> {}
                  cap        (assoc :resource (str "trigger:" (name project) "/" (name (:name trigger)))
@@ -4879,123 +4861,6 @@
                    :app-port (:app-port entry) :runtime runtime :pg-pid pg-pid
                    :repl-rss repl-rss :pg-rss pg-rss :heap-max heap-max}]))))
 
-(def ^:private decided-by
-  "Who a decision is recorded as. Read from the environment nido runs in, never
-   from a request: a browser sends an action id and nothing else, so a decision
-   cannot arrive claiming an author. Same source the daemon stamps :fired-by a
-   hand-fired trigger with."
-  (delay (or (System/getenv "USER") "unknown")))
-
-(defn- improvement-journal [project]
-  (records/journal project proposal/journal-name))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
-  decide-proposal!
-  "Record a human decision about one proposal, held by `holder` (`<holder>/<seq>.<obs>` its
-   address). Returns {:decision :recorded} or {:decision :stale :latest <n>} when the improvement
-   journal no longer holds the `at-seq` records the reader was looking at.
-
-   The whole act is the append to the journal: nothing is resumed and nothing is spawned. Which
-   means an approval is a commitment and not a completion, and the surface has to be able to say
-   so. `record-landing!` is what discharges one.
-
-   `at-seq` is compared by the core's writer, so two people deciding from the same page cannot both
-   be recorded: the second is told the page moved."
-  [project holder {:keys [analysis-seq observation verdict at-seq note]}]
-  (records/decide-and-append!
-   (improvement-journal project)
-   (fn [rs]
-     (if (not= at-seq (count rs))
-       {:answer {:decision :stale :latest (count rs)}}
-       {:append (cond-> {:kind         :improvement-decision
-                         :holder       holder
-                         :analysis-seq analysis-seq
-                         :observation  observation
-                         :verdict      verdict
-                         :at-seq       at-seq
-                         :decided-by   @decided-by}
-                  (not (str/blank? (str note))) (assoc :note note))
-        :then {:decision :recorded :seq (inc (count rs))}}))))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
-  record-landing!
-  "Record that an approved proposal is now carried by `rev`. Returns
-   {:landed :recorded :seq <seq>}.
-
-   No `at-seq` guard, unlike `decide-proposal!`. That guard exists because a
-   decision is an answer to a page, and answering a page that has moved is not
-   answering what is there. This is not an answer to anything — it is a fact
-   about the repository, true whatever the journal has grown since — so refusing
-   it on a stale position would reject a true record for a reason that does not
-   apply to it.
-
-   Nothing checks that the proposal was approved first, and nothing should. A
-   proposal implemented before anyone got round to deciding on it is a normal
-   sequence here, and a record that refused to describe it would leave the code
-   landed and the surface saying nothing happened.
-
-   What IS checked is that the address names a proposal: a landing recorded
-   against a seq or an index no analysis made discharges nothing, and the
-   proposal it was meant for would stay owed behind a reported success."
-  [project holder {:keys [analysis-seq observation rev note]}]
-  (when-not (some #(= [holder analysis-seq observation]
-                      [(:ws-id %) (:analysis-seq %) (:observation %)])
-                  (proposal/of-project (keyword (name project))))
-    (throw (ex-info (str "No proposal at " holder "/" analysis-seq "." observation)
-                    {:holder holder :analysis-seq analysis-seq :observation observation})))
-  (records/decide-and-append!
-   (improvement-journal project)
-   (fn [rs]
-     {:append (cond-> {:kind         :improvement-landed
-                       :holder       holder
-                       :analysis-seq analysis-seq
-                       :observation  observation
-                       :landed-by    @decided-by}
-                (not (str/blank? (str rev)))  (assoc :rev rev)
-                (not (str/blank? (str note))) (assoc :note note))
-      :then {:landed :recorded :seq (inc (count rs))}})))
-
-(def ^:private note-means-landed
-  "Note prefixes from before `:improvement-landed` existed that record an
-   outcome rather than a judgement.
-
-   Sixty-one proposals were carried out while `:approved` was the whole of the
-   ledger's vocabulary for it, and the account went in the note. This is the
-   only place that reads one — a migration reading the record its era produced,
-   once, into the vocabulary that replaced it. No reader sniffs prose."
-  ["implemented" "already closed" "CORRECTION" "no change proposed"])
-
-(defn ^{:malli/schema [:=> [:cat :project/id] :map]}
-  backfill-landings!
-  "Discharge every approval whose note already says what became of it. Returns
-   {:landed <n> :skipped <n>}.
-
-   Idempotent: an address that already carries a landing is left alone, so this
-   can be re-run without stacking duplicates on a ledger that has no delete.
-
-   No `:rev`. The notes name behaviours — `the warden keys on :handle` — and
-   the changes that carry them are not recoverable from that without guessing.
-   The note is copied across verbatim instead, which is the account that era
-   actually wrote, and a reader gets it in full rather than a change id nobody
-   checked."
-  [project]
-  (let [pk (keyword (name project))]
-    (reduce
-     (fn [acc {:keys [ws-id analysis-seq observation decision landed]}]
-       (let [note (str (:note decision))]
-         (if (or landed
-                 (not= :approved (:verdict decision))
-                 (not (some #(str/starts-with? note %) note-means-landed)))
-           (update acc :skipped inc)
-           (do (record-landing! pk ws-id
-                                {:analysis-seq analysis-seq
-                                 :observation  observation
-                                 :note (str "recorded from the decision note, which "
-                                            "predates this record — " note)})
-               (update acc :landed inc)))))
-     {:landed 0 :skipped 0}
-     (proposals pk))))
-
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
   all-grouped
   "[{:project <string> :grouped <grouped-map>} …] across every registered
@@ -5133,143 +4998,6 @@
       (wcore/act! project ws-id {:command :reopen-workstream})
       (core-resolve! project ws-id :promote nil))
     r))
-
-;; ── What the improvement sweep writes ───────────────────────────────────────
-
-(defn- run-payload
-  "The payload the fire of run `unit-of-work-key` carried."
-  [unit-of-work-key]
-  (get-in (core-client/value! (core-client/state unit-of-work-key) :state) [:unit-of-work :payload]))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
-  record-plan!
-  "Record one day's plan as what plan run `unit-of-work-key` did, or refuse it. Returns
-   {:plan :recorded :seq <seq>} or {:plan :refused :defect <map>}.
-
-   The refusal is the point. A plan claims to partition what is owed, and a record's schema cannot
-   check that — it validates the shape and has no access to the project's derived owed set — so
-   this derives the owed set ITSELF and refuses a grouping that does not cover it exactly once.
-
-   Not ordered against a decision made between the derivation and the append: the plan is the
-   run's record and a decision the journal's. What makes that safe is the frontier — the sweep
-   re-derives against it before acting, so a plan that a later decision moved past is re-planned."
-  [project unit-of-work-key {:keys [date claims frontier]}]
-  (let [pk     (keyword (name project))
-        ow     (proposal/owed (proposal/of-project pk) (proposal/plans-of pk)
-                              (proposal/claim-attempts pk))
-        defect (proposal/partition-defect claims ow)]
-    (if defect
-      {:plan :refused :defect defect}
-      {:plan :recorded
-       :seq (records/append-to-run! unit-of-work-key {:kind :improvement-plan :date date
-                                             :frontier frontier :claims (vec claims)})})))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
-  reserve-claim!
-  "Fix the veto deadline of the claim claim run `unit-of-work-key` carries, or refuse it. Returns
-   {:reserved :recorded} or {:reserved :vetoed :declined [<address> ...]}.
-
-   The deadline is a record in the improvement journal rather than a moment inside an agent,
-   because otherwise the board cannot answer the one question a late decline raises: did this stop
-   anything. A reservation is what a later decline is compared against.
-
-   Eligibility is decided from the journal's records as read, and the reservation appended after
-   exactly those: a decline the core's writer committed in between makes the append stale, and the
-   journal is read and the claim decided again. So a decline either comes first and is seen, or
-   comes after and finds the reservation standing.
-
-   A refused claim ends the run's claim here, `:vetoed` — not left to the caller, because \"a
-   refused claim releases the slot\" is an invariant, and :vetoed rather than :dropped because the
-   two mean opposite things to the owed set: a dropped claim's addresses are tried, a vetoed
-   claim's survivors are owed again, and only the declined one leaves."
-  [project unit-of-work-key {:keys [plan-seq claim addresses]}]
-  (let [pk     (keyword (name project))
-        holder (:plan-ws (run-payload unit-of-work-key))
-        r      (records/decide-and-append!
-                (improvement-journal pk)
-                (fn [rs]
-                  (let [hit (filterv (proposal/declined pk rs) addresses)]
-                    (if (seq hit)
-                      {:answer {:reserved :vetoed :declined hit}}
-                      {:append {:kind :improvement-claim-reserved :holder (str holder)
-                                :plan-seq plan-seq :claim claim :addresses (vec addresses)}
-                       :then {:reserved :recorded}}))))]
-    (when (= :vetoed (:reserved r))
-      (records/append-to-run! unit-of-work-key {:kind :closed :outcome :vetoed :by :nido}))
-    r))
-
-(def ^:private push-landed
-  "Push outcomes that mean nido's main holds the revision.
-
-   Both record. `:already-there` is not a failure and treating it as one is the
-   subtler bug: a process that dies between a successful push and its first
-   ledger append leaves a retry finding the remote already at that revision, so
-   a rule of `record only if it moved` would leave that landing unwritten
-   forever."
-  #{:advanced :already-there})
-
-(declare discharge-claim*)
-
-(defn ^{:malli/schema [:=> [:cat :project/id :string :map] :map]}
-  discharge-claim!
-  "Push `rev` for the claim claim run `unit-of-work-key` carries and record what it carried, or refuse.
-   Returns {:discharged :recorded :addresses [...]}, {:discharged :unreserved} or
-   {:discharged :not-pushed :outcome <kw> :detail <string>}.
-
-   The only path by which the sweep reaches nido's main. A revision arriving any
-   other way records no landing and ends no claim, which leaves the claim owed — visible, and
-   re-runnable.
-
-   Refuses without a standing reservation, which is what makes the veto a
-   restriction rather than an instruction: a claim refused at `reserve-claim!`
-   has no reservation, so there is nothing here that will push for it.
-
-   The deadline the reservation fixed is what a decline arriving now is answered against.
-
-   Re-runnable, because it has to be: an interruption between the push and the last append leaves
-   the claim unended, and running it again appends only for the addresses that do not already carry
-   a landing at this revision — the same skip that makes backfill-landings! re-runnable — then
-   records the claim done. The push it re-attempts reports `:already-there` and records exactly as
-   the first would.
-
-   Like gate!, it refuses before anything else — {:discharged :not-the-mothership} — unless the
-   clutch it runs for is the mothership, or the legacy home on a machine not yet adopted. It
-   upgrades no service."
-  [project unit-of-work-key {:keys [worktree bookmark rev addresses]}]
-  (let [[ctag cv] (clutch/current)]
-    (if-not (or (= :legacy ctag) (and (= :clutch ctag) (:mothership? cv)))
-      {:discharged :not-the-mothership
-       :detail     (if (= :refused ctag)
-                     (:why cv)
-                     (str "nido lands only from the mothership, not clutch " (:name cv)))}
-      (discharge-claim* project unit-of-work-key {:worktree worktree :bookmark bookmark :rev rev :addresses addresses}))))
-
-(defn- discharge-claim*
-  [project unit-of-work-key {:keys [worktree bookmark rev addresses]}]
-  (let [pk (keyword (name project))
-        {:keys [plan-ws plan-seq claim]} (run-payload unit-of-work-key)
-        reserved? (boolean (some #(and (= :improvement-claim-reserved (:kind %))
-                                       (= (str plan-ws) (:holder %))
-                                       (= (str plan-seq) (str (:plan-seq %)))
-                                       (= (str claim) (str (:claim %))))
-                                 (records/of (improvement-journal pk))))]
-    (if-not reserved?
-      {:discharged :unreserved}
-      (let [{:keys [outcome detail]} (lifecycle/advance-remote! worktree bookmark rev)]
-        (if-not (push-landed outcome)
-          {:discharged :not-pushed :outcome outcome :detail detail}
-          (let [carried (->> (proposal/of-project pk)
-                             (filter #(= rev (get-in % [:landed :rev])))
-                             (map proposal/address)
-                             set)]
-            (doseq [a addresses
-                    :when (not (carried a))
-                    :let [[_ ws-id seq-n obs] (re-matches #"(.+)/(\d+)\.(\d+)" (str a))]]
-              (record-landing! pk ws-id {:analysis-seq (parse-long seq-n)
-                                         :observation  (parse-long obs)
-                                         :rev          rev}))
-            (records/append-to-run! unit-of-work-key {:kind :closed :outcome :done :by :nido})
-            {:discharged :recorded :addresses (vec addresses)}))))))
 
 ;; ── drains ──────────────────────────────────────────────────────────────────
 

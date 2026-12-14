@@ -462,13 +462,10 @@
      :done, :dropped  finished, or given up on.
      :dismissed       the nido-side veto (work/dismiss!) — a ticket nobody should triage again,
                       and the board's Dismissed band.
-     :vetoed          the improvement sweep's: a claim stopped by a decline it did not earn, so
-                      the addresses carrying no decline of their own return to the owed set
-                      (`proposal/owed`) rather than counting as tried.
-     :orphaned        the improvement sweep's too: the Run working the claim ended without
-                      closing it, and the coordinator closed it, since a close is the only thing
-                      that releases the sweep. Read like :vetoed, kept apart so a reader can tell
-                      a decline from a death.
+     :vetoed          the retired improvement sweep's: a claim stopped by a decline it did not
+                      earn. Kept for the closes it wrote.
+     :orphaned        the retired improvement sweep's too: the Run working a claim ended without
+                      closing it, and the coordinator closed it. Kept for the closes it wrote.
      :between-phases  a landing of a phase that is not the plan's last — closed, because nothing
                       is in flight until a person has watched the running system; not :done,
                       because the plan is not. `open-phase!` is its way forward.

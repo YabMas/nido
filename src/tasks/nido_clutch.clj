@@ -8,7 +8,7 @@
      bb nido:clutch:export :to <dir>
      bb nido:clutch:import :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:remote-host <h>] [:install false]
      bb nido:clutch:moved-away :name <clutch> [:host <ssh host> :home <its home there>]
-     bb nido:phonehome :kind defect|daily-report :body <text> [:asked <the person's words>]
+     bb nido:phonehome :kind defect :body <text> [:asked <the person's words>]
 
    A COMPOSITION ROOT. What adopt and split change that another module keeps, they change through
    that module: the list of clutches through platform-clutch's register!, units through the
@@ -34,7 +34,6 @@
    [nido.coordinator.control :as control]
    [nido.coordinator.daemon.supervisor :as sup]
    [nido.coordinator.lane.restore :as restore]
-   [nido.coordinator.source.daily-report :as daily-report]
    [nido.coordinator.source.start-failures :as sf]
    [nido.platform.clutch :as clutch]
    [nido.ui.side-chat :as side-chat]
@@ -439,14 +438,13 @@
       {:slack-app (subs (apply str (map #(format "%02x" (bit-and % 0xff)) d)) 0 16)})))
 
 (defn- sources-and-secrets
-  "The Slack sources intake would start for `projects` in a home of their own — the mothership's
-   when `mothership?` — and the credential services the sources it would start read: every source
+  "The Slack sources intake would start for `projects` in a home of their own, and the credential services the sources it would start read: every source
    boot-intake's sources-for answers, and Notion's for a project that declares Notion views
    (`notion-views.edn`), which it reads on demand. Every declared trigger counts as enabled — what
    a split hands over — unless `enabled-only?`, which answers only the sources those projects
    would start today."
-  ([projects mothership?] (sources-and-secrets projects mothership? false))
-  ([projects mothership? enabled-only?]
+  ([projects] (sources-and-secrets projects false))
+  ([projects enabled-only?]
    (reduce (fn [acc {:keys [type channel]}]
              (case type
                :slack-channel (-> acc (update :sources conj {:slack-channel (str channel)})
@@ -460,7 +458,7 @@
             :secrets (if (some #(fs/exists? (core/project-file % "notion-views.edn")) projects)
                        #{"nido-notion"}
                        #{})}
-           (intake/sources-for (mapv keyword projects) mothership? enabled-only?))))
+           (intake/sources-for (mapv keyword projects) enabled-only?))))
 
 (defn- refuse! [why] (throw (ex-info why {:refused :clutch})))
 
@@ -469,12 +467,11 @@
    Slack source the moved projects would, which the split would hand to the new clutch and so
    silence for that project. A trigger the kept project has switched off starts nothing, so it
    shares nothing; every source the moved projects declare is handed over, switched off or not.
-   Names each shared source's projects and the two ways out. `mothership?` is whether the projects
-   are read in the mothership, as sources-and-secrets takes it."
-  [moved kept mothership?]
-  (let [handed (:sources (sources-and-secrets moved false))
+   Names each shared source's projects and the two ways out."
+  [moved kept]
+  (let [handed (:sources (sources-and-secrets moved))
         shared (for [p kept
-                     :let [s (filter handed (:sources (sources-and-secrets [p] mothership? true)))]
+                     :let [s (filter handed (:sources (sources-and-secrets [p] true)))]
                      :when (seq s)]
                  [p s])]
     (when (seq shared)
@@ -760,7 +757,7 @@
               (if legacy
                 (let [_        (set-up! legacy)
                       registry (project/list-projects)
-                      srcs     (:sources (sources-and-secrets (keys registry) true))]
+                      srcs     (:sources (sources-and-secrets (keys registry)))]
                   (when-not (contains? registry "nido")
                     (refuse! (str "the legacy home's registry lacks the nido project — bb nido:project:add nido <checkout> first")))
                   (when-let [why (adopt-checks legacy)] (refuse! why))
@@ -856,63 +853,6 @@
                               (catch Exception _ nil))]
             (in-roots? roots cwd))))))
 
-(defn- split-analyses
-  "The open review-loop analysis runs of the store served for `home` (`with-store-served`) that a
-   split of `projects` would part from their reviewed run's evidence — its run directory under
-   `home`'s runs/ — because one of the two moves and the other stays: an analysis keeps naming the
-   evidence in the home it was opened in, so either it could no longer read the report or the new
-   clutch would act on a run directory the source keeps. `registry` is every project the source
-   registers, `dirs` {project directory}. Answers \"<analysis run> (<project>) reads <run-id>\" for
-   each, empty when none; `Unavailable` from the store throws, as a split that cannot read it
-   cannot tell."
-  [home projects registry dirs]
-  (let [ps    (set projects)
-        reads (for [p registry
-                    :let [r (client/units-of-work p)]]
-                (if (client/unavailable? r)
-                  (throw (ex-info (str "reading " p "'s runs from " home "'s store failed")
-                                  {:refused :store-read-failed}))
-                  [p (:units-of-work r)]))
-        core-runs (into {} (for [[p runs] reads id (keys runs)] [id p]))
-        roots     (project-roots projects dirs)]
-    (vec (for [[p runs] reads
-               [id {run :unit-of-work closed? :closed?}] runs
-               :when (and (not closed?) (= "review-analysis" (some-> (:trigger run) name)))
-               :let [reviewed (some-> (get-in run [:payload :run-id]) str)
-                     d        (when reviewed (fs/path home "runs" reviewed))]
-               :when (and d (fs/directory? d)
-                          (not= (contains? ps p) (run-dir-project? registry projects roots core-runs d)))]
-           (str id " (" p ") reads " reviewed)))))
-
-(defn- analysis-envelope?
-  "Whether queued envelope `v` fires a review-loop analysis — whose payload names its run's evidence
-   by paths in the home it was fired in, so it is fired again in the new clutch rather than moved."
-  [v]
-  (= :review-analysis (get-in v [:target :trigger])))
-
-(defn- take-analyses!
-  "Take out of `home`'s queue every review-loop analysis waiting for one of `projects`, or whose
-   run's evidence — its run directory under `home`'s runs/ — moves with them, which in the
-   mothership waits under the nido project. Each is answered as [project payload], the project the
-   run directory moves for where it moves, for the child to fire again in the new clutch, where an
-   analysis is filed under the reviewed project's own trigger. A payload names its run's evidence
-   home-relatively, so it resolves under the new clutch's home unchanged."
-  [home known projects dirs core-runs]
-  (let [ps    (set projects)
-        root  (fs/path home "coordinator" "queue")
-        roots (into {} (for [p projects] [p (project-roots [p] dirs)]))
-        owner (fn [run-id]
-                (let [d (fs/path home "runs" (str run-id))]
-                  (when (and run-id (fs/directory? d))
-                    (some #(when (run-dir-project? known [%] (roots %) core-runs d) %) projects))))]
-    (vec (for [f (when (fs/directory? root) (doall (fs/glob root "*.edn")))
-               :let [v  (try (edn/read-string (slurp (str f))) (catch Exception _ nil))
-                     pr (some-> (get-in v [:target :project]) name)
-                     to (when (analysis-envelope? v)
-                          (or (owner (get-in v [:payload :run-id])) (ps pr)))]
-               :when to]
-           (do (fs/delete f) [(keyword to) (:payload v)])))))
-
 (defn- whole-moves
   "Every file and directory the source `home` keeps for `projects` alone, which split moves whole: their
    definitions, templates, clusters, chats, caches, per-instance state, links,
@@ -964,7 +904,7 @@
                                (get-in v [:target :project])
                                (get-in v [:broadcast :source-config :project]))
                            name)]
-          :when (and (contains? ps pr) (not (analysis-envelope? v)))]
+          :when (contains? ps pr)]
       f)
     ;; a side chat is kept for the project its anchor names now, as the side chat reads it; a
     ;; session's event log for the project whose checkout or worktrees its agent ran in
@@ -1011,20 +951,15 @@
   "The child's half of a split, acting for the new clutch: add what split took out of the source's
    shared files, through each one's module, read from stdin as EDN."
   []
-  (let [{:keys [projects registry breakers casualties secrets images analyses holds report-marks]} (edn/read-string (slurp *in*))]
+  (let [{:keys [projects registry breakers casualties secrets images holds]} (edn/read-string (slurp *in*))]
     (core/ensure-nido-home!)
     (doseq [[root imgs] images img imgs
             :let [r (images/put! (str (core/nido-home) "/" root) img)]]
       (when-not (string? r) (throw (ex-info (str "keeping image " (:digest img) " failed: " (pr-str r)) {}))))
     (doseq [[n e] projects] (project/add! n (:directory e) (dissoc e :directory)))
-    ;; a waiting analysis, fired again here at the reviewed project's own trigger; its payload
-    ;; names its evidence home-relatively, so it resolves under this home
-    (doseq [[p payload] analyses] (control/fire! p :review-analysis payload))
     (doseq [[k e] registry] (sstate/upsert-registry! k e))
     (when (seq breakers) (breakers/put-records! (vec breakers)))
     (when (seq casualties) (casualties/put! (vec casualties)))
-    ;; the daily report's cursors of the moved projects' holders, so nothing reported is again
-    (when (seq report-marks) (daily-report/put-marks! (vec report-marks)))
     ;; the holds of moved failures whose recovery stayed in the source clutch
     (when (seq holds) (sf/keep-held! (vec holds)))
     (doseq [[svc v] secrets]
@@ -1038,8 +973,7 @@
    clutch into a new one with a band of its own. Refused for a clutch whose core runs on its
    Murmur log, and before adoption (naming nido:clutch:adopt), for a group holding the nido project or a project the clutch does not
    register, while the source clutch's services run, while any of the group's sessions, turns
-   or clusters run, and while an open review-loop analysis and the evidence it reads
-   (`split-analyses`), or an open recovery and a failure it owes, would end on different sides, and
+   or clusters run, and while an open recovery and a failure it owes would end on different sides, and
    while a moved project's first turn queued before specs kept their paths waits
    (`legacy-first-turns`). With no service serving the source home, its recoveries are read from its own
    store, which a JVM of split's serves read-only meanwhile: kept start failures they settle are
@@ -1091,11 +1025,11 @@
             (seq sessions) (refuse! (str "sessions run: " (str/join ", " sessions) " — bring them down first"))
             (seq running)  (refuse! (str "processes run out of " (str/join ", " running)
                                          " — bring their sessions down, let their turns end and stop their clusters first"))))
-        (when-let [why (shared-sources-refusal projects (remove ps (map str (keys registry))) (:mothership? src))]
+        (when-let [why (shared-sources-refusal projects (remove ps (map str (keys registry))))]
           (refuse! why))
         ;; what register! would refuse, refused before anything is kept, removed or moved
         (clutch/check-registration! {:name nm :band (or (:band opts) (next-band))
-                                     :sources (:sources (sources-and-secrets projects false))})
+                                     :sources (:sources (sources-and-secrets projects))})
         ;; Settled failures that stay must read settled from records that stay, so this runs
         ;; before anything moves — read from the source's own store, served read-only here, as no
         ;; core serves the source home now.
@@ -1104,15 +1038,11 @@
         ;; moved project and moves with it — and a failure that moves stays held in the new
         ;; clutch, though the record holding it stays here (`:holds`, kept there by the child).
         (let [dirs*   (into {} (map (fn [[k v]] [(str k) (:directory v)])) registry)
-              [recs parted waiting] (or (with-store-served home
-                                          #(vector (sf/recoveries)
-                                                   (split-analyses home projects (map str (keys registry)) dirs*)
-                                                   (legacy-first-turns home projects)))
-                                        [[] [] []])
+              [recs waiting] (or (with-store-served home
+                                   #(vector (sf/recoveries)
+                                            (legacy-first-turns home projects)))
+                                 [[] []])
               _       (when-let [why (legacy-refusal waiting)] (refuse! why))
-              _       (when (seq parted)
-                        (refuse! (str "review-loop analyses still read evidence the split would part them from: "
-                                      (str/join ", " parted) " — let them finish first")))
               settled (sf/discharged-ids recs)
               stays?  (fn [id] (not (ps (some-> (failure/failure id) :project name))))
               moves?  (fn [id] (not (or (stays? id) (contains? settled id))))
@@ -1122,8 +1052,8 @@
                                                 :when (seq fs*)]
                                             (assoc p :failures fs*))))
               moving? (fn [r] (ps (some-> (:project r) name)))
-              ;; an open recovery reads the failures it owes in the home it runs in, as the
-              ;; analysis above reads its evidence: neither may end on the other side
+              ;; an open recovery reads the failures it owes in the home it runs in: the two may
+              ;; not end on different sides
               owing   (vec (for [r recs
                                  :when (and (:project r) (nil? (:closed r)))
                                  :let [apart (->> (:named r) (remove (into (set settled) (:settled r)))
@@ -1139,7 +1069,7 @@
           (sf/keep-held! holds)
           (println "split · kept" (count settled) "settled failure(s) settled and"
                    (count (mapcat :failures holds)) "held failure(s) held in" (:name src))
-          (let [{:keys [sources secrets]} (sources-and-secrets projects false)
+          (let [{:keys [sources secrets]} (sources-and-secrets projects)
                 creds   (into {} (keep (fn [s] (some->> (secrets/read-secret s) (vector s)))) secrets)
                 entries (into {} (map (fn [p] [p (project/get-project p)])) projects)
                 regs    (into {} (filter (fn [[_ e]] (ps (str (:project-name e))))) (sstate/read-registry))
@@ -1162,7 +1092,6 @@
                            :registry   regs
                            :breakers   (breakers/take-projects! (map keyword projects))
                            :casualties (casualties/take-projects! projects)
-                           :report-marks (daily-report/take-projects! projects)
                            :secrets    creds
                            :holds      carried}]
                 (when (seq regs) (sstate/remove-many-from-registry! (vec (keys regs))))
@@ -1176,8 +1105,7 @@
                       {:keys [digests runs] :as moved} (move-store! home (:home c) projects)
                       core-runs  (into {} (keep #(when-let [p (client/key-project %)]
                                                    [(subs % (+ (count "work:") (count p) 1)) p]))
-                                       runs)
-                      taken      (assoc taken :analyses (take-analyses! home known projects dirs core-runs))]
+                                       runs)]
                   (move-whole! home (:home c) known projects dirs (set settled) core-runs)
                   (let [imgs (images-named home (into (set digests) chat-named))]
                   (println "split ·" (pr-str (dissoc moved :digests :runs)) "·" (reduce + (map count (vals imgs))) "image(s)")

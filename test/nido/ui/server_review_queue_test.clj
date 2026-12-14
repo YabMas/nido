@@ -182,11 +182,10 @@
 (deftest the-home-card-counts-what-is-left-to-decide
   (with-plan
     (fn [run-id _]
-      (with-redefs [work/improvement-holds (constantly [])]
-        (rq/decide! run-id 1 :approved)
-        (let [home (get-body "/operations")]
-          (is (str/includes? home "href=\"/operations/review-queue\""))
-          (is (str/includes? home "3 to decide")))))))
+      (rq/decide! run-id 1 :approved)
+      (let [home (get-body "/operations")]
+        (is (str/includes? home "href=\"/operations/review-queue\""))
+        (is (str/includes? home "3 to decide"))))))
 
 (deftest stage-follows-the-runs-and-the-decisions
   (is (= :none (rqv/stage {})))

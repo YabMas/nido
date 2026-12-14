@@ -45,7 +45,6 @@
    [nido.coordinator.source.filter :as source-filter]
    [nido.coordinator.source.github :as github-source]
    [nido.coordinator.source.main :as main-source]
-   [nido.coordinator.source.improvement :as improvement-source]
    [nido.coordinator.source.notion :as nsource]
    [nido.coordinator.source.notion-pages :as notion-pages-source]
    [nido.coordinator.source.queue :as queue]
@@ -53,11 +52,9 @@
    [nido.coordinator.source.review-queue-nightly :as review-queue-nightly-source]
    [nido.coordinator.source.slack :as slack-source]
    [nido.coordinator.source.slack-events :as slack-events-source]
-   [nido.coordinator.source.daily-report :as daily-report-source]
    [nido.coordinator.source.phonehome :as phonehome-source]
    [nido.coordinator.lane.session-members :as session-members]
    [nido.coordinator.source.start-failures :as start-failures-source]
-   [nido.coordinator.source.sweep :as sweep-source]
    [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.core.client :as core-client]
@@ -113,7 +110,7 @@
   "The sources whose events a built-in trigger is promised. The merge drops every trigger a project
    declares on one of them, in every home, so the built-ins alone hold them and each is started at
    most once in a home."
-  #{:session-failure :daily-report :phonehome})
+  #{:session-failure :phonehome})
 
 (def ^:private recovery-trigger
   "Session-failure recovery, part of every clutch: today's :session-recovery trigger, declared here.
@@ -132,42 +129,11 @@
    :max-in-flight       2
    :exclusive           ["recovery/{{event/cause}}"]})
 
-(def ^:private review-analysis-trigger
-  "Review-loop analysis: in a clutch whose registry lacks the nido project, filed under each project
-   the clutch reviews; in the home holding it, the nido project's own, where it declares none."
-  {:name                :review-analysis
-   :source              {:type :manual}
-   :skill               :analyze-review-loop
-   :run?                true
-   :session-profile     :lite
-   :session-name-prefix "review-analysis-"
-   :payload             "{{event/run-id}}\n\n{{event/headline}}\nRun dir: {{event/run-dir}}\nReport: {{event/report}}"
-   :payload-key         :id
-   :limits              {:budget "1h" :max-failures 3}})
-
-(def ^:private daily-report-trigger
-  "What starts the daily-report source in a clutch whose registry lacks the nido project. The
-   source emits no event, so this fires nothing; it is there to start the source, once."
-  {:name    :daily-report
-   :source  {:type :daily-report :poll "1h"}
-   :skill   :record-daily-report
-   :payload "{{event/id}}"
-   :limits  {:budget "1h"}})
-
 (def ^:private phonehome-triggers
   "The nido project's triggers on the :phonehome source, in a home whose registry holds it: one per
-   kind phonehome carries, sharing one source, filtered by the message's :kind."
-  [{:name                :phonehome-daily-report
-    :source              {:type :phonehome :poll "1m"}
-    :filter              {:kind "daily-report"}
-    :skill               :record-daily-report
-    :run?                true
-    :session-profile     :lite
-    :session-name-prefix "daily-report-"
-    :payload             "Daily report {{event/id}} from clutch {{event/origin}}.\n\n{{event/body}}"
-    :payload-key         :id
-    :limits              {:budget "1h" :max-failures 3}}
-   {:name                :phonehome-defect
+   kind phonehome carries, sharing one source, filtered by the message's :kind. A daily report an
+   older release phones home matches none, and is dropped (platform-phonehome's `pending`)."
+  [{:name                :phonehome-defect
     :source              {:type :phonehome :poll "1m"}
     :filter              {:kind "defect"}
     :skill               :fix-nido-defect
@@ -178,69 +144,23 @@
     :limits              {:budget "4h" :max-failures 3}
     :exclusive           ["improvement-sweep"]}])
 
-(def ^:private improvement-triggers
-  "The improvement sweep's two legs, the nido project's in the mothership — or the legacy home —
-   where it declares none of their names: one source, each leg taking its own fires by `:leg`, so
-   the source configs are identical and the sweep polls once. Both take the sweep's one slot, the
-   catalogue's improvement-sweep exclusive, held until the fire's run is over."
-  [{:name                :improvement-plan
-    :source              {:type :improvement-sweep :poll "1h"}
-    :filter              {:leg "plan"}
-    :skill               :plan-improvements
-    :run?                true
-    :session-profile     :lite
-    :session-name-prefix "plan-"
-    :payload             "Plan the improvements for {{event/date}}.\n{{event/owed}} proposals are owed an answer.\n\nGroup them by what ONE change would close, give every claim a disposition, and append the plan with `bb nido:improvement:plan`. Every owed proposal must appear in exactly one claim — the append derives the owed set itself and will refuse a grouping that does not cover it."
-    :payload-key         :id
-    :limits              {:budget "1h" :max-failures 3}
-    :exclusive           ["improvement-sweep"]}
-   {:name                :improvement-claim
-    :source              {:type :improvement-sweep :poll "1h"}
-    :filter              {:leg "claim"}
-    :skill               :implement-improvement
-    :run?                true
-    :session-profile     :full
-    :session-name-prefix "improve-"
-    :payload             "Claim {{event/claim}} of the plan at {{event/plan-ws}} entry {{event/plan-seq}}.\n\nWhat one change would close: {{event/statement}}\n\nCovers ({{event/covers}}): {{event/addresses}}\n\nRead each proposal on its analysis workstream before you change anything. You do NOT push: reserve with `bb nido:improvement:reserve`, then `bb nido:improvement:discharge`. A refused reservation means a decline reached your claim first — stop, and say so."
-    :payload-key         :id
-    :limits              {:budget "4h" :max-failures 3}
-    :exclusive           ["improvement-sweep"]}])
-
-(defn- mothership-home?
-  "Whether this home runs the improvement sweep: the mothership's, or the legacy home's."
-  []
-  (let [[tag c] (clutch/current)]
-    (case tag
-      :legacy  true
-      :clutch  (boolean (:mothership? c))
-      :refused (throw (ex-info (:why c) (assoc c :refused :no-clutch))))))
-
 (defn- with-builtins
   "A project's declared triggers merged with the built-ins nido's code declares for it: declared
-   triggers on a reserved source dropped, and on the :improvement-sweep source dropped outside the
-   mothership; a built-in taking the place of a declared trigger of its name. The nido project's
-   review analysis and, where the sweep runs, its two sweep legs are defaults rather: supplied only
-   where it declares none of that name, so a fresh mothership has every trigger its built-in work
-   and its phonehome fire at."
-  [p declared {:keys [nido? sweep?]}]
-  (let [nido     (and nido? (= :nido p))
-        own      (cond-> [(assoc recovery-trigger :filter {:project (name p)})]
-                   (not nido?) (into [review-analysis-trigger daily-report-trigger])
-                   nido        (into phonehome-triggers))
+   triggers on a reserved source dropped, and a built-in taking the place of a declared trigger of
+   its name. Every project gets the session recovery; the nido project, in the home holding it,
+   the triggers phonehome's messages fire at."
+  [p declared {:keys [nido?]}]
+  (let [own      (cond-> [(assoc recovery-trigger :filter {:project (name p)})]
+                   (and nido? (= :nido p)) (into phonehome-triggers))
         names    (set (map :name own))
         kept     (remove #(or (reserved-sources (-> % :source :type))
-                              (and (not sweep?) (= :improvement-sweep (-> % :source :type)))
                               (names (:name %)))
-                         declared)
-        declared (set (map :name kept))
-        defaults (when nido
-                   (remove #(declared (:name %))
-                           (cond-> [review-analysis-trigger] sweep? (into improvement-triggers))))]
-    (-> (vec kept) (into own) (into defaults))))
+                         declared)]
+    (-> (vec kept) (into own))))
 
 (defn- load-all-triggers []
   (let [ps   (registered-projects)
-        opts {:nido? (boolean (some #{:nido} ps)) :sweep? (mothership-home?)}]
+        opts {:nido? (boolean (some #{:nido} ps))}]
     (into {} (map (fn [p] [p (with-builtins p (triggers/load-for-project p) opts)])) ps)))
 
 ;; ── a fire, as core commands ─────────────────────────────────────────────────
@@ -860,25 +780,24 @@
   (nsource/register! {:linked linked-pages})
   (notion-pages-source/register! {:linked linked-pages})
   (doseq [register! [slack-source/register! slack-events-source/register!
-                     improvement-source/register! sweep-source/register!
                      review-queue-nightly-source/register! start-failures-source/register!
-                     drain-source/register! phonehome-source/register! daily-report-source/register!
+                     drain-source/register! phonehome-source/register!
                      main-source/register!]]
     (register!)))
 
 (defn ^{:malli/schema [:function
-                       [:=> [:cat [:sequential :keyword] :boolean] [:sequential :map]]
-                       [:=> [:cat [:sequential :keyword] :boolean :boolean] [:sequential :map]]]}
+                       [:=> [:cat [:sequential :keyword]] [:sequential :map]]
+                       [:=> [:cat [:sequential :keyword] :boolean] [:sequential :map]]]}
   sources-for
-  "The source configs intake would start in a home whose registry holds `projects` alone — the
-   mothership's when `mothership?` — over those triggers and the built-ins.
+  "The source configs intake would start in a home whose registry holds `projects` alone, over
+   those triggers and the built-ins.
    By default with every declared trigger enabled: what moves with a project group, and what its
    credentials are for, a trigger switched off today included. With `enabled-only?` a trigger
    switched off stays off: the sources those projects would start today."
-  ([projects mothership?] (sources-for projects mothership? false))
-  ([projects mothership? enabled-only?]
+  ([projects] (sources-for projects false))
+  ([projects enabled-only?]
    (register-sources!)
-   (let [opts {:nido? (boolean (some #{:nido} projects)) :sweep? mothership?}
+   (let [opts {:nido? (boolean (some #{:nido} projects))}
          ts   (fn [p] (cond->> (triggers/load-for-project p)
                         (not enabled-only?) (map #(dissoc % :enabled?))))]
      (vec (source-configs

@@ -6,7 +6,7 @@
 
 (Module record-trend
   "What the review loops do across runs, rather than what one run did: each finished loop's
-   figures, and the readings a sweep and a person take over them.
+   figures, and the readings a person takes over them.
 
    It hides where a loop's figures are read from and how convergence and regression are reckoned
    from them; its readers ask for recent figures and readings and never open a loop's record."
@@ -30,10 +30,4 @@
     {:signature [:=> [:catn [:runs [:sequential :map]] [:today :string]] [:vector :map]]})
   (Operation regression-line
     "One regression as a sentence."
-    {:signature [:=> [:catn [:r :map]] :string]})
-  (Operation released?
-    "Whether a person has released the convergence hold through a day."
-    {:signature [:=> [:catn [:project :keyword] [:day :string]] :boolean]})
-  (Operation release!
-    "Release the hold through a day, saying why."
-    {:signature [:=> [:catn [:project :keyword] [:until :string] [:note :string]] :string]}))
+    {:signature [:=> [:catn [:r :map]] :string]}))

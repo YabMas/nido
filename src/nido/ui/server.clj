@@ -346,23 +346,6 @@
                            (filter #(= :manual (-> % :source :type)))
                            vec)]))})
 
-(defn- all-proposals
-  "Every proposal, from every project, unfiltered.
-
-   Deliberately not scoped. Operating nido is a cross-project concern: an
-   analysis runs nido-side whatever it reviewed, so scoping by the project that
-   HOLDS a proposal answers a question nobody asks — it would hide every row
-   from the reviewed project's own scope, which is the scope a reader is most
-   likely to be in.
-
-   Reads the ledger on each call rather than caching: the list is derived, and a
-   decision made in another tab must show up on the next poll rather than when
-   something invalidates."
-  []
-  (vec (mapcat (fn [[pname _]]
-                 (try (work/proposals pname) (catch Throwable _ [])))
-               (project/list-projects))))
-
 (defn- feed-position
   "The recovery feed position a request names in ?feed=, or nil for the newest."
   [req]
@@ -372,22 +355,12 @@
 
 (defn- session-recovery
   "The recovery overview at a feed position, or nil when it could not be read — a
-   broken recovery reading must not take the improvement backlog down with it."
+   broken recovery reading must not take the rest of Operations down with it."
   [feed-from]
   (try (work/session-recovery {:feed-from feed-from})
        (catch Throwable t
          (binding [*out* *err*]
            (println (str "[nido] reading session recovery failed: " (ex-message t))))
-         nil)))
-
-(defn- improvement-holds
-  "What holds each improvement sweep, or nil when it could not be read — like
-   recovery, a broken reading must not take the backlog down with it."
-  []
-  (try (work/improvement-holds)
-       (catch Throwable t
-         (binding [*out* *err*]
-           (println (str "[nido] reading improvement holds failed: " (ex-message t))))
          nil)))
 
 (defn- review-queues
@@ -556,7 +529,7 @@
 (defn- operations-home-cards []
   ;; Notices are no workstream's question, so they are here rather than in the needs-you list. An
   ;; unreadable record costs its notice, never the page.
-  (views/operations-home-cards (all-proposals) (session-recovery nil) (improvement-holds)
+  (views/operations-home-cards (session-recovery nil)
                                (review-queues)
                                {:casualties (try (:casualties (work/shown-revivals)) (catch Throwable _ []))
                                 :refused    (try (work/refused-sessions) (catch Throwable _ nil))}
@@ -569,10 +542,6 @@
 
 (defn- operations-home-fragment-response []
   (sse-response (sse-fragment (views/operations-home-fragment (operations-home-cards)))))
-
-(defn- improvements-fragment-response []
-  (sse-response (sse-fragment (str (views/sweep-fragment (improvement-holds))
-                                   (views/operations-fragment (all-proposals))))))
 
 (defn- recovery-fragment-response [feed-from]
   (sse-response (sse-fragment (views/recovery-fragment (session-recovery feed-from)))))
@@ -997,29 +966,6 @@
                  (println (str "[nido] firing the review-queue apply failed: " (ex-message t))))))
         (review-queue-fragment-response))
 
-      ;; POST /operations/:project/:ws-id/:analysis-seq/:observation — decide one
-      ;; proposal. ?entry= is the ledger position the row was rendered from and
-      ;; ?verdict= is which button; both ride the query string the same way every
-      ;; other position-carrying click does.
-      (and (= 5 (count segs)) (= "operations" (first segs)))
-      (let [project (nth segs 1)
-            ws-id   (nth segs 2)
-            vs      (view-state/parse req)
-            verdict (keyword (or (get-in req [:params "verdict"])
-                                 (second (re-find #"verdict=([a-z]+)" (str (:query-string req))))))
-            result  (if (contains? #{:approved :declined} verdict)
-                      (work/decide-proposal!
-                       project ws-id
-                       {:analysis-seq (parse-long (nth segs 3))
-                        :observation  (parse-long (nth segs 4))
-                        :verdict      verdict
-                        :at-seq       (:entry vs)})
-                      {:decision :stale :latest nil})]
-        ;; After the decision is written: the render is a read, and shares one.
-        (work/with-request-read
-         #(sse-response (sse-fragment
-                         (views/proposal-result-fragment result (all-proposals))))))
-
       ;; POST /drains/start — the person starts a drain: the exit criterion and what established
       ;; the pattern ride the JSON signal body; the project is the focused one, or the one the
       ;; person picked when nothing is focused. The pattern's source is the one the person chose
@@ -1155,7 +1101,6 @@
                  (some->> (work/newest-workstream project) (str "/workstreams/" (name project) "/")))
      :found-by "the project's newest workstream the core holds (work/newest-workstream)"}
     {:path "/operations" :title "Operations"}
-    {:path "/operations/improvements" :title "Improvements"}
     {:path "/operations/recovery" :title "Session recovery"}
     {:path "/operations/machine" :title "Machine"}
     {:path "/operations/queues" :title "Queues"}
@@ -1315,16 +1260,6 @@
       ;; GET /_fragment/operations — SSE card-grid refresh
       ["_fragment" "operations"]
       (operations-home-fragment-response)
-
-      ;; GET /operations/improvements — nido's own improvement backlog, one row per proposal
-      ["operations" "improvements"]
-      (html-response 200 (views/improvements-page
-                          (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
-                          (all-proposals)
-                          (improvement-holds)))
-
-      ["_fragment" "operations" "improvements"]
-      (improvements-fragment-response)
 
       ;; GET /operations/machine?window=1h|24h|7d — what nido's work used of the machine
       ["operations" "machine"]

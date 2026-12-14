@@ -179,7 +179,7 @@
   {:evidence "round" :owner job/core-job :reads [job/session-row job/AccountingRow] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity
-  "The improvement sweep's one slot, one recovery per cause and the merge lane's one landing at a time are clutch-scope Resources of the catalogue, each of capacity one: the sweep's slot, which both sweep legs' triggers name, is held by the workstream its Job serves and released only when that workstream closes — for a fire that is a UnitOfWork with no workstream, only when that UnitOfWork is over; a recovery's, which the recovery trigger names per cause, and the merge lane, which every :landing Job requests, are held by the Job; a Job waiting on one is Starved, never refused. Because a fire's session is brought up before its Job can request the sweep's slot, the sweep's poll still emits no fire while an improvement attempt is open."
+  "The improvement-sweep slot, one recovery per cause and the merge lane's one landing at a time are clutch-scope Resources of the catalogue, each of capacity one: the improvement-sweep slot, which every fire repairing a phoned-home nido defect requests, is held by the workstream its Job serves and released only when that workstream closes — for a fire that is a UnitOfWork with no workstream, only when that UnitOfWork is over; a recovery's, which the recovery trigger names per cause, and the merge lane, which every :landing Job requests, are held by the Job; a Job waiting on one is Starved, never refused."
   {:evidence "round" :owner job/core-job :reads [job/Resource job/exclusive job/fits?] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity-store-uniqueness

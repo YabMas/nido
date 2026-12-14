@@ -441,7 +441,7 @@
 (defn- names [ts] (set (map :name ts)))
 
 (deftest every-clutch-builds-in-recovery-filtered-to-its-project
-  (let [ts (with-builtins :brian [] {:nido? true :sweep? true})
+  (let [ts (with-builtins :brian [] {:nido? true})
         r  (first (filter #(= :session-recovery (:name %)) ts))]
     (is (= {:project "brian"} (:filter r)))
     (is (= :recover-session (:skill r)))))
@@ -450,36 +450,23 @@
   (let [declared [{:name :my-recovery :source {:type :session-failure}}
                   {:name :my-phone :source {:type :phonehome}}
                   {:name :triage :source {:type :manual}}]]
-    (is (= #{:triage :session-recovery} (names (with-builtins :brian declared {:nido? true :sweep? true}))))))
+    (is (= #{:triage :session-recovery} (names (with-builtins :brian declared {:nido? true}))))))
 
-(deftest outside-the-mothership-analysis-and-the-daily-report-are-built-in-and-the-sweep-is-not
+(deftest outside-the-home-holding-nido-only-recovery-is-built-in
   (let [declared [{:name :improvement-sweep :source {:type :improvement-sweep}}]]
-    (is (= #{:session-recovery :review-analysis :daily-report}
-           (names (with-builtins :brian declared {:nido? false :sweep? false}))))
-    (is (contains? (names (with-builtins :nido declared {:nido? true :sweep? true})) :improvement-sweep)
-        "the mothership keeps its sweep")))
+    (is (= #{:session-recovery :improvement-sweep}
+           (names (with-builtins :brian declared {:nido? false})))
+        "a trigger declared on the retired sweep's source is kept as declared")
+    (#'intake/register-sources!)
+    (is (not-any? #(= :improvement-sweep (:type %))
+                  (#'intake/source-configs {:brian (with-builtins :brian declared {:nido? false})}))
+        "and starts no source: no plugin is registered for it")))
 
-(deftest the-nido-project-in-the-mothership-takes-up-what-is-phoned-home
-  (let [ts (with-builtins :nido [] {:nido? true :sweep? true})
+(deftest the-nido-project-in-the-mothership-takes-up-a-phoned-home-defect
+  (let [ts (with-builtins :nido [] {:nido? true})
         by (into {} (map (juxt :name identity)) (filter #(= :phonehome (-> % :source :type)) ts))]
-    (is (= 2 (count by)))
-    (is (= #{{:kind "defect"} {:kind "daily-report"}} (set (map :filter (vals by)))))
-    (is (= 1 (count (filter #(= :review-analysis (:name %)) ts))))))
-
-(deftest a-fresh-mothership-has-the-nido-projects-analysis-and-sweep-triggers
-  ;; A mothership adopted on a machine with no legacy home declares no triggers: the analysis
-  ;; review-analysis enqueues for the nido project, and the sweep that plans over it, are built in.
-  (let [ts (with-builtins :nido [] {:nido? true :sweep? true})]
-    (is (every? (names ts) [:review-analysis :improvement-plan :improvement-claim]))
-    (is (= 1 (count (distinct (map :source (filter #(= :improvement-sweep (-> % :source :type)) ts)))))
-        "both legs share one source"))
-  (testing "a declared trigger of a default's name is kept in its place"
-    (let [mine {:name :review-analysis :source {:type :manual} :skill :analyze-review-loop :mine true}
-          ts   (with-builtins :nido [mine] {:nido? true :sweep? true})]
-      (is (= [mine] (filter #(= :review-analysis (:name %)) ts)))))
-  (testing "no sweep leg is supplied where the sweep does not run"
-    (is (not-any? #(= :improvement-sweep (-> % :source :type))
-                  (with-builtins :nido [] {:nido? true :sweep? false})))))
+    (is (= [{:kind "defect"}] (map :filter (vals by))) "a daily report matches no trigger")
+    (is (= #{:session-recovery :phonehome-defect} (names ts)) "and nothing of the retired sweep is built in")))
 
 (deftest every-source-the-clutch-reserves-is-registered-clutch-wide
   ;; intake starts a reserved source once for the clutch, with no :project on its config;

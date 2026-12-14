@@ -4,8 +4,8 @@
    Only the mothership's intake host runs it, or the legacy home's before adoption: the built-in
    triggers of the nido project on this source are the only ones that start it (nido.boot.intake).
    Each message another clutch handed off becomes one event, which the built-in trigger for its kind
-   takes up — a daily report a run of record-daily-report, a defect a nido workstream of
-   fix-nido-defect. It is the one reader of phonehome's pending messages, and acknowledges each only
+   takes up — a defect a nido workstream of fix-nido-defect. A daily report an older release still
+   phones home is dropped before it is read (platform-phonehome's `pending`). It is the one reader of phonehome's pending messages, and acknowledges each only
    once its event is admitted: a crash in between emits it again on the next pass, and the event's
    id — the message's — answers the second emit as a duplicate rather than run it twice."
   (:require

@@ -7,9 +7,8 @@
    evidence, and over the same weeks the design loop went from almost never handing a run to a
    person to handing over seven runs in ten, while diff and baseline runs took two to four times
    as long. No surface showed it: each landing answered its own analysis, and the only place the
-   regression was visible was the aggregate nobody computed. This computes it — for a person
-   (`bb nido:review:trend`) and for the sweep, which holds itself while it reads a regression
-   (`regression`).
+   regression was visible was the aggregate nobody computed. This computes it, for a person
+   (`bb nido:review:trend`).
 
    A run's outcome is one of three classes, and the class is the whole judgement made here:
    :converged — the loop finished its job on its own; :handed — it stopped holding something a
@@ -21,10 +20,8 @@
    A run that ends :claim-lapsed is :failed: the core stopped it for want of its claim's
    renewals, which says something about the host and nothing about the loop."
   (:require
-   [babashka.fs :as fs]
    [clojure.string :as str]
-   [nido.coordinator.record.records :as records]
-   [nido.coordinator.record.state :as cstate])
+   [nido.coordinator.record.records :as records])
   (:import
    [java.time Duration Instant LocalDate]))
 
@@ -94,7 +91,7 @@
 (defn ^{:malli/schema [:=> [:cat :int] [:vector :map]]}
   read-recent!
   "The figures of every review-loop run started in the last `days` days, read off the summaries
-   of the loop streams the core holds — no record content, so the sweep can ask this every poll.
+   of the loop streams the core holds — no record content, so it is cheap to ask.
    Throws when the core cannot be reached."
   [days]
   (let [since (str (.minusDays (LocalDate/now) days))]
@@ -172,26 +169,3 @@
   [{:keys [kind measure before now]}]
   (let [f (if (= :handed measure) #(format "%.0f%%" (* 100 %)) #(format "%.1f" (double %)))]
     (str (name kind) " " (str/replace (name measure) "-" " ") " " (f before) " → " (f now))))
-
-(defn- ^{:malli/schema [:=> [:cat :keyword] :string]}
-  release-path
-  "Where a person's release of the sweep's convergence hold is kept, for `project`."
-  [project]
-  (str (fs/path (cstate/nido-root) "projects" (name project) "improvement-release.edn")))
-
-(defn ^{:malli/schema [:=> [:cat :keyword :string] :boolean]}
-  released?
-  "Whether a person has released the convergence hold through `day` — a release is dated and
-   lapses, so a hold waved through once comes back on its own if the regression outlives it."
-  [project day]
-  (let [{:keys [until]} (try (read-string (slurp (release-path project))) (catch Exception _ nil))]
-    (boolean (and (string? until) (<= (compare day until) 0)))))
-
-(defn ^{:malli/schema [:=> [:cat :keyword :string :string] :string]}
-  release!
-  "Release the hold through `until` (inclusive), saying why. Returns the path written."
-  [project until note]
-  (let [p (release-path project)]
-    (fs/create-dirs (fs/parent p))
-    (spit p (pr-str {:until until :note note :at (str (Instant/now))}))
-    p))

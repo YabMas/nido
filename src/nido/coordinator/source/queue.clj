@@ -156,15 +156,12 @@
 (defn- tagged-payload
   "The payload of a broadcast a source emitted before events were tagged by :kind and deliver!
    admitted them (its envelope carries no :id), in the variant its source's Event union now
-   gives the same change — the base revision's broadcast shapes, one per source type it ran.
+   gives the same change — the base revision's broadcast shapes, one per source type it ran that
+   still runs.
    Only these types were ever broadcast untagged: every other type was admitted by deliver!."
   [{:keys [type payload]}]
   (case type
     :drain             (-> payload (dissoc :what) (assoc :kind (some-> (:what payload) name)))
-    :improvement       (-> payload (dissoc :kind)
-                           (cond-> (:kind payload) (assoc :proposal-kind (:kind payload)))
-                           (assoc :kind "proposal"))
-    :improvement-sweep (assoc payload :kind (:leg payload))
     :session-failure   (assoc payload :kind "start-failures")
     :slack-channel     (assoc payload :kind "message")
     :slack-events      (assoc payload :kind "thread-owled")

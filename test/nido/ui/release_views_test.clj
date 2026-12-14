@@ -6,7 +6,7 @@
 (def ^:private host {:cores 4 :load nil :memory nil :disk nil :coordinator nil :kinds nil :need nil})
 
 (defn- card [standing]
-  (let [grid (str (views/operations-home-fragment (views/operations-home-cards [] nil [] [] {} host standing)))]
+  (let [grid (str (views/operations-home-fragment (views/operations-home-cards nil [] {} host standing)))]
     (second (re-find #"nido release</div><div class=\"ops-card-num[^\"]*\">([^<]*)<" grid))))
 
 (def ^:private read-standing

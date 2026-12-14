@@ -2,7 +2,6 @@
   (:require
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is]]
-   [nido.coordinator.record.state :as cstate]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.trend :as trend]
    [nido.platform.core :as core]))
@@ -72,14 +71,6 @@
   (let [runs (concat (take 5 (fortnight :diff "2026-09-25" "clean" 2 10))
                      (fortnight :diff "2026-10-09" "asked" 9 90))]
     (is (empty? (trend/regression runs "2026-10-22")))))
-
-(deftest a-release-is-dated-and-lapses
-  (let [root (str (fs/create-temp-dir))]
-    (with-redefs [cstate/nido-root (constantly root)]
-      (is (false? (trend/released? :nido "2026-10-22")))
-      (trend/release! :nido "2026-10-25" "measuring the stall fix")
-      (is (true? (trend/released? :nido "2026-10-25")))
-      (is (false? (trend/released? :nido "2026-10-26"))))))
 
 (deftest recent-runs-are-read-off-the-loop-streams-the-core-holds
   (with-redefs [core/nido-root (constantly (str (fs/create-temp-dir)))]

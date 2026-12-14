@@ -3851,6 +3851,12 @@
    [:between-phases {:optional true} pos-int?]
    [:items       [:vector FindingItem]]])
 
+;; The improvement sweep's records — a review-loop analysis, a decision about one of its
+;; proposals, a landing, a day's plan, a claim's reservation. The sweep that wrote and read them is
+;; retired (2026-12-14), and nothing writes them now; their schemas and renderings stay so the
+;; records already in ledgers and run histories still read as what they are rather than as
+;; entries of an unknown kind.
+
 (def ReviewObservation
   "One thing the analysis noticed about how the review loop behaved. `:where`
    names the machinery it is about — a stage, a prompt, the cache — so a reader
@@ -3953,8 +3959,8 @@
    keys on :handle` — naming a behaviour rather than a change. A closed schema
    that demanded :rev of those would force the writer to invent one, and an
    invented change id in a durable record is worse than a missing one: it reads
-   as retrievable and is not. `bb nido:improvement:landed` requires it, so
-   everything recorded from here on names a change; only the backfill omits it.
+   as retrievable and is not. The verb that recorded a landing required it, so
+   every landing it recorded names a change; only the backfill omitted it.
 
    :note is for what the landing did NOT cover — the proposal narrowed on the
    way in, the second half deferred. Optional because the usual case is that the
@@ -4012,7 +4018,7 @@
    the per-proposal approval's place.
 
    A judgement, and therefore stored. Everything else about a proposal is derived
-   from the ledger on every read (proposal/of-project), and this deliberately is
+   from the ledger on every read, and this deliberately is
    not: which proposals share a cause is a reading of their text that no
    derivation reproduces, and it is what the sweep acts on. It joins
    :improvement-decision as a stored judgement rather than sitting apart from one.

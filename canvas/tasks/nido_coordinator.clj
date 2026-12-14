@@ -19,9 +19,6 @@
      when last — as [refused-dispatch-shown] states; it asks nobody about one. It lists every fire
      a breaker held back that awaits a person's decision, as [held-fire-decided] states."
     {:signature [:=> [:catn [:args [:* :any]]] :any] :delegates [queue/refused brakes/awaiting]})
-  (Operation sweep-hold-lines
-    "The status lines for what holds each improvement sweep; a stuck hold names the close that releases it, and an unreadable reading is said rather than read as no hold."
-    {:signature [:=> [:catn [:holds [:maybe [:vector :map]]]] [:vector :string]]})
   (Operation halt
     "bb nido:halt [:note '...'] — pauses coordinator; existing Runs get SIGTERM."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})

@@ -431,40 +431,26 @@
                         transition:max-height var(--dur-280) ease, opacity var(--dur-200) ease; }
      .ws-section-rows.ws-open { max-height:4000px; opacity:1; }
      .winddown { opacity: 0.65; }
-        /* Operations — the proposal is the unit, so the row is the design.
-           Evidence is what a decision is actually about, so it is on the card
-           rather than behind a disclosure; the proposal is what you are being
-           asked to accept, so it is set apart from the observation. */
+        /* Operations — a card per item (a recovery's cause, a review-queue
+           ticket), so the row is the design: what it is about is on the card
+           rather than behind a disclosure. */
         .prop { border:1px solid var(--border); border-radius:var(--radius-6); padding:var(--space-12) var(--space-14); margin-bottom:var(--space-10);
                 background:var(--surface-sunken); }
-        /* Only a FINISHED proposal is dimmed. An approval nobody has carried
-           out is the most actionable row on the page — dimming it alongside the
-           landed ones is what made 'approved' and 'done' look like one state. */
+        /* Only a FINISHED item is dimmed. */
         .prop.settled { opacity:.55; }
         .prop-head { display:flex; gap:var(--space-8); align-items:baseline; flex-wrap:wrap; margin-bottom:var(--space-6); }
         .prop-where { font-family:var(--font-mono); font-size:var(--fs-xs); color:var(--accent-strong); }
-        .prop-sum { margin:0 0 var(--space-8); }
         .prop-ev { font-size:var(--fs-xs); color:var(--text-muted); border-left:2px solid var(--border-strong); padding-left:var(--space-10);
                    margin:0 0 var(--space-8); }
         .prop-fix { font-size:var(--fs-sm); border-left:2px solid var(--accent-border); padding-left:var(--space-10); margin:0 0 var(--space-10); }
         .prop-meta { font-size:var(--fs-xs); color:var(--text-faint); display:flex; gap:var(--space-10); flex-wrap:wrap; }
         .prop-verdict { display:inline-block; padding:var(--space-1) var(--space-6); border-radius:var(--radius-3); font-size:var(--fs-xs); }
         .v-approved { background:var(--ok-bg); color:var(--ok); }
-        .v-declined { background:var(--failed-bg); color:var(--failed); }
-        .prop-landed { background:var(--working-bg); color:var(--working); }
-        /* The state the surface had no way to show. Amber rather than grey:
-           it is not a quiet footnote, it is the queue of things this board has
-           agreed to and not done. */
-        .prop-waiting { background:var(--waiting-bg); color:var(--waiting); }
         /* Finished, but by a plan rather than by anything landing. Grey because
            it asks nothing of anyone — unlike the amber above it. */
         .prop-disposed { background:var(--neutral-bg); color:var(--neutral); }
-        .prop-note { font-size:var(--fs-xs); color:var(--text-muted); margin:var(--space-8) 0 0; }
-        .prop-note b { color:var(--text); font-weight:600; }
         .ops-empty { color:var(--text-faint); padding:var(--space-20) 0; }
         .meta-failed { color:var(--failed); }
-        .prop-acts { margin-top:var(--space-10); }
-        .prop-band-note { margin:var(--space-18) 0 var(--space-8); }
         .rec-feed-nav { margin-top:var(--space-8); }
         .host-needs { color:var(--needs); }
         .host-note { margin-top:var(--space-10); }
@@ -586,8 +572,6 @@
         .rec-owed { background:var(--neutral-bg); color:var(--text); }
         .rec-restored { background:var(--ok-bg); color:var(--ok); }
         .rec-dismissed { background:var(--neutral-bg); color:var(--neutral); }
-        /* Red like needs-you: a stuck sweep is released only by a person. */
-        .sweep-stuck { background:var(--failed-bg); color:var(--failed); }
         .rec-did { font-size:var(--fs-xs); color:var(--text-muted); margin:0 0 var(--space-8); }
         .rec-feed { font-size:var(--fs-xs); margin-top:var(--space-8); }
         .rec-evt { display:flex; gap:var(--space-10); padding:var(--space-3) 0; border-bottom:1px solid var(--border-subtle); }

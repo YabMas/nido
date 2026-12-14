@@ -97,7 +97,7 @@
     {:signature [:=> [:catn [:reads :map] [:ks [:set :any]]] :boolean]})
   (Operation with-request-read
     "Run one render with one request read open across it: every history derivation inside it —
-     proposals, improvement holds, session recovery and the reads within each — asks the core once
+     session recovery and the reads within it — asks the core once
      for each project's runs and each workstream it reads."
     {:signature [:=> [:catn [:f :any]] :any]})
   (Operation newest-workstream
@@ -328,14 +328,6 @@
      recovery journal, as the recovery source reads them — and that source's pacing, and hands
      them to the recovery read model."
     {:signature [:=> [:catn [:opts [:? [:maybe :map]]]] :map]})
-  (Operation improvement-holds
-    "What holds each project's improvement sweep: one hold per improvement attempt run not yet
-     over, always working — a run's end is recorded whatever its agent did, so nothing is waited
-     on and nothing is stuck. Read from the core on every call, rather than the copy the sweep's
-     poll writes to its state file, and only for projects whose triggers declare an
-     :improvement-sweep source."
-    {:signature [:=> [:catn] [:vector :map]]
-     :delegates [triggers/load-for-project]})
   (Operation review-queues
     "The latest review-queue grooming of every project whose triggers declare the plan trigger —
      its stage, its plan's tickets in rank order each with its proposed writes, and what was
@@ -353,25 +345,6 @@
      while an item is undecided, when nothing is approved, and once a fire is recorded; a fire
      that throws leaves the plan frozen and unfired, and the next call fires it again."
     {:signature [:=> [:catn [:run-id RunId] [:fire [:=> [:cat :keyword :map :string] :any]]] :map]})
-  (Operation proposals "Every proposal this project's review analyses have made."
-    {:signature [:=> [:catn [:project :project/id]] [:vector :map]]
-     :delegates [workstream/project-records]})
-  (Operation decide-proposal!
-    "Record a human decision about one proposal in the improvement journal, answering the journal
-     as the page read it: a decision from a page the journal has moved past is refused stale."
-    {:signature [:=> [:catn [:project :project/id] [:holder :string] [:decision :map]] :map]})
-  (Operation record-landing!
-    "Record that an approved proposal is now carried by a revision.
-
-     No position guard, unlike `decide-proposal!`: that guard makes a decision an honest answer
-     to the page it was read from, and a landing is not an answer to a page — it is a fact about
-     the repository, true whatever the journal has grown since."
-    {:signature [:=> [:catn [:project :project/id] [:holder :string] [:opts :map]] :map]})
-  (Operation backfill-landings!
-    "Discharge every approval whose note already says what became of it, from before there was a
-     landing record. Idempotent — the ledger has no delete."
-    {:signature [:=> [:catn [:project :project/id]] :map]
-     :delegates [proposals record-landing!]})
   (Operation all-grouped "Grouped boards across every registered project."
     {:signature [:=> [:catn] [:vector :map]] :delegates [grouped]})
   (Operation screen
@@ -528,33 +501,6 @@
      will not open is an answer — {:decision :phase-refused :because …} — not a thrown failure."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:evidence [:maybe :string]]] :map]
      :delegates [lanes/advance!]})
-  (Operation record-plan!
-    "Record one day's plan of the owed proposals into claims as what a plan run did, or refuse it.
-
-     Derives the owed set ITSELF rather than trusting the caller's, because a record's schema
-     validates its shape and has no access to it — a plan recorded any other way would satisfy
-     every schema and none of the claim."
-    {:signature [:=> [:catn [:project :project/id] [:run-key :string] [:plan :map]] :map]})
-  (Operation reserve-claim!
-    "Fix a claim run's veto deadline, or refuse it because a covered address was declined, ending
-     the claim vetoed.
-
-     The deadline is a record in the improvement journal rather than a moment inside an agent, so
-     the board can answer whether a late decline stopped anything. It is appended after exactly
-     the journal records eligibility was decided from, so a decline committed in between is seen
-     on the retry: the core's writer orders the two."
-    {:signature [:=> [:catn [:project :project/id] [:run-key :string] [:claim :map]] :map]})
-  (Operation discharge-claim!
-    "Push a revision and record what it carried, or refuse — the only path by which the
-     sweep reaches nido's main. Like gate!, it refuses before anything else unless the clutch it
-     runs for is the mothership, or the legacy home on a machine not yet adopted.
-
-     Refuses without a standing reservation, which is what makes the veto a restriction
-     rather than an instruction. Re-runnable: an interruption between the push and the last append
-     leaves the claim unended, and running it again appends only for the addresses that do not
-     already carry a landing, then records the claim done."
-    {:signature [:=> [:catn [:project :project/id] [:run-key :string] [:claim :map]] :map]
-     :delegates [lifecycle/advance-remote! clutch/current]})
   (Operation drains
     "Every open drain, as the drains index shows it, across every project or the one a scope names — with what runs on each and its slices; a project whose drains cannot be read is listed with why, never as none."
     {:signature [:=> [:catn [:scope [:maybe :string]]] [:vector :map]]})

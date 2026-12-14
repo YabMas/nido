@@ -11,7 +11,6 @@
    [nido.coordinator.report :as report]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.record.records :as records]
-   [nido.coordinator.record.proposal :as proposal]
    [clojure.pprint :as pprint]
    [nido.core.client :as core-client]
    [nido.core.domain :as d]
@@ -161,31 +160,6 @@
                  title (assoc :title title))
                {:summary summary
                 :design  (some-> design str parse-long)}))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  landed*
-  "Record that an approved proposal is now in the tree.
-
-   The proposal is addressed the way every reader addresses it — the analysis
-   entry's seq and the observation's index inside it — which is what the
-   operations surface prints on every card as `proposal <seq>.<i>`."
-  [{:keys [project analysis-seq observation rev note] :as opts}]
-  (work/record-landing! (keyword project) (resolve-ws-id opts)
-                        {:analysis-seq (parse-long (str analysis-seq))
-                         :observation  (parse-long (str observation))
-                         :rev          (str rev)
-                         :note         note}))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  backfill-landings*
-  "One-shot: discharge every approval whose note already records the outcome.
-
-   For the era when an approval was the whole of the ledger's vocabulary for
-   'this is done'. Idempotent, so re-running it is safe on a ledger that has no
-   delete."
-  [{:keys [project]}]
-  (let [{:keys [landed skipped]} (work/backfill-landings! (keyword project))]
-    (println (format "landed %d · left alone %d" landed skipped))))
 
 (declare here)
 
@@ -516,66 +490,6 @@
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   stage-advance [& args] (run* stage-advance* args))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  plan*
-  "Append one day's improvement plan, reading it from a file.
-
-   The plan goes through `record-plan!` and never through `entry:add`, because
-   only the verb derives the owed set and can refuse a grouping that does not
-   cover it. A refusal prints what is wrong — uncovered and unowed are different
-   mistakes, and a writer told only `no` cannot fix either."
-  [{:keys [project file] :as opts}]
-  (when-not file
-    (println "Missing :file <path> — the plan is EDN and does not survive a shell argument")
-    (System/exit 2))
-  (let [plan (edn/read-string (slurp (str file)))
-        res  (work/record-plan! (keyword project) (resolve-run opts) plan)]
-    (if (= :refused (:plan res))
-      (do (println "plan REFUSED — it does not partition what is owed")
-          (when-let [u (get-in res [:defect :uncovered])]
-            (println "  owed but claimed by nothing:") (doseq [a u] (println "   " a)))
-          (when-let [u (get-in res [:defect :unowed])]
-            (println "  claimed but not owed:") (doseq [a u] (println "   " a)))
-          (System/exit 1))
-      (println "recorded at seq" (:seq res)))))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  reserve*
-  "Fix a claim's veto deadline, or report that a decline reached it first.
-
-   Exits non-zero when vetoed, so a skill that runs this before pushing stops
-   there without having to read the output."
-  [{:keys [project plan-seq claim addresses] :as opts}]
-  (let [res (work/reserve-claim! (keyword project) (resolve-run opts)
-                                 {:plan-seq  (parse-long (str plan-seq))
-                                  :claim     (parse-long (str claim))
-                                  :addresses (str/split (str addresses) #",")})]
-    (if (= :vetoed (:reserved res))
-      (do (println "claim VETOED — declined since it was planned:")
-          (doseq [a (:declined res)] (println "  " a))
-          (println "the claim is ended, vetoed; its other addresses are owed again")
-          (System/exit 1))
-      (println "reserved"))))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  discharge*
-  "Push the claim and record what it carried. Refuses without a reservation."
-  [{:keys [project worktree bookmark rev addresses] :as opts}]
-  (let [res (work/discharge-claim! (keyword project) (resolve-run opts)
-                                   {:worktree  (str worktree)
-                                    :bookmark  (or (some-> bookmark str) "main")
-                                    :rev       (str rev)
-                                    :addresses (str/split (str addresses) #",")})]
-    (case (:discharged res)
-      :recorded   (println "landed" (count (:addresses res)) "proposal(s) at" rev)
-      :unreserved (do (println "REFUSED — no reservation stands for this claim; nothing was pushed")
-                      (System/exit 1))
-      :not-pushed (do (println "NOT PUSHED —" (name (:outcome res)))
-                      (when-let [d (:detail res)] (println " " d))
-                      (System/exit 1))
-      :not-the-mothership (do (println "REFUSED —" (:detail res) "; nothing was pushed")
-                              (System/exit 1)))))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run-record*
   "Record what this run did: one record of :kind, its fields the EDN map in :file — a ledger
    entry's content of that kind, `:format` and all or without it. A `:closed` record needs no file:
@@ -591,44 +505,12 @@
     (println "recorded" (name k) "at seq" n)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  owed*
-  "Print what a plan must partition, as EDN: every proposal of :project still owed, by address,
-   with its evidence and what was decided about it, and the frontier it was derived at — the
-   `:frontier` a plan records, ready to copy."
-  [{:keys [project]}]
-  (let [pk    (keyword project)
-        props (proposal/of-project pk)
-        atts  (proposal/claim-attempts pk)
-        ow    (proposal/owed props (proposal/plans-of pk) atts)]
-    (pprint/pprint
-     {:owed     (mapv (fn [p] (-> (select-keys p [:kind :where :summary :evidence :proposal :run-id :at])
-                                  (assoc :address (proposal/address p)
-                                         :decided (get-in p [:decision :verdict]))))
-                      ow)
-      :frontier {:proposals (vec (distinct (map #(select-keys % [:ws-id :at-seq]) props)))
-                 :attempts  (mapv (fn [a] {:ws-id (:ws-id a) :closed? (not (:open? a))}) atts)}})))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  owed-cmd [& args] (run* owed* args))
-
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run-record-cmd [& args] (run* run-record* args #{:file :note}))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   close-cmd     [& args] (run* close* args))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   ref-add       [& args] (run* ref-add* args ref-raw-string-keys))
-;; :rev and :note are prose-by-luck under parse-token and must not be: a change
-;; id is a bare word that happens to read as a symbol, and a note is a sentence
-;; that may begin with anything at all.
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  landed-cmd    [& args] (run* landed* args #{:rev :note}))
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  plan-cmd      [& args] (run* plan* args #{:file}))
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  reserve-cmd   [& args] (run* reserve* args #{:addresses}))
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  discharge-cmd [& args] (run* discharge* args #{:rev :addresses :worktree :bookmark}))
 (def ^:private settled-bands
   "The bands of work that is over or is not work, which the list leaves out unless asked."
   #{:done :dismissed})
@@ -1070,9 +952,6 @@
   blocker-answer-cmd [& args] (run* blocker-answer* args #{:answer}))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   generation-open-cmd [& args] (run* generation-open* args #{:words :base-rev :ids}))
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  backfill-landings-cmd [& args]
-  (let [[_ opts] (task-args/split-args args)] (backfill-landings* opts)))
 
 ;; ── the unit's rebase onto a moved main ──────────────────────────────────────
 

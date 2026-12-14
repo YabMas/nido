@@ -97,25 +97,6 @@
         [:title :string] [:cause :string] [:project :string] [:session :string]
         [:message :string] [:failures :string] [:count :string]])
 
-(Kind ImprovementPayload
-  "What the `:improvement` source delivers: one variant, a proposal carried whole — :observation
-   is the observation's index in its analysis. The proposal's own kind is :proposal-kind, since
-   :kind is the union's tag."
-  [:map [:kind [:= "proposal"]] [:adapter [:= :improvement]] [:id :string] [:title :string]
-        [:ws-id :string] [:analysis-seq :int] [:observation :int] [:address :string]
-        [:summary :string] [:fix :string] [:proposal-kind {:optional true} :string]
-        [:where {:optional true} :string] [:evidence {:optional true} :string]
-        [:run-id {:optional true} :string]])
-
-(Kind ImprovementSweepPayload
-  "What the `:improvement-sweep` source delivers, tagged by :kind: the day's plan or one claim of
-   it. Each also carries :leg, equal to its :kind, which its triggers' filters read."
-  [:or [:map [:kind [:= "plan"]] [:leg [:= "plan"]] [:adapter [:= :improvement]] [:id :string]
-             [:title :string] [:date :string] [:owed :string]]
-       [:map [:kind [:= "claim"]] [:leg [:= "claim"]] [:adapter [:= :improvement]] [:id :string]
-             [:title :string] [:statement :string] [:addresses :string] [:plan-ws :string]
-             [:plan-seq :int] [:claim :int] [:covers :string]]])
-
 (Kind DrainPayload
   "What the `:drain` source delivers, tagged by :kind (which replaces the :what it carried):
    the start of a planned slice, or a failed census reading with its cause (a census with no
@@ -142,8 +123,6 @@
        [:map [:type [:= :slack-channel]]     [:source-config SourceConfig] [:event-id EventId] [:payload SlackChannelPayload]]
        [:map [:type [:= :slack-events]]      [:source-config SourceConfig] [:event-id EventId] [:payload SlackEventsPayload]]
        [:map [:type [:= :session-failure]]   [:source-config SourceConfig] [:event-id EventId] [:payload SessionFailurePayload]]
-       [:map [:type [:= :improvement]]       [:source-config SourceConfig] [:event-id EventId] [:payload ImprovementPayload]]
-       [:map [:type [:= :improvement-sweep]] [:source-config SourceConfig] [:event-id EventId] [:payload ImprovementSweepPayload]]
        [:map [:type [:= :drain]]             [:source-config SourceConfig] [:event-id EventId] [:payload DrainPayload]]])
 
 (Module source-queue

@@ -62,10 +62,9 @@
      would — the sources each side would start being boot-intake's sources-for of those projects —
      naming the projects that share it and the ways out: add them to the
      group, or disable their trigger on that source. Refused too, before it moves anything,
-     while an open review-loop analysis run and the run directory it reads as its evidence, or an
-     open recovery and a kept start failure it still owes, would end on different sides — one
-     moved, the other left — naming each, until they finish: each reads what it depends on in the
-     home it was opened in, and no clutch reads another's. Refused likewise while a moved
+     while an open recovery and a kept start failure it still owes would end on different sides —
+     one moved, the other left — naming each, until they finish: a recovery reads what it owes in
+     the home it was opened in, and no clutch reads another's. Refused likewise while a moved
      project's first turn queued before specs kept their paths still waits, as adopt is. What stays
      in the source keeps its reading from records that stay: before it moves anything, it keeps
      settled with start-failures' keep-settled! every kept start failure it leaves in the source
@@ -135,7 +134,6 @@
      report: it needs the person's words under :asked, and is handed to phonehome's send! under an
      id derived from the origin clutch, those words and the body, behind a header naming it a
      person's report, their words, the origin clutch and the release it runs; it records nothing
-     and holds no cause. The verb takes no run option. A :daily-report is handed to send!; any
-     other kind send! refuses."
+     and holds no cause. The verb takes no run option. Any other kind send! refuses."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [restore/phone-home! phonehome/send! phonehome/origin start-failures/running-release]}))

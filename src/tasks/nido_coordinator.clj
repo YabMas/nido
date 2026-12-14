@@ -12,20 +12,13 @@
    [nido.coordinator.daemon.supervisor :as sup]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.state :as sst]
-   [nido.coordinator.work :as work]
    [nido.coordinator.work.core :as wcore]
    [nido.platform.task-args :as task-args]))
 
-;; The poll's own state says only whether the source is healthy, and a held sweep is
-;; healthy: it polls on time and emits nothing, which reads "OK" exactly like a
-;; discharged day. A hold whose session died is released by nothing but a close,
-;; so on the one surface a person reads, a hold says what holds it and whether
-;; anyone is still working on it.
 (defn- source-health [s]
   (cond
     (= :open (:breaker s)) (str "breaker OPEN: "
                                 (name (or (-> s :last-poll-result :error) :unknown)))
-    (:held-by s)           (str "held by " (:held-by s) " at last poll")
     (:live-messages-missing s)
     (str "live message events are not reaching it — message " (-> s :live-messages-missing :ts)
          " was read back by catch-up while the connection was open; subscribe the Slack app's bot"
@@ -35,31 +28,6 @@
       (str "not connected (" (name state) ") since " since
            "; last connected " (or last-connected-at "never")))
     :else                  "OK"))
-
-(defn ^{:malli/schema [:=> [:cat [:maybe [:vector :map]]] [:vector :string]]}
-  sweep-hold-lines
-  "The status lines for what holds each improvement sweep, from
-   `work/improvement-holds`; empty when nothing does. A `:stuck` hold names the
-   close that releases it, because no session will ever write that close. nil
-   (the holds could not be read) is said, not read as no hold."
-  [holds]
-  (cond
-    (nil? holds) ["Improvement sweep: holds could not be read"]
-    :else
-    (vec (for [{:keys [project ws-id address state started-at ended-at]} holds
-               line (case state
-                      :stuck
-                      [(format "⚠ Improvement sweep (%s) STUCK: %s holds it (claim %s, since %s) and no session is working on it%s"
-                               project ws-id address started-at
-                               (if ended-at (str " — its last session ended " ended-at) ""))
-                       (format "    nothing will release it but a close: bb nido:workstream:close :project %s :ws-id %s :outcome vetoed"
-                               project ws-id)]
-                      :waiting-on-you
-                      [(format "Improvement sweep (%s): held by %s (claim %s) — its session is parked at a gate for you"
-                               project ws-id address)]
-                      [(format "Improvement sweep (%s): held by %s (claim %s) — a session is working on it"
-                               project ws-id address)])]
-           line))))
 
 (defn- refused-dispatch-lines
   "The lines intake status prints for each claimed envelope whose dispatch keeps throwing: its
@@ -126,8 +94,7 @@
         (println (format "  %s %s  (%s, %s)" (name (or (:type s) :unknown)) h (source-health s)
                          (or (:last-polled-at s) "never polled"))))))
   (run! println (refused-dispatch-lines (try (queue/refused) (catch Exception _ nil))))
-  (run! println (held-fire-lines (try (held/awaiting) (catch Exception _ nil))))
-  (run! println (sweep-hold-lines (try (work/improvement-holds) (catch Exception _ nil)))))
+  (run! println (held-fire-lines (try (held/awaiting) (catch Exception _ nil)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   halt

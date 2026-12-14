@@ -2507,219 +2507,6 @@
                (when (:from feed) [:a {:href (feed-href nil)} "newest"])
                (when (:next feed) [:a {:href (feed-href (:next feed))} "older →"])]]))))]))))
 
-(defn- hold-row
-  "One improvement hold as one line: the attempt run working on it, which has no workstream page
-   to link to. A hold is a run not yet over, so it is always working (`work/improvement-holds`)."
-  [{:keys [ws-id title started-at]}]
-  [:p.meta "Sweep working on run " ws-id " — " title
-   (when started-at (str " · started " (ago started-at)))])
-
-(defn ^{:malli/schema [:=> [:cat [:maybe [:vector :map]]] :string]}
-  sweep-fragment
-  "What holds the improvement sweep, patched under #sweep by the page's poll.
-   Sits under the backlog heading because the backlog is what a hold stops.
-
-   Nothing is rendered when nothing holds it: a free sweep needs no one, and the
-   backlog's own counts say what it has to do. `holds` nil means the holds could
-   not be read — said, because an empty section would read as a free sweep."
-  [holds]
-  (str
-   (h/html
-    [:div {:id "sweep"}
-     (if (nil? holds)
-       [:p.ops-empty "What holds the improvement sweep could not be read — see the dashboard log."]
-       (map hold-row holds))])))
-
-;; ---------------------------------------------------------------------------
-;; Operations — nido's own improvement backlog
-
-(defn- prop-decision-chip [{:keys [verdict decided-by]}]
-  [:span {:class (str "prop-verdict v-" (name verdict))}
-   (name verdict) (when decided-by (str " · " decided-by))])
-
-(defn- prop-outcome-chip
-  "What became of the decision, beside what the decision was.
-
-   Three states, and the middle one is the whole reason this exists. A declined
-   proposal is finished. A landed one is finished. An APPROVED one is a promise
-   the board is holding, and nothing in nido carries it out — so it sat under
-   the same green `approved` chip as one that had shipped, and a reader could
-   not tell the two apart from the surface that was asking them to decide."
-  [{:keys [verdict]} landed disposition]
-  (cond
-    ;; Without a rev for a landing recorded before there was anything to record
-    ;; it in. Saying "landed" and nothing more is the whole of what is known;
-    ;; the note beneath carries the account that era did write.
-    landed              [:span.prop-verdict.prop-landed
-                         (str "landed" (when-let [r (:rev landed)] (str " · " r)))]
-    ;; A plan settled it, and settling it meant deciding nothing would be
-    ;; written. There is no landing to point at and there never will be, so
-    ;; unless the chip says so the row reads as one still owed.
-    (= :file disposition)  [:span.prop-verdict.prop-disposed "filed as follow-up"]
-    (= :no-op disposition) [:span.prop-verdict.prop-disposed "no change needed"]
-    (= :approved verdict) [:span.prop-verdict.prop-waiting "not yet implemented"]
-    :else nil))
-
-(defn- prop-note
-  "A decision's or a landing's own words. Both were written to the ledger and
-   neither was ever rendered — including the reason a decline gives, which is
-   the one field the vocabulary makes a decline meaningless without."
-  [label note]
-  (when-not (str/blank? (str note))
-    [:p.prop-note [:b (str label ": ")] note]))
-
-(defn- proposal-card
-  "One proposal, with what earned it and what was decided.
-
-   Evidence is rendered, not folded away. It is the whole reason a proposal is
-   worth acting on — the producing skill makes it mandatory and calls it what
-   separates an observation from an opinion — and a surface that hides it asks
-   for a decision about a claim while showing only the claim."
-  [{:keys [project ws-id analysis-seq observation at-seq kind where summary evidence
-           proposal run-id reviewed rounds status at decision landed disposition
-           reserved? blocked] :as _p}]
-  (let [addr (str analysis-seq "." observation)
-        base (str "/operations/" project "/" ws-id "/" analysis-seq "/" observation
-                  "?entry=" at-seq)
-        ;; Settled means nothing further is owed — declined, or approved and
-        ;; landed. An approval on its own is not settled however old it is.
-        ;;
-        ;; A decline is NOT settled once a claim covering this address has been
-        ;; reserved. The veto deadline has passed, so the landing happens anyway,
-        ;; and rendering it as settled would tell a reader they stopped something
-        ;; they did not. It settles when the landing lands.
-        late?    (and (= :declined (:verdict decision)) reserved?)
-        settled? (or landed
-                     (#{:file :no-op} disposition)
-                     (and (= :declined (:verdict decision)) (not late?)))]
-    [:div {:class (str "prop" (when settled? " settled"))}
-     [:div.prop-head
-      [:span {:class (str "chip c-" (name kind))} (name kind)]
-      [:span.prop-where where]
-      (when decision (prop-decision-chip decision))
-      ;; NOT gated on a decision. Most of what has landed was never decided —
-      ;; the sweep carries an undecided proposal exactly as it carries an
-      ;; approved one — and gating the outcome chip on the verdict is what left
-      ;; the landed majority rendering as though nothing had happened to them.
-      (prop-outcome-chip decision landed disposition)]
-     [:p.prop-sum summary]
-     (when-not (str/blank? (str evidence)) [:p.prop-ev evidence])
-     [:p.prop-fix proposal]
-     [:div.prop-meta
-      [:span (str "proposal " addr)]
-      (when reviewed [:span (str "reviewed " reviewed)])
-      (when status [:span (str status " · " rounds " round" (when (not= 1 rounds) "s"))])
-      (when at [:span (subs (str at) 0 (min 10 (count (str at))))])
-      (when run-id [:span.mono (subs (str run-id) 0 (min 14 (count (str run-id))))])]
-     (prop-note "decided" (:note decision))
-     (prop-note "landed" (:note landed))
-     (when late?
-       [:div.prop-note
-        [:strong "declined too late"]
-        " — a claim covering this proposal was already reserved, so the change lands anyway. "
-        "The other proposals that claim covered return to the backlog."])
-     ;; The run is over, so it asks nothing any more: this row is the only place its question shows.
-     (when (and blocked (not landed) (not= :declined (:verdict decision)))
-       [:div.prop-note
-        [:strong "the run implementing this stopped for you"]
-        " — " (or (:needs blocked) (:summary blocked))
-        [:span.meta (str " · run " (:run blocked))]])
-     ;; Decline is offered wherever nothing has landed, not only where nothing
-     ;; has been decided. Approval is no longer what lets the sweep carry a
-     ;; proposal — a decline is what stops it — so a veto that could not be
-     ;; reached for an already-approved row would be no veto at all, and most of
-     ;; the backlog is approved.
-     (when-not landed
-       [:div.actions.prop-acts
-        (when-not decision
-          (c/button {:emphasis :primary "data-on:click" (str "@post('" base "&verdict=approved')")} "Approve"))
-        (when-not (= :declined (:verdict decision))
-          (c/button {"data-on:click" (str "@post('" base "&verdict=declined')")} "Decline"))])]))
-
-(defn- proposal-band
-  "Which of the three bands a row is in: what you still owe an answer, what you
-   answered and nobody has carried out, and what is finished.
-
-   `:waiting` is a band rather than a shade of `decided`, because it is the only
-   one that is nobody's turn. An open proposal is waiting on a reader and a
-   settled one is waiting on no one; an approved-and-unlanded proposal is
-   waiting on work that no part of nido will start by itself (FU-32), so it
-   disappears unless something keeps saying it is there.
-
-   WHAT BECAME OF A ROW IS ASKED BEFORE WHO DECIDED IT, and that order is the
-   whole correctness of this. Under the veto model an approval is no longer what
-   lets the sweep carry a proposal — a decline is what stops it — so the sweep
-   lands proposals nobody ever decided, and asking `(nil? decision)` first put
-   every one of them in the band marked as the reader's to answer. It read 82
-   awaiting a human when 34 were open and none of them needed anyone.
-
-   A plan settles a row too, and settles it by writing nothing: `:file` and
-   `:no-op` mean nothing landed and nothing is going to, so they record no
-   landing, so the row stays in the backlog for as long as the ledger stands
-   unless the disposition is read here.
-
-   A row whose implementing run stopped on a blocker is `:open` whatever was decided: the run
-   asked a person something, and nothing carries the row again until a person answers it.
-
-   `:queued` is what a plan put in a `:land` claim. It is still owed — the sweep
-   has not carried it — but it is not the reader's to answer: under the veto
-   model it goes ahead unless declined. Counting it as open read 487 awaiting a
-   person the day a hand-condensed plan queued 477 of them. `:open` plus
-   `:queued` is the owed set."
-  [{:keys [decision landed disposition blocked]}]
-  (cond
-    landed                            :settled
-    (= :declined (:verdict decision)) :settled
-    (#{:file :no-op} disposition)     :settled
-    blocked                           :open
-    (= :land disposition)             :queued
-    (nil? decision)                   :open
-    :else                             :waiting))
-
-(defn ^{:malli/schema [:=> [:cat :any] :any]}
-  operations-fragment
-  "The proposal list, patched by the poll. Open first, then approved-and-not-done
-   — a question you have not answered and a promise nobody has kept are both
-   live, and only the finished rows fold away.
-
-   The middle band used to be folded into the trail with the settled ones, on
-   the reasoning that a decided proposal is a record. It is not: approving is
-   the start of the work rather than the end of it, and putting it behind a
-   disclosure marked `already decided` is how three approvals could sit
-   untouched with the board reporting nothing awaiting anyone."
-  [proposals]
-  (let [{:keys [open queued waiting settled] :or {open [] queued [] waiting [] settled []}}
-        (group-by proposal-band proposals)]
-    (str
-     (h/html
-      [:div {:id "operations"}
-       [:div.ops-head
-        [:strong (str (count open) " awaiting you")]
-        (when (seq queued)
-          [:span.meta (str (count queued) " queued for implementation")])
-        (when (seq waiting)
-          [:span.prop-verdict.prop-waiting
-           (str (count waiting) " approved, not yet implemented")])
-        [:span.meta (str (count settled) " settled · " (count proposals) " in all")]]
-       (if (empty? proposals)
-         [:p.ops-empty "No review-loop analysis has proposed anything yet."]
-         (list (for [p open] (proposal-card p))
-               (when (seq queued)
-                 [:details.trail
-                  [:summary (str (count queued) " queued for implementation — the sweep carries "
-                                 "these unless you decline one")]
-                  (for [p queued] (proposal-card p))])
-               (when (seq waiting)
-                 (list
-                  [:p.meta.prop-band-note
-                   "Approved — nothing in nido acts on an approval, so these are "
-                   "waiting on someone to do them."]
-                  (for [p waiting] (proposal-card p))))
-               (when (seq settled)
-                 [:details.trail
-                  [:summary (str (count settled) " settled")]
-                  (for [p settled] (proposal-card p))])))]))))
-
 (defn- ops-card
   "One concern on the Operations home: its name, the one number that says
    whether it needs a person, and the line under it. `tone` colours the number —
@@ -2925,7 +2712,7 @@
                 (= :read (:reading standing)) [(:release standing)]
                 :else [(:release standing) (str (name (:part standing)) ": " (:why standing))])}))
 
-(defn ^{:malli/schema [:=> [:cat :any [:maybe :map] [:maybe [:vector :map]] [:maybe [:vector :map]] [:maybe :map] :HostModel [:maybe :ReleaseStanding]] :any]}
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe [:vector :map]] [:maybe :map] :HostModel [:maybe :ReleaseStanding]] :any]}
   operations-home-cards
   "The card for each operational concern, read from the same values their own
    pages render — so a card and the page behind it cannot disagree about a count.
@@ -2940,26 +2727,11 @@
    `host` is `nido.coordinator.view.host/host-model`'s answer, `{:unreadable :host}` included.
    `release` is the clutch's ReleaseStanding (`nido.coordinator.control.release/standing`), nil
    when it could not be asked: its card says whether the clutch runs nido's main."
-  [proposals recovery holds queues {:keys [casualties] :as notices} host release]
-  (let [{:keys [open queued waiting]} (group-by proposal-band proposals)
-        stuck (count (filter #(#{:stuck :waiting-on-you} (:state %)) holds))
-        {:keys [needs-you recovering waiting-rec]}
+  [recovery queues {:keys [casualties] :as notices} host release]
+  (let [{:keys [needs-you recovering waiting-rec]}
         (let [c (:counts recovery)]
           {:needs-you (:needs-you c) :recovering (:recovering c) :waiting-rec (:waiting c)})]
     [(ops-card
-      {:href     "/operations/improvements"
-       :title    "Improvement backlog"
-       :headline (str (count open) " awaiting you")
-       :tone     (when (seq open) :you)
-       :lines    [(when (seq queued)
-                    (str (count queued) " queued for implementation"))
-                  (when (seq waiting)
-                    (str (count waiting) " approved, not yet implemented"))
-                  (cond (nil? holds)  "sweep state could not be read"
-                        (pos? stuck)  (str "sweep held: " stuck " need" (when (= 1 stuck) "s") " you")
-                        :else         nil)
-                  (str (count proposals) " proposals in all")]})
-     (ops-card
       {:href     "/operations/recovery"
        :title    "Session recovery"
        :headline (if recovery (str needs-you " need you") "could not be read")
@@ -3005,7 +2777,7 @@
 
    A home rather than one long page, because the concerns share nothing but the
    fact that none of them is a workstream: recovery is what is happening now, the
-   backlog is a queue of decisions, and a third concern stacked under both is a
+   review queue is a queue of decisions, and a third concern stacked under both is a
    section nobody scrolls to."
   [ctx cards]
   (shell
@@ -3085,29 +2857,6 @@
    [:div.ops-col (live/site 5 "/_fragment/operations/release")
     (ops-crumb "nido release")
     (h/raw (release-fragment standing last-update))]))
-
-(defn ^{:malli/schema [:=> [:cat :map :any [:maybe [:vector :map]]] :any]}
-  improvements-page
-  "Every proposal nido's review-loop analyses have made, and what was decided.
-
-   Its unit is the proposal rather than the workstream: these records are not a
-   stage of any arc, and they are read ACROSS workstreams — the same defect
-   proposed by four runs is four rows here and four unrelated workstreams there.
-   Unscoped, and the poll is too: the project a proposal is filed under is always
-   nido whatever it reviewed.
-
-   What holds the improvement sweep sits above the backlog, because the backlog
-   is what a hold stops."
-  [ctx proposals holds]
-  (shell
-   (assoc ctx :active :operations :title "Improvement backlog")
-   [:div.ops-col (live/site 5 "/_fragment/operations/improvements")
-    (ops-crumb "Improvement backlog")
-    ;; Rendered inline, not left as a placeholder for the first poll to fill:
-    ;; the poll is a refresh, and a surface that is blank until it fires reads
-    ;; as a surface with nothing on it.
-    (h/raw (sweep-fragment holds))
-    (h/raw (operations-fragment proposals))]))
 
 ;; ── the Machine page ─────────────────────────────────────────────────────────
 
@@ -3853,22 +3602,6 @@
    [:div.ops-col (live/site 5 "/_fragment/operations/review-queue")
     (ops-crumb "Review queue")
     (h/raw (review-queue-fragment queues requested))]))
-
-(defn ^{:malli/schema [:=> [:cat :map :any] :any]}
-  proposal-result-fragment
-  "What a decision click patches back. The row is replaced by the same card, now
-   carrying its decision — or, when the ledger moved under the reader, by the
-   refusal saying so, because a decision made against a page that has moved is
-   not a decision about what is there now."
-  [result proposals]
-  (if (= :stale (:decision result))
-    (str (h/html [:div {:id "operations"}
-                  [:div.card
-                   [:strong "The page moved."]
-                   [:p.meta (str "This workstream's ledger is now at entry " (:latest result)
-                                 ". Nothing was recorded — the next poll shows what is there now.")]]])
-         (operations-fragment proposals))
-    (operations-fragment proposals)))
 
 (defn ^{:malli/schema [:=> [:cat] :any]}
   not-found-page []

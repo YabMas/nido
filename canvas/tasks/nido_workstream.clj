@@ -86,15 +86,6 @@
     "Print where every workstream of a project that is not settled stands, one line each: its id,
      its band, who owes the next move, what is underway and its title, as the board reads them."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation landed*
-    "Record that an approved proposal is now in the tree."
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
-  (Operation landed-cmd
-    "bb nido:improvement:landed — the entry point for `landed*`."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation backfill-landings*
-    "One-shot: discharge every approval whose note already records the outcome."
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
   (Operation layer-complete*
     "Record a finished stack layer under the design it was built under, within its seat when it
      names one."
@@ -159,46 +150,12 @@
   (Operation blocker-answer-cmd
     "bb nido:workstream:blocker:answer — the entry point for `blocker-answer*`."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation backfill-landings-cmd
-    "bb nido:improvement:backfill-landings — the entry point for `backfill-landings*`."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-
   (Operation run-record*
     "Record what the calling run did — one record of a ledger kind, from an EDN file, or how its
      work ended — checked against the kind's schema before the core sees it."
     {:signature [:=> [:catn [:opts [:* :any]]] :any]})
   (Operation run-record-cmd
     "bb nido:run:record — the entry point for `run-record*`."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation owed*
-    "Print every improvement proposal still owed, with its evidence and decision, and the frontier
-     a plan records — what a planner partitions."
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
-  (Operation owed-cmd
-    "bb nido:improvement:owed — the entry point for `owed*`."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation plan*
-    "Record one day's improvement plan, read from a file, as what the calling plan run did. Goes through record-plan!
-     and never through entry:add, because only the verb derives the owed set and can
-     refuse a grouping that does not cover it; a refusal names what is uncovered and
-     what is claimed but not owed, because those are different mistakes."
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
-  (Operation plan-cmd
-    "bb nido:improvement:plan — the entry point for `plan*`."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation reserve*
-    "Fix a claim's veto deadline. Exits non-zero when a decline reached it first, so a
-     skill that runs this before pushing stops there without reading the output."
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
-  (Operation reserve-cmd
-    "bb nido:improvement:reserve — the entry point for `reserve*`."
-    {:signature [:=> [:catn [:args [:* :any]]] :any]})
-  (Operation discharge*
-    "Push a reserved claim and record a landing for every address it covers. Refuses
-     without a reservation, which is what stops a declined claim reaching main."
-    {:signature [:=> [:catn [:opts [:* :any]]] :any]})
-  (Operation discharge-cmd
-    "bb nido:improvement:discharge — the entry point for `discharge*`."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation fork*
     "Fork a unit into a child workstream, from a parent whose design stands. Prints the child's

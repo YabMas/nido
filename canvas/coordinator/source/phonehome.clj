@@ -4,9 +4,7 @@
 
    Only the mothership runs it — or, on a machine not yet adopted, the legacy home. Each message another clutch handed off becomes one event, which
    the intake host's built-in trigger for its kind takes up: a defect report opens a nido
-   workstream of the fix-nido-defect skill, and a daily report fires a run of the nido project that records each analysis it
-   carries as a :review-analysis record of its own, where the improvement sweep's owed set reads
-   the nido project's proposals."
+   workstream of the fix-nido-defect skill."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.source.core :as source]

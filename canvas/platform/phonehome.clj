@@ -17,7 +17,7 @@
   (Operation send!
     "Hand {:kind :body} from the current clutch to the mothership — the legacy home on a machine
      not yet adopted — and return once it is handed off, whether or not that home's services run.
-     The kind is :defect or :daily-report, and any other is refused. Under a given id, a message
+     The kind is :defect, and any other is refused. Under a given id, a message
      already handed off under it is not handed off again."
     {:signature [:=> [:catn [:message :map]] :map]
      :delegates [clutch/current clutch/clutches origin]})
@@ -29,9 +29,10 @@
      :delegates [clutch/current]})
   (Operation pending
     "In the destination home, the messages handed off and not yet acknowledged, oldest first — each
-     with its id, origin clutch, kind and body."
+     with its id, origin clutch, kind and body. A message of a kind no release sends any more — a
+     :daily-report, from a clutch on an older release — is acknowledged and not answered."
     {:signature [:=> [:catn] [:sequential :map]]
-     :delegates [clutch/current]})
+     :delegates [clutch/current ack!]})
   (Operation ack!
     "In the destination home, acknowledge the pending message with this id, after which pending no
      longer answers it. Acknowledging one already acknowledged changes nothing."

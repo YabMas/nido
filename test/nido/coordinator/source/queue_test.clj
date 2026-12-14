@@ -5,14 +5,12 @@
    [malli.core :as m]
    [nido.platform.core :as core]
    [nido.coordinator.source.drain :as drain-source]
-   [nido.coordinator.source.improvement :as improvement-source]
    [nido.coordinator.source.notion :as notion-source]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.source.slack :as slack-source]
    [nido.coordinator.source.slack-events :as slack-events-source]
    [nido.coordinator.source.start-failures :as start-failures-source]
-   [nido.coordinator.source.sweep :as sweep-source]
    [nido.coordinator.record.state :as cstate]
    [nido.notion.client :as notion]
    [nido.platform.io :as io]
@@ -206,17 +204,11 @@
 
 (def ^:private pre-upgrade-payloads
   "One payload of each shape the previous revision broadcast into the queue, as its sources built
-   them: untagged by :kind, the drain's discriminator its :what, a proposal's own kind its :kind."
+   them: untagged by :kind, the drain's discriminator its :what — of every source type that still
+   runs."
   {:drain             [{:adapter :drain :id "w/start/3" :project "brian" :drain "w" :what :start-slice :plan 3}
                        {:adapter :drain :id "w/census-failed/0" :project "brian" :drain "w"
                         :what :census-failed :cause :unreadable :detail "no counter"}]
-   :improvement       [{:adapter :improvement :id "ws-1/2.0" :title "improve: x" :ws-id "ws-1"
-                        :analysis-seq 2 :observation 0 :address "ws-1/2.0" :summary "x" :fix "y"
-                        :kind "loop" :reviewed "abc"}]
-   :improvement-sweep [{:leg "plan" :adapter :improvement :id "plan/2026-11-30" :title "plan"
-                        :date "2026-11-30" :owed "2"}
-                       {:leg "claim" :adapter :improvement :id "p/1/0" :title "improve: s"
-                        :statement "s" :addresses "a,b" :plan-ws "p" :plan-seq 1 :claim 0 :covers "2"}]
    :session-failure   [{:adapter start-failures-source/adapter :id "c@f1" :title "recover" :cause "c"
                         :project "brian" :session "s" :message "m" :failures "f1" :count "1"}]
    :slack-channel     [(slack/normalise-message "C1" {:ts "1.2" :text "hi" :user "U1"} "https://x")]
@@ -230,9 +222,8 @@
   ;; [event-parsed-once], [dispatch-at-least-once]: a broadcast the previous revision queued never
   ;; passed deliver!. Read back, its payload is the variant its source's Event union now gives the
   ;; same change, so the consumers — which read :kind and never coerce — can dispatch it.
-  (run! #(%) [drain-source/register! improvement-source/register! notion-source/register!
-              slack-source/register! slack-events-source/register! start-failures-source/register!
-              sweep-source/register!])
+  (run! #(%) [drain-source/register! notion-source/register!
+              slack-source/register! slack-events-source/register! start-failures-source/register!])
   (let [tmp (fs/create-temp-dir)]
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
@@ -248,7 +239,5 @@
             (is (m/validate (:events (sources/lookup type)) payload)
                 (str (:id env) " reads back as its event: " (pr-str payload))))
           (is (= #{"start-slice" "census-failed"}
-                 (set (keep #(when (= :drain (-> % :broadcast :type)) (-> % :broadcast :payload :kind)) drained))))
-          (is (= "loop" (some #(when (= :improvement (-> % :broadcast :type)) (-> % :broadcast :payload :proposal-kind)) drained))
-              "a proposal's own kind is kept as :proposal-kind")))
+                 (set (keep #(when (= :drain (-> % :broadcast :type)) (-> % :broadcast :payload :kind)) drained))))))
       (finally (fs/delete-tree tmp)))))

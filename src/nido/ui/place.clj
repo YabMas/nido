@@ -38,7 +38,6 @@
 
 (defn- operations-title [path]
   (case (second (remove str/blank? (str/split path #"/")))
-    "improvements" "Operations · Improvements"
     "recovery"     "Operations · Recovery"
     "review-queue" "Operations · Review queue"
     "Operations"))

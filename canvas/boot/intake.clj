@@ -27,24 +27,18 @@
 
    The triggers it matches are every registered project's declared triggers merged with the
    built-in ones nido's code declares for the current clutch, a built-in taking the place of a
-   declared trigger of its name. Three sources are reserved to the built-ins — :session-failure,
-   :daily-report and :phonehome — and the merge drops every declared trigger on a reserved
-   source in every home, so only the built-in triggers below hold them, and each reserved source
-   is started at most once in a home. The merge also drops every declared trigger on the
-   :improvement-sweep source in any home but the mothership's or, before adoption, the legacy
-   home's. In every clutch: the :session-recovery trigger, on the :session-failure
-   source, with today's skill, profile, session-name prefix, payload and limits. In a clutch whose
-   registry lacks the nido project: the :review-analysis trigger of the analyze-review-loop skill,
-   and the :daily-report trigger on the :daily-report source, which emits no event, so that
-   trigger fires nothing and is there to start its source. The recovery, :review-analysis and
-   :daily-report triggers are filed under every registered project; the :session-failure and
-   :daily-report sources are each started once for the clutch, and each :session-failure event is
-   routed to the project its payload names. In a home whose registry holds the nido
+   declared trigger of its name. Two sources are reserved to the built-ins — :session-failure
+   and :phonehome — and the merge drops every declared trigger on a reserved source in every
+   home, so only the built-in triggers below hold them, and each reserved source is started at
+   most once in a home. In every clutch: the :session-recovery trigger, on the :session-failure
+   source, with today's skill, profile, session-name prefix, payload and limits, filed under every
+   registered project; the :session-failure source is started once for the clutch, and each of its
+   events is routed to the project its payload names. In a home whose registry holds the nido
    project: one trigger of the nido project on the :phonehome source for each kind phonehome
    carries, sharing the one :phonehome source started for the nido project, filtered by the
-   message's :kind — a :daily-report routed to a run of the
-   record-daily-report skill, and a :defect opening a nido workstream whose first turn is the
-   fix-nido-defect skill, with the :full profile."
+   message's :kind — a :defect opening a nido workstream whose first turn is the fix-nido-defect
+   skill, with the :full profile. A declared trigger on a source no plugin is registered for — the
+   retired :improvement-sweep, say — is kept as declared and starts nothing."
   (Operation dispatch!
     "Route one drained envelope: a drain fire to lane-drain, an envelope of the retired run
      machinery dropped with a word, anything else a source event for trigger matching over the
@@ -101,9 +95,8 @@
      built-ins included: by default every declared trigger enabled — what moves
      with the group — or, asked for enabled ones only, the sources those projects would start today."
     {:signature [:function
-                 [:=> [:catn [:projects [:sequential :keyword]] [:mothership? :boolean]] [:sequential :map]]
-                 [:=> [:catn [:projects [:sequential :keyword]] [:mothership? :boolean] [:enabled-only? :boolean]]
-                  [:sequential :map]]]})
+                 [:=> [:catn [:projects [:sequential :keyword]]] [:sequential :map]]
+                 [:=> [:catn [:projects [:sequential :keyword]] [:enabled-only? :boolean]] [:sequential :map]]]})
   (Operation event-watches!
     "Fire every open :event watch of the projects held that an event just admitted from the source
      its watch names satisfies — admitted after the watch was set, accepted by the watch's filter —

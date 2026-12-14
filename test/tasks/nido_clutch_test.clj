@@ -538,30 +538,14 @@
         (put-file! h "session-events" "e3.edn" (pr-str {:cwd (str h "/sessions/a/s1") :event :session-start}))
         ;; as a log is written now: its cwd in the session's home named home-relatively
         (put-file! h "session-events" "e4.edn" (pr-str {:cwd {:home-relative "sessions/a/s2"} :event :session-start}))
-        ;; a review run at the project's checkout itself, and its analysis waiting in the queue
+        ;; a review run at the project's checkout itself
         (put-file! h "runs" "review-root" "report.json" (cheshire.core/generate-string {:target {:cwd dir-a}}))
         ;; what its run left beside the run directory, where a round's reading trees are produced
         (put-file! h "review-trees" "review-root" "resurvey-trees" "x" "{}")
-        (put-file! h "coordinator" "queue" "an-a.edn"
-                   (pr-str {:target {:project :a :trigger :review-analysis}
-                            ;; as analysis/payload names its evidence: home-relatively
-                            :payload {:id "review-root" :run-id "review-root" :run-dir {:home-relative "runs/review-root"}
-                                      :report "bb nido:runs:show review-root :json true"}}))
         (put-file! h "state" "bench" "a" "x" "{}")
         ;; native runs work/start-run! made: artifacts, no run.edn, a trigger's prefix for a name
         (put-file! h "runs" "recover-1a" "artifacts" "x" "{}")
         (put-file! h "runs" "a-run-of-nido" "artifacts" "x" "{}")
-        ;; the clutch's daily report, which has reported both projects' analyses
-        (put-file! h "coordinator" "sources" "daily.edn"
-                   (pr-str {:type :daily-report :source-config {:type :daily-report :poll "1h"}
-                            :marks {"a/w1" 3 "nido/w2" 5} :reported-on "2026-01-01"}))
-        ;; in the mothership an analysis waits under the nido project, whatever project it reviewed
-        (put-file! h "runs" "review-root2" "report.json" (cheshire.core/generate-string {:target {:cwd dir-a}}))
-        (put-file! h "coordinator" "queue" "an-n.edn"
-                   (pr-str {:target {:project :nido :trigger :review-analysis}
-                            ;; as analysis/payload names its evidence: home-relatively
-                            :payload {:id "review-root2" :run-id "review-root2" :run-dir {:home-relative "runs/review-root2"}
-                                      :report "bb nido:runs:show review-root2 :json true"}}))
         ;; a side chat from before chats recorded their attachments
         (put-file! h "side-chats" "c-5" "anchor.log" (pr-str {:event :started :anchor {:project "a" :ws-id "ws-1"} :at 1}))
         (put-file! h "side-chats" "c-5" "state.edn" (pr-str {:label "old"}))
@@ -622,12 +606,6 @@
                       secrets/store-secret!      (fn [s v] (swap! stored assoc s v) {:exit 0})
                       nc/with-store-served       (fn [hm f] (swap! served conj hm) (f))
                       nido.core.client/project-states (fn [_ _] {:states {}})
-                      ;; an analysis of a moving run that has finished parts nothing
-                      nido.core.client/units-of-work      (fn [p] {:units-of-work (if (= "nido" p)
-                                                                  {"review-analysis-0" {:unit-of-work {:trigger "review-analysis"
-                                                                                              :payload {:run-id "review-root2"}}
-                                                                                        :closed? true}}
-                                                                  {})})
                       nc/move-store!             (fn [from to ps] (swap! stores conj [from to ps])
                                                    {:moved [] :events 0 :digests [img-digest (apply str (repeat 64 "0"))]
                                                     :runs ["work:a/recover-1a" "work:nido/a-run-of-nido"]})
@@ -722,10 +700,6 @@
               (is (not (fs/exists? (fs/path h "runs" "recover-1a"))))
               (is (fs/exists? (fs/path h "runs" "a-run-of-nido")) "named like the group's, the core's run is nido's")
               (is (not (fs/exists? (fs/path x "runs" "a-run-of-nido")))))
-            (testing "the daily report's cursors of the moved holders move through its module"
-              (let [hash (nido.coordinator.source.registry/config-hash {:type :daily-report :poll "1h"})]
-                (is (= {"a/w1" 3} (:marks (edn-at x "coordinator" "sources" (str hash ".edn")))))
-                (is (= {"nido/w2" 5} (:marks (edn-at h "coordinator" "sources" "daily.edn"))))))
             (testing "a review run at the checkout itself and the project's bench output move"
               (is (fs/exists? (fs/path x "runs" "review-root")))
               (is (not (fs/exists? (fs/path h "runs" "review-root"))))
@@ -734,21 +708,6 @@
               (is (not (fs/exists? (fs/path h "review-trees" "review-root"))))
               (is (fs/exists? (fs/path x "state" "bench" "a" "x")))
               (is (not (fs/exists? (fs/path h "state" "bench" "a")))))
-            (testing "a waiting analysis is fired again in the new clutch, naming its evidence there"
-              (is (not (fs/exists? (fs/path h "coordinator" "queue" "an-a.edn"))))
-              (is (not (fs/exists? (fs/path h "coordinator" "queue" "an-n.edn")))
-                  "one waiting under nido in the mothership goes with the run whose evidence moves")
-              (let [fired (for [f (fs/glob (fs/path x "coordinator" "queue") "*.edn")
-                                :let [v (edn/read-string (slurp (str f)))]
-                                :when (= :review-analysis (get-in v [:target :trigger]))]
-                            [(get-in v [:target :project]) (:run-id (:payload v))
-                             (:run-dir (:payload v)) (:report (:payload v))])]
-                (is (= #{[:a "review-root" {:home-relative "runs/review-root"}
-                          "bb nido:runs:show review-root :json true"]
-                         [:a "review-root2" {:home-relative "runs/review-root2"}
-                          "bb nido:runs:show review-root2 :json true"]}
-                       (set fired))
-                    "filed under the reviewed project's own trigger, naming evidence the new home holds")))
             (is (= [[h x ["a"]]] @stores) "the core store's rows move through move-workstreams!")))))))
 
 (deftest split-refuses
@@ -809,12 +768,12 @@
                          "services run")
           "split refuses while the source clutch's services run"))))
 
-(deftest split-refuses-while-an-open-analysis-would-be-parted-from-its-evidence
+(deftest split-refuses-while-an-open-recovery-would-be-parted-from-a-failure-it-owes
   (with-parent
     (fn [parent]
       (let [h     (str (fs/create-dirs (fs/path parent "home")))
             dir-a (str (fs/create-dirs (fs/path parent "a")))
-            run   (fn [runs & [recs]]
+            run   (fn [recs]
                     (let [exited (atom nil) moved? (atom false)]
                       (with-redefs [clutch/current (constantly [:clutch {:name "m" :home h :machine "/m" :mothership? true}])
                                     nido.platform.project/list-projects (constantly {"nido" {:directory parent} "a" {:directory dir-a}})
@@ -825,39 +784,20 @@
                                     sf/recoveries (constantly (vec recs))
                                     nido.session.failure/failure (fn [id] ({"f1" {:id "f1" :project "a"}
                                                                             "f2" {:id "f2" :project "nido"}} id))
-                                    nido.core.client/units-of-work (fn [p] {:units-of-work (get runs p {})})
                                     nido.core.client/project-states (fn [_ _] {:states {}})
                                     sf/keep-settled! (fn [_] (reset! moved? true) (throw (ex-info "stop here" {})))
                                     nc/exit! (fn [c] (reset! exited c))]
                         (let [out (with-out-str (try (nc/split ":name" "x" ":projects" "[a]") (catch Exception _ nil)))]
-                          [@exited out @moved?]))))
-            analysis (fn [reads closed?] {:unit-of-work {:trigger "review-analysis" :payload {:run-id reads}} :closed? closed?})]
-        ;; a review of a, at its checkout: its evidence moves with a
-        (put-file! h "runs" "review-root" "report.json" (cheshire.core/generate-string {:target {:cwd dir-a}}))
-        ;; a review of nothing the group holds: its evidence stays
-        (put-file! h "runs" "zz-1" "x" "{}")
-        (let [[code out moved?] (run {"nido" {"review-analysis-1" (analysis "review-root" false)}})]
-          (is (= 1 code))
-          (is (str/includes? out "review-analysis-1 (nido) reads review-root")
-              "an analysis staying in the mothership would lose the evidence that moves")
-          (is (not moved?) "it refuses before anything is kept or moved"))
-        (let [[code out moved?] (run {"a" {"review-analysis-2" (analysis "zz-1" false)}})]
-          (is (= 1 code))
-          (is (str/includes? out "review-analysis-2 (a) reads zz-1")
-              "an analysis that moves would lose the evidence that stays"))
-        (let [[code _ moved?] (run {"nido" {"review-analysis-3" (analysis "review-root" true)}
-                                    "a"    {"review-analysis-4" (analysis "review-root" false)}})]
-          (is (nil? code))
-          (is moved? "a finished analysis, or one moving with its evidence, parts nothing"))
-        (let [[code out moved?] (run {} [{:ws-id "recover-1" :project :nido :named #{"f1" "f2"} :settled #{}}])]
+                          [@exited out @moved?]))))]
+        (let [[code out moved?] (run [{:ws-id "recover-1" :project :nido :named #{"f1" "f2"} :settled #{}}])]
           (is (= 1 code))
           (is (str/includes? out "recover-1 (nido) owes f1")
               "an open recovery staying would lose a failure it owes that moves")
           (is (not moved?)))
-        (let [[code _ moved?] (run {} [{:ws-id "recover-2" :project :nido :named #{"f1"} :settled #{"f1"}}
-                                       {:ws-id "recover-3" :project :a :named #{"f1"} :settled #{}}
-                                       {:ws-id "recover-4" :project :nido :named #{"f1"} :settled #{}
-                                        :closed {:outcome :done}}])]
+        (let [[code _ moved?] (run [{:ws-id "recover-2" :project :nido :named #{"f1"} :settled #{"f1"}}
+                                    {:ws-id "recover-3" :project :a :named #{"f1"} :settled #{}}
+                                    {:ws-id "recover-4" :project :nido :named #{"f1"} :settled #{}
+                                     :closed {:outcome :done}}])]
           (is (nil? code))
           (is moved? "a settled failure, one moving with its recovery, or a closed recovery parts nothing"))))))
 
@@ -970,7 +910,7 @@
           (is (str/includes? out "Raise the defect to the person"))
           (is (empty? phoned))
           (is (empty? inbox)))
-        (let [{:keys [out exited inbox]} (phonehome! h env ":kind" "daily-report" ":asked" "report it" ":body" "b")]
+        (let [{:keys [out exited inbox]} (phonehome! h env ":kind" "chat" ":asked" "report it" ":body" "b")]
           (is (= 1 exited) ":asked stays refused in a run-less turn for every other kind")
           (is (str/includes? out ":asked is not taken"))
           (is (empty? inbox)))))))

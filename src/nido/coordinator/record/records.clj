@@ -86,7 +86,7 @@
 (defn ^{:malli/schema [:=> [:cat :any] :any]} with-request-read
   "Call `f` inside one view of the core (`nido.core.replica/within`): every `runs` and `holders`
    of a project inside it, and every workstream it reads, asks the core once, so the derivations
-   of one render — proposals, improvement holds, session recovery — see one moment of them.
+   of one render — session recovery, and what it reads — see one moment of them.
    Nested calls share the outer view; a run this process appends inside it is read again."
   [f]
   (replica/within f))

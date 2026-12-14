@@ -185,8 +185,8 @@
    the workstream the Job serves (:workstream — released when that workstream closes, and by
    nothing else; for a UnitOfWork with no workstream, when that UnitOfWork is over). A later Job
    of a UnitOfWork or workstream that already holds a unit is admitted on that unit. The
-   catalogue's exclusives are clutch-scope resources of capacity one: the improvement sweep's
-   slot, held by the workstream; a recovery per cause and the merge lane, held by the Job."
+   catalogue's exclusives are clutch-scope resources of capacity one: the improvement-sweep slot
+   (named for the sweep it once served; a nido defect's repair takes it now), held by the workstream; a recovery per cause and the merge lane, held by the Job."
   [:map {:closed true} [:name :string] [:scope [:enum :machine :clutch]] [:capacity :int]
    [:held-by [:enum :job :unit-of-work :workstream]]])
 

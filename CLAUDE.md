@@ -712,14 +712,15 @@ cluster a home clones stays on that volume. `~/.nido/clutches.edn` lists them (`
 machine without it runs the legacy `~/.nido` home as today. `NIDO_HOME` names a
 clutch's home, and a session home's hooks and briefing commands carry it, so
 they run against their own clutch whatever the agent's environment holds. The
-first clutch registered is the **mothership**: it holds the nido project, lands
-nido, and runs the improvement sweep. `bb nido:clutch:adopt` turns the legacy
+first clutch registered is the **mothership**: it holds the nido project and lands
+nido. `bb nido:clutch:adopt` turns the legacy
 home into the mothership; `bb nido:clutch:split :name <c> :projects [...]` moves
 a project group, with its workstreams, runs, casualties and credentials, into a
 new clutch. Other clutches reach the mothership only through **phonehome**
-(`bb nido:phonehome`): a recovery's nido defects, a nido defect a person reports
-with their words under `:asked` from outside every turn, and a daily report of
-their review-loop analyses. Each Slack source has exactly one owning clutch; an intake
+(`bb nido:phonehome`): a recovery's nido defects, and a nido defect a person reports
+with their words under `:asked` from outside every turn. A clutch still on a
+release from before the improvement sweep was retired may phone home a daily
+report; the mothership acknowledges it and drops it unread. Each Slack source has exactly one owning clutch; an intake
 host never starts a source another clutch owns.
 
 **A mothership on another machine.** The mothership may run on a different
@@ -728,7 +729,7 @@ plus `:remotes [{:host <ssh host> :machine <machine directory there>}]`, the
 machines whose clutches phone it home. Each of those machines lists no local
 mothership. Instead it has `:mothership {:host … :home …}`, so `:mothership?` is
 false for every clutch there. The checks that ask "is this the mothership"
-(landing nido, the improvement sweep, registering the nido project) refuse there
+(landing nido, registering the nido project) refuse there
 as they do in any other clutch. Phonehome stays a local write: a clutch whose
 mothership is remote spools into its own `<home>/phonehome/outbox/`. The
 mothership's intake fetches every remote's outboxes over ssh on each pass

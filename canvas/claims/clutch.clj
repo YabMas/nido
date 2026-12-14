@@ -10,12 +10,9 @@
             [canvas.boot.intake :as intake]
             [canvas.coordinator.daemon.lifecycle :as lifecycle]
             [canvas.coordinator.lane.restore :as restore]
-            [canvas.coordinator.source.daily-report :as src-daily-report]
             [canvas.coordinator.source.phonehome :as src-phonehome]
             [canvas.coordinator.source.slack-events :as src-slack-events]
             [canvas.coordinator.source.start-failures :as src-start-failures]
-            [canvas.coordinator.source.sweep :as src-sweep]
-            [canvas.coordinator.work :as work]
             [canvas.core.release :as release]
             [canvas.core.store :as store]
             [canvas.core.turn :as turn]
@@ -96,10 +93,6 @@
   "nido:land lands only from the mothership, or from the legacy home on a machine not yet adopted: gate! refuses in any other clutch."
   {:evidence "round" :owner t-land/gate! :reads [t-land/gate!] :kind "guarantee" :source "judged"})
 
-(Claim landing-upgrades-the-mothership-discharge
-  "discharge-claim!, which pushes nido's main for nido:improvement:discharge, refuses in any clutch other than the mothership, or the legacy home on a machine not yet adopted, and upgrades no clutch's services."
-  {:evidence "round" :owner work/discharge-claim! :reads [work/discharge-claim!] :kind "guarantee" :source "judged"})
-
 (Claim landing-upgrades-the-mothership-services
   "nido:land's restart-daemon! upgrades the mothership's services alone, from the checkout the mothership's projects registry names as the nido project's :directory."
   {:evidence "round" :owner t-land/restart-daemon! :reads [t-land/restart-daemon!] :kind "guarantee" :source "judged"})
@@ -153,24 +146,16 @@
   {:evidence "round" :owner src-start-failures/source-start-failures :reads [src-start-failures/held? src-start-failures/release-source src-start-failures/poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim phonehome-fire-and-forget
-  "send! hands one message — its kind, body and origin clutch — to the mothership, or on a machine not yet adopted to the legacy home, which holds the nido project, and returns once it is handed off, whether or not that home's services run, no caller naming how it travels; its kind is :defect or :daily-report and it refuses any other, and a handed-off message waits in that home, which adopt carries whole into ~/.nido-mothership, until ack! acknowledges it."
+  "send! hands one message — its kind, body and origin clutch — to the mothership, or on a machine not yet adopted to the legacy home, which holds the nido project, and returns once it is handed off, whether or not that home's services run, no caller naming how it travels; its kind is :defect and it refuses any other, and a handed-off message waits in that home, which adopt carries whole into ~/.nido-mothership, until ack! acknowledges it."
   {:evidence "round" :owner phonehome/platform-phonehome :reads [phonehome/send! phonehome/ack!] :kind "guarantee" :source "judged"})
 
+(Claim phonehome-drops-a-retired-daily-report
+  "pending acknowledges every message of the retired :daily-report kind it finds in the home's inbox — one a clutch still on an older release phoned home, or one fetched from a remote clutch's outbox — and answers none of them, so such a message is never emitted, never moved aside as malformed, and never fetched again."
+  {:evidence "round" :owner phonehome/platform-phonehome :reads [phonehome/pending phonehome/ack!] :kind "guarantee" :source "judged"})
+
 (Claim phonehome-fire-and-forget-source
-  "In the home messages are handed to, the one phonehome source its intake host starts reads the pending messages with platform-phonehome's pending, emits each as an event, and only then acknowledges it with ack!, so a crash at any point leaves no message taken without its event; a message emitted again after a crash is answered, not run twice, because the built-in triggers' fires are keyed by the message's id. The nido project's built-in trigger for its kind takes the message up — a :defect opens a nido workstream whose first turn is the fix-nido-defect skill, and a :daily-report is recorded [daily-report-sweep-at-mothership] — and no trigger a project declares on the :phonehome source is started or matched."
+  "In the home messages are handed to, the one phonehome source its intake host starts reads the pending messages with platform-phonehome's pending, emits each as an event, and only then acknowledges it with ack!, so a crash at any point leaves no message taken without its event; a message emitted again after a crash is answered, not run twice, because the built-in triggers' fires are keyed by the message's id. The nido project's built-in trigger for its kind takes the message up — a :defect opens a nido workstream whose first turn is the fix-nido-defect skill — and no trigger a project declares on the :phonehome source is started or matched."
   {:evidence "round" :owner src-phonehome/source-phonehome :reads [src-phonehome/poll-once! src-phonehome/start-instance!] :kind "guarantee" :source "judged"})
-
-(Claim daily-report-sweep-at-mothership
-  "In each clutch other than the mothership one daily-report source runs, started by the intake host's built-in :daily-report trigger, which fires nothing; once a day it phones home the review-loop analyses that clutch finished since the last report its source state records, under a message id derived from the analyses it carries, so a report sent again because a crash lost the state write is the same message and is absorbed."
-  {:evidence "round" :owner src-daily-report/source-daily-report :reads [src-daily-report/poll-once! src-daily-report/start-instance!] :kind "guarantee" :source "judged"})
-
-(Claim daily-report-sweep-at-mothership-recorded-at-mothership
-  "In the mothership a built-in trigger of the nido project on the phonehome source routes each received daily report to a run of the record-daily-report skill, which records every analysis it carries as a :review-analysis record of its own, so the improvement sweep plans over its own analyses and every one received as the nido project's proposals."
-  {:evidence "round" :owner intake/boot-intake :reads [intake/sources-for intake/dispatch!] :kind "guarantee" :source "judged"})
-
-(Claim daily-report-sweep-at-mothership-sweep-only-at-mothership
-  "The improvement sweep runs only in the mothership, or in the legacy home before adoption: no other clutch's intake host starts an :improvement-sweep source or matches a trigger on one."
-  {:evidence "round" :owner intake/boot-intake :reads [intake/sources-for intake/boot-intake] :kind "guarantee" :source "judged"})
 
 (Claim one-mothership
   "In every machine directory but one a verb makes for a child it runs, exactly one registered clutch is the mothership, the one phonehome messages go to: register! names the first clutch a machine registers the mothership and no later one."

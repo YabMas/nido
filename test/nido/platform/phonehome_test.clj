@@ -63,7 +63,7 @@
   (with-homes
     (fn [as mother other]
       (is (not (fs/exists? (:home mother))) "no service, not even a home, at the destination")
-      (as other #(phonehome/send! {:kind :daily-report :body "[]"}))
+      (as other #(phonehome/send! {:kind :defect :body "b"}))
       (is (= 1 (count (as mother phonehome/pending)))))))
 
 (deftest a-kind-it-does-not-carry-is-refused
@@ -72,6 +72,25 @@
       (is (= :kind-refused
              (try (as other #(phonehome/send! {:kind :chat :body "hi"})) nil
                   (catch clojure.lang.ExceptionInfo e (:refused (ex-data e)))))))))
+
+(deftest a-daily-report-an-older-release-phones-home-is-dropped
+  ;; The improvement sweep a daily report fed is retired; a clutch still on an older release may
+  ;; send one. It is acknowledged and never answered: no trigger takes it, and nothing crashes.
+  (with-homes
+    (fn [as mother other]
+      (is (= :kind-refused
+             (try (as other #(phonehome/send! {:kind :daily-report :body "[]"})) nil
+                  (catch clojure.lang.ExceptionInfo e (:refused (ex-data e)))))
+          "this release sends none")
+      (let [inbox (fs/path (:home mother) "phonehome" "inbox")]
+        (fs/create-dirs inbox)
+        (spit (str (fs/path inbox "r-old.edn"))
+              (pr-str {:id "r-old" :kind :daily-report :body "[]" :origin "brian" :sent-at "t"}))
+        (as other #(phonehome/send! {:kind :defect :body "b" :id "d-new"}))
+        (is (= ["d-new"] (map :id (as mother phonehome/pending))) "the report is not answered")
+        (is (fs/exists? (fs/path (:home mother) "phonehome" "received" "r-old.edn"))
+            "it is acknowledged, not set aside as malformed")
+        (is (not (fs/exists? (fs/path inbox "r-old.edn"))))))))
 
 (deftest before-adoption-the-legacy-home-receives
   (let [h (str (fs/create-temp-dir {:prefix "legacy-"}))]
@@ -137,7 +156,7 @@
             (is (= [] (as-mother phonehome/pending)))
             (is (not (fs/exists? (fs/path outbox "d-1.edn")))))
           (testing "an unreachable machine leaves its outbox for the next pass"
-            (as-brian #(phonehome/send! {:kind :daily-report :body "r" :id "r-1"}))
+            (as-brian #(phonehome/send! {:kind :defect :body "r" :id "r-1"}))
             (reset! up? false)
             (is (= [] (as-mother phonehome/pending)))
             (reset! up? true)

@@ -26,7 +26,14 @@
 
 (def ^:private kinds
   "The kinds of message the mothership takes up — each has a built-in trigger of the nido project."
-  #{:defect :daily-report})
+  #{:defect})
+
+(def ^:private retired-kinds
+  "Kinds of message no release sends any more, which a clutch still running an older release may
+   phone home: a :daily-report, which carried review-loop analyses to an improvement sweep that is
+   retired. `pending` acknowledges each as it finds it and answers none, so such a message is
+   dropped — never emitted, never rejected as malformed, and fetched from a remote outbox once."
+  #{:daily-report})
 
 (defn- inbox [home] (str (fs/path home "phonehome" "inbox")))
 (defn- outbox [home] (str (fs/path home "phonehome" "outbox")))
@@ -82,20 +89,21 @@
   "The message `raw` is — {:id :kind :body :origin :sent-at} — or nil when it is not one. The parse
    point for what pending reads."
   [raw]
-  (when (and (map? raw) (kinds (:kind raw)) (string? (:id raw)) (string? (:origin raw)))
+  (when (and (map? raw) (or (kinds (:kind raw)) (retired-kinds (:kind raw)))
+             (string? (:id raw)) (string? (:origin raw)))
     (select-keys raw [:id :kind :body :origin :sent-at])))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   send!
   "Hand {:kind :body} from the current clutch to the mothership — the legacy home on a machine not
    yet adopted — and return {:id :kind} once it is handed off, whether or not that home's services
-   run. The kind is :defect or :daily-report; any other is refused (ex-data :refused
+   run. The kind is :defect; any other is refused (ex-data :refused
    :kind-refused) and nothing is sent. Under a given :id — one a caller recorded before sending —
    a message already handed off under it, pending or acknowledged, is not handed off again; without
    one a fresh id is minted."
   [{:keys [kind body id]}]
   (when-not (kinds kind)
-    (throw (ex-info (str "phonehome carries :defect and :daily-report, not " (pr-str kind))
+    (throw (ex-info (str "phonehome carries :defect, not " (pr-str kind))
                     {:refused :kind-refused :kind kind})))
   (let [dest (destination)
         id   (or id (str (System/currentTimeMillis) "-" (subs (str (random-uuid)) 0 8)))
@@ -167,15 +175,18 @@
               (warn! "fetched from " host " but could not clear its outboxes (fetched again and skipped next pass): "
                      (str/trim (str (:err r)))))))))))
 
+(declare ack!)
+
 (defn ^{:malli/schema [:=> [:cat] [:sequential :map]]}
   pending
   "In this clutch's home — the destination — the messages handed off and not yet acknowledged,
    oldest first, each {:id :kind :body :origin :sent-at}. A message stays pending until `ack!`, so
    a reader that emits before it acknowledges loses none to a crash in between. A file that is not
    a message — or not one ack! could find by its id — is moved aside to rejected/, never answered
-   and never taken for acknowledged, so a hand-off under its id is made again. In the mothership it
-   first fetches what the clutches of every remote machine clutches.edn lists wait to hand off
-   (`fetch-remote!`)."
+   and never taken for acknowledged, so a hand-off under its id is made again. A message of a
+   retired kind (`retired-kinds`) is acknowledged here and not answered: it is dropped. In the
+   mothership it first fetches what the clutches of every remote machine clutches.edn lists wait
+   to hand off (`fetch-remote!`)."
   []
   (let [home (dest-home)
         dir  (inbox home)]
@@ -184,7 +195,8 @@
            (catch Exception e (warn! "fetching from " (:host r) " failed: " (ex-message e)))))
     (if-not (fs/exists? dir)
       []
-      (vec
+      (into []
+       (remove #(when (retired-kinds (:kind %)) (ack! (:id %)) true))
        (for [f (sort-by str (fs/glob dir "*.edn"))
              :let [m (some-> (parse-message (try (edn/read-string (slurp (str f))) (catch Exception _ nil)))
                              (as-> m (when (= (str (:id m) ".edn") (str (fs/file-name f))) m)))

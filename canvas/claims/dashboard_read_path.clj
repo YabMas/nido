@@ -5,7 +5,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
-            [canvas.coordinator.work :refer [coordinator-work proposals improvement-holds session-recovery]]
+            [canvas.coordinator.work :refer [coordinator-work session-recovery]]
             [canvas.core.client :refer [core-client]]
             [canvas.tasks.nido-bench :refer [nido-bench]]
             [canvas.ui.surface :refer [ui-server]]))
@@ -31,5 +31,5 @@
   {:evidence "round" :owner core-client :reads [core-client canvas.core.client/records] :kind "guarantee" :source "judged"})
 
 (Claim history-read-once-per-request
-  "Within the request read a surface opens around one render, every history derivation of a project — proposals, improvement holds, session recovery, and the reads within each — answers from one read of that project's runs. A runs read is never answered from a value an earlier request read: nothing live is held between requests."
-  {:evidence "round" :owner coordinator-work :reads [coordinator-work proposals improvement-holds session-recovery] :kind "guarantee" :source "judged"})
+  "Within the request read a surface opens around one render, every history derivation of a project — session recovery, and the reads within it — answers from one read of that project's runs. A runs read is never answered from a value an earlier request read: nothing live is held between requests."
+  {:evidence "round" :owner coordinator-work :reads [coordinator-work session-recovery] :kind "guarantee" :source "judged"})

@@ -6,7 +6,6 @@
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [nido.coordinator.record.proposal :as proposal]
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.review-queue :as review-queue]
    [nido.coordinator.source.start-failures :as start-failures]
@@ -77,9 +76,6 @@
         (is (= 1 (:runs (counting
                          #(work/with-request-read
                             (fn []
-                              (work/proposals :nido)
-                              (proposal/attempts :nido)
-                              (proposal/plans-of :nido)
                               (start-failures/recoveries)
                               (work/refused-sessions)
                               (review-queue/plan-runs :nido)

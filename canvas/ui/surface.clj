@@ -456,17 +456,10 @@
      of workstream-pane, drawn from the same selection the board's pane is."
     {:signature [:=> [:catn [:ctx :map] [:data :map]] :any]
      :delegates [shell workstream-pane]})
-  (Operation operations-fragment "The proposal list."
-    {:signature [:=> [:catn [:proposals :any]] :any]})
   (Operation recovery-fragment
     "Session recovery: counts, one row per live or recently settled cause, and the activity
      feed — or a notice when recovery could not be read."
     {:signature [:=> [:catn [:overview [:maybe :map]]] :string]})
-  (Operation sweep-fragment
-    "What holds the improvement sweep, above the backlog it stops: a hold nothing is working on
-     as a notice, one parked at a gate as a pointer to it, one being worked on as a line — or a
-     notice when the holds could not be read."
-    {:signature [:=> [:catn [:holds [:maybe [:vector :map]]]] :string]})
   (Operation operations-home-cards
     "One card per operational concern — its name, whether it needs a person, a line or two —
      read from the same values its own page renders, so a card and its page cannot disagree.
@@ -476,8 +469,7 @@
      current over a fetch of origin that is not fresh. Beside
      them, the operational notices — host casualties to revive — each only
      when there is one: what nido wants a person to know that is no workstream's question."
-    {:signature [:=> [:catn [:proposals :any] [:recovery [:maybe :map]]
-                  [:holds [:maybe [:vector :map]]] [:queues [:maybe [:vector :map]]]
+    {:signature [:=> [:catn [:recovery [:maybe :map]] [:queues [:maybe [:vector :map]]]
                   [:notices [:maybe :map]] [:host HostModel] [:release [:maybe ReleaseStanding]]] :any]})
   (Operation release-fragment
     "The clutch's nido release: which release runs, the main commit it contains, origin's main as
@@ -505,10 +497,6 @@
     "Operations' home: a card per concern nido operates on itself, each opening its own page."
     {:signature [:=> [:catn [:ctx :map] [:cards [:vector :any]]] :any]
      :delegates [shell operations-home-fragment]})
-  (Operation improvements-page
-    "What holds the improvement sweep, then every proposal the review analyses have made."
-    {:signature [:=> [:catn [:ctx :map] [:proposals :any] [:holds [:maybe [:vector :map]]]] :any]
-     :delegates [shell sweep-fragment operations-fragment]})
   (Operation machine-fragment
     "The Machine page's body for one window: the host now, its trends with spikes and the events
      beside them, the top consumers by owner, the rollups, the cost of each landed change, the
@@ -539,8 +527,6 @@
   (Operation recovery-page "Session recovery on its own page."
     {:signature [:=> [:catn [:ctx :map] [:recovery [:maybe :map]]] :any]
      :delegates [shell recovery-fragment]})
-  (Operation proposal-result-fragment "What deciding a proposal swaps in."
-    {:signature [:=> [:catn [:result :map] [:proposals :any]] :any] :delegates [operations-fragment]})
   (Operation slice-page "A slice nothing populates yet, pointing at the Legacy board."
     {:signature [:=> [:catn [:ctx :map] [:slice :keyword]] :any] :delegates [shell]})
   (Operation domain-page
@@ -636,7 +622,6 @@
     {:signature [:=> [:catn [:req :map]] :map]
      :delegates [derive-screen parse-findings-lines resolve-failure-msg
                  work/session-recovery
-                 work/improvement-holds
                  work/with-request-read
                  structure/ensure! structure/forward
                  domain/ensure! domain/forward

@@ -47,7 +47,6 @@
             [canvas.coordinator.report.ask :as coordinator-report-ask]
             [canvas.coordinator.report.model :as coordinator-report-model]
             [canvas.coordinator.source.core :as coordinator-source-core]
-            [canvas.coordinator.source.daily-report :as coordinator-source-daily-report]
             [canvas.coordinator.source.drain :as coordinator-source-drain]
             [canvas.coordinator.source.github :as coordinator-source-github]
             [canvas.coordinator.source.main :as coordinator-source-main]
@@ -58,7 +57,6 @@
             [canvas.coordinator.source.slack :as coordinator-source-slack]
             [canvas.coordinator.source.slack-events :as coordinator-source-slack-events]
             [canvas.coordinator.source.start-failures :as coordinator-source-start-failures]
-            [canvas.coordinator.source.sweep :as coordinator-source-sweep]
             [canvas.coordinator.view.activity :as coordinator-view-activity]
             [canvas.coordinator.view.drains :as coordinator-view-drains]
             [canvas.coordinator.view.establish :as coordinator-view-establish]
@@ -205,7 +203,6 @@
             coordinator-report-ask/report-ask
             coordinator-report-model/report-model
             coordinator-source-core/source-events coordinator-source-core/source-queue coordinator-source-core/source-registry
-            coordinator-source-daily-report/source-daily-report
             coordinator-source-drain/source-drain
             coordinator-source-github/source-github
             coordinator-source-main/source-main
@@ -216,7 +213,6 @@
             coordinator-source-slack/source-slack
             coordinator-source-slack-events/source-slack-events
             coordinator-source-start-failures/source-start-failures
-            coordinator-source-sweep/source-sweep
             coordinator-view-activity/view-activity
             coordinator-view-drains/view-drains
             coordinator-view-establish/view-establish
