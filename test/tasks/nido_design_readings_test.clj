@@ -35,4 +35,10 @@
                                          :src 1 :scope :whole :remembered false :timeout true :unrun :slot})
             {:keys [rows slower]} (d/readings-summary (vec (concat old new one waited)))]
         (is (empty? slower) "one run and two that never started are not three runs")
-        (is (= [1 2] ((juxt :ran :timeouts) (last rows))))))))
+        (is (= [1 2] ((juxt :ran :timeouts) (last rows))))))
+    (testing "Jobs that never started exited -1 but ran nothing: no call-out from them"
+      (let [refused (for [i (range 3)] {:at (+ 30 i) :project "nido" :verb "liveness" :fukan "eeeeeeeeeeeeeeee"
+                                         :src 1 :scope :whole :remembered false :ms 30000 :exit -1 :unrun :start})
+            {:keys [rows slower]} (d/readings-summary (vec (concat old new refused)))]
+        (is (empty? slower))
+        (is (zero? (:ran (last rows))))))))

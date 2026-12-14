@@ -578,6 +578,21 @@
       (is (= 2 (runs counter)) "a killed run is asked again, never answered from memory")
       (finally (fs/delete-tree wt) (fs/delete-tree gate)))))
 
+(deftest a-reading-whose-job-never-started-is-logged-unrun
+  (testing "a Job the port refused ran no fukan: its exit -1 is logged as unrun, never as a run"
+    (let [wt   (worktree-with {"canvas/a.clj" "(ns canvas.a)" "src/a.clj" "(ns a)"})
+          gate (fs/create-temp-dir)]
+      (try
+        (with-redefs-fn {#'project/get-project (constantly {:design {:cmd ["fukan"]}})
+                         #'design/fukan-revision (constantly pinned-fukan)
+                         #'design/gate-dir (constantly (fs/path gate "g"))}
+          #(binding [design/*runner* (fn [_ _] {:not-started true :message "refused"})]
+             (design/elements "p" wt)
+             (let [[line :as lines] (design/readings)]
+               (is (= 1 (count lines)))
+               (is (= {:exit -1 :unrun :start} (select-keys line [:exit :unrun]))))))
+        (finally (fs/delete-tree wt) (fs/delete-tree gate))))))
+
 (deftest a-heavy-reading-waits-for-a-slot-and-gives-up-past-the-wait
   (testing "at most fukan-slots readings run on the host; one that finds every slot taken waits,
             and past the wait answers as a reading that did not finish — without running"

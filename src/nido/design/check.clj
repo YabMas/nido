@@ -125,14 +125,14 @@
 (defn- run-check!
   "Run fukan `argv` in `dir` for at most `timeout-ms` through the job port: its {:exit :out :err},
    or `::timeout` once its budget ended it. A check that could not be started answers exit -1 with
-   why on :err. `on-start`, when given, is called once its Job is admitted and runs."
+   why on :err, and `:not-started true`, so no reader takes it for a run fukan finished. `on-start`, when given, is called once its Job is admitted and runs."
   [argv dir timeout-ms & [on-start]]
   (let [r (if-let [f *runner*]
             (f (vec argv) (cond-> {:dir (str dir) :timeout-ms timeout-ms :caps fukan-caps}
                             on-start (assoc :on-start (fn [_] (on-start)))))
             {:not-started true :message "no job port is bound in this process: a fukan check runs only as a Job"})]
     (cond (:timed-out r)   ::timeout
-          (:not-started r) {:exit -1 :out "" :err (str (:message r))}
+          (:not-started r) {:exit -1 :out "" :err (str (:message r)) :not-started true}
           :else            r)))
 
 (defn- run-fukan
@@ -648,6 +648,9 @@
         [done (merge {:remembered false :ms ms}
                      (when-let [a @admission] {:admission-ms a})
                      (if (map? done) {:exit (:exit done)} {:timeout true})
+                     ;; a Job that never started ran no fukan: logged as unrun, so no median
+                     ;; counts its exit -1 as a reading
+                     (when (and (map? done) (:not-started done)) {:unrun :start})
                      (stats-of stats))])
       (finally (fs/delete-if-exists stats)))))
 
