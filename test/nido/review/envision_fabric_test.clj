@@ -8,6 +8,7 @@
             [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [nido.coordinator.record.fabric :as rf]
             [nido.coordinator.record.state :as state]
             [nido.design.check :as design]
             [nido.platform.project :as project]
@@ -109,6 +110,15 @@
                 (is (= #{"design:pure@design:board" "design:pure@design:feed"} (set (keys rows))))
                 (is (= "The renderer has no side effects." (:doc (rows "design:pure@design:board"))))
                 (is (true? (:realized (rows "design:pure@design:board"))))
-                (is (false? (:realized (rows "design:pure@design:feed")))))))))
+                (is (false? (:realized (rows "design:pure@design:feed"))))
+                (is (= {"design:pure@design:board" :due "design:pure@design:feed" :moot}
+                       (update-vals rows :status))
+                    "board serves this change, so its instance is owed; nothing wants feed or the holder")))
+            (testing "once its holder stands — its drain exited — every reading wants its instances"
+              (rf/stand! "p" "design:rule")
+              (let [again (ev/read! "p" "ws-1" wt intent held)
+                    rows  (into {} (for [n (:nodes again) :when (re-find #"^design:pure@" (:node n))] [(:node n) n]))]
+                (is (= {"design:pure@design:board" :due "design:pure@design:feed" :due}
+                       (update-vals rows :status))))))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
 

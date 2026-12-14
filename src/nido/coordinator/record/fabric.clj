@@ -76,6 +76,32 @@
   (str (fs/path (project-fabric-dir project) "ledger")))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
+  standing-path
+  "The project's STANDING design: the elements whose generics keep holding after the drain that
+   established them exited (D9), so every later reading wants their instances."
+  [project]
+  (str (fs/path (project-fabric-dir project) "standing.edn")))
+
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :string]]}
+  read-standing
+  "The holders the project's standing design names, sorted — none until a drain exits."
+  [project]
+  (let [p (standing-path project)]
+    (if (fs/exists? p) (vec (sort (distinct (edn/read-string (slurp p))))) [])))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string] [:vector :string]]}
+  stand!
+  "Add the holder `element` (its design identity) to the project's standing design, once; the
+   holders it then names."
+  [project element]
+  (locking stand!
+    (let [p   (standing-path project)
+          out (vec (sort (distinct (conj (read-standing project) element))))]
+      (fs/create-dirs (fs/parent p))
+      (spit p (pr-str out))
+      out)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id] :Path]}
   design-store-path
   "The design nido holds for `project`, when no canvas of its own declares one."
   [project]

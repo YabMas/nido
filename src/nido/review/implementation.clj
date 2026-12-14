@@ -254,8 +254,9 @@
                    (design/liveness project worktree
                                     {:ledger ledger :src src
                                      :facts (write-facts! project (str label ".tip")
-                                                          (merge (design-of tip-st)
-                                                                 (when (seq keeps) (change-facts worktree keeps))))}))
+                                                          (ev/with-standing project
+                                                                            (merge (design-of tip-st)
+                                                                                   (when (seq keeps) (change-facts worktree keeps)))))}))
         k      [(:base chg) bsrc]
         base   (or (get (some-> bases deref) k)
                    (let [dir   (jj/materialize-files! worktree (:base chg) (design/spec-dirs project) bsrc)
@@ -265,7 +266,8 @@
                                  (design/liveness project dir
                                                   {:ledger [empty]
                                                    :src (filterv #(fs/exists? (fs/path dir %)) bsrc)
-                                                   :facts (write-facts! project (str label ".base") (design-of held))})
+                                                   :facts (write-facts! project (str label ".base")
+                                                                        (ev/with-standing project (or (design-of held) {})))})
                                  {:status :undecidable :error (str "the base " (:base chg) " could not be read")})]
                          (when (and bases (= :read (:status r))) (swap! bases assoc k r))
                          r)
@@ -637,8 +639,9 @@
                                                   ws-id (conj (rf/touch-ledger! project ws-id)))
                                         :src    (tip-src dir)
                                         :facts  (write-facts! project (str (subs (goal-id worktree) 7) ".at-base")
-                                                              (merge (when held {"design" (ev/design-facts held)})
-                                                                     (change-facts worktree ids)))})
+                                                              (ev/with-standing project
+                                                                                (merge (when held {"design" (ev/design-facts held)})
+                                                                                       (change-facts worktree ids))))})
               sort-out (fn [reading]
                          (let [rows (claims-by-node reading)]
                            (group-by (fn [id]

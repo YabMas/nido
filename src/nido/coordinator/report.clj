@@ -1725,6 +1725,10 @@
    `:merges` is present on a design a merge appended (`nido.review.merge`), naming the child design
    it combined.
 
+   `:establishes` names, per element, the parts it establishes with no argument owed — the holder
+   of a generic the change states (a drain's claim): linked to the part, wanted, owing nothing. A
+   design argues at least one part or establishes one.
+
    `:phases` and `:holds` are /phase's plan, in the shapes the shared-model design gave them: two or
    more landings (`Phase`), and when each claim holds, keyed by claim name. They come together, and
    `:holds` names only claims the design rests on — a premise it argues, or a claim its own delta
@@ -1737,12 +1741,13 @@
    [:summary    [:string {:min 1}]]
    [:scope      [:vector {:min 1} [:string {:min 1}]]]
    [:serves     [:map-of [:string {:min 1}] [:vector {:min 1} pos-int?]]]
-   [:argue      [:vector {:min 1}
+   [:argue      [:vector
                  [:map {:closed true}
                   [:element  [:string {:min 1}]]
                   [:part     pos-int?]
                   [:premises [:vector [:string {:min 1}]]]
                   [:because  [:string {:min 1}]]]]]
+   [:establishes {:optional true} [:map-of [:string {:min 1}] [:vector {:min 1} pos-int?]]]
    [:design     {:optional true} :map]
    [:merges     {:optional true} MergeRelation]
    [:rejected   {:optional true} [:vector Rejected]]
@@ -1752,7 +1757,9 @@
    [:phases     {:optional true} [:vector {:min 2} Phase]]
    [:holds      {:optional true} [:map-of [:string {:min 1}] [:enum :always :on-completion]]]]
   [:fn {:error/message "a phase plan comes with when each claim holds, and :holds names only claims the design argues or gives"}
-   envisioned-holds-its-claims?]])
+   envisioned-holds-its-claims?]
+  [:fn {:error/message "a design argues how an element meets a part, or establishes one (:establishes) — at least one"}
+   (fn [d] (boolean (or (seq (:argue d)) (seq (:establishes d)))))]])
 
 (def DesignVisionAny
   "The READ contract for :design — anything that was legitimately writable at the

@@ -2,6 +2,7 @@
   "The Design stage on the fabric: the workstream's facts, who a reading routes each item to, and
    the records a judgement writes."
   (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [nido.design.check]
             [nido.review.envision :as ev]))
@@ -203,3 +204,56 @@
             "argued premises first, then the delta's own claims — a removal is none — the delta's
              statement before the canvas's"))
       (finally (fs/delete-tree dir)))))
+
+;; ── generics: what the change states, and the instances it waits on ──────────
+
+(def ^:private gen-design {:establishes {"rule" [1]}})
+
+(def ^:private gen-intent {:goal "Every renderer is pure." :done-when ["Every renderer is pure."]})
+
+(defn- gen-reading [& rows]
+  {:status :read :home :facts :nodes (vec rows)
+   :flags {:unformed [{:claim "design:pure" :generic true}] :compound [] :unaccounted [] :unresolved []}
+   :generics [{:generic "design:pure" :holder "design:rule" :doc "The renderer is pure." :instances 2}]
+   :digests {"design:pure" "g1"}})
+
+(deftest a-change-establishing-a-generic-asks-its-form-of-the-generic-once
+  (let [r (ev/route (gen-reading) ws gen-intent gen-design)]
+    (is (= ["design:pure"] (:judge-form r)) "the generic, never each instance")
+    (is (= ["design:pure"] (:stated r)))
+    (is (not-any? #(= :unserved (:why %)) (:designer r)) "an established part is not unserved")
+    (is (false? (:cleared? r)) "not before the generic is judged well-formed"))
+  (testing "a compound generic is the designer's to split, named once"
+    (let [r (ev/route (assoc (gen-reading) :generics [{:generic "design:pure" :holder "design:rule" :compound true}]
+                             :flags {:unformed [] :compound [] :unaccounted [] :unresolved []})
+                      ws gen-intent gen-design)]
+      (is (= [{:id "design:pure" :why :compound}] (:designer r)))))
+  (testing "once it is well-formed, a change that only establishes clears: its instances are the batches' to make live"
+    (let [r (ev/route (assoc (gen-reading) :flags {:unformed [] :compound [] :unaccounted [] :unresolved []})
+                      ws gen-intent gen-design)]
+      (is (true? (:cleared? r))))))
+
+(deftest an-instance-of-an-element-not-built-yet-waits
+  (let [inst (fn [realized] {:node "design:pure@design:feed" :kind :claim :status :due :root-cause true
+                             :instance-of "design:pure" :realized realized
+                             :why [{:because :no-valid-evidence}] :serves [ob]})]
+    (is (nil? (ev/claim-actor (inst false) false)) "due, and no judge's until its element has code")
+    (is (= :judge (ev/claim-actor (inst true) false)) "built: the judge rules on it")
+    (let [r (ev/route (reading (inst false) (obligation :due)) ws intent design)]
+      (is (empty? (:judge-truth r)))
+      (is (= ["design:pure@design:feed"] (:waiting r))))))
+
+(deftest a-generic-s-statement-reaches-the-judge-asked-its-form
+  (is (str/includes? (ev/judge-prompt (gen-reading) {:judge-form ["design:pure"]}) "The renderer is pure.")))
+
+(deftest establishing-a-part-links-without-an-obligation
+  (let [{:strs [workstream]} (ev/workstream-facts ws intent {:establishes {"rule" [1]}} :facts)
+        link (first (filter #(= "ws-1:establishes:rule:1" (:id %)) workstream))]
+    (is (= {:lower "design:rule" :upper "ws-1:part-1"} (:slots link)) "no :formal, so no obligation")))
+
+(deftest the-standing-design-is-the-intent-of-every-reading
+  (is (= [] (ev/standing-facts [])))
+  (let [[root & links] (ev/standing-facts ["design:rule"])]
+    (is (= "standing" (:id root)))
+    (is (= [{:lower "design:rule" :upper "standing"}] (map :slots links)))))
+

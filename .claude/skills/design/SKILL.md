@@ -148,6 +148,9 @@ One `:design` entry, appended to the ledger:
  :summary    "2–4 sentences: what this change makes true of the system"
  :scope      ["ns.one" "ns.two"]            ; the namespaces it touches
  :serves     {"canvas.x.y/elem" [1 2]}      ; element → the Done-when parts (1-based) it serves
+ :establishes {"canvas.x.y/holder" [1]}     ; optional: the element holding a generic the change
+                                            ; states, linked with no obligation — its instances are
+                                            ; owed, and no argument is (a drain's claim)
  :argue      [{:element "canvas.x.y/elem" :part 1
                :premises ["canvas.claims.x/the-claim"]   ; claim ids that, held together, meet the part
                :because  "why they are enough, in a sentence"}]

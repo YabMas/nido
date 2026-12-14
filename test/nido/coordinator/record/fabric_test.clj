@@ -70,3 +70,14 @@
     (testing "the store reads empty in every section before any workstream lands one"
       (is (= {:elements {} :claims {} :roles {} :generics {}} (rf/overlay nil nil))))))
 
+(deftest the-standing-design-names-each-holder-once
+  (let [home (str (fs/create-temp-dir {:prefix "nido-fabric-standing"}))]
+    (try
+      (with-redefs [state/nido-root (constantly home)]
+        (is (= [] (rf/read-standing "p")) "none until a drain exits")
+        (is (= ["design:rule"] (rf/stand! "p" "design:rule")))
+        (is (= ["design:a" "design:rule"] (rf/stand! "p" "design:a")))
+        (is (= ["design:a" "design:rule"] (rf/stand! "p" "design:rule")) "once")
+        (is (= ["design:a" "design:rule"] (rf/read-standing "p"))))
+      (finally (fs/delete-tree home)))))
+

@@ -106,7 +106,10 @@
 (defn ^{:malli/schema [:=> [:cat :string :map [:maybe :map] [:enum :canvas :facts]] [:map-of :string [:vector :map]]]}
   workstream-facts
   "The facts the workstream's `intent` and envisioned `design` put on the \"intent\" and
-   \"workstream\" planes, read in `home`."
+   \"workstream\" planes, read in `home`: the goal and its parts; for each part, the elements that
+   serve it (formal links, so the part's claim reaches each as an obligation, and the arguments
+   for them) and the elements that establish it (`:establishes`, not formal — what holds a
+   generic a drain states, wanted so its instances are, owing no argument)."
   [ws-id intent design home]
   (let [ps  (parts intent)
         eid #(element-id home %)]
@@ -123,6 +126,12 @@
            (for [[el is] (sort-by key (:serves design)), i (sort (distinct is))]
              {:sort :fukan.fabric.realizes/Realizes :id (link-id ws-id el i)
               :slots {:lower (eid el) :upper (part-id ws-id i) :formal true}})
+           ;; an element the change ESTABLISHES a part by — the holder of the generic a drain
+           ;; states — is linked without an obligation: it is wanted, so the instances of its
+           ;; generics are, and no argument is owed for it
+           (for [[el is] (sort-by key (:establishes design)), i (sort (distinct is))]
+             {:sort :fukan.fabric.realizes/Realizes :id (str ws-id ":establishes:" el ":" i)
+              :slots {:lower (eid el) :upper (part-id ws-id i)}})
            (for [{:keys [element part]} (:argue design)]
              {:sort :fukan.fabric.realizes/Obligation :id (str "obligation:" (obligation-id ws-id element part))
               :slots {:link (link-id ws-id element part) :claim (done-when-id ws-id part)}})
@@ -131,6 +140,31 @@
               :doc (str because)
               :slots {:owner (eid element) :target (str "obligation:" (obligation-id ws-id element part))
                       :premises (mapv eid premises) :form "fulfilment"}})))}))
+
+(def ^:private standing-id "standing")
+
+(defn ^{:malli/schema [:=> [:cat [:sequential :string]] [:vector :map]]}
+  standing-facts
+  "The intent the project's standing design puts in every reading: a goal at the top, that what
+   it names keeps holding, and an unobligated link up to it from each holder in `holders` (design
+   identities) — so the instances of a generic whose drain exited are wanted wherever their
+   elements are read, and a change that breaks one is a regression (D9). Nothing when there are
+   none."
+  [holders]
+  (if (empty? holders)
+    []
+    (vec (cons {:sort :fukan.common.vocab.grouping/Grouping :id standing-id
+                :doc "What the design keeps holding after the change that established it."}
+               (for [h (sort (distinct holders))]
+                 {:sort :fukan.fabric.realizes/Realizes :id (str standing-id ":" h)
+                  :slots {:lower h :upper standing-id}})))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id [:map-of :string [:vector :map]]] [:map-of :string [:vector :map]]]}
+  with-standing
+  "`planes` with the project's standing intent (`standing-facts`) on the \"intent\" plane."
+  [project planes]
+  (let [st (standing-facts (rf/read-standing project))]
+    (cond-> planes (seq st) (update "intent" (fnil into []) st))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]}
   design-facts
@@ -253,8 +287,9 @@
   [project ws-id worktree intent design]
   (let [h       (home project worktree)
         store   (when (= :facts h) (rf/overlay (rf/read-design project) (design-delta project ws-id design)))
-        planes  (cond-> (workstream-facts ws-id intent design h)
-                  store (assoc "design" (design-facts store)))
+        planes  (with-standing project
+                               (cond-> (workstream-facts ws-id intent design h)
+                                 store (assoc "design" (design-facts store))))
         facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))
         ledger  (into [(rf/touch-ledger! project ws-id)] (rf/project-ledger-files project))]
     (assoc (design/liveness project worktree {:ledger ledger :facts facts
@@ -284,6 +319,8 @@
    Design stage and the implementation review share — or nil when nobody must: it is not due, or
    it waits on another's premise. `compound?` says a form judgement found it bundles several.
 
+   - nil for an instance of a generic whose element has no code yet (`:realized` false): it is
+     due, and waits for its element to be built.
    - `:compound` — split it.
    - `:person` — an assumption nobody accepted, or one a finding stands against.
    - `:refuted` — valid evidence says it fails (`:failed`), or its rule fails: the claim or what
@@ -297,6 +334,9 @@
   (let [b (becauses row)]
     (cond
       (not= :due (:status row))                 nil
+      ;; an instance whose element has no code yet is simply due: no judge has anything to rule on
+      ;; until a batch builds it, and a verdict now would be traced at no code at all
+      (and (:instance-of row) (false? (:realized row))) nil
       compound?                                 :compound
       (:assumption row)                         (when (some b [:unaccepted :rebutted]) :person)
       (b :unanswered)                           :unanswered
@@ -324,23 +364,32 @@
         argued    (set (map :target justs))
         unformed  (set (map :claim (get-in reading [:flags :unformed])))
         compound  (set (map :claim (get-in reading [:flags :compound])))
+        ;; the generics the change states: those held by an element it establishes a part by, and
+        ;; those of an instance it serves. A generic's form is judged once, on the generic itself
+        est       (set (map #(element-id (or (:home reading) :canvas) %) (keys (:establishes design))))
+        stated    (set (concat (keep #(when (est (:holder %)) (:generic %)) (:generics reading))
+                               (keep :instance-of claims)))
+        g-compound (set (keep #(when (:compound %) (:generic %)) (:generics reading)))
         due?      #(= :due (:status %))
         guar      (remove :assumption claims)
         assum     (filter :assumption claims)
         actor       #(claim-actor % (contains? compound (:node %)))
         judge-truth (for [r guar :when (= :judge (actor r))] (:node r))
-        judge-form  (for [r claims :when (and (unformed (:node r)) (not (compound (:node r))))] (:node r))
+        judge-form  (concat (for [r claims :when (and (unformed (:node r)) (not (compound (:node r))))] (:node r))
+                            (for [g (sort stated) :when (and (unformed g) (not (g-compound g)))] g))
         ;; an argument never judged, or one a finding stands against with no valid failing evidence
         ;; beside it (fukan marks a refuted one :failed) — an amended refutation, as for claims
         judge-just  (for [j justs :when (or (= :unjudged (:status j))
                                             (and (= :rebutted (:status j)) (not (:failed j))))]
                       (:node j))
         scope       (set (:scope design))
-        unserved    (let [served (set (mapcat val (:serves design)))]
+        unserved    (let [served (set (mapcat val (merge-with into (:serves design) (:establishes design))))]
                       (for [i (range 1 (inc (count (:done-when intent)))) :when (not (served i))]
                         {:id (part-id ws-id i) :why :unserved}))
         designer  (concat
-                   (for [r claims :when (compound (:node r))] {:id (:node r) :why :compound})
+                   ;; an instance is compound because its generic is: the generic is what to split
+                   (for [r claims :when (compound (:node r))] {:id (or (:instance-of r) (:node r)) :why :compound})
+                   (for [g stated :when (g-compound g)] {:id g :why :compound})
                    (for [r guar :let [a (actor r)] :when (#{:refuted :unanswered} a)]
                      {:id (:node r) :why a})
                    (for [j justs :when (and (= :rebutted (:status j)) (:failed j))] {:id (:node j) :why :refuted})
@@ -362,8 +411,9 @@
      :waiting     (sorted waiting)
      :obligations ws-obs
      :serving     (sorted (map :node claims))
+     :stated      (sorted (seq stated))
      :cleared?    (boolean (and (empty? judge-truth) (empty? judge-form) (empty? judge-just)
-                                (empty? designer) (seq ws-obs)
+                                (empty? designer) (or (seq ws-obs) (seq est))
                                 (every? #(= :live %) (vals ws-obs))
                                 (not-any? #((becauses %) :rebutted) assum)))}))
 
@@ -380,7 +430,13 @@
                                                 :verdict {:type "string" :enum ["holds" "fails"]}
                                                 :reason  {:type "string"}}}}}})
 
-(defn- by-node [reading] (into {} (map (juxt :node identity)) (:nodes reading)))
+(defn- by-node
+  "Every row of `reading` by its node id — a generic, which is no node of its own, by its id too,
+   so a judgement asked of it reads its statement."
+  [reading]
+  (into {} (concat (map (juxt :node identity) (:nodes reading))
+                   (for [g (:generics reading)]
+                     [(:generic g) {:node (:generic g) :kind :generic :doc (:doc g)}]))))
 
 (defn ^{:malli/schema [:=> [:cat [:sequential :string]] :string]}
   reads-line
