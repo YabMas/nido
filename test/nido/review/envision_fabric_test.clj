@@ -122,3 +122,62 @@
                        (update-vals rows :status))))))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
 
+
+(defn- jj! [dir & args]
+  (let [r (run (into ["jj"] args) {:dir dir})]
+    (when-not (zero? (long (:exit r 1)))
+      (throw (ex-info (str "jj " (str/join " " args) ": " (:err r)) r)))
+    (:out r)))
+
+(def ^:private board-main
+  "(ns sim.board \"The board.\")\n(defn- label [r] (str (:id r)))\n(defn render \"Every run, labelled.\" [runs] (map label runs))\n(defn legacy \"Left over.\" [] nil)\n")
+
+(deftest a-change-s-own-claims-are-argued-at-design-time-and-judged-once-built
+  ;; main holds the board and one claim about it; the change adds a claim no code makes true yet,
+  ;; and a public function. A judge that would refute the new claim is never asked its truth.
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
+        asked (atom [])
+        judge (fn [_ctx _reading routed]
+                (swap! asked into (:judge-truth routed))
+                (vec (concat (for [id (concat (:judge-truth routed) (:judge-just routed))]
+                               {:id id :aspect "truth" :verdict (if (= id "design:board-colours") "fails" "holds")
+                                :reason "as read"})
+                             (for [id (:judge-form routed)]
+                               {:id id :aspect "form" :verdict "holds" :reason "one statement"}))))]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-main)
+      (jj! wt "git" "init")
+      (jj! wt "describe" "-m" "main")
+      (jj! wt "bookmark" "create" "main" "-r" "@")
+      (jj! wt "new")
+      (spit (str (fs/path wt "src" "sim" "board.clj")) (str board-main "(defn added \"New.\" [] nil)\n"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          ;; realized function by function, so the namespace is itemized: main leaves `legacy` unaccounted
+          (rf/fold-design! "p" {:elements {"board" {:doc "The board: renders the runs it is given." :code "sim.board/render"}}
+                                :claims {"board-lists" {:doc "The board renders one entry per run it is given."
+                                                        :owner "board" :reads ["board"]}}})
+          (let [design {:scope ["sim.board"]
+                        :design {:elements {"board-added" {:doc "What the change adds." :code "sim.board/added"}}
+                                 :claims {"board-colours" {:doc "The board renders each run in its status colour."
+                                                           :owner "board" :reads ["board"]}}}
+                        :serves {"board" [1]}
+                        :argue [{:element "board" :part 1 :premises ["board-lists" "board-colours"]
+                                 :because "One coloured entry per run lists every run."}]}
+                r      (ev/converge! {:project "p" :ws-id "ws-1" :worktree wt :intent intent :design design
+                                      :judge judge :max-rounds 4})
+                rd     (:reading r)]
+            (is (nil? (:base-error rd)) (str (:base-error rd)))
+            (is (some #{"design:board-colours"} (:own rd)) "the claim the change brings is its own")
+            (is (not-any? #{"design:board-lists"} (:own rd)) "main's reads the same at both ends")
+            (is (= #{"design:board-lists"} (set @asked)) "main's claim is judged true; the change's never")
+            (is (= ["design:board-colours"] (:waiting r)))
+            (is (= :cleared (:status r)) (pr-str (dissoc r :reading)))
+            (is (not-any? #(= "sim.board/legacy" (:id %)) (:designer r))
+                "what main already left unaccounted for is not owed")
+            (is (= ["sim.board/legacy"] (:base-unaccounted rd)))
+            (is (some #{"sim.board/legacy"} (get-in rd [:flags :unaccounted])) "still unaccounted at the tip"))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))

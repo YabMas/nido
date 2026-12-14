@@ -117,7 +117,7 @@
         scope   (mapv str (if (sequential? scope) scope [scope]))
         _       (when (empty? scope) (fail! 2 "affirm: name the change's :scope, the namespaces it touches"))
         {:keys [intent]} (records-of project ws-id)
-        reading (ev/read! project ws-id worktree (or intent {:goal "" :done-when []}) {:scope scope})
+        reading (ev/read! project ws-id worktree (or intent {:goal "" :done-when []}) {:scope scope} false)
         _       (when (not= :read (:status reading)) (fail! 1 (str "affirm: " (:error reading))))
         n       (by-node reading)
         cover   (ev/coverage reading scope)
@@ -190,6 +190,9 @@
       (println (str "design " (:seq design) ": " (name (:status r)) " after " (:rounds r) " reading(s)"
                     " — " (count (:serving r)) " claim(s) serve this change, "
                     (count (:obligations r)) " part obligation(s)"))
+      (when-let [e (:base-error r)]
+        (println (str "main's design could not be read (" e ") — every claim is judged as main's, and"
+                      " every unaccounted function in scope is owed")))
       (case (:status r)
         :cleared
         (let [res (clear! project ws-id (:seq design) r)]
@@ -224,7 +227,7 @@
         {:keys [project ws-id worktree]} (or (resolve-ws cwd) (fail! 2 "accept: no session workstream at this directory"))
         _       (when-not claim (fail! 2 "accept: name the assumption, :claim <id>"))
         {:keys [design intent]} (records-of project ws-id)
-        reading (ev/read! project ws-id worktree intent design)
+        reading (ev/read! project ws-id worktree intent design false)
         row     ((by-node reading) (str claim))]
     (cond
       (not= :read (:status reading)) (fail! 1 (str "accept: " (:error reading)))

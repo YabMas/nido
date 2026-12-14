@@ -35,14 +35,22 @@
    - the DESIGNER (the workstream's own agent): a compound claim to split, a claim the judge found
      fails (while that finding still reads true), a refuted argument to amend, a computed claim
      whose rule fails, an obligation nobody argued, a part
-     nothing serves, a public function in scope the design does not account for.
+     nothing serves, a public function in scope the design does not account for and main did.
    - the PERSON: an assumption the design rests on, to accept or reject.
    - nobody: what waits on another's premises, and what does not serve this change. Breakage this
      change causes elsewhere is the landing's to find, not this stage's to ask about.
 
+   THE CHANGE'S OWN CLAIMS — those it brings, or whose own digest differs from main's design
+   (`own-claims`, read beside main's design by `design-base!`) — are judged here for their form and
+   argued, never for their truth: the design comes before the code that makes them true, and the
+   implementation review judges them once it is built. Only what main's design already says is
+   judged against the code as it is. Likewise the designer answers only for the unaccounted
+   functions in scope main did not already leave so.
+
    A design CLEARS when nothing is routed to the judge or the designer, every obligation of the
-   workstream is live, and no assumption it rests on is rebutted. An assumption the person has not
-   yet accepted does not hold clearance back."
+   workstream is live or due only because the change's own claims wait on the build
+   (`obligation-clears?`), and no assumption it rests on is rebutted. An assumption the person has
+   not yet accepted does not hold clearance back unless an obligation rests on it."
   (:require [clojure.java.io :as io]
             [babashka.fs :as fs]
             [cheshire.core :as json]
@@ -50,6 +58,7 @@
             [nido.coordinator.record.fabric :as rf]
             [nido.coordinator.record.workstream :as ws]
             [nido.design.check :as design]
+            [nido.platform.jj :as jj]
             [nido.review.launch :as launch]))
 
 ;; ── identities ───────────────────────────────────────────────────────────────
@@ -278,23 +287,114 @@
                 owner (assoc :owner (str owner)))))
           (distinct (concat (mapcat :premises (:argue design)) (sort (keys given)))))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string :map [:maybe :map]] :LivenessReading]}
+;; ── main's design: what the change states itself ─────────────────────────────
+
+(def base-revision
+  "Where a change left main: the revision its base reading is read at — the newest commit of main,
+   local or as origin holds it (`jj/base-revset`), that the working copy descends from. Local main
+   alone would lag a workstream rebased onto origin, reading work already landed as the change's
+   own and judging what failed at the base against the wrong commit."
+  (str "latest(heads(::@ & ::" (jj/base-revset "main") "))"))
+
+(defn ^{:malli/schema [:=> [:cat :string] :string]}
+  base-of
+  "The commit `worktree`'s change left main at (`base-revision`); throws when jj cannot say."
+  [worktree]
+  (let [{:keys [exit out err]} (jj/jj! worktree "log" "--no-graph" "-r" base-revision "-T" "commit_id")]
+    (when-not (zero? (long exit))
+      (throw (ex-info (str "jj log -r " base-revision ": " err) {:dir worktree})))
+    (str/trim (str out))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :string :string [:sequential :string] :string] :map]}
+  read-base!
+  "The project's own design as it stood at `base`, the commit `worktree`'s change left main at,
+   read on the fabric over the files `src` names (relative to the worktree) as they stood there:
+   its canvas at that commit, or the design nido holds — never a workstream's delta, which is the
+   change's — with the standing intent and an empty ledger, since only its digests and flags are
+   read. A file the base does not hold is left out. Its facts are written under `label`."
+  [project worktree base src label]
+  (let [held  (when (= :facts (home project worktree)) (rf/read-design project))
+        dir   (jj/materialize-files! worktree base (design/spec-dirs project) (vec src))
+        empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
+    (try
+      (if dir
+        (design/liveness project dir
+                         {:ledger [empty]
+                          :src    (filterv #(fs/exists? (fs/path dir %)) src)
+                          :facts  (into {} (for [[plane nodes] (with-standing project (if held {"design" (design-facts held)} {}))]
+                                             [plane [(rf/write-project-facts! project (str label "." plane) nodes)]]))})
+        {:status :undecidable :error (str "the base " base " could not be read")})
+      (finally
+        (when dir (fs/delete-tree dir))
+        (fs/delete-if-exists empty)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
+  own-claims
+  "The claims the `tip` reading holds that the change states itself: those whose own digest differs
+   from the `base` reading's, or that the base does not hold. A claim's digest is its statement and
+   what it names — never the code it reads — so two readings over different code agree on every
+   claim neither moved, and one the change rewrote or brought reads as its own."
+  [base tip]
+  (let [bd (:digests base) td (:digests tip)]
+    (vec (sort (for [r (:nodes tip) :when (= :claim (:kind r)) :let [id (:node r)]
+                     :when (not= (get bd id) (get td id))]
+                 id)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map fn?] [:vector :string]]}
+  unaccounted-since
+  "The public functions the `tip` reading leaves unaccounted for and the `base` did not, of those
+   `in?` admits: what the change made unaccounted — added, or stopped accounting for — rather than
+   what main already left so."
+  [base tip in?]
+  (let [was (set (get-in base [:flags :unaccounted]))]
+    (vec (sort (for [f (get-in tip [:flags :unaccounted]) :when (and (in? f) (not (was f)))] f)))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:maybe :map]] :map]}
+  design-base!
+  "Main's design for the workstream's change at `worktree`: `read-base!` over the files of the
+   design's `:scope` (`nido.design.check/reading-src`) — what its claims say there and which of the
+   scope's public functions it left unaccounted for. A reading whose `:status` is not `:read`, with
+   its `:error`, when it could not be read — the worktree is no jj workspace, or fukan did not
+   answer."
+  [project ws-id worktree design]
+  (try
+    (read-base! project worktree (base-of worktree)
+                (design/reading-src worktree {:changed [] :scope (mapv str (:scope design)) :held []})
+                (str ws-id ".design-base"))
+    (catch Exception e {:status :undecidable :error (or (ex-message e) (str e))})))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string :map [:maybe :map] [:? :any]] :LivenessReading]}
   read!
   "The fabric's reading of the workstream now, at `worktree`: its facts rewritten from `intent` and
    `design` — and, in a project with no canvas, the design nido holds with the workstream's delta
    over it — then fukan's liveness over the declaration, the code, the facts and the ledger.
-   Carries `:home`."
-  [project ws-id worktree intent design]
-  (let [h       (home project worktree)
-        store   (when (= :facts h) (rf/overlay (rf/read-design project) (design-delta project ws-id design)))
-        planes  (with-standing project
-                               (cond-> (workstream-facts ws-id intent design h)
-                                 store (assoc "design" (design-facts store))))
-        facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))
-        ledger  (into [(rf/touch-ledger! project ws-id)] (rf/project-ledger-files project))]
-    (assoc (design/liveness project worktree {:ledger ledger :facts facts
-                                              :src (code-paths worktree h design store)})
-           :home h)))
+   Carries `:home`.
+
+   Read beside main's design (`base`: a `design-base!` reading, read here when not given), it
+   carries `:own` — the claims the change states itself (`own-claims`) — and `:base-unaccounted`,
+   the public functions main already left unaccounted for. With `base` false, or a base that could
+   not be read (said in `:base-error`), it carries neither, and `route` reads every claim as main's
+   and every unaccounted function as the change's."
+  ([project ws-id worktree intent design]
+   (read! project ws-id worktree intent design nil))
+  ([project ws-id worktree intent design base]
+   (let [h       (home project worktree)
+         store   (when (= :facts h) (rf/overlay (rf/read-design project) (design-delta project ws-id design)))
+         planes  (with-standing project
+                                (cond-> (workstream-facts ws-id intent design h)
+                                  store (assoc "design" (design-facts store))))
+         facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))
+         ledger  (into [(rf/touch-ledger! project ws-id)] (rf/project-ledger-files project))
+         reading (assoc (design/liveness project worktree {:ledger ledger :facts facts
+                                                           :src (code-paths worktree h design store)})
+                        :home h)
+         base    (if (nil? base) (when (= :read (:status reading)) (design-base! project ws-id worktree design)) base)]
+     (cond
+       (or (false? base) (not= :read (:status reading))) reading
+       (not= :read (:status base)) (assoc reading :base-error (or (:error base) "main's design could not be read"))
+       :else (assoc reading
+                    :own (own-claims base reading)
+                    :base-unaccounted (vec (sort (get-in base [:flags :unaccounted]))))))))
 
 ;; ── affirm: what the design already covers ───────────────────────────────────
 
@@ -346,14 +446,70 @@
            (some b [:no-valid-evidence :rebutted])) :judge
       :else                                     nil)))
 
+(def ^:private truth-reasons
+  "Why a claim is due when what is in question is only whether it holds of the code."
+  #{:no-valid-evidence :failed :rebutted})
+
+(defn- build-waiting?
+  "Whether the due claim `id` is due only for want of the build: the change states it itself
+   (`own`), it is a guarantee whose form stands — neither compound nor a computed claim no rule
+   answers — and every reason it is due is its truth, or a premise that is live or itself waits on
+   the build. A claim main already holds waits on the build only through such a premise: its own
+   truth is judged as it always was. `seen` guards a cycle of premises, which never waits."
+  [by-id own id seen]
+  (let [r (by-id id)]
+    (boolean
+     (and r (= :due (:status r)) (not (:assumption r)) (not (contains? seen id))
+          (let [seen (conj seen id)]
+            (every? (fn [{:keys [because premises]}]
+                      (cond
+                        (truth-reasons because)      (contains? own id)
+                        (= :premise-not-met because) (every? #(or (= :live (:status (by-id %)))
+                                                                  (build-waiting? by-id own % seen))
+                                                             premises)
+                        :else                        false))
+                    (:why r)))))))
+
+(defn- obligation-clears?
+  "Whether the workstream obligation `o` at `status` lets the design clear: it is live, or it is due
+   only because the change's own claims wait on the build — an argument for it holds, nothing
+   stands against it, and each of its premises is live or waits on the build (`build-waiting?`).
+   An obligation nobody argued, one whose every argument is unjudged or refuted, or one a premise
+   holds back for any other reason — a claim main holds failing or unjudged, an assumption nobody
+   accepted, a compound claim — does not."
+  [by-id own justs o status]
+  (or (= :live status)
+      (and (= :due status)
+           (boolean
+            (some (fn [j] (and (= o (:target j)) (= :holds (:status j)) (not (:failed j))
+                               (every? #(or (= :live (:status (by-id %))) (build-waiting? by-id own % #{}))
+                                       (:premises j))))
+                  justs)))))
+
 (defn ^{:malli/schema [:=> [:cat :map :string :map [:maybe :map]] :map]}
   route
   "Who must act on the workstream, read off `reading` alone: `{:judge-truth :judge-form :judge-just
    :designer :person :waiting :cleared? :obligations}` — each a vector of node ids, `:designer`
    rows `{:id :why}`. `intent` and `design` are the workstream's records, read for the parts no
-   element serves yet and for the scope whose unaccounted code the designer answers for."
+   element serves yet and for the scope whose unaccounted code the designer answers for.
+
+   What the reading says of main's design (`read!`) decides two things:
+
+   - a claim the change states itself (`:own`) is judged here for its form, and argued, never for
+     its truth: what it says of code is the build's to make true and the implementation review's
+     to judge. While only its truth is in question it waits (`build-waiting?`), and an obligation
+     due only because such claims wait lets the design clear (`obligation-clears?`). A claim main
+     already holds is judged for its truth against the code as it is, as before.
+   - the designer answers for a public function in scope only when main did not already leave it
+     unaccounted for (`:base-unaccounted`): what the change added, or stopped accounting for.
+
+   A reading that carries neither reads every claim as main's and every unaccounted function in
+   scope as owed."
   [reading ws-id intent design]
   (let [rows      (:nodes reading)
+        own       (set (:own reading))
+        was-unacc (set (:base-unaccounted reading))
+        by-id     (into {} (map (juxt :node identity)) rows)
         ws-obs    (into (sorted-map)
                         (for [r rows :when (and (= :obligation (:kind r))
                                                 (str/starts-with? (:node r) (str ws-id ":realizes:")))]
@@ -373,7 +529,10 @@
         due?      #(= :due (:status %))
         guar      (remove :assumption claims)
         assum     (filter :assumption claims)
-        actor       #(claim-actor % (contains? compound (:node %)))
+        ;; a claim the change states itself is never judged here for its truth, nor refuted by
+        ;; it: what it says of code is the build's to make true (`route`)
+        actor       #(let [a (claim-actor % (contains? compound (:node %)))]
+                       (if (and (#{:judge :refuted} a) (own (:node %))) nil a))
         judge-truth (for [r guar :when (= :judge (actor r))] (:node r))
         judge-form  (concat (for [r claims :when (and (unformed (:node r)) (not (compound (:node r))))] (:node r))
                             (for [g (sort stated) :when (and (unformed g) (not (g-compound g)))] g))
@@ -396,26 +555,28 @@
                    (for [[o s] ws-obs :when (and (= :due s) (not (argued o)))] {:id o :why :unargued})
                    unserved
                    (for [f (get-in reading [:flags :unaccounted])
-                         :when (scope (first (str/split f #"/")))]
+                         :when (and (scope (first (str/split f #"/"))) (not (was-unacc f)))]
                      {:id f :why :unaccounted})
                    (for [x (get-in reading [:flags :unresolved])] {:id x :why :unresolved}))
         person    (for [r assum :when (= :person (actor r))] (:node r))
         routed    (set (concat judge-truth judge-form judge-just (map :id designer) person))
         waiting   (for [r claims :when (and (due? r) (not (routed (:node r))))] (:node r))
         sorted    #(vec (sort (distinct %)))]
-    {:judge-truth (sorted judge-truth)
-     :judge-form  (sorted judge-form)
-     :judge-just  (sorted judge-just)
-     :designer    (vec (sort-by :id (distinct designer)))
-     :person      (sorted person)
-     :waiting     (sorted waiting)
-     :obligations ws-obs
-     :serving     (sorted (map :node claims))
-     :stated      (sorted (seq stated))
-     :cleared?    (boolean (and (empty? judge-truth) (empty? judge-form) (empty? judge-just)
-                                (empty? designer) (or (seq ws-obs) (seq est))
-                                (every? #(= :live %) (vals ws-obs))
-                                (not-any? #((becauses %) :rebutted) assum)))}))
+    (cond->
+     {:judge-truth (sorted judge-truth)
+      :judge-form  (sorted judge-form)
+      :judge-just  (sorted judge-just)
+      :designer    (vec (sort-by :id (distinct designer)))
+      :person      (sorted person)
+      :waiting     (sorted waiting)
+      :obligations ws-obs
+      :serving     (sorted (map :node claims))
+      :stated      (sorted (seq stated))
+      :cleared?    (boolean (and (empty? judge-truth) (empty? judge-form) (empty? judge-just)
+                                 (empty? designer) (or (seq ws-obs) (seq est))
+                                 (every? (fn [[o s]] (obligation-clears? by-id own justs o s)) ws-obs)
+                                 (not-any? #((becauses %) :rebutted) assum)))}
+      (:base-error reading) (assoc :base-error (:base-error reading)))))
 
 ;; ── the judge ────────────────────────────────────────────────────────────────
 
@@ -589,9 +750,11 @@
    `ctx`: `:project :ws-id :worktree :intent :design`, the judge's `:dir`, and `:judge` — a
    function of `[ctx reading routed]` to verdicts, `judge!` unless given."
   [{:keys [project ws-id worktree intent design max-rounds judge] :as ctx}]
-  (let [judge (or judge judge!)]
+  (let [judge (or judge judge!)
+        ;; main's design does not move while the stage converges: read it once
+        base  (delay (design-base! project ws-id worktree design))]
     (loop [round 1]
-      (let [reading (read! project ws-id worktree intent design)]
+      (let [reading (read! project ws-id worktree intent design @base)]
         (if (not= :read (:status reading))
           {:status :undecidable :error (:error reading) :rounds round :reading reading}
           (let [routed (route reading ws-id intent design)

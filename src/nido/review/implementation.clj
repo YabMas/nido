@@ -53,13 +53,6 @@
 
 ;; ── the change ───────────────────────────────────────────────────────────────
 
-(def base-revision
-  "Where a change left main: the revision its base reading is read at — the newest commit of main,
-   local or as origin holds it (`jj/base-revset`), that the working copy descends from. Local main
-   alone would lag a workstream rebased onto origin, reading work already landed as the change's
-   own and judging what failed at the base against the wrong commit."
-  (str "latest(heads(::@ & ::" (jj/base-revset "main") "))"))
-
 (defn- jj-out [dir & args]
   (let [{:keys [exit out err]} (apply jj/jj! dir args)]
     (when-not (zero? (long exit))
@@ -71,7 +64,7 @@
   "The change `worktree` holds: `:base`, the commit it left main at, and `:files`, every path it
    touches between there and its working copy, relative to the worktree — deleted ones included."
   [worktree]
-  (let [base (jj-out worktree "log" "--no-graph" "-r" base-revision "-T" "commit_id")]
+  (let [base (ev/base-of worktree)]
     {:base  base
      :files (vec (sort (remove str/blank? (map str/trim (str/split-lines
                                                          (jj-out worktree "diff" "--name-only"
@@ -201,17 +194,15 @@
         unread? (fn [id] (let [n (ns-of id)] (and (contains? code-nss n) (not (nss n)))))
         moved? (fn [id] (if (contains? bd id)
                           (not= (get bd id) (get td id))
-                          (not (unread? id))))
-        was    (set (get-in base [:flags :unaccounted]))]
+                          (not (unread? id))))]
     {:claims      (vec (sort (for [[id row] (claims-by-node tip)
                                    :when (some moved? (concat [id] (:footprint row) (:footprint (bc id))))]
                                id)))
      ;; the claims whose OWN digest moved — the change rewrote what they say or what they are
-     ;; about, or brought them: what the base found of them was found of another guarantee
-     :redefined   (vec (sort (for [[id _] (claims-by-node tip) :when (not= (get bd id) (get td id))] id)))
-     :unaccounted (vec (sort (for [f (get-in tip [:flags :unaccounted])
-                                   :when (and (nss (ns-of f)) (not (was f)))]
-                               f)))}))
+     ;; about, or brought them: what the base found of them was found of another guarantee. The
+     ;; Design stage reads the same claims as the change's own (`ev/own-claims`)
+     :redefined   (ev/own-claims base tip)
+     :unaccounted (ev/unaccounted-since base tip (comp nss ns-of))}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   read-change!
@@ -260,21 +251,9 @@
                                                                                    (when (seq keeps) (change-facts worktree keeps)))))}))
         k      [(:base chg) bsrc]
         base   (or (get (some-> bases deref) k)
-                   (let [dir   (jj/materialize-files! worktree (:base chg) (design/spec-dirs project) bsrc)
-                         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
-                     (try
-                       (let [r (if dir
-                                 (design/liveness project dir
-                                                  {:ledger [empty]
-                                                   :src (filterv #(fs/exists? (fs/path dir %)) bsrc)
-                                                   :facts (write-facts! project (str label ".base")
-                                                                        (ev/with-standing project (or (design-of held) {})))})
-                                 {:status :undecidable :error (str "the base " (:base chg) " could not be read")})]
-                         (when (and bases (= :read (:status r))) (swap! bases assoc k r))
-                         r)
-                       (finally
-                         (when dir (fs/delete-tree dir))
-                         (fs/delete-if-exists empty)))))
+                   (let [r (ev/read-base! project worktree (:base chg) bsrc (str label ".base"))]
+                     (when (and bases (= :read (:status r))) (swap! bases assoc k r))
+                     r))
         plain  (try (read-tip (filterv #(fs/exists? (fs/path worktree %)) bsrc) nil)
                     (catch Exception e (fs/delete-if-exists none) (throw e)))
         out    {:base base :change chg :src src :home home}]

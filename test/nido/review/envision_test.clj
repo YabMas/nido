@@ -257,3 +257,105 @@
     (is (= "standing" (:id root)))
     (is (= [{:lower "design:rule" :upper "standing"}] (map :slots links)))))
 
+
+;; ── the change's own claims: argued here, judged true once built ──────────────
+
+(def ^:private one-part {:goal "Show runs." :done-when ["The board lists every run."]})
+
+(defn- failing [c] (assoc c :why [{:because :failed} {:because :rebutted :by ["rb-1"]}]))
+
+(defn- held-argument [] (assoc argument :status :holds))
+
+(deftest main-s-design-says-which-claims-are-the-change-s-own
+  (let [base {:nodes [] :digests {"design:kept" "k" "design:reworded" "r0"}}
+        tip  {:nodes [{:node "design:kept" :kind :claim} {:node "design:reworded" :kind :claim}
+                      {:node "design:new" :kind :claim} {:node "ws-1:part-1" :kind :obligation}]
+              :digests {"design:kept" "k" "design:reworded" "r1" "design:new" "n"}}]
+    (is (= ["design:new" "design:reworded"] (ev/own-claims base tip))
+        "one main does not hold, and one whose statement moved; never one main holds as it is"))
+  (is (= ["sim.board/new"]
+         (ev/unaccounted-since {:flags {:unaccounted ["sim.board/old"]}}
+                               {:flags {:unaccounted ["sim.board/old" "sim.board/new" "sim.other/x"]}}
+                               #(str/starts-with? % "sim.board/")))))
+
+(deftest a-claim-the-change-states-is-argued-not-judged-true-and-the-design-clears
+  (testing "a new claim whose truth fails today waits for the build, and the design clears"
+    (let [r (ev/route (assoc (reading (failing claim) (held-argument) (obligation :due)) :own ["design:board-lists"])
+                      ws one-part design)]
+      (is (empty? (:judge-truth r)))
+      (is (empty? (:designer r)) "never refuted at design time: its code is not built yet")
+      (is (= ["design:board-lists"] (:waiting r)))
+      (is (true? (:cleared? r)))))
+  (testing "one nothing has judged is not asked of the judge for its truth either"
+    (let [r (ev/route (assoc (reading claim (held-argument) (obligation :due)) :own ["design:board-lists"])
+                      ws one-part design)]
+      (is (empty? (:judge-truth r)))
+      (is (true? (:cleared? r)))))
+  (testing "its form is still judged, and holds clearance back until it is"
+    (let [r (ev/route (-> (reading claim (held-argument) (obligation :due))
+                          (assoc :own ["design:board-lists"])
+                          (assoc-in [:flags :unformed] [{:claim "design:board-lists"}]))
+                      ws one-part design)]
+      (is (= ["design:board-lists"] (:judge-form r)))
+      (is (false? (:cleared? r)))))
+  (testing "a compound one is the designer's to split"
+    (let [r (ev/route (-> (reading claim (held-argument) (obligation :due))
+                          (assoc :own ["design:board-lists"])
+                          (assoc-in [:flags :compound] [{:claim "design:board-lists"}]))
+                      ws one-part design)]
+      (is (= [{:id "design:board-lists" :why :compound}] (:designer r)))
+      (is (false? (:cleared? r)))))
+  (testing "its argument is still judged, and a refuted one is the designer's"
+    (let [unjudged (ev/route (assoc (reading claim argument (obligation :due)) :own ["design:board-lists"])
+                             ws one-part design)
+          refuted  (ev/route (assoc (reading claim (assoc argument :status :rebutted :failed true :rebutted-by ["rb-9"])
+                                             (obligation :due))
+                                    :own ["design:board-lists"])
+                             ws one-part design)]
+      (is (= ["ws-1:fulfils:board:1"] (:judge-just unjudged)))
+      (is (false? (:cleared? unjudged)))
+      (is (some #(= {:id "ws-1:fulfils:board:1" :why :refuted} %) (:designer refuted)))
+      (is (false? (:cleared? refuted)))))
+  (testing "a claim main already holds is judged true against the code as it is, as before"
+    (let [refuted (ev/route (reading (failing claim) (held-argument) (obligation :due)) ws one-part design)
+          unknown (ev/route (assoc (reading claim (held-argument) (obligation :due)) :own ["design:other"])
+                            ws one-part design)]
+      (is (some #(= {:id "design:board-lists" :why :refuted} %) (:designer refuted)))
+      (is (false? (:cleared? refuted)))
+      (is (= ["design:board-lists"] (:judge-truth unknown)))
+      (is (false? (:cleared? unknown)))))
+  (testing "an obligation nobody argued still holds the design back"
+    (let [r (ev/route (assoc (reading (failing claim) (obligation :due)) :own ["design:board-lists"])
+                      ws one-part (dissoc design :argue))]
+      (is (some #(= {:id ob :why :unargued} %) (:designer r)))
+      (is (false? (:cleared? r)))))
+  (testing "an assumption nobody accepted still holds back the obligation resting on it"
+    (let [assumed (assoc claim :node "design:assumed" :assumption true :root-cause false
+                         :why [{:because :unaccepted}])
+          r (ev/route (assoc (reading (failing claim) assumed
+                                      (assoc (held-argument) :premises ["design:board-lists" "design:assumed"])
+                                      (obligation :due))
+                             :own ["design:board-lists" "design:assumed"])
+                      ws one-part design)]
+      (is (= ["design:assumed"] (:person r)))
+      (is (false? (:cleared? r)))))
+  (testing "a claim main holds that waits only on the change's own premise waits with it"
+    (let [own-premise (assoc claim :node "design:new" :why [{:because :no-valid-evidence}])
+          waits       (assoc claim :root-cause false
+                             :why [{:because :premise-not-met :justification "j" :premises ["design:new"]}])
+          r (ev/route (assoc (reading waits own-premise (held-argument) (obligation :due)) :own ["design:new"])
+                      ws one-part design)]
+      (is (true? (:cleared? r)))
+      (let [held-back (ev/route (assoc (reading waits own-premise (held-argument) (obligation :due)) :own [])
+                                ws one-part design)]
+        (is (false? (:cleared? held-back)) "the premise is main's, and unjudged: the judge's first")))))
+
+(deftest the-designer-owes-only-what-the-change-made-unaccounted
+  (let [r (ev/route (-> (reading claim)
+                        (assoc-in [:flags :unaccounted] ["sim.board/stray" "sim.board/added" "sim.other/x"])
+                        (assoc :base-unaccounted ["sim.board/stray"]))
+                    ws intent design)]
+    (is (some #(= {:id "sim.board/added" :why :unaccounted} %) (:designer r))
+        "a public function the change adds in a scope namespace is owed")
+    (is (not-any? #(= "sim.board/stray" (:id %)) (:designer r))
+        "one main already left unaccounted for is not this change's")))
