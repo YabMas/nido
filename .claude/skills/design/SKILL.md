@@ -105,8 +105,17 @@ It asks only about what **serves this change** — the claims your arguments res
 on, transitively. A claim elsewhere your code happens to break is the landing's
 to find, not this stage's to ask about.
 
+**A claim your change states is argued here, not judged true.** A claim the
+change brings, or one whose statement it rewrites, is judged for its form and
+argued for, but never checked against the code: the code that makes it true is
+not built yet. It waits on the build, and the implementation review judges it
+once it is. Only claims main's design already holds are judged against the code
+as it is. Likewise `declare it … or make it private` names only the public
+functions your change leaves unaccounted for — not those main already did.
+
 **No person approves a design.** It clears when nothing is left for the judge or
-for you, every part is met, and no assumption it rests on is refuted. An
+for you, every part is met — or waits only on your own claims being built — and
+no assumption it rests on is refuted. An
 assumption the person has not yet accepted does not hold clearance back — it
 stays visible until they answer.
 
