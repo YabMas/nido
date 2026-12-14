@@ -269,6 +269,7 @@
    :unanswered  "its rule gave no answer"
    :waiting     "it waits on a premise that is not met"
    :unaccounted "declare it in the design, or make it private"
+   :unresolved  "the design names code nothing answers to: write it, or take the name out of the design"
    :gap         "the design is missing this claim: add it, then review again"})
 
 (defn- print-review! [r]

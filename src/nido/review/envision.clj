@@ -404,6 +404,16 @@
                                 (or (nil? (get td f)) (not= (get bd f) (get td f)) (contains? acc f)))]
                  f)))))
 
+(defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
+  unresolved-of-change
+  "The names the `tip` reading's design mentions that nothing answers to and that are the change's:
+   main's design (the `base` reading) neither leaves the name unanswered nor holds a node by it —
+   the change's design brought it, for code not written yet. A name main mentions, answered or
+   not, stays main's."
+  [base tip]
+  (let [was (set (get-in base [:flags :unresolved])) bd (:digests base)]
+    (vec (sort (for [x (get-in tip [:flags :unresolved]) :when (and (not (was x)) (nil? (get bd x)))] x)))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:maybe :map]] :map]}
   design-base!
   "Main's design for the workstream's change at `worktree`: `read-base!` over the files of the
@@ -428,11 +438,12 @@
    Carries `:home`, and the digests of the scope's functions (`probe-facts`).
 
    Read beside main's design (`base`: a `design-base!` reading, read here when not given), it
-   carries `:own` — the claims the change states itself (`own-claims`) — and `:main-unaccounted`,
-   the unaccounted functions in scope that are main's rather than the change's
-   (`unaccounted-of-change`). With `base` false, or a base that could not be read (said in
-   `:base-error`), it carries neither, and `route` reads every claim and every unaccounted
-   function in scope as owed as before."
+   carries `:own` — the claims the change states itself (`own-claims`) — `:main-unaccounted`, the
+   unaccounted functions in scope that are main's rather than the change's
+   (`unaccounted-of-change`), and `:own-unresolved`, the names the change's design brings for code
+   not written yet (`unresolved-of-change`). With `base` false, or a base that could not be read
+   (said in `:base-error`), it carries none of them, and `route` reads every claim, unaccounted
+   function in scope and unresolved name as owed as before."
   ([project ws-id worktree intent design]
    (read! project ws-id worktree intent design nil))
   ([project ws-id worktree intent design base]
@@ -457,7 +468,8 @@
        :else (let [mine (set (unaccounted-of-change base reading in-scope?))]
                (assoc reading
                       :own (own-claims base reading)
-                      :main-unaccounted (vec (sort (remove mine (filter in-scope? (get-in reading [:flags :unaccounted])))))))))))
+                      :main-unaccounted (vec (sort (remove mine (filter in-scope? (get-in reading [:flags :unaccounted])))))
+                      :own-unresolved (unresolved-of-change base reading)))))))
 
 ;; ── affirm: what the design already covers ───────────────────────────────────
 
@@ -566,6 +578,8 @@
    - the designer answers for a public function in scope only when main did not already leave it
      unaccounted for (`:main-unaccounted`): what the change added or altered, or stopped
      accounting for.
+   - a name the change's design brings for code not written yet (`:own-unresolved`) waits on the
+     build like its own claims; the implementation review owes it if the build never answers it.
 
    A reading that carries neither reads every claim as main's and every unaccounted function in
    scope as owed."
@@ -573,6 +587,7 @@
   (let [rows      (:nodes reading)
         own       (set (:own reading))
         was-unacc (set (:main-unaccounted reading))
+        own-unres (set (:own-unresolved reading))
         by-id     (into {} (map (juxt :node identity)) rows)
         ws-obs    (into (sorted-map)
                         (for [r rows :when (and (= :obligation (:kind r))
@@ -621,7 +636,7 @@
                    (for [f (get-in reading [:flags :unaccounted])
                          :when (and (scope (first (str/split f #"/"))) (not (was-unacc f)))]
                      {:id f :why :unaccounted})
-                   (for [x (get-in reading [:flags :unresolved])] {:id x :why :unresolved}))
+                   (for [x (get-in reading [:flags :unresolved]) :when (not (own-unres x))] {:id x :why :unresolved}))
         person    (for [r assum :when (= :person (actor r))] (:node r))
         routed    (set (concat judge-truth judge-form judge-just (map :id designer) person))
         waiting   (for [r claims :when (and (due? r) (not (routed (:node r))))] (:node r))

@@ -367,3 +367,17 @@
         "a public function the change adds in a scope namespace is owed")
     (is (not-any? #(= "sim.board/stray" (:id %)) (:designer r))
         "one main already left unaccounted for is not this change's")))
+
+(deftest a-name-the-change-s-design-brings-for-unwritten-code-waits-on-the-build
+  (is (= ["design:new" "sim.board/later"]
+         (ev/unresolved-of-change {:flags {:unresolved ["sim.board/gone"]} :digests {"design:held" "h"}}
+                                  {:flags {:unresolved ["sim.board/gone" "sim.board/later" "design:held" "design:new"]}}))
+      "never one main leaves unanswered, nor one main holds a node by")
+  (let [rd (-> (reading (assoc claim :status :live) (held-argument) (obligation :live))
+               (assoc-in [:flags :unresolved] ["sim.board/later" "sim.board/gone"])
+               (assoc :own-unresolved ["sim.board/later"]))
+        r  (ev/route rd ws one-part design)]
+    (is (= [{:id "sim.board/gone" :why :unresolved}] (filter #(= :unresolved (:why %)) (:designer r)))
+        "main's unanswered name is the designer's; the change's waits")
+    (is (true? (:cleared? (ev/route (update-in rd [:flags :unresolved] (partial remove #{"sim.board/gone"}))
+                                    ws one-part design))))))

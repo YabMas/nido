@@ -202,8 +202,11 @@
       (with-redefs [state/nido-root     (constantly home)
                     project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
         (binding [design/*runner* run]
+          ;; main's design names code that is gone; the change's names code it has yet to write
+          (rf/fold-design! "p" {:elements {"queue-gone" {:doc "What the queue dropped." :code "sim.queue/gone"}}})
           (let [design {:scope ["sim.queue"]
-                        :design {:elements {"queue-add" {:doc "Adding a run to the queue." :code "sim.queue/enqueue"}}}}
+                        :design {:elements {"queue-add"   {:doc "Adding a run to the queue." :code "sim.queue/enqueue"}
+                                            "queue-later" {:doc "Running it later." :code "sim.queue/later"}}}}
                 rd     (ev/read! "p" "ws-1" wt intent design)
                 r      (ev/route rd "ws-1" intent design)
                 owed   (set (keep #(when (= :unaccounted (:why %)) (:id %)) (:designer r)))]
@@ -212,5 +215,11 @@
                    (set (get-in rd [:flags :unaccounted])))
                 "naming one function flags every other in the namespace")
             (is (= #{"sim.queue/drain" "sim.queue/peek-run"} owed) "added, and altered")
-            (is (= ["sim.queue/size"] (:main-unaccounted rd)) "left as main had it: main's"))))
+            (is (= ["sim.queue/size"] (:main-unaccounted rd)) "left as main had it: main's")
+            (testing "a name the change's design brings for code not written yet waits on the build"
+              (is (= ["sim.queue/later"] (:own-unresolved rd)))
+              (is (not-any? #(= "sim.queue/later" (:id %)) (:designer r))))
+            (testing "one main's design names and nothing answers is the designer's as before"
+              (is (some #{"sim.queue/gone"} (get-in rd [:flags :unresolved])) (pr-str (:flags rd)))
+              (is (some #(= {:id "sim.queue/gone" :why :unresolved} %) (:designer r)))))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))

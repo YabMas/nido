@@ -401,3 +401,12 @@
       (let [r (route {:claims ["colours"] :redefined ["colours"] :unaccounted []}
                      [["colours" "c0"] ["design:board" "e1"]])]
         (is (= ["colours"] (map :id (:fixer r))))))))
+
+(deftest a-name-the-change-s-design-brought-and-the-build-never-answered-is-owed
+  (let [base (assoc-in (reading {}) [:flags :unresolved] ["a/gone"])
+        tip  (assoc-in (reading {}) [:flags :unresolved] ["a/gone" "a/never-written"])
+        ag   (impl/agenda base tip ["a"] #{"a"})
+        r    (impl/route tip ag {})]
+    (is (= ["a/never-written"] (:unresolved ag)) "main's own unanswered name is not this change's")
+    (is (= [{:id "a/never-written" :why :unresolved}] (:agent r)))
+    (is (false? (:clear? r)))))

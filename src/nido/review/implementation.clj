@@ -180,7 +180,8 @@
    holds whose own digest or a footprint member's differs between the two, and `:unaccounted`, the
    public functions of the namespaces in `changed-nss` the tip leaves unaccounted for that are the
    change's (`ev/unaccounted-of-change` — both readings carry those namespaces' function digests),
-   and `:redefined`, every claim the tip holds whose own digest differs from the base's
+   `:unresolved`, the names the change's design brought that the tip still answers nothing to
+   (`ev/unresolved-of-change`), and `:redefined`, every claim the tip holds whose own digest differs from the base's
    (or that the base does not hold): its statement or subjects are the change's.
 
    The tip reads the whole code and the base only the change's files: a member the base does not
@@ -205,7 +206,10 @@
      ;; about, or brought them: what the base found of them was found of another guarantee. The
      ;; Design stage reads the same claims as the change's own (`ev/own-claims`)
      :redefined   (ev/own-claims base tip)
-     :unaccounted (ev/unaccounted-of-change base tip (comp nss ns-of))}))
+     :unaccounted (ev/unaccounted-of-change base tip (comp nss ns-of))
+     ;; a name the change's design brought for code it was to write: the Design stage let it wait
+     ;; on the build, so a build that never answered it owes it here
+     :unresolved  (ev/unresolved-of-change base tip)}))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   read-change!
@@ -347,6 +351,7 @@
                   (for [r at :when (and (= :due (:status r)) (nil? (actor r)))]
                     {:id (:node r) :why :waiting})
                   (for [f (:unaccounted agenda)] {:id f :why :unaccounted})
+                  (for [x (:unresolved agenda)] {:id x :why :unresolved})
                   (for [g gaps] (assoc g :why :gap)))
         judge    (map :node (of :judge))
         person   (map :node (of :person))]
