@@ -118,6 +118,14 @@
     (is (some #{"site"} (:at-stake r)) "and is on the agenda whether or not the change moved it")
     (is (false? (:clear? r)))))
 
+(deftest a-wanted-claim-the-reading-no-longer-produces-is-stale-never-dropped
+  ;; [a-stale-instance-is-reported]
+  (let [r (impl/route (reading {} (claim "g@a" :live)) {:claims [] :unaccounted []}
+                      {:must-hold ["g@a" "g@gone"] :records []})]
+    (is (= [{:id "g@gone" :why :stale}] (filter #(= :stale (:why %)) (:agent r)))
+        "an instance its element no longer produces goes to the agent, named")
+    (is (false? (:clear? r)) "and the change is not clear while it is")))
+
 (deftest a-defect-names-a-broken-claim-or-a-missing-one-or-is-out-of-scope
   (let [tip (reading {} (claim "board-lists" :live))
         lf  (impl/lens-findings tip [{:where "src/a.clj:3" :why "skips archived runs" :breaks "board-lists" :missing nil}

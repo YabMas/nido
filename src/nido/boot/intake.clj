@@ -66,6 +66,7 @@
    [nido.platform.desk :as desk]
    [nido.platform.io :as io]
    [nido.platform.project :as project]
+   [nido.review.envision :as envision]
    [nido.review.implementation :as review-impl]
    [nido.review.tree :as review-tree]
    [nido.session.engine :as engine]
@@ -781,9 +782,11 @@
   (notion-pages-source/register! {:linked linked-pages})
   (doseq [register! [slack-source/register! slack-events-source/register!
                      review-queue-nightly-source/register! start-failures-source/register!
-                     drain-source/register! phonehome-source/register!
+                     phonehome-source/register!
                      main-source/register!]]
-    (register!)))
+    (register!))
+  ;; a drain's census is its reading on main, which reading the fabric — the review band's — takes
+  (drain-source/register! {:read envision/read-drain}))
 
 (defn ^{:malli/schema [:function
                        [:=> [:cat [:sequential :keyword]] [:sequential :map]]

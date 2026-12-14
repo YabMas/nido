@@ -160,14 +160,13 @@
    :closed         ["closed"         :muted   "closed without landing — given up on"]})
 
 (def ^:private site-state-word
-  "Each drain site status -> its words, its hue and what hovering it reads. Exempt (the counter's
-   scope rule) and residue (the coordinator's call on an in-scope site) never share either."
-  {:untouched ["untouched"  :muted   "no plan or slice names it yet"]
-   :planned   ["planned"    :plan    "an open plan names it"]
-   :in-slice  ["in a slice" :working "a slice in flight works on it"]
-   :landed    ["landed"     :ok      "a landed slice planned it"]
-   :residue   ["residue"    :warn    "the coordinator left it as residue: in scope, not yet covered by a landed slice"]
-   :exempt    ["exempt"     :exempt  "the counter's scope rule takes it out of scope"]})
+  "Each drain instance status -> its words, its hue and what hovering it reads. Exempt (an open
+   rebuttal disputes it) and unbatched (residue: due, in no started batch) never share either."
+  {:unbatched ["residue"    :warn    "due, and no started batch holds it"]
+   :planned   ["planned"    :plan    "an open plan's batch names it"]
+   :in-slice  ["in a slice" :working "a slice in flight holds it"]
+   :live      ["live"       :ok      "the reading of main no longer reads it due"]
+   :exempt    ["exempt"     :exempt  "an open rebuttal disputes it"]})
 
 (def ^:private owner-word
   "Who owes a drain's next move -> its words and hue."
@@ -239,9 +238,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :keyword] :any]}
   site-state-tag
-  "A drain site's status — untouched, planned, in a slice, landed, residue, exempt — as a chip in
-   its own hue, the same one Coverage colours the site in; exempt (the counter's scope rule) and
-   residue (the coordinator's call on an in-scope site) never share a word or a hue."
+  "A drain instance's status — residue, planned, in a slice, live, exempt — as a chip in its own
+   hue, the same one Coverage colours the instance in; exempt (an open rebuttal disputes it) and
+   residue (due, in no started batch) never share a word or a hue."
   [status]
   (state-tag site-state-word status))
 

@@ -43,17 +43,17 @@
     "Why a commit is not the canvas-only landing of a drain's claim — it changes nothing, changes beyond the spec dirs, or its message does not name the drain — or nil when it is."
     {:signature [:=> [:catn [:paths [:sequential :string]] [:spec-dirs [:sequential :string]] [:message :string] [:drain-id :string]] [:maybe :string]]})
   (Operation clear!
-    "The coordinator clearing a slice for landing with the residue it leaves."
-    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:slice-id :workstream/id] [:residue-items :any]] :any]})
+    "The coordinator clearing a slice for landing."
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:slice-id :workstream/id]] :any]})
   (Operation close!
     "The person closing the drain — or nido's advance! closing an autonomous one: the exit observed — the newest census reads zero and every residue item is covered by a landed slice, or it is refused — then the drain's workstream closed in the core through `core`'s keyed close, so its conductor runs no more, then the drain closed done on its ledger, the :exit-observed naming who closed it. Answers the :exit-observed seq."
     {:signature [:=> [:catn [:core :map] [:project :project/id] [:drain-id :workstream/id]] :any]})
   (Operation coordinator-brief
     "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its recipe and pending proposals, its census series, its plans, its slices and their positions, its misfits and residue, and its open escalations as record-drain reads them — and, through lane-establish, from the charter's origin workstream: the conclusion of the Establish workstream that established its pattern, where one did; and the levers it pulls, each printed runnable from the core's workstream directory. nido's drain brief verb prints it for a conductor turn on the drain."
     {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id]] :any]})
-  (Operation dispose!
-    "The coordinator disposing of a residue item again."
-    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:residue-seq :any] [:disposition :any]] :any]})
+  (Operation move!
+    "The coordinator moving an instance between batches, as record-drain's move-instance! refuses it."
+    {:signature [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:move :map]] :any]})
   (Operation handle-fire!
     "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with the census failure it reports. A start refused because what it decided from has moved is logged, not thrown: the next poll decides again."
     {:signature [:=> [:catn [:core :map] [:fire :any]] :any]})
@@ -61,7 +61,7 @@
     "The person asking for slice `slice-id` to land: refused while a slice it rests on has not landed (:rests-unlanded) or its newest review under its recipe version has not passed (:not-ready). Then the landing is granted on the slice in the core, whose conductor lands it in the slice's own session, beside its siblings. A slice whose grant the core already holds has it renewed when its landing failed since the grant was given, and is otherwise refused as a landing under way. A slice the coordinator has not cleared is landed as the person's override. Answers {:slice :override? :granted}."
     {:signature [:=> [:catn [:core :map] [:project :project/id] [:slice-id :workstream/id]] :map]})
   (Operation misfit!
-    "A slice's session recording a site its recipe version does not cover, on its drain. Refused from any session but one of a slice of the drain it names — or, given none, of the drain its session's slice belongs to. Answers {:drain :misfit}."
+    "A slice's session recording an instance of its batch its recipe does not establish, on its drain. Refused from any session but one of a slice of the drain it names — or, given none, of the drain its session's slice belongs to. Answers {:drain :misfit}."
     {:signature [:function [:=> [:catn [:project :project/id] [:arg1 :any]] :any] [:=> [:catn [:project :project/id] [:drain-id :workstream/id] [:arg2 :any]] :any]]})
   (Operation plan!
     "The coordinator planning a slice. Answers the plan's seq."

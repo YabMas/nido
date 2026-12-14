@@ -476,7 +476,7 @@
 ;;
 ;; Two drains, as nido.coordinator.view.drains reads them: one just chartered, its first recipe
 ;; awaiting the person, and one draining under recipe v3 — a slice cleared and awaiting Land, a
-;; slice still building, an exempt site, and a newer recipe proposed. Their times are days old,
+;; slice still building, an exempt instance, and a newer recipe proposed. Their times are days old,
 ;; so every "… ago" a scene shows reads the same on every render.
 
 (def ^:private drain-recipe
@@ -504,8 +504,8 @@
      :needs [(assoc proposal :kind :proposal)]
      :proposals [(-> proposal (dissoc :counts) (assoc :recipe drain-recipe :standing :pending))]
      :recipes [] :readings [] :marks [] :start nil :census nil :progress nil
-     :sites [] :slices [] :plans [] :misfits [] :residue [] :escalations []
-     :tally {:exempt :not-reported :residue 0 :in-slice 0 :landed 0 :planned 0 :untouched 0 :total 0}
+     :instances [] :slices [] :plans [] :misfits [] :residue [] :moved-out [] :escalations []
+     :tally {:exempt 0 :live 0 :in-slice 0 :planned 0 :unbatched 0 :total 0}
      :poll {:at "2026-12-04T10:00:00Z" :outcome {:unchanged 1}}
      :entries [{:seq 1 :at "2026-12-04T09:15:00Z" :kind :drain :by :person
                 :summary "Drain chartered: no handler opens its own connection"}
@@ -531,57 +531,57 @@
               :counts {:steps {:add 0 :del 0} :ready-gates {:add 1 :del 0}
                        :standing-orders {:add 0 :del 0} :counter {:add 0 :del 0}}
               :diff newer-diff}
-             {:kind :land :ws-id ledger :checks cleared :sites ["brian.billing.ledger"] :pr nil :residue []}]
+             {:kind :land :ws-id ledger :checks cleared :instances ["pure@ledger"] :pr nil :moved-off []}]
      :proposals [{:seq 2 :reason "first cut" :at "2026-12-01T08:10:00Z" :recipe drain-recipe :standing :approved}
                  {:seq 11 :reason "count generated code apart" :at "2026-12-08T16:40:00Z" :recipe newer
                   :standing :pending :diff newer-diff}]
      :recipes [{:seq 3 :at "2026-12-01T09:00:00Z" :proposal 2 :reason "first cut" :recipe drain-recipe
                 :diff drain-recipe-diff}]
-     :readings [{:seq 4 :at "2026-12-02T10:00:00Z" :remaining 14 :recipe 3 :exempt nil}
-                {:seq 5 :at "2026-12-04T10:00:00Z" :remaining 12 :recipe 3 :exempt nil}
-                {:seq 7 :at "2026-12-06T10:00:00Z" :remaining 12 :recipe 3 :exempt 1}
-                {:seq 9 :at "2026-12-08T10:00:00Z" :remaining 9 :recipe 3 :exempt 1}]
+     :readings [{:seq 4 :at "2026-12-02T10:00:00Z" :remaining 8 :recipe 3 :exempt 0}
+                {:seq 5 :at "2026-12-04T10:00:00Z" :remaining 6 :recipe 3 :exempt 0}
+                {:seq 7 :at "2026-12-06T10:00:00Z" :remaining 4 :recipe 3 :exempt 1}
+                {:seq 9 :at "2026-12-08T10:00:00Z" :remaining 3 :recipe 3 :exempt 1}]
      :marks [{:kind :recipe :at "2026-12-01T09:00:00Z" :seq 3}]
-     :start {:seq 4 :at "2026-12-02T10:00:00Z" :remaining 14}
-     :census {:seq 9 :remaining 9 :at "2026-12-08T10:00:00Z"
-              :groups [{:group "brian.billing.invoice" :n 4} {:group "brian.billing.ledger" :n 1}
-                       {:group "brian.ui.report" :n 4}]
-              :exempt [{:site "brian.gen.schema" :why "generated code"}]}
-     :progress {:exempt 1 :untouched 4 :rose? false :remaining 9 :drained 5 :start 14 :since-start -5
-                :rise 0 :since-previous -3 :in-flight 5}
-     :sites [{:site "brian.billing.invoice" :area "brian.billing" :n 4 :status :in-slice
-              :by {:plans [8] :slices [invoice] :residue []}}
-             {:site "brian.billing.ledger" :area "brian.billing" :n 1 :status :in-slice
-              :by {:plans [6] :slices [ledger] :residue []}}
-             {:site "brian.ui.report" :area "brian.ui" :n 4 :status :untouched
-              :by {:plans [] :slices [] :residue []}}
-             {:site "brian.gen.schema" :area "brian.gen" :n 0 :status :exempt
-              :by {:plans [] :slices [] :residue []} :why "generated code"}]
+     :start {:seq 4 :at "2026-12-02T10:00:00Z" :remaining 8}
+     :census {:seq 9 :remaining 3 :bound 5 :at "2026-12-08T10:00:00Z"
+              :due ["pure@invoice" "pure@ledger" "pure@report"]
+              :exempt [{:instance "pure@schema" :why "disputed by an open rebuttal: r-12"}]
+              :generics {"pure" "The handler opens no connection of its own."}}
+     :progress {:exempt 1 :untouched 1 :rose? false :remaining 3 :drained 5 :start 8 :since-start -5
+                :rise 0 :since-previous -1 :in-flight 2}
+     :instances [{:instance "pure@invoice" :generic "pure" :element "invoice" :status :in-slice
+                  :by {:plans [8] :slices [invoice]}}
+                 {:instance "pure@ledger" :generic "pure" :element "ledger" :status :in-slice
+                  :by {:plans [6] :slices [ledger]}}
+                 {:instance "pure@report" :generic "pure" :element "report" :status :unbatched
+                  :by {:plans [] :slices []}}
+                 {:instance "pure@schema" :generic "pure" :element "schema" :status :exempt
+                  :by {:plans [] :slices []} :why "disputed by an open rebuttal: r-12"}]
      :slices [{:ws-id ledger :column :awaiting-land :position :slice-cleared :version 3 :plan 6
-               :sites ["brian.billing.ledger"] :started-at "2026-12-06T11:00:00Z" :doing nil
+               :instances ["pure@ledger"] :started-at "2026-12-06T11:00:00Z" :doing nil
                :landing? false :misfits 0 :checks cleared :cleared? true :unlandable nil
-               :review passed :rests-on [] :landed-at nil :pr nil :residue []}
+               :review passed :rests-on [] :landed-at nil :pr nil :moved-off []}
               {:ws-id invoice :column :building :position :slice-started :version 3 :plan 8
-               :sites ["brian.billing.invoice"] :started-at "2026-12-07T11:00:00Z" :doing nil
+               :instances ["pure@invoice"] :started-at "2026-12-07T11:00:00Z" :doing nil
                :landing? false :misfits 0 :cleared? false :review nil :rests-on [] :landed-at nil
-               :pr nil :residue []
+               :pr nil :moved-off []
                :checks {:rests-landed? false :review nil :cleared? false :gates gates}
                :unlandable {:reason :not-ready
                             :message (str invoice " has not passed its newest review under recipe"
                                           " version 3, the version it runs under")}}]
-     :plans [{:seq 6 :sites ["brian.billing.ledger"] :rests-on [] :start :after-landing :state :started
+     :plans [{:seq 6 :instances ["pure@ledger"] :rests-on [] :start :after-landing :state :started
               :slice ledger}
-             {:seq 8 :sites ["brian.billing.invoice"] :rests-on [] :start :after-landing :state :started
+             {:seq 8 :instances ["pure@invoice"] :rests-on [] :start :after-landing :state :started
               :slice invoice}]
-     :misfits [] :residue [] :escalations []
-     :tally {:exempt 1 :residue 0 :in-slice 2 :landed 0 :planned 0 :untouched 1 :total 4}
+     :misfits [] :residue [{:instance "pure@report"}] :moved-out [] :escalations []
+     :tally {:exempt 1 :live 0 :in-slice 2 :planned 0 :unbatched 1 :total 4}
      :poll {:at "2026-12-08T10:00:00Z" :outcome {:unchanged 3}}
      :entries [{:seq 1 :at "2026-12-01T08:00:00Z" :kind :drain :by :person :summary "Drain chartered: wrap-conn deleted"}
                {:seq 2 :at "2026-12-01T08:10:00Z" :kind :recipe-proposed :by :coordinator :summary "Recipe proposed: first cut"}
                {:seq 3 :at "2026-12-01T09:00:00Z" :kind :recipe :by :person :summary "Recipe approved (proposal 2)"}
-               {:seq 4 :at "2026-12-02T10:00:00Z" :kind :census :by :nido :summary "Census: 14 remaining"}
-               {:seq 6 :at "2026-12-05T09:00:00Z" :kind :slice-planned :by :coordinator :summary "Slice planned: brian.billing.ledger"}
-               {:seq 9 :at "2026-12-08T10:00:00Z" :kind :census :by :nido :summary "Census: 9 remaining"}
+               {:seq 4 :at "2026-12-02T10:00:00Z" :kind :census :by :nido :summary "Census: 8 remaining"}
+               {:seq 6 :at "2026-12-05T09:00:00Z" :kind :slice-planned :by :coordinator :summary "Slice planned: pure@ledger"}
+               {:seq 9 :at "2026-12-08T10:00:00Z" :kind :census :by :nido :summary "Census: 3 remaining"}
                {:seq 10 :at "2026-12-08T15:00:00Z" :kind :slice-cleared :by :coordinator :summary (str "Slice cleared: " ledger)}
                {:seq 11 :at "2026-12-08T16:40:00Z" :kind :recipe-proposed :by :coordinator
                 :summary "Recipe proposed: count generated code apart"}]}))

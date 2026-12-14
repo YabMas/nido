@@ -326,12 +326,15 @@
    (claims found failing at the change's base too — what main already got wrong, not this change:
    never the fixer's, never owed, and no hold on the change being clear; answered as
    `:pre-existing`), `:must-hold` (claims WANTED of this change — they must hold at its tip, so
-   failing at the base too never excuses them: never pre-existing, always on the agenda) and
-   `:records` (the fabric records findings are read from)."
+   failing at the base too never excuses them: never pre-existing, always on the agenda — and one
+   the tip reading does not produce is STALE: its element was renamed or removed, or stopped
+   matching, and it is routed to the agent as `:stale`, never dropped, so the change is not clear
+   while any is) and `:records` (the fabric records findings are read from)."
   [reading agenda {:keys [raised gaps disputed pre must-hold records]}]
   (let [rows     (claims-by-node reading)
         compound (set (map :claim (get-in reading [:flags :compound])))
         must     (set must-hold)
+        stale    (vec (sort (remove rows must)))
         ids      (vec (sort (distinct (filter rows (concat (:claims agenda) raised must)))))
         at       (map rows ids)
         blind    (blind-refutations reading agenda records)
@@ -352,6 +355,7 @@
                     {:id (:node r) :why :waiting})
                   (for [f (:unaccounted agenda)] {:id f :why :unaccounted})
                   (for [x (:unresolved agenda)] {:id x :why :unresolved})
+                  (for [id stale] {:id id :why :stale})
                   (for [g gaps] (assoc g :why :gap)))
         judge    (map :node (of :judge))
         person   (map :node (of :person))]
@@ -817,9 +821,8 @@
    `ctx`: `:project :worktree`, optional `:ws-id` and `:design`, `:run` (the run's name, its file in
    the project's fabric ledger), the agents' `:dir`, `:budget`, `:reviewer`, `:fixer-model`,
    `:max-rounds`, `:wall-clock-ms`, `:must-hold` (claims wanted of the change, which must hold at
-   its tip whatever the base says — `route`), `:check` (standing checks beside the agenda: a
-   function of `ctx` to `[{:id :holds? :reason}]`, judged again when the change moves — an item
-   that fails goes to the fixer, and the change is not clear until every one holds); `:judge` `:lens` `:fix` `:base` stand in for `ev/judge!`,
+   its tip whatever the base says, and is stale where the tip reading does not produce it —
+   `route`); `:judge` `:lens` `:fix` `:base` stand in for `ev/judge!`,
    `lens!`, `fix!` and `base-verdicts!`; `:progress` is called with `{:round :phase :findings}` as
    the run moves."
   [{:keys [project max-rounds progress wall-clock-ms] :as ctx}]
@@ -870,8 +873,7 @@
                        (keep! (assoc r :status status :rounds round :change change :fukan (:fukan tip)
                                      :project project :run (:run ctx)
                                      :dropped (:dropped rn) :judged (:judged rn) :raised (:raised rn)
-                                     :pre-existing (:pre rn) :lens (:lens rn) :lens-key (:lens-key rn)
-                                     :checks (:checks rn))
+                                     :pre-existing (:pre rn) :lens (:lens rn) :lens-key (:lens-key rn))
                               change (:gaps rn))))
               owed (fn [routed] (cond (seq (:agent routed))  :agent
                                       (seq (:person routed)) :person
@@ -928,20 +930,8 @@
                     routed1 (cond-> routedr
                               (seq rejudge) (-> (update :fixer (fn [xs] (vec (remove (comp rejudge :id) xs))))
                                                 (update :judge into (filter rejudge (map :id (:fixer routedr))))))
-                    ;; standing checks a caller adds beside the fabric's agenda (`:check`), judged
-                    ;; again only when the change has moved since they last were
                     lens-k  (change-key (:worktree ctx) change)
-                    checked (cond
-                              (nil? (:check ctx))               nil
-                              (= lens-k (:checks-key run))      (:checks run)
-                              :else                             (do (tell {:round round :phase :judge})
-                                                                    ((:check ctx) ctx)))
-                    run     (cond-> run checked (assoc :checks checked :checks-key lens-k))
-                    failing (remove :holds? checked)
-                    routed  (cond-> (assoc routed1 :checks (vec checked))
-                              (seq failing) (-> (update :fixer into (for [{:keys [id reason]} failing]
-                                                                      {:id id :statement id :found [reason]}))
-                                                (assoc :clear? false)))
+                    routed  routed1
                     found   (+ (count (:judge routed)) (count (:fixer routed)) (count (:agent routed)))
                     ;; the lens looks at the change as it is, whatever is at stake — a defect in code no
                     ;; claim reads is the gap it is there to find: at the first reading, and again

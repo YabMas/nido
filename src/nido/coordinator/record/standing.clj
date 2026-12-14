@@ -836,14 +836,14 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] [:maybe :map]]}
   qa-yardstick
   "What workstream `ws-id`'s QA plans cite and its QA reading counts them by, given its whole
-   ledger `w`: for a drain slice the recipe version it runs under on its drain, {:recipe {:seq v}}
-   (`drain/slice-version`) — whatever its own ledger holds, so a newer recipe the drain approved
-   counts only once the slice is rebased onto it; for every other workstream its governing design,
-   {:design {:seq n}}; nil when it has neither. A slice's yardstick is never a :design, and nothing
-   is written on its ledger to make one: `governing-design` still reads its own ledger alone."
+   ledger `w`: for a drain slice its batch, {:batch {:plan p}} — the plan it was started from — so
+   a newer recipe version, method under the same claim, withdraws nothing; for every other
+   workstream its governing design, {:design {:seq n}}; nil when it has neither. A slice's yardstick
+   is never a :design, and nothing is written on its ledger to make one: `governing-design` still
+   reads its own ledger alone."
   [project ws-id w]
   (if (drain/slice? w)
-    (some->> (drain/slice-version w) (hash-map :seq) (hash-map :recipe))
+    (some->> (drain/slice-birth w) :plan (hash-map :plan) (hash-map :batch))
     (some->> (governing-design project ws-id) :seq (hash-map :seq) (hash-map :design))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:maybe :map] :any] :map]}
@@ -879,7 +879,7 @@
   [project ws-id w yardstick declared?]
   (let [plans (readable project ws-id w :qa-plan)
         plan  (when (and yardstick (not= ::unreadable plans))
-                (->> plans (filter #(= yardstick (select-keys % [:design :recipe]))) last))
+                (->> plans (filter #(= yardstick (select-keys % [:design :recipe :batch]))) last))
         built (or (:seq (newest-build w)) 0)
         all   (when (= :product (:surface plan))
                 (let [ws* (readable project ws-id w :qa-walk)]

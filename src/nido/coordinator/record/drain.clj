@@ -1,7 +1,7 @@
 (ns nido.coordinator.record.drain
-  "A drain's records: its charter, recipe versions, census readings, slice plans and roster,
-   misfits, clearances, residue items and their dispositions, its mode and nido's landing requests
-   under it, and its exit observation — all on the drain's ledger — and each slice's birth and
+  "A drain's records: its charter, its claim, recipe versions, census readings, slice plans — each
+   a BATCH of instance ids — and roster, misfits, clearances, moves of instances between batches,
+   its mode and nido's landing requests under it, and its exit observation — all on the drain's ledger — and each slice's birth and
    rebase entries naming its drain and recipe version. One reading joins more than the drain's
    ledger: whether a slice's landing is under way (`landing-grants`), read off the slice's units as
    record-workstream gives them from the core.
@@ -196,30 +196,35 @@
   (boolean (some #(= slice-ws-id (:slice %)) (clearances w))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
-  residue
-  "The drain's residue items, oldest first, each with its newest `:disposition` and the `:slice`
-   whose clearance or misfit left it (nil when neither names one)."
+  moves
+  "Every move of an instance the coordinator recorded, oldest first: `{:instance :from :to}`, :from
+   the plan it took the instance off (absent for one it moved from no batch), :to a plan, :closing
+   or :out. A move never unbinds an instance: it stays due in the drain's reading until it holds."
   [w]
-  (let [dispositions (reduce (fn [m d] (assoc m (:residue d) (:disposition d)))
-                             {} (entries-in w :residue-disposed))
-        cleared      (into {} (map (juxt :seq :slice)) (entries-in w :slice-cleared))
-        raised       (into {} (map (juxt :seq :slice)) (misfits w))
-        answered     (into {} (map (juxt :seq #(raised (:misfit %)))) (entries-in w :misfit-answered))]
-    (mapv #(assoc % :disposition (dispositions (:seq %))
-                    :slice (or (cleared (:from %)) (answered (:from %))))
-          (entries-in w :residue))))
+  (entries-in w :moved))
 
-(defn ^{:malli/schema [:=> [:cat :any :any :any] :any]}
-  sites-held
-  "The sites of `plan` that slice `slice-ws-id` of drain `w` still answers for: the plan's sites,
-   in its order, less every site its drain's coordinator took off that slice as residue — carved
-   from its misfit or named at its clearance, whatever the disposition. A residue item takes a site
-   off only when it names it exactly; one naming a part of it leaves the site held. The one reading
-   of a slice's scope: its brief and its review's yardstick both read it, so a carved site stops
-   being asked of the slice everywhere at once."
-  [w slice-ws-id plan]
-  (let [left (into #{} (keep #(when (= slice-ws-id (:slice %)) (:site %))) (residue w))]
-    (filterv (complement left) (:sites plan))))
+(defn ^{:malli/schema [:=> [:cat :any :any] [:vector :string]]}
+  batch-held
+  "The instances plan `plan`'s batch holds now: its instances, in its order, less those whose
+   newest move touching this plan took them off it (`:from` its seq), wherever it sent them — a
+   later move back onto it (`:to {:plan seq}`) holds it again. A move off another batch, or naming
+   another instance, takes nothing off. The one reading of a slice's scope: its brief, its review's
+   must-hold and its readiness read it."
+  [w plan]
+  (let [n    (:seq plan)
+        last (reduce (fn [m mv]
+                       (cond
+                         (= {:plan n} (:to mv)) (assoc m (:instance mv) :on)
+                         (= n (:from mv))       (assoc m (:instance mv) :off)
+                         :else                  m))
+                     {} (moves w))]
+    (filterv #(not= :off (last %)) (:instances plan))))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:map-of :string :any]]}
+  moved-to
+  "Each moved instance's newest destination — a plan's seq ({:plan n}), :closing or :out."
+  [w]
+  (reduce (fn [m mv] (assoc m (:instance mv) (:to mv))) {} (moves w)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   exit-observed
@@ -260,24 +265,24 @@
       (zero? (:remaining census)) :drain-exhausted
       :else                       :draining)))
 
-(declare autonomous? landing-grants landing-requests landing-request-cap uncovered-residue)
+(declare autonomous? landing-grants landing-requests landing-request-cap)
 
-(defn- exit-holds?
-  "Whether drain `w`'s exit holds: its newest census reads zero and every residue item is covered
-   by a slice that stands landed (`ws/stands-landed?`)."
-  [project w]
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  exit-holds?
+  "Whether drain `w`'s exit holds: its newest census under the current recipe reads zero — every
+   instance of its claim live in the reading of main, or exempt, an instance moved out of every
+   batch or to the closing batch included. The one reading of a drain's exit: its close, nido's
+   close of an autonomous drain and its placement read it."
+  [w]
   (let [c (newest-census w)]
-    (boolean (and c (zero? (:remaining c))
-                  (empty? (uncovered-residue w #(ws/stands-landed? project %)))))))
+    (boolean (and c (zero? (:remaining c))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
   drain-position
   "Where drain `w` stands on the drain recipe — its claim first, :claim-proposed or :claim-owed
    (`drain-standing`) whatever recipe proposal is pending, then :recipe-proposed while one is,
    otherwise its drain-standing, except that an exhausted drain the person made autonomous is
-   :drain-closing, nido's to close rather than the person's, while its exit holds — every residue
-   item covered by a landed slice. An exhausted autonomous drain whose exit does not hold stays
-   :drain-exhausted, the person's to close as a supervised drain's is: nido cannot close it. Read
+   :drain-closing, nido's to close rather than the person's, while its exit holds (`exit-holds?`). Read
    off its records and its slices'. The one reading of it: lane-pipeline places a drain by it and
    view-drains shows it."
   [project w]
@@ -285,7 +290,7 @@
     (cond
       (#{:claim-proposed :claim-owed} standing)                                standing
       (seq (pending-proposals w))                                              :recipe-proposed
-      (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? project w)) :drain-closing
+      (and (= :drain-exhausted standing) (autonomous? w) (exit-holds? w))       :drain-closing
       :else                                                                    standing)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
@@ -412,10 +417,12 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   start-drain!
   "Mint a drain workstream: its :drain birth, naming what established the pattern
-   (`{:ws-id …}` or `{:commit …}`) and the exit criterion. Whether the named workstream or commit
-   exists is the caller's to check. Answers the new workstream's id."
+   (`{:ws-id …}` or `{:commit …}`) and, when given, an exit label — the exit itself is derived:
+   every instance of the claim live or exempt. Whether the named workstream or commit exists is the
+   caller's to check. Answers the new workstream's id."
   [project {:keys [established-by exit external-refs]}]
-  (let [birth {:format :drain :established-by established-by :exit exit :by :person}
+  (let [birth (cond-> {:format :drain :established-by established-by :by :person}
+                (not (str/blank? (str exit))) (assoc :exit exit))
         _     (valid! birth)
         w     (ws/create! project {:external-refs external-refs})]
     (ws/appending-drain! project (:id w) (fn [{:keys [append!]}] (append! birth)))
@@ -439,6 +446,50 @@
                 :let [d (ws/entry-at-seq (:project w) (:id w) n)]
                 :when (seq (:establishes d))]
             d))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :any]}
+  claim-design
+  "The :design entry the drain's newest claim approval cites — what the drain establishes — or nil
+   while no claim is approved."
+  [w]
+  (when-let [c (claim-approval w)]
+    (ws/entry-at-seq (:project w) (:id w) (:design c))))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+  claim-holders
+  "The holders the drain's approved claim establishes — the elements its :design names in
+   `:establishes` — sorted; none while no claim is approved."
+  [w]
+  (vec (sort (map str (keys (:establishes (claim-design w)))))))
+
+(defn- rebutted
+  "The rebuttals a due reading row is disputed by, or nil."
+  [row]
+  (seq (mapcat :by (filter #(= :rebutted (:because %)) (:why row)))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :string]] :map]}
+  census-of
+  "Drain reading `reading` — the fabric's liveness reading of main — as a census over `holders`:
+   the drain's generics are those `reading` lists whose holder is one of them (whether the claim
+   is held by nido or declared in a canvas), its instances the claim rows of those generics.
+   `:bound` counts them; an instance due, or unread, and disputed by an open rebuttal is exempt
+   (D7), each with why; one due otherwise is `:due`, and `:remaining` counts those. `:generics`
+   carries each generic's statement, for the briefs that list instances."
+  [reading holders]
+  (let [hs   (set holders)
+        gens (filter #(hs (str (:holder %))) (:generics reading))
+        gid  (set (map (comp str :generic) gens))
+        inst (filter #(and (= :claim (:kind %)) (gid (str (:instance-of %)))) (:nodes reading))
+        due? #(#{:due :unread} (:status %))
+        ex   (filter #(and (due? %) (rebutted %)) inst)
+        due  (sort (map (comp str :node) (filter #(and (due? %) (not (rebutted %))) inst)))]
+    {:bound     (count inst)
+     :remaining (count due)
+     :due       (vec due)
+     :exempt    (vec (sort-by :instance (for [r ex] {:instance (str (:node r))
+                                                     :why (str "disputed by an open rebuttal: "
+                                                               (str/join ", " (rebutted r)))})))
+     :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))}))
 
 (defn- stated-generics
   "The generics the :design entry `d` states: its own delta's, in a design nido holds, or — in a
@@ -526,24 +577,25 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   record-census!
-  "nido's census reading under the recipe it cites, which must be the current one, carrying the
-   reading's exempt list exactly when the reading has one. Answers its seq."
-  [project ws-id {:keys [recipe remaining groups exempt] :as reading}]
+  "nido's census reading (`census-of`) under the recipe it cites, which must be the current one.
+   Answers its seq."
+  [project ws-id {:keys [recipe remaining bound due exempt generics]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-not (and recipe (= recipe (version w)))
                  (refuse! (str "A census cites the current recipe (" (version w) "), not " recipe)
                           {:ws-id ws-id :recipe recipe}))
-               (append! (cond-> {:format :census :recipe recipe :remaining remaining
-                                 :groups (vec groups) :by :nido}
-                          (contains? reading :exempt) (assoc :exempt (vec exempt)))))))
+               (append! {:format :census :recipe recipe :remaining remaining
+                         :bound (or bound (+ remaining (count exempt))) :due (vec due)
+                         :exempt (vec exempt) :generics (into {} generics) :by :nido}))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   plan-slice!
-  "The coordinator's :slice-planned. Refuses one planned from any census but the newest citing the
-   current recipe, resting on anything but a plan of this drain, or replacing a plan that is not
-   open. Answers its seq."
-  [project ws-id {:keys [sites rests-on start census replaces note]}]
+  "The coordinator's :slice-planned: a BATCH of the drain's due instances. Refuses one planned from
+   any census but the newest citing the current recipe, naming an instance that census does not
+   read due — the reading no longer produces it, it holds already, or it is exempt — resting on
+   anything but a plan of this drain, or replacing a plan that is not open. Answers its seq."
+  [project ws-id {:keys [instances rests-on start census replaces note]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (let [newest (newest-census w)]
@@ -551,12 +603,16 @@
                    (refuse! (str "A plan is made from the newest census of the current recipe ("
                                  (:seq newest) "), not " census)
                             {:ws-id ws-id :census census}))
+                 (when-let [unknown (seq (remove (set (:due newest)) instances))]
+                   (refuse! (str "Census " census " reads no due instance " (str/join ", " unknown)
+                                 ": a batch is planned over the drain's due instances")
+                            {:ws-id ws-id :instances (vec unknown)}))
                  (doseq [r rests-on] (must-cite! w r :slice-planned "Rested-on plan"))
                  (when replaces
                    (when-not (some #(= replaces (:seq %)) (open-plans w))
                      (refuse! (str "Plan " replaces " is not open, so it cannot be replaced")
                               {:ws-id ws-id :replaces replaces})))
-                 (append! (cond-> {:format :slice-planned :sites (vec sites) :rests-on (vec rests-on)
+                 (append! (cond-> {:format :slice-planned :instances (vec instances) :rests-on (vec rests-on)
                                    :start (or start :after-landing) :census census :by :coordinator}
                             replaces (assoc :replaces replaces)
                             note     (assoc :note note)))))))
@@ -685,170 +741,133 @@
                (append! (cond-> {:format :landing-granted :slice slice :by :nido}
                           renews (assoc :renews renews))))))
 
+(defn- plan-of
+  "The plan on `w` at `plan-seq`, as `plans` marks it, or nil."
+  [w plan-seq]
+  (first (filter #(= plan-seq (:seq %)) (plans w))))
+
+(defn- slice-plan
+  "The plan slice `slice-ws-id` of `w` was started from, or nil."
+  [w slice-ws-id]
+  (some->> (slices w) (filter #(= slice-ws-id (:ws-id %))) first :plan (plan-of w)))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   record-misfit!
-  "A slice's :misfit on its drain. Answers its seq."
-  [project ws-id {:keys [slice site note]}]
+  "A slice's :misfit on its drain: an instance of its batch the recipe does not establish as it
+   stands. Refuses a slice of another drain, and an instance its batch does not hold. Answers its
+   seq."
+  [project ws-id {:keys [slice instance note]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
-               (when-not (some #(= slice (:ws-id %)) (slices w))
-                 (refuse! (str slice " is no slice of " ws-id) {:ws-id ws-id :slice slice}))
-               (append! {:format :misfit :slice slice :site site :note note :by :slice}))))
+               (let [plan (slice-plan w slice)]
+                 (when-not plan
+                   (refuse! (str slice " is no slice of " ws-id) {:ws-id ws-id :slice slice}))
+                 (when-not (some #{instance} (batch-held w plan))
+                   (refuse! (str slice "'s batch holds no instance " instance) {:ws-id ws-id :instance instance}))
+                 (append! {:format :misfit :slice slice :instance instance :note note :by :slice})))))
 
-(defn- residue-source
-  "The slice whose clearance or misfit left the residue item cited from `from`, or nil."
-  [w from]
-  (let [e (first (filter #(= from (:seq %)) (entries-in w :slice-cleared)))
-        a (when-not e (first (filter #(= from (:seq %)) (entries-in w :misfit-answered))))]
-    (or (:slice e)
-        (when a (:slice (first (filter #(= (:misfit a) (:seq %)) (misfits w))))))))
-
-(defn- covers?
-  "Whether `plan` covers residue at `site` left by the slice `source`: it names the site, and it is
-   not the plan of the slice that left it. The one reading of coverage — a follow-up is accepted,
-   and a residue item read covered, by it alone."
-  [plan site source]
-  (boolean (and (some #{site} (:sites plan))
-                (or (nil? source) (not= source (:slice plan))))))
-
-(defn- must-follow-up! [w plan-seq site source]
-  (must-cite! w plan-seq :slice-planned "Follow-up plan")
-  (when-not (covers? (first (filter #(= plan-seq (:seq %)) (plans w))) site source)
-    (refuse! (str "Plan " plan-seq " does not cover residue at " site
-                  " — a follow-up names the site, and is not the plan of the slice that left it")
-             {:ws-id (:id w) :plan plan-seq :site site :slice source})))
-
-(defn- check-residue!
-  "Refuse a residue item and its first disposition before anything is appended: the follow-up plan
-   it cites, which must cover the site against `source`, the slice leaving the item, and the shape
-   of both entries. The seqs they will cite are not taken yet, so the first stands in for them in the shape
-   check."
-  [w site disposition source]
-  (when (= :follow-up (:to disposition))
-    (must-follow-up! w (:plan disposition) site source))
-  (valid! {:format :residue :site site :from 1 :by :coordinator})
-  (valid! {:format :residue-disposed :residue 1 :disposition disposition :by :coordinator}))
-
-(defn- append-residue!
-  "Append a residue item and its first disposition, answering the item's seq. The caller has
-   asked `check-residue!` of both first."
-  [append! site from disposition]
-  (let [n (append! {:format :residue :site site :from from :by :coordinator})]
-    (append! {:format :residue-disposed :residue n :disposition disposition :by :coordinator})
-    n))
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
+  move-instance!
+  "The coordinator moving an instance between batches: `{:instance id :from plan-seq :to dest}`,
+   dest a plan (`{:plan n}`, which names the instance), `:closing` — the drain's closing batch, any
+   plan made after — or `:out` of every batch. A move never unbinds: the instance stays due in the
+   drain's reading, so a drain whose moved-out instance is due cannot exit. Refuses a :from whose
+   batch does not hold the instance, a move from no batch of an instance the newest census does
+   not read due, and a destination plan that does not name it, or is the plan it leaves. Answers
+   its seq."
+  [project ws-id {:keys [instance from to]}]
+  (in-drain! project ws-id
+             (fn [{:keys [w append!]}]
+               (if from
+                 (let [plan (plan-of w from)]
+                   (when-not (and plan (some #{instance} (batch-held w plan)))
+                     (refuse! (str "Plan " from "'s batch holds no instance " instance)
+                              {:ws-id ws-id :instance instance :from from})))
+                 (when-not (some #{instance} (:due (newest-census w)))
+                   (refuse! (str "The newest census reads no due instance " instance)
+                            {:ws-id ws-id :instance instance})))
+               (when (map? to)
+                 (let [dest (plan-of w (:plan to))]
+                   (when-not (and dest (some #{instance} (:instances dest)) (not= from (:plan to)))
+                     (refuse! (str "Plan " (:plan to) " is no other plan naming " instance)
+                              {:ws-id ws-id :instance instance :to to}))))
+               (append! (cond-> {:format :moved :instance instance :to to :by :coordinator}
+                          from (assoc :from from))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   answer-misfit!
-  "The coordinator's answer to an open misfit. `answer` is `{:as :proposed :proposal n}`,
-   `{:as :carved :site s :disposition d}` — whose residue item is appended with its disposition in
-   the same step — or `{:as :escalated :asks s}`. Answers the :misfit-answered seq."
+  "The coordinator's answer to an open misfit, by D7: `{:as :design-change :design n}` — the
+   claim changed, citing the drain's newer :design entry; `{:as :disputed :rebuttal id}` — an open
+   rebuttal disputes the instance, which the census then reads exempt; `{:as :moved :move n}` —
+   the :moved entry that took the misfit's instance off its batch, which stays due; or
+   `{:as :escalated :asks s}`. Refuses a :design that is no :design entry of the drain and a :move
+   that is no :moved naming the misfit's instance. Answers the :misfit-answered seq."
   [project ws-id misfit-seq answer]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
-               (when-not (some #(= misfit-seq (:seq %)) (open-misfits w))
-                 (refuse! (str "Misfit " misfit-seq " is not open") {:ws-id ws-id :misfit misfit-seq}))
-               (when (= :proposed (:as answer))
-                 (must-cite! w (:proposal answer) :recipe-proposed "Proposal"))
-               (when (and (= :carved (:as answer)) (nil? (:disposition answer)))
-                 (refuse! "A carved site is disposed of as it is carved" {:ws-id ws-id}))
-               (let [answered {:format :misfit-answered :misfit misfit-seq
-                               :answer (dissoc answer :disposition) :by :coordinator}]
-                 (valid! answered)
-                 (when (= :carved (:as answer))
-                   (check-residue! w (:site answer) (:disposition answer)
-                                   (:slice (first (filter #(= misfit-seq (:seq %)) (misfits w))))))
-                 (let [n (append! answered)]
-                   (when (= :carved (:as answer))
-                     (append-residue! append! (:site answer) n (:disposition answer)))
-                   n)))))
+               (let [m (first (filter #(= misfit-seq (:seq %)) (open-misfits w)))]
+                 (when-not m
+                   (refuse! (str "Misfit " misfit-seq " is not open") {:ws-id ws-id :misfit misfit-seq}))
+                 (case (:as answer)
+                   :design-change (must-cite! w (:design answer) :design "Design")
+                   :moved (when-not (some #(and (= (:move answer) (:seq %)) (= (:instance m) (:instance %)))
+                                          (moves w))
+                            (refuse! (str "Entry " (:move answer) " is no move of " (:instance m))
+                                     {:ws-id ws-id :move (:move answer)}))
+                   nil)
+                 (append! {:format :misfit-answered :misfit misfit-seq :answer answer :by :coordinator})))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   clear-slice!
-  "The coordinator clearing a slice of this drain for landing, naming the residue it leaves —
-   `[{:site s :disposition d} …]` — each appended as a residue item with its disposition in the
-   same step. Answers the :slice-cleared seq."
-  [project ws-id slice-ws-id residue-items]
+  "The coordinator clearing a slice of this drain for landing. An instance it leaves behind is
+   moved off its batch (`move-instance!`), never named here. Answers the :slice-cleared seq."
+  [project ws-id slice-ws-id]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-not (some #(= slice-ws-id (:ws-id %)) (slices w))
                  (refuse! (str slice-ws-id " is no slice of " ws-id) {:ws-id ws-id :slice slice-ws-id}))
-               (let [cleared {:format :slice-cleared :slice slice-ws-id
-                              :residue (mapv :site residue-items) :by :coordinator}]
-                 (valid! cleared)
-                 (doseq [{:keys [site disposition]} residue-items]
-                   (check-residue! w site disposition slice-ws-id))
-                 (let [n (append! cleared)]
-                   (doseq [{:keys [site disposition]} residue-items]
-                     (append-residue! append! site n disposition))
-                   n)))))
+               (append! {:format :slice-cleared :slice slice-ws-id :by :coordinator}))))
 
-(defn- covering-plans
-  "The plans that cover residue item `item`: those whose plan covers its site (`covers?`: names it,
-   and is not the plan of the slice that left it) — the follow-up plan its newest disposition cites,
-   or, disposed :closing, any plan made after the item was left, so none planned without knowing of
-   it covers it. The one reading of which plans cover an item: what a redisposition is refused over
-   and what the drain's closure reads as covered both derive from it."
-  [w item]
-  (let [source (residue-source w (:from item))
-        p      (get-in item [:disposition :plan])]
-    (filter #(and (covers? % (:site item) source)
-                  (if p (= p (:seq %)) (> (:seq %) (:from item))))
-            (plans w))))
+(defn ^{:malli/schema [:=> [:cat :project/id :any] [:vector :string]]}
+  unbatched
+  "The due instances of drain `w`'s newest census no started batch holds — its residue, derived:
+   a new match among them — less those a slice closed without landing held, which a batch given up
+   on holds no more."
+  [project w]
+  (let [held (into #{} (mapcat #(batch-held w %))
+                   (filter #(and (= :started (:state %))
+                                 (let [sw (ws/read-ws project (:slice %))]
+                                   (not (and sw (ws/closure sw) (not (ws/stands-landed? project (:slice %)))))))
+                           (plans w)))]
+    (filterv (complement held) (:due (newest-census w)))))
 
-(defn- plan-covering
-  "The started plan covering a residue item (`covering-plans`) whose slice is not closed without
-   landing, or nil — a slice given up on covers no site."
-  [project w item]
-  (first (filter #(and (= :started (:state %))
-                       (let [sw (ws/read-ws project (:slice %))]
-                         (not (and sw (ws/closure sw) (not (ws/stands-landed? project (:slice %)))))))
-                 (covering-plans w item))))
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+  moved-out-due
+  "The instances moved out of every batch (`:out`) that the newest census still reads due: why a
+   drain whose batches all landed has not exited."
+  [w]
+  (let [to (moved-to w)]
+    (filterv #(= :out (to %)) (:due (newest-census w)))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
-  dispose-residue!
-  "The coordinator disposing again of a residue item no started plan covers yet. Answers the seq."
-  [project ws-id residue-seq disposition]
-  (in-drain! project ws-id
-             (fn [{:keys [w append!]}]
-               (let [item (first (filter #(= residue-seq (:seq %)) (residue w)))]
-                 (when-not item
-                   (refuse! (str residue-seq " is no residue item of " ws-id) {:ws-id ws-id}))
-                 (when (plan-covering project w item)
-                   (refuse! (str "Residue " residue-seq " is covered by a started plan already") {:ws-id ws-id}))
-                 (when (= :follow-up (:to disposition))
-                   (must-follow-up! w (:plan disposition) (:site item) (residue-source w (:from item))))
-                 (append! {:format :residue-disposed :residue residue-seq :disposition disposition
-                           :by :coordinator})))))
-
-(defn ^{:malli/schema [:=> [:cat :any :any] :any]}
-  uncovered-residue
-  "The residue items no landed slice covers. `landed?` answers whether a slice workstream has
-   landed — the lane's reading, not this namespace's. A landed slice covers an item only when its
-   plan is one of `covering-plans`."
-  [w landed?]
-  (filterv (fn [item]
-             (not (some #(and (:slice %) (landed? (:slice %))) (covering-plans w item))))
-           (residue w)))
-
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any [:enum :person :nido]] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:enum :person :nido]] :any]}
   observe-exit!
-  "The exit criterion observed against the newest census, which must read zero, with every residue
-   item covered by a landed slice, `by` the person — or by :nido closing an autonomous drain, whose
-   mode it then checks under the same lock. Answers the :exit-observed seq."
-  [project ws-id landed? by]
+  "The exit observed against the newest census under the current recipe, which must read zero —
+   every instance of the claim live on main, or exempt (`exit-holds?`) — `by` the person, or by
+   :nido closing an autonomous drain, whose mode it then checks under the same lock. Answers the
+   :exit-observed seq."
+  [project ws-id by]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
-               (let [c (last (censuses w))]
-                 (when-not (and c (zero? (:remaining c)))
-                   (refuse! (str "The drain's newest census reads " (:remaining c) " remaining, not zero")
-                            {:ws-id ws-id}))
-                 (when-let [left (seq (uncovered-residue w landed?))]
-                   (refuse! (str "Residue not yet covered by a landed slice: "
-                                 (str/join ", " (map :site left)))
+               (let [c (newest-census w)]
+                 (when-not (exit-holds? w)
+                   (refuse! (str "The drain's newest census reads " (if c (:remaining c) "nothing")
+                                 " remaining, not zero"
+                                 (when-let [due (seq (:due c))] (str ": " (str/join ", " due) " still due")))
                             {:ws-id ws-id}))
                  (when (and (= :nido by) (not= :autonomous (:mode (autonomy w))))
                    (refuse! (str ws-id " is not autonomous: its close is the person's") {:ws-id ws-id}))
-                 (append! {:format :exit-observed :exit (:exit (charter w)) :census (:seq c) :by by})))))
+                 (append! (cond-> {:format :exit-observed :census (:seq c) :by by}
+                            (:exit (charter w)) (assoc :exit (:exit (charter w)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :any] :keyword]}
   landing-outcome

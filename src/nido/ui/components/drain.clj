@@ -79,7 +79,7 @@
   (let [current (filterv #(= version (:recipe %)) readings)
         flying  (count (remove #(#{:landed :closed} (:column %)) slices))]
     [:tr.drain-row
-     [:td [:a {:href (drain-href d nil)} (:exit charter)]
+     [:td [:a {:href (drain-href d nil)} (or (:exit charter) (:ws-id d))]
       [:div.meta (str (:project d) " · " (:ws-id d))]]
      [:td (if progress
             (list (c/meter {:value (if (pos? (:start progress)) (/ (:drained progress) (:start progress)) 1)
@@ -247,22 +247,25 @@
 (defn- pr-line [pr]
   (if pr [:a {:href pr} pr] [:span.meta "no PR recorded"]))
 
-(defn- disposition-words [{:keys [to plan]}]
-  (case to
-    :follow-up (str "to a follow-up slice, plan #" plan)
-    :closing   "to the closing residue slice"
-    (if to (name to) "no disposition yet")))
+(defn- moved-words
+  "Where a move sent an instance: a plan, the closing batch, or out of every batch."
+  [to]
+  (cond
+    (map? to)     (str "moved to plan #" (:plan to))
+    (= :closing to) "moved to the closing batch"
+    (= :out to)   "moved out of every batch — still due"
+    :else         "in no batch"))
 
-(defn- land-card [d tab {:keys [ws-id checks sites pr residue]}]
+(defn- land-card [d tab {:keys [ws-id checks instances pr moved-off]}]
   (let [s (first (filter #(= ws-id (:ws-id %)) (:slices d)))]
     [:div.drain-need
      [:h3.drain-section-h "Land " [:a.mono {:href (ws-href d ws-id)} ws-id]]
      (checks-block checks (:version s))
-     [:p "Sites: " (str/join ", " sites)]
+     [:p "Batch: " (str/join ", " instances)]
      [:p "PR: " (pr-line pr)]
-     (when (seq residue)
-       [:div [:div.meta "The residue its clearance leaves:"]
-        [:ul.drain-list (for [r residue] [:li [:span.mono (:site r)] " — " (disposition-words (:disposition r))])]])
+     (when (seq moved-off)
+       [:div [:div.meta "Moved off its batch by the coordinator — not this slice's, still due:"]
+        [:ul.drain-list (for [i moved-off] [:li [:span.mono i]])]])
      [:div.drain-acts
       (c/button {:emphasis :primary "data-on:click" (drain-act d tab "land" ws-id)} "Land")]]))
 
@@ -282,14 +285,11 @@
             (when (:consequence o) [:span.meta (str " — " (:consequence o))])])])))
    [:div.drain-acts (c/link-button {:emphasis :primary :href (ws-href d ws-id)} "Answer")]])
 
-(defn- close-card [d tab {:keys [census residue]}]
+(defn- close-card [d tab {:keys [census]}]
   [:div.drain-need
    [:h3.drain-section-h "Close the drain"]
    [:p (str "The census reads " (:remaining census) " (reading #" (:seq census) ", " (ago (:at census)) ").")]
-   (if (seq residue)
-     [:div [:div.meta "Residue no landed slice covers yet — the close is refused until it is:"]
-      [:ul.drain-list (for [r residue] [:li [:span.mono (:site r)] " — " (disposition-words (:disposition r))])]]
-     [:p.meta "Every residue item is covered by a landed slice."])
+   [:p.meta "Every instance of the drain's claim is live on main, or exempt."]
    [:div.drain-acts
     (c/button {:emphasis :primary "data-on:click" (drain-act d tab "close")} "Close the drain")]])
 
@@ -332,14 +332,14 @@
                   :points (mapv (fn [r] [(epoch (:at r)) (:remaining r)]) xs)})
         timed  (filter #(epoch (:at %)) marks)]
     (c/chart {:class "drain-burndown"
-              :label "census readings, remaining per recipe version, with exempt sites"
+              :label "census readings, remaining per recipe version, with exempt instances"
               :series (vec series)
               :marks (mapv (fn [m] {:x (epoch (:at m))
                                     :label (if (= :landing (:kind m))
                                              (str (:ws-id m) " landed")
                                              (str "recipe v" (:seq m) " approved"))})
                            timed)
-              :second {:label "exempt sites"
+              :second {:label "exempt instances"
                        :points (mapv (fn [r] [(epoch (:at r)) (:exempt r)]) rs)}})))
 
 (defn- poll-words [{:keys [at outcome]}]
@@ -431,11 +431,11 @@
      (if (and (empty? (:slices d)) (empty? planned))
        [:p.meta "No slice planned or started yet."]
        [:table.drain-board
-        [:thead [:tr [:th "slice"] [:th "column"] [:th "sites"] [:th "doing"] [:th "PR"] [:th ""]]]
+        [:thead [:tr [:th "slice"] [:th "column"] [:th "batch"] [:th "doing"] [:th "PR"] [:th ""]]]
         [:tbody
          (for [p planned]
            [:tr [:td.mono (str "plan #" (:seq p))] [:td [:span.meta "planned"]]
-            [:td (str/join ", " (:sites p))]
+            [:td (str/join ", " (:instances p))]
             [:td (when (= (:seq p) (get-in d [:next-start :seq])) [:span.meta "nido starts it next"])]
             [:td] [:td]])
          (for [col board-columns, s (get by col)]
@@ -444,7 +444,7 @@
              [:div.meta (str "plan #" (:plan s) (when (pos? (:misfits s)) (str " · " (:misfits s) " open misfit"
                                                                               (when (< 1 (:misfits s)) "s"))))]]
             [:td (state/slice-state-tag (:column s))]
-            [:td (str/join ", " (:sites s))]
+            [:td (str/join ", " (:instances s))]
             [:td (slice-doing (:doing s))]
             [:td (when-not (#{:closed} (:column s)) (pr-line (:pr s)))]
             [:td (land-control d tab s)]])]])]))
@@ -454,79 +454,77 @@
     [:section.drain-section
      [:h2 "Misfits and residue"]
      [:table.drain-mr
-      [:thead [:tr [:th "site"] [:th "slice"] [:th "what"] [:th "note"] [:th "answer or disposition"] [:th "open"]]]
+      [:thead [:tr [:th "instance"] [:th "slice"] [:th "what"] [:th "note"] [:th "answer or move"] [:th "open"]]]
       [:tbody
        (for [m misfits]
-         [:tr [:td.mono (:site m)] [:td.mono (:slice m)] [:td "misfit"] [:td (:note m)]
-          [:td (if-let [a (:answer m)] (str (name (:as a)) (when-let [x (or (:site a) (:asks a) (:proposal a))] (str " — " x)))
-                       "not yet answered")]
+         [:tr [:td.mono (or (:instance m) (:site m))] [:td.mono (:slice m)] [:td "misfit"] [:td (:note m)]
+          [:td (if-let [a (:answer m)]
+                 (str (name (:as a)) (when-let [x (or (:design a) (:rebuttal a) (:move a) (:asks a) (:site a) (:proposal a))]
+                                       (str " — " x)))
+                 "not yet answered")]
           [:td (if (:answer m) "no" "yes")]])
        (for [r residue]
-         [:tr [:td.mono (:site r)] [:td.mono (or (:slice r) "")] [:td "residue"] [:td ""]
-          [:td (disposition-words (:disposition r))]
-          [:td (if (:open? r) "yes" "no — a landed slice covers it")]])]]]))
+         [:tr [:td.mono (:instance r)] [:td ""] [:td "residue"] [:td ""]
+          [:td (moved-words (:moved r))]
+          [:td "yes — due, in no started batch"]])]]]))
 
 (defn- overview-tab [d tab]
   (list (drain-needs-section d tab) (progress-section d tab) (slices-board d tab) (misfits-and-residue d)))
 
 ;; ── Coverage ───────────────────────────────────────────────────────────────
 
-(def ^:private site-statuses [:untouched :planned :in-slice :landed :residue :exempt])
+(def ^:private instance-statuses [:unbatched :planned :in-slice :live :exempt])
 
-(defn- site-visible
-  "The expression a site of `status` named `site` is shown under: the status filter and the text."
-  [status site]
+(defn- instance-visible
+  "The expression an instance of `status` named `id` is shown under: the status filter and the text."
+  [status id]
   (str "($drFilter === '' || $drFilter === '" (name status) "') && "
-       "($drText === '' || " (js-str (str/lower-case site)) ".includes($drText.toLowerCase()))"))
+       "($drText === '' || " (js-str (str/lower-case id)) ".includes($drText.toLowerCase()))"))
 
-(defn- site-detail [d {:keys [site status why by n]}]
-  [:div.drain-site-detail {"data-show" (str "$drSel === " (js-str site))}
-   [:h3.drain-section-h site " " (state/site-state-tag status)]
-   [:p.meta (str n " counted in the newest reading")]
+(defn- instance-detail [d {:keys [instance status why by element moved]}]
+  [:div.drain-site-detail {"data-show" (str "$drSel === " (js-str instance))}
+   [:h3.drain-section-h instance " " (state/site-state-tag status)]
+   (when element [:p.meta (str "element " element)])
    (when why [:p (str "Exempt: " why)])
-   (when (seq (:plans by)) [:p "Plans naming it: " (str/join ", " (map #(str "#" %) (:plans by)))])
+   (when moved [:p (moved-words moved)])
+   (when (seq (:plans by)) [:p "Batches naming it: " (str/join ", " (map #(str "plan #" %) (:plans by)))])
    (when (seq (:slices by))
-     [:p "Slices planning it: " (interpose ", " (for [s (:slices by)] [:a.mono {:href (ws-href d s)} s]))])
-   (when (seq (:residue by)) [:p "Residue items: " (str/join ", " (map #(str "#" %) (:residue by)))])])
+     [:p "Slices holding it: " (interpose ", " (for [s (:slices by)] [:a.mono {:href (ws-href d s)} s]))])])
 
 (defn- coverage-tab
-  "Sites by area. An area shows while any of its sites passes the filters, and opens while a
-   filter is set, so a filter shows the sites it matches without a click per area."
+  "Instances by generic. A generic shows while any of its instances passes the filters, and opens
+   while a filter is set, so a filter shows the instances it matches without a click per generic."
   [d]
-  (let [{:keys [tally sites]} d
-        areas (sort-by key (group-by :area sites))]
+  (let [{:keys [tally instances]} d
+        groups (sort-by key (group-by :generic instances))]
     [:section.drain-section
      [:h2 "Coverage"]
      [:p.drain-tally
-      (for [st site-statuses]
-        (list (state/site-state-tag st) " "
-              (if (and (= :exempt st) (= :not-reported (:exempt tally)))
-                "exemptions not reported"
-                (str (get tally st 0)))
-              "  "))
-      [:span.meta (str " · " (:total tally) " sites")]]
+      (for [st instance-statuses]
+        (list (state/site-state-tag st) " " (str (get tally st 0)) "  "))
+      [:span.meta (str " · " (:total tally) " instances")]]
      [:div.drain-filters
       (c/labelled "Status" (c/select {"data-bind" "drFilter"}
-                                     (cons ["" "every status"] (for [st site-statuses] [(name st) (name st)]))))
-      (c/labelled "Site" (c/text-input {"data-bind" "drText" :placeholder "filter by name"}))]
-     (if (empty? sites)
-       [:p.meta "No site known yet: no reading, plan or residue names one."]
+                                     (cons ["" "every status"] (for [st instance-statuses] [(name st) (name st)]))))
+      (c/labelled "Instance" (c/text-input {"data-bind" "drText" :placeholder "filter by name"}))]
+     (if (empty? instances)
+       [:p.meta "No instance known yet: no reading or batch names one."]
        [:div.drain-areas
-        (for [[a xs] areas
-              :let [f (sig "drArea" a) counts (frequencies (map :status xs))]]
-          [:div.drain-area {"data-show" (str/join " || " (for [{:keys [site status]} xs]
-                                                           (str "(" (site-visible status site) ")")))}
+        (for [[g xs] groups
+              :let [f (sig "drArea" g) counts (frequencies (map :status xs))]]
+          [:div.drain-area {"data-show" (str/join " || " (for [{:keys [instance status]} xs]
+                                                           (str "(" (instance-visible status instance) ")")))}
            (c/quiet-button {"data-on:click" (str "$" f " = !$" f) "data-attr:aria-pressed" (str "$" f)}
-                           [:span.mono a] " "
-                           (for [st site-statuses :when (counts st)]
+                           [:span.mono g] " "
+                           (for [st instance-statuses :when (counts st)]
                              (list (state/site-state-tag st) " " (str (counts st)) " ")))
            [:ul.drain-sites {"data-show" (str "$" f " || $drFilter !== '' || $drText !== ''")}
-            (for [{:keys [site status n] :as x} (sort-by :site xs)]
-              [:li {"data-show" (site-visible status site)}
-               (c/quiet-button {"data-on:click" (str "$drSel = " (js-str site))} [:span.mono site])
-               " " (state/site-state-tag status) " " [:span.meta (str n)]
+            (for [{:keys [instance status] :as x} (sort-by :instance xs)]
+              [:li {"data-show" (instance-visible status instance)}
+               (c/quiet-button {"data-on:click" (str "$drSel = " (js-str instance))} [:span.mono instance])
+               " " (state/site-state-tag status)
                (when (= :exempt status) [:span.meta (str " — " (:why x))])])]])])
-     (for [s sites] (site-detail d s))]))
+     (for [x instances] (instance-detail d x))]))
 
 ;; ── Recipe ─────────────────────────────────────────────────────────────────
 
@@ -625,7 +623,7 @@
     (str "{"
          (str/join ", "
                    (concat [(kv "drFilter" "\"\"") (kv "drText" "\"\"") (kv "drSel" "\"\"") (kv "drCounter" "false")]
-                           (for [a (distinct (map :area (:sites d)))] (kv (sig "drArea" a) "false"))
+                           (for [g (distinct (map :generic (:instances d)))] (kv (sig "drArea" g) "false"))
                            (for [p (:proposals d) :when (= :pending (:standing p))
                                  x [(kv (sig "drDiff" (:seq p)) "false") (kv (sig "drReason" (:seq p)) "\"\"")]]
                              x)

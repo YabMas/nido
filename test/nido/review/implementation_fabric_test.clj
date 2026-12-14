@@ -119,40 +119,6 @@
                     "it is written beside the run"))))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
 
-(deftest a-standing-check-that-fails-goes-to-the-fixer-and-holds-the-change-until-it-holds
-  (let [home (str (fs/create-temp-dir {:prefix "nido-impl-check-home"}))
-        wt   (str (fs/create-temp-dir {:prefix "nido-impl-check-wt"}))
-        done (atom false)
-        asked (atom [])
-        fixes (atom [])]
-    (try
-      (fs/create-dirs (fs/path wt "src" "sim"))
-      (spit (str (fs/path wt "src" "sim" "other.clj")) other-v1)
-      (sh! wt "jj" "git" "init")
-      (sh! wt "jj" "commit" "-m" "base")
-      (sh! wt "jj" "bookmark" "set" "main" "-r" "@-")
-      (spit (str (fs/path wt "src" "sim" "other.clj")) (str/replace other-v1 "1)" "2)"))
-      (with-redefs [state/nido-root     (constantly home)
-                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
-        (binding [design/*runner* run]
-          (let [r (impl/review! {:project "p" :worktree wt :dir (str (fs/path home "run")) :max-rounds 4
-                                 :judge (fn [_ _ _] [])
-                                 :lens  (fn [_ _ _] [])
-                                 :check (fn [_] (swap! asked conj @done)
-                                          [{:id "Step: move it" :holds? @done
-                                            :reason (if @done "moved" "still in place")}])
-                                 :fix   (fn [_ _ items]
-                                          (swap! fixes conj items)
-                                          (reset! done true)
-                                          (spit (str (fs/path wt "src" "sim" "other.clj")) (str/replace other-v1 "1)" "3)"))
-                                          {:fixed [] :disputed {} :files ["src/sim/other.clj"]})})]
-            (is (= :converged (:status r)) (pr-str (dissoc r :change)))
-            (is (= [[{:id "Step: move it" :statement "Step: move it" :found ["still in place"]}]] @fixes)
-                "the failing item went to the fixer, with what was found")
-            (is (= [false true] @asked) "and was judged again once the fixer moved the change")
-            (is (= [{:id "Step: move it" :holds? true :reason "moved"}] (:checks r))))))
-      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
-
 (deftest a-claim-the-fixer-finds-already-holding-goes-back-to-the-judge
   ;; valid failing evidence traced at a footprint the repair lies outside: the fixer writes nothing,
   ;; and only a fresh verdict can say the claim holds now

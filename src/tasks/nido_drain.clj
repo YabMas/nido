@@ -13,6 +13,7 @@
    [nido.coordinator.source.drain :as source-drain]
    [nido.platform.task-args :as task-args]
    [nido.review.cwd :as rcwd]
+   [nido.review.envision :as envision]
    [nido.session.lifecycle :as lifecycle]))
 
 (defn- target
@@ -27,13 +28,13 @@
 (defn ^{:malli/schema [:=> [:cat :map] :keyword]}
   census-cmd*
   "Take the drain's census now — the take-census stage — and answer :census-taken for a reading,
-   appended or unchanged, or the failure's cause (:counter-failed, :unreadable, :invalid,
+   appended or unchanged, or the failure's cause (:no-claim, :reading-failed,
    :no-recipe; :no-workstream when nothing resolves)."
   [opts]
   (let [[p id] (target opts)]
     (if-not id
       (do (println "census: no drain resolves here — pass :project <p> :drain <ws-id>") :no-workstream)
-      (let [r (source-drain/take-census! p id)]
+      (let [r (source-drain/take-census! p id envision/read-drain)]
         (println (str "census: " (pr-str r)))
         (if (:failed r) (:failed r) :census-taken)))))
 
@@ -138,12 +139,12 @@
     (refusing #(drain-lane/propose! p id {:reason (str (:reason opts)) :recipe (edn-arg (:recipe opts))}))))
 
 (defn plan-cmd
-  "The coordinator planning a slice: `:sites '[…]' :census <seq>` and optionally `:rests-on '[…]'
+  "The coordinator planning a batch: `:instances '[…]' :census <seq>` and optionally `:rests-on '[…]'
    :start on-top|after-landing :replaces <seq> :note \"…\"`."
   [& args]
   (let [[_ opts] (task-args/split-args args)
         [p id]   (drain-target opts)]
-    (refusing #(drain-lane/plan! p id (cond-> {:sites (vec (edn-arg (:sites opts)))
+    (refusing #(drain-lane/plan! p id (cond-> {:instances (vec (map str (edn-arg (:instances opts))))
                                                :rests-on (vec (or (edn-arg (:rests-on opts)) []))
                                                :census (int-arg (:census opts))}
                                         (:start opts)    (assoc :start (kw-arg (:start opts)))
@@ -158,18 +159,21 @@
     (refusing #(drain-lane/withdraw! p id (int-arg (:plan opts)) (str (:why opts))))))
 
 (defn clear-cmd
-  "The coordinator clearing `:slice <ws-id>` with `:residue '[{:site … :disposition …} …]'`."
+  "The coordinator clearing `:slice <ws-id>`."
   [& args]
   (let [[_ opts] (task-args/split-args args)
         [p id]   (drain-target opts)]
-    (refusing #(drain-lane/clear! p id (str (:slice opts)) (vec (or (edn-arg (:residue opts)) []))))))
+    (refusing #(drain-lane/clear! p id (str (:slice opts))))))
 
-(defn dispose-cmd
-  "The coordinator disposing of residue item `:residue <seq>` again with `:disposition '{…}'`."
+(defn move-cmd
+  "The coordinator moving `:instance \"…\"` between batches: off `:from <plan seq>` (none for an
+   instance in no batch) `:to` a plan, `'{:plan <seq>}'`, or `:closing` or `:out`."
   [& args]
   (let [[_ opts] (task-args/split-args args)
-        [p id]   (drain-target opts)]
-    (refusing #(drain-lane/dispose! p id (int-arg (:residue opts)) (edn-arg (:disposition opts))))))
+        [p id]   (drain-target opts)
+        to       (let [t (edn-arg (:to opts))] (if (map? t) t (kw-arg (:to opts))))]
+    (refusing #(drain-lane/move! p id (cond-> {:instance (str (:instance opts)) :to to}
+                                         (:from opts) (assoc :from (int-arg (:from opts))))))))
 
 (defn answer-cmd
   "The coordinator answering open misfit `:misfit <seq>` with `:answer '{:as …}'`."
@@ -194,9 +198,10 @@
       (println b))))
 
 (defn misfit-cmd
-  "A slice's session recording `:site \"…\" :note \"…\"` its recipe version does not cover."
+  "A slice's session recording `:instance \"…\" :note \"…\"` of its batch its recipe does not
+   establish."
   [& args]
   (let [[_ opts] (task-args/split-args args)
         given    (or (:cwd opts) (System/getProperty "user.dir"))
         [p _]    (rcwd/project+ws-from-cwd (or (lifecycle/worktree-from-cwd given) given))]
-    (refusing #(drain-lane/misfit! (or p (keyword (name (:project opts)))) {:site (str (:site opts)) :note (str (:note opts))}))))
+    (refusing #(drain-lane/misfit! (or p (keyword (name (:project opts)))) {:instance (str (:instance opts)) :note (str (:note opts))}))))

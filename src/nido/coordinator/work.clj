@@ -5064,12 +5064,13 @@
                          [{:project pname :unreadable (or (ex-message t) (str (class t)))}])))))
                (project/list-projects))))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id fn?] :map]}
   drain-census!
-  "The person's take of a drain's census now: source-drain's take-census! started off the
-   request, at most one at a time per drain in this process. Answers {:started true}, or
-   {:running true} when one is already running."
-  [project ws-id]
+  "The person's take of a drain's census now: source-drain's take-census! through `read` — the
+   drain's reading on main, which the caller supplies — started off the request, at most one at a
+   time per drain in this process. Answers {:started true}, or {:running true} when one is already
+   running."
+  [project ws-id read]
   (let [k       [(name project) ws-id]
         started (clock/now-iso)
         [old _] (swap-vals! !censuses
@@ -5078,7 +5079,7 @@
     (if (get-in old [k :running?])
       {:running true}
       (do (future
-            (let [r (try (source-drain/take-census! (keyword (name project)) ws-id)
+            (let [r (try (source-drain/take-census! (keyword (name project)) ws-id read)
                          (catch Throwable t {:failed :take-failed :detail (ex-message t)}))]
               (swap! !censuses assoc k {:running? false :started-at started
                                         :outcome r :at (clock/now-iso)})))

@@ -12,6 +12,10 @@
    [nido.test.drain-claim :refer [claimed!]]
    [nido.test.units :as units]))
 
+(def ^:private due-all
+  "Every instance these tests plan, read due by their census."
+  ["g@a" "g@a.b" "g@a2" "g@a:12" "g@b" "g@b2" "g@c" "g@d" "g@left" "g@quiz" "g@src/a.clj:12" "g@src/b.clj:3" "g@x" "g@y"])
+
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
     (try
@@ -41,7 +45,7 @@
 (defn- with-recipe-and-census [d]
   (let [prop (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe})
         v    (drain/approve-recipe! p d prop)
-        c    (drain/record-census! p d {:recipe v :remaining 10 :groups [{:group "quiz" :n 4}]})]
+        c    (drain/record-census! p d {:recipe v :remaining 10 :due due-all})]
     {:proposal prop :version v :census c}))
 
 (deftest a-drain-is-read-from-its-birth-entry
@@ -60,7 +64,7 @@
       (let [d (chartered)]
         (is (thrown? clojure.lang.ExceptionInfo
                      (ws/append-entry! p d {:kind :census}
-                                       (pr-str {:format :census :recipe 2 :remaining 0 :groups [] :by :nido}))))))))
+                                       (pr-str {:format :census :recipe 2 :remaining 0 :due [] :by :nido}))))))))
 
 (deftest a-recipe-is-only-an-approved-proposal
   (with-tmp
@@ -81,7 +85,7 @@
       (let [d (chartered)
             {:keys [version census]} (with-recipe-and-census d)]
         (is (= census (:seq (drain/newest-census (ws/read-ws p d)))))
-        (is (refused? #(drain/record-census! p d {:recipe (dec version) :remaining 3 :groups []})))))))
+        (is (refused? #(drain/record-census! p d {:recipe (dec version) :remaining 3 :due due-all})))))))
 
 (deftest no-slice-without-recipe-and-census
   (with-tmp
@@ -96,8 +100,8 @@
             (let [before (count (ws/list-ids p))]
               (is (refused? #(drain/start-slice! p d 99 :nido)))
               (is (= before (count (ws/list-ids p))) "refused before any workstream is made")))
-          (let [c (drain/record-census! p d {:recipe v :remaining 5 :groups []})
-                plan (drain/plan-slice! p d {:sites ["quiz"] :rests-on [] :census c})
+          (let [c (drain/record-census! p d {:recipe v :remaining 5 :due due-all})
+                plan (drain/plan-slice! p d {:instances ["g@quiz"] :rests-on [] :census c})
                 s (drain/start-slice! p d plan :nido)
                 sw (ws/read-ws p s)
                 dw (ws/read-ws p d)]
@@ -113,190 +117,111 @@
     (fn [_]
       (let [d (chartered)
             {:keys [version census]} (with-recipe-and-census d)
-            newer (drain/record-census! p d {:recipe version :remaining 9 :groups []})]
-        (is (refused? #(drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})))
-        (let [a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census newer})
-              b (drain/plan-slice! p d {:sites ["b"] :rests-on [a] :start :on-top :census newer})
-              b2 (drain/plan-slice! p d {:sites ["b" "b2"] :rests-on [a] :census newer :replaces b})]
+            newer (drain/record-census! p d {:recipe version :remaining 9 :due due-all})]
+        (is (refused? #(drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census census})))
+        (let [a (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census newer})
+              b (drain/plan-slice! p d {:instances ["g@b"] :rests-on [a] :start :on-top :census newer})
+              b2 (drain/plan-slice! p d {:instances ["g@b" "g@b2"] :rests-on [a] :census newer :replaces b})]
           (is (= {a :open b :replaced b2 :open}
                  (into {} (map (juxt :seq :state)) (drain/plans (ws/read-ws p d)))))
           (drain/withdraw-plan! p d b2 "folded into a")
           (is (= [a] (map :seq (drain/open-plans (ws/read-ws p d)))))
           (is (refused? #(drain/withdraw-plan! p d b2 "again"))))))))
 
-(deftest misfits-clearances-and-residue
+(deftest a-plan-is-a-batch-of-due-instances
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)]
+        (is (refused? #(drain/plan-slice! p d {:instances ["g@nowhere"] :rests-on [] :census census}))
+            "an instance the census does not read due is no batch's")
+        (drain/plan-slice! p d {:instances ["g@a" "g@b"] :rests-on [] :census census})
+        (is (= ["g@a" "g@b"] (:instances (first (drain/plans (ws/read-ws p d))))))))))
+
+(deftest misfits-are-of-instances-and-answered-by-d7
   (with-tmp
     (fn [_]
       (let [d (chartered)
             {:keys [census]} (with-recipe-and-census d)
-            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
-            s (drain/start-slice! p d a :nido)
-            m (drain/record-misfit! p d {:slice s :site "src/a.clj:12" :note "job shape"})]
-        (is (= [m] (map :seq (drain/open-misfits (ws/read-ws p d)))))
-        (is (refused? #(drain/record-misfit! p d {:slice "ws-not-a-slice" :site "x" :note "y"})))
-        (drain/answer-misfit! p d m {:as :carved :site "src/a.clj:12" :disposition {:to :closing}})
-        (let [w (ws/read-ws p d)]
-          (is (empty? (drain/open-misfits w)))
-          (is (= [["src/a.clj:12" {:to :closing}]] (map (juxt :site :disposition) (drain/residue w)))))
-        (drain/clear-slice! p d s [{:site "src/b.clj:3" :disposition {:to :closing}}])
-        (let [w (ws/read-ws p d)
-              [_ item] (drain/residue w)]
-          (is (drain/cleared? w s))
-          (is (= 2 (count (drain/residue w))))
-          (let [f (drain/plan-slice! p d {:sites ["src/b.clj:3"] :rests-on [] :census census})]
-            (drain/dispose-residue! p d (:seq item) {:to :follow-up :plan f})
-            (is (= {:to :follow-up :plan f} (:disposition (second (drain/residue (ws/read-ws p d))))))))))))
-
-(deftest a-site-the-coordinator-takes-off-a-slice-is-no-longer-its
-  (with-tmp
-    (fn [_]
-      (let [d (chartered)
-            {:keys [census]} (with-recipe-and-census d)
-            n (drain/plan-slice! p d {:sites ["a" "b" "c" "d"] :rests-on [] :census census})
-            s (drain/start-slice! p d n :nido)
-            o (drain/start-slice! p d (drain/plan-slice! p d {:sites ["x"] :rests-on [] :census census}) :nido)
-            plan #(first (filter (fn [q] (= n (:seq q))) (drain/plans %)))
-            held #(let [w (ws/read-ws p d)] (drain/sites-held w s (plan w)))]
-        (is (= ["a" "b" "c" "d"] (held)) "nothing taken off: every site of its plan")
-        (let [m (drain/record-misfit! p d {:slice s :site "c" :note "only its callers can drain it"})]
-          (drain/answer-misfit! p d m {:as :carved :site "c" :disposition {:to :closing}}))
-        (is (= ["a" "b" "d"] (held)) "a site carved from its misfit")
-        (drain/clear-slice! p d s [{:site "d" :disposition {:to :closing}}
-                                   {:site "a:12" :disposition {:to :closing}}])
-        (is (= ["a" "b"] (held)) "a site named at its clearance; a part of a site leaves it held")
-        (drain/clear-slice! p d o [{:site "b" :disposition {:to :closing}}])
-        (is (= ["a" "b"] (held)) "residue another slice left takes nothing off this one")))))
-
-(deftest the-exit-needs-zero-and-covered-residue
-  (with-tmp
-    (fn [_]
-      (let [d (chartered)
-            {:keys [version census]} (with-recipe-and-census d)
-            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
+            a (drain/plan-slice! p d {:instances ["g@a" "g@b" "g@c"] :rests-on [] :census census})
             s (drain/start-slice! p d a :nido)]
-        (drain/clear-slice! p d s [{:site "left" :disposition {:to :closing}}])
-        (is (refused? #(drain/observe-exit! p d (constantly true) :person)) "census still reads 10")
-        (let [z (drain/record-census! p d {:recipe version :remaining 0 :groups []})]
-          (is (refused? #(drain/observe-exit! p d (constantly true) :person)) "residue 'left' is covered by no slice")
-          (let [r (drain/plan-slice! p d {:sites ["left"] :rests-on [] :census z})
-                rs (drain/start-slice! p d r :nido)]
-            (is (refused? #(drain/observe-exit! p d #{s} :person)) "the residue slice has not landed")
-            (drain/observe-exit! p d #{s rs} :person)
-            (is (some? (drain/exit-observed (ws/read-ws p d))))))))))
-
-(deftest a-refused-verb-leaves-none-of-its-entries
-  (with-tmp
-    (fn [_]
-      (let [d (chartered)
-            {:keys [census]} (with-recipe-and-census d)
-            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
-            s (drain/start-slice! p d a :nido)
-            m (drain/record-misfit! p d {:slice s :site "src/a.clj:12" :note "job shape"})
-            entries #(count (:entries (ws/read-ws p d)))
-            before  (entries)]
-        (testing "a clearance whose residue cites no plan"
-          (is (refused? #(drain/clear-slice! p d s [{:site "x" :disposition {:to :closing}}
-                                                    {:site "y" :disposition {:to :follow-up :plan 999999}}])))
-          (is (not (drain/cleared? (ws/read-ws p d) s)))
-          (is (= before (entries))))
-        (testing "a clearance whose residue is malformed"
-          (is (thrown? clojure.lang.ExceptionInfo
-                       (drain/clear-slice! p d s [{:site "x" :disposition {:to :nowhere}}])))
-          (is (not (drain/cleared? (ws/read-ws p d) s)))
-          (is (= before (entries))))
-        (testing "a carved answer whose disposition cites no plan"
-          (is (refused? #(drain/answer-misfit! p d m {:as :carved :site "src/a.clj:12"
-                                                      :disposition {:to :follow-up :plan 999999}})))
+        (is (refused? #(drain/record-misfit! p d {:slice s :instance "g@d" :note "not mine"}))
+            "an instance its batch does not hold")
+        (is (refused? #(drain/record-misfit! p d {:slice "ws-not-a-slice" :instance "g@a" :note "y"})))
+        (let [m (drain/record-misfit! p d {:slice s :instance "g@a" :note "job shape"})]
           (is (= [m] (map :seq (drain/open-misfits (ws/read-ws p d)))))
-          (is (= before (entries))))
-        (testing "a slice start the drain's entry would refuse makes no workstream"
-          (let [b  (drain/plan-slice! p d {:sites ["b"] :rests-on [] :census census})
-                n  (count (ws/list-ids p))
-                at (entries)]
-            (is (thrown? clojure.lang.ExceptionInfo (drain/start-slice! p d b :someone)))
-            (is (= n (count (ws/list-ids p))))
-            (is (= at (entries)))
-            (is (some #(= b (:seq %)) (drain/open-plans (ws/read-ws p d))))))
-        (testing "a drain whose birth is malformed makes no workstream"
-          (let [n (count (ws/list-ids p))]
-            (is (thrown? clojure.lang.ExceptionInfo
-                         (drain/start-drain! p {:established-by {:ws-id "ws-pattern"} :exit ""})))
-            (is (= n (count (ws/list-ids p))))))))))
+          (testing "a move answer cites a move of that instance"
+            (is (refused? #(drain/answer-misfit! p d m {:as :moved :move 1})))
+            (let [other (drain/move-instance! p d {:instance "g@b" :from a :to :out})]
+              (is (refused? #(drain/answer-misfit! p d m {:as :moved :move other})) "a move of another instance"))
+            (let [mv (drain/move-instance! p d {:instance "g@a" :from a :to :closing})]
+              (drain/answer-misfit! p d m {:as :moved :move mv})
+              (is (empty? (drain/open-misfits (ws/read-ws p d)))))))
+        (testing "a design change cites a :design entry of the drain"
+          (let [m2 (drain/record-misfit! p d {:slice s :instance "g@c" :note "again"})]
+            (is (refused? #(drain/answer-misfit! p d m2 {:as :design-change :design 1})) "entry 1 is the charter")
+            (drain/answer-misfit! p d m2 {:as :disputed :rebuttal "r-1"})
+            (is (= {:as :disputed :rebuttal "r-1"} (:answer (last (drain/misfits (ws/read-ws p d))))))))))))
 
-(deftest the-slice-that-left-residue-never-covers-it
-  (with-tmp
-    (fn [_]
-      (let [d (chartered)
-            {:keys [version census]} (with-recipe-and-census d)
-            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
-            s (drain/start-slice! p d a :nido)]
-        (testing "a follow-up is never the leaving slice's own plan"
-          (is (refused? #(drain/clear-slice! p d s [{:site "a" :disposition {:to :follow-up :plan a}}]))))
-        (drain/clear-slice! p d s [{:site "a" :disposition {:to :closing}}])
-        (testing "nor is a re-disposition"
-          (let [item (first (drain/residue (ws/read-ws p d)))]
-            (is (refused? #(drain/dispose-residue! p d (:seq item) {:to :follow-up :plan a})))))
-        (let [z (drain/record-census! p d {:recipe version :remaining 0 :groups []})]
-          (is (= ["a"] (map :site (drain/uncovered-residue (ws/read-ws p d) #{s})))
-              "the slice that left 'a' has landed, and covers nothing it left")
-          (is (refused? #(drain/observe-exit! p d #{s} :person)))
-          (let [r  (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census z})
-                rs (drain/start-slice! p d r :nido)]
-            (is (empty? (drain/uncovered-residue (ws/read-ws p d) #{s rs}))
-                "a closing slice planned after the residue covers it once it lands")))))))
-
-(deftest a-follow-up-covers-only-the-site-its-plan-names
-  (with-tmp
-    (fn [_]
-      (let [d (chartered)
-            {:keys [version census]} (with-recipe-and-census d)
-            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
-            s (drain/start-slice! p d a :nido)
-            b (drain/plan-slice! p d {:sites ["b"] :rests-on [] :census census})]
-        (testing "a follow-up citing a plan that does not name the site is refused"
-          (is (refused? #(drain/clear-slice! p d s [{:site "a2" :disposition {:to :follow-up :plan b}}]))))
-        (drain/clear-slice! p d s [{:site "a2" :disposition {:to :closing}}])
-        (let [item (first (drain/residue (ws/read-ws p d)))]
-          (testing "and so is a re-disposition to one"
-            (is (refused? #(drain/dispose-residue! p d (:seq item) {:to :follow-up :plan b}))))
-          (let [bs (drain/start-slice! p d b :nido)]
-            (drain/record-census! p d {:recipe version :remaining 0 :groups []})
-            (is (= ["a2"] (map :site (drain/uncovered-residue (ws/read-ws p d) #{s bs})))
-                "a landed slice planned for 'b' covers nothing at 'a2'")
-            (is (refused? #(drain/observe-exit! p d #{s bs} :person)))))))))
-
-(deftest a-closing-residue-a-started-plan-covers-is-not-disposed-again
+(deftest a-move-takes-an-instance-off-a-batch-and-never-unbinds-it
   (with-tmp
     (fn [_]
       (let [d (chartered)
             {:keys [census]} (with-recipe-and-census d)
-            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
-            s (drain/start-slice! p d a :nido)]
-        (drain/clear-slice! p d s [{:site "a2" :disposition {:to :closing}}])
-        (let [item (first (drain/residue (ws/read-ws p d)))
-              r    (drain/plan-slice! p d {:sites ["a2"] :rests-on [] :census census})
-              b    (drain/plan-slice! p d {:sites ["a2"] :rests-on [] :census census})]
-          (is (not (refused? #(drain/dispose-residue! p d (:seq item) {:to :closing})))
-              "a plan covering it that has not started leaves it open to a new disposition")
-          (drain/start-slice! p d r :nido)
-          (is (refused? #(drain/dispose-residue! p d (:seq item) {:to :follow-up :plan b}))
-              "a closing plan made after it and started covers it, as the closure reads it"))))))
+            n (drain/plan-slice! p d {:instances ["g@a" "g@b" "g@c" "g@d"] :rests-on [] :census census})
+            o (drain/plan-slice! p d {:instances ["g@x" "g@c"] :rests-on [] :census census})
+            plan #(first (filter (fn [x] (= % (:seq x))) (drain/plans (ws/read-ws p d))))
+            held #(drain/batch-held (ws/read-ws p d) (plan %))]
+        (is (= ["g@a" "g@b" "g@c" "g@d"] (held n)))
+        (drain/move-instance! p d {:instance "g@c" :from n :to {:plan o}})
+        (is (= ["g@a" "g@b" "g@d"] (held n)) "moved to another plan naming it")
+        (is (= ["g@x" "g@c"] (held o)) "the plan it moved to holds it")
+        (drain/move-instance! p d {:instance "g@d" :from n :to :out})
+        (is (= ["g@a" "g@b"] (held n)) "moved out of every batch")
+        (drain/move-instance! p d {:instance "g@x" :from o :to :closing})
+        (is (= ["g@a" "g@b"] (held n)) "a move off another plan takes nothing off this one")
+        (testing "refusals"
+          (is (refused? #(drain/move-instance! p d {:instance "g@d" :from n :to :out})) "n no longer holds it")
+          (is (refused? #(drain/move-instance! p d {:instance "g@a" :from n :to {:plan o}})) "o does not name it")
+          (is (refused? #(drain/move-instance! p d {:instance "g@nowhere" :to :out})) "due nowhere"))
+        (testing "a move never unbinds: the census still reads it due, and it is residue"
+          (drain/start-slice! p d n :nido)
+          (is (some #{"g@d"} (drain/unbatched p (ws/read-ws p d))))
+          (is (= :out (get (drain/moved-to (ws/read-ws p d)) "g@d")))
+          (is (some #{"g@d"} (drain/moved-out-due (ws/read-ws p d)))))))))
 
-(deftest residue-whose-covering-slice-was-given-up-on-is-disposed-again
+(deftest a-clearance-names-nothing-left-behind
   (with-tmp
     (fn [_]
       (let [d (chartered)
             {:keys [census]} (with-recipe-and-census d)
-            a (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census census})
-            s (drain/start-slice! p d a :nido)]
-        (drain/clear-slice! p d s [{:site "a2" :disposition {:to :closing}}])
-        (let [item (first (drain/residue (ws/read-ws p d)))
-              r    (drain/plan-slice! p d {:sites ["a2"] :rests-on [] :census census})
-              b    (drain/plan-slice! p d {:sites ["a2"] :rests-on [] :census census})
-              rs   (drain/start-slice! p d r :nido)]
-          (ws/append-entry! p rs {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "given up"}))
-          (is (not (refused? #(drain/dispose-residue! p d (:seq item) {:to :follow-up :plan b})))
-              "a slice closed without landing covers nothing, so the item is open to a new disposition"))))))
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census census}) :nido)]
+        (drain/clear-slice! p d s)
+        (is (drain/cleared? (ws/read-ws p d) s))
+        (is (refused? #(drain/clear-slice! p d "ws-not-a-slice")))))))
+
+(deftest the-exit-is-every-instance-live-or-exempt
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [version]} (with-recipe-and-census d)]
+        (is (not (drain/exit-holds? (ws/read-ws p d))))
+        (is (refused? #(drain/observe-exit! p d :person)) "census still reads instances due")
+        (drain/record-census! p d {:recipe version :remaining 0 :bound 3 :due []
+                                   :exempt [{:instance "g@q" :why "disputed by an open rebuttal: r-1"}]})
+        (is (drain/exit-holds? (ws/read-ws p d)) "an exempt instance does not hold the drain open")
+        (drain/observe-exit! p d :person)
+        (is (= :person (:by (drain/exit-observed (ws/read-ws p d)))))))))
+
+(deftest a-slice-given-up-on-holds-no-instance
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [census]} (with-recipe-and-census d)
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census census}) :nido)]
+        (is (not (some #{"g@a"} (drain/unbatched p (ws/read-ws p d)))) "a started batch holds it")
+        (ws/append-entry! p s {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "given up"}))
+        (is (some #{"g@a"} (drain/unbatched p (ws/read-ws p d))) "closed without landing: residue again")))))
 
 ;; ── positions, proposals, rejection, the exempt list ───────────────────────
 
@@ -316,9 +241,9 @@
           (is (= :drain-chartered (standing)) "the standing reads beneath the proposal")
           (let [v (drain/approve-recipe! p d prop)]
             (is (= :awaiting-census (at) (standing)))
-            (drain/record-census! p d {:recipe v :remaining 3 :groups []})
+            (drain/record-census! p d {:recipe v :remaining 3 :due due-all})
             (is (= :draining (at) (standing)))
-            (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+            (drain/record-census! p d {:recipe v :remaining 0 :due []})
             (is (= :drain-exhausted (at) (standing)))))))))
 
 (deftest a-slice-position-follows-its-records
@@ -326,13 +251,13 @@
     (fn [_]
       (let [d (chartered)
             {:keys [census]} (with-recipe-and-census d)
-            s   (drain/start-slice! p d (drain/plan-slice! p d {:sites ["quiz"] :rests-on [] :census census}) :nido)
+            s   (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@quiz"] :rests-on [] :census census}) :nido)
             pos #(drain/slice-position p (ws/read-ws p s))]
         (is (= :slice-started (pos)))
         (ws/append-entry! p s {:kind :implementation-completed}
                           (pr-str {:format :implementation-completed :summary "done" :artifacts []}))
         (is (= :slice-implemented (pos)) "implemented, never read as started")
-        (drain/clear-slice! p d s [])
+        (drain/clear-slice! p d s)
         (is (= :slice-cleared (pos)))))))
 
 (deftest a-proposal-is-rejected-with-a-reason
@@ -364,21 +289,21 @@
         (is (= {p1 :passed-over p2 :approved}
                (into {} (map (juxt :seq :standing)) (drain/proposals (ws/read-ws p d)))))))))
 
-(deftest a-census-keeps-its-exempt-list-exactly-when-it-has-one
+(deftest a-census-carries-its-exempt-instances
   (with-tmp
     (fn [_]
       (let [d (chartered)
             {:keys [version census]} (with-recipe-and-census d)
-            with  (drain/record-census! p d {:recipe version :remaining 2 :groups []
-                                             :exempt [{:site "a.b" :why "generated"}]})
-            empty (drain/record-census! p d {:recipe version :remaining 1 :groups [] :exempt []})
+            with  (drain/record-census! p d {:recipe version :remaining 2 :due due-all
+                                             :exempt [{:instance "g@a.b" :why "generated"}]})
+            empty (drain/record-census! p d {:recipe version :remaining 1 :due due-all :exempt []})
             by    (into {} (map (juxt :seq identity)) (drain/censuses (ws/read-ws p d)))]
-        (is (not (contains? (by census) :exempt)) "a reading without a list reads back without one")
-        (is (= [{:site "a.b" :why "generated"}] (:exempt (by with))))
+        (is (= [] (:exempt (by census))) "every reading carries its exempt list")
+        (is (= [{:instance "g@a.b" :why "generated"}] (:exempt (by with))))
         (is (= [] (:exempt (by empty))) "an empty list reports none exempt")
         (is (thrown? clojure.lang.ExceptionInfo
-                     (drain/record-census! p d {:recipe version :remaining 1 :groups []
-                                                :exempt [{:site "x"}]}))
+                     (drain/record-census! p d {:recipe version :remaining 1 :due due-all
+                                                :exempt [{:instance "g@x"}]}))
             "an exempt entry without its why is refused")))))
 
 (deftest misfits-and-recipes-are-read-whole
@@ -437,7 +362,7 @@
     (fn [_]
       (let [d (chartered)
             {:keys [census]} (with-recipe-and-census d)
-            plan (drain/plan-slice! p d {:sites ["quiz"] :rests-on [] :census census})
+            plan (drain/plan-slice! p d {:instances ["g@quiz"] :rests-on [] :census census})
             s    (drain/start-slice! p d plan :nido)]
         (is (refused? #(drain/grant-landing! p d {:slice s})) "supervised: the person's")
         (drain/grant-autonomy! p d)
@@ -457,10 +382,10 @@
     (fn [_]
       (let [d (chartered)
             {:keys [version]} (with-recipe-and-census d)]
-        (drain/record-census! p d {:recipe version :remaining 0 :groups []})
-        (is (refused? #(drain/observe-exit! p d (constantly true) :nido)) "supervised: the person's close")
+        (drain/record-census! p d {:recipe version :remaining 0 :due []})
+        (is (refused? #(drain/observe-exit! p d :nido)) "supervised: the person's close")
         (drain/grant-autonomy! p d)
-        (drain/observe-exit! p d (constantly true) :nido)
+        (drain/observe-exit! p d :nido)
         (is (= :nido (:by (drain/exit-observed (ws/read-ws p d)))))))))
 
 (deftest a-slices-landing-is-under-way-while-its-held-grant-has-not-failed
@@ -469,7 +394,7 @@
     (fn [_]
       (let [d (chartered)
             {:keys [census]} (with-recipe-and-census d)
-            s    (drain/start-slice! p d (drain/plan-slice! p d {:sites ["quiz"] :rests-on [] :census census}) :nido)
+            s    (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@quiz"] :rests-on [] :census census}) :nido)
             g    #(drain/landing-grants p (ws/read-ws p d) s)]
         (units/open-unit! p s "u1" {:session "s1"})
         (is (false? (:under-way? (g))))
@@ -559,3 +484,23 @@
         (testing "a newer claim outranks a pending recipe proposal"
           (claim-design! d nil)
           (is (= :claim-proposed (at))))))))
+
+(deftest a-census-is-the-claims-instances-in-a-reading
+  (let [reading {:generics [{:generic "pure" :holder "rule" :doc "Every renderer is pure."}
+                            {:generic "other" :holder "elsewhere" :doc "Not this drain's."}]
+                 :nodes    [{:node "pure@a" :kind :claim :status :live :instance-of "pure"}
+                            {:node "pure@b" :kind :claim :status :due :instance-of "pure"
+                             :why [{:because :no-valid-evidence}]}
+                            {:node "pure@c" :kind :claim :status :due :instance-of "pure"
+                             :why [{:because :rebutted :by ["r-9"]}]}
+                            {:node "pure@d" :kind :claim :status :unread :instance-of "pure"}
+                            {:node "other@a" :kind :claim :status :due :instance-of "other"}
+                            {:node "plain" :kind :claim :status :due}]}]
+    (is (= {:bound     4
+            :remaining 2
+            :due       ["pure@b" "pure@d"]
+            :exempt    [{:instance "pure@c" :why "disputed by an open rebuttal: r-9"}]
+            :generics  {"pure" "Every renderer is pure."}}
+           (drain/census-of reading ["rule"]))
+        "only the generics the claim's holders hold; a disputed instance is exempt, never due")
+    (is (= 0 (:bound (drain/census-of reading []))) "no holder, no instance")))

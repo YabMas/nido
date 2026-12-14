@@ -33,6 +33,7 @@
             [nido.ui.views :as views]
             [nido.ui.view-state :as view-state]
             [nido.coordinator.work :as work]
+            [nido.review.envision :as envision]
             [org.httpkit.server :as http]))
 
 ;; ---------------------------------------------------------------------------
@@ -1019,7 +1020,7 @@
             b     (when (= "reject" act) (parse-json-body body))
             {:keys [refused]}
             (case act
-              "census" (do (work/drain-census! (keyword project) ws-id) {})
+              "census" (do (work/drain-census! (keyword project) ws-id envision/read-drain) {})
               "reject" (work/drain-act! project ws-id :reject
                                         (str arg " " (get b (keyword (str "drReason_" arg)))))
               (work/drain-act! project ws-id (keyword act) arg))]

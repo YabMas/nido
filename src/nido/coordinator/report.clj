@@ -2779,9 +2779,8 @@
    ;; record written before the citation existed, which is what keeps those
    ;; readable; `reentry/generation` is their attribution and only theirs.
    [:design {:optional true} [:map {:closed true} [:seq int?]]]
-   ;; The drain recipe version a slice's review was judged against — its :recipe
-   ;; entry's seq on the drain. What `pipeline/reviewed-under-version?` reads: a
-   ;; slice's review that cites none judged it against no yardstick and does not count.
+   ;; The drain recipe version a slice's review from before claims was judged against — its
+   ;; :recipe entry's seq on the drain: read, never written.
    [:recipe {:optional true} [:map {:closed true} [:seq int?]]]
    ;; `:none` on a run judged against no design — a plain workstream's, which owes
    ;; none (`tasks.nido-review/no-yardstick`). Said rather than left to the absence
@@ -2879,7 +2878,7 @@
    [:unaccounted [:vector string?]]
    [:agent     [:vector [:map
                          [:id string?]
-                         [:why [:enum :disputed :compound :unanswered :waiting :unaccounted :gap]]
+                         [:why [:enum :disputed :compound :unanswered :waiting :unaccounted :gap :stale]]
                          [:because {:optional true} [:maybe string?]]
                          [:statement {:optional true} string?]
                          [:owner {:optional true} string?]
@@ -2892,13 +2891,17 @@
    ;; claims at stake that fail at the change's base too — main's, owed by nobody here — and where
    ;; the run lists them with what was found
    [:pre-existing {:optional true} int?]
-   ;; standing checks the review ran beside the agenda — a drain slice's recipe items, until drains
-   ;; are claims — and whether each held
+   ;; standing checks a review from before claims ran beside the agenda — a drain slice's recipe
+   ;; items — and whether each held: read, never written
    [:checks {:optional true} [:vector [:map {:closed true} [:id string?] [:holds? boolean?] [:reason string?]]]]
    [:pre-existing-at {:optional true} string?]
    [:error     {:optional true} string?]
    [:fukan     {:optional true} any?]
    [:design    {:optional true} [:map {:closed true} [:seq int?]]]
+   ;; a drain slice's batch the review held it to as :must-hold: its plan, and the instances it held
+   ;; then — what `ws/slice-review-passed?` reads
+   [:batch     {:optional true} [:map {:closed true} [:plan pos-int?] [:instances [:vector string?]]]]
+   ;; the recipe version a slice's review from before claims was judged against: read, never written
    [:recipe    {:optional true} [:map {:closed true} [:seq int?]]]])
 
 (def ReviewReportAny
@@ -4648,8 +4651,8 @@
   "What a reviewer of the change is to do and see, in `docs/reference/qa-brief.md`'s sections, as
    the change's author records it — before or after the build, owed once its implementation review
    passes. It cites exactly one yardstick: {:design {:seq N}}, the design it plans, or — on a drain
-   slice, which holds no design of its own — {:recipe {:seq V}}, the recipe version the slice runs
-   under. The QA reading reads only the plans citing the workstream's QA yardstick, newest first.
+   slice, which holds no design of its own — {:batch {:plan P}}, the batch the slice makes live. A
+   slice's plan from before claims cited {:recipe {:seq V}}, which is read and never counted. The QA reading reads only the plans citing the workstream's QA yardstick, newest first.
 
    :surface :product is a change a user sees, and carries its steps and the :roles they are
    performed as — each step naming one by :role, so who performs a step is data a walk is held to
@@ -4661,6 +4664,7 @@
     [:format           [:= :qa-plan]]
     [:design           {:optional true} [:map {:closed true} [:seq int?]]]
     [:recipe           {:optional true} [:map {:closed true} [:seq int?]]]
+    [:batch            {:optional true} [:map {:closed true} [:plan pos-int?]]]
     [:surface          [:enum :product :none]]
     [:reason           {:optional true} [:string {:min 1}]]
     [:what-changed     {:optional true} [:string {:min 1}]]
@@ -4669,8 +4673,8 @@
     [:steps            {:optional true} [:vector QaStep]]
     [:also-check       {:optional true} [:vector [:string {:min 1}]]]
     [:not-in-change    {:optional true} [:vector [:string {:min 1}]]]]
-   [:fn {:error/message "a QA plan cites exactly one of {:design {:seq N}} and {:recipe {:seq V}}"}
-    (fn [plan] (= 1 (count (select-keys plan [:design :recipe]))))]
+   [:fn {:error/message "a QA plan cites exactly one of {:design {:seq N}}, {:batch {:plan P}} and {:recipe {:seq V}}"}
+    (fn [plan] (= 1 (count (select-keys plan [:design :recipe :batch]))))]
    [:fn {:error/message "a :product plan carries at least one step"}
     (fn [{:keys [surface steps]}] (or (not= :product surface) (seq steps)))]
    [:fn {:error/message "a :none plan carries the :reason nothing a user sees changes"}
@@ -4682,11 +4686,13 @@
 
 (defn- qa-plan-citation
   "What QA plan `plan` plans, as its renderings print it: \"design N\" for a plan citing a design,
-   \"recipe version V\" for a slice's plan citing the recipe version it runs under."
-  [{:keys [design recipe]}]
-  (if recipe
-    (str "recipe version " (:seq recipe))
-    (str "design " (:seq design))))
+   \"batch plan P\" for a slice's plan citing its batch, \"recipe version V\" for one from before
+   claims."
+  [{:keys [design recipe batch]}]
+  (cond
+    batch  (str "batch plan " (:plan batch))
+    recipe (str "recipe version " (:seq recipe))
+    :else  (str "design " (:seq design))))
 
 (def QaPlanAny
   "Every :qa-plan that was writable when it was written: today's, or one from before roles."
@@ -4880,23 +4886,26 @@
 (def DrainRecipeBody
   "What a recipe says, wherever it is carried: the steps every slice follows, the ready gates a
    slice must pass before it may land (tests and reviews among them), the standing orders every
-   slice brief carries verbatim, the template a slice plan fills, and the census counter — a
-   command run in a checkout of the project's main whose output is the reading."
+   slice brief carries verbatim and the template a slice plan fills. The census is the drain's
+   reading — its claim's instances in the fabric's reading of main — so a `:counter` is optional
+   and no longer read; a recipe from before claims carries one."
   [:map {:closed true}
    [:steps           [:vector {:min 1} [:string {:min 1}]]]
    [:ready-gates     [:vector {:min 1} [:string {:min 1}]]]
    [:standing-orders [:vector [:string {:min 1}]]]
    [:plan-template   {:optional true} [:string {:min 1}]]
-   [:counter         [:map {:closed true} [:command [:string {:min 1}]]]]])
+   [:counter         {:optional true} [:map {:closed true} [:command [:string {:min 1}]]]]])
 
 (def DrainBirth
   "A drain's birth: what established the pattern it rolls out — a workstream or a landed commit —
-   and the exit criterion the person will observe before closing it. The kind is the class."
+   and, optionally, a label for its exit. The exit itself is derived — every instance of the
+   drain's claim live or exempt — so a drain from before claims carries its free-text criterion
+   and a new one need not. The kind is the class."
   [:map {:closed true}
    [:format         [:= :drain]]
    [:established-by [:or [:map {:closed true} [:ws-id DrainWsId]]
                          [:map {:closed true} [:commit [:string {:min 7}]]]]]
-   [:exit           [:string {:min 1}]]
+   [:exit           {:optional true} [:string {:min 1}]]
    [:by             [:= :person]]])
 
 (def SliceBirth
@@ -4938,27 +4947,37 @@
    [:by       [:= :person]]])
 
 (def Census
-  "One reading of the drain's counter, taken by nido under the recipe it cites — and, only where
-   the counter reported them, the sites it exempts, each with why. A reading without :exempt (every
-   one taken before counters could report it among them) has said nothing about exemptions, which
-   no reader takes for zero; an empty :exempt reports that none are exempt."
+  "One reading of the drain, taken by nido on main under the recipe it cites: the instances of the
+   drain's generics the fabric's reading binds (`:bound`), those still due (`:due`, their ids;
+   `:remaining` their count), those exempt — due, but disputed by an open rebuttal (D7), each
+   with why — and each generic's statement (`:generics`). A reading from before claims was a
+   counter's: `:groups` and site exemptions, which are read and never written."
   [:map {:closed true}
    [:format    [:= :census]]
    [:recipe    pos-int?]
    [:remaining nat-int?]
-   [:groups    [:vector any?]]
-   [:exempt    {:optional true} [:vector [:map {:closed true}
-                                          [:site [:string {:min 1}]]
-                                          [:why  [:string {:min 1}]]]]]
+   [:bound     {:optional true} nat-int?]
+   [:due       {:optional true} [:vector [:string {:min 1}]]]
+   [:generics  {:optional true} [:map-of [:string {:min 1}] :string]]
+   [:groups    {:optional true} [:vector any?]]
+   [:exempt    {:optional true} [:vector [:or
+                                          [:map {:closed true}
+                                           [:instance [:string {:min 1}]]
+                                           [:why      [:string {:min 1}]]]
+                                          [:map {:closed true}
+                                           [:site [:string {:min 1}]]
+                                           [:why  [:string {:min 1}]]]]]]
    [:by        [:= :nido]]])
 
 (def SlicePlanned
-  "A slice the coordinator wants: its sites, the plans of the slices it rests on, whether it starts
-   on top of their unlanded work or after they land, the census it was planned from, and the plan
-   it replaces when it replaces one."
+  "A slice the coordinator wants: its BATCH — the ids of the due instances it is to make live — the
+   plans of the slices it rests on, whether it starts on top of their unlanded work or after they
+   land, the census it was planned from, and the plan it replaces when it replaces one. A plan from
+   before claims named sites instead, which no reader acts on."
   [:map {:closed true}
    [:format   [:= :slice-planned]]
-   [:sites    [:vector {:min 1} [:string {:min 1}]]]
+   [:instances {:optional true} [:vector {:min 1} [:string {:min 1}]]]
+   [:sites    {:optional true} [:vector {:min 1} [:string {:min 1}]]]
    [:rests-on [:vector pos-int?]]
    [:start    [:enum :on-top :after-landing]]
    [:census   pos-int?]
@@ -4990,11 +5009,13 @@
    [:by     DrainBy]])
 
 (def Misfit
-  "A slice meeting a site its recipe version does not cover."
+  "A slice meeting an instance of its batch its recipe does not establish as it stands. A misfit
+   from before claims named a site."
   [:map {:closed true}
    [:format [:= :misfit]]
    [:slice  DrainWsId]
-   [:site   [:string {:min 1}]]
+   [:instance {:optional true} [:string {:min 1}]]
+   [:site   {:optional true} [:string {:min 1}]]
    [:note   [:string {:min 1}]]
    [:by     [:= :slice]]])
 
@@ -5006,23 +5027,41 @@
    [:closing   [:map {:closed true} [:to [:= :closing]]]]])
 
 (def MisfitAnswered
-  "The coordinator's answer to one misfit: a recipe proposal that would cover its site, the site
-   carved out to the residue, or a question escalated to the person."
+  "The coordinator's answer to one misfit, by D7: the claim changed (`:design-change`, citing the
+   drain's newer :design), an open rebuttal disputing the instance (`:disputed`, naming it), the
+   instance moved off its batch (`:moved`, citing the :moved entry; it stays due), or a question
+   escalated to the person. `:proposed` and `:carved` are answers from before claims, never
+   written."
   [:map {:closed true}
    [:format [:= :misfit-answered]]
    [:misfit pos-int?]
    [:answer [:multi {:dispatch :as}
+             [:design-change [:map {:closed true} [:as [:= :design-change]] [:design pos-int?]]]
+             [:disputed  [:map {:closed true} [:as [:= :disputed]] [:rebuttal [:string {:min 1}]]]]
+             [:moved     [:map {:closed true} [:as [:= :moved]] [:move pos-int?]]]
+             [:escalated [:map {:closed true} [:as [:= :escalated]] [:asks [:string {:min 1}]]]]
              [:proposed  [:map {:closed true} [:as [:= :proposed]] [:proposal pos-int?]]]
-             [:carved    [:map {:closed true} [:as [:= :carved]] [:site [:string {:min 1}]]]]
-             [:escalated [:map {:closed true} [:as [:= :escalated]] [:asks [:string {:min 1}]]]]]]
+             [:carved    [:map {:closed true} [:as [:= :carved]] [:site [:string {:min 1}]]]]]]
    [:by     [:= :coordinator]]])
 
+(def Moved
+  "The coordinator moving one instance between batches: off the plan it cites as `:from` (absent
+   for an instance in no batch), to another plan naming it, to the drain's closing batch, or out of
+   every batch. A move never unbinds: the instance stays due in the drain's reading until it holds."
+  [:map {:closed true}
+   [:format   [:= :moved]]
+   [:instance [:string {:min 1}]]
+   [:from     {:optional true} pos-int?]
+   [:to       [:or [:map {:closed true} [:plan pos-int?]] [:enum :closing :out]]]
+   [:by       [:= :coordinator]]])
+
 (def SliceCleared
-  "The coordinator clearing a ready slice for landing, naming the residue it leaves."
+  "The coordinator clearing a ready slice for landing. A clearance from before claims named the
+   residue it left."
   [:map {:closed true}
    [:format  [:= :slice-cleared]]
    [:slice   DrainWsId]
-   [:residue [:vector [:string {:min 1}]]]
+   [:residue {:optional true} [:vector [:string {:min 1}]]]
    [:by      [:= :coordinator]]])
 
 (def Residue
@@ -5042,11 +5081,12 @@
    [:by          [:= :coordinator]]])
 
 (def ExitObserved
-  "The drain's exit criterion observed against the census it cites, before its close — by the
-   person, or by nido closing a drain the person made autonomous."
+  "The drain's exit observed against the census it cites — reading zero — before its close, by the
+   person, or by nido closing a drain the person made autonomous; carrying the charter's exit label
+   where it has one."
   [:map {:closed true}
    [:format [:= :exit-observed]]
-   [:exit   [:string {:min 1}]]
+   [:exit   {:optional true} [:string {:min 1}]]
    [:census pos-int?]
    [:by     [:enum :person :nido]]])
 
@@ -5164,7 +5204,7 @@
   #{:drain :slice :recipe-proposed :recipe-rejected :recipe :census :slice-planned :slice-withdrawn :slice-started
     :slice-rebased :misfit :misfit-answered :slice-cleared :residue :residue-disposed
     :exit-observed :start-refused :autonomy-granted :autonomy-revoked :landing-granted
-    :claim-approved})
+    :claim-approved :moved})
 
 (def Generation
   "A person opening a new generation of the workstream's design from a :recut.
@@ -5288,6 +5328,7 @@
    :slice-cleared            SliceCleared
    :residue                  Residue
    :residue-disposed         ResidueDisposed
+   :moved                    Moved
    :exit-observed            ExitObserved
    :claim-approved           ClaimApproved
    :start-refused            StartRefused
@@ -7318,23 +7359,25 @@
      :improvement-claim-reserved (str "Claim " (inc (:claim report))
                                       " of plan " (:plan-seq report) " reserved")
      :ship-submitted           "Ship submitted"
-     :drain                    (str "Drain chartered: " (first-line (:exit report)))
+     :drain                    (str "Drain chartered" (when (:exit report) (str ": " (first-line (:exit report)))))
      :slice                    (str "Slice of " (:drain report) " (recipe " (:recipe report) ")")
      :recipe-proposed          (str "Recipe proposed: " (first-line (:reason report)))
      :recipe-rejected          (str "Proposal " (:proposal report) " rejected: " (first-line (:reason report)))
      :recipe                   (str "Recipe approved (proposal " (:proposal report) ")")
      :census                   (str "Census: " (:remaining report) " remaining")
-     :slice-planned            (str "Slice planned: " (str/join ", " (take 3 (:sites report)))
-                                    (when (< 3 (count (:sites report))) ", …"))
+     :slice-planned            (let [xs (or (:instances report) (:sites report))]
+                                 (str "Slice planned: " (str/join ", " (take 3 xs)) (when (< 3 (count xs)) ", …")))
      :slice-withdrawn          (str "Plan " (:plan report) " withdrawn")
      :slice-started            (str "Slice started: " (:ws-id report))
      :slice-rebased            (str "Rebased to recipe " (:recipe report))
-     :misfit                   (str "Misfit: " (first-line (:site report)))
+     :misfit                   (str "Misfit: " (first-line (or (:instance report) (:site report))))
      :misfit-answered          (str "Misfit " (:misfit report) " answered " (name (get-in report [:answer :as])))
      :slice-cleared            (str "Slice cleared: " (:slice report)
                                     (when (seq (:residue report)) (str " (" (count (:residue report)) " residue)")))
      :residue                  (str "Residue: " (first-line (:site report)))
      :residue-disposed         (str "Residue " (:residue report) " → " (name (get-in report [:disposition :to])))
+     :moved                    (str "Moved " (:instance report) (when (:from report) (str " off plan " (:from report)))
+                                    " → " (let [t (:to report)] (if (map? t) (str "plan " (:plan t)) (name t))))
      :exit-observed            (str "Exit observed at census " (:census report))
      :claim-approved           (str "Claim approved: design " (:design report)
                                     (if (:commit report) (str ", landed as " (subs (:commit report) 0 8)) ", folded into the held design"))

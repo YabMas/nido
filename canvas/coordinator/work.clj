@@ -508,8 +508,8 @@
     "One drain as its page shows it: view-drains' value with what runs on the drain and on each of its slices, composed from view-activity's reading of each row as the board composes it; nil when it is no drain."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe :map]]})
   (Operation drain-census!
-    "The person's take of a drain's census now: source-drain's take-census! started off the request, at most one at a time per drain in this process. Answers whether it started, or that one is already running."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] :map]})
+    "The person's take of a drain's census now: source-drain's take-census! through `read` — the drain's reading on main, which the caller supplies — started off the request, at most one at a time per drain in this process. Answers whether it started, or that one is already running."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:read fn?]] :map]})
   (Operation start-drain!
     "The person's start of a drain from the drains page — the exit criterion and the workstream or
      landed commit that established the pattern — through lane-drain's start, answering the new

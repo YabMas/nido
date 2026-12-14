@@ -43,15 +43,15 @@
   {:evidence "round" :owner record-drain :reads [record-drain] :kind "guarantee" :source "judged"})
 
 (Claim census-measured-by-nido
-  "source-drain runs the current recipe's counter against the project's main and appends its reading, {:remaining n :groups [...]}, as a :census citing that recipe's seq; a run that fails (:counter-failed, :unreadable or :invalid) appends no :census, and source-drain fires that failure instead, naming the drain and its cause. A drain's progress is its newest :census."
-  {:evidence "round" :owner source-drain :reads [canvas.coordinator.source.drain/run-counter canvas.coordinator.source.drain/take-census!] :kind "guarantee" :source "judged"})
+  "source-drain reads the drain on the project's main through the reader it is registered with — the fabric's reading with the drain's approved claim over it, as census-of — and appends it as a :census citing the current recipe's seq; a reading that fails (:no-claim or :reading-failed) appends no :census, and source-drain fires that failure instead, naming the drain and its cause. A drain's progress is its newest :census; no recipe's counter is run."
+  {:evidence "round" :owner canvas.coordinator.source.drain/take-census! :reads [canvas.coordinator.source.drain/take-census!] :kind "guarantee" :source "judged"})
 
 (Claim drain-kinds-appended-only-stamped
   "Every entry kind record-drain owns is appended only through record-drain's typed appends, stamped by the verb that writes it, and the ledger's other appends refuse one as they refuse a stamped kind. The slice-start gate, the brakes and the closure read these entries, so no turn writes one on its own word."
   {:evidence "round" :owner record-drain :reads [record-drain] :kind "guarantee" :source "judged"})
 
 (Claim coordinator-plans-each-slice
-  "The coordinator plans the roll-out continuously, never once up front: each slice it wants is a :slice-planned on the drain naming its sites, the slices it rests on and the census it was planned from, and it may withdraw or replace any plan no start has consumed. lane-drain accepts a plan only from the drain's coordinator and against the newest census of the current recipe, and starts a slice only from an unconsumed plan."
+  "The coordinator plans the roll-out continuously, never once up front: each slice it wants is a :slice-planned on the drain naming its batch — due instances of the drain's claim, as that census reads them — the slices it rests on and the census it was planned from, and it may withdraw or replace any plan no start has consumed. lane-drain accepts a plan only from the drain's coordinator and against the newest census of the current recipe, and starts a slice only from an unconsumed plan."
   {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/plan! canvas.coordinator.lane.drain/withdraw!] :kind "guarantee" :source "judged"})
 
 (Claim recipe-chosen-by-class
@@ -59,7 +59,7 @@
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline] :kind "guarantee" :source "judged"})
 
 (Claim drain-closes-on-observed-exit
-  "A drain is closed done only through close!, by the person — which the drain page offers — or by advance! on a drain that is autonomous. close! refuses unless the drain's newest census reads zero remaining and every residue item is covered by a landed slice, and otherwise appends an :exit-observed naming who closed it, the charter's exit criterion and that census's seq, then the drain's close; advance! closes an autonomous drain on the first pass on which both hold."
+  "A drain is closed done only through close!, by the person — which the drain page offers — or by advance! on a drain that is autonomous. close! refuses unless the drain's newest census reads zero remaining — every instance of its claim live on main, or exempt — and otherwise appends an :exit-observed naming who closed it and that census's seq (and the charter's exit label, where it has one), then the drain's close; advance! closes an autonomous drain on the first pass on which it holds."
   {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/close! advance!] :kind "guarantee" :source "judged"})
 
 (Claim overview-bands-derived-from-origin-and-position
@@ -78,6 +78,14 @@
   "A slice whose plan names slices it rests on is started on top of their unlanded work, or after they land, as its plan says, and is never landed before every slice it rests on has landed."
   {:evidence "round" :owner lane-drain :reads [lane-drain] :kind "guarantee" :source "judged"})
 
-(Claim residue-is-disposed
-  "A drain's residue is a set of :residue items on its ledger: the sites misfits carve out and the residue each :slice-cleared names. lane-drain appends each :residue item only together with its first :residue-disposed, the coordinator's disposition of it, in the one checked append that records the :slice-cleared or carved :misfit-answered leaving it: either a follow-up citing the :slice-planned that covers it or the closing residue slice. The coordinator may dispose of it again, through dispose!, until a plan covers it."
-  {:evidence "round" :owner lane-drain :reads [canvas.coordinator.lane.drain/clear! canvas.coordinator.lane.drain/answer-misfit! canvas.coordinator.lane.drain/dispose!] :kind "guarantee" :source "judged"})
+(Claim residue-is-derived
+  "A drain's residue is derived, never recorded: unbatched answers the due instances of its newest census no started batch holds, a batch whose slice closed without landing holding none."
+  {:evidence "round" :owner canvas.coordinator.record.drain/unbatched :reads [canvas.coordinator.record.drain/unbatched] :kind "guarantee" :source "judged"})
+
+(Claim a-move-never-unbinds
+  "What the coordinator records of an instance is a move — off a batch whose plan holds it, to another plan naming it, to the closing batch or out of every batch — and move-instance! writes nothing that takes the instance out of the drain's reading: it stays due until it holds."
+  {:evidence "round" :owner canvas.coordinator.record.drain/move-instance! :reads [canvas.coordinator.record.drain/move-instance!] :kind "guarantee" :source "judged"})
+
+(Claim a-misfit-is-answered-by-d7
+  "A misfit names an instance of the slice's batch, and the coordinator answers it as the claim changed (citing the drain's newer :design), disputed by an open rebuttal, moved off the batch (citing the :moved naming that instance), or escalated; answer-misfit! refuses a :design that is no :design entry of the drain and a :move that is no :moved naming the misfit's instance."
+  {:evidence "round" :owner canvas.coordinator.record.drain/answer-misfit! :reads [canvas.coordinator.record.drain/answer-misfit!] :kind "guarantee" :source "judged"})

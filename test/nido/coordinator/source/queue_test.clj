@@ -222,7 +222,8 @@
   ;; [event-parsed-once], [dispatch-at-least-once]: a broadcast the previous revision queued never
   ;; passed deliver!. Read back, its payload is the variant its source's Event union now gives the
   ;; same change, so the consumers — which read :kind and never coerce — can dispatch it.
-  (run! #(%) [drain-source/register! notion-source/register!
+  (drain-source/register! {:read (fn [_ _] {:failed :reading-failed})})
+  (run! #(%) [notion-source/register!
               slack-source/register! slack-events-source/register! start-failures-source/register!])
   (let [tmp (fs/create-temp-dir)]
     (try

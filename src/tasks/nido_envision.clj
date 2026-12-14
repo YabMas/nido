@@ -19,6 +19,7 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [nido.coordinator.record.activity :as activity]
+            [nido.coordinator.record.drain :as drain]
             [nido.coordinator.record.fabric :as rf]
             [nido.coordinator.record.records :as records]
             [nido.core.client :as client]
@@ -26,7 +27,6 @@
             [nido.platform.core :as pcore]
             [nido.review.implementation :as impl]
             [nido.review.launch :as launch]
-            [nido.review.slice :as slice]
             [tasks.nido-design :as nido-design]
             [nido.coordinator.record.standing :as standing]
             [nido.coordinator.record.workstream :as ws]
@@ -238,10 +238,22 @@
 
 ;; ── implementation review ────────────────────────────────────────────────────
 
+(defn- slice-batch
+  "The batch a drain slice's review holds it to — `{:plan p :instances [...]}`, the plan it was
+   started from as it holds it now (`drain/batch-held`) — or nil for a workstream that is no slice,
+   or one whose drain or plan cannot be read."
+  [project ws-id]
+  (let [w (try (ws/read-ws project ws-id) (catch Exception _ nil))]
+    (when (and w (drain/slice? w))
+      (let [d    (some->> (drain/drain-of w) (ws/read-ws project))
+            n    (:plan (drain/slice-birth w))
+            plan (when d (first (filter #(= n (:seq %)) (drain/plans d))))]
+        (when plan {:plan n :instances (drain/batch-held d plan)})))))
+
 (defn- review-entry
   "The :review entry a finished review `r` writes, citing the design it was judged under — or, for
-   a drain slice, the recipe version it applies."
-  [r run-id design recipe]
+   a drain slice, the batch it held the slice to: its plan and the instances it held then."
+  [r run-id design batch]
   (cond-> {:format      :fabric-review
            :status      (:status r)
            :base        (str (get-in r [:change :base]))
@@ -255,13 +267,12 @@
            :person      (vec (:person r))
            :judged      (long (:judged r 0))
            :dropped     (long (:dropped r 0))}
-    (seq (:checks r))          (assoc :checks (mapv #(select-keys % [:id :holds? :reason]) (:checks r)))
     (seq (:pre-existing r))    (assoc :pre-existing (count (:pre-existing r))
                                       :pre-existing-at (impl/pre-existing-path (:project r) run-id))
     (:error r)                 (assoc :error (str (:error r)))
     (:fukan r)                 (assoc :fukan (:fukan r))
-    recipe                     (assoc :recipe {:seq recipe})
-    (and (not recipe) design)  (assoc :design {:seq (:seq design)})))
+    batch                      (assoc :batch batch)
+    (and (not batch) design)   (assoc :design {:seq (:seq design)})))
 
 (def ^:private owed-line
   {:disputed    "the fixer disputes it: amend the design, or say why the code is wrong"
@@ -270,7 +281,8 @@
    :waiting     "it waits on a premise that is not met"
    :unaccounted "declare it in the design, or make it private"
    :unresolved  "the design names code nothing answers to: write it, or take the name out of the design"
-   :gap         "the design is missing this claim: add it, then review again"})
+   :gap         "the design is missing this claim: add it, then review again"
+   :stale       "the reading no longer produces this instance: its element was renamed or removed, or stopped matching — the drain's coordinator moves it off the batch"})
 
 (defn- print-review! [r]
   (println (str "implementation review: " (name (:status r)) " after " (:rounds r) " reading(s) — "
@@ -429,9 +441,8 @@
                                (fail! 2 "review: this directory belongs to no project nido knows"))
         ws-id   (ws-of worktree)
         design  (when ws-id (standing/governing-design project ws-id))
-        ;; a drain slice is reviewed against its recipe too, until drains are claims (`slice`)
-        sl      (when ws-id (slice/checks project ws-id))
-        recipe  (get-in sl [:yardstick :recipe :seq])
+        ;; a drain slice is held to exactly its batch's instances: they must hold at its tip
+        batch   (when ws-id (slice-batch project ws-id))
         run-id  (str "fabric-review-" (System/currentTimeMillis))
         dir     (str (fs/path (rf/project-fabric-dir project) "review" run-id))
         chg     (impl/change (str worktree))
@@ -443,7 +454,7 @@
                   (or (nil? ws-id)
                       (try
                         (let [res (ws/append-entry-holding-claim! project ws-id run-id {:kind :review}
-                                                                  (pr-str (review-entry r run-id design recipe)))]
+                                                                  (pr-str (review-entry r run-id design batch)))]
                           (if (:refused res)
                             (do (println (str "review: the :review entry was refused — " (pr-str res))) false)
                             true))
@@ -453,7 +464,7 @@
         held    (under-claim project ws-id run-id {:base (:base chg)}
                   (fn [progress]
                     (let [r (impl/review! {:project project :ws-id ws-id :worktree (str worktree) :design design
-                                           :run run-id :dir dir :check (:check sl) :budget budget :progress progress
+                                           :run run-id :dir dir :must-hold (:instances batch) :budget budget :progress progress
                                            :reviewer (launch/reviewer-for reviewer (:reviewer (nido-project/get-project (name project))))
                                            :fixer-model fixer-model
                                            :max-rounds (some-> max-rounds long)

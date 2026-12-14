@@ -12,7 +12,7 @@
             [canvas.coordinator.record.drain :refer [drain-position drain-standing misfits proposals recipes record-census! reject-proposal! slice-position]]
             [canvas.coordinator.record.workstream :refer [slice-unlandable]]
             [canvas.coordinator.report :refer [coordinator-report]]
-            [canvas.coordinator.source.drain :refer [source-drain Reading last-poll next-start read-counter take-census!]]
+            [canvas.coordinator.source.drain :refer [source-drain Reading last-poll next-start take-census!]]
             [canvas.coordinator.view.activity :refer [of]]
             [canvas.coordinator.view.drains :refer [view-drains]]
             [canvas.coordinator.work :refer [coordinator-work drain drain-act! drain-census! drains]]
@@ -56,7 +56,7 @@
   {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain canvas.coordinator.view.drains/Need] :kind "guarantee" :source "judged"})
 
 (Claim needs-you-carries-each-decision-cards
-  "The Overview shows a Needs you section only while :needs holds an item, one card per item with what deciding it needs beside its buttons: an escalation's question and options, answered on the workstream that raised it; a proposal's reason, a count of lines added and removed per recipe field, its full diff behind a control, Approve and Reject with a reason; a slice's checks, its sites, the PR its ledger records or the words \"no PR recorded\" when it records none, and the residue its clearance leaves, with Land; the census at zero and the uncovered residue, with Close; the lapsed and current versions, with Run autonomously and Stay supervised."
+  "The Overview shows a Needs you section only while :needs holds an item, one card per item with what deciding it needs beside its buttons: an escalation's question and options, answered on the workstream that raised it; a proposal's reason, a count of lines added and removed per recipe field, its full diff behind a control, Approve and Reject with a reason; a slice's checks, its batch, the PR its ledger records or the words \"no PR recorded\" when it records none, and the instances moved off its batch, with Land; the census at zero, with Close; the lapsed and current claims, with Run autonomously and Stay supervised."
   {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim land-shown-beside-its-checks
@@ -76,11 +76,11 @@
   {:evidence "round" :owner ui-views :reads [drain-fragment drains-fragment] :kind "guarantee" :source "judged"})
 
 (Claim progress-measured-from-the-version-start
-  "A drain's start is its first census reading under its current recipe. Its progress is: remaining (the newest reading), drained = max(0, start − remaining), rise = max(0, remaining − start), in flight = the newest reading's counts for the sites of its slices in flight ([slice-column-follows-its-position]), untouched = max(0, remaining − covered), where covered sums the newest reading's count of every site a slice in flight or an open plan names, each such site once; with the change since the previous reading and since the start; and exempt, the number of sites the newest reading's exempt list names, or :not-reported when that reading carries no list. A closed slice adds to none of these figures."
+  "A drain's start is its first census reading under its current recipe. Its progress is: remaining (the newest reading), drained = max(0, start − remaining), rise = max(0, remaining − start), in flight = the due instances the batches of its slices in flight hold ([slice-column-follows-its-position]), untouched = max(0, remaining − covered), where covered counts every due instance a slice in flight or an open plan holds, each once; with the change since the previous reading and since the start; and exempt, the number of instances the newest reading reads exempt. A closed slice adds to none of these figures."
   {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim progress-measured-from-the-version-start-shown
-  "The page words an exempt figure of :not-reported \"exemptions not reported\" and never shows it as zero; the index's meter is drained over start, and a drain with no reading under its recipe shows none."
+  "The index's meter is drained over start, and a drain with no reading under its recipe shows none."
   {:evidence "round" :owner ui-views :reads [drain-fragment drains-fragment] :kind "guarantee" :source "judged"})
 
 (Claim burndown-drawn-by-the-chart-control
@@ -120,11 +120,11 @@
   {:evidence "round" :owner ui-views :reads [drain-page drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim coverage-sites-by-area
-  "view-drains' :sites holds every site the drain knows — the newest reading's groups, the sites of its exempt list, every plan's sites and every residue item's site — each once, with its count in the newest reading (zero when absent), its area (the first two dot-separated segments of its name, for display only), and one status, the first that holds of: exempt (the newest reading's exempt list names it; it carries that entry's why), residue (an item names it and no landed slice covers it), in a slice (a slice in flight plans it), landed (a landed slice planned it), planned (an open plan names it), untouched — so an exempt site is exempt with its why even where an older plan, slice or residue item names it; a closed slice covers no site. Its :tally counts the sites by status, each once, so total = draining (planned + in a slice) + done (landed) + residue + exempt + untouched; while the newest reading carries no exempt list no site is exempt and the exempt tally is not reported, never zero."
+  "view-drains' :instances holds every instance the drain knows — the newest reading's due and exempt instances and every plan's — each once, with its generic and element, and one status, the first that holds of: exempt (an open rebuttal disputes it; it carries why), live (the newest reading no longer reads it due), in a slice (a slice in flight holds it), planned (an open plan's batch names it), unbatched — residue, wherever a move sent it; a closed slice holds no instance. Its :tally counts the instances by status, each once, with the total."
   {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim coverage-sites-by-area-on-page
-  "Coverage groups sites by area, each area folded to its counts by status, opening to its sites coloured by status, residue and exempt in marks of their own; it filters by status and by text, and a selected site shows the plan, slice or residue item that covers it, and an exempt site its why; an exempt site's older plan, slice or residue item still shows on its slice and in the misfits-and-residue table, with no marker of them on its Coverage cell, and while the newest reading carries no exempt list Coverage says \"exemptions not reported\" where the exempt tally would stand — never an exempt figure of zero."
+  "Coverage groups instances by generic, each folded to its counts by status, opening to its instances coloured by status, residue and exempt in marks of their own; it filters by status and by text, and a selected instance shows its element, the batches and slices that hold it, where a move sent it, and an exempt instance its why."
   {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim recipe-as-a-document-with-history
@@ -136,7 +136,7 @@
   {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim misfits-and-residue-one-table
-  "The Overview lists every misfit record-drain's misfits gives, open or answered, and every residue item in one table: the site, the slice that raised or left it, its note, its disposition or answer, and whether it is open."
+  "The Overview lists every misfit record-drain's misfits gives, open or answered, and every unbatched instance in one table: the instance, the slice that raised the misfit, its note, its answer or where a move sent the instance, and whether it is open."
   {:evidence "round" :owner drain-fragment :reads [drain-fragment] :kind "guarantee" :source "judged"})
 
 (Claim drain-header-says-purpose-and-standing
@@ -152,27 +152,24 @@
   {:evidence "round" :owner ui-components-control :reads [canvas.ui.surface/tabs canvas.ui.surface/stat canvas.ui.surface/steps canvas.ui.surface/chart] :kind "guarantee" :source "judged"})
 
 (Claim new-controls-and-marks-are-house-components-state-words
-  "ui-components-state says a drain's phase steps — the words of Chartered, Recipe approved, Draining, Exhausted and Closed, each done, current or ahead, as drain-phase-steps hands them to the steps control — a site's status — exempt and residue each in a mark and word of its own — a slice's board column — :closed among them, worded “closed” in a muted mark — and the next move's owner."
+  "ui-components-state says a drain's phase steps — the words of Claim, Chartered, Recipe approved, Draining, Exhausted and Closed, each done, current or ahead, as drain-phase-steps hands them to the steps control — an instance's status — exempt and residue each in a mark and word of its own — a slice's board column — :closed among them, worded “closed” in a muted mark — and the next move's owner."
   {:evidence "round" :owner ui-components-state :reads [drain-phase-steps canvas.ui.surface/site-state-tag canvas.ui.surface/slice-state-tag canvas.ui.surface/owner-tag] :kind "guarantee" :source "judged"})
 
 (Claim new-controls-and-marks-are-house-components-pages
-  "The Structure slice's tab strip is drawn with ui-components-control's tabs, and the drain pages say phase steps, site status, slice column and the next move's owner only through ui-components-state."
+  "The Structure slice's tab strip is drawn with ui-components-control's tabs, and the drain pages say phase steps, instance status, slice column and the next move's owner only through ui-components-state."
   {:evidence "round" :owner ui-views :reads [structure-page drain-page drain-fragment] :kind "guarantee" :source "judged"})
 
-(Claim screenshots-show-the-live-surface
-  "Before the change lands, screenshots taken against the live dashboard show /structure/drains and each of the Overview, Coverage, Recipe and Activity tabs of brian's drain ws-20261126-815f7b, and one tab again after a 5-second refresh still on that tab; the index row, the progress figures and Coverage each show the drain's exemptions as its newest reading has them — exempt sites with their why, or \"exemptions not reported\"."
-  {:evidence "round" :owner ui-views :reads [drains-page drain-page] :kind "guarantee" :source "judged"})
 
-(Claim counter-reports-its-exemptions
-  "read-counter reads a counter's output as a Reading: :remaining and :groups as before, and an optional :exempt, a vector of {:site s :why w} with both non-empty strings, each site named once and none of them counted in :groups — a site is either in the counter's scope or exempt from it. Output whose :exempt is not that is :invalid, like any other malformed reading. A reading whose output has no :exempt carries none, and an empty :exempt is kept as reporting no exempt site. take-census! compares a fresh reading with the newest on :remaining, :groups and :exempt, whether present included."
-  {:evidence "round" :owner source-drain :reads [read-counter Reading take-census!] :kind "guarantee" :source "judged"})
+(Claim census-exempts-the-disputed
+  "census-of reads an instance as exempt exactly when it is due, or unread, and an open rebuttal disputes it — each with why, naming the rebuttals — and never counts it among :due or :remaining; an instance due otherwise is :due. take-census! compares a fresh reading with the newest on :bound, :remaining, :due and :exempt."
+  {:evidence "round" :owner canvas.coordinator.record.drain/census-of :reads [canvas.coordinator.record.drain/census-of] :kind "guarantee" :source "judged"})
 
 (Claim census-keeps-the-exempt-list
-  "A :census entry may carry :exempt in the Reading's shape, and record-census! writes it exactly when the reading carries one; an entry without it — every reading taken before this change among them — reads back without it and is never given one."
+  "A :census entry carries the reading's :exempt — the instances an open rebuttal disputes, each with why — and record-census! writes it with every reading; an entry from before claims carries a counter's site exemptions, or none, and is read as it was written."
   {:evidence "round" :owner canvas.coordinator.record.drain/record-drain :reads [record-census! canvas.coordinator.record.drain/censuses] :kind "guarantee" :source "judged"})
 
 (Claim census-keeps-the-exempt-list-in-readings
-  "view-drains' :readings carry each reading's exempt count, or nil for one with no list."
+  "view-drains' :readings carry each reading's exempt count, or nil for a counter's reading from before claims that carried no list."
   {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim census-keeps-the-exempt-list-in-readings-perspectives-word-not-reported
@@ -180,13 +177,10 @@
   {:evidence "round" :owner view-drains :reads [canvas.coordinator.view.drains/drain view-drains] :kind "guarantee" :source "judged"})
 
 (Claim exemption-apart-from-residue
-  "view-drains reads an exemption — the counter's scope rule, the site is not in scope — only off the newest reading's exempt list, and a residue item — the coordinator's call on a site that was in scope — only off the drain's residue records; neither is derived from the other, so an exempt site is no residue item and a residue item never makes a site exempt."
+  "view-drains reads an exemption — an instance an open rebuttal disputes — only off the newest reading's exempt list, and residue — a due instance no started batch holds — only off the drain's batches and the reading's due instances; neither is derived from the other, so an exempt instance is never residue."
   {:evidence "round" :owner canvas.coordinator.view.drains/drain :reads [canvas.coordinator.view.drains/drain] :kind "guarantee" :source "judged"})
 
 (Claim exemption-apart-from-residue-labelled
   "The drain page labels exemptions and residue items apart wherever it shows them."
   {:evidence "round" :owner ui-views :reads [drain-fragment ui-views] :kind "guarantee" :source "judged"})
 
-(Claim brians-counter-proposed-with-exemptions
-  "brian's drain ws-20261126-815f7b is offered a recipe proposal whose counter prints a reading read-counter keeps with an :exempt list: each namespace its exemption takes wholly out of scope, with why; a namespace its current exempt set names that another of its rules still counts stays counted and is not listed. Approving it remains the person's act."
-  {:evidence "round" :owner source-drain :reads [read-counter source-drain] :kind "guarantee" :source "judged"})

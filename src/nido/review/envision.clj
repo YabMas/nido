@@ -55,10 +55,12 @@
             [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]
+            [nido.coordinator.record.drain :as drain]
             [nido.coordinator.record.fabric :as rf]
             [nido.coordinator.record.workstream :as ws]
             [nido.design.check :as design]
             [nido.platform.jj :as jj]
+            [nido.platform.project :as project]
             [nido.review.launch :as launch]))
 
 ;; ── identities ───────────────────────────────────────────────────────────────
@@ -470,6 +472,27 @@
                       :own (own-claims base reading)
                       :main-unaccounted (vec (sort (remove mine (filter in-scope? (get-in reading [:flags :unaccounted])))))
                       :own-unresolved (unresolved-of-change base reading)))))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
+  read-drain
+  "Drain `w`'s census, read on main: the fabric's reading of the project's main checkout with the
+   drain's approved claim — its :design and the intent it cites — over it, as record-drain's
+   `census-of` over the holders the claim establishes. {:failed :no-claim} while the drain's claim
+   is not approved; {:failed :reading-failed :detail why} when the reading did not complete. What
+   the :drain source and a person's take of the census read."
+  [project w]
+  (let [d (drain/claim-design w)]
+    (if-not d
+      {:failed :no-claim :detail (str (:id w) "'s claim is not approved")}
+      (try
+        (let [main    (get-in (project/list-projects) [(name project) :directory])
+              intent  (some->> (get-in d [:intent :seq]) (ws/entry-at-seq project (:id w)))
+              reading (read! project (:id w) (str main) intent d)]
+          (if (= :read (:status reading))
+            (drain/census-of reading (drain/claim-holders w))
+            {:failed :reading-failed :detail (str (:error reading))}))
+        (catch Exception e
+          {:failed :reading-failed :detail (or (ex-message e) (str (class e)))})))))
 
 ;; ── affirm: what the design already covers ───────────────────────────────────
 

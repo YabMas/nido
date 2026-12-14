@@ -16,6 +16,10 @@
    [nido.platform.core :as core]
    [nido.test.reviews :as reviews]))
 
+(def ^:private due-all
+  "Every instance these tests plan, read due by their census."
+  ["g@a" "g@a.x" "g@a.y" "g@b" "g@c.r" "g@gen.q" "g@quiz"])
+
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
     (try (with-redefs [core/nido-root (constantly (str tmp))
@@ -42,22 +46,24 @@
 (defn- given-up! [s]
   (ws/append-entry! p s {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "given up"})))
 
-(defn- drain-with [groups & [exempt]]
+(defn- drain-with
+  "A drain whose first census reads the instances `due` due — `g@<name>` each — and `exempt`."
+  [due & [exempt]]
   (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"}))
         v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe}))
-        c (drain/record-census! p d (cond-> {:recipe v :remaining (reduce + (map :n groups)) :groups groups}
-                                      exempt (assoc :exempt exempt)))]
+        c (drain/record-census! p d {:recipe v :remaining (count due) :due (mapv #(str "g@" %) due)
+                                     :exempt (vec exempt)})]
     {:d d :v v :c c}))
 
-(defn- slice! [d c sites]
-  (drain/start-slice! p d (drain/plan-slice! p d {:sites sites :rests-on [] :census c}) :nido))
+(defn- slice! [d c names]
+  (drain/start-slice! p d (drain/plan-slice! p d {:instances (mapv #(str "g@" %) names) :rests-on [] :census c}) :nido))
 
 (defn- col [r s] (:column (first (filter #(= s (:ws-id %)) (:slices r)))))
 
 (deftest each-slice-sits-in-the-column-its-position-gives
   (with-tmp
     (fn []
-      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 2} {:group "a.y" :n 2} {:group "b.z" :n 1}])
+      (let [{:keys [d c]} (drain-with ["a.x" "a.y" "b.z"])
             s1 (slice! d c ["a.x"])
             s2 (slice! d c ["a.y"])
             s3 (slice! d c ["b.z"])]
@@ -66,7 +72,7 @@
         (is (= :in-review (col (view/drain p d) s1)) "implemented is in review, never building or started")
         (passed! s1)
         (is (= :ready-to-clear (col (view/drain p d) s1)))
-        (drain/clear-slice! p d s1 [])
+        (drain/clear-slice! p d s1)
         (is (= :awaiting-land (col (view/drain p d) s1)))
         (testing "a landing granted on its unit is :landing while under way"
           (units/open-unit! p s1 "land-me")
@@ -82,80 +88,86 @@
         (given-up! s3)
         (let [r (view/drain p d)]
           (is (= :closed (col r s3)) "a slice closed without landing is closed")
-          (is (= :untouched (:status (first (filter #(= "b.z" (:site %)) (:sites r)))))
-              "a closed slice covers no site")
-          (is (= 2 (get-in r [:progress :in-flight])) "in flight counts a.x (s1 landing), never the closed slice's b.z")
+          (is (= :unbatched (:status (first (filter #(= "g@b.z" (:instance %)) (:instances r)))))
+              "a closed slice holds no instance")
+          (is (= 1 (get-in r [:progress :in-flight])) "in flight counts a.x (s1 landing), never the closed slice's b.z")
           (is (not-any? #(= s3 (:ws-id %)) (get-in r [:next :slices]))))))))
 
 (deftest progress-is-measured-from-the-first-reading-under-the-recipe
   (with-tmp
     (fn []
-      (let [{:keys [d v c]} (drain-with [{:group "a.x" :n 3} {:group "a.y" :n 2} {:group "a.z" :n 1}])
+      (let [{:keys [d v c]} (drain-with ["a.x" "a.y" "a.z"])
             _  (slice! d c ["a.x"])
-            _  (drain/plan-slice! p d {:sites ["a.x" "a.y"] :rests-on [] :census c})]
+            _  (drain/plan-slice! p d {:instances ["g@a.x" "g@a.y"] :rests-on [] :census c})]
         (let [pr (:progress (view/drain p d))]
-          (is (= {:remaining 6 :start 6 :drained 0 :rise 0 :in-flight 3 :untouched 1
-                  :exempt :not-reported :since-previous nil :since-start 0 :rose? false}
+          (is (= {:remaining 3 :start 3 :drained 0 :rise 0 :in-flight 1 :untouched 1
+                  :exempt 0 :since-previous nil :since-start 0 :rose? false}
                  pr)
-              "untouched counts a.x once, though a slice and a plan both name it"))
-        (drain/record-census! p d {:recipe v :remaining 8 :groups [{:group "a.x" :n 5} {:group "a.y" :n 2} {:group "a.z" :n 1}]
-                                   :exempt []})
+              "untouched counts a.x once, though a slice and a plan both hold it"))
+        (drain/record-census! p d {:recipe v :remaining 4 :due ["g@a.x" "g@a.y" "g@a.z" "g@a.w"]
+                                   :exempt [{:instance "g@q" :why "disputed by an open rebuttal: r"}]})
         (let [r (view/drain p d)]
           (is (= 0 (get-in r [:progress :drained])) "never negative")
-          (is (= 2 (get-in r [:progress :rise])))
-          (is (true? (get-in r [:progress :rose?])))
-          (is (= 0 (get-in r [:progress :exempt])) "an empty list reports zero exempt")
-          (is (= [nil 0] (map :exempt (:readings r))) "a reading with no list counts as not reported"))))))
+          (is (= 1 (get-in r [:progress :rise])))
+          (is (true? (get-in r [:progress :rose?])) "a new match rises the count")
+          (is (= 1 (get-in r [:progress :exempt])))
+          (is (= [0 1] (map :exempt (:readings r)))))))))
 
-(deftest every-site-once-with-the-first-status-that-holds
+(deftest every-instance-once-with-the-first-status-that-holds
+  ;; [coverage-sites-by-area] [exemption-apart-from-residue]
   (with-tmp
     (fn []
-      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 1} {:group "a.y" :n 1} {:group "b.w" :n 1}]
-                                      [{:site "gen.q" :why "generated code"}])
+      (let [{:keys [d c]} (drain-with ["a.x" "a.y" "b.w" "c.r"]
+                                      [{:instance "g@gen.q" :why "disputed by an open rebuttal: r"}])
             s  (slice! d c ["a.x"])
-            _  (drain/plan-slice! p d {:sites ["a.y" "gen.q"] :rests-on [] :census c})
-            _  (drain/clear-slice! p d s [{:site "c.r" :disposition {:to :closing}}])
+            pl (drain/plan-slice! p d {:instances ["g@a.y" "g@c.r"] :rests-on [] :census c})
+            _  (drain/move-instance! p d {:instance "g@c.r" :from pl :to :out})
             r  (view/drain p d)
-            by (into {} (map (juxt :site identity)) (:sites r))]
-        (is (= 5 (count (:sites r))) "each site once")
-        (is (= :exempt (:status (by "gen.q"))) "exempt wins over the plan that names it")
-        (is (= "generated code" (:why (by "gen.q"))))
-        (is (= :residue (:status (by "c.r"))))
-        (is (= :in-slice (:status (by "a.x"))))
-        (is (= :planned (:status (by "a.y"))))
-        (is (= :untouched (:status (by "b.w"))))
-        (is (= "a.x" (:area (by "a.x"))))
+            by (into {} (map (juxt :instance identity)) (:instances r))]
+        (is (= 5 (count (:instances r))) "each instance once")
+        (is (= :exempt (:status (by "g@gen.q"))))
+        (is (= "disputed by an open rebuttal: r" (:why (by "g@gen.q"))))
+        (is (= :in-slice (:status (by "g@a.x"))))
+        (is (= :planned (:status (by "g@a.y"))))
+        (is (= :unbatched (:status (by "g@b.w"))) "residue: due, in no batch")
+        (is (= :unbatched (:status (by "g@c.r"))) "moved out of every batch: still due")
+        (is (= :out (:moved (by "g@c.r"))))
+        (is (= ["g" "a.x"] ((juxt :generic :element) (by "g@a.x"))))
+        (is (= #{"g@a.y" "g@b.w" "g@c.r"} (set (map :instance (:residue r))))
+            "residue is every due instance no STARTED batch holds — an open plan's among them")
+        (is (= ["g@c.r"] (:moved-out r)))
         (let [t (:tally r)]
-          (is (= (:total t) (+ (:planned t) (:in-slice t) (:landed t) (:residue t) (:exempt t) (:untouched t)))))))))
+          (is (= (:total t) (+ (:planned t) (:in-slice t) (:live t) (:unbatched t) (:exempt t)))))))))
 
-(deftest no-exempt-figure-without-an-exempt-list
+(deftest moved-out-instances-name-why-the-drain-has-not-exited
+  ;; S6: the next move names the instances moved out of every batch that are still due
   (with-tmp
     (fn []
-      (let [{:keys [d]} (drain-with [{:group "a.x" :n 1}])
-            r (view/drain p d)]
-        (is (= :not-reported (get-in r [:tally :exempt])))
-        (is (= :not-reported (get-in r [:progress :exempt])))
-        (is (= [nil] (map :exempt (:readings r))))))))
+      (let [{:keys [d c]} (drain-with ["a.x"])]
+        (drain/move-instance! p d {:instance "g@a.x" :to :out})
+        (let [n (:next (view/drain p d))]
+          (is (= :coordinator (:owner n)))
+          (is (re-find #"moved out of every batch and still due: g@a.x" (:why n))))))))
 
 (deftest needs-carries-each-decision-and-the-next-move-follows
   (with-tmp
     (fn []
-      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 1} {:group "a.y" :n 1}])]
+      (let [{:keys [d c]} (drain-with ["a.x" "a.y"])]
         (is (= :coordinator (get-in (view/drain p d) [:next :owner])) "no plan: the coordinator plans")
-        (drain/plan-slice! p d {:sites ["a.y"] :rests-on [] :census c})
+        (drain/plan-slice! p d {:instances ["g@a.y"] :rests-on [] :census c})
         (is (= :nido (get-in (view/drain p d) [:next :owner])) "a plan it would start: nido starts it")
         (let [s    (slice! d c ["a.x"])
               r    (view/drain p d)]
           (is (= :slice (get-in r [:next :owner])))
           (is (= [s] (map :ws-id (get-in r [:next :slices]))))
           (testing "a cleared slice whose review has not passed gets no Land card"
-            (drain/clear-slice! p d s [])
+            (drain/clear-slice! p d s)
             (is (empty? (:needs (view/drain p d)))))
           (passed! s)
           (let [r    (view/drain p d)
                 land (first (:needs r))]
             (is (= :land (:kind land)))
-            (is (= ["a.x"] (:sites land)))
+            (is (= ["g@a.x"] (:instances land)))
             (is (nil? (:pr land)) "no PR recorded")
             (is (= ["g1" "g2"] (get-in land [:checks :gates])))
             (is (true? (get-in land [:checks :review :passed?])))
@@ -168,7 +180,7 @@
 (deftest the-coordinator-owes-the-move-on-a-failed-poll-or-when-nothing-starts
   (with-tmp
     (fn []
-      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 1}])]
+      (let [{:keys [d c]} (drain-with ["a.x"])]
         (with-redefs [source-drain/last-poll (constantly {:at "t" :outcome {:failed :counter-failed}})]
           (is (= :coordinator (get-in (view/drain p d) [:next :owner]))))
         (let [s (slice! d c ["a.x"])]
@@ -182,8 +194,8 @@
 (deftest the-close-is-owed-at-zero
   (with-tmp
     (fn []
-      (let [{:keys [d v]} (drain-with [{:group "a.x" :n 1}])]
-        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+      (let [{:keys [d v]} (drain-with ["a.x"])]
+        (drain/record-census! p d {:recipe v :remaining 0 :due []})
         (let [r (view/drain p d)]
           (is (= :exhausted (get-in r [:steps :current])))
           (is (= [:close] (map :kind (:needs r)))))
@@ -194,7 +206,7 @@
 (deftest an-escalation-carries-every-question-with-its-options
   (with-tmp
     (fn []
-      (let [{:keys [d]} (drain-with [{:group "a.x" :n 1}])]
+      (let [{:keys [d]} (drain-with ["a.x"])]
         (ws/append-entry! p d {:kind :blocker}
                           (pr-str {:format :blocker :summary "the counter overcounts" :after "the coordinator replans"
                                    :questions [{:id "q1" :question "Narrow the counter?"
@@ -212,7 +224,7 @@
 (deftest recipes-proposals-and-the-ledger
   (with-tmp
     (fn []
-      (let [{:keys [d]} (drain-with [{:group "a.x" :n 1}])
+      (let [{:keys [d]} (drain-with ["a.x"])
             prop (drain/propose-recipe! p d {:reason "nope" :recipe a-recipe})]
         (drain/reject-proposal! p d prop "not now")
         (let [r (view/drain p d)]
@@ -229,7 +241,7 @@
 (deftest a-slice-is-no-drain
   (with-tmp
     (fn []
-      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 1}])
+      (let [{:keys [d c]} (drain-with ["a.x"])
             s (slice! d c ["a.x"])]
         (is (nil? (view/drain p s)))
         (is (= [d] (map :ws-id (view/drains p))))
@@ -242,10 +254,10 @@
 (deftest a-closed-drain-owes-no-decision
   (with-tmp
     (fn []
-      (let [{:keys [d v]} (drain-with [{:group "a.x" :n 1}])]
-        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+      (let [{:keys [d v]} (drain-with ["a.x"])]
+        (drain/record-census! p d {:recipe v :remaining 0 :due []})
         (is (= [:close] (map :kind (:needs (view/drain p d)))))
-        (let [n (drain/observe-exit! p d (constantly true) :person)]
+        (let [n (drain/observe-exit! p d :person)]
           (ws/append-entry! p d {:kind :closed}
                             (pr-str {:format :closed :outcome :done :by :person
                                      :note (str "the drain's exit was observed at entry " n)})))
@@ -256,7 +268,7 @@
 (deftest a-landed-slice-still-open-keeps-its-escalation
   (with-tmp
     (fn []
-      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 1}])
+      (let [{:keys [d c]} (drain-with ["a.x"])
             s (slice! d c ["a.x"])]
         (passed! s)
         (ws/append-entry! p s {:kind :merged} (pr-str {:format :merged :pr "o/r#1" :url "u" :title "t"}))
@@ -269,18 +281,18 @@
   ;; [needs-you-carries-each-decision] [positions-owed-by-mode]
   (with-tmp
     (fn []
-      (let [{:keys [d c]} (drain-with [{:group "a.x" :n 2}])
+      (let [{:keys [d c]} (drain-with ["a.x" "a.y"])
             s     (slice! d c ["a.x"])
             kinds #(set (map :kind (:needs (view/drain p d))))]
         (passed! s)
-        (drain/clear-slice! p d s [])
+        (drain/clear-slice! p d s)
         (is (contains? (kinds) :land) "supervised: the cleared slice's Land is the person's")
         (is (= {:mode :supervised} (:mode (view/drain p d))))
         (drain/grant-autonomy! p d)
         (is (not (contains? (kinds) :land)) "autonomous: nido lands it")
         (is (= :nido (get-in (view/drain p d) [:next :owner])))
         (testing "the drain's close follows the mode too"
-          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :groups []})
+          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
           (is (not (contains? (kinds) :close)))
           (drain/revoke-autonomy! p d)
           (is (contains? (kinds) :close)))

@@ -139,7 +139,9 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   slice-brief!
   "Slice `slice-id`'s brief, composed from its drain's current recipe — steps, ready gates and
-   standing orders verbatim — and the plan it was started from. The slice is moved to that recipe
+   standing orders verbatim — and the batch it holds (`drain/batch-held`): exactly its instances,
+   each with its generic's statement and its element, and those moved off it named as not the
+   slice's. The slice is moved to that recipe
    first (`drain/rebase-slice!`, a :slice-rebased when it ran an older version), and the brief is
    composed from the version the move answers: every brief a slice session is given — at its
    start, a reseat, a recovery or an instruction — is of the version its ledger records."
@@ -149,22 +151,27 @@
         d    (drain/drain-of sw)
         dw   (ws/read-ws project d)
         plan (first (filter #(= (:plan (drain/slice-birth sw)) (:seq %)) (drain/plans dw)))
-        held (drain/sites-held dw slice-id plan)
-        off  (remove (set held) (:sites plan))]
+        held (drain/batch-held dw plan)
+        off  (remove (set held) (:instances plan))
+        gens (:generics (drain/newest-census dw))]
     (str "You are slice " slice-id " of drain " d ", under its recipe version " v ". "
-         "The drain's pattern is established; your job is to apply its recipe to the sites your plan "
-         "names — no more — and to write no design of your own.\n\n"
-         "Your plan (entry " (:seq plan) " on the drain):\n"
-         "- sites: " (str/join ", " held) "\n"
+         "The drain's claim is established; your job is to make each instance of your batch hold, "
+         "following its recipe — no more — and to write no design of your own. Your review holds "
+         "you to exactly these instances.\n\n"
+         "Your batch (plan " (:seq plan) " on the drain) — each instance is its generic's claim of "
+         "one element, `<generic>@<element>`:\n"
+         (bullet-list (for [i held
+                            :let [[g e] (str/split i #"@" 2)]]
+                        (str i (when e (str " — element " e)) (when-let [doc (get gens g)] (str ": " doc)))))
+         "\n"
          (when (seq off)
-           (str "- taken off this slice by the drain's coordinator, as residue: " (str/join ", " off)
-                " — not yours; where the recipe speaks of every site in the plan, it means the sites"
-                " above\n"))
+           (str "- moved off this batch by the drain's coordinator: " (str/join ", " off)
+                " — not yours\n"))
          (when (seq (:rests-on plan))
            (str "- rests on plans " (str/join ", " (:rests-on plan)) " (" (name (:start plan)) ")\n"))
          (when (:note plan) (str "- note: " (:note plan) "\n"))
          "\n" (recipe-text (:recipe (ws/entry-at-seq project d v))) "\n\n"
-         "When a site does not fit the recipe, record it — `bb nido:drain:misfit :site \"…\" :note \"…\"` "
+         "When an instance does not fit the recipe, record it — `bb nido:drain:misfit :instance \"…\" :note \"…\"` "
          "from this session — and end your turn: the drain's coordinator answers it. When every ready "
          "gate passes, end your turn saying the slice is ready. Landing is never yours to start: it is "
          "granted on this slice — by the person, or by nido on an autonomous drain — and then your "
@@ -239,7 +246,8 @@
          "Claim: " (claim-text w) "\n"
          "Recipe: " (if-let [v (drain/version w)]
                       (str "version " v "\n" (recipe-text (:recipe (drain/recipe w)))
-                           "\nCounter: " (get-in (drain/recipe w) [:recipe :counter :command]))
+                           (when-let [c (get-in (drain/recipe w) [:recipe :counter :command])]
+                             (str "\nCounter (no longer read — the census is the drain's reading): " c)))
                       (if (drain/claim-approval w)
                         "none approved yet — propose one, as the method for the approved claim"
                         "none approved yet — none can be proposed before the claim is approved")) "\n"
@@ -249,27 +257,34 @@
          "Census (oldest first): " (if (seq cs)
                                      (str/join ", " (map #(str "#" (:seq %) " v" (:recipe %) " → " (:remaining %)) cs))
                                      "none yet") "\n"
+         (when-let [c (drain/newest-census w)]
+           (str "Due on main (newest census, #" (:seq c) "): "
+                (if (seq (:due c)) (str/join ", " (:due c)) "none") "\n"
+                (when (seq (:exempt c))
+                  (str "Exempt: " (str/join "; " (map #(str (:instance %) " — " (:why %)) (:exempt c))) "\n"))))
          "Plans:\n" (if-let [ps (seq (drain/plans w))]
-                      (bullet-list (map #(str "#" (:seq %) " " (name (:state %)) " " (pr-str (:sites %))
+                      (bullet-list (map #(str "#" (:seq %) " " (name (:state %)) " " (pr-str (drain/batch-held w %))
                                               (when (seq (:rests-on %)) (str " rests on " (:rests-on %))))
                                         ps))
                       "- none") "\n"
          "Slices:\n" (if-let [ss (seq (drain/slices w))] (bullet-list (map #(slice-line project %) ss)) "- none") "\n"
          "Open misfits:\n" (if-let [ms (seq (drain/open-misfits w))]
-                             (bullet-list (map #(str "#" (:seq %) " " (:slice %) " at " (:site %) ": " (:note %)) ms))
+                             (bullet-list (map #(str "#" (:seq %) " " (:slice %) " at " (or (:instance %) (:site %)) ": " (:note %)) ms))
                              "- none") "\n"
-         "Residue:\n" (if-let [rs (seq (drain/residue w))]
-                        (bullet-list (map #(str "#" (:seq %) " " (:site %) " → " (pr-str (:disposition %))) rs))
-                        "- none") "\n"
+         "Residue — due instances no started batch holds:\n"
+         (if-let [rs (seq (drain/unbatched project w))]
+           (let [to (drain/moved-to w)]
+             (bullet-list (map #(str % (when-let [t (to %)] (str " (moved " (if (map? t) (str "to plan " (:plan t)) (name t)) ")"))) rs)))
+           "- none") "\n"
          "Open escalations: " (if (seq bl) (str/join "; " (map report/blocker-question-text bl)) "none") "\n\n"
          "Your levers, each run as printed:\n"
-         "- " lever-verb " nido:drain:propose :reason \"…\" :recipe '{:steps […] :ready-gates […] :standing-orders […] :counter {:command \"…\"}}'\n"
-         "- " lever-verb " nido:drain:plan :sites '[…]' :rests-on '[<plan seq> …]' :start on-top|after-landing :census <seq> [:replaces <seq>] [:note \"…\"]\n"
+         "- " lever-verb " nido:drain:propose :reason \"…\" :recipe '{:steps […] :ready-gates […] :standing-orders […]}'\n"
+         "- " lever-verb " nido:drain:plan :instances '[…]' :rests-on '[<plan seq> …]' :start on-top|after-landing :census <seq> [:replaces <seq>] [:note \"…\"]\n"
          "- " lever-verb " nido:drain:withdraw :plan <seq> :why \"…\"\n"
-         "- " lever-verb " nido:drain:clear :slice <ws-id> :residue '[{:site \"…\" :disposition {:to :closing}} …]'\n"
-         "- " lever-verb " nido:drain:dispose :residue <seq> :disposition '{:to :follow-up :plan <seq>}'\n"
-         "- " lever-verb " nido:drain:answer :misfit <seq> :answer '{:as :carved :site \"…\" :disposition {:to :closing}}' "
-         "(or {:as :proposed :proposal <seq>}, {:as :escalated :asks \"…\"})\n"
+         "- " lever-verb " nido:drain:clear :slice <ws-id>\n"
+         "- " lever-verb " nido:drain:move :instance \"…\" [:from <plan seq>] :to '{:plan <seq>}'|:closing|:out\n"
+         "- " lever-verb " nido:drain:answer :misfit <seq> :answer '{:as :moved :move <seq>}' "
+         "(or {:as :design-change :design <seq>}, {:as :disputed :rebuttal \"…\"}, {:as :escalated :asks \"…\"})\n"
          (mode-text (drain/autonomy w)) "\n\n"
          "This brief was read from the drain's records when your turn started.")))
 
@@ -296,19 +311,19 @@
   (must-coordinate! project drain-id)
   (drain/withdraw-plan! project drain-id plan-seq why))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :workstream/id :any] :any]}
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :workstream/id] :any]}
   clear!
-  "The coordinator clearing a slice for landing with the residue it leaves."
-  [project drain-id slice-id residue-items]
+  "The coordinator clearing a slice for landing."
+  [project drain-id slice-id]
   (must-coordinate! project drain-id)
-  (drain/clear-slice! project drain-id slice-id residue-items))
+  (drain/clear-slice! project drain-id slice-id))
 
-(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
-  dispose!
-  "The coordinator disposing of a residue item again."
-  [project drain-id residue-seq disposition]
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :any]}
+  move!
+  "The coordinator moving an instance between batches (`drain/move-instance!`)."
+  [project drain-id move]
   (must-coordinate! project drain-id)
-  (drain/dispose-residue! project drain-id residue-seq disposition))
+  (drain/move-instance! project drain-id move))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any :any] :any]}
   answer-misfit!
@@ -321,18 +336,18 @@
 
 (defn ^{:malli/schema [:function [:=> [:cat :project/id :any] :any] [:=> [:cat :project/id :workstream/id :any] :any]]}
   misfit!
-  "A slice's session recording a site its recipe version does not cover, on its drain. Refused
-   from any session but one of a slice of the drain it names — or, given none, of the drain its
-   session's slice belongs to. Answers {:drain :misfit}."
-  ([project {:keys [site note]}] (misfit! project nil {:site site :note note}))
-  ([project drain-id {:keys [site note]}]
+  "A slice's session recording an instance of its batch its recipe does not establish, on its
+   drain. Refused from any session but one of a slice of the drain it names — or, given none, of the
+   drain its session's slice belongs to. Answers {:drain :misfit}."
+  ([project {:keys [instance note]}] (misfit! project nil {:instance instance :note note}))
+  ([project drain-id {:keys [instance note]}]
    (let [[p ws-id] (turn-ws)
          own   (when (= p (name project)) (some->> ws-id (ws/read-ws project) drain/drain-of))
          d     (or drain-id own)
          slice (when d (slice-calling project d))]
      (when-not slice
        (refuse! "A misfit is recorded from a turn of a slice of the drain" :not-a-slice {:drain d}))
-     {:drain d :misfit (drain/record-misfit! project d {:slice slice :site site :note note})})))
+     {:drain d :misfit (drain/record-misfit! project d {:slice slice :instance instance :note note})})))
 
 ;; ── the core's view of a drain ──────────────────────────────────────────────
 
@@ -479,8 +494,6 @@
   [core project drain-id]
   (close-as! core project drain-id :person))
 
-(declare exit-holds?)
-
 (defn- close-as!
   "`close!`, the :exit-observed and the close naming `by` — :person or :nido — as who closed it."
   [core project drain-id by]
@@ -492,10 +505,10 @@
      ;; drain is still autonomous. Otherwise it is observed again, which refuses what no longer holds.
      (let [o (drain/exit-observed w)
            n (if (and o (= (:census o) (:seq (last (drain/censuses w))))
-                      (exit-holds? project w)
+                      (drain/exit-holds? w)
                       (or (= :person by) (= :autonomous (:mode (drain/autonomy w)))))
                (:seq o)
-               (drain/observe-exit! project drain-id #(source-drain/landed? project %) by))]
+               (drain/observe-exit! project drain-id by))]
        (retire! core project drain-id)
        (ws/append-entry! project drain-id {:kind :closed}
                          (pr-str {:format :closed :outcome :done :by by
@@ -788,7 +801,8 @@
                          (wake! core project drain
                                 {:key (str "wake:" (:id fire))
                                  :text (str "The census could not be read (" (name cause) "): " detail
-                                            ". Propose a recipe change to its counter, or escalate.")})))
+                                            ". The census is the drain's reading on main: repair what keeps it from"
+                                            " reading — the claim's design, say — or escalate.")})))
       (catch clojure.lang.ExceptionInfo e
         (binding [*out* *err*]
           (println (str "nido drain: " kind " on " drain " refused — " (ex-message e))))
@@ -909,14 +923,6 @@
                       :granted (request-landing! core project slice-id "nido"
                                                  (request-key project drain-id n) g1)})))))
 
-(defn- exit-holds?
-  "Whether drain `w`'s exit holds: its newest census reads zero and every residue item is covered
-   by a landed slice."
-  [project w]
-  (let [c (last (drain/censuses w))]
-    (boolean (and c (zero? (:remaining c))
-                  (empty? (drain/uncovered-residue w #(source-drain/landed? project %)))))))
-
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :any]}
   advance!
   "nido's acts on each of `project`'s open autonomous drains, through `core`: complete the newest
@@ -944,6 +950,6 @@
                       (grantable project w))
               (logged (str "closing " (:id w))
                       #(let [w' (ws/read-ws project (:id w))]
-                         (when (and (nil? (ws/closure w')) (= :autonomous (:mode (drain/autonomy w'))) (exit-holds? project w'))
+                         (when (and (nil? (ws/closure w')) (= :autonomous (:mode (drain/autonomy w'))) (drain/exit-holds? w'))
                            [{:closed (:id w) :exit (close-as! core project (:id w) :nido)}]))))]
        r))))

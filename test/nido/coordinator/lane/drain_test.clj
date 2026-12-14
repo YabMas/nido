@@ -17,11 +17,19 @@
    [nido.coordinator.record.workstream :as ws]
    [nido.core.client :as client]
    [nido.platform.core :as core]
-   [nido.review.slice :as slice]
    [nido.test.reviews :as reviews]
    [nido.platform.project :as project]
    [nido.session.lifecycle :as lifecycle]
    [nido.session.state :as sstate]))
+
+(def ^:private due-all
+  "Every instance these tests plan, read due by their census."
+  (into ["g@a" "g@a2" "g@b" "g@b2" "g@c" "g@m" "g@quiz" "g@src/a.clj" "g@x" "g@y" "g@z"]
+        (map #(str "g@s-" %) (range 12))))
+
+(def ^:private next-s
+  "The next of the census's spare instances a cleared slice takes, one batch each."
+  (atom 0))
 
 (def ^:private p :brian)
 
@@ -96,7 +104,7 @@
   []
   (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"}))]
     (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
-    (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 4 :groups []})
+    (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 4 :due due-all})
     [d d]))
 
 (defn- passed-review!
@@ -132,7 +140,7 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a-plan {:sites ["a"] :rests-on [] :census census}]
+            a-plan {:instances ["g@a"] :rests-on [] :census census}]
         (is (= :not-the-coordinator (refused #(in-turn nil (fn [] (lane/plan! p d a-plan))))))
         (is (= :not-the-coordinator (refused #(in-turn "ws-else" (fn [] (lane/plan! p d a-plan))))))
         (is (int? (in-turn c #(lane/plan! p d a-plan))))))))
@@ -142,7 +150,7 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            plan   (in-turn c #(lane/plan! p d {:sites ["src/a.clj"] :rests-on [] :census census}))]
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@src/a.clj"] :rests-on [] :census census}))]
         (is (lane/wake-pending? p d *core*) "the census's wake is not yet posted")
         (lane/wakes! p *core*)
         (is (= 1 (count (wakes d))))
@@ -167,18 +175,18 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            plan   (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             {:keys [slice]} (start-slice! d plan)]
-        (is (= :not-a-slice (refused #(in-turn c (fn [] (lane/misfit! p {:site "a" :note "n"}))))))
-        (is (= d (:drain (in-turn slice #(lane/misfit! p {:site "a" :note "odd"})))))))))
+        (is (= :not-a-slice (refused #(in-turn c (fn [] (lane/misfit! p {:instance "g@a" :note "n"}))))))
+        (is (= d (:drain (in-turn slice #(lane/misfit! p {:instance "g@a" :note "odd"})))))))))
 
 (deftest a-slice-whose-unit-failed-to-open-keeps-its-plan-consumed
   (with-tmp
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            plan   (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             e      (binding [*core* (assoc *core* :open-slice! (fn [& _] (throw (ex-info "the core refused" {}))))]
                      (try (start-slice! d plan) nil (catch clojure.lang.ExceptionInfo e (ex-data e))))]
@@ -190,8 +198,8 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
-            b      (in-turn c #(lane/plan! p d {:sites ["b"] :rests-on [a] :start :on-top :census census}))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            b      (in-turn c #(lane/plan! p d {:instances ["g@b"] :rests-on [a] :start :on-top :census census}))
             _      (deliver-wakes! d)
             sa     (:slice (start-slice! d a))
             sb     (:slice (with-redefs [lane/jj-repo? (constantly true)
@@ -204,7 +212,7 @@
         (let [r (lane/land! *core* p sa)]
           (is (= {:slice sa :override? true :granted :granted} r)
               "a landing of an uncleared slice is the person's override, granted in the core"))
-        (in-turn c #(lane/clear! p d sb []))
+        (in-turn c #(lane/clear! p d sb))
         (landed! sa)
         (passed-review! sb)
         (is (false? (:override? (lane/land! *core* p sb))) "a cleared slice is no override")
@@ -229,7 +237,7 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             sa     (:slice (start-slice! d a))
             done   (pr-str {:format :closed :outcome :done :by :person})]
@@ -245,8 +253,8 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
-            b      (in-turn c #(lane/plan! p d {:sites ["b"] :rests-on [a] :start :on-top :census census}))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            b      (in-turn c #(lane/plan! p d {:instances ["g@b"] :rests-on [a] :start :on-top :census census}))
             _      (deliver-wakes! d)
             _      (start-slice! d a)
             stub   (repo-stub (atom []))]
@@ -263,8 +271,8 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
-            b      (in-turn c #(lane/plan! p d {:sites ["b"] :rests-on [a] :start :on-top :census census}))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            b      (in-turn c #(lane/plan! p d {:instances ["g@b"] :rests-on [a] :start :on-top :census census}))
             _      (deliver-wakes! d)
             _      (start-slice! d a)
             stub   (repo-stub (atom []))]
@@ -285,10 +293,10 @@
         (fn []
           (let [[d c] (coordinated-drain)
                 census (:seq (drain/newest-census (ws/read-ws p d)))
-                a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
-                a2     (in-turn c #(lane/plan! p d {:sites ["a2"] :rests-on [] :census census}))
-                b      (in-turn c #(lane/plan! p d {:sites ["b"] :rests-on [a] :start :on-top :census census}))
-                m      (in-turn c #(lane/plan! p d {:sites ["m"] :rests-on [a a2] :start :on-top :census census}))
+                a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+                a2     (in-turn c #(lane/plan! p d {:instances ["g@a2"] :rests-on [] :census census}))
+                b      (in-turn c #(lane/plan! p d {:instances ["g@b"] :rests-on [a] :start :on-top :census census}))
+                m      (in-turn c #(lane/plan! p d {:instances ["g@m"] :rests-on [a a2] :start :on-top :census census}))
                 _      (deliver-wakes! d)
                 {sa :slice na :session} (start-slice! d a)
                 {na2 :session}          (start-slice! d a2)
@@ -310,7 +318,7 @@
                           @calls)
                     "several: a merge of their work")))
             (testing "a merge that conflicts is refused before the slice is made, and wakes the coordinator once"
-              (let [x  (in-turn c #(lane/plan! p d {:sites ["x"] :rests-on [a a2] :start :on-top :census census}))
+              (let [x  (in-turn c #(lane/plan! p d {:instances ["g@x"] :rests-on [a a2] :start :on-top :census census}))
                     n  (count (drain/slices (ws/read-ws p d)))
                     st (repo-stub (atom []))]
                 (deliver-wakes! d)
@@ -326,7 +334,7 @@
                 (is (= 1 (count (filter #(str/includes? (str (:text %)) "cannot be started") (wakes d)))))))
             (testing "a landed slice is on main: nothing to start on"
               (landed! sa)
-              (let [b2 (in-turn c #(lane/plan! p d {:sites ["b2"] :rests-on [a] :start :on-top :census census}))
+              (let [b2 (in-turn c #(lane/plan! p d {:instances ["g@b2"] :rests-on [a] :start :on-top :census census}))
                     calls (atom [])]
                 (deliver-wakes! d)
                 (with-redefs [lane/sh (fn [_ argv] (swap! calls conj argv) {:exit 0 :out "" :err ""})]
@@ -338,13 +346,13 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             sa     (:slice (start-slice! d a))]
         (landed! sa)
         (deliver-wakes! d)
         (is (not (lane/wake-pending? p d *core*)))
-        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 3 :groups []})
+        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 3 :due due-all})
         (is (lane/wake-pending? p d *core*) "the new census's wake is not yet delivered")))))
 
 (deftest every-census-recorded-between-passes-gets-its-wake
@@ -353,8 +361,8 @@
       (let [[d _] (coordinated-drain)
             v     (drain/version (ws/read-ws p d))]
         (deliver-wakes! d)
-        (drain/record-census! p d {:recipe v :remaining 3 :groups []})
-        (drain/record-census! p d {:recipe v :remaining 2 :groups []})
+        (drain/record-census! p d {:recipe v :remaining 3 :due due-all})
+        (drain/record-census! p d {:recipe v :remaining 2 :due due-all})
         (lane/wakes! p *core*)
         (is (= #{"3 remaining." "2 remaining."}
                (set (for [m (wakes d)
@@ -407,32 +415,46 @@
         (is (= :exit-not-observed
                (refused #(ws/append-entry! p d {:kind :closed} (pr-str {:format :closed :outcome :done :by :person})))))
         (is (nil? (ws/closure (ws/read-ws p d))))
-        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :groups []})
+        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
         (is (int? (lane/close! *core* p d)))
         (is (= :done (:outcome (ws/closure (ws/read-ws p d)))))
         (let [n (count (:entries (ws/read-ws p d)))]
           (is (= :closed (refused #(lane/close! *core* p d))) "a closed drain is not closed again")
           (is (= n (count (:entries (ws/read-ws p d))))))))))
 
-(deftest a-slice-is-reviewed-against-its-recipe-version-and-plan
+(deftest a-slice-is-reviewed-against-its-batch
+  ;; [a-slice-is-ready-when-its-batch-held]
   (with-tmp
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            plan   (in-turn c #(lane/plan! p d {:sites ["src/a.clj"] :rests-on [] :census census}))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@a" "g@b"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             {:keys [slice]} (start-slice! d plan)
-            v      (drain/slice-version (ws/read-ws p slice))]
-        (let [y (slice/yardstick p slice)]
-          (is (= {:seq v} (:recipe y)) "the yardstick is the recipe version the slice runs under")
-          (is (some #(str/includes? (str %) "move each call site behind the owning door") (:items y))
-              "its steps, verbatim")
-          (is (str/includes? (:shape y) "src/a.clj") "and the plan it was started from"))
+            passed? #(ws/slice-review-passed? (ws/read-ws p slice))]
         (reviews/review! p slice :converged)
-        (is (= {:seq v} (:recipe (ws/entry-at-seq p slice (:seq (last (filter #(= :review (:kind %))
-                                                                              (:entries (ws/read-ws p slice)))))))))
-        (is (= :slice-reviewed (:at (pipeline/of p slice)))
-            "its :review cites the version, which the slice recipe reads as reviewed")))))
+        (is (= {:plan plan :instances ["g@a" "g@b"]}
+               (:batch (ws/entry-at-seq p slice (:seq (last (filter #(= :review (:kind %))
+                                                                     (:entries (ws/read-ws p slice)))))))))
+        (is (passed?))
+        (is (= :slice-reviewed (:at (pipeline/of p slice))) "its :review cites its batch")
+        (testing "a move off the batch leaves the pass standing"
+          (in-turn c #(lane/move! p d {:instance "g@b" :from plan :to :out}))
+          (is (passed?))
+          (reviews/review! p slice :converged)
+          (is (= ["g@a"] (get-in (ws/entry-at-seq p slice (:seq (last (filter #(= :review (:kind %))
+                                                                              (:entries (ws/read-ws p slice))))))
+                                 [:batch :instances])))
+          (is (passed?)))
+        (testing "a move onto the batch asks for a review again"
+          (in-turn c #(lane/move! p d {:instance "g@b" :to {:plan plan}}))
+          (is (not (passed?)) "g@b is held again, and the newest review did not hold the slice to it")
+          (reviews/review! p slice :converged)
+          (is (passed?)))
+        (testing "a newer recipe version moves nothing"
+          (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "widen" :recipe a-recipe}))
+          (drain/rebase-slice! p slice)
+          (is (passed?)))))))
 
 (deftest a-slice-is-recorded-landed-only-after-its-rests-and-its-review
   ;; Whichever path records it — `nido:land:record`, a generic close — not only `land!`.
@@ -440,12 +462,12 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
-            b      (in-turn c #(lane/plan! p d {:sites ["b"] :rests-on [a] :start :after-landing :census census}))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
+            b      (in-turn c #(lane/plan! p d {:instances ["g@b"] :rests-on [a] :start :after-landing :census census}))
             _      (deliver-wakes! d)
             sa     (:slice (start-slice! d a))
             sb     (:slice (start-slice! d b))
-            sc     (:slice (start-slice! d (in-turn c #(lane/plan! p d {:sites ["c"] :rests-on [] :census census}))))
+            sc     (:slice (start-slice! d (in-turn c #(lane/plan! p d {:instances ["g@c"] :rests-on [] :census census}))))
             done   (pr-str {:format :closed :outcome :done :by :person})]
         (is (= :not-ready (refused #(ws/append-entry! p sa {:kind :closed} done))) "no review under its version")
         (passed-review! sb)
@@ -489,7 +511,7 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             sa     (:slice (start-slice! d a))]
         (swap! (:states *core*) assoc sa
@@ -508,7 +530,7 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            a      (in-turn c #(lane/plan! p d {:sites ["a"] :rests-on [] :census census}))
+            a      (in-turn c #(lane/plan! p d {:instances ["g@a"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             sa     (:slice (start-slice! d a))]
         (swap! (:states *core*) assoc sa
@@ -529,7 +551,7 @@
   (with-tmp
     (fn []
       (let [[d _] (coordinated-drain)]
-        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :groups []})
+        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
         (lane/close! *core* p d)
         (is (true? (:closed? ((:state *core*) p d))) "closed in the core")
         (is (= :done (:outcome (ws/closure (ws/read-ws p d))))))
@@ -542,7 +564,7 @@
           (is (empty? (wakes d)) "and a closed drain is woken for nothing")))
       (testing "a close the core refuses leaves the ledger open"
         (let [[d _] (coordinated-drain)]
-          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :groups []})
+          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
           (is (= :core-refused
                  (refused #(lane/close! (assoc *core* :close! (fn [_ _] {:refused {:reason :units-not-landed}})) p d))))
           (is (nil? (ws/closure (ws/read-ws p d))))
@@ -550,7 +572,7 @@
           (is (= 1 (count (filter #(= :exit-observed (:kind %)) (:entries (ws/read-ws p d))))))))
       (testing "a reopened drain is closed on an exit observed again, not the one before it reopened"
         (let [[d _] (coordinated-drain)]
-          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :groups []})
+          (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
           (let [n1 (lane/close! *core* p d)]
             (ws/append-entry! p d {:kind :reopened} (pr-str {:format :reopened}))
             (let [n2 (lane/close! *core* p d)]
@@ -595,7 +617,7 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            plan   (in-turn c #(lane/plan! p d {:sites ["src/a.clj"] :rests-on [] :census census}))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@src/a.clj"] :rests-on [] :census census}))
             fire   {:kind "start-slice" :project "brian" :drain d :plan plan :id (str d "/start/" plan)}]
         (testing "a wake still pending throws, so the envelope is not retired"
           (is (= :wake-pending (refused #(lane/handle-fire! *core* fire)))))
@@ -615,7 +637,7 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            plan   (in-turn c #(lane/plan! p d {:sites ["src/a.clj"] :rests-on [] :census census}))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@src/a.clj"] :rests-on [] :census census}))
             fire   {:kind "start-slice" :project "brian" :drain d :plan plan :id (str d "/start/" plan)}]
         (deliver-wakes! d)
         (with-redefs [drain/start-slice! (fn [& _] (throw (ex-info "The core refused the :slice append"
@@ -633,11 +655,11 @@
   "A slice of drain `d`, reviewed under its recipe version and cleared by its coordinator `c`."
   [d c]
   (let [census (:seq (drain/newest-census (ws/read-ws p d)))
-        plan   (in-turn c #(lane/plan! p d {:sites [(str "s-" (random-uuid))] :rests-on [] :census census}))
+        plan   (in-turn c #(lane/plan! p d {:instances [(str "g@s-" (mod (swap! next-s inc) 12))] :rests-on [] :census census}))
         _      (deliver-wakes! d)
         s      (:slice (start-slice! d plan))]
     (passed-review! s)
-    (in-turn c #(lane/clear! p d s []))
+    (in-turn c #(lane/clear! p d s))
     s))
 
 (defn- grants-of [d s] (drain/landing-grants p (ws/read-ws p d) s))
@@ -741,14 +763,14 @@
     (fn []
       (let [[d c] (coordinated-drain)
             census (:seq (drain/newest-census (ws/read-ws p d)))
-            plan   (in-turn c #(lane/plan! p d {:sites ["x"] :rests-on [] :census census}))
+            plan   (in-turn c #(lane/plan! p d {:instances ["g@x"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             ready  (:slice (start-slice! d plan))
-            plan2  (in-turn c #(lane/plan! p d {:sites ["y"] :rests-on [] :census census}))
+            plan2  (in-turn c #(lane/plan! p d {:instances ["g@y"] :rests-on [] :census census}))
             _      (deliver-wakes! d)
             unrev  (:slice (start-slice! d plan2))]
         (passed-review! ready)
-        (in-turn c #(lane/clear! p d unrev []))
+        (in-turn c #(lane/clear! p d unrev))
         (lane/set-mode! p d :autonomous)
         (lane/advance! p *core*)
         (is (empty? (:requests (grants-of d ready))) "reviewed, but not cleared")
@@ -804,12 +826,12 @@
     (fn []
       (let [[d _] (coordinated-drain)
             v     (drain/version (ws/read-ws p d))]
-        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
-        (drain/observe-exit! p d (constantly true) :person)
-        (drain/record-census! p d {:recipe v :remaining 2 :groups []})
+        (drain/record-census! p d {:recipe v :remaining 0 :due []})
+        (drain/observe-exit! p d :person)
+        (drain/record-census! p d {:recipe v :remaining 2 :due due-all})
         (is (thrown? clojure.lang.ExceptionInfo (lane/close! *core* p d)))
         (is (nil? (ws/closure (ws/read-ws p d))) "the drain stays open")
-        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+        (drain/record-census! p d {:recipe v :remaining 0 :due []})
         (lane/close! *core* p d)
         (is (= :done (:outcome (ws/closure (ws/read-ws p d)))) "closed on an exit observed again")))))
 
@@ -818,7 +840,7 @@
   (with-tmp
     (fn []
       (let [[d _] (coordinated-drain)]
-        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :groups []})
+        (drain/record-census! p d {:recipe (drain/version (ws/read-ws p d)) :remaining 0 :due []})
         (lane/advance! p *core*)
         (is (nil? (ws/closure (ws/read-ws p d))) "supervised: the close is the person's")
         (lane/set-mode! p d :autonomous)
@@ -851,13 +873,13 @@
           (is (str/includes? b "closes itself"))
           (is (not (str/includes? b "Landing a slice and closing the drain are the person's"))))
         (let [census (:seq (drain/newest-census (ws/read-ws p d)))
-              plan   (in-turn c #(lane/plan! p d {:sites ["z"] :rests-on [] :census census}))
+              plan   (in-turn c #(lane/plan! p d {:instances ["g@z"] :rests-on [] :census census}))
               _      (deliver-wakes! d)
               s      (:slice (start-slice! d plan))]
           (is (str/includes? (lane/slice-brief! p s) "Landing is never yours to start")))))))
 
-(deftest a-slice-is-briefed-without-the-sites-taken-off-it
-  ;; A slice resumed after its coordinator carved a site out is not sent back to drain it.
+(deftest a-slice-is-briefed-on-its-batch
+  ;; [a-slice-is-briefed-on-its-batch]: a slice resumed after its coordinator moved an instance off is not sent back to it.
   (let [tmp (fs/create-temp-dir)]
     (try
       (with-redefs [core/nido-root (constantly (str tmp))]
@@ -866,17 +888,18 @@
                  p d (drain/propose-recipe!
                       p d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"] :standing-orders []
                                                 :counter {:command "bb countdown"}}}))
-              c (drain/record-census! p d {:recipe v :remaining 3 :groups []})
-              s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a" "b" "c"] :rests-on []
+              c (drain/record-census! p d {:recipe v :remaining 3 :due due-all})
+              s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a" "g@b" "g@c"] :rests-on []
                                                                 :census c})
                                     :nido)]
-          (is (str/includes? (lane/slice-brief! p s) "- sites: a, b, c\n"))
-          (is (not (str/includes? (lane/slice-brief! p s) "taken off this slice")))
-          (let [m (drain/record-misfit! p d {:slice s :site "c" :note "n"})]
-            (drain/answer-misfit! p d m {:as :carved :site "c" :disposition {:to :closing}}))
+          (is (str/includes? (lane/slice-brief! p s) "- g@a — element a\n- g@b — element b\n- g@c — element c\n"))
+          (is (not (str/includes? (lane/slice-brief! p s) "moved off this batch")))
+          (let [plan (:plan (drain/slice-birth (ws/read-ws p s)))]
+            (drain/move-instance! p d {:instance "g@c" :from plan :to :closing}))
           (let [b (lane/slice-brief! p s)]
-            (is (str/includes? b "- sites: a, b\n"))
-            (is (str/includes? b "taken off this slice by the drain's coordinator, as residue: c")))))
+            (is (str/includes? b "- g@a — element a\n- g@b — element b\n"))
+            (is (not (str/includes? b "- g@c — element c")))
+            (is (str/includes? b "moved off this batch by the drain's coordinator: g@c")))))
       (finally (fs/delete-tree tmp)))))
 
 ;; ── the drain's claim ───────────────────────────────────────────────────────

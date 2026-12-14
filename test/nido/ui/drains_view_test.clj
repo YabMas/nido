@@ -16,6 +16,10 @@
    [nido.ui.views :as views]
    [nido.test.reviews :as reviews]))
 
+(def ^:private due-all
+  "Every instance these tests plan, read due by their census."
+  ["g@a" "g@b" "g@brian.a.x" "g@brian.gen.z" "g@quiz"])
+
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
     (try (with-redefs [core/nido-root (constantly (str tmp))
@@ -35,7 +39,7 @@
 (defn- a-drain [& [exempt]]
   (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "wrap-conn deleted"}))
         v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "first cut" :recipe a-recipe}))
-        c (drain/record-census! p d (cond-> {:recipe v :remaining 3 :groups [{:group "brian.a.x" :n 2} {:group "brian.b.y" :n 1}]}
+        c (drain/record-census! p d (cond-> {:recipe v :remaining 3 :due due-all}
                                       exempt (assoc :exempt exempt)))]
     {:d d :v v :c c}))
 
@@ -48,7 +52,6 @@
             html (views/drains-fragment [(view/drain p d) {:project "nido" :unreadable "ledger gone"}])]
         (is (str/includes? html (str "/structure/drains/brian/" d)))
         (is (str/includes? html "wrap-conn deleted"))
-        (is (str/includes? html "exemptions not reported") "no exempt list: never zero")
         (is (str/includes? html "nido&apos;s drains could not be read: ledger gone"))
         (is (str/includes? html "<meter"))))))
 
@@ -70,10 +73,10 @@
       (let [{:keys [d c]} (a-drain)]
         (is (not (str/includes? (frag d :overview) "Needs you")) "nothing owed: no section")
         (is (str/includes? (frag d :overview) "Nothing waits on you"))
-        (let [s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["brian.a.x"] :rests-on [] :census c}) :nido)]
+        (let [s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@brian.a.x"] :rests-on [] :census c}) :nido)]
           (testing "an uncleared slice slice-unlandable refuses shows why, and no Land"
             (let [html (frag d :overview)]
-              (is (str/includes? html "has not passed its newest review"))
+              (is (str/includes? html "has not passed a review of its batch"))
               (is (not (str/includes? html (str "/land/" s))))))
           (passed! s)
           (testing "uncleared and admitted: Land only as an override behind a confirm"
@@ -87,7 +90,7 @@
               (is (str/includes? html "every plan it rests on landed: yes"))
               (is (str/includes? html "Ready gates, judged together by that review — passed"))
               (is (str/includes? html "bb test green"))))
-          (drain/clear-slice! p d s [])
+          (drain/clear-slice! p d s)
           (let [html (frag d :overview)]
             (is (<= 2 (count (re-seq #"the coordinator&apos;s clearance: given" html)))
                 "checks beside the board's Land as well as the Needs-you card's")
@@ -115,15 +118,15 @@
   (with-tmp
     (fn []
       (let [{:keys [d v]} (a-drain)]
-        (drain/record-census! p d {:recipe v :remaining 4 :groups [{:group "brian.a.x" :n 3} {:group "brian.b.y" :n 1}]
-                                   :exempt [{:site "brian.gen.z" :why "generated"}]})
+        (drain/record-census! p d {:recipe v :remaining 4 :due due-all
+                                   :exempt [{:instance "g@brian.gen.z" :why "generated"}]})
         (let [html (frag d :overview)]
           (is (str/includes? html "The count rose 1"))
           (is (str/includes? html "Measured from reading #"))
           (is (str/includes? html "last checked"))
           (is (str/includes? html "Take census now"))
           (is (str/includes? html "class=\"chart drain-burndown\""))
-          (is (str/includes? html "exempt sites not reported, 1") "the first reading's gap, then its count"))
+          (is (str/includes? html "exempt instances") "the exempt count beside the remaining"))
         (let [dv   (update (view/drain p d) :marks conj {:kind :landing :at "2099-01-01T00:00:00Z" :ws-id "ws-late"})
               html (views/drain-fragment dv :overview nil)]
           (is (str/includes? html "ws-late landed") "a landing after the newest census is still marked"))))))
@@ -131,18 +134,16 @@
 (deftest coverage-shows-exemption-as-its-own-status-with-its-why
   (with-tmp
     (fn []
-      (let [{:keys [d]} (a-drain [{:site "brian.gen.z" :why "generated code"}])
+      (let [{:keys [d]} (a-drain [{:instance "g@brian.gen.z" :why "generated code"}])
             html (frag d :coverage)]
         (is (str/includes? html "generated code"))
         (is (str/includes? html "tag-exempt"))
         (is (str/includes? html "data-bind=\"drFilter\""))
-        (is (str/includes? html "class=\"drain-area\" data-show=\"(($drFilter === &apos;&apos; || $drFilter === &apos;exempt&apos;)")
-            "an area shows only while one of its sites passes the filters")
+        (is (str/includes? html "$drFilter === &apos;exempt&apos;")
+            "a generic shows only while one of its instances passes the filters")
         (is (str/includes? html "$drFilter !== &apos;&apos; || $drText !== &apos;&apos;")
             "and opens while a filter is set")
-        (is (str/includes? html "brian.a") "grouped by area"))
-      (let [{:keys [d]} (a-drain)]
-        (is (str/includes? (frag d :coverage) "exemptions not reported"))))))
+        (is (str/includes? html "g@brian.gen.z") "each instance by its id, grouped by generic")))))
 
 (deftest recipe-and-activity
   (with-tmp

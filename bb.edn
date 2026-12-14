@@ -961,7 +961,7 @@
 
   nido:drain:plan
   {:requires ([tasks.nido-drain :as nido-drain])
-   :doc "The coordinator plans a slice from the newest census. :sites '[…]' :census <seq> [:rests-on '[…]' :start on-top|after-landing :replaces <seq> :note \"…\"]"
+   :doc "The coordinator plans a batch of due instances from the newest census. :instances '[…]' :census <seq> [:rests-on '[…]' :start on-top|after-landing :replaces <seq> :note \"…\"]"
    :task (apply nido-drain/plan-cmd *command-line-args*)}
 
   nido:drain:withdraw
@@ -971,22 +971,22 @@
 
   nido:drain:clear
   {:requires ([tasks.nido-drain :as nido-drain])
-   :doc "The coordinator clears a ready slice with the residue it leaves. :slice <ws-id> :residue '[{:site … :disposition {:to :closing}} …]'"
+   :doc "The coordinator clears a ready slice. :slice <ws-id>"
    :task (apply nido-drain/clear-cmd *command-line-args*)}
 
-  nido:drain:dispose
+  nido:drain:move
   {:requires ([tasks.nido-drain :as nido-drain])
-   :doc "The coordinator disposes of a residue item again. :residue <seq> :disposition '{:to :follow-up :plan <seq>}'"
-   :task (apply nido-drain/dispose-cmd *command-line-args*)}
+   :doc "The coordinator moves an instance between batches; it stays due until it holds. :instance \"…\" [:from <plan seq>] :to '{:plan <seq>}'|:closing|:out"
+   :task (apply nido-drain/move-cmd *command-line-args*)}
 
   nido:drain:answer
   {:requires ([tasks.nido-drain :as nido-drain])
-   :doc "The coordinator answers an open misfit. :misfit <seq> :answer '{:as :carved|:proposed|:escalated …}'"
+   :doc "The coordinator answers an open misfit. :misfit <seq> :answer '{:as :design-change|:disputed|:moved|:escalated …}'"
    :task (apply nido-drain/answer-cmd *command-line-args*)}
 
   nido:drain:misfit
   {:requires ([tasks.nido-drain :as nido-drain])
-   :doc "A slice's session records a site its recipe version does not cover, then ends its turn. :site \"…\" :note \"…\""
+   :doc "A slice's session records an instance of its batch its recipe does not establish, then ends its turn. :instance \"…\" :note \"…\""
    :task (apply nido-drain/misfit-cmd *command-line-args*)}
 
   nido:drain:brief

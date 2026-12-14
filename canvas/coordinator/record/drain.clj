@@ -20,7 +20,7 @@
    slice because its ledger holds a :slice one; the recipe version is the seq of the :recipe entry. The
    roster is on the DRAIN's ledger, so a drain lists its slices from its own records."
   (Operation answer-misfit!
-    "The coordinator's answer to an open misfit. `answer` is `{:as :proposed :proposal n}`, `{:as :carved :site s :disposition d}` — whose residue item is appended with its disposition in the same step — or `{:as :escalated :asks s}`. Answers the :misfit-answered seq."
+    "The coordinator's answer to an open misfit, by D7: {:as :design-change :design n} citing the drain's newer :design entry, {:as :disputed :rebuttal id}, {:as :moved :move n} citing the :moved entry that took the misfit's instance off its batch, or {:as :escalated :asks s}. Refuses a :design that is no :design entry of the drain and a :move that is no :moved naming the misfit's instance. Answers the :misfit-answered seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:misfit-seq :any] [:answer :any]] :any]})
   (Operation approve-recipe!
     "The person's approval of a pending proposal: a :recipe carrying its recipe, whose seq is the new version. Refuses a proposal already approved or older than the current recipe. Answers the seq."
@@ -31,6 +31,15 @@
   (Operation pending-claim
     "The drain's claim waiting on the person: its newest :design entry stating :establishes written after its newest claim approval (or with none), stamped with :seq, or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
+  (Operation claim-design
+    "The :design entry the drain's newest claim approval cites — what the drain establishes — or nil while no claim is approved."
+    {:signature [:=> [:catn [:w :any]] :any]})
+  (Operation claim-holders
+    "The holders the drain's approved claim establishes — the elements its :design names in `:establishes` — sorted; none while no claim is approved."
+    {:signature [:=> [:catn [:w :any]] [:vector :string]]})
+  (Operation census-of
+    "A drain reading — the fabric's liveness reading of main — as a census over `holders`: the drain's generics are those the reading lists whose holder is one of them, its instances their claim rows. :bound counts them; one due or unread and disputed by an open rebuttal is exempt, with why; one due otherwise is :due, and :remaining counts those. :generics carries each generic's statement."
+    {:signature [:=> [:catn [:reading :map] [:holders [:sequential :string]]] :map]})
   (Operation claim-approval
     "The drain's newest :claim-approved, stamped with :seq, or nil while none is."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -41,14 +50,11 @@
     "The drain's :drain birth entry, or nil for a workstream that is no drain."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation clear-slice!
-    "The coordinator clearing a slice of this drain for landing, naming the residue it leaves — `[{:site s :disposition d} …]` — each appended as a residue item with its disposition in the same step. Answers the :slice-cleared seq."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:slice-ws-id :any] [:residue-items :any]] :any]})
+    "The coordinator clearing a slice of this drain for landing. An instance it leaves behind is moved off its batch, never named here. Answers the :slice-cleared seq."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:slice-ws-id :any]] :any]})
   (Operation cleared?
     "Whether the coordinator has cleared the slice `slice-ws-id`."
     {:signature [:=> [:catn [:w :any] [:slice-ws-id :any]] :any]})
-  (Operation dispose-residue!
-    "The coordinator disposing again of a residue item no started plan covers yet. Answers the seq."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:residue-seq :any] [:disposition :any]] :any]})
   (Operation drain-of
     "The ws-id of the drain a slice belongs to, or nil for a workstream that is no slice."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -62,8 +68,8 @@
     "The newest census reading citing the current recipe, or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation observe-exit!
-    "The exit criterion observed against the newest census, which must read zero, with every residue item covered by a landed slice, `by` the person — or by nido closing a drain that is autonomous, refused on a supervised one. Answers the :exit-observed seq."
-    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:landed? :any] [:by [:enum :person :nido]]] :any]})
+    "The exit observed against the newest census under the current recipe, which must read zero — every instance of the claim live on main, or exempt (exit-holds?) — `by` the person, or by nido closing a drain that is autonomous, refused on a supervised one. Answers the :exit-observed seq."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:by [:enum :person :nido]]] :any]})
   (Operation open-misfits
     "The misfits no :misfit-answered names."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -77,7 +83,7 @@
     "The proposals no approval has taken — newer than the current recipe, none approved since."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation plan-slice!
-    "The coordinator's :slice-planned. Refuses one planned from any census but the newest citing the current recipe, resting on anything but a plan of this drain, or replacing a plan that is not open. Answers its seq."
+    "The coordinator's :slice-planned: a batch of the drain's due instances. Refuses one planned from any census but the newest citing the current recipe, naming an instance that census does not read due, resting on anything but a plan of this drain, or replacing a plan that is not open. Answers its seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:arg2 :any]] :any]})
   (Operation plans
     "Every slice plan on the drain, oldest first, each marked with how it stands: `:started` (a start cites it, `:slice` naming the workstream), `:withdrawn`, `:replaced` (a newer plan replaces it), or `:open`."
@@ -92,7 +98,7 @@
     "The drain's current recipe — its newest :recipe entry, stamped with :seq — or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation record-census!
-    "nido's census reading under the recipe it cites, which must be the current one, carrying the reading's exempt list exactly when the reading has one. Answers its seq."
+    "nido's census reading (census-of) under the recipe it cites, which must be the current one. Answers its seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:arg2 :any]] :any]})
   (Operation refuse-start!
     "lane-drain's :start-refused of a plan whose rested-on work cannot be read or merged, once per plan. Answers its seq, or nil when it was refused already."
@@ -101,14 +107,29 @@
     "The seqs of the plans whose start lane-drain refused; a replacing plan is a new seq."
     {:signature [:=> [:catn [:w :any]] :any]})
   (Operation record-misfit!
-    "A slice's :misfit on its drain. Answers its seq."
+    "A slice's :misfit on its drain: an instance of its batch the recipe does not establish as it stands. Refuses a slice of another drain and an instance its batch does not hold. Answers its seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:arg2 :any]] :any]})
-  (Operation residue
-    "The drain's residue items, oldest first, each with its newest `:disposition`."
+  (Operation moves
+    "Every move of an instance the coordinator recorded, oldest first: {:instance :from :to}, :from the plan it took the instance off, :to a plan, :closing or :out. A move never unbinds."
     {:signature [:=> [:catn [:w :any]] :any]})
-  (Operation sites-held
-    "The sites of `plan` that slice `slice-ws-id` of drain `w` still answers for: the plan's sites, in its order, less every site its drain's coordinator took off that slice as residue — carved from its misfit or named at its clearance, whatever the disposition. A residue item takes a site off only when it names it exactly. The one reading of a slice's scope: lane-drain's slice brief and the slice review's yardstick both read it."
-    {:signature [:=> [:catn [:w :any] [:slice-ws-id :any] [:plan :any]] :any]})
+  (Operation batch-held
+    "The instances plan `plan`'s batch still holds: its instances, in its order, less exactly those a move took off it, wherever the move sent them. The one reading of a slice's scope: its brief, its review's must-hold and its readiness read it."
+    {:signature [:=> [:catn [:w :any] [:plan :any]] [:vector :string]]})
+  (Operation moved-to
+    "Each moved instance's newest destination — a plan, :closing or :out."
+    {:signature [:=> [:catn [:w :any]] [:map-of :string :any]]})
+  (Operation move-instance!
+    "The coordinator moving an instance between batches — off a plan whose batch holds it, or from no batch when the newest census reads it due — to another plan naming it, the closing batch or out of every batch. A move never unbinds: the instance stays due in the drain's reading. Answers its seq."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:move :any]] :any]})
+  (Operation unbatched
+    "The due instances of the drain's newest census no started batch holds — its residue, derived — a batch whose slice closed without landing holding none."
+    {:signature [:=> [:catn [:project :project/id] [:w :any]] [:vector :string]]})
+  (Operation moved-out-due
+    "The instances moved out of every batch that the newest census still reads due: why a drain whose batches all landed has not exited."
+    {:signature [:=> [:catn [:w :any]] [:vector :string]]})
+  (Operation exit-holds?
+    "Whether the drain's exit holds: its newest census under the current recipe reads zero — every instance of its claim live on main, or exempt. The one reading of a drain's exit."
+    {:signature [:=> [:catn [:w :any]] :boolean]})
   (Operation slice-birth
     "The slice's :slice birth entry — its drain, starting recipe version and plan — or nil."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -130,9 +151,6 @@
   (Operation startable
     "Why a slice may not start from `plan-seq` on drain `w` now — a string — or nil when it may: the drain must hold a recipe and a census citing it, and the plan must be open."
     {:signature [:=> [:catn [:w :any] [:plan-seq :any]] :any]})
-  (Operation uncovered-residue
-    "The residue items no landed slice covers. `landed?` answers whether a slice workstream has landed — record-workstream's stands-landed?, which lane-drain and view-drains pass as source-drain's landed? and drain-position reads directly. A landed slice covers an item only when its plan covers the item's site (names it, and is not the plan of the slice that left it) — the follow-up plan its disposition cites, or, disposed :closing, any plan made after the item was left, so none planned without knowing of it covers it."
-    {:signature [:=> [:catn [:w :any] [:landed? :any]] :any]})
   (Operation version
     "The drain's recipe version: the seq of its newest :recipe entry, or nil while it has none."
     {:signature [:=> [:catn [:w :any]] :any]})
@@ -143,7 +161,7 @@
     "The coordinator withdrawing an open plan. Answers the entry's seq."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:plan-seq :any] [:why :any]] :any]})
   (Operation drain-position
-    "Where drain `w` stands on the drain recipe — its drain-standing while that is :claim-proposed or :claim-owed, whatever proposal is pending; else :recipe-proposed while a proposal is pending; else :drain-closing when its drain-standing is :drain-exhausted, it is autonomous and its uncovered-residue, landed read as record-workstream's stands-landed?, is empty; otherwise its drain-standing. It joins the drain's records and mode with whether its slices stand landed. The one reading of it: lane-pipeline places a drain by it, view-drains shows it and coordinator-work's :drain-pass wait keys on it."
+    "Where drain `w` stands on the drain recipe — its drain-standing while that is :claim-proposed or :claim-owed, whatever proposal is pending; else :recipe-proposed while a proposal is pending; else :drain-closing when its drain-standing is :drain-exhausted, it is autonomous and its exit holds (exit-holds?); otherwise its drain-standing. The one reading of it: lane-pipeline places a drain by it, view-drains shows it and coordinator-work's :drain-pass wait keys on it."
     {:signature [:=> [:catn [:project :project/id] [:w :any]] :keyword]})
   (Operation drain-standing
     "Where drain `w` stands beneath its pending proposals — :claim-proposed while pending-claim answers a claim, else :claim-owed while no claim-approval is, else :drain-chartered with no recipe version, else :awaiting-census with no census under it, :drain-exhausted at zero, :draining above — read off its records alone. The one reading of it: drain-position answers it whenever no proposal is pending, and view-drains marks the drain's phase step by it."

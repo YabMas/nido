@@ -1898,26 +1898,42 @@
     (boolean (or (some #(= :merged (:kind %)) (:entries w))
                  (= :done (:outcome (closure w)))))))
 
-(defn- slice-version-here
-  "The recipe version slice `w` runs under: its newest :slice-rebased's, else its birth's."
-  [w birth]
-  (or (:recipe (some->> (last (filter #(= :slice-rebased (:kind %)) (:entries w))) :seq (read-entry-at w)))
-      (:recipe birth)))
+(defn- slice-batch-here
+  "The instances slice `w`'s batch holds now: its plan's instances on its drain's ledger, less those
+   whose newest :moved entry touching that plan took them off it — read here, off the drain's ledger, because this stratum sits
+   below the drain's own readings (record-drain's `batch-held` is the same reading). nil when its
+   drain or plan cannot be read."
+  [project birth]
+  (when-let [d (some->> (:drain birth) (read-ws project))]
+    (let [n    (:plan birth)
+          plan (some->> (:entries d) (filter #(= n (:seq %))) first :seq (read-entry-at d))
+          last (reduce (fn [m e]
+                         (let [mv (read-entry-at d (:seq e))]
+                           (cond
+                             (= {:plan n} (:to mv)) (assoc m (:instance mv) :on)
+                             (= n (:from mv))       (assoc m (:instance mv) :off)
+                             :else                  m)))
+                       {} (filter #(= :moved (:kind %)) (:entries d)))]
+      (when plan (vec (remove #(= :off (last %)) (:instances plan)))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]}
   slice-review-passed?
-  "Whether slice `w`'s NEWEST :review citing the recipe version it runs under (`{:recipe {:seq v}}`)
-   passed — its status :clean or :converged. A newer review that ended unresolved withdraws an
-   older pass; one that cites no version, a designless one included, judged it against nothing.
-   The one reading of a slice's readiness: the pipeline's position, lane-drain's landing and every
+  "Whether slice `w`'s NEWEST :review of its batch (`{:batch {:plan p :instances [...]}}`) passed:
+   its status :clean or :converged, and the instances it held the slice to cover every instance
+   the batch holds now (`slice-batch-here`). A move off the batch leaves a pass standing; a move
+   onto it adds an instance no review held the slice to, so it is reviewed again; a newer recipe
+   version is method under the same claim, and moves nothing. A newer review that ended unresolved
+   withdraws an older pass; one that cites no batch judged the slice against nothing. The one
+   reading of a slice's readiness: the pipeline's position, lane-drain's landing and every
    landing's record read it."
   [w]
   (when-let [birth (some->> (first (filter #(= :slice (:kind %)) (:entries w))) :seq (read-entry-at w))]
-    (let [v (slice-version-here w birth)]
-      (boolean (#{:clean :converged}
-                (:status (last (filter #(= v (get-in % [:recipe :seq]))
-                                       (keep #(read-entry-at w (:seq %))
-                                             (filter #(= :review (:kind %)) (:entries w)))))))))))
+    (let [r    (last (filter :batch (keep #(read-entry-at w (:seq %))
+                                          (filter #(= :review (:kind %)) (:entries w)))))
+          held (slice-batch-here (:project w) birth)]
+      (boolean (and r held
+                    (#{:clean :converged} (:status r))
+                    (every? (set (get-in r [:batch :instances])) held))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :any]}
   slice-unlandable
@@ -1940,8 +1956,9 @@
          :message (str (:id w) " rests on plans not yet landed: " (str/join ", " unlanded))}
         (not (slice-review-passed? w))
         {:reason :not-ready
-         :message (str (:id w) " has not passed its newest review under recipe version "
-                       (slice-version-here w birth) ", the version it runs under")}))))
+         :message (str (:id w) " has not passed a review of its batch as it holds it now"
+                       (when-let [held (slice-batch-here project birth)]
+                         (str " (" (str/join ", " held) ")")))}))))
 
 (defn- check-slice-landing!
   "A drain's slice is landed only when `slice-unlandable` answers nil: a :merged, or a :closed
@@ -1978,38 +1995,32 @@
 
 (defn- check-qa-plan-yardstick!
   "A QA plan cites exactly the yardstick the QA reading will count it by, and nothing else: on a
-   drain slice the recipe version it runs under, {:recipe {:seq V}} — a :recipe entry on its
-   drain's ledger, read through `slice-version-here` because this stratum sits below the drain's
-   own readings — and on any other workstream a :design on its own ledger, {:design {:seq N}}. An
-   accepted plan the reading never counts would be a trap, so each refusal names the citation this
-   workstream's plan must carry."
+   drain slice its batch, {:batch {:plan P}} — the plan on its drain it was started from, whose
+   instances it makes live — and on any other workstream a :design on its own ledger,
+   {:design {:seq N}}. An accepted plan the reading never counts would be a trap, so each refusal
+   names the citation this workstream's plan must carry."
   [project w r]
-  (let [cited (select-keys r [:design :recipe])
+  (let [cited (select-keys r [:design :recipe :batch])
         birth (some->> (first (filter #(= :slice (:kind %)) (:entries w))) :seq (read-entry-at w))]
     (when-not (= 1 (count cited))
-      (throw (ex-info (str "A QA plan cites exactly one of {:design {:seq N}} and {:recipe {:seq V}}"
+      (throw (ex-info (str "A QA plan cites exactly one yardstick"
                            (if birth
-                             " — on this slice, the recipe version it runs under, as {:recipe {:seq V}}"
+                             " — on this slice, its batch, as {:batch {:plan P}}"
                              " — here, the design it plans, as {:design {:seq N}}"))
                       {:cited cited})))
     (if birth
-      (let [v (slice-version-here w birth)
-            d (some->> (:drain birth) (read-ws project))
-            e (when (and d v) (->> (:entries d) (filter #(= v (:seq %))) first))
-            want (str "{:recipe {:seq " v "}}, the recipe version slice " (:id w) " runs under")]
-        (when-not (= v (get-in r [:recipe :seq]))
-          (throw (ex-info (str "A QA plan on a slice cites the recipe version the slice runs under, as " want
-                               (if (:design r)
-                                 " — a slice holds no design of its own, so a plan citing one is never counted"
-                                  (str " — not recipe version " (get-in r [:recipe :seq]))))
-                          {:cited cited :required {:recipe {:seq v}}})))
-        (when-not (= :recipe (:kind e))
-          (throw (ex-info (str "QA plan :recipe cites entry " v " on drain " (:drain birth) ", which is "
-                               (if e (str "a " (:kind e)) "not on that drain") " — expected a :recipe")
-                          {:seq v :kind (:kind e) :drain (:drain birth)}))))
+      (let [p    (:plan birth)
+            want (str "{:batch {:plan " p "}}, the batch slice " (:id w) " was started from")]
+        (when-not (= p (get-in r [:batch :plan]))
+          (throw (ex-info (str "A QA plan on a slice cites its batch, as " want
+                               (cond
+                                 (:design r) " — a slice holds no design of its own, so a plan citing one is never counted"
+                                 (:recipe r) " — a recipe version is method, not what the slice makes live"
+                                 :else       (str " — not plan " (get-in r [:batch :plan]))))
+                          {:cited cited :required {:batch {:plan p}}}))))
       (do (when-not (:design r)
             (throw (ex-info (str "A QA plan here cites the design it plans, as {:design {:seq N}} — "
-                                 "only a drain slice's plan cites a recipe version")
+                                 "only a drain slice's plan cites its batch")
                             {:cited cited :required :design})))
           (cites! w r [:design :seq] #{:design} "QA plan :design")))))
 

@@ -17,6 +17,10 @@
    [nido.platform.core :as core]
    [nido.platform.project :as project]))
 
+(def ^:private due-all
+  "Every instance these tests plan, read due by their census."
+  ["g@a" "g@b" "g@quiz"])
+
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
     (try
@@ -53,8 +57,8 @@
     (fn []
       (let [d (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
-            c (drain/record-census! :brian d {:recipe v :remaining 3 :groups []})
-            s (drain/start-slice! :brian d (drain/plan-slice! :brian d {:sites ["a"] :rests-on [] :census c}) :nido)]
+            c (drain/record-census! :brian d {:recipe v :remaining 3 :due due-all})
+            s (drain/start-slice! :brian d (drain/plan-slice! :brian d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
         (is (= :refused (:decision (work/set-stage! :brian s :done))) "a slice is done only by landing")
         (is (not (source-drain/landed? :brian s)))
         (is (= :refused (:decision (work/set-stage! :brian d :done)))
@@ -67,7 +71,7 @@
       (let [d  (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             v  (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
             p2 (drain/propose-recipe! :brian d {:reason "again" :recipe a-recipe})
-            _  (drain/record-census! :brian d {:recipe v :remaining 3 :groups []})
+            _  (drain/record-census! :brian d {:recipe v :remaining 3 :due due-all})
             pos (pipeline/of :brian d)]
         (is (= :recipe-proposed (:at pos)))
         (is (= p2 (:placed-by pos)) "the proposal pending approval placed it, not the census above it")
@@ -91,9 +95,9 @@
       (let [d    (nido.test.drain-claim/claimed! :brian (drain/start-drain! :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             _    (drain/approve-recipe! :brian d (drain/propose-recipe! :brian d {:reason "r" :recipe a-recipe}))
             gate (promise)]
-        (with-redefs [source-drain/take-census! (fn [_ _] @gate {:census 9})]
-          (is (= {:started true} (work/drain-census! :brian d)) "answers at once")
-          (is (= {:running true} (work/drain-census! :brian d)) "a second take waits for the first")
+        (with-redefs [source-drain/take-census! (fn [_ _ _] @gate {:census 9})]
+          (is (= {:started true} (work/drain-census! :brian d (constantly nil))) "answers at once")
+          (is (= {:running true} (work/drain-census! :brian d (constantly nil))) "a second take waits for the first")
           (is (:running? (:take (work/drain :brian d))) "the page says it is running")
           (deliver gate :go)
           (loop [n 0] (when (and (< n 100) (:running? (:take (work/drain :brian d)))) (Thread/sleep 50) (recur (inc n))))

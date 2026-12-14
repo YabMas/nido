@@ -11,7 +11,6 @@
             [nido.coordinator.agent :as agent]
             [nido.platform.project :as nido-project]
             [nido.review.implementation :as impl]
-            [nido.review.slice :as slice]
             [nido.session.lifecycle :as lifecycle]
             [tasks.nido-design :as nido-design]
             [tasks.nido-envision :as envision]))
@@ -23,8 +22,7 @@
    :agent [{:id "gap: The board sorts runs by age." :why :gap :statement "The board sorts runs by age."
             :owner "board" :reads ["board"] :where "src/a.clj:9" :because "sorts by name" :extra 1}
            {:id "sim.board/stray" :why :unaccounted}]
-   :fixer [{:id "design:board-sorts" :found ["x"]}] :person [] :judged 3 :dropped 1
-   :checks [{:id "Step: move it" :holds? false :reason "still in place"}]})
+   :fixer [{:id "design:board-sorts" :found ["x"]}] :person [] :judged 3 :dropped 1})
 
 (deftest a-finished-review-is-recorded-in-the-ledgers-shape
   (let [e (#'envision/review-entry finished "fabric-review-1" {:seq 7} nil)]
@@ -32,16 +30,17 @@
     (is (m/validate report/ReviewReportAny e) "and read as a :review")
     (is (= {:seq 7} (:design e)) "it cites the design it was judged under")
     (is (= ["design:board-sorts"] (:fixer e)))
-    (testing "a drain slice's cites its recipe version instead"
-      (let [e (#'envision/review-entry finished "fabric-review-1" {:seq 7} 3)]
-        (is (= {:seq 3} (:recipe e)))
-        (is (nil? (:design e)))))
+    (testing "a drain slice's cites the batch it held the slice to instead"
+      (let [e (#'envision/review-entry finished "fabric-review-1" {:seq 7} {:plan 3 :instances ["g@a"]})]
+        (is (m/validate report/FabricReview e) (pr-str (m/explain report/FabricReview e)))
+        (is (= {:plan 3 :instances ["g@a"]} (:batch e)))
+        (is (nil? (:design e)))
+        (is (nil? (:recipe e)))))
     (testing "it renders"
       (let [md (report/report->markdown e)]
         (is (str/includes? md "# Implementation review: agent"))
         (is (str/includes? md "The board sorts runs by age."))
-        (is (str/includes? md "sim.board/stray"))
-        (is (str/includes? md "**fails** — Step: move it"))))))
+        (is (str/includes? md "sim.board/stray"))))))
 
 (defn- run-review
   "Run the review verb's body over a stubbed project `p`, its configured reviewer `configured`, a
@@ -54,7 +53,7 @@
                   nido-design/coords              (constantly ["p" "/wt"])
                   envision/ws-of                  (constantly ws-id)
                   standing/governing-design       (constantly nil)
-                  slice/checks                    (constantly nil)
+                  envision/slice-batch            (constantly nil)
                   impl/change                     (constantly {:base "b" :files []})
                   nido-project/get-project        (constantly (cond-> {} configured (assoc :reviewer configured)))
                   agent/agents                    (constantly #{:claude :codex})

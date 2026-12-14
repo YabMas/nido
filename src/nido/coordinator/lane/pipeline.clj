@@ -963,9 +963,9 @@
    ;; A slice's recipe: implemented and reviewed against its recipe version, cleared by its drain's
    ;; coordinator, landed by the person (or under the person's grant).
    :slice-started     {:stage :implement             :mode :working-copy}
-   ;; Its own stage: the diff loop run against the slice's recipe version and plan, which
-   ;; `stages/discover-design-record` gives a slice as its yardstick, and its :review cites as
-   ;; `{:recipe {:seq v}}` — what `reviewed-under-version?` reads.
+   ;; Its own stage: the implementation review run with the slice's batch as :must-hold — every
+   ;; instance must hold at its tip — whose :review cites the batch, `{:batch {:plan p :instances
+   ;; [...]}}`, what `ws/slice-review-passed?` reads.
    :slice-implemented {:stage :review-slice          :mode :mechanical}
    ;; Reviewed, it is the person's to land: their Land through the drain (`lane-drain/land!`) lands
    ;; it, as an override while its coordinator has not cleared it. The clearance says only whether
@@ -1321,11 +1321,10 @@
    ;; something upstream is misconfigured — which is a human's to see, not a
    ;; thing to advance past.
    :dry-run              :escalate
-   ;; ── a drain's census could not be read: what the counter printed, or that it ran at all, is a
-   ;; person's to look at ──
-   :counter-failed       :escalate
-   :unreadable           :escalate
-   :invalid              :escalate
+   ;; ── a drain's census could not be read: its claim is not approved, or the fabric's reading of
+   ;; main did not complete — a person's to look at ──
+   :no-claim             :escalate
+   :reading-failed       :escalate
    :no-recipe            :escalate})
 
 (defn ^{:malli/schema [:=> [:cat :keyword] :keyword]}

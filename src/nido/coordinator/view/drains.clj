@@ -4,25 +4,26 @@
 
    HIDES how a drain's records, its slices' ledgers, the core's units, the census source's last
    poll and what runs (handed in, never read) are combined: each slice's board column, the
-   progress figures and their base, each site's status and the tally of them, the decisions owed
-   the person and the next move. It reads positions through record-drain, never deriving one
+   progress figures and their base, each instance's status and the tally of them, the decisions
+   owed the person and the next move. It reads positions through record-drain, never deriving one
    itself, and reads no core, pipeline or activity.
 
    Its interface is one value per open drain: :project, :ws-id, :charter, :closed?, :position,
    :steps (the drain's phase steps: {:current step}), :version, :recipe, :recipes (every version,
    its reason and its diff against the one before), :proposals (each with how it stands, a pending
-   one with its diff against the current recipe), :census (newest, with :groups and :exempt),
-   :readings (every reading, each :seq :at :remaining :recipe :exempt — its exempt-site count, nil
-   where it reported none), :start, :progress (:remaining :start :drained :rise :in-flight
-   :untouched :exempt — :not-reported where the newest reading reported none — :since-previous
-   :since-start :rose?), :poll (the source's last read), :next-start (the plan the source would
-   start now, or nil), :marks (landings and recipe changes, by time), :plans, :slices (each :ws-id
-   :plan :sites :rests-on :position :column :landing? :landed-at :pr :review :version :unlandable
-   :cleared? :residue :misfits :doing :checks), :sites (each :site :area :n :status :by, and :why where its
-   status is :exempt), :tally (sites per status, and :total), :misfits (every one, open or
-   answered), :residue (each with its slice and whether it is open), :escalations, :needs (the
-   decisions owed the person, each a Need), :next (:owner :why :slices), :entries (the drain's
-   ledger, oldest first), :mode (record-drain's `autonomy`: :mode, and :version or :lapsed-from)."
+   one with its diff against the current recipe), :census (newest: :bound :remaining :due :exempt
+   :generics), :readings (every reading, each :seq :at :remaining :recipe :exempt — its exempt
+   count, nil where it reported none), :start, :progress (:remaining :start :drained :rise
+   :in-flight :untouched :exempt :since-previous :since-start :rose?), :poll (the source's last
+   read), :next-start (the plan the source would start now, or nil), :marks (landings and recipe
+   changes, by time), :plans, :slices (each :ws-id :plan :instances — its batch as it holds it —
+   :rests-on :position :column :landing? :landed-at :pr :review :version :unlandable :cleared?
+   :moved-off :misfits :doing :checks), :instances (each :instance :generic :element :status :by,
+   and :why where its status is :exempt), :tally (instances per status, and :total), :misfits
+   (every one, open or answered), :residue (the due instances no started batch holds, each with
+   where it was moved), :moved-out (those moved out of every batch and still due), :escalations,
+   :needs (the decisions owed the person, each a Need), :next (:owner :why :slices), :entries
+   (the drain's ledger, oldest first), :mode (record-drain's `autonomy`)."
   (:require
    [clojure.string :as str]
    [nido.coordinator.record.drain :as drain]
@@ -40,16 +41,15 @@
   "One decision a drain owes the person, tagged by :kind, each kind carrying what deciding it
    needs: an escalation its workstream and every question it asks, each with its context,
    recommendation and full options; a proposal its seq, reason, lines
-   added and removed per recipe field, and its diff; a landing its slice, checks, sites, PR (nil
-   where the slice's ledger records none) and the residue its clearance leaves; a close the
-   census at zero and the uncovered residue; a lapsed autonomy the version it lapsed from and the
-   current one."
+   added and removed per recipe field, and its diff; a landing its slice, checks, batch, PR (nil
+   where the slice's ledger records none) and the instances moved off its batch; a close the
+   census at zero; a lapsed autonomy the claim it lapsed from and the current one."
   [:multi {:dispatch :kind}
    [:escalation [:map [:kind [:= :escalation]] [:ws-id :string] [:questions [:vector :map]]]]
    [:proposal   [:map [:kind [:= :proposal]] [:seq :int] [:reason :any] [:counts :any] [:diff :any]]]
-   [:land       [:map [:kind [:= :land]] [:ws-id :string] [:checks :map] [:sites :any]
-                 [:pr [:maybe :string]] [:residue :any]]]
-   [:close      [:map [:kind [:= :close]] [:census :any] [:residue :any]]]
+   [:land       [:map [:kind [:= :land]] [:ws-id :string] [:checks :map] [:instances :any]
+                 [:pr [:maybe :string]] [:moved-off :any]]]
+   [:close      [:map [:kind [:= :close]] [:census :any]]]
    [:autonomy   [:map [:kind [:= :autonomy]] [:lapsed-from :int] [:claim [:maybe :int]]]]])
 
 ;; ── a recipe, line by line, against another ────────────────────────────────
@@ -122,17 +122,18 @@
       (some #(when (= :github (:adapter %)) (not-empty (:url %))) (:external-refs sw))))
 
 (defn- review-of
-  "Slice ledger `sw`'s newest review under recipe version `v` — {:status :findings-remaining
-   :remaining-parked :passed?} — or nil when none cites it."
-  [project sw v]
+  "Slice ledger `sw`'s newest review of its batch — {:status :findings-remaining
+   :remaining-parked :passed?} — or nil when none cites one; :passed? as `ws/slice-review-passed?`
+   reads it."
+  [project sw]
   (when-let [r (->> (filter #(= :review (:kind %)) (:entries sw))
                     (keep #(ws/entry-at-seq project (:id sw) (:seq %)))
-                    (filter #(= v (get-in % [:recipe :seq])))
+                    (filter :batch)
                     last)]
     {:status             (:status r)
      :findings-remaining (:findings-remaining r 0)
      :remaining-parked   (:remaining-parked r 0)
-     :passed?            (boolean (#{:clean :converged} (:status r)))}))
+     :passed?            (boolean (ws/slice-review-passed? sw))}))
 
 (defn- column
   "A slice's board column from its slice-position, whether its landing is under way
@@ -167,9 +168,9 @@
         position (when sw (drain/slice-position project sw))
         version  (when sw (drain/slice-version sw))
         p        (plans-by-seq plan)
-        left     (filterv #(= ws-id (:slice %)) (drain/residue w))]
+        held     (if p (drain/batch-held w p) [])]
     (merge s
-           {:sites      (vec (:sites p))
+           {:instances  held
             :rests-on   (vec (:rests-on p))
             :position   position
             :column     (column {:landed? landed? :closed? closed? :landing? landing? :position position})
@@ -177,10 +178,10 @@
             :landed-at  (when sw (landed-at sw))
             :pr         (when sw (pr-of project sw))
             :version    version
-            :review     (when sw (review-of project sw version))
+            :review     (when sw (review-of project sw))
             :unlandable (when (and sw (not landed?) (not closed?)) (ws/slice-unlandable project sw))
             :cleared?   (drain/cleared? w ws-id)
-            :residue    (mapv #(select-keys % [:seq :site :disposition]) left)
+            :moved-off  (vec (remove (set held) (:instances p)))
             :misfits    (count (filter #(and (= ws-id (:slice %)) (not (:answer %))) (drain/misfits w)))
             :doing      (get observed ws-id)})))
 
@@ -210,85 +211,71 @@
               b (open-blockers project ws-id)]
           (assoc (escalation ws-id b) :slice ws-id))))
 
-;; ── progress and sites ──────────────────────────────────────────────────────
-
-(defn- area
-  "A site's area: the first two dot-separated segments of its name, for display only."
-  [site]
-  (str/join "." (take 2 (str/split (str site) #"\."))))
-
-(defn- counts-of
-  "The newest reading's count per site: its groups, by name."
-  [census]
-  (into {} (map (juxt :group :n)) (:groups census)))
+;; ── progress and instances ──────────────────────────────────────────────────
 
 (defn- progress
   "The drain's progress under its current recipe from `readings` (oldest first, current recipe
-   only), the newest reading `census`, and the sites `in-flight-sites` and `planned-sites`: start
-   is the first reading, and covered sums each site a slice in flight or an open plan names once."
-  [census readings in-flight-sites planned-sites]
+   only), the newest reading `census`, and the instances `in-flight` and `planned` batches hold:
+   start is the first reading, and covered counts each due instance a slice in flight or an open
+   plan holds, once."
+  [census readings in-flight planned]
   (when census
     (let [start     (:remaining (first readings))
           remaining (:remaining census)
           prev      (:remaining (last (butlast readings)))
-          n         (counts-of census)
-          sum       #(reduce + 0 (map (fn [s] (get n s 0)) %))
-          covered   (sum (distinct (concat in-flight-sites planned-sites)))]
+          due       (set (:due census))
+          covered   (count (filter due (distinct (concat in-flight planned))))]
       {:remaining      remaining
        :start          start
        :drained        (max 0 (- start remaining))
        :rise           (max 0 (- remaining start))
-       :in-flight      (sum (distinct in-flight-sites))
+       :in-flight      (count (filter due (distinct in-flight)))
        :untouched      (max 0 (- remaining covered))
-       :exempt         (if (contains? census :exempt) (count (:exempt census)) :not-reported)
+       :exempt         (count (:exempt census))
        :since-previous (when prev (- remaining prev))
        :since-start    (- remaining start)
        :rose?          (boolean (and prev (> remaining prev)))})))
 
 (def ^:private statuses
-  "Every site status, in the order a site takes the first that holds."
-  [:exempt :residue :in-slice :landed :planned :untouched])
+  "Every instance status, in the order an instance takes the first that holds."
+  [:exempt :live :in-slice :planned :unbatched])
 
-(defn- sites
-  "Every site the drain knows — the newest reading's groups, its exempt list, every plan's sites
-   and every residue item's — each once, with its count in the newest reading, its area, the first
-   status that holds, and what names it. An exemption is read only off the newest reading, residue
-   only off the residue records no landed slice covers; a closed slice covers no site."
-  [census plans slices residue uncovered]
-  (let [n         (counts-of census)
-        exempt    (into {} (map (juxt :site :why)) (:exempt census))
+(defn- instances
+  "Every instance the drain knows — the newest reading's due and exempt ones and every plan's — each
+   once, with its generic and element, the first status that holds, and what names it: :exempt
+   (an open rebuttal disputes it), :live (the reading no longer reads it due), :in-slice (a slice
+   in flight holds it), :planned (an open plan names it), else :unbatched — residue, wherever a move
+   sent it. A closed slice holds no instance."
+  [census plans slices moved]
+  (let [due       (set (:due census))
+        exempt    (into {} (map (juxt #(or (:instance %) (:site %)) :why)) (:exempt census))
         open      (filter #(= :open (:state %)) plans)
         in-flight (filter in-flight? slices)
-        landed    (filter #(= :landed (:column %)) slices)
-        has       (fn [xs site] (filter #(some #{site} (:sites %)) xs))
-        resid     (set (map :site uncovered))
-        all       (distinct (concat (map :group (:groups census)) (map :site (:exempt census))
-                                    (mapcat :sites plans) (map :site residue)))]
+        held-by   (fn [xs i] (filter #(some #{i} (:instances %)) xs))
+        all       (distinct (concat (:due census) (keys exempt) (mapcat :instances plans)))]
     (vec
-     (for [site all
-           :let [status (cond
-                          (contains? exempt site)    :exempt
-                          (resid site)               :residue
-                          (seq (has in-flight site)) :in-slice
-                          (seq (has landed site))    :landed
-                          (seq (has open site))      :planned
-                          :else                      :untouched)]]
-       (cond-> {:site   site
-                :area   (area site)
-                :n      (get n site 0)
-                :status status
-                :by     {:plans   (mapv :seq (has plans site))
-                         :slices  (mapv :ws-id (remove #(= :closed (:column %)) (has slices site)))
-                         :residue (mapv :seq (filter #(= site (:site %)) residue))}}
-         (= :exempt status) (assoc :why (exempt site)))))))
+     (for [i all
+           :let [[g e] (str/split (str i) #"@" 2)
+                 status (cond
+                          (contains? exempt i)          :exempt
+                          (not (due i))                 :live
+                          (seq (held-by in-flight i))   :in-slice
+                          (seq (held-by open i))        :planned
+                          :else                         :unbatched)]]
+       (cond-> {:instance i
+                :generic  g
+                :element  e
+                :status   status
+                :by       {:plans  (mapv :seq (held-by plans i))
+                           :slices (mapv :ws-id (remove #(= :closed (:column %)) (held-by slices i)))}}
+         (moved i)           (assoc :moved (moved i))
+         (= :exempt status) (assoc :why (exempt i)))))))
 
 (defn- tally
-  "The sites counted by status, each once, with :total — and :exempt :not-reported while the
-   newest reading reports no exempt list."
-  [census site-list]
-  (let [f (frequencies (map :status site-list))]
-    (cond-> (assoc (into {} (map (fn [s] [s (get f s 0)])) statuses) :total (count site-list))
-      (not (contains? census :exempt)) (assoc :exempt :not-reported))))
+  "The instances counted by status, each once, with :total."
+  [instance-list]
+  (let [f (frequencies (map :status instance-list))]
+    (assoc (into {} (map (fn [s] [s (get f s 0)])) statuses) :total (count instance-list))))
 
 ;; ── decisions and the next move ─────────────────────────────────────────────
 
@@ -303,15 +290,15 @@
    :gates         (vec gates)})
 
 (defn- land-need
-  "Slice `s`'s Land card: its checks (`slice-checks`), its sites, PR and the residue its clearance
-   leaves."
+  "Slice `s`'s Land card: its checks (`slice-checks`), its batch, PR and the instances moved off
+   its batch."
   [s]
-  {:kind    :land
-   :ws-id   (:ws-id s)
-   :checks  (:checks s)
-   :sites   (:sites s)
-   :pr      (:pr s)
-   :residue (vec (:residue s))})
+  {:kind      :land
+   :ws-id     (:ws-id s)
+   :checks    (:checks s)
+   :instances (:instances s)
+   :pr        (:pr s)
+   :moved-off (vec (:moved-off s))})
 
 (defn- gates-of
   "The ready gates of recipe version `v` on drain ledger `w`."
@@ -327,7 +314,7 @@
    closes at :drain-closing — and, on a
    drain whose autonomy lapsed with a newer recipe, the offer to run autonomously under the
    current version. None once the drain is closed: a closed drain owes no decision."
-  [project w escs pending slices uncovered]
+  [project w escs pending slices]
   (if (ws/closure w)
    []
    (vec (concat
@@ -339,8 +326,7 @@
                                   (nil? (:unlandable s)))]
           (land-need s))
         (when (= :drain-exhausted (drain/drain-position project w))
-          [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])
-            :residue (mapv #(select-keys % [:seq :site :disposition]) uncovered)}])
+          [{:kind :close :census (select-keys (drain/newest-census w) [:seq :remaining :at])}])
         (when-let [lapsed (:lapsed-from (drain/autonomy w))]
           [{:kind :autonomy :lapsed-from lapsed :claim (:seq (drain/claim-approval w))}])))))
 
@@ -351,7 +337,7 @@
    census failed; nido while it is an autonomous drain at :drain-closing, or a slice of it is at
    :slice-autonomous; (3) the slices in flight; (4) nido awaiting the first census under the recipe;
    (5) nido awaiting the start of the plan the source would start; (6) else the coordinator."
-  [{:keys [ws-id needs position slices misfits poll next-start readings version observed]}]
+  [{:keys [ws-id needs position slices misfits poll next-start readings version observed moved-out]}]
   (let [conductor (get observed ws-id)
         flying    (filter in-flight? slices)
         ready     (filter #(= :ready-to-clear (:column %)) slices)]
@@ -376,7 +362,7 @@
                                      (name (:failed (:outcome poll))) ")")}
 
       (= :drain-closing position)
-      {:owner :nido :why "nido closes the drain once every residue item is covered by a landed slice"}
+      {:owner :nido :why "nido closes the drain: every instance of its claim is live or exempt"}
 
       (seq (filter #(= :slice-autonomous (:position %)) slices))
       {:owner :nido :why (str "nido lands "
@@ -391,6 +377,11 @@
 
       next-start
       {:owner :nido :why (str "nido starts a slice from plan #" (:seq next-start))}
+
+      (seq moved-out)
+      {:owner :coordinator
+       :why (str "moved out of every batch and still due: " (str/join ", " moved-out)
+                 " — the drain cannot exit while they are; the coordinator plans them, or a rebuttal disputes them")}
 
       :else
       {:owner :coordinator :why "no plan would start: the coordinator plans the next slice"})))
@@ -441,7 +432,7 @@
     (when (and w (drain/drain? w))
       (let [version   (drain/version w)
             recipe    (:recipe (drain/recipe w))
-            plans     (drain/plans w)
+            plans     (mapv #(assoc % :instances (drain/batch-held w %)) (drain/plans w))
             by-seq    (into {} (map (juxt :seq identity)) plans)
             slices    (mapv #(let [s (slice-of project w by-seq observed %)]
                                    (assoc s :checks (slice-checks s (gates-of project w (:version s)))))
@@ -449,15 +440,14 @@
             census    (drain/newest-census w)
             all       (drain/censuses w)
             current   (filterv #(= version (:recipe %)) all)
-            residue   (drain/residue w)
-            uncovered (drain/uncovered-residue w #(source-drain/landed? project %))
+            moved     (drain/moved-to w)
             recipes   (recipes-of w)
             proposals (mapv (fn [p]
                               (cond-> (select-keys p [:seq :reason :at :recipe :standing :rejection])
                                 (= :pending (:standing p)) (assoc :diff (recipe-diff recipe (:recipe p)))))
                             (drain/proposals w))
             escs      (escalations project w slices)
-            site-list (sites census plans slices residue uncovered)
+            inst-list (instances census plans slices moved)
             value     {:project     (name project)
                        :ws-id       drain-id
                        :charter     (select-keys (drain/charter w) [:exit :established-by :at])
@@ -469,35 +459,34 @@
                        :recipe      recipe
                        :recipes     recipes
                        :proposals   proposals
-                       :census      (some-> census (select-keys [:seq :remaining :groups :exempt :at]))
+                       :census      (some-> census (select-keys [:seq :remaining :bound :due :generics :groups :exempt :at]))
                        :readings    (mapv (fn [c] {:seq (:seq c) :at (:at c) :remaining (:remaining c)
                                                    :recipe (:recipe c)
                                                    :exempt (when (contains? c :exempt) (count (:exempt c)))})
                                           all)
                        :start       (some-> (first current) (select-keys [:seq :at :remaining]))
                        :progress    (progress census current
-                                              (mapcat :sites (filter in-flight? slices))
-                                              (mapcat :sites (filter #(= :open (:state %)) plans)))
+                                              (mapcat :instances (filter in-flight? slices))
+                                              (mapcat :instances (filter #(= :open (:state %)) plans)))
                        :poll        (source-drain/last-poll project drain-id)
                        :next-start  (some-> (source-drain/next-start project w nil)
-                                            (select-keys [:seq :sites :rests-on :start]))
+                                            (select-keys [:seq :instances :rests-on :start]))
                        :marks       (vec (sort-by :at
                                                   (concat
                                                    (for [r recipes] {:kind :recipe :at (:at r) :seq (:seq r)})
                                                    (for [s slices :when (:landed-at s)]
                                                      {:kind :landing :at (:landed-at s) :ws-id (:ws-id s)}))))
-                       :plans       (mapv #(select-keys % [:seq :sites :rests-on :start :state :slice :note]) plans)
+                       :plans       (mapv #(select-keys % [:seq :instances :rests-on :start :state :slice :note]) plans)
                        :slices      slices
-                       :sites       site-list
-                       :tally       (tally census site-list)
-                       :misfits     (mapv #(select-keys % [:seq :slice :site :note :answer]) (drain/misfits w))
-                       :residue     (let [open (set (map :seq uncovered))]
-                                      (mapv #(assoc (select-keys % [:seq :site :disposition :slice])
-                                                    :open? (contains? open (:seq %)))
-                                            residue))
+                       :instances   inst-list
+                       :tally       (tally inst-list)
+                       :misfits     (mapv #(select-keys % [:seq :slice :instance :note :answer]) (drain/misfits w))
+                       :residue     (mapv #(cond-> {:instance %} (moved %) (assoc :moved (moved %)))
+                                          (drain/unbatched project w))
+                       :moved-out   (drain/moved-out-due w)
                        :escalations escs
                        :needs       (needs project w escs (filter #(= :pending (:standing %)) proposals)
-                                           slices uncovered)
+                                           slices)
                        :observed    observed
                        :entries     (entries project w)}]
         (assoc value :next (next-move value))))))

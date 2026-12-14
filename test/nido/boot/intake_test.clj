@@ -17,6 +17,10 @@
    [nido.platform.project :as project]
    [nido.test.fake-core :as fake-core]))
 
+(def ^:private due-all
+  "Every instance these tests plan, read due by their census."
+  ["g@a" "g@b" "g@quiz"])
+
 (defn- with-home [f]
   (let [tmp (fs/create-temp-dir)]
     (try
@@ -377,7 +381,7 @@
   (with-home
     (fn [_]
       ;; Registered here: the registry is process-wide and another namespace's test may reset it.
-      ((requiring-resolve 'nido.coordinator.source.drain/register!))
+      ((requiring-resolve 'nido.coordinator.source.drain/register!) {:read (fn [_ _] {:failed :reading-failed})})
       (let [drain       (requiring-resolve 'nido.coordinator.record.drain/start-drain!)
             approve!    (requiring-resolve 'nido.coordinator.record.drain/approve-recipe!)
             propose!    (requiring-resolve 'nido.coordinator.record.drain/propose-recipe!)
@@ -388,8 +392,8 @@
             v    (approve! :brian d (propose! :brian d {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"]
                                                                             :standing-orders []
                                                                             :counter {:command "c"}}}))
-            c    (census! :brian d {:recipe v :remaining 3 :groups []})
-            p    (plan! :brian d {:sites ["a"] :rests-on [] :census c})
+            c    (census! :brian d {:recipe v :remaining 3 :due due-all})
+            p    (plan! :brian d {:instances ["g@a"] :rests-on [] :census c})
             id   (str d "/start/" p)
             fire {:adapter :drain :id id :project "brian" :drain d :kind "start-slice" :plan p}
             slices #(count (filter (fn [w] (some? (slice-birth (ws/read-ws :brian (:id w)))))
@@ -413,15 +417,15 @@
   (with-home
     (fn [_]
       ;; Registered here: the registry is process-wide and another namespace's test may reset it.
-      ((requiring-resolve 'nido.coordinator.source.drain/register!))
+      ((requiring-resolve 'nido.coordinator.source.drain/register!) {:read (fn [_ _] {:failed :reading-failed})})
       (let [rd   #(requiring-resolve (symbol "nido.coordinator.record.drain" %))
             d    ((requiring-resolve 'nido.test.drain-claim/claimed!) :brian ((rd "start-drain!") :brian {:established-by {:commit "abcdef1"} :exit "x"}))
             v    ((rd "approve-recipe!") :brian d ((rd "propose-recipe!") :brian d
                                                    {:reason "r" :recipe {:steps ["s"] :ready-gates ["g"]
                                                                          :standing-orders []
                                                                          :counter {:command "c"}}}))
-            c    ((rd "record-census!") :brian d {:recipe v :remaining 3 :groups []})
-            plans (vec (for [site ["a" "b"]] ((rd "plan-slice!") :brian d {:sites [site] :rests-on [] :census c})))]
+            c    ((rd "record-census!") :brian d {:recipe v :remaining 3 :due due-all})
+            plans (vec (for [site ["a" "b"]] ((rd "plan-slice!") :brian d {:instances [(str "g@" site)] :rests-on [] :census c})))]
         (with-redefs [nido.coordinator.lane.drain/wake-pending? (constantly false)]
           (doseq [p plans
                   :let [id (str d "/start/" p)]]

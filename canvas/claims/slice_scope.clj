@@ -1,24 +1,37 @@
 (ns canvas.claims.slice-scope
-  "The claims the slice-scope design commits nido to: a site a drain's coordinator takes off a slice
-   as residue stops being that slice's, in the one reading of a slice's scope, so neither its brief
-   nor its review's yardstick asks it of the slice again and a carved misfit cannot hold the slice
-   unlandable.
+  "The claims a drain slice's scope commits nido to, restated as batches (Claim<T>): a slice is a
+   batch of its drain's instances — `<generic>@<element>` claim ids — and a move takes an instance
+   off a batch without ever unbinding it, so the one reading of a slice's scope (`batch-held`) is
+   what its brief lists, what its review holds it to and what its readiness reads.
 
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements it
    is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
             [canvas.coordinator.lane.drain :refer [slice-brief!]]
-            [canvas.coordinator.record.drain :refer [sites-held]]
-            [canvas.review.slice :refer [yardstick]]))
+            [canvas.coordinator.record.drain :refer [batch-held exit-holds?]]
+            [canvas.coordinator.record.workstream :refer [slice-review-passed?]]
+            [canvas.tasks.nido-envision :refer [review-cmd]]))
 
-(Claim residue-a-slice-left-is-not-its-scope
-  "sites-held answers a plan's sites, in its order, less exactly the sites of the residue items the given slice left — carved from its misfit or named at its clearance, whatever their disposition; residue another slice left, or an item naming only part of a site, takes no site off."
-  {:evidence "test" :reads [sites-held] :kind "guarantee" :source "judged"})
+(Claim moves-take-instances-off-a-batch
+  "batch-held answers a plan's instances, in its order, less exactly those a :moved entry took off that plan — to another batch, the closing batch or out of every batch, wherever the move sends them; a move off another plan, or naming another instance, takes nothing off."
+  {:evidence "test" :owner batch-held :reads [batch-held] :kind "guarantee" :source "judged"})
 
-(Claim a-slice-is-judged-on-the-sites-it-holds
-  "For a drain slice, yardstick's shape lists as the slice's sites exactly what sites-held answers for its plan, and names each site taken off it as one no step, ready gate or standing order asks of that slice; its items stay the recipe's steps, ready gates and standing orders verbatim."
-  {:evidence "test" :reads [yardstick sites-held] :kind "guarantee" :source "judged"})
+(Claim a-slice-is-judged-on-its-batch
+  "The implementation review of a drain slice holds it to exactly what batch-held answers for its plan, passed as :must-hold, so each must hold at the slice's tip and none is excused as failing on main too; its :review cites that plan and those instances."
+  {:evidence "test" :owner review-cmd :reads [review-cmd] :kind "guarantee" :source "judged"})
 
-(Claim a-slice-is-briefed-on-the-sites-it-holds
-  "slice-brief! lists as the slice's sites exactly what sites-held answers for its plan, and names the sites taken off it as not the slice's."
-  {:evidence "test" :reads [slice-brief! sites-held] :kind "guarantee" :source "judged"})
+(Claim a-slice-is-ready-when-its-batch-held
+  "slice-review-passed? reads a slice ready only on its newest :review citing a batch, clean or converged, whose instances cover every instance its batch holds now: a move off the batch leaves the pass standing, a move onto it does not, and a newer recipe version moves nothing."
+  {:evidence "test" :owner slice-review-passed? :reads [slice-review-passed?] :kind "guarantee" :source "judged"})
+
+(Claim a-slice-is-briefed-on-its-batch
+  "slice-brief! lists exactly what batch-held answers for the slice's plan — each instance with its element and its generic's statement — beside the recipe verbatim, and names the instances moved off it as not the slice's."
+  {:evidence "test" :owner slice-brief! :reads [slice-brief!] :kind "guarantee" :source "judged"})
+
+(Claim an-unbatched-instance-keeps-the-drain-open
+  "A due instance in no started batch — unbatched, a new match among them, or one moved out of every batch — stays due in the drain's reading, so exit-holds? does not hold while one exists."
+  {:evidence "test" :owner exit-holds? :reads [exit-holds?] :kind "guarantee" :source "judged"})
+
+(Claim a-stale-instance-is-reported
+  "A slice's must-hold instance the tip reading no longer produces — its element renamed or removed, or no longer matching — is routed to the slice's agent as :stale, never dropped, so the review is not clear while one is."
+  {:evidence "test" :owner review-cmd :reads [review-cmd] :kind "guarantee" :source "judged"})

@@ -3,6 +3,7 @@
    intent, baseline or design, and both are classified as origins the overview does not draw."
   (:require
    [nido.test.drain-claim]
+   [nido.test.reviews :as reviews]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.platform.core :as core]
@@ -12,6 +13,10 @@
    [nido.coordinator.view.workstreams :as wsv]
    [nido.core.client :as client]
    [nido.test.units :as units]))
+
+(def ^:private due-all
+  "Every instance these tests plan, read due by their census."
+  ["g@a" "g@b" "g@left" "g@quiz"])
 
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
@@ -39,7 +44,7 @@
           (is (= :human (get-in (pipeline/of p d) [:next :mode])) "approving a recipe is the person's")
           (let [v (drain/approve-recipe! p d prop)]
             (is (= :awaiting-census (at d)))
-            (drain/record-census! p d {:recipe v :remaining 4 :groups []})
+            (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
             (is (= :draining (at d)))
             (is (= :coordinate (next-stage d)))
             (testing "a pending proposal outranks running"
@@ -51,7 +56,7 @@
     (fn [_]
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))]
-        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+        (drain/record-census! p d {:recipe v :remaining 0 :due []})
         (is (= :drain-exhausted (at d)))
         (is (= :close-drain (next-stage d)))))))
 
@@ -60,12 +65,12 @@
     (fn [_]
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
-            c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
-            plan (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c})
+            c (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
+            plan (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
             s (drain/start-slice! p d plan :nido)]
         (is (= :slice-started (at s)))
         (is (= :implement (next-stage s)) "straight to implementation")
-        (drain/clear-slice! p d s [])
+        (drain/clear-slice! p d s)
         (is (= :slice-cleared (at s)))
         (is (= :land (next-stage s)))
         (is (= :human (get-in (pipeline/of p s) [:next :mode])) "landing is the person's while supervised")))))
@@ -75,8 +80,8 @@
     (fn [_]
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
-            c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
-            s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
+            c (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
         (ws/append-entry! p s {:kind :implementation-completed}
                           (pr-str {:format :implementation-completed :summary "done" :artifacts []}))
         (is (= :slice-implemented (at s)))
@@ -92,8 +97,8 @@
     (fn [_]
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
-            c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
-            s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
+            c (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
         (is (= :drain (wsv/ws-source (ws/read-ws p d))))
         (is (= :slice (wsv/ws-source (ws/read-ws p s))))))))
 
@@ -110,11 +115,10 @@
 (defn- owes [ws-id] (:owes (pipeline/of p ws-id)))
 
 (defn- review-passed!
-  "A converged review of slice `s` judged against recipe version `v`: what slice-unlandable asks of
-   a slice before it admits its landing."
-  [s v]
-  (ws/append-entry! p s {:kind :review}
-                    (pr-str {:format :fabric-review :status :converged :base "main" :rounds 1 :at-stake [] :live [] :unaccounted [] :agent [] :fixer [] :person [] :judged 0 :dropped 0 :recipe {:seq v}})))
+  "A converged review of slice `s` of its batch: what slice-unlandable asks of a slice before it
+   admits its landing. (`_v`, the recipe version, moves nothing: a review cites the batch.)"
+  [s _v]
+  (reviews/review! p s :converged))
 
 (deftest positions-owed-follow-the-drains-mode
   ;; [positions-owed-by-mode]
@@ -122,10 +126,10 @@
     (fn [_]
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
-            c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
-            s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
+            c (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
         (review-passed! s v)
-        (drain/clear-slice! p d s [])
+        (drain/clear-slice! p d s)
         (testing "supervised: the cleared slice is the person's"
           (is (= :slice-cleared (at s)))
           (is (= :human (mode s))))
@@ -154,7 +158,7 @@
     (fn [_]
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))]
-        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
+        (drain/record-census! p d {:recipe v :remaining 0 :due []})
         (drain/grant-autonomy! p d)
         (is (= :drain-closing (at d)))
         (is (= :close-drain (next-stage d)))
@@ -163,22 +167,6 @@
         (is (= :drain-exhausted (at d)))
         (is (some? (owes d)))))))
 
-(deftest an-exhausted-autonomous-drain-with-uncovered-residue-is-the-persons
-  ;; [positions-owed-by-mode] [stall-needs-you-as-error] — nido cannot close a drain whose residue no
-  ;; landed slice covers, so it comes back to the person as a supervised drain's close does.
-  (with-tmp
-    (fn [_]
-      (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
-            v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
-            c (drain/record-census! p d {:recipe v :remaining 1 :groups []})
-            s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
-        (drain/clear-slice! p d s [{:site "left" :disposition {:to :closing}}])
-        (drain/record-census! p d {:recipe v :remaining 0 :groups []})
-        (drain/grant-autonomy! p d)
-        (is (= :drain-exhausted (at d)) "its exit does not hold: not nido's to close")
-        (is (= :human (mode d)))
-        (is (some? (owes d)) "the person is owed its close, as on a supervised drain")))))
-
 (deftest a-cleared-slice-nido-may-not-land-is-the-persons
   ;; [positions-owed-by-mode] [granted-slice-is-the-seats] — on an autonomous drain, a cleared slice
   ;; slice-unlandable refuses is never nido's to land, so it is owed as on a supervised drain.
@@ -186,9 +174,9 @@
     (fn [_]
       (let [d (nido.test.drain-claim/claimed! p (drain/start-drain! p {:established-by {:commit "abcdef1"} :exit "x"}))
             v (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "r" :recipe a-recipe}))
-            c (drain/record-census! p d {:recipe v :remaining 4 :groups []})
-            s (drain/start-slice! p d (drain/plan-slice! p d {:sites ["a"] :rests-on [] :census c}) :nido)]
-        (drain/clear-slice! p d s [])
+            c (drain/record-census! p d {:recipe v :remaining 4 :due due-all})
+            s (drain/start-slice! p d (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c}) :nido)]
+        (drain/clear-slice! p d s)
         (drain/grant-autonomy! p d)
         (testing "its review has not passed: refused, so the person's"
           (is (= :slice-cleared (at s)))
