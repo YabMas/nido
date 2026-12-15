@@ -473,6 +473,12 @@
                       :main-unaccounted (vec (sort (remove mine (filter in-scope? (get-in reading [:flags :unaccounted])))))
                       :own-unresolved (unresolved-of-change base reading)))))))
 
+(defn- census-holders
+  "The claim's `holders` as `reading` names them: in a design nido holds, `design:<name>` for a bare
+   name (`element-id`), so the census finds the generics they hold; in a canvas, as written."
+  [reading holders]
+  (mapv #(element-id (or (:home reading) :canvas) %) holders))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   read-drain
   "Drain `w`'s census, read on main: the fabric's reading of main as origin holds it (`project/main-checkout`) with the
@@ -489,7 +495,7 @@
               intent  (some->> (get-in d [:intent :seq]) (ws/entry-at-seq project (:id w)))
               reading (read! project (:id w) (str main) intent d)]
           (if (= :read (:status reading))
-            (drain/census-of reading (drain/claim-holders w))
+            (drain/census-of reading (census-holders reading (drain/claim-holders w)))
             {:failed :reading-failed :detail (str (:error reading))}))
         (catch Exception e
           {:failed :reading-failed :detail (or (ex-message e) (str (class e)))})))))

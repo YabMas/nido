@@ -4,6 +4,7 @@
   (:require [babashka.fs :as fs]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [nido.coordinator.record.drain :as drain]
             [nido.design.check]
             [nido.review.envision :as ev]))
 
@@ -385,3 +386,21 @@
 (deftest an-argument-is-judged-on-its-premises-as-if-true
   (let [prompt (ev/judge-prompt (reading claim argument) {:judge-just ["ws-1:fulfils:board:1"]})]
     (is (str/includes? prompt "would suffice if true, never whether the code does this today"))))
+
+(deftest a-drain-census-finds-the-generics-a-held-design-names-by-its-own-ids
+  ;; A design nido holds reads its elements as `design:<name>`; the claim names its holders bare.
+  (let [holders ["database-connection"]
+        reading {:home     :facts
+                 :generics [{:generic "design:reaches-database-through-a-door"
+                             :holder "design:database-connection" :doc "Through a door."}]
+                 :nodes    [{:node "i@domain" :kind :claim :status :due
+                             :instance-of "design:reaches-database-through-a-door"
+                             :why [{:because :no-valid-evidence}]}
+                            {:node "i@mcp" :kind :claim :status :live
+                             :instance-of "design:reaches-database-through-a-door"}]}
+        hs      (#'ev/census-holders reading holders)]
+    (is (= ["design:database-connection"] hs))
+    (is (= {:bound 2 :remaining 1} (select-keys (drain/census-of reading hs) [:bound :remaining]))
+        "the census binds the generic's instances")
+    (is (= ["database-connection"] (#'ev/census-holders (assoc reading :home :canvas) holders))
+        "a canvas names its holders as written")))
