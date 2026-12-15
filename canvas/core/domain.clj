@@ -81,6 +81,17 @@
   (Operation accounting-events
     "The AccountingRows a command's events fold to: one per Job they end, an amendment for an Attempt metered after its Job's row, one per Session down — the rule the log's fold applies at each transaction's end."
     {:signature [:=> [:catn [:before :map] [:after :map] [:events [:sequential :map]] [:command :map]] [:sequential :map]]})
+  (Operation job-settled?
+    "Whether a Job is settled: it has ended and no Attempt of it is awaited, so nothing runs it
+     again. A settled Job holds only what a reader of a settled Job reads."
+    {:signature [:=> [:catn [:t [:maybe :map]]] :boolean] :delegates [attempt-awaited?]})
+  (Operation settle-events
+    "The settling a command's events imply, given the state before and after them: every Job they
+     settled sheds what its executor runs, and every client Job but a Session's service Job joins
+     its stream's settled ones, of which the newest hundred are held and an older one leaves the
+     state, its AccountingRow its record — derived at the transaction's end after its
+     AccountingRows, by step and by a fold over facts alike, and written as no fact."
+    {:signature [:=> [:catn [:before :map] [:after :map]] [:sequential :map]] :delegates [job-settled?]})
   (Operation owner-ended-events
     "The cancellations a command's events imply, given the state before them: every client Job
      whose Owner they end, and in turn every one those own — what step adds to what decide

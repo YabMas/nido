@@ -8,7 +8,8 @@
    their Job, since one fact can end several at once; any other item by its ordinal among the
    row's). What a transaction's facts imply and the log does not hold is re-derived at the
    transaction's end, by `step`'s own rules: a Job opened or resumed requesting nothing is
-   admitted in its own transaction, and a client Job whose Owner ended is cancelled in it.
+   admitted in its own transaction, a client Job whose Owner ended is cancelled in it, and every
+   Job it settled is settled (`domain/settle-events`).
 
    The accumulator holds the state, its last transaction's facts and the state before them, so
    those rules can be applied when the transaction is known whole: by the next transaction's first
@@ -200,13 +201,28 @@
                  false))
       {:event :job-admitted :job (:job e) :at (:at e)})))
 
+(defn- ended
+  "State `state` after transaction `tx`'s `events`, from `before`, with every client Job whose
+   Owner they ended cancelled — as `step` cancels them, in the transaction that ended the Owner —
+   the cascade's items named by the transaction's last row, counted on from `k`: [state cascade]."
+  [state before events tx last-i k]
+  (let [cascade (domain/owner-ended-events before events)]
+    [(folded state tx last-i (volatile! k) cascade) cascade]))
+
+(defn- settled
+  "State `after` with every Job its transaction settled from `before`, settled, as `step` settles
+   them (`domain/settle-events`) — after its AccountingRows are folded off the Jobs as they ended:
+   [state events]."
+  [before after]
+  (let [evs (domain/settle-events before after)]
+    [(reduce domain/evolve after evs) evs]))
+
 (defn- finished
-  "The accumulator's last transaction completed by what its facts imply: every client Job whose
-   Owner they ended, cancelled — as `step` cancels them, in the transaction that ended the Owner."
+  "The accumulator's last transaction completed by what its facts imply (`ended`, `settled`)."
   [{:keys [state before events tx last-i] :as acc}]
   (if (and tx (seq events))
-    (assoc acc :state (folded state tx last-i (volatile! (:k acc 0)) (domain/owner-ended-events before events))
-           :events [] :before nil)
+    (let [[after] (ended state before events tx last-i (:k acc 0))]
+      (assoc acc :state (first (settled before after)) :events [] :before nil))
     acc))
 
 (defn ^{:malli/schema [:=> [:cat :any :map] :map]} apply-row
@@ -239,12 +255,13 @@
   [acc ws now]
   (let [{:keys [state before events tx last-i]} acc]
     (if (and tx (seq events))
-      (let [cascade (domain/owner-ended-events before events)
-            after (folded state tx last-i (volatile! (:k acc 0)) cascade)
-            evs (into events cascade)]
+      (let [[after cascade] (ended state before events tx last-i (:k acc 0))
+            evs (into events cascade)
+            accounted (vec (domain/accounting-events before after evs {:stream ws :now now :measured (:measured acc)}))
+            [after settling] (settled before after)]
         {:acc (assoc acc :state after :events [] :before nil :measured nil)
-         :events evs
-         :accounted (vec (domain/accounting-events before after evs {:stream ws :now now :measured (:measured acc)}))})
+         :events (into evs settling)
+         :accounted accounted})
       {:acc acc :events [] :accounted []})))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :map]]} state

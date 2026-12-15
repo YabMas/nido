@@ -55,10 +55,14 @@
    `:stream` the key of the stream `ws` it is decided on (what an AccountingRow names its owner by),
    a `:set-watch` with `:running-sources`, the ids `sources-state` (the core's
    `d/sources-stream`) holds as running, and `:watcher`, the workstream `ws` it is for, and a
-   `:lapse-review-claim` with `:lease`, control's lease of `ws`'s claim — a sender's own list,
-   name or lease is never read."
-  [command now sources-state lease ws]
+   `:lapse-review-claim` with `:lease`, control's lease of `ws`'s claim, and a command opening a
+   Job with `:job-recorded?`, whether `ws` has an AccountingRow of a Job by its id — one settled and
+   retired since — so an id is never used twice on a stream; a sender's own list, name, lease or
+   word is never read."
+  [command now sources-state lease ws recorded?]
   (cond-> (assoc command :now now :stream ws)
+    (#{:open-job :start-job} (:command command))
+    (assoc :job-recorded? (boolean recorded?))
     (= :set-watch (:command command))
     (assoc :running-sources (vec (sort (:running-sources sources-state))) :watcher ws)
     (= :lapse-review-claim (:command command))
@@ -82,7 +86,9 @@
       (let [st (store/state store ws)
             srcs (when (= :set-watch (:command command)) (store/state store d/sources-stream))
             lease (when (= :lapse-review-claim (:command command)) (store/lease store ws))
-            [st' evs refused] (decide st (stamped command (clock) srcs lease ws))
+            recorded? (when (#{:open-job :start-job} (:command command))
+                        (store/job-recorded? store ws (:job command)))
+            [st' evs refused] (decide st (stamped command (clock) srcs lease ws recorded?))
             o (if refused {:refused refused} {:events (vec evs)})
             [pos] (store/commit! store [{:key key :ws ws :events (vec evs) :outcome o :state st'}])
             o (cond-> o pos (assoc :position pos))]

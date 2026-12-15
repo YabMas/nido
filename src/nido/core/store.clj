@@ -667,6 +667,12 @@
         (sort-by (juxt :ended-at :ws :ref))
         (mapv (fn [{:keys [ws ended-at row]}] (assoc row :ws ws :ended-at ended-at))))))
 
+(defn ^{:malli/schema [:=> [:cat :map :string :string] :boolean]} job-recorded?
+  "Whether stream `ws` has an AccountingRow of a Job by id `job`: one it opened, which ended —
+   held still, or settled and retired since."
+  [store ws job]
+  (contains? (:accounting @(:db store)) [(current-key ws) job]))
+
 (defn- live? [st]
   (or (some #(#{:running :asked :resolved} (:status %)) (vals (:jobs st)))
       (some #(= :open (:status %)) (vals (:units st)))))

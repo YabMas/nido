@@ -70,7 +70,13 @@
                                                 (vec (sort (get-in c [:states d/sources-stream :running-sources]))))
                                          ;; and a lapse with the lease control keeps, never its sender's
                                          (= :lapse-review-claim (:command command))
-                                         (assoc :lease (get-in c [:leases ws]))))
+                                         (assoc :lease (get-in c [:leases ws]))
+                                         ;; and a Job's opening with whether its id has a row here,
+                                         ;; as the writer stamps it (`nido.core.writer`)
+                                         (#{:open-job :start-job} (:command command))
+                                         (assoc :job-recorded?
+                                                (boolean (some #(and (= ws (:ws %)) (= (:job command) (:job %)))
+                                                               (:accounting c))))))
           ;; It runs no dispatcher and holds no catalogue, so a client Job it opens is admitted in
           ;; the same commit — the daemon's dispatcher would admit it once its Requests fit, and
           ;; its opener waits on that.

@@ -8,7 +8,9 @@
 (deftest the-job-tool-reads-one-job-whole-without-its-prompt
   (is (= {:id "j" :status :completed :started 0 :spec {:cwd "/w"} :detail {:summary "done"}}
          (buffer/read-back "job" {:job "j"} {:state st})))
-  (is (= {:error :no-such-job :job "x"} (buffer/read-back "job" {:job "x"} {:state st})))
+  (let [r (buffer/read-back "job" {:job "x"} {:state st})]
+    (is (= {:error :job-not-held :job "x"} (dissoc r :why)))
+    (is (re-find #"retired" (:why r)) "a Job not held is said to be retired, never to not exist"))
   (is (= {:error :behind} (buffer/read-back "job" {:job "j"} {:error :behind})) "no state: as it is"))
 
 (deftest the-state-tool-reads-the-conductor-view

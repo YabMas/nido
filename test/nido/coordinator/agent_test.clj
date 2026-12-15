@@ -660,3 +660,45 @@
       (is (= {:answer :recorded} (agent/record-chat-conversation! {:conversation "conv-op"})))
       (is (contains? (get-in (client/state (client/operator-key)) [:state :chat-conversations]) "conv-op")
           "a chat run for no Session records its conversation on its clutch's operator"))))
+
+;; ── a Job its stream retired ────────────────────────────────────────────────
+
+(defn- reads
+  "Redefine the core client so stream `k` answers each of `states` in turn (the last thereafter)
+   and its AccountingRows are `rows`; then run `f`."
+  [k states rows f]
+  (let [left (atom states)]
+    (with-redefs [client/state      (fn [k'] (is (= k k'))
+                                      (let [[s & more] @left] (when more (reset! left more)) {:state s}))
+                  client/accounting (fn [_ _ prefix] (is (= k prefix)) {:rows rows})]
+      (f))))
+
+(def ^:private retired-row
+  {:ws "operator:clutch" :job "test-suite-1" :type :test-suite :outcome :cancelled :ended-at 5})
+
+(deftest an-opener-reads-a-retired-job-from-its-row
+  (testing "held before, now absent: the Job its stream retired reads as its row records it"
+    (reads "operator:clutch"
+           [{:jobs {"test-suite-1" {:id "test-suite-1" :status :running :machine {:state :pending :attempts []}}}}
+            {:jobs {}}]
+           [retired-row (assoc retired-row :job "other")]
+           (fn []
+             (is (= {:ended :cancelled} (#'agent/admitted "operator:clutch" "test-suite-1"))
+                 "its opener sees it ended, as it would have read it held"))))
+  (testing "never observed, already absent: opened and retired before its first read"
+    (reads "operator:clutch" [{:jobs {}}] [(assoc retired-row :outcome :aborted)]
+           (fn []
+             (is (= {:ended :aborted} (#'agent/admitted "operator:clutch" "test-suite-1")))
+             (is (= {:id "test-suite-1" :status :cancelled :machine {:state :aborted} :retired? true}
+                    (#'agent/job-of "operator:clutch" "test-suite-1"))
+                 "an Aborted Job reads :cancelled, its machine Aborted, as a held one does"))))
+  (testing "a completed one reads completed"
+    (reads "operator:clutch" [{:jobs {}}] [(assoc retired-row :outcome :succeeded)]
+           (fn [] (is (= {:ended :completed} (#'agent/admitted "operator:clutch" "test-suite-1"))))))
+  (testing "neither held nor recorded: waited on, then given up as unreachable"
+    (with-redefs [agent/unreachable-for-ms 250]
+      (reads "operator:clutch" [{:jobs {}}] []
+             (fn [] (is (string? (:unreachable (#'agent/admitted "operator:clutch" "test-suite-1"))))))))
+  (testing "the follower reads a retired cancelled Job as cancelled"
+    (reads "operator:clutch" [{:jobs {}}] [retired-row]
+           (fn [] (is (= :cancelled (:status (#'agent/job-of "operator:clutch" "test-suite-1"))))))))

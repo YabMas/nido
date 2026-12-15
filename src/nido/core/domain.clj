@@ -107,6 +107,12 @@
                         ; :spec {:executor kw? :instructions str ...} is what the executor runs;
                         ; :attempt counts the job's Attempts, 1 at start and one more per resumption,
                         ; so an outcome names the Attempt it is for and a stale one is refused.
+                        ; A settled Job (`job-settled?`) holds no executor payload, and a settled
+                        ; client Job is held only among the stream's newest
+                        ; `settled-client-jobs-held` (`:jobs-settled`).
+   ;; :job-seq     n    ; how many Jobs the stream has ever opened, which numbers the next one's
+                        ; :started. Absent until the first.
+   ;; :settled-clients [] ; the settled client Jobs held, oldest to settle first. Absent until the first.
    :operator-asks {}    ; ask-id  -> {:id :binds #{job-id} :concerns unit-id|nil :status :content}
    :landing-order #{}   ; #{[before after]}: `after` lands only once `before` has merged
    :inbox         {}    ; item-id -> what the conductor has yet to hear: a unit job's outcome or
@@ -600,10 +606,79 @@
             (assoc-in state [:operator-asks ask-id :status] status)
             (:binds ask))))
 
+;; ── settled Jobs ──────────────────────────────────────────────────────────────
+
+(def ^{:malli/schema :int} settled-client-jobs-held
+  "How many settled client Jobs a stream holds, the newest to settle: an older one leaves the
+   stream's state, its record kept as its AccountingRow. Only a client Job's opener reads it once
+   it has settled — its outcome, which it reads within seconds and otherwise from that row — and
+   its conductor's view keeps the newest three; a hundred covers both at the busiest stream's rate
+   (operator:clutch, a test suite or check every half minute) while bounding what the writer
+   holds, which kept every client Job ever opened."
+  100)
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] :boolean]} job-settled?
+  "Whether Job `t` is settled: it has ended and no Attempt of it is awaited, so no fact names it
+   again. A settled Job holds only what a reader of a settled Job reads: no executor payload, and
+   a client Job only among its stream's newest `settled-client-jobs-held`."
+  [t]
+  (boolean (and (job-ended-statuses (:status t)) (not (attempt-awaited? t)))))
+
+(defn- retirable?
+  "Whether settled Job `t` leaves its stream once newer ones settle: a client Job, whose record is
+   its AccountingRow — but not a Session's service Job, whose Enclosure the reaper reads off it
+   until its Session is down [owner-ends-state-ends]."
+  [t]
+  (and (client-job? t) (not= :session (get-in t [:owner :kind]))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} settle-events
+  "The event settling every Job that a transaction folding `before` to `after` settled
+   (`job-settled?`), in id order — none when it settled none. Derived at the transaction's end, as
+   its AccountingRows are, and written as no fact: what it does follows from the facts alone."
+  [before after]
+  (let [bj  (:jobs before)
+        ids (sort (for [[id t] (:jobs after)
+                        :let [b (get bj id)]
+                        :when (and (not (identical? t b)) (job-settled? t) (not (job-settled? b)))]
+                    id))]
+    (if (seq ids) [{:event :jobs-settled :jobs (vec ids)}] [])))
+
+(def ^:private job-step-events
+  "The events that move a Job already opened, each naming it by :job: folded where the state holds
+   no such Job — one retired since — they change nothing, and never make one."
+  #{:job-admitted :job-starved :job-unadmitted :job-expired :job-asked :job-resumed :job-ended :job-exhausted
+    :attempt-recorded :attempt-stuck :attempt-exited :attempt-metered})
+
 (defmulti ^{:malli/schema [:=> [:cat :map :map] :map]} evolve
   "Fold one event into a state. Total over the event kinds `decide` yields; an event decide
-   would have refused is never in a ledger, so evolve does not re-check it."
-  (fn [_state event] (:event event)))
+   would have refused is never in a ledger, so evolve does not re-check it. One that moves a Job
+   the state does not hold — a settled client Job retired since — folds to the state unchanged."
+  (fn [state event]
+    (if (and (job-step-events (:event event)) (not (contains? (:jobs state) (:job event))))
+      ::job-not-held
+      (:event event))))
+
+(defmethod evolve ::job-not-held [state _] state)
+
+(defmethod evolve :jobs-settled [state {:keys [jobs]}]
+  ;; Each sheds its executor payload; each client Job joins its stream's settled ones, the oldest
+  ;; past `settled-client-jobs-held` leaving the state.
+  (let [state (reduce (fn [s id]
+                        (if (map? (get-in s [:jobs id :spec]))
+                          (update-in s [:jobs id :spec] #(apply dissoc % executor-payload))
+                          s))
+                      state jobs)
+        held  (into (vec (:settled-clients state))
+                    (filter #(some-> (get-in state [:jobs %]) retirable?))
+                    jobs)
+        over  (- (count held) settled-client-jobs-held)]
+    (cond
+      (pos? over) (-> state
+                      (update :jobs #(apply dissoc % (subvec held 0 over)))
+                      ;; copied: a subvec keeps every id of the vector it was cut from
+                      (assoc :settled-clients (into [] (subvec held over))))
+      (seq held)  (assoc state :settled-clients held)
+      :else       state)))
 
 (defmethod evolve :unit-opened [state {:keys [unit project goal session-cwd trigger first-job limits]}]
   ;; :session-cwd is no longer admitted; a unit folded from an event that adopted one keeps it.
@@ -933,14 +1008,22 @@
       (when (and (= :concerned-ask (:ended-by t)) (never-admitted? t))
         (arrival t)))))
 
+;; A Job's ordinal among its stream's, by start. Counted by :job-seq — absent until a Job opens
+;; under it, when the Jobs held are all there ever were — and never by the Jobs held, which
+;; settled client Jobs leave.
+(defn- job-ordinal [state] (long (:job-seq state (count (:jobs state)))))
+
+(defn- started-next [state] (assoc state :job-seq (inc (job-ordinal state))))
+
 (defmethod evolve :job-started [state {:keys [job unit spec hears at requests timeouts]}]
   (let [heard (select-keys (:inbox state) hears)
         place (inherited-place state unit)]
     (-> state
+        (started-next)
         (assoc-in [:jobs job] (cond-> {:id job :unit unit :status :running :spec spec :attempt 1
                                          ;; Its place among the workstream's jobs, by start —
-                                         ;; what tells a unit's latest job; jobs are never removed.
-                                         :started (long (count (:jobs state)))}
+                                         ;; what tells a unit's latest job.
+                                         :started (job-ordinal state)}
                                   (nil? unit) (assoc :hears heard)
                                   place       (assoc :place place)
                                   ;; committed under the writer's clock: a Job core-job moves
@@ -952,8 +1035,8 @@
 
 (defmethod evolve :job-opened [state {:keys [job type owner spec at requests timeouts review launcher]}]
   ;; A client Job: no unit and no inbox — its opener starts its Attempt and awaits it.
-  (assoc-in state [:jobs job] {:id job :unit nil :owner owner :type type :status :running :spec spec
-                               :attempt 1 :started (long (count (:jobs state)))
+  (assoc-in (started-next state) [:jobs job] {:id job :unit nil :owner owner :type type :status :running :spec spec
+                               :attempt 1 :started (job-ordinal state)
                                :review review :opener launcher
                                :machine {:id job :type type :owner owner :state :pending :opened-at at
                                          :admissions [] :attempts []
@@ -2075,10 +2158,12 @@
       (cond-> [(merge e o {:at now})]
         (empty? requests) (conj {:event :job-admitted :job (:job e) :at now})))))
 
-(defmethod decide :start-job [state {:keys [job unit spec hears rebase? now]}]
+(defmethod decide :start-job [state {:keys [job unit spec hears rebase? now job-recorded?]}]
   (cond
     (:closed? state)                       (refuse :workstream-closed)
     (contains? (:jobs state) job)        (refuse :job-exists :job job)
+    ;; a Job by this id settled and was retired: its id stays its own (`:job-recorded?`)
+    job-recorded?                          (refuse :job-exists :job job)
     (not (spec-admitted? spec))
     (refuse :job-needs-instructions)
     (nil? unit)
@@ -2143,7 +2228,11 @@
                 conversation (assoc :conversation (str conversation))
                 now          (assoc :at now))]
     (cond
-      (not (and (map? measured) t (int? n)))   decision
+      (not (and (map? measured) (int? n)))     decision
+      ;; a Job its stream no longer holds — a settled client Job retired since — has its row: the
+      ;; meter amends it. Once per Attempt still, since every report of an Attempt's end is keyed
+      ;; by its Attempt, so a second is the first repeated.
+      (nil? t)                                 (if attempt (accept meter) decision)
       (:events decision)                       (update decision :events conj meter)
       (and (terminal-machine? t) (nil? (get-in t [:meters n])))
       (accept meter)
@@ -2328,12 +2417,15 @@
    process ends [service-jobs]."
   {:until :session-down})
 
-(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu]}]
+(defmethod decide :open-job [state {:keys [job type owner spec budget-ms review now stream launcher cpu job-recorded?]}]
   (let [parent (when (= :job (:kind owner)) (get-in state [:jobs (:id owner)]))]
     (cond
       (nil? now)                                (refuse :open-needs-a-clock)
       (not (and (string? job) (seq job)))       (refuse :job-needs-an-id)
       (contains? (:jobs state) job)             (refuse :job-exists :job job)
+      ;; a Job by this id settled and was retired: its row, and any late report of it, name it by
+      ;; this id, so the id is never another's (`:job-recorded?`, the writer's word)
+      job-recorded?                             (refuse :job-exists :job job)
       (not (keyword? type))                     (refuse :job-needs-a-type)
       (not (and (owner-kinds (:kind owner)) (string? (:id owner)))) (refuse :owner-not-held :owner owner)
       (and (not= :session (:kind owner)) (not (and (int? budget-ms) (pos? budget-ms))))
@@ -3060,9 +3152,13 @@
      (for [{:keys [job attempt] :as e} events
            :when (= :attempt-metered (:event e))
            :let [t (get-in after [:jobs job])]
-           :when (and (job-ended? t) (job-ended? (get-in before [:jobs job])))]
+           :when (or (nil? t) (and (job-ended? t) (job-ended? (get-in before [:jobs job]))))]
        {:event :job-metered :job job :at (or now 0)
-        :conversations (job/conversations job [(get-in t [:meters attempt])])
+        ;; a Job no longer held is metered off the event, as its fold would have kept it
+        :conversations (job/conversations job [(if t
+                                                  (get-in t [:meters attempt])
+                                                  (cond-> (select-keys e [:attempt :tokens :usage])
+                                                    (:conversation e) (assoc :conversation (:conversation e))))])
         :usage (or (:usage e) {})})
      (when (and owner (some #(= :session-down (:event %)) events))
        (let [m (:measured command)]
@@ -3143,7 +3239,9 @@
       [state nil refused]
       (let [events  (into (vec events) (owner-ended-events state events))
             folded  (reduce evolve state events)
-            counted (accounting-events state folded events command)]
+            ;; the rows are folded off the Jobs as they ended, before any settled one leaves
+            counted (into (vec (accounting-events state folded events command))
+                          (settle-events state folded))]
         [(reduce evolve folded counted) (into events counted) nil]))))
 
 ;; ── the invariants, as data ──────────────────────────────────────────────────

@@ -183,7 +183,7 @@
                        {:command :record-outcome :job "t2" :outcome :asked :call {:id "c2" :question "Go?"}}
                        {:command :raise-operator-ask :ask "a1" :binds ["t1" "t2"] :content ready}))
         [s2 events] (d/step s {:command :hold-unit :unit "brian"})]
-    (is (= [{:event :unit-held :unit "brian"}] (remove #(= :job-accounted (:event %)) events))
+    (is (= [{:event :unit-held :unit "brian"}] (remove #(#{:job-accounted :jobs-settled} (:event %)) events))
         "the event records the input alone")
     (is (= ["t1"] (keep #(when (= :job-accounted (:event %)) (:job %)) events))
         "a Job with no machine — a legacy turn's — the hold ends is accounted its one row")
@@ -1672,7 +1672,8 @@
         [s2 es] (d/step s {:command :record-outcome :job "j" :attempt 1 :outcome :failed :now 3000
                            :measured {:tokens {"m" {:input 4}} :usage {:mem-peak {:value 9 :partial false}}}})
         row (:row (first (accounted es)))]
-    (is (= [:job-ended :attempt-metered :job-accounted] (mapv :event es)))
+    (is (= [:job-ended :attempt-metered :job-accounted :jobs-settled] (mapv :event es))
+        "its row folded, then the Job settled")
     (is (= {"conv-a" {"m" {:input 4}}} (:conversations row))
         "counted under the conversation its executor recorded")
     (is (= {:mem-peak {:value 9 :partial false}} (:usage row)))

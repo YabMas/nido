@@ -270,11 +270,31 @@
 
 (def ^:private terminal-statuses #{:completed :failed :cancelled})
 
+(def ^:private row-statuses
+  "A terminal JobState, as an AccountingRow's :outcome names it, as the Job's :status reads it."
+  {:succeeded :completed :failed :failed :cancelled :cancelled :aborted :cancelled})
+
+(defn- retired-job
+  "Client Job `job` of stream `k` as its AccountingRow records it, for a Job its stream no longer
+   holds — one settled and retired since (`nido.core.domain/settled-client-jobs-held`), whether or
+   not its opener ever read it held: {:id :status :machine {:state} :retired? true}; nil when no
+   row of it is folded, ::unreachable when the core does not answer."
+  [k job]
+  (let [r (client/accounting 0 (inc (System/currentTimeMillis)) k)]
+    (if (client/unavailable? r)
+      ::unreachable
+      (when-let [row (some #(when (and (= k (:ws %)) (= job (:job %))) %) (:rows r))]
+        {:id job :status (row-statuses (:outcome row) :failed) :machine {:state (:outcome row)}
+         :retired? true}))))
+
 (defn- job-of
-  "Job `job` of stream `k` as last committed, or ::unreachable."
+  "Job `job` of stream `k` as last committed — as its AccountingRow records it once its stream no
+   longer holds it (`retired-job`) — nil when neither is, or ::unreachable."
   [k job]
   (let [r (client/state k)]
-    (if (client/unavailable? r) ::unreachable (get-in r [:state :jobs job]))))
+    (cond (client/unavailable? r)                 ::unreachable
+          (contains? (get-in r [:state :jobs]) job) (get-in r [:state :jobs job])
+          :else                                   (retired-job k job))))
 
 (def ^:dynamic *poll-ms*
   "How often an opener reads its Job back while it waits for its admission or watches it run. A
@@ -294,9 +314,12 @@
   (loop [silent-since nil]
     (let [t (job-of k job) now (System/currentTimeMillis)]
       (cond
-        (= ::unreachable t)
+        ;; a Job neither held nor recorded by a row is waited on as a core that does not answer
+        (or (= ::unreachable t) (nil? t))
         (if (and silent-since (> (- now silent-since) unreachable-for-ms))
-          {:unreachable "the core stopped answering while the Job waited to be admitted"}
+          {:unreachable (if (nil? t)
+                          "the core held no such Job, nor a row of it, while it waited to be admitted"
+                          "the core stopped answering while the Job waited to be admitted")}
           (do (Thread/sleep (long *poll-ms*)) (recur (or silent-since now))))
         ;; its committed JobState where it has one: an Aborted Job's public status reads
         ;; :cancelled, and Aborted is a state of its own [one-job-machine]

@@ -1146,7 +1146,11 @@
   (cond
     (not (contains? r :state)) r
     (= "job" tool) (let [j (str (:job args))]
-                     (or (get-in (d/served (:state r)) [:jobs j]) {:error :no-such-job :job j}))
+                     (or (get-in (d/served (:state r)) [:jobs j])
+                         {:error :job-not-held :job j
+                          :why (str "the workstream holds no Job " j ": a settled client Job is "
+                                    "retired once " d/settled-client-jobs-held " newer ones settle, "
+                                    "and this one may have been — its AccountingRow is its record")}))
     :else (d/conductor-view (:state r))))
 
 (defn ^{:malli/schema [:=> [:cat :any :string :string :string :map [:? :map]] :string]} call-tool

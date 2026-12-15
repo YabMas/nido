@@ -177,6 +177,8 @@
                    :output (b (:output e)) :exit (:exit e)}]]
       :job-accounted nil
       :job-metered nil
+      ;; derived at the transaction's end from the Jobs it settled (`domain/settle-events`)
+      :jobs-settled nil
 
       ;; attempts
       :attempt-recorded [[:attempt {:job (:job e) :attempt (:attempt e) :op :recorded :at (:at e)
@@ -239,7 +241,9 @@
   (-> s (dissoc :inbox :inbox-seq)
       (update :units (fn [us] (update-vals (or us {}) #(update % :session dissoc :attempt))))))
 
-(def ^:private accounting-kinds #{:job-accounted :job-metered :session-accounted})
+;; what `step` derives at a transaction's end after the cascade: its AccountingRows, and the
+;; settling of the Jobs it settled
+(def ^:private accounting-kinds #{:job-accounted :job-metered :session-accounted :jobs-settled})
 
 (defn- cascade
   "The events of a command that `step` added to what `decide` answered by cancelling the client

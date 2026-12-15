@@ -61,6 +61,10 @@
     "Give every lease unexpired when the core last stopped the time it had left then: the core
      heard no renewal while it was stopped."
     {:signature [:=> [:catn [:store :map] [:stopped-at :int] [:now :int]] :int]})
+  (Operation job-recorded?
+    "Whether a stream has an AccountingRow of a Job by an id: one it opened, which ended — held
+     still, or settled and retired since."
+    {:signature [:=> [:catn [:store :map] [:ws :string] [:job :string]] :boolean]})
   (Operation command-outcome
     "The outcome a command key was answered with, or nil if none committed."
     {:signature [:=> [:catn [:store :map] [:key :string]] [:maybe :any]]})
