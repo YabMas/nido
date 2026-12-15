@@ -400,6 +400,15 @@
   {"NIDO_ADMISSION_ROOT"    (str (fs/path machine "admission"))
    "NIDO_ADMISSION_READING" (pr-str {:available-bytes (* 1024 1024 1024 1024) :pressure 0.0})})
 
+(defn- test-fukan-cache
+  "Where every fukan the suite starts remembers its extractions: a store of the suite's own, kept
+   across runs beside the host's. TMPDIR does not move fukan's — a JVM on macOS reads its temp dir
+   from the system, not from TMPDIR — so without this every test that runs fukan over a small tree
+   wrote into the host's store, whose sixteen slots then evicted the project's own extractions:
+   the landing's check, run after the suite, extracted cold every time."
+  []
+  (str (fs/path (fs/temp-dir) "nido-test")))
+
 (defn- make-child!
   "In the machine directory `machine`, the home of the one clutch registered there —
    <machine>/homes/t, seeded before it is registered — with `band`, reserved for `machine`: the
@@ -407,7 +416,8 @@
    CODEX_HOME, because the session registry merges legacy files under it (nido.session.state), so
    a real one there would hand tests real session ports. The temp dir, so the private homes tests
    make for themselves are inside this one and go with it. The memory admission gate, so no
-   wrapped launch a test makes waits at the host's (`test-gate-env`).
+   wrapped launch a test makes waits at the host's (`test-gate-env`). And fukan's extraction store
+   (`test-fukan-cache`), so no test evicts the host's.
 
    Both are made under /tmp, not the system temp dir: a Unix socket path is capped near 104
    bytes, macOS's temp dir alone leaves no room for one, and tests bind sockets in temp dirs
@@ -424,7 +434,8 @@
                  (test-gate-env machine)
                  {test-home-env  home
                   "CODEX_HOME"   (str (fs/path home "codex"))
-                  "TMPDIR"       tmp})}))
+                  "TMPDIR"       tmp
+                  "FUKAN_CACHE_DIR" (test-fukan-cache)})}))
 
 (defn- remove-child!
   "Remove the machine directory `machine`, with what register! kept beside it and the home in it,

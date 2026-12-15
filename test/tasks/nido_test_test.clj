@@ -24,7 +24,12 @@
       "the legacy session registry is read from inside the test home")
   (is (fs/starts-with? (fs/canonicalize (fs/create-temp-dir))
                        (fs/canonicalize (core/nido-home)))
-      "a temp home a test makes for itself is inside the run's, and removed with it"))
+      "a temp home a test makes for itself is inside the run's, and removed with it")
+  (is (some? (System/getenv "FUKAN_CACHE_DIR"))
+      "every fukan the suite starts remembers its extractions in the suite's own store")
+  (is (not= (some-> (System/getenv "FUKAN_CACHE_DIR") fs/canonicalize str)
+            (str (fs/canonicalize (fs/temp-dir))))
+      "not the host's, whose slots a test's small trees would evict"))
 
 (deftest home-refusal
   (let [tmp (fs/create-temp-dir)
