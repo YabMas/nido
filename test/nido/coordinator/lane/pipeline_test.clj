@@ -1803,3 +1803,43 @@
       (let [[id _ b d] (merged-design!)]
         (is (nil? (:blocked (standing/of-design :brian id (ws/entry-at-seq :brian id d)))))
         (is (nil? (:blocked (standing/of-baseline :brian id (ws/entry-at-seq :brian id b)))))))))
+
+(deftest a-registry-edit-moves-no-workstream-already-bound
+  (with-tmp
+    (fn [_]
+      (let [id (:id (with-redefs [project/landing (constantly :push-main)
+                                  project/qa      (constantly :browser)]
+                      (ws/create! :brian {})))]
+        (is (= {:qa :browser :landing :push-main} (ws/recipe-binding :brian id))
+            "bound to what the registry declared as it opened")
+        (with-redefs [project/landing (constantly :pr-auto)
+                      project/qa      (constantly nil)]
+          (is (= {:qa :browser :landing :push-main} (ws/recipe-binding :brian id))
+              "an edit to the registry leaves it bound as it was")
+          (is (= :owed (:state (p/qa :brian id))) "and QA is read from the binding, owed rather than off")
+          (ws/activate! :brian id nil)
+          (is (= {:qa nil :landing :pr-auto} (ws/recipe-binding :brian id))
+              "an activation binds it to what the registry declares then"))))))
+
+(deftest a-workstream-bound-to-nothing-is-backfilled-from-the-registry
+  (with-tmp
+    (fn [_]
+      (let [id (:id (with-redefs [ws/registry-binding (constantly nil)] (ws/create! :brian {})))]
+        (is (= [id] (ws/unbound :brian)) "a create that carried no binding left it unbound")
+        (is (nil? (ws/recipe-binding :brian id)) "which reads as bound to nothing, never as a default")
+        (testing "an unbound workstream is not placed, and no QA reading lets it land"
+          (let [pos (p/of :brian id)]
+            (is (= :unplaceable (:at pos)))
+            (is (re-find #"bound to no recipe yet .*bindings :backfill true" (:why pos))
+                "the reason names the backfill"))
+          (let [qa (p/qa :brian id)]
+            (is (= :owed (:state qa)))
+            (is (= :unbound (get-in qa [:blocked :reason])))))
+        (with-redefs [project/landing (constantly :push-main)
+                      project/qa      (constantly nil)]
+          (is (= {:bound 1 :refused 0} (ws/backfill-bindings! :brian)))
+          (is (= {:qa nil :landing :push-main} (ws/recipe-binding :brian id)))
+          (is (not= :unplaceable (:at (p/of :brian id))) "once bound it places as any workstream does")
+          (is (= :off (:state (p/qa :brian id))) "and its QA reads what it is bound to")
+          (is (= {:bound 0 :refused 0} (ws/backfill-bindings! :brian)) "a second run binds nothing")
+          (is (empty? (ws/unbound :brian))))))))

@@ -416,7 +416,7 @@
     (fn [_]
       (let [w     (ws/create! :brian {:external-refs [{:adapter :github :id "o/r#3"}]})
             calls (atom [])]
-        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:nido (:id w)])
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
                       nido.coordinator.lane.landing/names-pr? (constantly false)
                       nido.coordinator.lane.landing/land!     (fn [p id opts] (swap! calls conj [p id opts])
                                                                 {:status :ok :via :push :procedure :push-main})]
@@ -521,3 +521,15 @@
                 "what blocked it and what the person does next")
             (is (str/ends-with? words "GitHub said: Required status check \"ci\" is expected.")
                 "GitHub's own words beside it, never in its place")))))))
+
+(deftest pr-land-lands-no-workstream-bound-to-no-recipe
+  (with-tmp
+    (fn [_]
+      (let [w      (with-redefs [ws/registry-binding (constantly nil)] (ws/create! :brian {}))
+            landed (atom nil)]
+        (with-redefs [nido.review.cwd/project+ws-from-cwd (fn [_] [:brian (:id w)])
+                      nido.coordinator.lane.landing/land! (fn [& args] (reset! landed args) {:status :ok})]
+          (let [e (try (task/pr-land* {}) nil (catch clojure.lang.ExceptionInfo e e))]
+            (is (= :unbound (:reason (ex-data e))) "refused, never landed by the registry's default")
+            (is (re-find #"bindings :backfill true" (ex-message e)) "naming the backfill"))
+          (is (nil? @landed) "land! never ran"))))))

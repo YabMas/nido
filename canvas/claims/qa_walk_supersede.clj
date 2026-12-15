@@ -21,7 +21,7 @@
   {:evidence "round" :owner record-standing :reads [record-standing canvas.coordinator.record.standing/qa qa* canvas.coordinator.record.standing/newest-build canvas.coordinator.record.standing/qa-yardstick] :kind "guarantee" :source "judged"})
 
 (Claim qa-has-one-reading-pipeline
-  "lane-pipeline passes the QA reading whether the project declares :qa, reading platform-project's `qa` beside the landing declaration it already reads, and implementation-review-passed? asks record-standing for the newest build instead of naming the build kinds itself."
+  "lane-pipeline passes the QA reading whether the workstream's recipe binding declares :qa — the registry's `qa` as it stood when the workstream was bound, never the project's current declaration, so an edit to the registry after binding changes no bound workstream's QA — reading it beside the landing the same binding holds, and implementation-review-passed? asks record-standing for the newest build instead of naming the build kinds itself."
   {:evidence "round" :owner lane-pipeline :reads [lane-pipeline canvas.coordinator.lane.drive/implementation-review-passed?] :kind "guarantee" :source "judged"})
 
 (Claim qa-has-one-reading-build-kinds
@@ -29,7 +29,7 @@
   {:evidence "round" :owner coordinator-report :reads [coordinator-report canvas.coordinator.report/EntryKind] :kind "guarantee" :source "judged"})
 
 (Claim newest-walk-decides
-  "Of the walks of the plan recorded after the newest build, the newest decides the QA reading's state and the earlier ones are superseded: a failed walk holds the reading :failed until a newer walk of the same plan passes every step or something else the reading stands on moves it — among them a build is recorded, a newer :qa-plan cites the governing design, the governing design changes, the project stops declaring :qa, or a QA entry cannot be read — and a failing walk recorded after a passing one reads :failed. A superseded walk stays named in the reading's :walks, which names every walk of the plan recorded after the newest build, oldest first."
+  "Of the walks of the plan recorded after the newest build, the newest decides the QA reading's state and the earlier ones are superseded: a failed walk holds the reading :failed until a newer walk of the same plan passes every step or something else the reading stands on moves it — among them a build is recorded, a newer :qa-plan cites the governing design, the governing design changes, the workstream's recipe binding stops declaring :qa, or a QA entry cannot be read — and a failing walk recorded after a passing one reads :failed. A superseded walk stays named in the reading's :walks, which names every walk of the plan recorded after the newest build, oldest first."
   {:evidence "round" :owner record-standing :reads [record-standing qa* canvas.coordinator.record.standing/qa] :kind "guarantee" :source "judged"})
 
 (Claim newest-walk-decides-placement

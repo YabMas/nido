@@ -7,7 +7,6 @@
    [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
-   [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.pipeline :as pipeline]
    [nido.coordinator.record.sent-back-test :as fixture]
    [nido.coordinator.record.standing :as standing]
@@ -51,7 +50,7 @@
     (try
       (with-redefs [core/nido-root              (constantly (str tmp))
                     project/list-projects       (fn [] {:brian {:directory (str tmp)}})
-                    landing/names-pr?           (constantly false)
+                    project/landing             (constantly :push-main)
                     standing/activated?         (constantly true)
                     buffer/run-argv             run-verb-in-process]
         (cstate/ensure-dirs!)

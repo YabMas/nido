@@ -20,6 +20,7 @@
    [nido.coordinator.record.fork :as fork]
    [nido.review.merge :as unit-merge]
    [nido.platform.launch :as launch]
+   [nido.platform.project]
    [nido.platform.task-args :as task-args]
    [nido.review.cwd :as rcwd]
    [nido.coordinator.work :as work]
@@ -511,6 +512,21 @@
   close-cmd     [& args] (run* close* args))
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   ref-add       [& args] (run* ref-add* args ref-raw-string-keys))
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  bindings-cmd
+  "`bb nido:workstream:bindings [:backfill true]`: print, per registered project, how many of its
+   workstreams the core has bound to no recipe (`ws/unbound`); with `:backfill true`, bind them first
+   to what the registry declares now (`ws/backfill-bindings!`), as the intake host does at its start."
+  [& args]
+  (let [[_ opts] (task-args/split-args args)]
+    (doseq [p (sort (map name (keys (nido.platform.project/list-projects))))
+            :let [p (keyword p)]]
+      (when (= "true" (str (:backfill opts)))
+        (let [{:keys [bound refused]} (ws/backfill-bindings! p)]
+          (println "bindings ·" (name p) "bound" bound (if (pos? refused) (str "refused " refused) ""))))
+      (let [u (ws/unbound p)]
+        (println "bindings ·" (name p) (count u) "unbound" (str/join " " (take 5 u)))))))
+
 (def ^:private settled-bands
   "The bands of work that is over or is not work, which the list leaves out unless asked."
   #{:done :dismissed})
@@ -875,8 +891,8 @@
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   pr-land*
   "Land the change of the workstream of the session this runs in, by its project's declared
-   procedure, through landing/land!; answer its result. Where that landing names a PR
-   (landing/names-pr?), land! is handed the workstream's own :github refs as :prs and settles
+   procedure, through landing/land!; answer its result. Where the landing its recipe is bound to
+   names a PR (landing/names-pr?), land! is handed the workstream's own :github refs as :prs and settles
    which one lands; a :pr — `owner/repo#n`, or `n` when one ref has that number — names it
    instead, and must be the workstream's own PR (`ws/own-pr`): one it does not record is refused
    before anything runs. A :push-main landing takes no :pr and runs in the session's worktree.
@@ -885,20 +901,24 @@
    What land! answered is recorded on the workstream: an ok as the :submitted step where the
    landing names a PR (a :push-main landing's :merged is bb nido:land's to record), and every
    refusal — land!'s by any procedure, and this verb's own once the workstream is resolved: a
-   landing declaration it cannot read, a PR that is not the workstream's, anything thrown as a
-   refusal — as one :refused step in the words it is answered in, which leaves the person's :merge grant
-   held. The step is recorded against the PR land! answered for, else against the refs it
-   considered, else — a workstream with no PR — against none. The workstream is read from the
+   landing declaration it cannot read, a workstream bound to no recipe (`ws/unbound-why`), a PR
+   that is not the workstream's, anything thrown as a refusal — as one :refused step in the words
+   it is answered in, which leaves the person's :merge grant held. The step is recorded against
+   the PR land! answered for, else against the refs it considered, else — a workstream with no PR
+   — against none. The workstream is read from the
    directory and never named, so this lands no other workstream."
   [{:keys [pr]}]
   (let [cwd    (System/getProperty "user.dir")
         [p id] (or (rcwd/project+ws-from-cwd cwd)
                    (throw (ex-info "No workstream here — run from a session's worktree or session home"
                                    {:reason :no-workstream :cwd cwd})))
-        needs  (landing/names-pr? p)]
+        needs  (landing/names-pr? p id)]
     ;; Every refusal thrown from here on — the workstream resolved — is one pr-land-cmd answers,
     ;; so it is recorded in the words it is answered in before it leaves.
     (try
+      ;; Bound to no recipe, it is not known to take QA or to land a PR: it lands by no default.
+      (when (= :unbound (:error needs))
+        (throw (ex-info (:detail needs) {:reason :unbound :ws-id id})))
       (when (map? needs)
         (throw (ex-info (str "Project " (name p) " declares :landing " (pr-str (:value needs))
                              ", which is none of :pr-auto, :pr-squash or :push-main")

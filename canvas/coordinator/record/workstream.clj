@@ -167,11 +167,24 @@
                                                               [:sessions [:vector UnitSession]]
                                                               [:turns [:vector :map]]]]]
      :delegates [replica/project entry/prime!]})
-  (Operation declared
-    "What a project's registry entry declares under a key, observed as an input from outside the
-     core, so a reading that reads it is read again once the declaration changes."
-    {:signature [:=> [:catn [:what [:enum :qa :landing]] [:project :any]] :any]
-     :delegates [replica/observed]})
+  (Operation recipe-binding
+    "The recipe a workstream runs — :qa and :landing as its project's registry declared them when
+     it was bound: as it opened, at its newest activation, or by the backfill — read from the
+     core, so an edit to the registry moves no workstream already bound; nothing for one bound to
+     nothing, which no reader may take for a declaration."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:maybe [:map [:qa :any] [:landing :any]]]]
+     :delegates [replica/state]})
+  (Operation unbound
+    "The workstreams of a project the core holds and has bound to no recipe, closed ones included,
+     in id order."
+    {:signature [:=> [:catn [:project :project/id]] [:vector :workstream/id]]
+     :delegates [replica/project]})
+  (Operation backfill-bindings!
+    "Bind every workstream of a project bound to no recipe to what the registry declares now, each
+     recorded as a backfill; one the core already bound keeps its binding. Answers how many it bound
+     and how many the core refused."
+    {:signature [:=> [:catn [:project :project/id]] [:map [:bound :int] [:refused :int]]]
+     :delegates [unbound]})
   (Operation over-project
     "Call a function with a project's records read in one request, inside a view of this process's
      copy of the core: every read-ws of one of them in its extent answers from that read outside

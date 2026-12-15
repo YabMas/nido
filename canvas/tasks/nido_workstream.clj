@@ -130,6 +130,10 @@
      core's :merge grant held."
     {:signature [:=> [:catn [:opts :map]] :map]
      :delegates [workstream/own-pr landing/names-pr? landing/land! workstream/append-entry! workstream/append-landing-refused!]})
+  (Operation bindings-cmd
+    "bb nido:workstream:bindings — how many workstreams of each registered project the core has
+     bound to no recipe, after binding them when asked to backfill."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]})
   (Operation pr-land-cmd
     "bb nido:workstream:pr:land — the entry point for `pr-land*`."
     {:signature [:=> [:catn [:args [:* :any]]] :any]})

@@ -1,11 +1,12 @@
 (ns nido.coordinator.lane.landing
-  "Land a workstream's change on its project's main by the procedure the project declares.
+  "Land a workstream's change on its project's main by the procedure its recipe is bound to: what
+   the project declared when the workstream was bound.
 
    HIDES which procedure a project lands by and what each one runs. Everything above asks for a
    landing — or only whether a landing names a pull request — and never names a merge strategy,
    a merge queue or a push, which is what lets the gate, the seat's one landing verb and the
-   commit gate stay the same for every project. The declaration is read through
-   `project/landing` and nowhere else."
+   commit gate stay the same for every project. The declaration is read through the workstream's
+   binding (`ws/recipe-binding`) and nowhere else; a workstream bound to none lands by no default."
   (:require
    [babashka.fs :as fs]
    [clojure.java.io :as io]
@@ -18,16 +19,24 @@
 
 (defn- refusal [detail] {:error :refused :detail detail})
 
-(defn ^{:malli/schema [:=> [:cat :project/id] [:or :boolean [:map [:error :keyword]]]]}
+(defn ^{:malli/schema [:=> [:cat :any] [:or :boolean [:map [:error :keyword]]]]}
+  lands-pr?
+  "Whether landing declaration `l` — what `project/landing` answers — lands a pull request, without
+   saying which procedure it is: true for :pr-auto and :pr-squash, false for :push-main. A refusal
+   is answered as that refusal, so a caller cannot read it as either."
+  [l]
+  (if (map? l) l (not= :push-main l)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:or :boolean [:map [:error :keyword]]]]}
   names-pr?
-  "Whether `project`'s declared landing lands a pull request — what a caller must hand land! as
-   :pr, and what it must check is the workstream's own — without saying which procedure it is:
-   true for :pr-auto and :pr-squash, false for :push-main. A declaration `project/landing`
-   refuses is answered as that refusal, so a caller cannot read it as either."
-  [project]
-  ;; the declaration is observed (`ws/declared`), so a held reading moves with it
-  (let [l (ws/declared :landing project)]
-    (if (map? l) l (not= :push-main l))))
+  "Whether workstream `ws-id` lands a pull request (`lands-pr?` of the landing its recipe is bound
+   to, `ws/recipe-binding`) — what a caller must hand land! as :pr, and what it must check is the
+   workstream's own. A workstream bound to no recipe answers {:error :unbound :detail …}, naming
+   the backfill (`ws/unbound-why`): it lands by no default."
+  [project ws-id]
+  (if-let [b (ws/recipe-binding project ws-id)]
+    (lands-pr? (:landing b))
+    {:error :unbound :detail (str "Workstream " ws-id " " ws/unbound-why)}))
 
 (def ^:private tail-lines
   "How many of its last output lines a :push-main run that refused before its gate answered is
@@ -333,7 +342,9 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map] :map]}
   land!
-  "Land workstream `ws-id` of `project` by the procedure the project declares (`project/landing`):
+  "Land workstream `ws-id` of `project` by the procedure its recipe is bound to — the landing
+   `project/landing` declared when the workstream was bound (`ws/recipe-binding`), so a project
+   that changes its declaration later moves no workstream already bound:
    :pr-auto lands the PR as one merge — collapsing the GitHub stack it tops, then auto-merge, its
    merge queue, or a squash-merge where its repository has neither (github/land-pr!) — :pr-squash
    squash-merges it now the same way (github/squash-pr!), :push-main runs `bb nido:land` in :dir.
@@ -345,15 +356,23 @@
    when it is based on another of the workstream's PRs, so a collapse cut short is finished by
    the next landing.
 
-   A PR procedure with no PR to settle on, and a declaration `project/landing` refuses, are refused
-   before anything runs. {:status :ok :procedure … :via … :pr …}, or {:error … :detail …} where for
+   A PR procedure with no PR to settle on, a bound declaration `project/landing` refused, and a
+   workstream bound to no recipe ({:error :unbound}, naming the backfill) are refused before
+   anything runs. {:status :ok :procedure … :via … :pr …}, or {:error … :detail …} where for
    a PR procedure :detail says what blocked the landing and what the person does next, and :github
    carries GitHub's own words beside it."
-  [project _ws-id {:keys [pr prs dir]}]
-  (let [l (project/landing project)]
-    (if (map? l)
-      (refusal (str "project " (name project) " declares :landing " (pr-str (:value l))
-                    ", which is none of :pr-auto, :pr-squash or :push-main"))
+  [project ws-id {:keys [pr prs dir]}]
+  (let [b (ws/recipe-binding project ws-id)
+        l (:landing b)]
+    (cond
+      (nil? b)
+      {:error :unbound :detail (str "Workstream " ws-id " " ws/unbound-why)}
+
+      (map? l)
+      (refusal (str "project " (name project) " declared :landing " (pr-str (:value l))
+                    " when workstream " ws-id " was bound, which is none of :pr-auto, :pr-squash or :push-main"))
+
+      :else
       (let [run  (fn [{:keys [repo n] :as p}]
                    (let [r (if (= :pr-squash l) (github/squash-pr! repo n) (github/land-pr! repo n))]
                      (if (= :ok (:status r)) r (refused-by-github p r))))

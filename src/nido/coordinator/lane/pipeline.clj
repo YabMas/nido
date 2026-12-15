@@ -654,22 +654,26 @@
                   (= :agent (:status (entry/parsed w (:seq review))))))))
 
 (defn- qa-declared?
-  "Whether `project` takes on the QA stage — its registry entry declares :qa. A declaration
-   `project/qa` refuses reads as declared: QA is then owed, and nothing lands on a misspelling
-   past a stage nobody switched off."
-  [project]
-  ;; read as declared (`ws/declared`, observed), so a held reading moves with the declaration
-  (some? (ws/declared :qa project)))
+  "Whether recipe binding `b` (`ws/recipe-binding`) takes on the QA stage — it declares :qa. A
+   declaration `project/qa` refused when it was bound reads as declared: QA is then owed, and
+   nothing lands on a misspelling past a stage nobody switched off."
+  [b]
+  (some? (:qa b)))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :map]}
   qa
-  "Workstream `ws-id`'s QA reading — `standing/qa`'s answer, told whether its project declares
-   :qa as this module reads the registry beside the landing declaration. With :declaration, what
-   the registry says when it refuses it."
+  "Workstream `ws-id`'s QA reading — `standing/qa`'s answer, told whether the recipe it is bound to
+   declares :qa, as placement reads it beside the landing it is bound to. With :declaration, the
+   refusal its binding holds when the registry refused the declaration. A workstream bound to no
+   recipe reads owed and blocked (`ws/unbound-why`): whether it takes QA is not known, so no
+   reading of it may let it land."
   [project ws-id]
-  (let [d (project/qa project)]
-    (cond-> (standing/qa project ws-id (some? d))
-      (map? d) (assoc :declaration d))))
+  (if-let [b (ws/recipe-binding project ws-id)]
+    (cond-> (standing/qa project ws-id (qa-declared? b))
+      (map? (:qa b)) (assoc :declaration (:qa b)))
+    (assoc (standing/qa project ws-id true)
+           :state :owed :indeterminate? true
+           :blocked {:reason :unbound :detail (str ws-id " " ws/unbound-why)})))
 
 (defn- place
   "The position, given everything already read. Pure — every argument is a fact
@@ -1430,6 +1434,7 @@
    this a fifth vocabulary rather than the function that relates the four."
   [project ws-id]
   (if-let [whole (ws/read-ws project ws-id)]
+   (if-let [binding (ws/recipe-binding project ws-id)]
     ;; The arc is placed over the current generation's span: a re-cut's new generation re-enters
     ;; at the design round, and the trail its predecessor built places nothing, a blocker it left
     ;; unanswered included: an answer may not cite across the boundary, so one carried forward
@@ -1462,10 +1467,10 @@
           layers (layer-progress project ws-id w design 0)
           verdict (standing/verdict project ws-id whole)
           decision (when design (standing/proceeding-decision project ws-id (:seq design)))
-          ;; The one QA reading, told whether the project declares :qa — read here beside the
-          ;; landing declaration.
+          ;; The one QA reading, told whether the workstream's recipe binding declares :qa — the
+          ;; registry's as it stood at binding — read here beside the landing the binding holds.
           qa     (standing/qa* project ws-id w (standing/qa-yardstick project ws-id whole)
-                               (qa-declared? project))
+                               (qa-declared? binding))
           trail  (trail-records w design re)
           facts  {:class-position (class-position project whole)
                   ;; The drain records its own positions read: the proposal pending approval and
@@ -1533,7 +1538,7 @@
                          :review-owes-agent? (implementation-review-owes-agent? w trail)
                          ;; A declaration `landing` refuses reads as PR-landing: nothing then becomes
                          ;; a candidate before a PR is open, and its Land refuses it by name.
-                         :lands-pr?      (not (false? (landing/names-pr? project)))
+                         :lands-pr?      (not (false? (landing/lands-pr? (:landing binding))))
                          :qa-state       (:state qa)
                          :qa-product?    (= :product (:surface qa))
                          ;; Read only where something is landable: a refusal places nothing else.
@@ -1613,6 +1618,9 @@
                          (str/join ", " (sort (map name ks)))
                          ") — it predates this vocabulary, so where it stands is "
                          "a human's reading, not a derivation"))))
+    ;; Bound to no recipe: whether it takes QA and how it lands are not known, so it is not
+    ;; placed at all rather than placed as though it declared neither.
+    {:at :unplaceable :why (str "workstream " ws-id " " ws/unbound-why)})
     {:at :unplaceable
      :why (str "no workstream " ws-id " under project " (name project))}))
 

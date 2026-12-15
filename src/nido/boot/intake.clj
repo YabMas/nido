@@ -920,6 +920,21 @@
   (when (due? :drain-wakes now-ms (:drain-wakes-interval-ms defaults))
     (doseq [p (registered-projects)] (work/drain-wakes! p) (work/renewal-wakes! p))))
 
+(defonce ^:private !recipes-bound? (atom false))
+
+(defn- bind-recipes!
+  "Bind, once per process, every workstream of the clutch's projects the core has bound to no
+   recipe (`ws/backfill-bindings!`): one opened before bindings were recorded runs the recipe its
+   registry declares when this first runs, and keeps it however the registry changes after."
+  []
+  (when-not @!recipes-bound?
+    (doseq [p (registered-projects)]
+      (let [{:keys [bound refused]} (ws/backfill-bindings! p)]
+        (when (pos? (+ bound refused))
+          (println "nido intake: bound" bound "workstream(s) of" (name p) "to the recipe its registry declares"
+                   (if (pos? refused) (str "(" refused " refused)") "")))))
+    (reset! !recipes-bound? true)))
+
 (defonce ^:private !attention-seen (atom nil))
 
 (defn- notify-attention!
@@ -957,6 +972,8 @@
                                      (start-failures-source/observe!)))
     (off-the-loop :session-members #(when (due? :session-members now-ms (:session-members-interval-ms defaults))
                                       (session-members/observe!)))
+    ;; Not intake either: a workstream opened before bindings is bound once, halted or not.
+    (off-the-loop :bind-recipes bind-recipes!)
     ;; Not intake either: a dead review's stream is ended within the hour, halted or not.
     (off-the-loop :dead-loops #(end-dead-loops! now-ms))
     ;; Halted, no instance observes anything; each catches up from its cursor once resumed.

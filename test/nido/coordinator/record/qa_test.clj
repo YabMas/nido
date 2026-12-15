@@ -21,10 +21,18 @@
 
 (use-fixtures :each old-records/writes-old-records)
 
+(defn- as-declared-now
+  "`ws/recipe-binding` answered from what the registry declares now, so a test of the QA reading
+   switches a project's :qa on and off around one ledger — what binding a workstream otherwise
+   stops (`pipeline-test`'s a-registry-edit-moves-no-workstream-already-bound)."
+  [project _ws-id]
+  {:qa (project/qa project) :landing (project/landing project)})
+
 (defn with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
     (try
-      (with-redefs [core/nido-root (constantly (str tmp))]
+      (with-redefs [core/nido-root     (constantly (str tmp))
+                    ws/recipe-binding  as-declared-now]
         (f tmp))
       (finally (fs/delete-tree tmp)))))
 
@@ -265,9 +273,9 @@
     (is (nil? (project/qa :nido)) "no declaration: QA is off")
     (is (nil? (project/qa :elsewhere)))
     (is (= {:error :undeclared-qa :value :browsr} (project/qa "typo")) "an unknown value is refused by name")
-    (testing "a refused declaration is never read as off"
-      (is (true? (#'p/qa-declared? :typo)))
-      (is (false? (#'p/qa-declared? :nido))))))
+    (testing "a refused declaration, bound, is never read as off"
+      (is (true? (#'p/qa-declared? (as-declared-now :typo "ws-1"))))
+      (is (false? (#'p/qa-declared? (as-declared-now :nido "ws-1")))))))
 
 ;; ── the one reading ────────────────────────────────────────────────────────
 

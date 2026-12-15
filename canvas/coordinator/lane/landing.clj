@@ -2,6 +2,7 @@
   "Self-spec: `nido.coordinator.lane.landing` — landing a workstream by its project's procedure."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.record.workstream :as workstream]
             [canvas.integration.github :as github]
             [canvas.platform.project :as project :refer []]))
 
@@ -13,7 +14,9 @@
    push. That is what lets the gate, the seat's one landing verb and the commit gate stay the same
    for every project."
   (Operation land!
-    "Land by the project's declared procedure (project/landing): :pr-auto lands the PR as one merge
+    "Land by the procedure the workstream's recipe is bound to — what project/landing declared when
+     it was bound, so a project that changes its declaration later moves no workstream already
+     bound: :pr-auto lands the PR as one merge
      through github/land-pr! (collapsing the open stack it tops), :pr-squash squash-merges it now,
      :push-main runs `bb nido:land` in :dir. :prs is the workstream's own :github refs; the PR is
      :pr, or — with no :pr — the top of the one open stack holding every open PR of :prs, else the
@@ -21,17 +24,23 @@
      github/head-contains?), else the one ref there is. A partly stacked :prs is refused. A PR in
      no stack whose base is another own PR's head branch has its base first moved to the default
      branch (github/retarget-pr!). A PR procedure with no PR to settle on, a base that is neither
-     the default branch nor an own PR's branch, and a declaration project/landing refuses are
-     refused before anything is written.
+     the default branch nor an own PR's branch, a bound declaration project/landing refused, and a
+     workstream bound to no recipe (:unbound, naming the backfill) are refused before anything is
+     written.
      {:status :ok :procedure … :via …} or {:error … :detail}, :detail a sentence saying what
      blocked the landing and what the person does next, :github GitHub's own words beside it."
     {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id] [:opts :map]] :map]
-     :delegates [project/landing github/land-pr! github/squash-pr! github/pr-stack
+     :delegates [workstream/recipe-binding github/land-pr! github/squash-pr! github/pr-stack
                  github/pr-branches github/head-contains? github/retarget-pr!]})
+  (Operation lands-pr?
+    "Whether a landing declaration lands a PR, without saying which procedure it is: true for a PR
+     procedure, false for one that pushes main; a refusal answered as that refusal."
+    {:signature [:=> [:catn [:landing :any]] [:or :boolean [:map [:error :keyword]]]]})
   (Operation names-pr?
-    "Whether the project's landing names a PR — what a caller must supply to land! and what the
-     commit gate checks against the workstream's own PR — without saying which procedure it is:
-     true for a PR procedure, false for one that pushes main; project/landing's refusal for a
-     declaration it refuses."
-    {:signature [:=> [:catn [:project :project/id]] [:or :boolean [:map [:error :keyword]]]]
-     :delegates [project/landing]}))
+    "Whether a workstream's landing names a PR — the landing its recipe is bound to: what a caller
+     must supply to land! and what the commit gate checks against the workstream's own PR — without
+     saying which procedure it is: true for a PR procedure, false for one that pushes main; the
+     refusal its binding holds for a declaration the registry refused; and an :unbound refusal
+     naming the backfill for a workstream bound to no recipe, which lands by no default."
+    {:signature [:=> [:catn [:project :project/id] [:ws-id :workstream/id]] [:or :boolean [:map [:error :keyword]]]]
+     :delegates [workstream/recipe-binding lands-pr?]}))

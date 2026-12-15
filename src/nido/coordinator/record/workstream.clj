@@ -147,6 +147,30 @@
   [project ws-id]
   (record-of ws-id (core-state project ws-id)))
 
+;; ── the recipe a workstream runs ──────────────────────────────────────────────
+
+(defn- registry-binding
+  "The recipe `project`'s registry entry declares now, as a workstream is bound to it: :qa as
+   `project/qa` reads it, :landing as `project/landing` does — a refusal of either kept as its
+   answer, so a misspelt declaration binds as the refusal it reads as."
+  [project]
+  {:qa (project/qa project) :landing (project/landing project)})
+
+(def ^{:malli/schema :string} unbound-why
+  "Why a workstream bound to no recipe is neither placed nor landed: not knowing whether it takes
+   QA or lands a pull request is not the same as declaring neither."
+  (str "is bound to no recipe yet — the intake host binds it at its next start, or "
+       "bb nido:workstream:bindings :backfill true binds it now"))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] [:maybe [:map [:qa :any] [:landing :any]]]]}
+  recipe-binding
+  "The recipe workstream `ws-id` runs, {:qa :landing}, each as its project's registry declared it
+   when the workstream was bound — as it opened, at its newest activation, or by the backfill —
+   read from the core, so an edit to the registry moves no workstream already bound. Nil for one
+   bound to nothing, which no reader may take for a declaration (`unbound-why`)."
+  [project ws-id]
+  (some-> (:binding (core-state project ws-id)) (select-keys [:qa :landing])))
+
 (declare read-project closure)
 
 (defn- unit-sessions
@@ -404,7 +428,8 @@
                       fired-by     (assoc :fired-by fired-by)
                       (seq facets) (assoc :facets facets)))]
     (create-command! project (:id w) (str "create/" (client/ws-key project (:id w)))
-                     {:command :create-workstream :identity (dissoc w :id :entries)})
+                     {:command :create-workstream :identity (dissoc w :id :entries)
+                      :binding (registry-binding project)})
     ;; The directory its sessions, Runs and locks are kept in. Which workstreams exist is the
     ;; core's to say (`list-ids`), not this directory's.
     (fs/create-dirs (cstate/workstream-dir project (:id w)))
@@ -2112,7 +2137,9 @@
         k     (client/ws-key project ws-id)
         ck    (command-key k (:kind row) ws-id (str "append/" k "/" (random-uuid)))
         o     (client/command! k (:key ck)
-                               (merge {:command :append-entry :after after :row row :content payload}
+                               (merge (cond-> {:command :append-entry :after after :row row :content payload}
+                                        ;; an activation binds the recipe again, as the registry declares it now
+                                        (= :activated (:kind row)) (assoc :binding (registry-binding project)))
                                       how))]
     (when (client/unavailable? o) (client/value! o :events))
     (if (contains? o :events)
@@ -3006,17 +3033,30 @@
   [digest]
   (when (string? digest) (images/fetch (qa-screenshot-root) digest)))
 
-;; ── what the project registry declares ───────────────────────────────────────
+;; ── binding the workstreams opened before bindings ───────────────────────────
 
-(replica/outside! ::declared
-  (fn [what project]
-    (case what
-      :qa      (project/qa project)
-      :landing (project/landing project))))
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :workstream/id]]}
+  unbound
+  "The workstreams of `project` the core holds and has bound to no recipe, closed ones included,
+   in id order."
+  [project]
+  (let [prefix (client/ws-key project "")]
+    (into [] (keep (fn [[k st]] (when (and (str/starts-with? k prefix) (record-of k st) (not (:binding st)))
+                                  (subs k (count prefix)))))
+          (sort-by key (:states (replica/project project []))))))
 
-(defn ^{:malli/schema [:=> [:cat [:enum :qa :landing] :any] :any]} declared
-  "What `project`'s registry entry declares under `what` — :qa as `project/qa` reads it, :landing
-   as `project/landing` does — an input from outside the core, observed (`replica/observed`), so
-   a reading that reads it is read again once the declaration changes."
-  [what project]
-  (replica/observed [::declared what (name project)]))
+(defn ^{:malli/schema [:=> [:cat :project/id] [:map [:bound :int] [:refused :int]]]}
+  backfill-bindings!
+  "Bind every workstream of `project` the core has bound to no recipe (`unbound`) — closed ones
+   too, so one reopened is never unbound — to the recipe the registry declares now, each recorded
+   as a backfill (`:bind-recipe`). One the core already bound keeps its binding; running it again
+   binds nothing. Answers how many it bound and how many the core refused."
+  [project]
+  (let [b (registry-binding project)]
+    (reduce (fn [acc ws-id]
+              (let [k (client/ws-key project ws-id)
+                    o (client/command! k (str "bind-recipe/" k) {:command :bind-recipe :binding b})]
+                (when (client/unavailable? o) (client/value! o :events))
+                (if (contains? o :events) (update acc :bound inc) (update acc :refused inc))))
+            {:bound 0 :refused 0}
+            (unbound project))))

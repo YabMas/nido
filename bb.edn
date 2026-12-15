@@ -828,6 +828,11 @@
    :doc "From a workstream's chat, pass word on to that workstream's conductor: :text \"…\" [:images <digest>,<digest>] [:grants merge|intent|[merge intent]] [:project <p> :ws-id <id>] — :images only the digests the person's message carried, :grants only when the person's word hands the seats that act. Answers the ask awaiting the person when one does. Resolves the workstream from cwd unless named."
    :task (apply nido-workstream/tell-cmd *command-line-args*)}
 
+  nido:workstream:bindings
+  {:requires ([tasks.nido-workstream :as nido-workstream])
+   :doc "Print, per registered project, how many workstreams the core has bound to no recipe (the :qa and :landing its registry declared when it opened or was activated). [:backfill true] binds them first to what the registry declares now, recorded as a backfill — what the intake host does at its start."
+   :task (apply nido-workstream/bindings-cmd *command-line-args*)}
+
   nido:workstream:pr:land
   {:requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Land the workstream from its session by the procedure its project declares (:landing in its registry entry — :pr-auto auto-merge/merge queue, the default; :pr-squash squash-merge; :push-main nido:land). [:pr <owner/repo#n | n>] — the workstream's own PR, required by the PR procedures. A seat on the conductor's instruction may run it only under the person's :merge grant."

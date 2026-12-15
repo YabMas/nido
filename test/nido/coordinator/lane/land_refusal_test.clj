@@ -9,7 +9,6 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing use-fixtures]]
    [nido.coordinator.lane.github-merge :as github-merge]
-   [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.pipeline :as p]
    [nido.coordinator.record.sent-back-test :as fixture]
    [nido.coordinator.record.state :as cstate]
@@ -30,8 +29,8 @@
 (defn- with-tmp [f]
   (let [tmp (fs/create-temp-dir)]
     (try
-      (with-redefs [core/nido-root    (constantly (str tmp))
-                    landing/names-pr? (constantly false)]
+      (with-redefs [core/nido-root  (constantly (str tmp))
+                    project/landing (constantly :push-main)]
         (cstate/ensure-dirs!)
         (f tmp))
       (finally (fs/delete-tree tmp)))))

@@ -3,10 +3,10 @@
    guarded writer appends, in one core commit with the asks it supersedes and the grant it read;
    it restarts the trail, so the position leaves the landing rungs until a review after it passes."
   (:require
+   [nido.platform.project :as project]
    [nido.test.old-records :as old-records]
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing use-fixtures]]
-   [nido.coordinator.lane.landing :as landing]
    [nido.coordinator.lane.pipeline :as p]
    [nido.coordinator.lane.reentry :as reentry]
    [nido.coordinator.record.workstream :as ws]
@@ -145,7 +145,7 @@
 (deftest a-sent-back-candidate-is-a-candidate-again-only-after-a-new-review
   (with-tmp
     (fn [_]
-      (with-redefs [landing/names-pr? (constantly false)]
+      (with-redefs [project/landing (constantly :push-main)]
         (let [[id d] (candidate!)]
           (is (= :release-candidate (:at (p/of :brian id))))
           (let [n (send-back! id)]
@@ -167,7 +167,7 @@
 (deftest a-sent-back-pr-candidate-is-published-again-only-by-a-new-pr
   (with-tmp
     (fn [_]
-      (with-redefs [landing/names-pr? (constantly true)]
+      (with-redefs [project/landing (constantly :pr-auto)]
         (let [[id d] (candidate!)]
           (add! id :pr-opened {:format :pr-opened :url "https://x/1" :title "t" :design {:seq d}})
           (is (= :release-candidate (:at (p/of :brian id))))

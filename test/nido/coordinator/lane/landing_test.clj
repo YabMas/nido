@@ -3,11 +3,15 @@
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.agent :as agent]
    [nido.coordinator.lane.landing :as sut]
+   [nido.coordinator.record.workstream :as ws]
    [nido.github.client :as github]
    [nido.platform.project :as project]))
 
-(defn- with-landing [l f]
-  (with-redefs [project/get-project (fn [_] (cond-> {:directory "/x"} (some? l) (assoc :landing l)))]
+(defn- with-landing
+  "Run `f` with the project declaring `l` and the workstream bound to what it declares."
+  [l f]
+  (with-redefs [project/get-project (fn [_] (cond-> {:directory "/x"} (some? l) (assoc :landing l)))
+                ws/recipe-binding   (fn [p _] {:qa nil :landing (project/landing p)})]
     (f)))
 
 (deftest a-project-lands-by-the-procedure-it-declares
@@ -32,10 +36,12 @@
     (with-landing :pr-merge-please
       (fn []
         (is (= :refused (:error (sut/land! :p "ws" {:pr "o/r#1"}))) "an undeclared value is refused by name")
-        (is (map? (sut/names-pr? :p)) "and is read as neither answer")))
+        (with-redefs [ws/recipe-binding (fn [p _] {:qa nil :landing (project/landing p)})]
+          (is (map? (sut/names-pr? :p "ws")) "and a workstream bound to it reads neither answer"))))
     (with-landing :push-main
       (fn []
-        (is (false? (sut/names-pr? :p)))
+        (with-redefs [ws/recipe-binding (fn [p _] {:qa nil :landing (project/landing p)})]
+          (is (false? (sut/names-pr? :p "ws"))))
         (is (= :refused (:error (sut/land! :p "ws" {}))) "a push needs the worktree to run in")))))
 
 (defn- fake-run
@@ -304,3 +310,21 @@
       (if github?
         (is (= (:detail refused) (:github r)) "GitHub's words beside it")
         (is (nil? (:github r)))))))
+
+(deftest a-workstream-bound-to-no-recipe-names-no-landing
+  (with-redefs [ws/recipe-binding (constantly nil)
+                github/land-pr!   (fn [& _] (throw (ex-info "ran" {})))]
+    (let [r (sut/names-pr? :p "ws-1")]
+      (is (= :unbound (:error r)) "neither a PR nor a push: refused, never :pr-auto by default")
+      (is (re-find #"bindings :backfill true" (:detail r)) "naming the backfill"))
+    (is (= :unbound (:error (sut/land! :p "ws-1" {:pr "o/r#4"}))) "and lands by no default")))
+
+(deftest a-workstream-lands-by-the-landing-it-was-bound-to
+  (let [calls (atom [])]
+    (with-redefs [project/get-project (fn [_] {:directory "/x" :landing :pr-auto})
+                  ws/recipe-binding   (fn [_ _] {:qa nil :landing :push-main})
+                  github/land-pr!     (fn [& _] (throw (ex-info "ran" {})))]
+      (with-redefs-fn {#'sut/push-main! (fn [dir] (swap! calls conj dir) {:status :ok :via :push})}
+        #(is (= {:status :ok :via :push :procedure :push-main} (sut/land! :p "ws" {:dir "/wt"}))
+             "a registry edit after binding moves no workstream already bound"))
+      (is (= ["/wt"] @calls)))))
