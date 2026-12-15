@@ -400,6 +400,16 @@
                      [["colours" "c1"] ["design:board" "e1"] ["sim.board/render" "r1"]])]
         (is (empty? (:judge r)))
         (is (= [{:id "colours" :found ["the toolbar has no colour picker"]}] (:fixer r)))))
+    (testing "one refuted on evidence that read helpers beside its code, but not the code it names now, goes to the judge"
+      (let [rd2 (-> rd
+                    (update :digests assoc "sim.board/palette" "p1")
+                    (assoc :realized {"sim.board/render" ["design:board"] "sim.board/palette" ["design:board"]})
+                    (assoc :nodes [(claim "colours" :due :realized true :why [failed {:because :rebutted :by ["rb-1"]}]
+                                          :footprint ["design:board" "sim.board/palette" "sim.board/render"])]))
+            r   (impl/route rd2 {:claims ["colours"] :redefined ["colours"] :unaccounted []}
+                            {:records [(verdict [["colours" "c1"] ["design:board" "e1"] ["sim.board/palette" "p1"]]) rb]})]
+        (is (= ["colours"] (:judge r)) "the verdict never read sim.board/render, which the claim reads now")
+        (is (empty? (:fixer r)))))
     (testing "a claim main already held, refuted at no code, is the fixer's as before"
       (let [r (route {:claims ["colours"] :redefined [] :unaccounted []}
                      [["colours" "c1"] ["design:board" "e1"]])]

@@ -17,7 +17,7 @@
      or with a finding open against it and no failing evidence beside it. Its verdict is recorded
      as the Design stage records one, traced at the tip's digests, in the project's fabric ledger,
      so a reading of the same tree — the landing's — finds it live and asks nothing again. So is a
-     claim the change states itself whose failing evidence was traced at no code — taken before its
+     claim the change states itself whose failing evidence never read the code it reads now — taken before its
      code existed — now that its code is read (`blind-refutations`).
    - the FIXER: an at-stake guarantee valid evidence says fails, with what was found. It repairs
      the code in a change of its own, which `jj absorb` folds into the layers that last touched
@@ -294,12 +294,13 @@
 
 (defn- blind-refutations
   "The claims the change states itself (`agenda`'s `:redefined`) that `reading` holds failing only on
-   evidence traced at no code: their code is read now (`:realized`), and no valid failing truth
-   verdict among `records` traced any of it. Code is what the reading says realizes a design element
-   (its `:realized` keys); a judgement that read code read the code realizing what the claim reads,
-   so a trace holding none of it was taken before that code existed — at design time — and says
-   nothing of the code built since. Such a claim is the judge's to rule on again, never the fixer's
-   to repair as a regression."
+   evidence blind to their code: their code is read now (`:realized`), and every valid failing
+   truth verdict among `records` left some of it untraced. A claim's code is what its footprint
+   reads that the reading says realizes a design element (its `:realized` keys). A verdict whose
+   trace misses any of it judged the claim before that code existed — at design time, when the
+   function it names was not yet written, though helpers beside it were — and says nothing of the
+   code built since. Such a claim is the judge's to rule on again, never the fixer's to repair as a
+   regression."
   [reading agenda records]
   (let [code     (set (keys (:realized reading)))
         dg       (:digests reading)
@@ -309,10 +310,15 @@
                                                   (= :fails (keyword (:verdict %))))
                                             records))]
     (set (for [[id r] (claims-by-node reading)
-               :let [valid (filter #(and (seq (:trace %)) (every? current? (:trace %))) (fails id))]
+               :let [valid  (filter #(and (seq (:trace %)) (every? current? (:trace %))) (fails id))
+                     reads  (filter code (:footprint r))
+                     blind? (fn [e] (let [seen (set (map first (:trace e)))]
+                                      (if (seq reads)
+                                        (some (complement seen) reads)
+                                        (not-any? code seen))))]
                :when (and (own id) (:realized r) (some #{:failed} (map :because (:why r)))
                           (seq valid)
-                          (not-any? (fn [e] (some (comp code first) (:trace e))) valid))]
+                          (every? blind? valid))]
            id))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :map] :map]}
