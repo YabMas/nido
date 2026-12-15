@@ -262,12 +262,15 @@
       (gen/return {:command :close-workstream})
       (gen/return {:command :reopen-workstream})
       (gen/fmap (fn [u] {:command :open-unit :unit u :project u :goal "g"}) unit)
-      (gen/fmap (fn [[u w o g]] (cond-> {:command :record-provision-outcome :unit u :attempt (str "p-" u) :want w
-                                         :outcome o}
-                                   (and (= :done o) (= :up w)) (assoc :cwd "/w")
-                                   g (assoc :gave-up? true)))
+      (gen/fmap (fn [[u w o g n]] (cond-> {:command :record-provision-outcome :unit u :attempt (str "p-" u) :want w
+                                           :outcome o}
+                                     (and (= :done o) (= :up w)) (assoc :cwd "/w")
+                                     g (assoc :gave-up? true)
+                                     (and n (= :up w)) (assoc :session-name n)))
                 (gen/tuple unit (gen/elements [:up :stopped :destroyed]) (gen/elements [:done :failed :refused])
-                           (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])))
+                           (gen/frequency [[4 (gen/return false)] [1 (gen/return true)]])
+                           (gen/elements [nil "s1" "s2"])))
+      (gen/fmap (fn [q] {:command :bind-recipe :binding {:qa q :landing :pr-auto}}) (gen/elements [nil :browser]))
       (gen/fmap (fn [[u n]] {:command :retry-provision :unit u :now n}) (gen/tuple unit (gen/choose 0 200)))
       (gen/fmap (fn [[u st by n]] {:command :set-watch :on {:kind :session :unit u :status st} :why "w" :by by :now n})
                 (gen/tuple unit (gen/elements [:ready :failed]) (gen/elements [:conductor :person]) (gen/choose 0 200)))
@@ -1726,3 +1729,67 @@
                        :jobs {"repl" {:status :failed :machine {:opened-at 10} :spec {:service "repl"}}
                               "pg"   {:status :running :machine {:opened-at 10} :spec {:service "pg"}}})))
         "a session's own Postgres still running never says it is up: its JVM died")))
+
+(def ^:private registry-now {:qa :browser :landing :push-main})
+
+(deftest a-workstream-is-bound-to-its-recipe-as-it-opens-and-at-each-activation
+  (let [[s events] (run [{:command :create-workstream :identity id* :binding registry-now}])]
+    (is (= {:qa :browser :landing :push-main :by :opened} (:binding s)) "bound as it opens")
+    (is (= [:workstream-created :recipe-bound] (map :event events)) "in the commit that opens it")
+    (testing "an activation binds it again, to what the registry declares then"
+      (let [[s2 _ r] (d/step s {:command :append-entry :after 0 :row (row* :activated) :content "{}"
+                                :binding {:qa nil :landing :pr-auto}})]
+        (is (nil? r))
+        (is (= {:qa nil :landing :pr-auto :by :activated} (:binding s2)))))
+    (testing "an entry of another kind binds nothing, whatever it carries"
+      (let [[s2] (d/step s {:command :append-entry :after 0 :row (row* :note) :content "n"
+                            :binding {:qa nil :landing :pr-auto}})]
+        (is (= (:binding s) (:binding s2)))))
+    (testing "a binding that names no :qa or :landing is refused with the command"
+      (is (= :binding-needs-qa-and-landing
+             (refusal d/empty-state {:command :create-workstream :identity id* :binding {:qa :browser}})))
+      (is (= :binding-needs-qa-and-landing
+             (refusal s {:command :append-entry :after 0 :row (row* :activated) :content "{}" :binding :x}))))
+    (is (= s (d/fold events)))))
+
+(deftest a-workstream-opened-before-bindings-is-backfilled-once
+  (let [[s] (run [{:command :create-workstream :identity id*}])]
+    (is (nil? (:binding s)) "a command carrying none binds nothing, as one from before bindings")
+    (let [[s2 events r] (d/step s {:command :bind-recipe :binding registry-now})]
+      (is (nil? r))
+      (is (= {:qa :browser :landing :push-main :by :backfill} (:binding s2)) "recorded as a backfill")
+      (is (= [:recipe-bound] (map :event events)))
+      (is (= :already-bound (refusal s2 {:command :bind-recipe :binding {:qa nil :landing :pr-auto}}))
+          "one already bound keeps its binding"))
+    (is (= :no-such-workstream (refusal d/empty-state {:command :bind-recipe :binding registry-now})))))
+
+(deftest the-core-records-the-release-it-runs-on-its-own-stream
+  (let [cmd (fn [release stream] {:command :record-running-release :release release :stream stream})
+        [s events r] (d/step d/empty-state (cmd "20261215-120000-abc" d/release-stream))]
+    (is (nil? r))
+    (is (= "20261215-120000-abc" (:running-release s)))
+    (is (= s (d/fold events)))
+    (is (= :release-unchanged (refusal s (cmd "20261215-120000-abc" d/release-stream)))
+        "a start on the release already recorded records nothing")
+    (is (= "20261216-090000-def" (:running-release (first (d/step s (cmd "20261216-090000-def" d/release-stream))))))
+    (is (= :not-the-release-stream (refusal d/empty-state (cmd "r" "nido/ws-1"))) "no other stream takes it")
+    (is (= :not-a-workstream (refusal s {:command :create-workstream :identity id*}))
+        "and the release stream takes nothing else")
+    (is (= :release-needs-a-name (refusal d/empty-state (cmd "" d/release-stream))))))
+
+(deftest a-unit-records-the-session-its-up-ran-under
+  (let [[opened] (run [{:command :create-workstream :identity id*}
+                       {:command :open-unit :unit "u" :project "nido" :goal "g"}])
+        outcome (fn [s m] (d/step s (merge {:command :record-provision-outcome :unit "u" :attempt "p" :want :up} m)))]
+    (testing "a failed :up names the session its start failed under"
+      (let [[s events r] (outcome opened {:outcome :failed :detail "boom" :session-name "feat"})]
+        (is (nil? r))
+        (is (= "feat" (get-in s [:units "u" :session :name])))
+        (is (= [:session-named :provision-recorded] (take 2 (map :event events))))
+        (testing "and one under the same name again records no second name"
+          (let [[_ events2] (outcome s {:outcome :done :cwd "/w/feat" :session-name "feat"})]
+            (is (not-any? #(= :session-named (:event %)) events2))))))
+    (testing "only an :up names one"
+      (is (= :session-name-only-from-an-up
+             (refusal opened {:command :record-provision-outcome :unit "u" :attempt "p" :want :stopped
+                              :outcome :done :session-name "feat"}))))))

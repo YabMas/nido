@@ -60,6 +60,12 @@
     "The session an attempt works on: its unit's id, when it has no working copy yet or its
      working copy's path ends in that id; else the working copy's last segment."
     {:signature [:=> [:catn [:attempt :map]] :string]})
+  (Operation unit-session-name
+    "The session a unit of the core's state works on: the name the provisioner ran its newest :up
+     under, as the core recorded it — what a start that failed is kept under — else the name
+     session-name gives its unit and working copy."
+    {:signature [:=> [:catn [:unit :map]] :string]
+     :delegates [session-name]})
   (Operation verb-argv
     "The argv of the session verb for an attempt."
     {:signature [:=> [:catn [:opts :map] [:attempt :map]] [:sequential :string]]})

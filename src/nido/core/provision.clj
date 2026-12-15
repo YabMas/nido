@@ -42,6 +42,14 @@
     unit
     (or (some-> cwd io/file .getName not-empty) unit)))
 
+(defn ^{:malli/schema [:=> [:cat :map] :string]} unit-session-name
+  "The session unit `u` (a unit of the core's state) works on: the name the provisioner ran its
+   newest :up under, as the core recorded it — what a start that failed is kept under — or, for a
+   unit no :up named one for, the name `session-name` gives its unit and cwd."
+  [u]
+  (or (get-in u [:session :name])
+      (session-name {:unit (:id u) :cwd (get-in u [:session :cwd])})))
+
 (defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :string]]} verb-argv
   "The argv of the session verb for attempt `a` ({:unit :want :project :cwd :profile :ws}). A
    workstream's session is brought up on the workstream's runtime, `:ws` being the core's name
@@ -75,7 +83,7 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] :map]} outcome-command
   "The keyed command recording attempt `a`'s outcome at its want, from the verb's run `r`
    ({:exit :out})."
-  [{:keys [ws unit attempt want]} {:keys [exit out]}]
+  [{:keys [ws unit attempt want] :as a} {:keys [exit out]}]
   (let [res (parse-result out)
         ok? (and (= 0 exit) (not (:error res)))
         refused? (and (not ok?) (= :destroyed want) (= :not-owned (:refused res)))]
@@ -83,6 +91,9 @@
      :ws ws
      :command (cond-> {:command :record-provision-outcome :unit unit :attempt attempt :want want
                        :outcome (cond ok? :done refused? :refused :else :failed)}
+                ;; The session the verb was run under, whatever came of it: a start that failed
+                ;; is kept under this name.
+                (= :up want) (assoc :session-name (session-name a))
                 (and ok? (= :up want)) (assoc :cwd (:cwd res))
                 ;; The dirs the verb says a held Job may still edit, carried as it gave them.
                 (and ok? (= :up want) (seq (:writable res))) (assoc :writable (vec (:writable res)))

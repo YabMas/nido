@@ -498,6 +498,20 @@
                     (try (name! k enclosure)
                          (catch Throwable t (log "naming a lease's Enclosure failed:" (.getMessage t))))))))}))
 
+(defn- record-release!
+  "Record release `rev` as the one this core runs, on the domain's release stream, once its writer
+   runs and before it serves: what a reader of the running release reads, rather than the home's
+   core/current. A release already recorded as running is refused as unchanged and records nothing;
+   any other answer is logged, and the core serves regardless."
+  [submit rev]
+  (when (and (string? rev) (seq rev))
+    (let [o (deref (submit {:key (str "release/" rev "/" (System/currentTimeMillis))
+                            :ws @(requiring-resolve 'nido.core.domain/release-stream)
+                            :command {:command :record-running-release :release rev}})
+                   60000 nil)]
+      (when-not (or (contains? o :events) (= :release-unchanged (get-in o [:refused :reason])))
+        (log "recording the running release" rev "failed:" (pr-str o))))))
+
 (defn- transcript-metered
   "`submit` with every command that reports the end of an Attempt (one carrying :measured and naming
    its :job) metered from its conversation's transcript [every-attempt-is-metered]: the tokens
@@ -695,6 +709,7 @@
       (let [all-wss  ((req 'nido.core.store/changed-since) s 0)
             open-wss (filter open-ws? all-wss)]
         (account-for-boot! (io/file (:core ps) "host-boot.edn") submit all-wss)
+        (record-release! submit rev)
         ;; The executor is handed every open stream as a commit would: an admitted Attempt not yet
         ;; started starts, and one a core before the factory design left running is ended.
         ((req 'nido.core.turn/changed!) runner (with-awaited-attempts all-wss))

@@ -82,7 +82,9 @@
                         ; (`landing-refused-under`); :landing-refusals: every such step, by its
                         ; ledger seq, so a reader can hear each once
                         ; session: {:status #{:none :ready :failed :stopped :destroyed :refused}
-                        ;           :cwd str|nil :attempt {:id :want}|nil :detail}
+                        ;           :cwd str|nil :attempt {:id :want}|nil :detail :name?}
+                        ; :name: the session the provisioner last ran an :up under — what a start
+                        ; that failed is kept under; absent on a unit no :up named one for
                         ; :refused: its destroy was refused because its working copy is not the
                         ; session's own to remove; terminal, never attempted again
    :jobs         {}    ; job-id -> {:id :unit (nil = conductor) :status :spec :attempt
@@ -134,6 +136,10 @@
    :closed?       false
    :identity      nil   ; what the workstream is: {:project :external-refs :created-at :intake?
                         ; :facets? :title?}; nil until it is created or imported
+   ;; :binding     nil  ; the recipe the workstream runs, {:qa :landing :by}: what its project's
+                        ; registry declared when it opened or was last activated, or when it was
+                        ; backfilled (:by :opened | :activated | :backfill). Absent until bound,
+                        ; so a state from before bindings reads as it did.
    :ledger        []})  ; the work records' index rows, in seq order: {:seq :kind :at :ext ...}.
                         ; An entry's content is in its :entry-appended event, never in the state,
                         ; so every feed message about a workstream stays the size of its index.
@@ -153,6 +159,8 @@
                         ; :watch-seq, how many it has ever been set; absent until the first is set.
                         ; The `sources-stream`'s state is {:running-sources #{id}} beside
                         ; empty-state's keys, and admits nothing but `:record-running-sources`.
+                        ; The `release-stream`'s is {:running-release name} beside them, and
+                        ; admits nothing but `:record-running-release`.
 
 (def person-input-kinds
   "The inbox items that carry a person's input. A wake for an inbox holding one is never capped."
@@ -728,6 +736,9 @@
       (and (not (:unit-of-work state)) (= :failed outcome)) (hear-once {:kind :session-failed :unit unit :want want :detail detail})
       (and (not (:unit-of-work state)) unit-ready?)         (hear-later {:kind :unit-ready :unit unit}))))
 
+(defmethod evolve :session-named [state {:keys [unit name]}]
+  (assoc-in state [:units unit :session :name] name))
+
 (defmethod evolve :session-runtime-recorded [state {:keys [unit session]}]
   ;; The Session a unit's session runs on, as the session verb named it when it brought it down:
   ;; what its removal waits on when no :up recorded it [owner-ends-state-ends].
@@ -1156,6 +1167,12 @@
 
 (defmethod evolve :workstream-created [state {:keys [identity]}]
   (assoc state :identity identity))
+
+(defmethod evolve :recipe-bound [state {:keys [qa landing by]}]
+  (assoc state :binding {:qa qa :landing landing :by by}))
+
+(defmethod evolve :running-release-recorded [state {:keys [release]}]
+  (assoc state :running-release release))
 
 (defmethod evolve :identity-revised [state {:keys [changes]}]
   (update state :identity
@@ -1824,7 +1841,22 @@
     (refuse :sources-need-ids)
     :else (accept {:event :running-sources-recorded :sources (vec (sort (distinct sources)))})))
 
-(defmethod decide :record-provision-outcome [state {:keys [unit attempt want outcome cwd writable session detail gave-up?]}]
+(def ^{:malli/schema :string} release-stream
+  "The core's name for its own record of the release it runs: a stream outside every workstream,
+   holding only `:running-release`, which the core records each time it starts. It names no
+   project, so no project's read returns it."
+  "core:release")
+
+(defmethod decide :record-running-release [state {:keys [release stream]}]
+  (cond
+    (or (not= release-stream stream)
+        (not (or (contains? state :running-release) (= state empty-state))))
+    (refuse :not-the-release-stream)
+    (not (and (string? release) (not (str/blank? release)))) (refuse :release-needs-a-name)
+    (= release (:running-release state))                     (refuse :release-unchanged)
+    :else (accept {:event :running-release-recorded :release release})))
+
+(defmethod decide :record-provision-outcome [state {:keys [unit attempt want outcome cwd writable session detail gave-up? session-name]}]
   (let [a {:want want}]
     (cond
       (nil? (get-in state [:units unit]))       (refuse :no-such-unit :unit unit)
@@ -1853,7 +1885,13 @@
       ;; The Session an :up came up on, likewise only from an :up that came up.
       (and (some? session) (not (and (= :done outcome) (= :up (:want a)) (string? session))))
       (refuse :session-only-from-an-up :unit unit :want (:want a) :outcome outcome)
-      :else (accept* (cond-> {:event :provision-recorded :unit unit :want want :attempt attempt :outcome outcome}
+      ;; The name the session verb ran an :up under, whatever it came to: what a start that failed
+      ;; is kept under.
+      (and (some? session-name) (not (and (= :up want) (string? session-name) (not (str/blank? session-name)))))
+      (refuse :session-name-only-from-an-up :unit unit :want want)
+      :else (accept* (when (and session-name (not= session-name (get-in state [:units unit :session :name])))
+                       {:event :session-named :unit unit :name session-name})
+                     (cond-> {:event :provision-recorded :unit unit :want want :attempt attempt :outcome outcome}
                       cwd    (assoc :cwd cwd)
                       session (assoc :session session)
                       (seq writable) (assoc :writable (vec writable))
@@ -2571,12 +2609,28 @@
     (not (string? (:ext row)))    :entry-needs-an-extension
     (not (string? content))       :entry-needs-content))
 
-(defmethod decide :create-workstream [state {:keys [identity]}]
+(defn- binding-malformed?
+  "Whether `binding`, given, is not a recipe binding: a map naming both :qa and :landing."
+  [binding]
+  (and (some? binding) (not (and (map? binding) (contains? binding :qa) (contains? binding :landing)))))
+
+(defn- bound
+  "The event binding the recipe `binding` names, recorded `by` how it came to be bound, or nil
+   when no binding was given."
+  [binding by]
+  (when binding
+    {:event :recipe-bound :qa (:qa binding) :landing (:landing binding) :by by}))
+
+;; A workstream is bound to the recipe its project's registry declares as it opens and at each
+;; activation — carried by the command, since the registry is outside the core — so an edit to the
+;; registry never moves a workstream that is already running.
+(defmethod decide :create-workstream [state {:keys [identity binding]}]
   (cond
     (or (:identity state) (:discarded? state)) (refuse :workstream-exists)
     (not (keyword? (:project identity)))   (refuse :identity-needs-a-project)
     (not (string? (:created-at identity))) (refuse :identity-needs-a-creation-time)
-    :else (accept {:event :workstream-created :identity identity})))
+    (binding-malformed? binding)           (refuse :binding-needs-qa-and-landing)
+    :else (accept* {:event :workstream-created :identity identity} (bound binding :opened))))
 
 (defn- recorded? [state] (and (:identity state) (not (:discarded? state))))
 
@@ -2601,10 +2655,11 @@
 ;; An append names the ledger's newest seq as its author read it. The domain numbers the entry
 ;; past it, and refuses the append once anything else has been appended since: the author's
 ;; checks were made against a ledger that is no longer the one the entry would join.
-(defn- decide-append [state {:keys [after row content holding]}]
+(defn- decide-append [state {:keys [after row content holding binding]}]
   (let [latest (latest-seq state)]
     (cond
       (not (recorded? state))            (refuse :no-such-workstream)
+      (binding-malformed? binding)       (refuse :binding-needs-qa-and-landing)
       ;; An append made under a review claim (`:holding`, the loop that holds it) is decided against
       ;; the claim in the same step as the write: a run whose claim lapsed and was taken meanwhile
       ;; is refused here, so a newer review's entry is never followed by an older one's.
@@ -2620,7 +2675,19 @@
                        ;; The person answered a blocker: their answer is the conductor's to hear,
                        ;; whichever surface recorded it and whether or not a session is live.
                        (= :blocker-answered (:kind row))
-                       (conj {:event :blocker-answer-heard :seq n})))))))
+                       (conj {:event :blocker-answer-heard :seq n})
+                       ;; An activation binds the recipe again, as the registry declares it now.
+                       (and binding (= :activated (:kind row)))
+                       (conj (bound binding :activated))))))))
+
+;; A workstream opened before bindings were recorded is bound once, to what its project's registry
+;; declares when the backfill runs; one already bound keeps its binding.
+(defmethod decide :bind-recipe [state {:keys [binding]}]
+  (cond
+    (not (recorded? state))                           (refuse :no-such-workstream)
+    (:binding state)                                  (refuse :already-bound)
+    (or (nil? binding) (binding-malformed? binding))  (refuse :binding-needs-qa-and-landing)
+    :else (accept (bound binding :backfill))))
 
 ;; The person's word sent the workstream back for rework: its :sent-back entry, the operator asks
 ;; that word made moot and the :merge grant it read held are one commit, so no reader ever sees the
@@ -2925,6 +2992,9 @@
               (:unit-of-work state)     (not-on-a-unit-of-work state command)
               (contains? state :running-sources)
               (when (not= :record-running-sources (:command command))
+                {:reason :not-a-workstream :command (:command command)})
+              (contains? state :running-release)
+              (when (not= :record-running-release (:command command))
                 {:reason :not-a-workstream :command (:command command)})
               (:session-stream state)
               (when-not (session-commands (:command command))

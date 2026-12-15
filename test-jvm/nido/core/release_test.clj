@@ -45,6 +45,8 @@
       @(submit {:key "k1" :ws "ws" :command {:command :open-unit :unit "u1" :project "brian" :goal "g"}})
       (is (await-until #(= :ready (get-in (store/state s "ws") [:units "u1" :session :status])) 5000))
       (is (= "/wt/u1" (get-in (store/state s "ws") [:units "u1" :session :cwd])))
+      (is (= "u1" (get-in (store/state s "ws") [:units "u1" :session :name]))
+          "the unit records the session its :up ran under")
       (is (= ["bb" "--config" "/nido/bb.edn" "nido:session:provision" ":project" "brian" ":want" "up" "u1"
               ":for-ws" "ws" ":for-unit" "u1"]
              (first @calls)))
@@ -53,6 +55,20 @@
                                                        :spec {:executor :fake :instructions "i" :cwd "/nowhere"}}})]
           (is (= "/wt/u1" (get-in o [:events 0 :spec :cwd])))))
       (finally (buffer/stop! b) (writer/stop! w) (store/close s)))))
+
+(deftest a-start-records-the-release-it-runs
+  (let [dir (tmp) s (store/open (str dir "/core.db"))
+        w (writer/start s {})
+        submit #(writer/submit! w %)]
+    (try
+      (#'release/record-release! submit "20261215-120000-abc")
+      (is (= "20261215-120000-abc" (:running-release (store/state s d/release-stream))))
+      (let [pos (store/position s)]
+        (#'release/record-release! submit "20261215-120000-abc")
+        (is (= pos (store/position s)) "a start on the release already recorded writes nothing"))
+      (#'release/record-release! submit "20261216-090000-def")
+      (is (= "20261216-090000-def" (:running-release (store/state s d/release-stream))))
+      (finally (writer/stop! w) (store/close s)))))
 
 (deftest a-session-owed-when-the-core-stopped-is-made-at-start
   ;; Nothing of an attempt is written before it is made: what a kill cut short is simply still

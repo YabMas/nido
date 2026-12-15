@@ -61,11 +61,11 @@
 (def left-out
   "The core's commands no action here declares, by why."
   {:other-streams
-   {:why "admitted by a stream that is not a workstream: a UnitOfWork, a Session's, the operator's, a journal, a loop, the sources stream, each its own aggregate, to be declared beside this one"
+   {:why "admitted by a stream that is not a workstream: a UnitOfWork, a Session's, the operator's, a journal, a loop, the sources stream, the release stream, each its own aggregate, to be declared beside this one"
     :commands #{:start-unit-of-work :open-journal :open-session :open-operator :commit-session-down
                 :open-chat-enclosure :record-session-member :record-session-member-left
                 :record-chat-conversation :append-record :open-loop :account-operator-day :end-loop
-                :import-loop :record-running-sources :open-job}}
+                :import-loop :record-running-sources :record-running-release :open-job}}
    :job-machine
    {:why "move a Job's machine, which a job has only when started under the writer's clock; the generated jobs start without one"
     :commands #{:admit-job :starve-job :expire-job :record-attempt :record-stuck}}
@@ -75,6 +75,9 @@
    :runtime
    {:why "name the runtime a session runs on, which is the fleet's, not the workstream's"
     :commands #{:record-session-runtime}}
+   :recipe-binding
+   {:why "bind the recipe a project's registry declares, which this vocabulary does not declare"
+    :commands #{:bind-recipe}}
    :chat-and-notices
    {:why "post to the workstream's chat and the conductor's notices, which this vocabulary does not declare: a person's message, the conductor's reply, a notice of an event nido observed"
     :commands #{:post-chat :reply-chat :post-notice}}

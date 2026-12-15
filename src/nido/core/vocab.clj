@@ -80,7 +80,14 @@
    :chat-enclosure  {:enclosure :any :at :any}
    :chat-conversation {:conversation :string :at :any}
    :session-member    {:op :keyword :name :string :member [:maybe :map] :at :any}
-   :operator-day    {:day :string :at :any :row :any}})
+   :operator-day    {:day :string :at :any :row :any}
+   ;; the recipe a workstream runs, as its project's registry declared it when bound; :by is
+   ;; :opened, :activated or :backfill
+   :recipe-bound    {:qa :any :landing :any :by :keyword}
+   ;; the release the clutch's core runs, recorded on `nido.core.domain/release-stream` at start
+   :running-release {:release :string}
+   ;; the session a unit's :up ran under, as the provisioner named it to the session verb
+   :session-name    {:unit :string :name :string}})
 
 (def declaration
   "The vocabulary's declaration, as `nido.libraries.murmur.vocab/vocabulary` checks it."

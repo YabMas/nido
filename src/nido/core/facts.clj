@@ -94,6 +94,8 @@
       :workstream-closed    [[:ws-lifecycle {:how :closed}]]
       :workstream-reopened  [[:ws-lifecycle {:how :reopened}]]
       :workstream-discarded [[:ws-lifecycle {:how :discarded}]]
+      :recipe-bound [[:recipe-bound {:qa (:qa e) :landing (:landing e) :by (:by e)}]]
+      :running-release-recorded [[:running-release {:release (:release e)}]]
       :handed-over      [[:conductor-input {:how :handed-over :summary (:summary e)}]]
       :arrival-recorded [[:conductor-input {:how :arrived :arrival (:arrival e) :summary (:summary e)}]]
       :conductor-woken  [[:conductor-input {:how :woken :by (:by e)}]]
@@ -141,6 +143,7 @@
                           ;; decided when it was committed, so an outcome from before the rule
                           ;; folds as it did
                           :ready (when (:unit-ready? e) true)}]]
+      :session-named [[:session-name {:unit (:unit e) :name (:name e)}]]
       :session-runtime-recorded [[:session-mark {:unit (:unit e) :op :runtime :session (:session e)}]]
       :session-lost             [[:session-mark {:unit (:unit e) :op :lost}]]
       :provision-retried        [[:session-mark {:unit (:unit e) :op (if (:keeps-failed? e) :retried-failed :retried)}]]
