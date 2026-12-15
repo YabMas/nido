@@ -630,7 +630,7 @@
                                  "and where it says to direct no unit, direct none, save a unit's rebase onto a moved main said under Rebase")
                             (str ". "
                                  "Direct it now, without asking anything: start_unit_job on the open unit whose working copy holds the change, "
-                                 "instructing it to run `bb --config ~/Code/nido/bb.edn nido:workstream:pr:land` in that working copy — "
+                                 "instructing it to run `" d/nido-cli " nido:workstream:pr:land` in that working copy — "
                                  "it lands by the procedure the project declares, its own PR included — and to report what it printed")))
     :unit-released (str "unit " unit " was released by the person after a hold")
     :unit-ready    (str "unit " unit ": its session is up and nothing has been directed there yet — "
@@ -674,7 +674,7 @@
   (boolean (or (and (recipe-running? state) (not (d/code-held state)))
                (some #(= :landing (:kind %)) (:ledger state)))))
 
-(def ^:private nido-verb "bb --config ~/Code/nido/bb.edn")
+(def ^:private nido-verb d/nido-cli)
 
 (defn- quoted
   "`words` indented under the line that quotes them, verbatim."

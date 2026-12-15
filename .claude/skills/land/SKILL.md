@@ -449,7 +449,7 @@ notion comment list "$PAGE" --all
 nido — never one you compose.** Read it first:
 
 ```bash
-bb --config ~/Code/nido/bb.edn nido:workstream:show   # from the worktree; or :project brian :ws-id <id>
+bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:workstream:show   # from the worktree; or :project brian :ws-id <id>
 ```
 
 Its `qa:` line is the workstream's QA reading, and the section under
@@ -469,7 +469,7 @@ before landing` with its `Step results` toggle, each step's screenshots
 already uploaded:
 
 ```bash
-bb --config ~/Code/nido/bb.edn nido:workstream:qa:notion > /tmp/qa-brief.json   # exits 2 when there is no brief
+bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:workstream:qa:notion > /tmp/qa-brief.json   # exits 2 when there is no brief
 ```
 
 Change none of it: no words, no blocks, no order. A screenshot that would not
@@ -549,7 +549,7 @@ enqueue.
 #### Merge and watch — one PR
 
 ```bash
-bb --config ~/Code/nido/bb.edn nido:workstream:pr:land :pr "$SLUG#<top-pr-number>"
+bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:workstream:pr:land :pr "$SLUG#<top-pr-number>"
 ```
 
 **Land through nido, not through `gh`.** The verb lands only a PR the workstream

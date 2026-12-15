@@ -19,7 +19,7 @@ on your own initiative.
 From this session's worktree or home, run:
 
 ```bash
-bb --config ~/Code/nido/bb.edn nido:activate
+bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:activate
 ```
 
 - It prints `Activated …` or `… was already activated`, then an instruction.
@@ -43,6 +43,6 @@ your turn saying what the person owes.
 
 ## 3. Say where it stands
 
-End with one line from `bb --config ~/Code/nido/bb.edn nido:owed`, so the
+End with one line from `bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:owed`, so the
 person sees what the recipe owes next. From here the conduct pass starts the
 workstream's conductor once a person works in it.

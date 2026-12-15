@@ -1901,9 +1901,16 @@
     (seq (active-jobs state unit))                   (refuse :unit-has-active-job :unit unit)
     :else (accept {:event :unit-goal-retracted :unit unit})))
 
+(def ^{:malli/schema :string} nido-cli
+  "How a turn the core runs calls nido: with the config of the release its clutch has installed,
+   which every service and turn of the clutch runs, under the home its environment names (the
+   legacy home where none is named). A checkout of nido elsewhere on the machine may be stale, or
+   absent, so a lever printed with one runs code the clutch does not."
+  "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\"")
+
 (def ^{:malli/schema :string} rebase-verb
   "nido's seat verb a unit rebases onto its workstream's noted main with, as a job runs it."
-  "bb --config ~/Code/nido/bb.edn nido:workstream:rebase")
+  (str nido-cli " nido:workstream:rebase"))
 
 (def ^:private read-only-preamble
   (str "nido's recipe runs on this workstream and its design is not cleared, so this job may not "

@@ -409,7 +409,7 @@
   (-> (state-after [{:command :post-notice :notice "wake:charter:1" :text "Drain chartered: propose one."}])
       (assoc :ledger [{:seq 1 :kind :drain}])))
 
-(def ^:private coord-brief "You coordinate drain ws-d of brian.\nYour levers, each run as printed:\n- bb --config ~/Code/nido/bb.edn nido:drain:propose")
+(def ^:private coord-brief "You coordinate drain ws-d of brian.\nYour levers, each run as printed:\n- bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:drain:propose")
 
 (deftest a-drain-s-conductor-is-told-its-coordinator-brief-and-the-asking-rules
   (let [asked (atom [])

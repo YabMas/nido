@@ -21,7 +21,7 @@ to stress-test it until it is either **invalidated** or **established**.
 
 Your outcome is exactly one of the two, proposed through nido's verb from this session:
 
-    bb --config ~/Code/nido/bb.edn nido:establish:propose :file <proposal.edn>
+    bb --config "${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn" nido:establish:propose :file <proposal.edn>
 
 where the file holds one EDN map:
 

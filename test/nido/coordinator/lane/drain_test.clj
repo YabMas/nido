@@ -587,7 +587,7 @@
             levers (filter #(re-find #"nido:drain:" %) (str/split-lines b))]
         (is (str/includes? b "none approved yet — propose one"))
         (is (seq levers))
-        (is (every? #(str/includes? % "bb --config ~/Code/nido/bb.edn nido:drain:") levers)
+        (is (every? #(str/includes? % "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\" nido:drain:") levers)
             "every lever runs from the core's workstream directory")
         (is (str/includes? b "a failed landing") "a failed landing is among its wakes")
         (is (str/includes? b "ask the person"))

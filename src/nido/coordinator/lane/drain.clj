@@ -215,9 +215,10 @@
          (when p (str "; #" (:seq p) " waits on the person's approval as design")))))
 
 (def ^:private lever-verb
-  "How the brief prints a lever: with nido's config, since the coordinator's turn runs in the core's
-   workstream directory, which holds no bb.edn of its own."
-  "bb --config ~/Code/nido/bb.edn")
+  "How the brief prints a lever: with the config of the release the clutch installed, since the
+   coordinator's turn runs in the core's workstream directory, which holds no bb.edn of its own,
+   and a nido checkout elsewhere on the machine may be stale (`nido.core.domain/nido-cli`)."
+  "bb --config \"${NIDO_HOME:-$HOME/.nido}/core/current/bb.edn\"")
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   coordinator-brief
