@@ -48,6 +48,13 @@
      already on its base, so a local bookmark behind origin cannot make others' merged work read
      as the branch's. Any other base is answered as given."
     {:signature [:=> [:catn [:base :any]] :string]})
+  (Operation on-main!
+    "A workspace of a checkout's repository, at a path and named as given, made where missing, with
+     origin fetched and its working copy moved onto main as origin holds it whenever it sits
+     elsewhere — the path, or nil when jj could not make or move it. What a reader of main reads in
+     place of a person's checkout. A lock beside it keeps two callers from moving it at once."
+    {:signature [:=> [:catn [:dir Path] [:path Path] [:ws-name :string]] [:maybe :string]]
+     :delegates [jj! repo? fetch-origin! base-revset]})
   (Operation rebase-onto-main!
     "Rebase the working copy's arc of a checkout onto origin's main, as the checkout last fetched
      it, and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil

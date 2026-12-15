@@ -5,7 +5,8 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [canvas.platform.core :as core]
             [canvas.platform.config :as config]
-            [canvas.platform.clutch :as clutch]))
+            [canvas.platform.clutch :as clutch]
+            [canvas.platform.jj :as jj]))
 
 (Kind TestCommand
   "How a project's full test suite is run, as its registry entry declares it under :test-command:
@@ -42,6 +43,12 @@
     "The projects map."
     {:signature [:=> [:catn] :map]
      :delegates [config/read-projects]})
+  (Operation main-checkout
+    "A checkout of a project holding its main as origin has it now: for a jj project the workspace
+     nido keeps under the clutch's home, fetched and moved onto main on every call; otherwise, or
+     when that cannot be made, the project's own directory, which is a person's checkout."
+    {:signature [:=> [:catn [:project :any]] [:maybe :string]]
+     :delegates [list-projects core/nido-home jj/repo? jj/on-main!]})
   (Operation remove!
     "Unregister a project, leaving its definitions on disk. True when it was there. Refuses the
      nido project in the mothership."

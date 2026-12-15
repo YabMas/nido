@@ -475,7 +475,7 @@
 
 (defn ^{:malli/schema [:=> [:cat :project/id :map] :map]}
   read-drain
-  "Drain `w`'s census, read on main: the fabric's reading of the project's main checkout with the
+  "Drain `w`'s census, read on main: the fabric's reading of main as origin holds it (`project/main-checkout`) with the
    drain's approved claim — its :design and the intent it cites — over it, as record-drain's
    `census-of` over the holders the claim establishes. {:failed :no-claim} while the drain's claim
    is not approved; {:failed :reading-failed :detail why} when the reading did not complete. What
@@ -485,7 +485,7 @@
     (if-not d
       {:failed :no-claim :detail (str (:id w) "'s claim is not approved")}
       (try
-        (let [main    (get-in (project/list-projects) [(name project) :directory])
+        (let [main    (project/main-checkout project)
               intent  (some->> (get-in d [:intent :seq]) (ws/entry-at-seq project (:id w)))
               reading (read! project (:id w) (str main) intent d)]
           (if (= :read (:status reading))

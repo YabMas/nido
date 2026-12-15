@@ -95,6 +95,36 @@
     (str "(" base " | present(" base "@origin))")
     (str base)))
 
+(defn ^{:malli/schema [:=> [:cat :Path :Path :string] [:maybe :string]]}
+  on-main!
+  "A workspace of the repository behind checkout `dir`, at `path` and named `ws-name`, made if it is
+   missing, with origin fetched (`fetch-origin!`) and its working copy moved onto main as origin
+   holds it (`base-revset`) whenever it sits anywhere else — `path`, or nil when jj could not make
+   or move it. For a reader that must see main rather than whatever a person's checkout holds: a
+   project's own checkout is theirs, and nothing keeps it current. Nobody edits in it; a reader
+   holding it while another moves it is kept out by a lock beside it."
+  [dir path ws-name]
+  (let [path (str (fs/absolutize path))
+        lock (str path ".lock")]
+    (fs/create-dirs (fs/parent path))
+    (with-open [ch (java.nio.channels.FileChannel/open
+                    (fs/path lock)
+                    (into-array java.nio.file.OpenOption
+                                [java.nio.file.StandardOpenOption/CREATE java.nio.file.StandardOpenOption/WRITE]))]
+      (let [_lk  (.lock ch)
+            main (base-revset "main")]
+        (when (or (repo? path)
+                  (zero? (long (:exit (jj! (str dir) "workspace" "add" "--name" ws-name "-r" main path)))))
+          (fetch-origin! path {:ignore-working-copy? true})
+          (jj! path "workspace" "update-stale")
+          (let [at   (fn [rev] (let [{:keys [exit out]} (jj! path "--ignore-working-copy" "log" "--no-graph"
+                                                             "-r" rev "-T" "commit_id")]
+                                 (when (zero? (long exit)) (first (str/split-lines out)))))
+                head (at (str "latest(" main ")"))]
+            (when (and head (not= head (at "@-")))
+              (jj! path "new" head))
+            (when (= head (at "@-")) path)))))))
+
 (defn ^{:malli/schema [:=> [:cat :Path :string]
                         [:or [:map {:closed true} [:op [:maybe :string]]]
                              [:map {:closed true} [:op-unknown :string]]

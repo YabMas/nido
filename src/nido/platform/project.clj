@@ -80,6 +80,20 @@
   []
   (config/read-projects))
 
+(defn ^{:malli/schema [:=> [:cat :any] [:maybe :string]]}
+  main-checkout
+  "A checkout of `project` that holds its main as origin has it now: for a jj project, the workspace
+   nido keeps under the clutch's home for that (`nido.platform.jj/on-main!`), fetched and moved
+   onto main on every call; otherwise — or when that cannot be made — the project's own directory.
+   What a reading of main reads, rather than the project's directory, which is a person's checkout
+   and sits wherever they left it."
+  [project]
+  (let [dir (get-in (list-projects) [(name project) :directory])]
+    (or (when (and dir (jj/repo? dir))
+          (try (jj/on-main! dir (str (fs/path (core/nido-home) "projects" (name project) "main")) "nido-main")
+               (catch Exception _ nil)))
+        dir)))
+
 (defn ^{:malli/schema [:=> [:cat :string] :boolean]}
   remove!
   "Unregister a project, leaving its definitions on disk. True when it was there. Refuses the nido
