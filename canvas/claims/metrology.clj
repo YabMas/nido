@@ -27,7 +27,7 @@
   {:evidence "round" :owner agent/launch! :reads [agent/launch!] :kind "guarantee" :source "judged"})
 
 (Claim metrology-measures-named-units
-  "Every Point Metrology reads or stores names its unit by a unit name (a scope or service unit), \"host\", a block device or a named directory, and nothing in nido.metrology resolves a unit to a session, run or workstream; that is left to Machine, its reader, which reads a unit's owner from the Enclosure the core records under its name."
+  "Every Point Metrology reads or stores names its unit as one of: a cgroup unit's name — one of nido.slice's class slices (nido-jobs.slice, nido-sessions.slice, nido-operator.slice), a cgroup directly under one (an Enclosure, or a scope an older release placed), or a nido-*.service a user manager runs; for a JVM the :jvm pass reads, the deepest scope or service unit in that process's cgroup path, whichever unit that is, since the pass reads every Java process the host runs; on a host with no cgroup tree (macOS) a live Enclosure's id or a running launchd dev.nido.* service's label; \"host\"; a whole block device, or the device a filesystem's df line names; a named directory's path; an agent conversation or subagent, agent/<provider>/… (read back only by agent-unit); or agent-pass, the mark of an :agents pass. metrology-sample resolves no unit to a session, run or workstream: a unit's owner is decoded only by Metrology's readers — Machine, from the Enclosure the core records under its name, and the throughput reading, which reads a unit's class and owner kind off its name (enclosure owner-of, process scope-owner)."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/metrology-sample sample/Point] :kind "guarantee" :source "judged"})
 
 (Claim samplers-read-fixtures
@@ -51,7 +51,7 @@
   {:evidence "round" :owner enclosure/enclosure-systemd :reads [enclosure/enclosure-systemd] :kind "guarantee" :source "judged"})
 
 (Claim pg-reads-as-the-owner
-  "sample! reads each running cluster nido placed — a :pg scope's postmaster, whose owner names the cluster's home — with one psql over TCP to 127.0.0.1 at the port the cluster's own postmaster.pid records, against the maintenance database postgres, as the :db-user it is handed for that cluster's home (state, shared, templates or test-pg) in its :db-user-by-home, with no password, and reads no session state to find a cluster."
+  "sample! reads each Postgres cluster whose postmaster runs in a nido unit — every cgroup the unit census finds, its class slices excepted, so a cluster is read once, as the unit it runs in — its home and id read off the data directory its postmaster was started with (-D in its /proc cmdline: <nido home>/<home>/<id>/pg-data, home one of state, shared, templates or test-pg), with one psql over TCP to 127.0.0.1 at the port the cluster's own postmaster.pid records, against the maintenance database postgres, as the :db-user its :db-user-by-home hands for that home, with no password, and reads no session state to find a cluster."
   {:evidence "round" :owner sample/metrology-sample :reads [sample/sample! sample/pg-points] :kind "guarantee" :source "judged"})
 
 (Claim pg-reads-as-the-owner-login-per-home

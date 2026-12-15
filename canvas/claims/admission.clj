@@ -38,27 +38,19 @@
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim agent-launches-take-leases
-  "Every agent session nido starts or reopens — claude, codex or an ACP adapter, whether nido spawns the process, execs into it, or hands its command to a person's terminal tab, the cost bench's agent sample among them — runs inside a command launched through wrap-command with the agent-run kind, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none. A claude or codex invocation that runs no agent session, such as a version probe or an agent listing, is not an agent run and takes no lease."
+  "Every agent session nido starts or reopens — claude, codex or an ACP adapter, whether nido spawns the process, execs into it, or hands its command to a person's terminal tab, the cost bench's agent sample among them — runs inside a command launched through wrap-command with the agent-run kind, admitted as [admit-only-when-it-fits] says against its kind's request [request-is-the-kinds-peak]. A claude or codex invocation that runs no agent session, such as a version probe or an agent listing, is not an agent run and takes no lease."
   {:evidence "round" :reads [admission/platform-admission turn/core-turn] :kind "guarantee" :source "judged"})
 
-(Claim costs-are-measured
-  "Each admitted job kind's cost is one JobCost entry of a single checked-in cost table, and every entry carries the bench measurement it came from; a kind without a measured entry is never given a default — an ordinary start of it is refused, naming the bench verb that measures it, and its first cost comes only from that bench [first-cost-on-idle-machine]."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/JobCost admission/admit! admission/refusal-message] :kind "guarantee" :source "judged"})
-
-(Claim first-cost-on-idle-machine
-  "A start of a kind with no measured cost is admitted only as the cost bench's sample of that kind, and only when the machine is idle: no live lease, no waiter ahead of it, pressure not above the threshold and MemAvailable covering the headroom (an unreadable reading waiving its own condition [unreadable-admits-and-says-so]). Its lease carries no cost and reserves nothing; while it holds, nothing is admitted except starts nested in it."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/with-first-measurement admission/admit! admission/Lease] :kind "guarantee" :source "judged"})
-
 (Claim fukan-and-bringup-take-leases
-  "Every fukan process design-check starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none."
+  "Every fukan process design-check starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says against its kind's request [request-is-the-kinds-peak]. The lease is held by the core's dispatcher that admitted the Job: a core that stops ends the leases it held, and one that starts again asks the gate again for one for every Job still running, at each of its passes until the gate admits it, so until [held-is-read-off-the-kernel] holds, a fukan process may run unleased while no core runs and until a starting core's lease for it is admitted."
   {:evidence "round" :owner check/design-check :reads [check/check check/elements check/fukan-argv] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-explorer
-  "Every fukan process design-explorer starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none."
+  "Every fukan process design-explorer starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says against its kind's request [request-is-the-kinds-peak]. The lease is held by the core's dispatcher that admitted the Job: a core that stops ends the leases it held, and one that starts again asks the gate again for one for every Job still running, at each of its passes until the gate admits it, so until [held-is-read-off-the-kernel] holds, a fukan process may run unleased while no core runs and until a starting core's lease for it is admitted."
   {:evidence "round" :owner explorer/design-explorer :reads [explorer/start! explorer/design-explorer] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-lifecycle
-  "Every start of a session's services or JVM a session-lifecycle verb makes, and an on-demand JVM's start on its first connection, runs under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-only-when-it-fits] says while the kind has a measured cost and as [first-cost-on-idle-machine] says while it has none."
+  "Every start of a session's services or JVM a session-lifecycle verb makes, and an on-demand JVM's start on its first connection, runs under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-only-when-it-fits] says against its kind's request [request-is-the-kinds-peak]."
   {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/up! lifecycle/restart! lifecycle/reset!] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-bench

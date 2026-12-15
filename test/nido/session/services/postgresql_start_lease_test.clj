@@ -39,13 +39,6 @@
   (is (= [[:admit :session-start] [:pg_ctl] [:release]]
          (run-with (constantly {:id "l"}) (fn [d e] (pg/with-start-admission d #(start! d e)))))))
 
-(deftest a-refused-postmaster-start-never-runs-pg-ctl
-  (let [ev (run-with (constantly {:refused :unmeasured-kind :kind :session-start})
-                     (fn [d e] (pg/with-start-admission d #(start! d e))))]
-    (is (= [:admit :session-start] (first ev)))
-    (is (not-any? #{[:pg_ctl]} ev))
-    (is (= :threw (first (last ev))))))
-
 (deftest an-unadmitted-postmaster-start-throws-and-never-waits
   (let [ev (run-with (constantly {:id "l"}) start!)]
     (is (not-any? #{[:pg_ctl] [:admit :session-start]} ev))

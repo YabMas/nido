@@ -78,7 +78,7 @@
               #'lifecycle/with-runtime-lock (fn [_ _ f] (f))
               ;; The gate stands in too: a start's lease is logged, never taken on this host.
               #'admission/admit!           (fn [k _] (swap! log conj [:admit k])
-                                             {:id "lease" :kind k :first-measurement? false :holder 1
+                                             {:id "lease" :kind k :holder 1
                                               :covers #{} :nested-in nil :cost-bytes 1})
               #'admission/release!         (fn [_] (swap! log conj :release) nil)
               #'state/read-session         (fn [_] {:name "t" :service-defs [] :service-states {}})

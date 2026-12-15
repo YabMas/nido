@@ -79,9 +79,6 @@
           (> n 250) false
           :else (do (Thread/sleep 20) (recur (inc n))))))
 
-(deftest a-kind-with-no-measured-cost-is-refused-at-once
-  (is (= {:refused :unmeasured-kind :kind :nope} (admission/admit! :nope {}))))
-
 (deftest the-cost-table-refuses-an-entry-without-its-measurement
   (let [bad (fs/create-temp-file {:suffix ".edn"})]
     (spit (fs/file bad) (pr-str {:costs [{:kind :x :peak-bytes 10}]}))
@@ -292,71 +289,33 @@
     (admission/release! l)))
 
 ;; ---------------------------------------------------------------------------
-;; A kind's first measurement
+;; A kind with no measured cost
 ;; ---------------------------------------------------------------------------
 
-(deftest a-refused-start-names-the-bench-that-measures-its-kind
-  (is (str/includes? (admission/refusal-message :nope) "bb nido:bench:costs :kinds [:nope]")))
-
-(deftest the-bench-sample-of-an-unmeasured-kind-is-its-first-measurement
-  (testing "an ordinary start of it is still refused"
-    (is (= {:refused :unmeasured-kind :kind :nope} (admission/admit! :nope {}))))
-  (testing "the bench's sample is admitted on an idle gate, as a lease with no cost field"
-    (let [l (admission/with-first-measurement :nope #(admission/admit! :nope {}))]
-      (is (= true (:first-measurement? l)))
-      (is (not (contains? l :cost-bytes)))
-      (is (= {} (select-keys l [:cost-bytes])))
-      (testing "and it reserves nothing"
-        (is (= 0 (get (#'admission/outstanding (#'admission/read-records) []) (:id l)))))
+(deftest an-unmeasured-kind-requests-its-allocation-s-cap
+  (testing "it is admitted, costed at the Job Enclosure's cap"
+    (let [l (admission/admit! :nope {})]
+      (is (= (* 12 GiB) (:cost-bytes l)))
       (admission/release! l)))
-  (testing "a measured kind's bench sample is admitted as any start, costed"
-    (let [l (admission/with-first-measurement :light #(admission/admit! :light {}))]
-      (is (= false (:first-measurement? l)))
+  (testing "or at the cap its caller names"
+    (let [l (admission/admit! :nope {:cap-bytes (* 2 GiB)})]
+      (is (= (* 2 GiB) (:cost-bytes l)))
+      (admission/release! l)))
+  (testing "a measured kind's own cost wins over a named cap"
+    (let [l (admission/admit! :light {:cap-bytes (* 2 GiB)})]
       (is (= GiB (:cost-bytes l)))
       (admission/release! l))))
 
-(deftest a-first-measurement-waits-for-an-idle-gate
-  (let [held (admission/admit! :light {})
-        fm   (future (admission/admit! :nope {:first-measurement? true}))]
-    (is (not (settles? fm 300)) "a live lease holds it back")
-    (admission/release! held)
-    (is (settles? fm 2000))
-    (admission/release! @fm))
-  (testing "pressure above the threshold holds it back"
-    (swap! reading assoc :pressure 50.0)
-    (let [fm (future (admission/admit! :nope {:first-measurement? true}))]
-      (is (not (settles? fm 300)))
-      (swap! reading assoc :pressure 0.0)
-      (is (settles? fm 2000))
-      (admission/release! @fm)))
-  (testing "MemAvailable short of the headroom holds it back"
-    (swap! reading assoc :available-bytes (dec headroom))
-    (let [fm (future (admission/admit! :nope {:first-measurement? true}))]
-      (is (not (settles? fm 300)))
-      (swap! reading assoc :available-bytes headroom)
-      (is (settles? fm 2000))
-      (admission/release! @fm))))
-
-(deftest while-a-first-measurement-holds-only-starts-nested-in-it-are-admitted
-  (let [fm    (admission/admit! :nope {:first-measurement? true})
-        plain (admit-async :light {})]
-    (is (not (settles? plain 300)) "a start not nested in it waits")
-    (let [nested (admit-async :light {:nested-in (:id fm)})]
-      (is (settles? nested 2000) "a start nested in it is admitted")
-      (is (= GiB (:cost-bytes @nested)))
-      (admission/release! @nested))
-    (admission/release! fm)
-    (is (settles? plain 2000) "admitted once the measurement ends")
-    (admission/release! @plain)))
-
-(deftest wrap-command-carries-a-first-measurement
-  (is (not-any? #{":first-measurement"} (admission/wrap-command :nope ["x"])))
-  (is (some #{":first-measurement"} (admission/wrap-command :nope ["x"] {:first-measurement? true})))
-  (is (some #{":first-measurement"}
-            (admission/with-first-measurement :nope #(admission/wrap-command :nope ["x"])))
-      "inside the bench's sample of the kind")
-  (is (not-any? #{":first-measurement"}
-                (admission/with-first-measurement :other #(admission/wrap-command :nope ["x"])))))
+(deftest an-unmeasured-start-waits-while-its-cap-does-not-fit
+  (swap! reading assoc :available-bytes (dec (+ (* 12 GiB) headroom)))
+  (let [f (admit-async :nope)]
+    (is (not (settles? f 300)) "held: the cap plus the headroom is more than is free")
+    (swap! reading assoc :available-bytes (+ (* 12 GiB) headroom))
+    (is (settles? f 2000))
+    (admission/release! @f))
+  (testing "try-admit! answers starved, never refused"
+    (swap! reading assoc :available-bytes GiB)
+    (is (contains? (admission/try-admit! :nope {}) :starved))))
 
 (deftest the-records-are-one-set-for-the-host-whatever-nido-home-a-process-runs-under
   ;; A root keyed by NIDO_HOME would be a gate of that home's alone, admitting without the leases
@@ -855,3 +814,12 @@
                                  {:exit 1 :out ""}
                                  {:exit 0 :out (str (* 48 GiB) "\n87\n1\n{ 25.00 20.00 15.00 }\n")}))]
       (is (= 25.0 (:load (real-read-host))) "iostat answering nothing, the load average is read instead"))))
+
+(deftest a-fukan-check-job-is-admitted-as-the-fukan-kind
+  (let [kinds (atom [])
+        port  ((requiring-resolve 'nido.core.release/machine-port) (constantly nil))]
+    (with-redefs [admission/try-admit! (fn [kind _] (swap! kinds conj kind) {:id (str "L" (count @kinds))})]
+      ((:hold! port) "k1" {:kind :agent-run :type :fukan-check})
+      ((:hold! port) "k2" {:kind :agent-run :type :agent}))
+    (is (= [:fukan :agent-run] @kinds)
+        "a fukan process leases against the fukan kind's request, an agent against the agent's")))

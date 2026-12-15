@@ -12,34 +12,26 @@
 (Kind JobCost
   "A job kind's expected peak bytes and the measurement it came from: when, on which host, how
    many samples, and the bench that produced it. One entry of the single checked-in cost table,
-   written only by the cost bench. A kind without one is never given a default: an ordinary start
-   of it is refused, naming the bench that measures it, and its first cost comes only from that
-   bench's first measurement.
+   written only by the cost bench. A kind without one requests its allocation's memory cap; no
+   start is refused for want of a measurement [request-is-the-kinds-peak].
 
    HIDES nothing — a value."
   [:map [:kind :keyword] [:peak-bytes :int]
    [:measured [:map [:at :string] [:host :string] [:samples :int] [:bench :string]]]])
 
 (Kind Lease
-  "One admitted start: its kind and cost, whether it is a kind's first measurement, the process
-   holding it, the processes it covers, and the lease it is nested in when it was started from
-   inside one. It is one of two alternatives: a costed lease, carrying its kind's measured cost,
-   or a kind's first measurement, tagged `:first-measurement? true` and carrying no cost field —
-   a kind with no cost yet, which reserves nothing because of that tag. What a costed lease still
-   owes is derived
-   from these and the live resident size of what it covers, never stored; a process covered by a
-   lease nested in it is netted off that nested lease alone. Either may carry :cpu, the
-   centicores it requested (none: it reserves no CPU), and a nested one :excess, what of that it
-   took beyond its parent's unspent CPU when it was admitted.
+  "One admitted start: its kind and cost — its kind's measured cost, or, for a kind with none,
+   its allocation's memory cap — the process holding it, the processes it covers, and the lease
+   it is nested in when it was started from inside one. What a lease still owes is derived from
+   these and the live resident size of what it covers, never stored; a process covered by a
+   lease nested in it is netted off that nested lease alone. It may carry :cpu, the centicores it
+   requested (none: it reserves no CPU), and a nested one :excess, what of that it took beyond its
+   parent's unspent CPU when it was admitted.
 
    HIDES nothing — a value."
-  [:or
-   [:map [:id :string] [:kind :keyword] [:cost-bytes :int] [:first-measurement? [:= false]]
-    [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]
-    [:cpu {:optional true} :int] [:excess {:optional true} :int]]
-   [:map {:closed true} [:id :string] [:kind :keyword] [:first-measurement? [:= true]]
-    [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]
-    [:cpu {:optional true} :int] [:excess {:optional true} :int]]])
+  [:map [:id :string] [:kind :keyword] [:cost-bytes :int]
+   [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]
+   [:cpu {:optional true} :int] [:excess {:optional true} :int]])
 
 (Kind Waiter
   "One start waiting to be admitted: its kind, priority, arrival, the process waiting, the lease it
@@ -129,26 +121,21 @@
      CPU-runnable work. Nil off macOS or where the measurement fails."
     {:signature [:=> [:catn [:cores :int]] [:maybe :double]]})
   (Operation admit!
-    "Wait until a start of `kind` is admitted, then return its lease; a kind with no measured
-     cost is refused at once, unless the start is the cost bench's first measurement of it."
-    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]]]]
-                 [:or Lease [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]})
+    "Wait until a start of `kind` is admitted, then return its lease. Its cost is its kind's
+     measured cost, or for a kind with none `:cap-bytes`, the memory cap of the allocation it
+     will run in, else the Job Enclosure's cap; no start is refused for want of a measurement
+     [request-is-the-kinds-peak]."
+    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
+                                                   [:cap-bytes {:optional true} :int]]]]
+                 Lease]})
   (Operation try-admit!
     "A start of `kind` admitted now or not at all: its lease when the gate admits it at once, else
      that it is starved and why, nothing of it left behind — what the core's dispatcher asks for a
      Job's machine-scope memory and CPU Requests, as one start, so it keeps the Job Starved rather than waiting
      [whole-request-admission]."
-    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]]]]
-                 [:or Lease [:map [:starved :string]]
-                  [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]})
-  (Operation with-first-measurement
-    "Call `f` with every start of `kind` it makes in this thread taken as the cost bench's
-     sample of that kind: admitted as any start while the kind has a measured cost, and as its
-     first measurement while it has none."
-    {:signature [:=> [:catn [:kind :keyword] [:f fn?]] :any]})
-  (Operation refusal-message
-    "What a refused start of an unmeasured kind tells a person: the bench verb that measures it."
-    {:signature [:=> [:catn [:kind :keyword]] :string]})
+    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
+                                                   [:cap-bytes {:optional true} :int]]]]
+                 [:or Lease [:map [:starved :string]]]]})
   (Operation cover!
     "Name the processes a lease covers, whose resident memory is netted off its outstanding amount
      unless a lease nested in it covers them too."
@@ -161,16 +148,14 @@
      command's life — what a caller prefixes a launch with so the wait happens inside the
      launched process. A start built inside a lease is nested in it, unless `:nest? false`: an
      argv run somewhere else, as a command typed into a person's terminal is, is inside none of
-     the building process's leases. With `:first-measurement? true` the start is the cost bench's
-     sample of `kind`, as `with-first-measurement` says. With `:end-grace-ms` — from 0 to
+     the building process's leases. With `:end-grace-ms` — from 0 to
      `wrapper-end-grace-ms`, never longer, so `wrapper-stop-ms` still covers it — the wrapper gives
      the command that long, once asked to stop, before it kills what lives on of it, instead of
-     `wrapper-end-grace-ms`. A refused kind exits non-zero without running `argv`."
+     `wrapper-end-grace-ms`."
     {:signature [:function
                  [:=> [:catn [:kind :keyword] [:argv [:vector :string]]] [:vector :string]]
                  [:=> [:catn [:kind :keyword] [:argv [:vector :string]]
                        [:opts [:map [:nest? {:optional true} :boolean]
-                               [:first-measurement? {:optional true} :boolean]
                                [:end-grace-ms {:optional true} [:int {:min 0 :max 5000}]]]]]
                   [:vector :string]]]})
   (Operation with-admission-scope

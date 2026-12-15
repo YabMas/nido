@@ -545,9 +545,8 @@
 
 (defn- cost-benches
   "Each admitted kind's bench: a description, and a thunk that runs one sample and answers its
-   peak. Every sample starts its job under a lease of the job's kind, as nido starts it; the thunk
-   is run inside `admission/with-first-measurement`, so a kind with no cost yet is admitted as its
-   first measurement. `nido-dir` is the checkout measured over — nido's own canvas is the largest model a
+   peak. Every sample starts its job under a lease of the job's kind, as nido starts it, admitted
+   like any start — a kind with no cost yet requests its allocation's cap. `nido-dir` is the checkout measured over — nido's own canvas is the largest model a
    fukan reading here takes, and its tree what an agent run works in."
   [nido-dir {:keys [session-project session-name]}]
   {:fukan
@@ -632,7 +631,7 @@
                                                            (throw (ex-info (str "no bench for kind " k) {:kind k})))
                                    _     (println (str "measuring " (name k) " — " bench))
                                    runs  (vec (for [i (range samples)]
-                                                (let [r (admission/with-first-measurement k run)]
+                                                (let [r (run)]
                                                   (println (format "  sample %d: peak %.2f GiB in %.1fs" (inc i)
                                                                    (/ (double (:peak-bytes r)) 1073741824)
                                                                    (/ (:ms r) 1000.0)))

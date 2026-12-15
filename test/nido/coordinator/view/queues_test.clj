@@ -88,7 +88,7 @@
                                                                   :state :starved :since 0 :amount 1300}]}]
                                              :gate {:measured? true :available-bytes 0 :pressure 0.0
                                                     :cpu {:capacity 1300 :load 5660 :reserved 300}
-                                                    :leases [{:id "L1" :kind :agent-run :first-measurement? false
+                                                    :leases [{:id "L1" :kind :agent-run
                                                               :cost-bytes 1 :holder 7 :covers #{} :nested-in nil
                                                               :cpu 300}]
                                                     :waiters []}})

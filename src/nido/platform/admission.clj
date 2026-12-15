@@ -47,12 +47,10 @@
    caller's priority therefore orders starts of its own class and can never lift a start that is
    not nested above one that is.
 
-   A kind the cost table lacks has no default. An ordinary start of it is refused, and the refusal
-   names the bench that measures it (`refusal-message`). The cost bench's own sample of it
-   (`with-first-measurement`, or `wrap-command`'s `:first-measurement?`) is admitted as the kind's
-   first measurement, only on an idle gate — no live lease, nobody ahead, pressure at or below the
-   threshold, MemAvailable covering the headroom — and its lease carries no cost, so it reserves
-   nothing; while it holds, only starts nested in it are admitted.
+   A kind's cost is its entry in the checked-in cost table. A kind the table lacks requests its
+   allocation's memory cap — `unmeasured-request-bytes`, the cap a Job's Enclosure is placed under,
+   or the `:cap-bytes` its caller names — so no start is refused for want of a measurement, and a
+   kind is first measured by running the cost bench, admitted like any other start.
 
    Every admission appends one line to the admission log (`admissions`), which outlives the host's
    boot: what a reading of the host's throughput reconstructs a day's work from. Nothing here reads
@@ -135,6 +133,13 @@
    past the lease that covered it; one that kills the wrapper's whole tree at once ends the
    command with it, and needs no such wait."
   (* 2 wrapper-end-grace-ms))
+
+(def ^:private unmeasured-request-bytes
+  "What a start of a kind the cost table lacks requests when its caller names no cap of its own:
+   12 GiB, the memory cap a Job's Enclosure is placed under (`nido.platform.process/run-limits`,
+   the systemd driver's default caps for a :job), so an unmeasured start reserves no more than the
+   kernel would let it use, and never runs ungated."
+  (* 12 1024 1024 1024))
 
 (def ^:private poll-ms
   "How often a waiting start reads the host again."
@@ -477,14 +482,13 @@
           recs)))
 
 (defn- ->lease
-  "A record as a Lease: a costed one carrying its cost, or a first measurement carrying none; with
-   the CPU it requested and the excess it was admitted with beyond its parent's, where it has them."
-  [{:keys [id kind cost-bytes first-measurement? holder covers nested-in cpu excess]}]
-  (cond-> {:id id :kind kind :first-measurement? (boolean first-measurement?)
+  "A record as a Lease, carrying its cost; with the CPU it requested and the excess it was admitted
+   with beyond its parent's, where it has them."
+  [{:keys [id kind cost-bytes holder covers nested-in cpu excess]}]
+  (cond-> {:id id :kind kind :cost-bytes cost-bytes
            :holder holder :covers (set covers) :nested-in nested-in}
-    (not first-measurement?) (assoc :cost-bytes cost-bytes)
-    (pos-int? cpu)           (assoc :cpu cpu)
-    (pos-int? excess)        (assoc :excess excess)))
+    (pos-int? cpu)    (assoc :cpu cpu)
+    (pos-int? excess) (assoc :excess excess)))
 
 (defn- ->waiter [{:keys [kind priority arrival holder nested-in cpu]}]
   (cond-> {:kind kind :priority priority :arrival arrival :holder holder :nested-in nested-in}
@@ -529,8 +533,7 @@
 (defn- outstanding
   "`{lease-id bytes}`: what each live lease still owes — its cost, less the resident memory of
    the processes it is the innermost cover of, less the costs of every start (waiting or
-   holding) nested in it; never below zero. A first measurement carries no cost and owes nothing,
-   and a start nested in it draws nothing off it."
+   holding) nested in it; never below zero."
   [records processes]
   (let [leases  (filter #(= :leased (:state %)) records)
         cov     (coverage leases processes)
@@ -541,10 +544,8 @@
                           (if (and nested-in cost-bytes) (update m nested-in (fnil + 0) cost-bytes) m))
                         {} records)]
     (into {}
-          (map (fn [{:keys [id cost-bytes first-measurement?]}]
-                 [id (if first-measurement?
-                       0
-                       (max 0 (- cost-bytes (get rss id 0) (get nested id 0))))]))
+          (map (fn [{:keys [id cost-bytes]}]
+                 [id (max 0 (- (or cost-bytes 0) (get rss id 0) (get nested id 0)))]))
           leases)))
 
 (defn- cpu-capacity
@@ -637,7 +638,6 @@
                         first)
         by-id      (into {} (map (juxt :id identity)) records)
         leases     (filter #(= :leased (:state %)) records)
-        measuring  (first (filter #(and (:first-measurement? %) (not (inside? by-id rec (:id %)))) leases))
         owed       (reduce + 0 (vals (outstanding records (or processes []))))
         need       (+ (or (:cost-bytes rec) 0) (headroom))
         free       (some-> available-bytes (- owed))
@@ -649,14 +649,6 @@
     (cond
       (and ahead (not= (:id ahead) (:id rec)))
       {:admit? false :why (str "behind " (name (:kind ahead)) " (pid " (:holder ahead) ")")}
-
-      measuring
-      {:admit? false :why (str "the first measurement of " (name (:kind measuring))
-                               " (pid " (:holder measuring) ") holds the gate")}
-
-      (and (:first-measurement? rec) (seq leases))
-      {:admit? false :why (str "a first measurement waits for an idle gate; "
-                               (count leases) " lease(s) live")}
 
       (and pressure (> pressure pressure-threshold))
       {:admit? false :why (format "memory pressure %.2f above %.2f" pressure pressure-threshold)}
@@ -755,7 +747,6 @@
                               (:cost-bytes rec)         (assoc :cost-bytes (:cost-bytes rec))
                               (pos-int? (:cpu rec))     (assoc :cpu (:cpu rec))
                               (pos-int? (:excess rec))  (assoc :excess (:excess rec))
-                              (:first-measurement? rec) (assoc :first-measurement? true)
                               (seq unmeasured)          (assoc :unmeasured (set unmeasured))))
                     "\n")
           dir  (*log-root*)
@@ -772,8 +763,7 @@
 (defn ^{:malli/schema [:=> [:cat :int :int] [:vector :map]]}
   admissions
   "Every admission the log holds whose :at is in [from, to), oldest first: {:at :id :kind :arrival
-   :holder :unit :priority :nested?}, with :cost-bytes, :cpu, :excess, :first-measurement? and
-   :unmeasured where the admission had them. :unit is the scope or service the admitted process ran in, nil where
+   :holder :unit :priority :nested?}, with :cost-bytes, :cpu, :excess and :unmeasured where the admission had them. :unit is the scope or service the admitted process ran in, nil where
    the host has no cgroups. A line that does not parse is left out — the log is a reading's input,
    and what it lacks the reading reports as unknown."
   [from to]
@@ -807,27 +797,6 @@
                     (str/join " or " (map name (sort unmeasured)))
                     " — admitting " (name kind) " without "
                     (if (< 1 (count unmeasured)) "those conditions" "that condition"))))))
-
-(def ^:private ^:dynamic *measuring*
-  "The kinds whose starts made in this thread are the cost bench's samples of them."
-  #{})
-
-(defn ^{:malli/schema [:=> [:cat :keyword fn?] :any]}
-  with-first-measurement
-  "Call `f` with every start of `kind` it makes in this thread taken as the cost bench's sample of
-   that kind: admitted as any start while the kind has a measured cost, and as its first
-   measurement while it has none."
-  [kind f]
-  (binding [*measuring* (conj *measuring* kind)]
-    (f)))
-
-(defn ^{:malli/schema [:=> [:cat :keyword] :string]}
-  refusal-message
-  "What a refused start of `kind`, which has no measured cost, tells a person: the bench verb
-   that measures it."
-  [kind]
-  (str "nido admission: refused " (name kind) " — it has no measured cost in the admission cost "
-       "table; measure it with bb nido:bench:costs :kinds [" (pr-str kind) "]"))
 
 ;; ---------------------------------------------------------------------------
 ;; Admission scopes: no wait under a lock
@@ -897,8 +866,6 @@
 
 (declare admit! admit* release!)
 
-(defn- measured? [kind] (some? (get (*read-cost-table*) kind)))
-
 (defn ^{:malli/schema [:=> [:cat :keyword :map fn?] :any]}
   with-admission-scope
   "Run `f` — a verb that takes locks and may start something under them — so that no start in it
@@ -910,8 +877,8 @@
    `f` just runs. A verb that starts nothing never takes a lease.
 
    `kind` is the scope's own kind. `:with`, a set of kinds, is admitted alongside it — nested in
-   it — whenever the scope takes its own, a kind with no measured cost skipped (its start refuses
-   without waiting), so a verb that starts those too never unwinds after starting `kind`'s.
+   it — whenever the scope takes its own, so a verb that starts those too never unwinds after
+   starting `kind`'s.
    `:lease-first? true` takes them all before `f` first runs: for a verb that stops or alters
    something before its start, which a run of `f` unwound after that would leave done."
   [kind {:keys [lease-first? with] :as opts} f]
@@ -923,13 +890,10 @@
           held?  #(or (contains? outer %) (contains? @leases %))
           take!  (fn [k]
                    (when-not (held? k)
-                     (let [lease (admit! k opts)]
-                       (when (:refused lease)
-                         (throw (ex-info (refusal-message k) lease)))
-                       (swap! leases assoc k lease))))
+                     (swap! leases assoc k (admit! k opts))))
           own!   (fn []
                    (take! kind)
-                   (doseq [k (sort with) :when (measured? k)] (take! k)))]
+                   (doseq [k (sort with)] (take! k)))]
       (try
         (when lease-first? (own!))
         (loop []
@@ -955,26 +919,23 @@
   admitted-start
   "Run `f`, a start of `kind`, admitted: covered by the lease of that kind the scope it is made in
    holds, else under a lease of its own, waited for here and held while `f` runs — and inside a
-   scope that holds none of `kind`, not waited for at all (`with-admission-scope`). A refused kind
-   throws."
+   scope that holds none of `kind`, not waited for at all (`with-admission-scope`)."
   [kind opts f]
   (cond
     (get-in (scope) [:leases kind]) (f)
     (in-scope?)                     (needs-lease! kind)
     :else
     (let [lease (admit! kind opts)]
-      (when (:refused lease)
-        (throw (ex-info (refusal-message kind) lease)))
       (try (with-scope (-> (or (scope) {:free? true}) (assoc-in [:leases kind] lease)) f)
            (finally (release! lease))))))
 
-(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]]]
-                       [:or :Lease [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]}
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
+                                         [:cap-bytes {:optional true} :int]]]
+                       :Lease]}
   admit!
-  "Wait until a start of `kind` is admitted, then return its lease; a kind with no measured cost
-   is refused at once, as `{:refused :unmeasured-kind :kind kind}` — unless the start is the cost
-   bench's sample of it (`with-first-measurement`, or `:first-measurement? true`), which waits for
-   an idle gate and is admitted as the kind's first measurement, a lease with no cost.
+  "Wait until a start of `kind` is admitted, then return its lease. Its cost is the kind's entry in
+   the cost table, or, for a kind the table lacks, `:cap-bytes` — the memory cap of the allocation
+   it will run in — else `unmeasured-request-bytes`; no start is refused for want of a measurement.
 
    `:priority` (default 0) orders this start among waiters of its own class only: a start made
    inside a leased process is nested in that lease and waits ahead of every start that is not,
@@ -986,9 +947,9 @@
   (when (in-scope?) (needs-lease! kind))
   (admit* kind opts true))
 
-(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]]]
-                       [:or :Lease [:map [:starved :string]]
-                        [:map [:refused [:enum :unmeasured-kind]] [:kind :keyword]]]]}
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
+                                         [:cap-bytes {:optional true} :int]]]
+                       [:or :Lease [:map [:starved :string]]]]}
   try-admit!
   "A start of `kind` admitted now, or not at all: its lease when the gate admits it at once —
    every waiter ahead of it, the leases' debts and the host's pressure read as `admit!` reads
@@ -1000,10 +961,10 @@
   (admit* kind opts false))
 
 (defn- admit*
-  [kind {:keys [priority on-wait nested-in nest? first-measurement? cpu] :or {priority 0}} wait?]
-  (let [cost  (get (*read-cost-table*) kind)
-        first? (and (nil? cost) (or first-measurement? (contains? *measuring* kind)))]
-  (if (or cost first?)
+  [kind {:keys [priority on-wait nested-in nest? cpu cap-bytes] :or {priority 0}} wait?]
+  (let [cost (or (:peak-bytes (get (*read-cost-table*) kind))
+                 (when (pos-int? cap-bytes) cap-bytes)
+                 unmeasured-request-bytes)]
     (let [;; Read before the start's lock exists, so a reading that throws leaves nothing held.
           ;; `:nest? false`: nested only in the lease `:nested-in` names, never in one this
           ;; thread or process happens to hold — a dispatcher admitting independent Jobs.
@@ -1029,8 +990,7 @@
                                             :holder    (self-pid) :covers #{} :priority priority
                                             :arrival   (System/currentTimeMillis)
                                             :nested-in nest}
-                                     first? (assoc :first-measurement? true)
-                                     cost   (assoc :cost-bytes (:peak-bytes cost))
+                                     true           (assoc :cost-bytes cost)
                                      (pos-int? cpu) (assoc :cpu cpu))]
                            (write-record! rec)
                            rec)))]
@@ -1060,8 +1020,7 @@
                    :else
                    (do (when (and on-wait (not told?)) (on-wait (:why r)))
                        (Thread/sleep (long poll-ms))
-                       (recur true))))))))))
-    {:refused :unmeasured-kind :kind kind})))
+                       (recur true))))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :Lease [:set :int]] :Lease]}
   cover!
@@ -1105,7 +1064,6 @@
                        [:=> [:cat :keyword [:vector :string]] [:vector :string]]
                        [:=> [:cat :keyword [:vector :string]
                              [:map [:nest? {:optional true} :boolean]
-                              [:first-measurement? {:optional true} :boolean]
                               [:end-grace-ms {:optional true} [:int {:min 0 :max 5000}]]]]
                         [:vector :string]]]}
   wrap-command
@@ -1114,35 +1072,31 @@
    process. Inside an admission scope holding a lease of `kind`, the command waits for nothing: it
    runs under that lease, which the scope took before its locks (`with-admission-scope`). A start made from inside a lease this thread holds, or that this process was started
    under, is nested in it — unless `:nest? false`, for an argv that is run somewhere else, as a
-   command typed into a person's terminal is, and so is inside no lease of this one's. A refused
-   kind exits non-zero without running `argv`. With `:first-measurement? true` — the default
-   inside `with-first-measurement` of `kind` — the start is the cost bench's sample of `kind`, as
-   `with-first-measurement` says. With `:end-grace-ms` — from 0 to `wrapper-end-grace-ms`, never
+   command typed into a person's terminal is, and so is inside no lease of this one's. With
+   `:end-grace-ms` — from 0 to `wrapper-end-grace-ms`, never
    longer, so `wrapper-stop-ms` still covers it — the wrapper gives the command that long, once
    asked to stop, before it kills what lives on of it, instead of `wrapper-end-grace-ms`.
 
    While the command waits, the file `NIDO_ADMISSION_WAIT_FILE` names in the environment, when it
    names one, exists; the command does not inherit the variable."
   ([kind argv] (wrap-command kind argv {}))
-  ([kind argv {:keys [nest? first-measurement? end-grace-ms] :or {nest? true}}]
+  ([kind argv {:keys [nest? end-grace-ms] :or {nest? true}}]
    (when (some? end-grace-ms)
      (when-not (and (int? end-grace-ms) (<= 0 end-grace-ms wrapper-end-grace-ms))
        (throw (ex-info (str "an end grace is 0 to " wrapper-end-grace-ms "ms, not " (pr-str end-grace-ms))
                        {:end-grace-ms end-grace-ms}))))
-   (let [first? (if (some? first-measurement?) first-measurement? (contains? *measuring* kind))
-         held   (when nest? (get-in (scope) [:leases kind]))
-         dir    (nido-dir)]
+   (let [held (when nest? (get-in (scope) [:leases kind]))
+         dir  (nido-dir)]
      ;; The command waits in its own process, but its caller waits for it: inside a scope, that
      ;; wait would be under the scope's locks — so the scope takes the lease, and the command
-     ;; runs under it. A kind with no measured cost is refused without a wait, so it needs none.
-     (when (and nest? (in-scope?) (not held) (or first? (measured? kind)))
+     ;; runs under it.
+     (when (and nest? (in-scope?) (not held))
        (needs-lease! kind))
      (let [nested (when (and nest? (not held)) (enclosing))]
        (into [(bb-binary) "--classpath" (str dir "/src:" dir "/resources") "-m" "tasks.nido-admission"
               "run" ":kind" (pr-str kind)]
              (concat (when held [":held" (pr-str (:id held))])
                      (when nested [":nested-in" (pr-str nested)])
-                     (when (and first? (not held)) [":first-measurement" "true"])
                      (when (some? end-grace-ms) [":end-grace-ms" (str end-grace-ms)])
                      ["--"] argv))))))
 

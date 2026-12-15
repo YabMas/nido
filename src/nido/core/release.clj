@@ -355,6 +355,12 @@
                                          by-type))}))
         (:amount ((requiring-resolve 'nido.core.job/cpu-request) type (vec (get (:by-type @cache) type))))))))
 
+(def ^:private job-type-kinds
+  "The admission kind a Job of each JobType runs as on the machine's gate, where it is not the
+   kind its memory Request names: a :fukan-check Job runs a fukan process, admitted against the
+   :fukan kind's request, never the agent's."
+  {:fukan-check :fukan})
+
 (defn- machine-port
   "The dispatcher's machine port over the machine's gate (platform-admission), for each Job's
    memory and CPU as one start: `:hold!`
@@ -367,7 +373,8 @@
    asks again. A lease taken is kept a minute before it is first seen held, while the
    admission it was taken for commits. Leases end with this process. A start's CPU is the
    centicores its Job requests — as declared where its opener declared them, else raised to what
-   `cpu-of` (fn [type]) measured its JobType at."
+   `cpu-of` (fn [type]) measured its JobType at. Its kind is its JobType's (`job-type-kinds`),
+   else the one its memory Request names."
   [cpu-of]
   (let [req     #(requiring-resolve %)
         leases  (atom {})
@@ -376,7 +383,8 @@
         ;; Nested only in the lease of the Job that owns it, never in whatever lease this process
         ;; happens to hold: independent Jobs reserve side by side.
         take!   (fn [k {:keys [kind parent cpu type declared?]}]
-                  (let [nest (some-> parent (@leases) :lease :id)
+                  (let [kind (get job-type-kinds type kind)
+                        nest (some-> parent (@leases) :lease :id)
                         cpu  (cond
                                (nil? cpu) nil
                                declared?  cpu
@@ -385,18 +393,14 @@
                            (cond-> {:nest? false}
                              nest (assoc :nested-in nest)
                              cpu  (assoc :cpu cpu)))]
-                    (when-not (or (:starved r) (:refused r))
+                    (when-not (:starved r)
                       (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}))
                     r))]
-    {:hold! (fn [k {:keys [kind] :as start}]
+    {:hold! (fn [k start]
               (if (contains? @leases k)
                 ;; Dispatched again before its admission was published: the lease it took holds.
                 true
-                (let [r (take! k start)]
-                  (cond
-                    (:starved r) false
-                    (:refused r) (do (log "no measured cost for" kind "- its Jobs are not gated on memory or CPU") true)
-                    :else        true))))
+                (not (:starved (take! k start)))))
      :sync! (fn [desired]
               (let [now (System/currentTimeMillis)]
                 (doseq [[k {:keys [lease at seen?]}] @leases
