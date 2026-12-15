@@ -11,8 +11,40 @@
    [nido.platform.clutch :as clutch]
    [nido.platform.io :as io]))
 
+(def ^:private hh-mm #"^([01]\d|2[0-3]):[0-5]\d$")
+
+(def ^:private weekdays #{:mon :tue :wed :thu :fri :sat :sun})
+
+(def ^:private duration #"^\d+\s*[smh]$")
+
+(defn- zone? [z]
+  (try (some? (java.time.ZoneId/of (str z))) (catch Exception _ false)))
+
+(def ScheduleSource
+  "A :schedule source as a trigger declares it: one Cadence — daily at a local :at (\"HH:mm\"),
+   weekly on :on days at :at, or every :every interval — each local time read in :zone, and at
+   most one of the two missed-fire policies, :catch-up or :skip, under :missed. Stated here, where
+   a trigger is read, so a malformed schedule is refused before an instance of it is started."
+  [:and
+   [:map {:closed true}
+    [:type     [:= :schedule]]
+    [:at       {:optional true} [:re hh-mm]]
+    [:on       {:optional true} [:vector {:min 1} (into [:enum] (sort weekdays))]]
+    [:every    {:optional true} [:re duration]]
+    [:zone     {:optional true} [:fn zone?]]
+    [:missed   {:optional true} [:enum :catch-up :skip]]
+    [:max-late {:optional true} [:re duration]]
+    [:poll     {:optional true} [:re duration]]]
+   [:fn {:error/message "a :schedule source declares exactly one cadence: :at (with :on for weekly) or :every"}
+    (fn [{:keys [at on every]}] (if every (and (nil? at) (nil? on)) (some? at)))]
+   [:fn {:error/message "an :every interval is longer than zero"}
+    (fn [{:keys [every]}] (or (nil? every) (pos? (parse-long (re-find #"\d+" every)))))]])
+
+(def ^:private schedule-source-valid? (m/validator ScheduleSource))
+
 (def Trigger
-  [:map {:closed true}
+  [:and
+   [:map {:closed true}
    [:name           keyword?]
    [:source         [:map [:type keyword?]]]
    [:skill          keyword?]
@@ -82,7 +114,11 @@
    ;; the workstream the job serves until it closes.
    [:exclusive      {:optional true} [:vector string?]]
    [:session-name-prefix {:optional true} string?]
-   [:on-promote          {:optional true} [:map-of keyword? any?]]])
+   [:on-promote          {:optional true} [:map-of keyword? any?]]]
+   ;; A trigger on the :schedule source is kept only with a cadence and a missed-fire policy the
+   ;; source can settle (ScheduleSource).
+   [:fn {:error/message "a :schedule source declares one cadence and :catch-up or :skip"}
+    (fn [{:keys [source]}] (or (not= :schedule (:type source)) (schedule-source-valid? source)))]])
 
 (def TriggersFile
   [:map {:closed true}

@@ -50,6 +50,7 @@
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.registry :as sources]
    [nido.coordinator.source.review-queue-nightly :as review-queue-nightly-source]
+   [nido.coordinator.source.schedule :as schedule-source]
    [nido.coordinator.source.slack :as slack-source]
    [nido.coordinator.source.slack-events :as slack-events-source]
    [nido.coordinator.source.phonehome :as phonehome-source]
@@ -782,7 +783,7 @@
   (doseq [register! [slack-source/register! slack-events-source/register!
                      review-queue-nightly-source/register! start-failures-source/register!
                      phonehome-source/register!
-                     main-source/register!]]
+                     main-source/register! schedule-source/register!]]
     (register!))
   ;; a drain's census is its reading on main, which reading the fabric — the review band's — takes
   (drain-source/register! {:read envision/read-drain}))
