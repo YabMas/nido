@@ -502,10 +502,9 @@
                (assoc-in [:service-states svc-name] state))))
        {:ctx ctx :service-defs [] :service-states {}}
        services)
-      ;; A failed start, or one unwound for its scope's lease (`admission/needs-lease?`, an Error),
-      ;; rolls back what it started.
+      ;; A failed start rolls back what it started.
       (catch Throwable e
-        (when (or (instance? Exception e) (admission/needs-lease? e))
+        (when (instance? Exception e)
           (core/log-step (start-failure-report e (count @started)))
           (doseq [{:keys [resolved-def state]} (reverse @started)]
             (let [svc-name (:name resolved-def)]
@@ -793,7 +792,7 @@
           ;; rolled back what it started, so the placeholder written for it goes too.
           result (try (start-each! init-ctx services opts)
                       (catch Throwable e
-                        (when (and placeholder? (or (instance? Exception e) (admission/needs-lease? e)))
+                        (when (and placeholder? (instance? Exception e))
                           (state/remove-from-registry! (str project-dir)))
                         (throw e)))
           final-ctx (:ctx result)
@@ -1042,13 +1041,9 @@
      (record-profile! (:project-name runtime) session-name profile)
      (try (render-member! project-dir session-name runtime)
           (catch Exception e
-            ;; A test cluster the render starts asks the verb's scope for a lease; it runs us again.
-            (when (admission/needs-lease? e) (throw e))
             (core/log-step (str "warning: rendering " session-name "'s config files: " (ex-message e)))))
      (try (launcher/write-artifacts! ctx session-edn run-dir)
           (catch Exception e
-            ;; The briefing's design render asks the verb's scope for a lease; it runs us again.
-            (when (admission/needs-lease? e) (throw e))
             (core/log-step (str "warning: refresh launcher artifacts: " (ex-message e))))))))
 
 (defn- still-on
@@ -1081,14 +1076,15 @@
 
 (defn- with-session-lease
   "Run `f`, the start of a session's services, admitted as a :session-start
-   (`admission/admitted-start`): under the lease of the lifecycle verb's scope, taken before its
-   locks, or else a lease of its own, held for the start and released however it ends."
+   (`admission/with-lease`): on the allocation of the verb that entered admission as it started,
+   or the lease the lifecycle verb took before its locks — else a lease of its own, held for the
+   start and released however it ends, never waited for under a lock. A postmaster its services
+   start runs on it too."
   [session-name f]
-  (admission/admitted-start
+  (admission/with-lease
    :session-start
    {:on-wait #(core/log-step (str "Waiting for memory to start " session-name "'s services: " %))}
-   ;; This lease is the start's: a postmaster its services start takes none of its own.
-   #(binding [pg/*start-leased?* true] (f))))
+   f))
 
 (defn- join!
   "Put the session `session-name` in `project-dir` on the live runtime `existing`. When the
@@ -1278,6 +1274,23 @@
   (let [legacy-path (str (fs/path project-dir ".codex" "session.edn"))]
     (io/read-edn legacy-path)))
 
+(defn- restarts-for-others?
+  "Whether the departure of the session in `project-dir` from runtime `session` restarts it for
+   the sessions still on it: none of them asks for a service, and it runs some."
+  [project-dir session]
+  (let [others (dissoc (state/members session) (str project-dir))]
+    (boolean (and (seq others) (seq (:service-defs session))
+                  (= [] (runtime-services (:project-name session) {:services []} others))))))
+
+(defn ^{:malli/schema [:=> [:cat :Path] :boolean]}
+  departure-restarts?
+  "Whether taking the session in `project-dir` off its runtime, as it stands now, restarts the
+   runtime for the sessions still on it — a start, which a stop that leads to one is admitted for
+   before it takes its locks."
+  [project-dir]
+  (let [session (some-> (resolve-instance-id project-dir) state/read-session)]
+    (boolean (and session (restarts-for-others? project-dir session)))))
+
 (defn- leave!
   "Take the session in `project-dir` off runtime `session`, which other sessions are still on:
    drop its membership, its registry entry and its session home, restore the config files
@@ -1289,11 +1302,10 @@
   (let [instance-id (:instance-id session)
         session-name (get (state/members session) (str project-dir))
         others       (dissoc (state/members session) (str project-dir))
-        restart?     (and (seq (:service-defs session))
-                          (= [] (runtime-services (:project-name session) {:services []} others)))]
+        restart?     (restarts-for-others? project-dir session)]
     ;; A departure that restarts the runtime for the others starts it, and briefs them: admitted
-    ;; before the first step of the departure, so a pass the verb's scope unwinds for its lease
-    ;; has done nothing yet, and runs it all again under the lease.
+    ;; before its first step — on the lease its verb took before its locks, since it is a
+    ;; departure that restarts (`departure-restarts?`).
     ((if restart? #(with-session-lease (val (first others)) %) #(%))
      (fn []
     (unrender-member! project-dir session)

@@ -800,23 +800,19 @@
         (finally (cleanup fx))))))
 
 (deftest an-on-demand-jvm-start-is-admitted-before-it-spawns
-  (testing "under the runtime lock's admission scope: the lease is waited for holding no lock, the
-            JVM spawned under it, and the scope's first, unleased pass is no failed start"
+  (testing "its lease is waited for before the runtime's lock is taken, and the JVM spawned under it"
     (let [{:keys [cfg log redefs front] :as fx} (fixture {})]
       (try
         (with-redefs-fn (assoc redefs #'lifecycle/with-runtime-lock
                                (fn [_ _ f]
-                                 (admission/with-admission-scope
-                                  :session-start {}
-                                  (fn [] (swap! log conj :locked) (try (f) (finally (swap! log conj :unlocked)))))))
+                                 (swap! log conj :locked) (try (f) (finally (swap! log conj :unlocked)))))
           (fn []
             (is (= "x" (call (:nrepl-port cfg) "x" 3000)))
             (await-phase front :running)
             (let [l (remove #(and (vector? %) (#{:registry :record} (first %))) @log)]
-              (is (= [:locked :unlocked [:admit :session-start] :locked :start :unlocked :release] l)
-                  "the unleased pass unwinds before spawning, the lease is taken outside the lock, and the JVM starts under it"))
-            (is (not-any? #(and (vector? %) (= :failure (first %))) @log)
-                "asking the scope for its lease is not kept as a failed start")))
+              (is (= [[:admit :session-start] :locked :start :unlocked :release] l)
+                  "the lease is taken outside the lock, once, and the JVM starts under it"))
+            (is (not-any? #(and (vector? %) (= :failure (first %))) @log))))
         (finally (cleanup fx))))))
 
 ;; ---------------------------------------------------------------------------

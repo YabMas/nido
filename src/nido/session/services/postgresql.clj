@@ -209,42 +209,25 @@
     (fs/create-dirs parent))
   (copy-tree-cheaply! source-data-dir target-data-dir))
 
-(def ^:dynamic *start-leased?*
-  "True inside an admitted start: a session start, whose own :session-start lease covers the
-   postmasters its services start, or `with-start-admission`. It says where a start was made, not
-   that its lease still holds — a future conveys it past the start's end and beside it — so a start
-   made under it is still put through `admission/admitted-start`, which is covered only by a
-   lease its own thread's live scope holds."
-  false)
-
 (declare detect-running-postmaster)
-
-(def ^:private ^:dynamic *start-scope?*
-  "True inside `with-start-admission`'s admission scope, where a start found needed only under
-   `f`'s lock asks the scope for its lease rather than waiting there."
-  false)
 
 (defn ^{:malli/schema [:=> [:cat :Path :any] :any]}
   with-start-admission
-  "Run `f`, which may start the postmaster over `data-dir`, admitted: under a lease of the
+  "Run `f`, which may start the postmaster over `data-dir`, admitted: as a start of the
    :session-start kind — the start of a session service, whoever asks for it: a shared, test or
-   template cluster as much as a session's own — held while `f` runs and released however it ends.
-   Nothing is leased inside a start already admitted, nor for a cluster found running, which `f`
-   adopts. Take it BEFORE any lock `f` takes: it opens an admission scope, so a cluster `f` finds
-   stopped under its lock is started only once `f` has been unwound, the lease waited for holding
-   nothing, and `f` run again (`admission/with-admission-scope`) — `pg-ctl-start!` never waits
-   itself."
+   template cluster as much as a session's own — on what already covers one (`admission/covered?`),
+   else under a lease of its own taken here, held while `f` runs and released however it ends.
+   Nothing is leased for a cluster found running, which `f` adopts. Take it BEFORE any lock `f`
+   takes: a cluster `f` finds stopped under its lock, though it was running here, is refused
+   rather than started (`pg-ctl-start!`), never waited for holding the lock."
   [data-dir f]
-  (if *start-leased?*
-    ;; Covered by the start's lease while it holds; past it, a lease of its own, before `f` locks.
-    (admission/admitted-start :session-start {} f)
-    (admission/with-admission-scope
+  (if (or (admission/covered? :session-start)
+          (= :running (:status (detect-running-postmaster data-dir))))
+    (f)
+    (admission/with-lease
      :session-start
      {:on-wait #(core/log-step (str "Waiting for memory to start PostgreSQL (data-dir=" data-dir "): " %))}
-     #(binding [*start-scope?* true]
-        (if (= :running (:status (detect-running-postmaster data-dir)))
-          (f)
-          (admission/admitted-start :session-start {} (fn [] (binding [*start-leased?* true] (f)))))))))
+     f)))
 
 (def ^:private pg-ctl-start-ms
   "How long `pg_ctl start -w` may take before its start is ended: its own wait is 60s."
@@ -324,8 +307,8 @@
    `server-settings` (name → value) are passed as `-c` flags, so they hold for
    this start whatever the cloned postgresql.conf says.
 
-   It starts only inside an admitted start — a session start's, or `with-start-admission`'s,
-   taken before any lock, whose scope it asks for the lease when it was not taken — and throws,
+   It starts only on what covers a :session-start (`admission/covered?`) — a verb's allocation, or
+   the lease of a session start or of `with-start-admission`, taken before any lock — and throws,
    starting nothing, outside one: it never waits for memory itself, so it never waits holding a
    lock its caller took."
   ([bin-dir data-dir pg-port log-path]
@@ -341,18 +324,14 @@
    ;; here so every caller (session, shared cluster, template) is protected.
    (fs/create-dirs socket-dir)
    (cond
-     ;; Covered by the lease of the start it is made in while that lease holds. Found stopped
-     ;; under the lock of a caller that found it running before, the scope unwinds that lock,
-     ;; waits for the lease and runs the caller again.
-     (or *start-leased?* *start-scope?*)
-     (admission/admitted-start :session-start {}
-                               #(binding [*start-leased?* true]
-                                  (start-postmaster! bin-dir data-dir pg-port log-path socket-dir server-settings)))
+     ;; On the allocation or lease of the start it is made in.
+     (admission/covered? :session-start)
+     (start-postmaster! bin-dir data-dir pg-port log-path socket-dir server-settings)
 
      :else
      (throw (ex-info (str "PostgreSQL start not admitted (data-dir=" data-dir "): take "
                           "pg/with-start-admission before any lock the start runs under")
-                     {:data-dir data-dir})))))
+                     {:data-dir data-dir :reason :start-not-admitted})))))
 
 (defn- await-foreground!
   "Wait until the postmaster service Job `job` started answers on `pg-port`; throws, with its log,
@@ -378,18 +357,16 @@
   [bin-dir data-dir pg-port log-path socket-dir project-name instance-id]
   (core/log-step (str "Starting PostgreSQL on port " pg-port " (data-dir=" data-dir ")"))
   (fs/create-dirs socket-dir)
-  (when-not (or *start-leased?* *start-scope?*)
+  (when-not (admission/covered? :session-start)
     (throw (ex-info (str "PostgreSQL start not admitted (data-dir=" data-dir ")") {:data-dir data-dir})))
   (let [cmd (str/join " " (map proc/quoted
                                [(pg-cmd bin-dir "postgres") "-D" (str data-dir) "-p" (str pg-port)
                                 "-k" (str socket-dir) "-h" "127.0.0.1"]))
-        job (admission/admitted-start
-             :session-start {}
-             #(service-job/start! {:project project-name :instance-id instance-id :service :pg
-                                   ;; The locale is set before the postmaster starts: an empty one
-                                   ;; makes its startup multithreaded on macOS, which it refuses.
-                                   :argv ["bash" "-c" (str "exec " cmd " >> " (proc/quoted (str log-path)) " 2>&1")]
-                                   :env {"LC_ALL" "en_US.UTF-8" "LANG" "en_US.UTF-8"}}))]
+        job (service-job/start! {:project project-name :instance-id instance-id :service :pg
+                                 ;; The locale is set before the postmaster starts: an empty one
+                                 ;; makes its startup multithreaded on macOS, which it refuses.
+                                 :argv ["bash" "-c" (str "exec " cmd " >> " (proc/quoted (str log-path)) " 2>&1")]
+                                 :env {"LC_ALL" "en_US.UTF-8" "LANG" "en_US.UTF-8"}})]
     (await-foreground! job pg-port log-path 60000)
     job))
 

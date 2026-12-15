@@ -425,7 +425,7 @@
    Idempotent: if the app is already listening, returns immediately without re-evaling — unless
    `saved-state` says its JVM was just started (`:fresh-jvm?`), when a listener there is another
    process's and the start throws. A start it decides on is admitted
-   (`admission/admitted-start`) before the form is evaluated. The form
+   (`admission/with-lease`) before the form is evaluated. The form
    is substituted with `app.port` and `app.bind-port` — and the same two under the service's own
    name — all naming the port the app binds."
   [service-def saved-state session-ctx]
@@ -454,7 +454,7 @@
       :else
       ;; The start decided on here is admitted here, whatever probe a caller made before: under
       ;; the session start's lease when there is one, never unleased.
-      (admission/admitted-start
+      (admission/with-lease
        :session-start
        {:on-wait #(core/log-step (str "Waiting for memory to start the app on " host ":" app-port ": " %))}
        (fn []

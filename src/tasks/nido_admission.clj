@@ -1,7 +1,7 @@
 (ns tasks.nido-admission
   "Bb task entry points for the memory admission gate.
 
-     bb nido:admission:run :kind :fukan [:class :person|:unit|:background] [:nested-in <lease-id> | :held <lease-id>] [:end-grace-ms n] -- <argv…>
+     bb nido:admission:run :kind :fukan [:class :person|:unit|:background] [:nested-in <lease-id>] [:end-grace-ms n] -- <argv…>
      bb nido:admission:status
 
    `wrap-command` runs `run` as `bb --classpath <nido>/src:<nido>/resources -m tasks.nido-admission
@@ -147,21 +147,29 @@
     ;; one — the command is a helper of it: it runs on that allocation, never admitted again
     ;; [nested-work-runs-on-its-allocation].
     (when-let [id (admission/allocation)]
+      ;; `enter!` answers `:inside` here, and places this helper's bounded calls in that
+      ;; allocation — a helper handed no Enclosure tag (found inside by its cgroup or ancestry) and
+      ;; started with -m, so no root bound the launcher's ports, would otherwise be refused as
+      ;; unenclosed, or placed outside the allocation and its cap.
+      (admission/enter! kind {:owner {:kind :verb :id "nido:admission:run"}})
       (System/exit (run-holding! {:id id} argv false (end-grace-ms opts) (or (opt-class opts) (admission/own-class)))))
-    ;; Run under the lease the caller's admission scope holds: admitted before the caller took its
-    ;; locks, so nothing waits here.
-    (when-let [id (:held opts)]
-      (let [lease (some #(when (and (= (str id) (:id %)) (= kind (:kind %))) %)
-                        (:leases (admission/status)))]
-        (when-not lease
-          (err! (str "nido admission: the lease " id " this " (name kind) " was to run under has ended"))
-          (System/exit 3))
-        (System/exit (run-holding! lease argv false (end-grace-ms opts) (or (opt-class opts) (admission/own-class))))))
     (when wait-file (fs/create-dirs (fs/parent wait-file)) (spit wait-file (str (System/currentTimeMillis))))
     (let [lease (try
-                  ;; This wrapper is the start's container: the lease holds while it lives, or, placed
-                  ;; in a Job's allocation cgroup of its own, while that cgroup has a process.
-                  (admission/admit! kind (cond-> {:container :self
+                  ;; This wrapper's start is an allocation, under a memory cap: placed in a Job's
+                  ;; allocation cgroup of its own, that cgroup (the Job's capped Enclosure), held
+                  ;; while it has a process; else an allocation made of this wrapper, capped (or
+                  ;; watched to its cap), held while it lives — so the helpers that find themselves
+                  ;; inside it and skip admission run under its cap [nested-work-runs-on-its-allocation].
+                  (admission/admit! kind (cond-> {:container (try (binding [*err* (java.io.PrintWriter. (java.io.Writer/nullWriter))]
+                                                                   ;; the launcher's one line naming its driver is
+                                                                   ;; not the wrapped command's stderr
+                                                                   (admission/wrapper-container!
+                                                                    {:kind :verb :id "nido:admission:run"}))
+                                                                 (catch clojure.lang.ExceptionInfo e
+                                                                   (err! (str "nido admission: could not make "
+                                                                              (name kind) " an allocation — "
+                                                                              (ex-message e)))
+                                                                   (System/exit 75)))
                                                   :on-wait #(err! (str "nido admission: waiting to start "
                                                                        (name kind) " — " %))}
                                            (opt-class opts)  (assoc :class (opt-class opts))

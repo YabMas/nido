@@ -99,10 +99,11 @@
    Waiters go strictly by class (person, unit, background), then arrival. A helper process started
    inside an allocation — a bounded call, or any process of its tree that is no Job — is never
    admitted again: it runs in that allocation. A Job opened from inside an allocation is no
-   helper: its Attempt is an allocation of its own in an Enclosure of its own, nested in the one
-   it was opened from [nested-work-runs-on-its-allocation]. Admission happens only where a process
-   begins outside any allocation, before its first lock. It never stops, signals or throttles a
-   running process.
+   helper: its Attempt is an allocation of its own in an Enclosure of its own, nested in its
+   owning Job's lease where a Job opened it [nested-work-runs-on-its-allocation]. Admission happens
+   only where a process begins outside any allocation, before its first lock. It never stops,
+   signals or throttles running work to make room; where no kernel enforces an allocation's cap,
+   it ends that allocation's helpers once they exceed it [never-kills-to-make-room].
 
    HIDES how a waiting start and an allocation describe themselves across processes (a
    description per start, meaningful only while its cgroup or wrapper lives, parsed at one
@@ -222,20 +223,27 @@
      started, else the one its environment names, else the innermost whose container holds it. A
      lease one of its threads holds makes no process inside it."
     {:signature [:=> [:catn] [:maybe :string]]})
-  (Operation with-admission-scope
-    "Run a verb that takes locks and may start something under them so that no start in it waits
-     for memory holding those locks: run first holding no lease, a start that needs one unwinds
-     the verb, the scope waits for a lease of `kind` holding nothing, and runs the verb again
-     under it. Transparent inside a scope already open; a verb that starts nothing takes no lease."
+  (Operation wrapper-container!
+    "The container a launched command's wrapper, run inside no allocation, admits its start in,
+     made before it waits: itself where it was placed in a Job's allocation cgroup no live start
+     names yet — that Job's capped Enclosure — else an allocation of its own, capped at its class's
+     memory cap or held to it by a watchdog where the driver adopts no running process, so the
+     helpers inside it run under that cap [nested-work-runs-on-its-allocation]. Throws, naming
+     why, where the allocation cannot be made."
+    {:signature [:=> [:catn [:owner [:map [:kind :keyword] [:id :string]]]] :any]})
+  (Operation covered?
+    "Whether a start of `kind` made here runs on what is already admitted: the allocation this
+     process runs inside, or a lease of `kind` this thread holds."
+    {:signature [:=> [:catn [:kind :keyword]] :boolean]})
+  (Operation with-lease
+    "Run a start of `kind` admitted: at once when it is covered, else under a lease of `kind`
+     waited for here, before any lock, and held by this thread while it runs — refused, never
+     waited for, under a lock."
     {:signature [:=> [:catn [:kind :keyword] [:opts :map] [:f fn?]] :any]})
-  (Operation admitted-start
-    "Run a start of `kind` admitted: covered by the lease of the scope it is made in, else under a
-     lease of its own waited for here — and inside a scope holding no lease, not waited for at all."
-    {:signature [:=> [:catn [:kind :keyword] [:opts :map] [:f fn?]] :any]})
-  (Operation needs-lease?
-    "Whether an exception is a scope's signal that a start inside it needs a lease — which a catch
-     between the scope and the start must rethrow."
-    {:signature [:=> [:catn [:e :any]] :boolean]})
+  (Operation under-lock
+    "Run code that holds a lock so that no start in it waits for memory: one nothing covers is
+     refused there, naming why."
+    {:signature [:=> [:catn [:f fn?]] :any]})
   (Operation valid-cost?
     "Whether a cost-table entry is one the gate reads as measured — what the cost bench checks
      every entry against before it writes the table."

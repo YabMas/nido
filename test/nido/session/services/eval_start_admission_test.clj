@@ -15,11 +15,9 @@
                      #'admission/admit!       (fn [kind _] (swap! events conj :admit) {:id "l" :kind kind})
                      #'admission/release!     (constantly nil)}
       (fn []
-        ;; A lifecycle verb's scope, holding no lease yet: the branch that skipped admission.
-        (admission/with-admission-scope
-         :session-start {}
-         #(eval-svc/start-app! {:start-form "(start)"}
-                               {:app-port 7002 :nrepl-port 7001 :host "h"}
-                               {:session {:instance-id "i" :project-name "p"}}))))
-    (is (= :admit (first @events)) "it asks its scope for the lease before any start form")
+        ;; A caller holding no lease, outside any lock: the branch that skipped admission.
+        (eval-svc/start-app! {:start-form "(start)"}
+                             {:app-port 7002 :nrepl-port 7001 :host "h"}
+                             {:session {:instance-id "i" :project-name "p"}})))
+    (is (= :admit (first @events)) "it takes its lease before any start form")
     (is (some #{:eval} @events) "and evaluates the start form only under it")))

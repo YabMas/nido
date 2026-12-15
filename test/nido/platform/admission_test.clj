@@ -56,6 +56,8 @@
                          #'admission/*read-cost-table* (constantly costs)
                          #'admission/*inherited-lease* (constantly nil)
                          #'admission/*own-cgroup*      (constantly nil)
+                         #'admission/*own-tag*         (constantly nil)
+                         #'admission/*cgroup-of*       (constantly nil)
                          #'admission/*terminal?*       (constantly false)
                          #'admission/enclosing         (fn [] (when-not *elsewhere?* (real-enclosing)))
                          #'admission/poll-ms           20}
@@ -636,17 +638,144 @@
          (lease "en" {:enclosure "nido-jobs-agent-run:w_1.slice"})
          (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-agent-run:w_1.slice/x.scope")}
            (fn [] (is (= "en" (@#'admission/enclosing))))))
-       (testing "descended from the lease's container process"
+       (testing "descended from the lease's container process, in its cgroup"
          (#'admission/forget! "cg") (#'admission/forget! "en")
          (lease "pid" {:pid 4242 :start nil})
-         (with-redefs-fn {#'admission/process-alive? (constantly true)}
+         (with-redefs-fn {#'admission/process-alive? (constantly true)
+                          #'admission/*cgroup-of*    (fn [pid] (when (= 4242 pid) "/user.slice/term.scope"))
+                          #'admission/*own-cgroup*   (constantly "/user.slice/term.scope")}
            (fn []
              (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
              (is (= "pid" (@#'admission/enclosing)))
              (is (= "pid" (@#'admission/nested-claim "pid")) "and the nesting it finds stands its check")
              (swap! reading assoc :processes [{:pid self :ppid 1 :rss-bytes 0}])
              (is (nil? (@#'admission/enclosing)) "outside it, it is nested in nothing"))))
+       (testing "descended from it, but placed in an Enclosure of its own: outside it"
+         (with-redefs-fn {#'admission/process-alive? (constantly true)
+                          #'admission/*cgroup-of*    (fn [pid] (when (= 4242 pid) "/user.slice/term.scope"))
+                          #'admission/*own-cgroup*   (constantly "/nido.slice/nido-operator-x.slice/boot.scope")}
+           (fn []
+             (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
+             (is (nil? (@#'admission/containing (#'admission/read-records))))
+             (with-redefs-fn {#'admission/*inherited-lease* (constantly "pid")}
+               (fn [] (is (nil? (@#'admission/containing (#'admission/read-records)))
+                          "whatever its environment names"))))))
+       (testing "on a host with no cgroups, ancestry alone places nothing inside it"
+         (with-redefs-fn {#'admission/process-alive? (constantly true)}
+           (fn []
+             (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
+             (is (nil? (@#'admission/containing (#'admission/read-records)))))))
        (#'admission/forget! "pid"))))
+
+(deftest a-helper-carrying-an-allocation-s-marker-is-inside-it-elsewhere
+  ;; [nested-work-runs-on-its-allocation]: on a host with no cgroups a helper is inside the
+  ;; allocation whose marker it inherits, and a process carrying another Enclosure's is not.
+  (with-redefs-fn {#'admission/process-alive? (constantly true)}
+    #(let [lease (fn [id container]
+                   (fs/create-dirs @root)
+                   (#'admission/write-record! {:id id :state :admitted :kind :light :request-bytes GiB
+                                               :holder 999998 :class :background :arrival 1
+                                               :nested-in nil :container container}))]
+       (lease "verb" {:pid 4242 :start nil :marker "nido-enc-job-aaaa"})
+       (lease "wrap" {:pid 4343 :start nil :tag "nido-enc-job-bbbb"})
+       (testing "the entered verb's helpers carry its marker"
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-job-aaaa")}
+           (fn [] (is (= "verb" (admission/allocation))))))
+       (testing "a process in another Enclosure is in neither"
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-operator-cccc")}
+           (fn [] (is (nil? (admission/allocation))))))
+       (testing "a wrapped command's helpers: named by the environment, in its wrapper's Enclosure"
+         (with-redefs-fn {#'admission/*inherited-lease* (constantly "wrap")
+                          #'admission/*own-tag*         (constantly "nido-enc-job-bbbb")}
+           (fn [] (is (= "wrap" (admission/allocation)))))
+         (with-redefs-fn {#'admission/*inherited-lease* (constantly "wrap")
+                          #'admission/*own-tag*         (constantly "nido-enc-session-dddd")}
+           (fn [] (is (nil? (admission/allocation)) "placed in a Session's Enclosure, it is outside it"))))
+       (#'admission/forget! "verb") (#'admission/forget! "wrap"))))
+
+(deftest a-helper-of-an-attempt-whose-enclosure-is-only-awaited-is-inside-it
+  ;; [nested-work-runs-on-its-allocation]: a Job's Attempt runs in the Enclosure its lease awaits
+  ;; before the core names it the lease's container — what it starts then is inside it all the same.
+  (with-redefs-fn {#'admission/*read-container* (fn [c] (cond-> {:live? true}
+                                                          (:enclosure c) (assoc :members [999999])))}
+    #(do
+       (fs/create-dirs @root)
+       (#'admission/write-record! {:id "att" :state :admitted :kind :light :request-bytes GiB
+                                   :holder 999998 :class :unit :arrival 1 :nested-in nil
+                                   :awaits {:enclosure "nido-jobs-agent-run:w_1.slice"}
+                                   :awaited-at (System/currentTimeMillis)})
+       (testing "placed there by its driver"
+         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-agent-run:w_1.slice/x.scope")}
+           (fn [] (is (= "att" (admission/allocation))))))
+       (testing "tagged with it by a driver that places nothing"
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-jobs-agent-run:w_1.slice")}
+           (fn [] (is (= "att" (admission/allocation))))))
+       (testing "and it is never entered again"
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-jobs-agent-run:w_1.slice")
+                          #'admission/*own-allocation!* (fn [_] (throw (ex-info "entered again" {})))}
+           (fn [] (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "t"}}))))))
+       (#'admission/forget! "att"))))
+
+(deftest on-linux-without-placement-membership-follows-the-marker-not-the-cgroup
+  ;; Where Linux's systemd driver declined, Enclosures tag what they start rather than placing it:
+  ;; a helper carrying the allocation's marker is inside it though its cgroup names nothing, and a
+  ;; descendant sharing its starter's cgroup but tagged for another Enclosure is not.
+  (with-redefs-fn {#'admission/process-alive? (constantly true)
+                   #'admission/*read-container* (fn [c] (cond-> {:live? true}
+                                                          (:enclosure c) (assoc :members [999999])))
+                   #'admission/*own-cgroup* (constantly "/user.slice/term.scope")
+                   #'admission/*cgroup-of*  (constantly "/user.slice/term.scope")}
+    #(let [self  (.pid (java.lang.ProcessHandle/current))
+           lease (fn [id container]
+                   (fs/create-dirs @root)
+                   (#'admission/write-record! {:id id :state :admitted :kind :light :request-bytes GiB
+                                               :holder 999998 :class :background :arrival 1
+                                               :nested-in nil :container container}))]
+       (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
+       (testing "an Enclosure named by its tag"
+         (lease "en" {:enclosure "nido-enc-job-aaaa"})
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-job-aaaa")}
+           (fn [] (is (= "en" (admission/allocation)))))
+         (#'admission/forget! "en"))
+       (testing "an entered verb, by its marker"
+         (lease "verb" {:pid 4242 :start nil :marker "nido-enc-job-bbbb"})
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-job-bbbb")}
+           (fn [] (is (= "verb" (admission/allocation)))))
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-operator-cccc")}
+           (fn [] (is (nil? (admission/allocation)) "a background boot it tagged for another Enclosure is outside it")))
+         (#'admission/forget! "verb"))
+       (testing "a wrapper's descendant tagged for another Enclosure is outside it, cgroup shared or not"
+         (lease "wrap" {:pid 4242 :start nil :tag "nido-enc-job-dddd"})
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-job-dddd")}
+           (fn [] (is (= "wrap" (admission/allocation)))))
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-operator-eeee")}
+           (fn [] (is (nil? (admission/allocation)))))
+         (#'admission/forget! "wrap"))
+       (testing "a wrapper's descendant carrying no tag is inside it; a background boot is not"
+         ;; [the-boot-is-an-ordinary-up]: it shares its spawner's cgroup and descends from it, but
+         ;; carries a tag of its own, so nothing it does depends on that process staying alive.
+         (lease "wrap" {:pid 4242 :start nil})
+         (is (= "wrap" (admission/allocation)))
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-boot-0123456789abcdef")}
+           (fn [] (is (nil? (admission/allocation)))))
+         (#'admission/forget! "wrap"))
+       (testing "a cgroup or Enclosure its cgroup shares, when its tag says it was started in another"
+         ;; A readable cgroup is no proof the host places: an allocation another process's driver
+         ;; placed holds a boot this process's watchdog driver left in its cgroup only by tag.
+         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-x.slice/w.scope")}
+           (fn []
+             (doseq [[id container] [["cg" {:cgroup "/nido.slice/nido-jobs.slice/nido-jobs-x.slice"}]
+                                     ["enc" {:enclosure "nido-jobs-x.slice" :tag "nido-enc-operator-ffff"}]]]
+               (lease id container)
+               (is (= id (admission/allocation)) "untagged, it is inside")
+               (with-redefs-fn {#'admission/*own-tag* (constantly "nido-jobs-x.slice")}
+                 (fn [] (is (= id (admission/allocation)) "tagged for the Enclosure its cgroup names")))
+               (when (:tag container)
+                 (with-redefs-fn {#'admission/*own-tag* (constantly (:tag container))}
+                   (fn [] (is (= id (admission/allocation)) "tagged as its starter ran"))))
+               (with-redefs-fn {#'admission/*own-tag* (constantly "nido-boot-0123456789abcdef")}
+                 (fn [] (is (nil? (admission/allocation)) "a background boot is outside it")))
+               (#'admission/forget! id))))))))
 
 (deftest a-command-run-elsewhere-is-not-nested-in-this-process
   (let [l (admission/admit! :light {})]
@@ -687,9 +816,32 @@
 (deftest the-records-are-one-set-for-the-host-whatever-nido-home-a-process-runs-under
   ;; A root keyed by NIDO_HOME would be a gate of that home's alone, admitting without the leases
   ;; of every process under another. Only NIDO_ADMISSION_ROOT moves it.
-  (is (= "/tmp/nido-admission" (#'admission/root-for nil)))
-  (is (= "/tmp/nido-admission" (#'admission/root-for "")))
-  (is (= "/tmp/gate-of-its-own" (#'admission/root-for "/tmp/gate-of-its-own"))))
+  (is (= "/tmp/nido-admission" (#'admission/root-for nil true)))
+  (is (= "/tmp/nido-admission" (#'admission/root-for "" true)))
+  (is (= "/tmp/gate-of-its-own" (#'admission/root-for "/tmp/gate-of-its-own" true)))
+  (is (= "/tmp/nido-admission" (#'admission/root-for "/tmp/gate-of-its-own" false))
+      "outside a test run the variable moves nothing: every start decides under the host's lock"))
+
+(deftest only-a-running-test-run-may-name-a-gate-of-its-own
+  (let [machine (fs/create-temp-dir {:prefix "admission-run-"})
+        home    (str (fs/create-dirs (fs/path machine "homes" "t")))
+        mark    #(spit (str (fs/path machine "run.edn")) (pr-str %))
+        me      (java.lang.ProcessHandle/current)
+        started (-> me .info .startInstant (.orElse nil) .toEpochMilli)]
+    (try
+      (is (not (#'admission/in-test-run? nil)) "no test home, no test run")
+      (is (not (#'admission/in-test-run? home)) "a home with no run's mark is no run")
+      (mark {:pid (.pid me) :started-ms started})
+      (is (#'admission/in-test-run? home) "a home whose run lives is inside it")
+      (mark {:pid (.pid me) :started-ms (dec started)})
+      (is (not (#'admission/in-test-run? home)) "a pid that started at another time is another process")
+      (spit (str (fs/path machine "run.edn")) "not edn {")
+      (is (not (#'admission/in-test-run? home)) "a mark that does not parse is none")
+      (finally (fs/delete-tree machine)))))
+
+(deftest this-suite-runs-inside-its-test-run
+  ;; bb nido:test's child is inside its run, so its gate of its own is the one it reads.
+  (is (#'admission/in-test-run? (System/getenv "NIDO_TEST_HOME"))))
 
 (deftest a-test-run-has-a-gate-of-its-own
   ;; bb nido:test names one for the suite, so no test reaches the machine-wide gate.
@@ -757,73 +909,50 @@
       (is (settles? nested 2000))
       (doseq [f [plain nested]] (if (realized? f) (admission/release! @f) (future-cancel f))))))
 
-(deftest a-scope-waits-for-memory-holding-none-of-its-locks
-  ;; A verb's locks are taken inside its scope; a start under them needs a lease the host cannot
-  ;; give yet. The wait is the scope's, with the verb unwound — not the start's, under its locks.
+(deftest a-start-under-a-lock-is-refused-never-waited-for
+  ;; A verb takes its lease before its locks. A start under a lock that nothing covers would wait
+  ;; holding it: it is refused at once, naming why, and nothing is admitted.
   (swap! reading assoc :available-bytes 0)
-  (let [locked (atom false) runs (atom 0) started (atom [])
-        verb   (future
-                 (admission/with-admission-scope
-                  :light {}
-                  (fn []
-                    (swap! runs inc)
-                    (reset! locked true)
-                    (try (admission/admitted-start :light {} #(swap! started conj :light))
-                         (finally (reset! locked false))))))]
-    (is (wait-until #(= 1 (count (:waiters (admission/status))))) "the scope waits for its lease")
-    (is (not @locked) "holding no lock of the verb's")
-    (is (empty? @started) "and nothing started unleased")
+  (let [e (try (admission/under-lock #(admission/with-lease :light {} (constantly :started)))
+               (catch clojure.lang.ExceptionInfo e e))]
+    (is (= :uncovered-under-lock (:reason (ex-data e))))
+    (is (re-find #"holding a lock" (ex-message e)))
+    (is (empty? (:waiters (admission/status))) "nothing waited")
+    (is (empty? (:leases (admission/status))) "nothing admitted"))
+  (is (= :uncovered-under-lock
+         (:reason (ex-data (try (admission/under-lock #(admission/admit! :light {}))
+                                (catch clojure.lang.ExceptionInfo e e)))))
+      "nor does a bare admission wait under a lock")
+  (is (= :uncovered-under-lock
+         (:reason (ex-data (try (admission/under-lock #(admission/wrap-command :heavy ["true"]))
+                                (catch clojure.lang.ExceptionInfo e e)))))
+      "nor a command its caller would wait for under the lock"))
+
+(deftest a-lease-taken-before-the-lock-covers-every-start-of-its-kind-under-it
+  (swap! reading assoc :available-bytes (* 64 GiB))
+  (let [starts (atom 0)]
+    (is (= :done
+           (admission/with-lease
+            :light {}
+            (fn []
+              (is (admission/covered? :light))
+              (is (not (admission/covered? :heavy)) "another kind is not covered")
+              (admission/under-lock
+               #(dotimes [_ 2] (admission/with-lease :light {} (fn [] (swap! starts inc)))))
+              :done))))
+    (is (= 2 @starts))
+    (is (empty? (:leases (admission/status))) "released once the verb ends")))
+
+(deftest a-lease-waits-holding-nothing-then-runs-once
+  ;; Outside any lock a start waits for its lease, then runs once: no pass is unwound and run again.
+  (swap! reading assoc :available-bytes 0)
+  (let [runs (atom 0)
+        verb (future (admission/with-lease :light {} #(swap! runs inc)))]
+    (is (wait-until #(= 1 (count (:waiters (admission/status))))) "it waits for its lease")
+    (is (zero? @runs) "and runs nothing unleased")
     (swap! reading assoc :available-bytes (* 64 GiB))
     (is (settles? verb 2000))
-    (is (= 2 @runs) "the verb runs again, under the lease")
-    (is (= [:light] @started))
-    (is (empty? (:leases (admission/status))) "released once the verb ends")))
-
-(deftest a-scope-that-starts-nothing-takes-no-lease
-  (swap! reading assoc :available-bytes 0)
-  (is (= :done (admission/with-admission-scope :light {} (constantly :done)))))
-
-(deftest a-scope-takes-every-lease-it-needs-before-its-first-run
-  ;; A lease-first scope runs its verb once, every lease taken before it; a command of a kind the
-  ;; scope holds runs under that lease instead of waiting for one under the verb's locks.
-  (let [runs (atom 0) argv (atom nil)]
-    (admission/with-admission-scope
-     :light {:lease-first? true :with #{:heavy}}
-     (fn []
-       (swap! runs inc)
-       (is (= 2 (count (:leases (admission/status)))) "both leases held before the verb runs")
-       (admission/admitted-start :light {} (constantly nil))
-       (reset! argv (admission/wrap-command :heavy ["true"]))))
     (is (= 1 @runs))
-    (is (some #{":held"} @argv))
-    (is (not (some #{":nested-in"} @argv)))
-    (is (empty? (:leases (admission/status))) "released once the verb ends")))
-
-(deftest a-scope-takes-a-kind-it-was-not-told-of-holding-nothing
-  (let [runs (atom 0) locked (atom false) argv (atom nil)]
-    (admission/with-admission-scope
-     :light {}
-     (fn []
-       (swap! runs inc)
-       (reset! locked true)
-       (try
-         (admission/admitted-start :light {} (constantly nil))
-         (reset! argv (admission/wrap-command :heavy ["true"]))
-         (finally (reset! locked false)))))
-    (is (= 3 @runs) "run again once per lease it found it needed")
-    (is (some #{":held"} @argv))))
-
-(deftest a-signal-a-handler-swallowed-still-gets-its-lease
-  ;; A catch between the start and its scope cannot leave the start undone: the scope was told.
-  (let [runs (atom 0) started (atom 0)]
-    (admission/with-admission-scope
-     :light {}
-     (fn []
-       (swap! runs inc)
-       (try (admission/admitted-start :light {} #(swap! started inc))
-            (catch Exception _ :swallowed))))
-    (is (= 2 @runs) "run again under the lease")
-    (is (= 1 @started) "and the start it needed made")
     (is (empty? (:leases (admission/status))))))
 
 (deftest a-release-that-throws-leaves-no-other-lease-held
@@ -835,7 +964,7 @@
                                             (swap! tried conj (:kind lease))
                                             (real lease)
                                             (when (= 1 (count @tried)) (throw (ex-info "release failed" {}))))]
-           (admission/with-admission-scope :light {:lease-first? true :with #{:heavy}} (constantly :done)))))
+           (admission/with-lease :light {} #(admission/with-lease :heavy {} (constantly :done))))))
     (is (= #{:light :heavy} (set @tried)) "every lease's release was attempted")
     (is (empty? (:leases (admission/status))))))
 
@@ -848,43 +977,30 @@
   (is (= ["gate.lock"] (map (comp str fs/file-name) (fs/list-dir @root)))
       "no description or temporary of the start left"))
 
-(deftest work-that-outlives-its-scope-is-admitted-on-its-own
-  ;; A future conveys the scope's binding and may run after the scope has ended — its leases
-  ;; released, its locks let go. A start there takes a lease of its own: it neither signals the
-  ;; dead scope nor runs under a lease already released.
-  (testing "a scope that held the kind"
-    (let [later (admission/with-admission-scope
-                 :light {:lease-first? true}
-                 #(bound-fn [] (admission/admitted-start :light {} (fn [] (count (:leases (admission/status)))))))]
-      (is (empty? (:leases (admission/status))) "the scope's lease is released")
-      (is (= 1 (later)) "the late start runs under a lease of its own")))
-  (testing "a scope that held nothing"
-    (let [later (admission/with-admission-scope :light {} #(bound-fn [] (admission/admitted-start :light {} (constantly :ran))))]
-      (is (= :ran (later)) "not a signal to a scope that is gone"))))
+(deftest work-that-outlives-its-lease-is-admitted-on-its-own
+  ;; A future conveys the binding and may run after the lease has been released: a start there
+  ;; takes a lease of its own rather than run under one already released.
+  (let [later (admission/with-lease
+               :light {}
+               #(bound-fn [] (admission/with-lease :light {} (fn [] (count (:leases (admission/status)))))))]
+    (is (empty? (:leases (admission/status))) "the first lease is released")
+    (is (= 1 (later)) "the late start runs under a lease of its own")))
 
-(deftest work-on-another-thread-never-adopts-the-scope-it-was-started-in
-  ;; A future started inside a live scope runs beside it: the scope may release its lease while
-  ;; that work still starts, and a lock the work takes is not the scope's. It owns its own lease
-  ;; for the start's whole duration, and a lock it takes opens a scope of its own before it.
-  (testing "a start on another thread while the scope still holds its lease"
-    (is (= 2 (admission/with-admission-scope
-              :light {:lease-first? true}
-              #(deref (future (admission/admitted-start :light {} (fn [] (count (:leases (admission/status)))))))))
-        "the future's start holds a lease of its own beside the scope's"))
-  (testing "a lock taken on another thread inside a scope that holds nothing"
-    (let [lk (Object.)]
-      (is (= :ran (admission/with-admission-scope
-                   :light {}
-                   #(deref (future (admission/with-admission-scope
-                                    :light {}
-                                    (fn [] (locking lk (admission/admitted-start :light {} (constantly :ran)))))))))
-          "its own scope takes the lease, not the parent's: no signal reaches a scope on another thread"))))
+(deftest work-on-another-thread-is-not-covered-by-this-thread-s-lease
+  ;; A future started under a lease runs beside it and may outlive it: it owns its own lease for
+  ;; the start's whole duration.
+  (is (= 2 (admission/with-lease
+            :light {}
+            #(deref (future (admission/with-lease :light {} (fn [] (count (:leases (admission/status)))))))))
+      "the future's start holds a lease of its own beside this thread's")
+  (is (not (deref (future (admission/under-lock #(admission/covered? :light)))))
+      "nothing covers a start on a thread holding no lease"))
 
 (deftest a-start-on-another-thread-of-a-leased-process-is-nested-in-its-lease
   ;; Work on another thread owns no scope of the lease, but it runs inside the process the lease
   ;; holds: it draws on that lease and waits ahead of starts that are not nested.
   (let [outer (atom nil)
-        inner (admission/admitted-start
+        inner (admission/with-lease
                :light {}
                (fn []
                  (reset! outer (some :id (:leases (admission/status))))
@@ -892,18 +1008,6 @@
                    (try (some #(when (= (:id l) (:id %)) %) (:leases (admission/status)))
                         (finally (admission/release! l))))))]
     (is (= @outer (:nested-in inner)) "nested in the lease its process holds")))
-
-(deftest a-pass-that-asked-for-a-lease-goes-no-further
-  ;; A step that logs a failure and goes on — a `catch Exception` between the start and its scope —
-  ;; never holds the request: the pass that asked does nothing after it, and runs once, leased.
-  (let [after (atom 0)]
-    (admission/with-admission-scope
-     :light {}
-     (fn []
-       (try (admission/admitted-start :light {} (constantly nil))
-            (catch Exception _ nil))
-       (swap! after inc)))
-    (is (= 1 @after) "the step after the request ran only in the leased pass")))
 
 (deftest macos-memorystatus-is-read-on-the-gates-scales
   (testing "available is the kernel's free percentage of physical memory"
@@ -1213,13 +1317,190 @@
          (is (= (:id lease) (admission/allocation)) "and the process runs inside it")
          (testing "nothing it starts waits or is admitted again"
            (swap! reading assoc :available-bytes 0)
-           (is (= :ran (admission/admitted-start :heavy {} (constantly :ran))))
-           (is (= :ran (admission/with-admission-scope :heavy {} (constantly :ran))))
+           (is (= :ran (admission/with-lease :heavy {} (constantly :ran))))
+           (is (= :ran (admission/under-lock (fn [] (admission/with-lease :heavy {} (constantly :ran))))))
            (is (= 1 (count (:leases (admission/status)))) "no second lease")
            (is (= :inside (admission/enter! :heavy {:owner {:kind :verb :id "nido:y"}}))
                "a verb that enters again finds itself inside")))
        (testing "it holds while the process lives, and nothing releases it"
          (is (= 1 (count (:leases (admission/status)))))))))
+
+(deftest a-watchdog-holds-an-entered-allocations-helpers-to-its-cap
+  ;; A driver that adopts no running process (macOS's): an entered verb's allocation is its own
+  ;; process tree, however each helper was started, and a watchdog ends its helpers once the tree
+  ;; uses more than the allocation's memory cap — never a Job or a Session's service under it.
+  (let [ended (promise) sampled (atom 0)
+        procs (fn [rss] [{:pid 10 :ppid 1 :rss-bytes 100 :tag nil}
+                         {:pid 11 :ppid 10 :rss-bytes rss :tag nil}            ; started any way at all
+                         {:pid 12 :ppid 10 :rss-bytes 100 :tag "nido-enc-job-mark"}
+                         {:pid 13 :ppid 12 :rss-bytes 100 :tag "nido-enc-job-mark"}
+                         {:pid 14 :ppid 10 :rss-bytes (* 8 GiB) :tag "nido-enc-job-other"} ; a Job of its own
+                         {:pid 15 :ppid 14 :rss-bytes (* 8 GiB) :tag nil}
+                         {:pid 20 :ppid 1 :rss-bytes 100 :tag "nido-enc-job-mark"}   ; daemonized, reparented
+                         {:pid 21 :ppid 20 :rss-bytes 100 :tag nil}
+                         {:pid 30 :ppid 1 :rss-bytes (* 8 GiB) :tag nil}])]          ; nobody's
+    (testing "the tree: its untagged and marked helpers, a reparented marked one among them, never
+              what runs in another Enclosure"
+      (is (= #{10 11 12 13 20 21}
+             (set (map :pid (#'admission/allocation-tree (procs 100) 10 #{"nido-enc-job-mark"}
+                                                         "nido-enc-job-mark"))))))
+    (with-redefs-fn {#'admission/cap-watch-ms 10
+                     #'admission/*read-tagged-processes*
+                     (fn [] (swap! sampled inc) (procs (if (< @sampled 3) 100 (* 2 GiB))))
+                     #'admission/*end-pids!* (fn [pids] (deliver ended pids))}
+      #(let [^Thread t (#'admission/watch-cap! {:id "nido-enc-job-mark" :caps {:memory GiB}
+                                                 :capabilities {:enforcement :watchdog}}
+                                                10 #{"nido-enc-job-mark"})]
+         (try
+           (is (= #{11 12 13 20 21} (set (deref ended 5000 ::never)))
+               "its helpers are ended once the allocation uses more than the cap")
+           (is (<= 3 @sampled) "and not before")
+           (finally (.interrupt t) (.join t 2000)))))
+    (testing "a kernel-enforced Enclosure starts no watchdog"
+      (is (nil? (#'admission/watch-cap! {:id "x" :caps {:memory GiB} :capabilities {:enforcement :kernel}}
+                                        10 #{}))))))
+
+(deftest an-entered-verb-started-in-an-enclosure-tags-its-helpers-with-its-marker
+  ;; [nested-work-runs-on-its-allocation]: on a host with no cgroups, a verb that already carries
+  ;; an Enclosure's tag (a background boot) places its bounded calls in its new allocation's
+  ;; Enclosure, tagged with its marker, so a helper that daemonizes and is reparented away is
+  ;; still read as inside it — and each call still waits on its Owner's durability
+  ;; [owned-before-it-exists].
+  (with-redefs-fn {#'launch/inherited-enclosure     (constantly "nido-boot-0123456789abcdef")
+                   #'launch/*enclosure*             nil
+                   #'launch/owner-durable           (constantly nil)
+                   #'admission/*own-tag*            (constantly "nido-boot-0123456789abcdef")
+                   #'admission/operator-owner       (constantly {:kind :operator :id "op"})
+                   #'admission/watch-cap!           (fn [& _] nil)
+                   (resolve 'nido.platform.enclosure/make)
+                   (fn [_ _ _] {:id "nido-enc-job-mark" :driver :darwin :class :job
+                                :caps {:memory GiB} :capabilities {:enforcement :watchdog}})}
+    #(let [container (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})]
+       (is (= "nido-enc-job-mark" (:marker container)))
+       (is (= "nido-boot-0123456789abcdef" (:tag container)))
+       (is (= "nido-enc-job-mark" (get-in (#'launch/placement) [:enclosure :id]))
+           "its bounded calls are placed in the allocation's Enclosure, not the one it inherited")
+       (testing "and wait on the recorder's answer, as any call placed in a bound Enclosure does"
+         (with-redefs-fn {#'launch/owner-durable (constantly "refused")}
+           (fn [] (is (= {:refused "refused"} (#'launch/placement))))))
+       (let [helper {:pid 20 :ppid 1 :rss-bytes 100
+                     :tag (get-in (#'launch/placement) [:enclosure :id])}]
+         (is (= #{10 20}
+                (set (map :pid (#'admission/allocation-tree
+                                [{:pid 10 :ppid 1 :rss-bytes 100 :tag "nido-boot-0123456789abcdef"} helper]
+                                10 #{"nido-enc-job-mark" "nido-boot-0123456789abcdef"}
+                                "nido-enc-job-mark"))))
+             "a helper reparented away is still in the tree the watchdog caps")))))
+
+(deftest a-wrapper-with-no-operator-port-tags-its-helpers-with-its-marker
+  ;; [nested-work-runs-on-its-allocation]: a wrapper run as `bb -m tasks.nido-admission` binds no
+  ;; operator port; started inside an Enclosure, its bounded calls still carry its new allocation's
+  ;; marker, never the tag it inherited, so a helper that daemonizes stays in the watchdog's tree.
+  (with-redefs-fn {#'launch/inherited-enclosure     (constantly "nido-boot-0123456789abcdef")
+                   #'launch/*enclosure*             nil
+                   #'admission/*own-tag*            (constantly "nido-boot-0123456789abcdef")
+                   #'admission/operator-owner       (constantly nil)
+                   #'admission/watch-cap!           (fn [& _] nil)
+                   (resolve 'nido.platform.enclosure/make)
+                   (fn [_ _ _] {:id "nido-enc-job-mark" :driver :darwin :class :job
+                                :caps {:memory GiB} :capabilities {:enforcement :watchdog}})}
+    #(let [container (#'admission/*own-allocation!* {:kind :verb :id "nido:x"})]
+       (is (= "nido-enc-job-mark" (:marker container)))
+       (is (= {:env {"NIDO_ENCLOSURE" "nido-enc-job-mark"}} (#'launch/placement))
+           "its bounded calls carry the allocation's marker, not the tag it inherited")
+       (is (= #{10 20}
+              (set (map :pid (#'admission/allocation-tree
+                              [{:pid 10 :ppid 1 :rss-bytes 100 :tag "nido-boot-0123456789abcdef"}
+                               {:pid 20 :ppid 1 :rss-bytes 100 :tag "nido-enc-job-mark"}]
+                              10 #{"nido-enc-job-mark" "nido-boot-0123456789abcdef"}
+                              "nido-enc-job-mark"))))
+           "a helper reparented away is still in the tree the watchdog caps"))))
+
+(deftest a-helper-found-inside-with-no-tag-places-its-calls-in-the-allocation
+  ;; [nested-work-runs-on-its-allocation]: a helper inside an allocation's cgroup that was handed
+  ;; no Enclosure tag enters :inside and places its bounded calls in the allocation's Enclosure,
+  ;; never in the operator Enclosure its root bound.
+  (with-redefs-fn {#'launch/inherited-enclosure (constantly nil)
+                   #'admission/allocation        (constantly "alloc")
+                   #'admission/read-records      (constantly [{:id "alloc" :state :admitted
+                                                               :container {:enclosure "nido-enc-job-a"}}])}
+    #(do (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "v"}})))
+         (is (= {:env {"NIDO_ENCLOSURE" "nido-enc-job-a"}} (#'launch/placement))))))
+
+(deftest a-helper-inside-a-cgroup-allocation-with-no-tag-places-its-calls-there
+  ;; [nested-work-runs-on-its-allocation]: an allocation whose container is a bare cgroup (a Job's
+  ;; wrapper on a host that places) — a helper found inside it with no Enclosure tag runs its
+  ;; bounded calls unwrapped, so they stay in its cgroup, never in the operator Enclosure.
+  (with-redefs-fn {#'launch/inherited-enclosure (constantly nil)
+                   #'admission/allocation        (constantly "alloc")
+                   #'admission/read-records      (constantly [{:id "alloc" :state :admitted
+                                                               :container {:cgroup "/user.slice/nido.slice/nido-jobs.slice/nido-jobs-attempt:x_1.slice/nido-in-a.scope"}}])}
+    #(do (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "v"}})))
+         (is (= {:env {"NIDO_ENCLOSURE" "nido-jobs-attempt:x_1.slice"}} (#'launch/placement)))
+         (is (some? (#'admission/containment
+                     {:id "alloc" :container {:cgroup "/user.slice/nido.slice/nido-jobs.slice/nido-jobs-attempt:x_1.slice/nido-in-a.scope"}}
+                     "/user.slice/nido.slice/nido-jobs.slice/nido-jobs-attempt:x_1.slice/nido-in-a.scope"
+                     [] "nido-jobs-attempt:x_1.slice" nil))
+             "what those calls start is read as inside the allocation")))
+  (testing "the tag its starter ran under, where the container names one"
+    (with-redefs-fn {#'launch/inherited-enclosure (constantly nil)
+                     #'admission/allocation        (constantly "alloc")
+                     #'admission/read-records      (constantly [{:id "alloc" :state :admitted
+                                                                 :container {:cgroup "/a/nido-jobs-b.slice" :tag "nido-enc-t"}}])}
+      #(do (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "v"}})))
+           (is (= {:env {"NIDO_ENCLOSURE" "nido-enc-t"}} (#'launch/placement)))))))
+
+(deftest a-helper-handed-a-tag-keeps-it-when-it-enters-inside
+  (with-redefs-fn {#'launch/inherited-enclosure (constantly "nido-enc-job-own")
+                   #'admission/allocation        (constantly "alloc")
+                   #'admission/read-records      (constantly [{:id "alloc" :state :admitted
+                                                               :container {:enclosure "nido-enc-job-a"}}])}
+    #(do (is (= :inside (admission/enter! :nido-verb {:owner {:kind :verb :id "v"}})))
+         (is (= {:env {"NIDO_ENCLOSURE" "nido-enc-job-own"}} (#'launch/placement))))))
+
+(deftest a-process-descended-from-an-entered-verb-is-its-helper-elsewhere
+  ;; [nested-work-runs-on-its-allocation]: on a host with no cgroups an entered verb's allocation
+  ;; holds what it starts however it started it — untagged, or carrying the tag the verb ran under
+  ;; — and nothing placed in another Enclosure.
+  (with-redefs-fn {#'admission/process-alive? (constantly true)}
+    #(let [parent (.pid ^java.lang.ProcessHandle (.get (.parent (java.lang.ProcessHandle/current))))]
+       (fs/create-dirs @root)
+       (#'admission/write-record! {:id "verb" :state :admitted :kind :light :request-bytes GiB
+                                   :holder parent :class :background :arrival 1 :nested-in nil
+                                   :container {:pid parent :start nil :marker "nido-enc-job-mark"
+                                               :tag "nido-enc-operator-boot"}})
+       (testing "an untagged descendant is inside it"
+         (is (= "verb" (admission/allocation))))
+       (testing "one carrying the tag the verb ran under is inside it"
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-operator-boot")}
+           (fn [] (is (= "verb" (admission/allocation))))))
+       (testing "one placed in another Enclosure is not"
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-enc-session-dddd")}
+           (fn [] (is (nil? (admission/allocation))))))
+       (testing "a background boot, carrying a tag of its own, is not: it enters for itself"
+         ;; [the-boot-is-an-ordinary-up]: inside none of its spawner's, so nothing it does depends
+         ;; on that process staying alive.
+         (with-redefs-fn {#'admission/*own-tag* (constantly "nido-boot-0123456789abcdef")}
+           (fn [] (is (nil? (admission/allocation))))))
+       (#'admission/forget! "verb"))))
+
+(deftest a-wrapper-outside-a-jobs-cgroup-admits-on-a-capped-allocation-of-its-own
+  ;; `nido:admission:run` launched from a Session's chat (`nido work`) runs in no Job's cgroup: its
+  ;; start is an allocation made for it — capped, or watched to its cap — never the bare wrapper
+  ;; process, so the helpers that find themselves inside it run under a cap.
+  (let [made (atom nil)]
+    (with-redefs-fn {#'admission/own-container     (fn [_] (self-container))
+                     #'admission/*own-allocation!* (fn [owner] (reset! made owner)
+                                                     (assoc (self-container) :marker "nido-jobs-x"))}
+      #(do (is (= {:pid (:pid (self-container)) :start nil :marker "nido-jobs-x"}
+                  (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})))
+           (is (= {:kind :verb :id "nido:admission:run"} @made) "made for the wrapper")))
+    (testing "one placed in a Job's allocation cgroup is under that Job's cap already"
+      (reset! made nil)
+      (with-redefs-fn {#'admission/own-container     (fn [_] {:cgroup "/x/nido-jobs-y.slice"})
+                       #'admission/*own-allocation!* (fn [owner] (reset! made owner) (self-container))}
+        #(do (is (= :self (admission/wrapper-container! {:kind :verb :id "nido:admission:run"})))
+             (is (nil? @made) "no allocation made beside it"))))))
 
 (deftest a-verb-run-inside-an-allocation-enters-as-inside-at-once
   (let [outer (admission/admit! :light {})]

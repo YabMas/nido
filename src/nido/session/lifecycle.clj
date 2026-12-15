@@ -29,7 +29,6 @@
   (:require
    [babashka.fs :as fs]
    [clojure.string :as str]
-   [nido.design.check :as design]
    [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
@@ -627,9 +626,7 @@
   (try
     (start)
     (catch Exception e
-      (if (or (:session-failure/id (ex-data e))
-              ;; Not a failure: the verb's scope takes the lease it asks for and runs it again.
-              (admission/needs-lease? e))
+      (if (:session-failure/id (ex-data e))
         (throw e)
         (let [kept (failure/record! {:verb              verb
                                      :session           name
@@ -689,19 +686,13 @@
    of the owning pid as the holder, so it cannot serialize threads on its own.
    It is taken only at the outermost hold, because the file lock's release is
    not counted: a nested verb (restart! -> down!) would drop it early."
-  ([instance-id verb f] (with-session-lock instance-id verb {} f))
-  ([instance-id verb scope f]
-   ;; Opened before the first lock: a start under these locks never waits for memory holding
-   ;; them — it unwinds them, the scope waits for its lease holding nothing, and runs the verb
-   ;; again under it (`admission/with-admission-scope`). `scope` says what else the scope takes
-   ;; before its locks: `:with` kinds, and `:lease-first?` for a verb that may not be run twice.
-   (admission/with-admission-scope
-    :session-start
-    (assoc scope :on-wait #(core/log-step (str "Waiting for memory before " (name verb) " of " instance-id ": " %)))
-    #(with-session-lock* instance-id verb f))))
+  [instance-id verb f]
+  ;; No start under these locks waits for memory: its lease is taken before them, or its verb
+  ;; entered admission as it started (`admission/under-lock`).
+  (admission/under-lock #(with-session-lock* instance-id verb f)))
 
 (defn- with-session-lock*
-  "`with-session-lock` inside its admission scope: the two lock layers."
+  "`with-session-lock`'s two lock layers."
   [instance-id verb f]
   (let [l (local-lock instance-id)]
     (when-not (.tryLock l session-wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)
@@ -727,17 +718,46 @@
   [instance-id verb f]
   (with-session-lock instance-id verb f))
 
+(declare runtime-up?)
+
+(defn- test-cluster-starts?
+  "Whether dropping a test database of `project-name` would start its test cluster: the project
+   declares one, and its cluster is initialized but not running — `test-pg/drop-session-db!` brings
+   it up to drop. The cluster's data dir is the one `nido.session.test-pg` keeps under the home."
+  [project-name]
+  (let [data-dir (str (fs/path (core/nido-home) "test-pg" project-name "pg-data"))]
+    ;; A definition that cannot be read drops nothing (`drop-test-databases!` logs it), so it
+    ;; asks for no lease either.
+    (try
+      (boolean
+       (and (some #(= :test-pg (:type %)) (:services (engine/read-session-edn project-name)))
+            (fs/exists? (fs/path data-dir "PG_VERSION"))
+            (not= :running (:status (pg/detect-running-postmaster data-dir)))))
+      (catch Exception _ false))))
+
 (defn- lease-first?
-  "Whether lifecycle verb `verb` takes every lease before it runs: every verb that may start
-   something, since each stops, moves, creates or alters before its start. Not `down` nor
-   `destroy`, whose stop frees memory and must not wait for it first: the one start a stop makes
-   — a departure restarting the runtime for the sessions still on it — asks for its lease before
-   the departure's first step (`engine/leave!`), so their pass is unwound with nothing done. And
-   not an `up` with `:wait false`, which hands everything it would start to a boot of its own and
-   returns."
-  [verb opts]
-  (not (or (#{:down :destroy} verb)
-           (and (= :up verb) (false? (:wait opts))))))
+  "Whether lifecycle verb `verb` on the session `ctx` names takes its :session-start lease before
+   its locks: every verb that may start something. Not `down` nor `destroy`, whose stop frees
+   memory and must not wait for it first — unless the session's departure restarts its runtime
+   for the sessions still on it (`engine/departure-restarts?`), or a `destroy` must start the
+   project's stopped test cluster to drop the session's test database (`test-cluster-starts?`),
+   the starts a stop makes. And not an `up` with `:wait false` that hands everything it would
+   start to a boot of its own and returns — but one whose runtime is already up joins it in place,
+   and the join may restart it under the union of its members' profiles, and one whose profile
+   provisions no services is started in place; and one `open!` found joining a runtime that came
+   up after this read it down (`::join-on-lease`) takes it."
+  [verb opts {:keys [wt-path project-name instance-id]}]
+  (cond (::join-on-lease opts) true
+        (= :down verb)    (boolean (and wt-path (engine/departure-restarts? wt-path)))
+        (= :destroy verb) (boolean (or (and wt-path (engine/departure-restarts? wt-path))
+                                       (and project-name (test-cluster-starts? project-name))))
+        (and (= :up verb) (false? (:wait opts)))
+        (boolean (or (and instance-id (runtime-up? instance-id))
+                     ;; A session whose profile provisions no services is started in place, not
+                     ;; handed to a boot (`open!`).
+                     (and project-name
+                          (not (profiles/services-provisioned? (effective-profile project-name opts))))))
+        :else             true))
 
 (defn- with-lifecycle-locks
   "Run `(f ctx)` holding every lifecycle lock a verb on the session `name` needs, taken in one
@@ -747,35 +767,32 @@
    whatever runtime keys their callers pass, and two verbs moving sessions between the same two
    runtimes in opposite directions take those locks in the same order.
 
-   Every lease the verb needs is taken before the first of those locks, by its admission scope.
-   A verb that starts stops, moves, creates or alters before its start, so it takes them before
-   it runs at all (`lease-first?`) and is never unwound past what it did. Whatever a pass acts on
-   — `ctx`, and the locks it takes from it — is read under the session's lock by that pass. What
-   only an earlier pass can say, because that pass ended it, `ctx` carries as `:first`: the
-   context the first pass read; and a pass run again takes, besides its own, the runtime locks
-   every earlier pass took, so what it acts on from `:first` is held too."
+   A verb that may start something takes its :session-start lease before the first of those
+   locks (`lease-first?`) — at once inside the allocation of a verb that entered admission as it
+   started — so no start under them waits for memory (`admission/under-lock`)."
   [name opts verb f]
-  (let [{:keys [project-name wt-path]} (with-context name opts)
-        ;; Its leases are all taken before its locks: a briefing's design render runs a fukan
-        ;; reading, which may never wait under them (`admission/wrap-command`).
-        scope {:with         (if (design/design-of project-name wt-path) #{:fukan} #{})
-               :lease-first? (lease-first? verb opts)}
-        first-ctx (atom nil)
-        taken     (atom #{})]
-    (with-session-lock
-     (str "member-" (state/session-key project-name name)) verb scope
-     (fn []
-       (let [{:keys [instance-id on wt-path] :as ctx} (with-context name opts)
-             ctx  (assoc ctx :first (or @first-ctx (clojure.core/reset! first-ctx ctx)))
-             rts  (swap! taken into (remove nil? [on instance-id]))]
-         ((reduce (fn [inner rt] #(with-session-lock rt verb inner))
-                  (fn []
-                    ;; Before the verb's first stop: a start refused after it would leave the
-                    ;; session down and detached.
-                    (when-not (#{:down :destroy} verb)
-                      (engine/refuse-start-in-backing-worktree! name wt-path instance-id))
-                    (f ctx))
-                  (reverse (sort rts)))))))))
+  (let [pre    (with-context name opts)
+        locked (fn []
+                 (let [{:keys [project-name]} (with-context name opts)]
+                   (with-session-lock
+                    (str "member-" (state/session-key project-name name)) verb
+                    (fn []
+                      (let [{:keys [instance-id on wt-path] :as ctx} (with-context name opts)
+                                            rts (set (remove nil? [on instance-id]))]
+                        ((reduce (fn [inner rt] #(with-session-lock rt verb inner))
+                                 (fn []
+                                   ;; Before the verb's first stop: a start refused after it would
+                                   ;; leave the session down and detached.
+                                   (when-not (#{:down :destroy} verb)
+                                     (engine/refuse-start-in-backing-worktree! name wt-path instance-id))
+                                   (f ctx))
+                                 (reverse (sort rts)))))))))]
+    (if (lease-first? verb opts pre)
+      (admission/with-lease
+       :session-start
+       {:on-wait #(core/log-step (str "Waiting for memory before " (clojure.core/name verb) " of " name ": " %))}
+       locked)
+      (locked))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :map]}
   session-coords
@@ -877,6 +894,24 @@
   [instance-id project-name name]
   (state/log-file instance-id (str "boot-" (state/session-key project-name name))))
 
+(def ^:private boot-shell
+  "The shell line a background boot runs as: it drops the allocation the process that spawns it
+   runs inside (`NIDO_ADMISSION_LEASE`) and replaces the Enclosure marker the launcher gives it
+   (`NIDO_ENCLOSURE`) with a tag of its own, `$1`, so it is an ordinary verb, entering admission
+   for itself [the-boot-is-an-ordinary-up], and sends its output to the log `$0` names.
+
+   A tag of its own, never none: where the host has no cgroups, a process that carries no tag and
+   descends from an entered allocation is that allocation's helper, so an untagged boot would run
+   inside its spawner's allocation while the spawner lives and lose it when it exits. Carrying a
+   tag no allocation names, it is inside none of its spawner's, alive or gone; once it enters, the
+   processes it starts carry that tag and are its own helpers."
+  "unset NIDO_ADMISSION_LEASE; NIDO_ENCLOSURE=\"$1\"; export NIDO_ENCLOSURE; shift; exec \"$@\" > \"$0\" 2>&1")
+
+(defn- boot-tag
+  "A tag no allocation names, for the background boot to carry as its Enclosure marker."
+  []
+  (str "nido-boot-" (subs (str/replace (str (random-uuid)) "-" "") 0 16)))
+
 (defn- spawn-boot!
   "Run the blocking `up!` for `name` in a bb this process does not hold, and return that
    process's pid: an owned process in its clutch's operator Enclosure, started through
@@ -891,10 +926,13 @@
                              boot-opts))]
     (fs/create-dirs (state/log-dir instance-id))
     ;; The boot runs from nido's checkout, which may lie outside the home: it is handed the clutch
-    ;; this process acts for, or it would resolve none from its cwd.
+    ;; this process acts for, or it would resolve none from its cwd. It inherits no allocation of
+    ;; its starter's and a marker of its own (`boot-tag`): it enters admission as its own verb does
+    ;; from a shell, so neither what admits it nor where its helpers run depends on this process.
     (let [sp (try (launch/start-owned! (launch/operator-enclosure)
-                                       (launch/argv-in (str (core/nido-source-dir)) (clutch/child-env)
-                                                       (into ["sh" "-c" "exec \"$@\" > \"$0\" 2>&1" (str log) "bb"]
+                                       (launch/argv-in (str (core/nido-source-dir))
+                                                       (clutch/child-env)
+                                                       (into ["sh" "-c" boot-shell (str log) (boot-tag) "bb"]
                                                              args))
                                        {:in :kept :out :kept :err :kept} :enclosure)
                   (catch Exception e {:started false :because (or (ex-message e) (str e))}))]
@@ -927,10 +965,18 @@
         (core/log-step (str "Session " name " is already starting in the background (log: " log ")."))
         {:session name :boot-pid (live-boot-pid wt-path) :log log})
 
-      ;; Nothing to wait for: a lite session, or a runtime already up, which the session joins.
+      ;; Nothing to wait for: a lite session, or a runtime already up, which the session joins in
+      ;; place on the lease taken before the locks (`lease-first?`).
       (or (not (profiles/services-provisioned? profile))
-          (runtime-up? instance-id))
+          (and (runtime-up? instance-id) (admission/covered? :session-start)))
       (start!)
+
+      ;; A runtime that came up after `lease-first?` read it down is joined in place all the same,
+      ;; never handed to a boot: but a join that restarts it under the union of its members'
+      ;; profiles would be refused under these locks, so `up!` leaves them, takes the lease, and
+      ;; runs again — finding the runtime up, it joins it here.
+      (runtime-up? instance-id)
+      ::join-on-lease
 
       :else
       (do
@@ -978,7 +1024,9 @@
         profile (effective-profile project-name opts)
         ;; Whether the worktree existed, as the first pass found it: a pass the scope runs again
         ;; finds the worktree the first one made, and is still the start that made it.
-        found   (atom nil)]
+        found   (atom nil)
+        attempt
+        (fn [opts]
     (with-lifecycle-locks
      name opts :up
      (fn [{:keys [wt-path runtime-key] :as ctx}]
@@ -1021,11 +1069,17 @@
                 (engine/start-session! wt-path (assoc opts :session-name name :profile profile
                                                       :runtime-key runtime-key))
                 (catch Throwable e
-                  ;; A boot that failed — or was unwound for its scope's lease, an Error — leaves
-                  ;; the session down, so the entry that said it was coming up goes with it.
-                  (when (or (instance? Exception e) (admission/needs-lease? e))
+                  ;; A boot that failed leaves the session down, so the entry that said it was
+                  ;; coming up goes with it.
+                  (when (instance? Exception e)
                     (clear-placeholder! wt-path))
-                  (throw e)))))))))))
+                  (throw e))))))))))]
+    ;; A `:wait false` start that found its runtime up without a lease runs once more on one, and
+    ;; joins it in place (`open!`) [one-boot-per-session].
+    (let [r (attempt opts)]
+      (if (= ::join-on-lease r)
+        (attempt (assoc opts ::join-on-lease true))
+        r))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   down!
@@ -1216,11 +1270,21 @@
                    (fs/delete-tree pg-data))))
              #(restore-pg-mode-override! instance-id prior)))))))))
 
+(defn- unleased-start?
+  "Whether `e`, or what it wraps, is a start refused for want of a lease: one asked for under a
+   lock it would wait holding (`admission/under-lock`), or a cluster found stopped under its lock
+   though it was running when its admission was read (`pg/pg-ctl-start!`)."
+  [e]
+  (boolean (some #(#{:uncovered-under-lock :start-not-admitted} (:reason (ex-data %)))
+                 (take-while some? (iterate ex-cause e)))))
+
 (defn- drop-test-databases!
   "Drop the test database keyed by `db-key` — a runtime's instance id, or a session's own key for
    the one it was handed on a runtime it did not run out of — in each test cluster the project
    declares. Stop keeps a test database and the service protocol has no destroy, so this is the
-   one place a test database ends."
+   one place a test database ends. Returns `:needs-lease` when the drop would start the project's
+   test cluster and no lease covers that start here — the cluster stopped after the verb read it
+   running — so its caller drops it again under one (`destroy!`); else nil."
   [project-name db-key]
   (try
     (doseq [svc (:services (engine/read-session-edn project-name))
@@ -1228,10 +1292,35 @@
       (test-pg/drop-session-db! project-name
                                 (assoc (select-keys svc [:db-user :max-connections :settings :locale :db-stem])
                                        :instance-id db-key)))
+    nil
     (catch Exception e
-      ;; The verb's scope takes the lease the drop's start asks for, and runs the verb again.
-      (when (admission/needs-lease? e) (throw e))
-      (core/log-step (str "warning: dropping test database: " (ex-message e))))))
+      (if (unleased-start? e)
+        :needs-lease
+        (core/log-step (str "warning: dropping test database: " (ex-message e)))))))
+
+(defn- drop-test-databases-leased!
+  "Drop again, under a :session-start lease taken before any lock, the test databases a destroy
+   of session `name` could not drop under its locks (`drop-test-databases!` answered
+   `:needs-lease`). `pending` holds `[:own key]` — the session's own database, dropped while the
+   session has not been created again — and `[:runtime instance-id]` — the runtime's, dropped
+   while no session is on it. Each is read again under the locks a destroy takes, in its order."
+  [project-name name wt-path pending]
+  (admission/with-lease
+   :session-start
+   {:on-wait #(core/log-step (str "Waiting for memory to start the test cluster to drop "
+                                  name "'s test database: " %))}
+   (fn []
+     (with-session-lock
+      (str "member-" (state/session-key project-name name)) :destroy
+      (fn []
+        (doseq [[which db-key] pending]
+          (case which
+            :own     (when-not (fs/exists? wt-path)
+                       (drop-test-databases! project-name db-key))
+            :runtime (with-session-lock
+                      db-key :destroy
+                      #(when (empty? (engine/sessions-on db-key))
+                         (drop-test-databases! project-name db-key))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   destroy!
@@ -1256,15 +1345,15 @@
   [name opts]
   (let [{:keys [project-dir project-name wt-path branch]} (with-context name opts)
         delete-branch? (boolean (or (:delete-branch? opts) (:delete-branch opts)))]
-    (with-lifecycle-locks
+    (when-let [pending
+               (seq
+                (with-lifecycle-locks
      name opts :destroy
      (fn [{:keys [on] :as ctx}]
       ;; Before anything is stopped, detached or removed: a directory that is not this session's
       ;; own worktree — a source checkout above all — is never the destroy's to touch.
       (refuse-not-owned! :destroy ctx)
-      ;; A pass run again — for the lease a test database's drop asked for — finds the session
-      ;; already off the runtime its first pass stopped it on: that runtime is still the one.
-      (let [instance-id (or on (:on (:first ctx)) (:instance-id ctx))
+      (let [instance-id (or on (:instance-id ctx))
             profile     (engine/read-profile-for-session project-name name)]
          (try
            (when (fs/exists? wt-path)
@@ -1276,11 +1365,18 @@
          ;; refusal here leaves the session detached and its worktree where the runtime needs it.
          (engine/refuse-backing-worktree! :destroy name wt-path nil)
          ;; The test database it was handed on a runtime it did not run out of is its own.
-         (let [own (state/session-key project-name name)]
-           (when (not= own instance-id) (drop-test-databases! project-name own)))
+         ;; A drop refused for want of a lease — the test cluster stopped after the lease was
+         ;; decided without one (`lease-first?`) — is made again once these locks are left,
+         ;; under a lease (`drop-test-databases-leased!`).
+         (let [pending (volatile! [])
+               own     (state/session-key project-name name)]
+           (when (and (not= own instance-id)
+                      (= :needs-lease (drop-test-databases! project-name own)))
+             (vswap! pending conj [:own own]))
          ;; A runtime other sessions are still on keeps its state and its test database.
          (when (empty? (engine/sessions-on instance-id))
-           (drop-test-databases! project-name instance-id)
+           (when (= :needs-lease (drop-test-databases! project-name instance-id))
+             (vswap! pending conj [:runtime instance-id]))
            (let [state-dir (state/instance-state-dir instance-id)
                  survivors (state/pid-files instance-id)]
              (cond
@@ -1308,7 +1404,9 @@
            (remove-jj-workspace! project-dir wt-path branch branch delete-branch?)
 
            :else
-           (remove-git-worktree! project-dir wt-path branch delete-branch?)))))))
+           (remove-git-worktree! project-dir wt-path branch delete-branch?))
+         @pending)))))]
+      (drop-test-databases-leased! project-name name wt-path pending))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   status

@@ -194,7 +194,11 @@
                (for [[k [d s]] down]
                  (future
                    (deliver (get ready k)
-                            (try (lifecycle/with-runtime-lock (:instance-id cfg) :on-demand-app-restart
+                            (try (admission/with-lease
+                                  :session-start
+                                  {:on-wait #(core/log-step (str "Waiting for memory to restart the app " (name k) ": " %))}
+                                  ;; Admitted before the runtime's lock: no start waits under it.
+                                  #(lifecycle/with-runtime-lock (:instance-id cfg) :on-demand-app-restart
                                    (fn []
                                      ;; A :shared runtime's cluster is advanced first, as at the
                                      ;; JVM's start; an advance that throws is this app's error.
@@ -202,7 +206,7 @@
                                      (if (eval-svc/start-app! d s (:context session))
                                        {:ok true}
                                        {:error (ex-info (str "The app " (name k) " did not open port "
-                                                             (:bind-port s) " after its start form") {})})))
+                                                             (:bind-port s) " after its start form") {})}))))
                                  (catch Throwable e
                                    (core/log-step (str "warning: restarting the app " (name k) ": " (ex-message e)))
                                    {:error e}))))))]
@@ -266,16 +270,15 @@
         {:keys [instance-id]} cfg
         handled? (atom false)]
     (try
-      (lifecycle/with-runtime-lock instance-id :on-demand-start
+      ;; Admitted as a :session-start before the runtime's lock is taken, like a lifecycle verb's
+      ;; bring-up: the JVM and the app starts below run on the one lease, and nothing waits for
+      ;; memory holding the lock.
+      (admission/with-lease
+       :session-start
+       {:on-wait #(core/log-step (str "Waiting for memory to start " instance-id "'s JVM: " %))}
+       #(lifecycle/with-runtime-lock instance-id :on-demand-start
         (fn []
           (try
-            ;; Admitted as a :session-start before the JVM is spawned, like a lifecycle verb's
-            ;; bring-up: under the lease the runtime lock's admission scope takes, waited for
-            ;; holding no lock. The app start below draws on the same lease.
-            (admission/admitted-start
-             :session-start
-             {:on-wait #(core/log-step (str "Waiting for memory to start " instance-id "'s JVM: " %))}
-             (fn []
                (let [session (or (state/read-session instance-id)
                                  (throw (ex-info (str "Runtime " instance-id " is not up") {:instance-id instance-id})))
                      ;; A :shared runtime's cluster is advanced to main@origin before any start
@@ -303,13 +306,11 @@
                  ;; var") and the start fails. A failed app start rolls the JVM back in any case, so
                  ;; an nREPL released earlier would have been closed under its client.
                  (ready! front :repl)
-                 (swap! front assoc :phase :running :last-traffic (now-ms)))))
+                 (swap! front assoc :phase :running :last-traffic (now-ms)))
             (catch Throwable e
-              ;; Not a failure: the scope unwinds this lock, waits for the lease and starts again.
-              (when (admission/needs-lease? e) (throw e))
               (reset! handled? true)
               (fail-start! front e true)
-              (throw e)))))
+              (throw e))))))
       (catch Throwable e
         (when-not @handled? (fail-start! front e false))
         ;; A listener already ready keeps its answer: a promise is delivered once.

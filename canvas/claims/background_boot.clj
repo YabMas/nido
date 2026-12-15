@@ -24,7 +24,7 @@
   {:evidence "round" :owner session-lifecycle :reads [up! session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim the-boot-is-an-ordinary-up
-  "The background boot is a detached process running the blocking up! for the same session on the same runtime key, under the same lifecycle locks; it does not depend on the process that spawned it staying alive, and nothing in it is specific to having been spawned."
+  "The background boot is a detached process running the blocking up! for the same session on the same runtime key, under the same lifecycle locks; it does not depend on the process that spawned it staying alive, and nothing in it is specific to having been spawned: it is started with none of its spawner's lease and an Enclosure tag of its own, so admission reads it as inside none of its spawner's allocations — not by cgroup, marker or descent — and it enters admission for itself."
   {:evidence "round" :owner session-lifecycle :reads [up! session-lifecycle] :kind "guarantee" :source "judged"})
 
 (Claim placeholder-names-a-boot-and-no-port

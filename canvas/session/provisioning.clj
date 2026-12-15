@@ -131,6 +131,11 @@
      stop — and whatever it does between the two — runs, and writing the tree it admitted."
     {:signature [:=> [:catn [:project-dir Path] [:opts :map] [:stop! :any] [:refused! [:maybe :any]]] :any]
      :delegates [resolve-project-name load-session-edn sstate/read-session examine! start-session!]})
+  (Operation departure-restarts?
+    "Whether taking a worktree's session off its runtime, as it stands now, restarts the runtime
+     for the sessions still on it — the one start a stop makes, admitted before the stop's locks."
+    {:signature [:=> [:catn [:project-dir Path]] :boolean]
+     :delegates [resolve-instance-id sstate/read-session]})
   (Operation stop-session! "Bring a worktree's services down."
     {:signature [:=> [:catn [:project-dir Path]] :any]
      :delegates [resolve-instance-id sstate/read-session sstate/remove-from-registry!]})

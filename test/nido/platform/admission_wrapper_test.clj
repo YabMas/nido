@@ -88,21 +88,6 @@
         (is (not (alive? child))))
       (finally (.destroyForcibly p) (fs/delete-tree dir)))))
 
-(deftest a-command-under-its-scopes-lease-runs-under-it-and-leaves-it-held
-  ;; Inside a scope holding a lease of its kind, the command waits for nothing: it adopts that
-  ;; lease and leaves it for the scope to end.
-  (admission/with-admission-scope
-   :agent-run {:lease-first? true}
-   (fn []
-     (let [argv  (admission/wrap-command :agent-run ["sh" "-c" "exit 7"])
-           lease #(some (fn [l] (when (and (= :agent-run (:kind l))
-                                                     (= (.pid (java.lang.ProcessHandle/current)) (:holder l)))
-                                            l)) (:leases (admission/status)))
-           p     (.start (doto (wrapped argv) (.redirectErrorStream true)))]
-       (is (some #{":held"} argv))
-       (is (= 7 (.waitFor p)) "the command ran, and its exit code is the wrapper's")
-       (is (some? (lease)) "the scope's lease is still held")))))
-
 (deftest a-shorter-grace-ends-the-command-sooner
   ;; :end-grace-ms rides the wrapper's command line, and the wrapper kills a command that ignores
   ;; SIGTERM that long after it is asked to stop — not wrapper-end-grace-ms.

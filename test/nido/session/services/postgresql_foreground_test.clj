@@ -27,15 +27,14 @@
       (with-redefs [core/nido-home (constantly (str home))
                     core/nido-root (constantly (str home))
                     core/log-step  (constantly nil)
-                    admission/admitted-start (fn [_kind _opts f] (f))]
+                    admission/covered? (constantly true)]
         (pg/initdb! bin data "user" nil)
         (binding [service-job/*port*
                   {:session-key (fn [p i] (str "session:" p "/" i))
                    :open        (fn [o] (swap! opened conj o) {:answer :admitted :job "service-pg-1"})
                    :recorder    (fn [_ _] {:attempt (fn [_] {:recorded :committed :position 1
                                                             :committed-at (System/currentTimeMillis)})})
-                   :fail        (fn [& _] nil)}
-                  pg/*start-leased?* true]
+                   :fail        (fn [& _] nil)}]
           (let [job (#'pg/start-session-postmaster! bin data port (str (fs/path home "pg.log")) sock "proj" "inst")]
             (try
               (is (proc/tcp-open? port) "it accepts connections once started")

@@ -172,7 +172,7 @@
   ;; A verb waiting for memory under the session's lock would hold back the `down` that frees it.
   (let [admits (atom []) starts (atom 0)
         start  (fn [& _]
-                 (admission/admitted-start :session-start {} #(swap! starts inc)))]
+                 (admission/with-lease :session-start {} #(swap! starts inc)))]
     (with-session {:start start}
       (fn [kept]
         (with-redefs [admission/admit!   (fn [kind _]
@@ -182,18 +182,18 @@
           (lifecycle/up! "feat" {:project "brian"}))
         (is (= [[:session-start nil]] @admits) "admitted once, with no lifecycle lock held")
         (is (= 1 @starts) "the start ran, under that lease")
-        (is (empty? @kept) "asking for the lease is not a failed start")))))
+        (is (empty? @kept))))))
 
 (deftest a-restart-is-admitted-before-it-stops-anything
-  ;; A pass unwound after its stop would be run again on a session the stop had taken off its
-  ;; runtime: its runtime key and its Run link gone.
+  ;; A restart that could not start after its stop would leave the session off its runtime: its
+  ;; runtime key and its Run link gone.
   (let [events  (atom [])
         started (atom nil)]
     (with-session {:stop  (fn [& _] (swap! events conj :stop))
                    :start (fn [_ opts]
-                            (admission/admitted-start :session-start {}
-                                                      #(do (swap! events conj :start)
-                                                           (reset! started opts)))
+                            (admission/with-lease :session-start {}
+                                                  #(do (swap! events conj :start)
+                                                       (reset! started opts)))
                             nil)}
       (fn [kept]
         (with-redefs [admission/admit!   (fn [kind _] (swap! events conj [:admit kind]) {:id "l" :kind kind})
@@ -205,53 +205,132 @@
         (is (= "/runs/r1" (:run-dir @started)) "the Run link the stop removes is kept")
         (is (empty? @kept))))))
 
-(deftest a-verb-takes-its-fukan-lease-before-its-locks
-  ;; A briefing's design render under the verb's locks runs a fukan reading: its lease is taken
-  ;; with the verb's own, holding no lock, and the reading runs under it rather than waiting.
-  (let [admits (atom []) argv (atom nil)
-        start  (fn [& _]
-                 (admission/admitted-start
-                  :session-start {}
-                  #(reset! argv (admission/wrap-command :fukan ["fukan" "describe"]))))]
-    (with-session {:start start}
+(deftest a-stop-takes-no-lease-unless-its-departure-restarts-the-runtime
+  ;; A stop frees memory and must not wait for it first; the one start a stop makes — a departure
+  ;; restarting the runtime for the sessions still on it — is admitted before its locks.
+  (doseq [[restarts? admitted] [[false []] [true [[:session-start nil]]]]]
+    (let [admits (atom [])]
+      (with-session {:stop (fn [& _] nil)}
+        (fn [kept]
+          (with-redefs [engine/departure-restarts? (constantly restarts?)
+                        admission/admit!   (fn [kind _]
+                                             (swap! admits conj [kind (lock/holder lock-name)])
+                                             {:id "l" :kind kind})
+                        admission/release! (constantly nil)]
+            (lifecycle/down! "feat" {:project "brian"}))
+          (is (= admitted @admits) (str "a departure that restarts: " restarts?))
+          (is (empty? @kept)))))))
+
+(deftest an-up-that-joins-a-running-runtime-in-place-is-admitted-before-its-locks
+  ;; `:wait false` joins a runtime already up in place, and a join that asks for a service the
+  ;; runtime lacks restarts it under the union of its members' profiles — a start, which under the
+  ;; locks would be refused rather than waited for.
+  (let [admits (atom []) starts (atom 0)]
+    (with-session {:start (fn [& _] (admission/with-lease :session-start {} #(swap! starts inc)))}
       (fn [kept]
-        (with-redefs [nido.design.check/design-of (constantly {:cmd ["fukan"]})
+        (with-redefs [nido.session.lifecycle/runtime-up? (constantly true)
                       admission/admit!   (fn [kind _]
                                            (swap! admits conj [kind (lock/holder lock-name)])
-                                           {:id (str "l-" (name kind)) :kind kind})
+                                           {:id "l" :kind kind})
                       admission/release! (constantly nil)]
-          (lifecycle/up! "feat" {:project "brian"}))
-        (is (= [[:session-start nil] [:fukan nil]] @admits) "both admitted, no lifecycle lock held")
-        (is (= ["\"l-fukan\""] (->> @argv (drop-while #(not= ":held" %)) rest (take 1)))
-            "the reading runs under the verb's fukan lease, waiting for nothing")
+          (lifecycle/up! "feat" {:project "brian" :wait false}))
+        (is (= [[:session-start nil]] @admits) "admitted once, with no lifecycle lock held")
+        (is (= 1 @starts) "the join's start ran, under that lease")
+        (is (empty? @kept)))))
+  (with-redefs [nido.session.lifecycle/runtime-up? (constantly false)]
+    (is (false? (#'lifecycle/lease-first? :up {:wait false} {:wt-path "/w" :instance-id "brian--feat"}))
+        "a cold runtime handed to a boot of its own takes no lease here")
+    (with-redefs [nido.session.lifecycle/effective-profile (constantly {:services []})
+                  profiles/services-provisioned?           (constantly false)]
+      (is (true? (#'lifecycle/lease-first? :up {:wait false}
+                                           {:wt-path "/w" :instance-id "brian--feat" :project-name "brian"}))
+          "a session that provisions no services is started in place, so its lease is taken first"))))
+
+(deftest an-up-whose-runtime-came-up-after-its-lease-was-read-joins-it-in-place-on-a-lease
+  ;; [one-boot-per-session]: read cold before the locks, so no lease was taken; up by the time the
+  ;; locks are held. A join in place could restart it under the union of its members' profiles — a
+  ;; start refused under the locks — so the up leaves them, takes its lease, and joins in place: no
+  ;; boot is spawned.
+  (let [reads (atom 0) starts (atom 0) boots (atom 0) admits (atom [])]
+    (with-session {:start (fn [& _] (admission/with-lease :session-start {} #(swap! starts inc)))}
+      (fn [kept]
+        (with-redefs [nido.session.lifecycle/runtime-up?  (fn [_] (< 1 (swap! reads inc)))
+                      nido.session.lifecycle/spawn-boot!  (fn [& _] (swap! boots inc) 4242)
+                      profiles/services-provisioned?      (constantly true)
+                      engine/load-session-edn             (constantly {})
+                      nido.session.launcher/write-artifacts! (constantly nil)
+                      state/upsert-registry!              (constantly nil)
+                      admission/admit!                    (fn [kind _]
+                                                            (swap! admits conj [kind (lock/holder lock-name)])
+                                                            {:id "l" :kind kind})
+                      admission/release!                  (constantly nil)]
+          (lifecycle/up! "feat" {:project "brian" :wait false}))
+        (is (zero? @boots) "no boot is spawned for a runtime that is up")
+        (is (= 1 @starts) "the join ran in place")
+        (is (= [[:session-start nil]] @admits) "on a lease taken with no lifecycle lock held")
         (is (empty? @kept))))))
 
-(deftest a-pass-run-again-reads-where-the-session-is-under-its-lock
-  ;; A pass unwound for a lease waits holding nothing; the session may move meanwhile, so the pass
-  ;; run again reads its runtime under the lock — and still holds the one its first pass stopped.
-  (let [on      (atom "brian--old")
-        drops   (atom [])
-        held    (atom nil)]
-    (with-session {:stop (fn [& _] (clojure.core/reset! on nil))}
-      (fn [_]
-        (with-redefs [engine/resolve-instance-id         (fn [_] @on)
-                      engine/refuse-backing-worktree!    (constantly nil)
-                      nido.session.lifecycle/refuse-not-owned! (constantly nil)
-                      engine/read-profile-for-session    (constantly {:worktree {:strategy :symlink}})
-                      engine/sessions-on                 (constantly [])
-                      engine/read-session-edn            (constantly {:services [{:type :test-pg}]})
-                      nido.session.test-pg/drop-session-db!
-                      (fn [_ {:keys [instance-id]}]
-                        (if (empty? @drops)
-                          (do (swap! drops conj :signal)
-                              (clojure.core/reset! on "brian--new")
-                              (throw (ex-info "lease" {::admission/needs-lease :session-start})))
-                          (do (swap! drops conj instance-id)
-                              (clojure.core/reset! held [(lock/holder "session-brian--new")
-                                                         (lock/holder "session-brian--old")]))))
-                      lifecycle/remove-symlink-worktree! (constantly nil)
-                      admission/admit!                   (fn [kind _] {:id "l" :kind kind})
-                      admission/release!                 (constantly nil)]
-          (lifecycle/destroy! "feat" {:project "brian"}))
-        (is (some #{"brian--new"} @drops) "the pass run again acts on where the session is now")
-        (is (every? some? @held) "holding that runtime's lock, and the one its first pass stopped")))))
+(deftest a-destroy-that-starts-the-test-cluster-is-admitted-before-its-locks
+  ;; Dropping a test database brings a stopped test cluster up; under the locks that start would
+  ;; be refused and the database left behind.
+  (doseq [[starts? expected] [[true true] [false false]]]
+    (with-redefs [engine/departure-restarts?                       (constantly false)
+                  nido.session.lifecycle/test-cluster-starts?      (constantly starts?)]
+      (is (= expected (#'lifecycle/lease-first? :destroy {} {:wt-path "/w" :project-name "brian"}))
+          (str "a destroy whose test cluster must start: " starts?))
+      (is (false? (#'lifecycle/lease-first? :down {} {:wt-path "/w" :project-name "brian"}))
+          "a down drops no test database"))))
+
+(deftest a-background-boot-carries-a-tag-of-its-own-and-no-allocation-of-its-spawner
+  ;; [the-boot-is-an-ordinary-up]: where the host has no cgroups an untagged descendant of an
+  ;; entered verb is its helper, so the boot runs with a marker no allocation names, and with no
+  ;; lease its spawner ran inside.
+  (let [tmp (fs/create-temp-dir)
+        log (str (fs/path tmp "boot.log"))]
+    (try
+      (let [r @(p/process {:extra-env {"NIDO_ADMISSION_LEASE" "spawner" "NIDO_ENCLOSURE" "nido-enc-operator-x"}}
+                          "sh" "-c" @#'lifecycle/boot-shell log (#'lifecycle/boot-tag) "env")
+            env (into {} (keep #(when-let [[_ k v] (re-find #"^([^=]+)=(.*)$" %)] [k v]))
+                      (clojure.string/split-lines (slurp log)))]
+        (is (zero? (:exit r)))
+        (is (nil? (get env "NIDO_ADMISSION_LEASE")) "it is inside no allocation of its spawner's")
+        (is (re-matches #"nido-boot-[0-9a-f]{16}" (str (get env "NIDO_ENCLOSURE")))
+            "it carries a tag of its own, never none and never its spawner's"))
+      (finally (fs/delete-tree tmp)))))
+
+(deftest a-destroy-whose-test-cluster-stopped-after-its-lease-was-read-drops-on-a-lease
+  ;; Read running before the locks, so no lease was taken; stopped by the time the drop runs under
+  ;; them. The drop's start is refused there, so the destroy leaves the locks, takes its lease and
+  ;; drops again — the session's own database, and the runtime's once nobody is on it.
+  (let [tmp     (fs/create-temp-dir)
+        dropped (atom [])
+        admits  (atom [])]
+    (try
+      (with-redefs [lock/locks-dir                          (constantly (fs/path tmp "locks"))
+                    nido.platform.core/nido-home            (constantly (str tmp))
+                    nido.platform.core/log-step             (constantly nil)
+                    lifecycle/resolve-project               (constantly ["p" {}])
+                    lifecycle/with-context                  (fn [_ _] {:project-dir (str tmp) :project-name "p" :wt-path (str tmp "/wt")
+                                                                       :name "wt" :own-path (str tmp "/wt") :worktrees-dir (str tmp)
+                                                                       :branch "b" :instance-id "p--ws-1"})
+                    nido.session.lifecycle/test-cluster-starts? (constantly false)
+                    engine/departure-restarts?              (constantly false)
+                    engine/refuse-backing-worktree!         (fn [& _] nil)
+                    engine/read-profile-for-session         (constantly {:worktree {:strategy :symlink}})
+                    engine/read-session-edn                 (constantly {:services [{:name :test-db :type :test-pg}]})
+                    engine/sessions-on                      (constantly [])
+                    nido.session.test-pg/drop-session-db!   (fn [_ m]
+                                                              ;; The cluster is stopped: its drop starts it.
+                                                              (admission/with-lease
+                                                               :session-start {}
+                                                               #(swap! dropped conj (:instance-id m))))
+                    admission/admit!                        (fn [kind _]
+                                                              (swap! admits conj [kind (lock/holder "session-member-p--s")])
+                                                              {:id "l" :kind kind})
+                    admission/release!                      (constantly nil)
+                    lifecycle/remove-symlink-worktree!      (fn [_] nil)
+                    nido.session.links/delete-links!        (fn [_] nil)]
+        (lifecycle/destroy! "s" {})
+        (is (= ["p--s" "p--ws-1"] @dropped) "both test databases are dropped, on the lease")
+        (is (= [[:session-start nil]] @admits) "admitted once, with no lifecycle lock held"))
+      (finally (fs/delete-tree tmp)))))

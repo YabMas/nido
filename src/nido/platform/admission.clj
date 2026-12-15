@@ -315,7 +315,8 @@
 (def ^:private root-env
   "The variable naming a gate of its own for the processes that see it, in place of the host's:
    what `bb nido:test` gives a suite run, so no test waits behind — or holds up — a real start.
-   Its children inherit it, so every admission wrapper a test launches joins the same gate."
+   Its children inherit it, so every admission wrapper a test launches joins the same gate. Read
+   only inside a running test run (`root-for`); anywhere else the host's gate decides."
   "NIDO_ADMISSION_ROOT")
 
 (def ^:private reading-env
@@ -324,17 +325,52 @@
    `NIDO_ADMISSION_ROOT` takes in place of the host's. The machine-wide gate never takes it."
   "NIDO_ADMISSION_READING")
 
+(def ^:private test-home-env
+  "The variable `bb nido:test` names the home it made for a child of its run in, which every
+   process the child starts inherits: <machine>/homes/<name>, its machine directory holding the
+   run's mark."
+  "NIDO_TEST_HOME")
+
+(defn- in-test-run?
+  "Whether `test-home` — what `NIDO_TEST_HOME` reads — places this process inside a `bb nido:test`
+   run that is running now: the home lies in a machine directory (<machine>/homes/<name>) whose
+   `run.edn` names the run's process as {:pid :started-ms}, and that process lives, started when
+   the mark says, so a pid reused by another process is no run. Nothing else is: a variable alone,
+   a mark that does not parse, a run that has ended."
+  [test-home]
+  (boolean
+   (when-not (str/blank? test-home)
+     (let [machine (some-> (io/file (str test-home)) .getAbsoluteFile .getParentFile .getParentFile)
+           mark    (try (some-> machine (File. "run.edn") slurp edn/read-string) (catch Exception _ nil))]
+       (when (and (map? mark) (int? (:pid mark)) (int? (:started-ms mark)))
+         (let [ph (java.lang.ProcessHandle/of (long (:pid mark)))]
+           (and (.isPresent ph)
+                (let [h ^java.lang.ProcessHandle (.get ph)]
+                  (and (.isAlive h)
+                       (= (:started-ms mark)
+                          (some-> (.info h) .startInstant (.orElse nil) .toEpochMilli)))))))))))
+
 (defn- root-for
-  "The gate directory a process uses when `NIDO_ADMISSION_ROOT` reads `declared`: that directory,
-   or the machine-wide one when it names none."
-  [declared]
-  (if (str/blank? declared) host-root declared))
+  "The gate directory a process uses when `NIDO_ADMISSION_ROOT` reads `declared`: that directory
+   only for a child of a running `bb nido:test` (`test-run?`, `in-test-run?`), whose stand-in starts
+   then neither wait behind nor hold up a real one; else, whatever it names, the machine-wide one
+   [admission-is-host-wide] — every start outside a test run decides under the host's lock."
+  [declared test-run?]
+  (if (and test-run? (not (str/blank? declared))) declared host-root))
+
+(def ^:private env-root
+  "This process's gate directory, read once from its environment (`root-for`): neither variable,
+   nor the run it names, changes under a process — a child outlives no run that made it."
+  (delay (let [declared (System/getenv root-env)]
+           (root-for declared (and (not (str/blank? declared))
+                                   (in-test-run? (System/getenv test-home-env)))))))
 
 (defn- ^:dynamic *root*
-  "Where the records live: the machine-wide `host-root`, unless `NIDO_ADMISSION_ROOT` names a gate
-   of its own (`root-for`). Tests rebind this."
+  "Where the records live: the machine-wide `host-root`, unless this process is a child of a
+   running `bb nido:test` whose `NIDO_ADMISSION_ROOT` names a gate of its own (`root-for`). Tests
+   rebind this."
   []
-  (io/file (root-for (System/getenv root-env))))
+  (io/file @env-root))
 
 (defn ^{:malli/schema [:=> [:cat :string :int] [:maybe :int]]}
   darwin-cpu-busy
@@ -560,6 +596,13 @@
 
     :else {:live? true}))
 
+(defn- ^:dynamic *own-tag*
+  "The id of the Enclosure this process was started inside, as its environment names it
+   (`NIDO_ENCLOSURE`, the marker every process the launcher starts in one carries and passes on),
+   or nil where it names none."
+  []
+  (not-empty (System/getenv "NIDO_ENCLOSURE")))
+
 (defn- own-container
   "The container of a start this process is the wrapper of: on a host that places, the cgroup it
    runs in where that is a Job's allocation (a `nido-jobs-` slice, or the `nido-in-` scope the
@@ -572,8 +615,11 @@
                 (catch Exception _ nil))
         named (set (keep #(get-in % [:container :cgroup]) records))]
     (if (and cg (re-find #"/nido-jobs-[^/]+\.slice(?:/nido-in-[^/]+\.scope)?$" cg) (not (named cg)))
-      {:cgroup cg}
-      {:pid (self-pid) :start (process-start (self-pid))})))
+      (cond-> {:cgroup cg} (*own-tag*) (assoc :tag (*own-tag*)))
+      (cond-> {:pid (self-pid) :start (process-start (self-pid))}
+        ;; The Enclosure the wrapper runs in: what its command carries, so a process placed in
+        ;; another is told from one of its own (`containment`).
+        (*own-tag*) (assoc :tag (*own-tag*))))))
 
 (defn- write-record!
   "Replace `id`'s record in one rename, so a reader sees the old record or the new, never half. What
@@ -939,6 +985,14 @@
                 (re-find #"(?m)^0::(.*)$") second str/trim not-empty)
        (catch Exception _ nil)))
 
+(defn- ^:dynamic *cgroup-of*
+  "The cgroup process `pid` runs in, as /proc/<pid>/cgroup names it, or nil where the host has no
+   cgroups or will not say."
+  [pid]
+  (try (some->> (String. (Files/readAllBytes (.toPath (io/file (str "/proc/" pid "/cgroup")))) "UTF-8")
+                (re-find #"(?m)^0::(.*)$") second str/trim not-empty)
+       (catch Exception _ nil)))
+
 (defn- ancestry
   "This process and its ancestors, nearest first, as the host's `processes` say ([{:pid :ppid}]);
    just this process where they are not given."
@@ -949,58 +1003,122 @@
         seen
         (recur (parent p) (conj seen p))))))
 
+(defn- beneath?
+  "Whether cgroup `cg` is cgroup `root` or one beneath it."
+  [cg root]
+  (boolean (and cg root (or (= cg root) (str/starts-with? cg (str root "/"))))))
+
+(defn- placed-tag?
+  "Whether a process carrying Enclosure tag `tag` and running in cgroup `cg` is where its cgroup
+   puts it: it carries no tag, the one the allocation's starter ran under (`ctag`), or one its
+   cgroup names. A readable cgroup is no proof the host places: where a launcher's driver tags
+   what it starts rather than placing it, a process started in another Enclosure — a background
+   boot carrying a tag of its own — stays in its starter's cgroup, and its tag is what says it
+   is not that starter's."
+  [tag cg ctag]
+  (boolean (or (nil? tag) (= tag ctag) (some #{tag} (str/split cg #"/")))))
+
 (defn- containment
-  "How deep inside the live lease `lease`'s container this process is, or nil where it is not:
-   `[0 n]` — n the negated length of the cgroup — where this process runs in the lease's cgroup
-   or one beneath it, or in a cgroup the lease's Enclosure names; `[d 0]` where this process, or
-   its ancestor `d` generations up, is the lease's container process or a member of its Enclosure.
-   Smaller is further in."
-  [lease cg chain]
-  (let [{:keys [cgroup enclosure pid]} (:container lease)
-        members (set (concat (when pid [pid]) (get-in lease [::reading :members])))
-        dist    (first (keep-indexed (fn [i p] (when (contains? members p) i)) chain))]
+  "How deep inside the live lease `lease`'s allocation this process is, or nil where it is not —
+   smaller is further in. Membership is the allocation's own boundary, never ancestry alone
+   [nested-work-runs-on-its-allocation]: a process placed in an Enclosure of its own (a Session's
+   service, a Job, a background boot) is outside the allocation of the process that started it.
+
+   The allocation is the lease's container, else the Enclosure it awaits (`contain!`): a Job's
+   Attempt is running there before its container is named, and what it starts is inside it then
+   as after. Membership follows how that container holds its processes, not what the host is:
+
+   - a cgroup: where this process's cgroup (`cg`) is it or beneath it;
+   - an Enclosure: where `cg` names it (its driver placed it), or this process's Enclosure tag
+     (`tag`) is its id (a driver that tags what it starts rather than placing it);
+   - in either, never where it carries a tag its cgroup does not name and the allocation's starter
+     did not run under (`placed-tag?`): it was started in another Enclosure by a driver that left
+     it where its starter runs;
+   - a process that made itself an allocation carrying a :marker (a driver that adopts no running
+     process): by the marker its wrapper hands on — inside where `tag` is the marker, where its
+     environment names the lease (`env`), or where it descends from that process (`chain`),
+     carrying no tag but the one that process ran under (:tag): a process placed in another
+     Enclosure carries that one's tag;
+   - any other process: where `cg` is beneath that process's cgroup and this process descends from
+     it or its environment names the lease, or, with no cgroups, where its environment names it —
+     never where it carries a tag other than the one that process ran under.
+
+   A lease naming no container and awaiting none holds what its environment names it to, and
+   nothing else."
+  [lease cg chain tag env]
+  (let [{:keys [cgroup enclosure pid marker] ctag :tag :as c} (or (:container lease) (:awaits lease))
+        enclosure (some-> enclosure str)
+        named?    (and env (= env (:id lease)))
+        own-tag?  (or (nil? tag) (= tag ctag))
+        depth     (fn [] (first (keep-indexed (fn [i p] (when (= p pid) i)) chain)))]
     (cond
-      (and cg cgroup (or (= cg cgroup) (str/starts-with? cg (str cgroup "/"))))
-      [0 (- (count cgroup))]
+      (nil? c)   (when named? [0 0])
+      cgroup     (if cg
+                   (when (and (beneath? cg cgroup) (placed-tag? tag cg ctag)) [0 (- (count cgroup))])
+                   (when (and named? (nil? tag)) [0 0]))
+      enclosure  (cond
+                   (and cg (some #{enclosure} (str/split cg #"/")) (placed-tag? tag cg ctag))
+                   [0 (- (count enclosure))]
+                   (= tag enclosure)                              [0 0]
+                   (and (not cg) named? (nil? tag))               [0 0])
+      (and pid marker) (cond
+                         (= tag marker)       [0 0]
+                         (and named? own-tag?) [0 0]
+                         own-tag?             (when-let [d (depth)] [d 0]))
+      pid        (when own-tag?
+                   (if cg
+                     (let [pcg (*cgroup-of* pid)
+                           d   (depth)]
+                       (when (and pcg (beneath? cg pcg) (or named? d))
+                         [(if named? 0 d) (- (count pcg))]))
+                     (when named? [0 0]))))))
 
-      (and cg enclosure (some #{(str enclosure)} (str/split cg #"/")))
-      [0 (- (count (str enclosure)))]
-
-      dist [dist 0])))
+(defn- handle-ancestry
+  "This process and its ancestors, nearest first, as the JVM's process handles give them: what a
+   host with no cgroups reads descent from, with no process table to read."
+  []
+  (loop [^java.lang.ProcessHandle h (java.lang.ProcessHandle/current) seen []]
+    (let [p (.pid h)]
+      (if (or (zero? p) (some #{p} seen))
+        seen
+        (if-let [parent (.orElse (.parent h) nil)]
+          (recur parent (conj seen p))
+          (conj seen p))))))
 
 (defn- containing
-  "The id of the live lease, among `leases`, whose container holds this process — its cgroup or
-   Enclosure, or its container process or an Enclosure member, this process's own or an
-   ancestor's — the innermost where several do, the newest among equals; or nil. A start made from
-   inside an allocation is nested in it whether or not anything told it so."
+  "The id of the live lease, among `leases`, whose allocation holds this process (`containment`)
+   — the innermost where several do, the newest among equals; or nil. A start made from inside an
+   allocation is nested in it whether or not anything told it so, and one placed outside it is
+   not, whatever its environment or ancestry say."
   [leases]
-  (let [leases (filter :container leases)]
-    (when (seq leases)
-      (let [cg    (*own-cgroup*)
-            chain (if (some #(or (get-in % [:container :pid]) (seq (get-in % [::reading :members]))) leases)
-                    (ancestry (:processes (*read-host*)))
-                    [(self-pid)])]
-        (some->> leases
-                 (keep (fn [l] (when-let [c (containment l cg chain)] [c l])))
-                 (sort-by (fn [[c l]] [c (- (:arrival l 0))]))
-                 first second :id)))))
+  (when (seq leases)
+    (let [env   (*inherited-lease*)
+          cg    (*own-cgroup*)
+          tag   (*own-tag*)
+          chain (cond
+                  (and cg (some #(get-in % [:container :pid]) leases)) (ancestry (:processes (*read-host*)))
+                  (and (not cg) (some #(get-in % [:container :marker]) leases)) (handle-ancestry)
+                  :else [(self-pid)])]
+      (some->> leases
+               (keep (fn [l] (when-let [c (containment l cg chain tag env)] [c l])))
+               (sort-by (fn [[c l]] [c (- (:arrival l 0))]))
+               first second :id))))
 
 (defn- enclosing
   "The id of the live lease a start made here is nested in — a start made from inside a process
    a live lease holds or contains is nested in it, whichever thread holds it: the newest one this
    thread itself holds, its innermost, else the newest any thread of this process holds — so work
-   this process runs on another thread, which owns no scope of the lease's (`scope`), still draws
-   on it — else the one this process inherited through its environment, else the innermost whose
-   container — its cgroup or Enclosure, or a process it holds — this process runs in (`containing`)
-   — or nil. It follows that two bring-ups one process makes at once nest the later in the
+   this process runs on another thread, which the lease does not cover (`with-lease`), still
+   draws on it — else the innermost whose allocation holds this process (`containing`): the one
+   its environment names, where it was not placed outside it, or one whose cgroup or Enclosure it
+   runs in — or nil. It follows that two bring-ups one process makes at once nest the later in the
    earlier, as the process rule says."
   []
   (let [leases (filter #(= :admitted (:state %)) (read-records))
         ids    (set (map :id leases))
         me     (Thread/currentThread)
-        newest (fn [pred] (->> @held (keep (fn [[id {:keys [thread]}]] (when (pred thread) id))) (filter ids) sort last))
-        env    (*inherited-lease*)]
-    (or (newest #(= me %)) (newest any?) (when (and env (ids env)) env) (containing leases))))
+        newest (fn [pred] (->> @held (keep (fn [[id {:keys [thread]}]] (when (pred thread) id))) (filter ids) sort last))]
+    (or (newest #(= me %)) (newest any?) (containing leases))))
 
 (def ^:private entered
   "The id of the lease this process entered admission under as it started (`enter!`), or nil: the
@@ -1010,16 +1128,15 @@
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
   allocation
   "The id of the live allocation this process runs inside, or nil where it runs outside every one:
-   the one it entered as it started (`enter!`), else the one its environment names, else the
-   innermost whose container — its cgroup or Enclosure, or a process of this one's ancestry —
-   holds it (`containing`). A lease one of its threads merely holds makes no process inside it: a
+   the one it entered as it started (`enter!`), else the innermost whose allocation holds it
+   (`containing`) — on Linux its cgroup is inside the allocation's, elsewhere it carries the
+   allocation's marker; a process placed in an Enclosure of its own is inside none of its
+   starter's, whatever its environment or ancestry say. A lease one of its threads merely holds makes no process inside it: a
    light process, a long-running service among them, admits each start it makes on its own."
   []
   (let [leases (filter #(= :admitted (:state %)) (read-records))
-        ids    (set (map :id leases))
-        env    (*inherited-lease*)]
+        ids    (set (map :id leases))]
     (or (some-> @entered ids)
-        (when (and env (ids env)) env)
         (containing leases))))
 
 (defn- nested-claim
@@ -1036,7 +1153,8 @@
             inside (into #{(:holder lease)}
                          (concat (some-> (get-in lease [:container :pid]) vector)
                                  (get-in lease [::reading :members])))]
-        (when (or (some inside chain) (containment lease (*own-cgroup*) chain))
+        (when (or (some inside chain)
+                  (containment lease (*own-cgroup*) chain (*own-tag*) (*inherited-lease*)))
           id))
       id)))
 
@@ -1126,141 +1244,75 @@
                     (if (< 1 (count unmeasured)) "those conditions" "that condition"))))))
 
 ;; ---------------------------------------------------------------------------
-;; Admission scopes: no wait under a lock
+;; Leases a thread holds, and the locks no start waits under
 ;; ---------------------------------------------------------------------------
 
-(def ^:private ^:dynamic *scope*
-  "This thread's admission scope: nil outside one, else `{:leases {kind lease}}` — the leases the
-   scope holds, each covering the starts of its kind made in it. A start in a scope of a kind it
-   holds no lease of may not wait: it would wait under the scope's locks. `:free? true` marks the
-   leases an `admitted-start` made outside any scope took for itself: they cover their kind, and
-   a start of another kind there waits as it would outside, since no scope's locks are held.
-   `:owner` is the thread that opened it, and `:live` an atom true only while it runs: read it
-   through `scope`, never directly."
+(def ^:private ^:dynamic *covering*
+  "The leases this thread holds for the starts it makes: nil, else `{:owner thread :live atom
+   :leases {kind lease}}`, bound by `with-lease`. Read through `held-lease`, never directly: a
+   future, agent send or `bound-fn` conveys it with every other binding, but runs beside the
+   thread that took the lease or after it has been released — so a lease covers its owner thread
+   alone, and only while `:live` holds, true until `with-lease` returns."
   nil)
 
-(defn- scope
-  "This thread's admission scope, else nil. A scope is its owner thread's alone: a future, agent
-   send or `bound-fn` conveys `*scope*` with every other binding, but runs beside the scope's
-   thread and may run on after it has ended — its leases released while that work still starts,
-   its locks held by another thread. Work on any other thread is therefore in no scope: a lock it
-   takes opens a scope of its own first (`with-admission-scope`), and a start it makes takes a
-   lease it owns for the start's whole duration. Nor is a scope that has ended — a `bound-fn`
-   called back on its own thread afterwards."
-  []
-  (let [s *scope*]
-    (when (and s (identical? (:owner s) (Thread/currentThread)) @(:live s)) s)))
+(def ^:private ^:dynamic *locked*
+  "The thread inside `under-lock`, else nil: no start may wait for memory there."
+  nil)
 
-(defn- with-scope
-  "Call `f` with `s` as this thread's admission scope, owned by this thread and live only while
-   `f` runs."
-  [s f]
-  (let [live (atom true)]
-    (try (binding [*scope* (assoc s :owner (Thread/currentThread) :live live)] (f))
-         (finally (reset! live false)))))
-
-(defn- in-scope?
-  "Whether this thread is inside a live `with-admission-scope`, where no start may wait."
-  []
-  (let [s (scope)] (and (some? s) (not (:free? s)))))
-
-(defn- needs-lease!
-  "Signal the scope this start is made in that it needs a lease of `kind`. The scope is told
-   twice: by the throw, which unwinds the pass, and in its own record, which a handler between
-   them cannot swallow — a pass that ends without the throw reaching the scope is run again under
-   the lease all the same.
-
-   It is thrown as an `Error`, its request in the `ex-info` it carries as its cause, so a
-   `catch Exception` between the start and its scope — a step that logs a failure and goes on —
-   never catches it: the pass goes no further once it has asked. Only a `catch Throwable` sees
-   it, and must rethrow it (`needs-lease?`)."
+(defn- held-lease
+  "The lease of `kind` this thread holds (`with-lease`), else nil."
   [kind]
-  (some-> (:asked (scope)) (swap! #(or % kind)))
-  (let [msg (str "nido admission: a start of " (name kind) " needs its scope's lease")]
-    (throw (Error. msg (ex-info msg {::needs-lease kind})))))
+  (let [c *covering*]
+    (when (and c (identical? (:owner c) (Thread/currentThread)) @(:live c)) (get-in c [:leases kind]))))
 
-(defn- needed-kind
-  "The kind a scope's signal in `e` asks a lease of, or nil when `e` carries none."
-  [e]
-  (some #(::needs-lease (ex-data %)) (take-while some? (iterate ex-cause e))))
+(defn- locked?
+  "Whether this thread is inside `under-lock`."
+  []
+  (identical? *locked* (Thread/currentThread)))
 
-(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
-  needs-lease?
-  "Whether `e` is a scope's signal that a start inside it needs a lease — which a catch between
-   the scope and the start must rethrow, never keep or swallow, so the scope can take it."
-  [e]
-  (some? (needed-kind e)))
+(defn ^{:malli/schema [:=> [:cat fn?] :any]}
+  under-lock
+  "Run `f`, which holds a lock, so that no start in it waits for memory: one its thread holds no
+   lease of, and that its process's allocation does not cover, is refused there, naming why,
+   instead of waiting with the lock held. A verb takes the lease before the lock (`with-lease`), or
+   enters admission as its process starts (`enter!`)."
+  [f]
+  (binding [*locked* (Thread/currentThread)] (f)))
+
+(defn- refuse-under-lock!
+  [kind]
+  (throw (ex-info (str "nido admission: a start of " (name kind) " would wait for memory holding a "
+                       "lock — its lease is taken before the lock, or its verb enters admission as it starts")
+                  {:reason :uncovered-under-lock :kind kind})))
 
 (declare admit! admit* release!)
 
-(defn ^{:malli/schema [:=> [:cat :keyword :map fn?] :any]}
-  with-admission-scope
-  "Run `f` — a verb that takes locks and may start something under them — so that no start in it
-   ever waits for memory holding those locks. Taken before the first lock. A start in `f` of a kind
-   the scope holds no lease of (`admit!`, `admitted-start`, `wrap-command`) throws instead of
-   waiting, unwinding `f` and every lock it took; the scope then waits for a lease of that kind
-   here, holding nothing, and runs `f` again — `f` reads its state anew, under its locks — and
-   every start of a kind it holds is covered by that kind's lease. Inside a scope already open, or
-   inside an allocation — a verb that entered admission as it started (`enter!`) — `f` just runs.
-   A verb that starts nothing never takes a lease.
-
-   `kind` is the scope's own kind. `:with`, a set of kinds, is admitted alongside it — nested in
-   it — whenever the scope takes its own, so a verb that starts those too never unwinds after
-   starting `kind`'s.
-   `:lease-first? true` takes them all before `f` first runs: for a verb that stops or alters
-   something before its start, which a run of `f` unwound after that would leave done."
-  [kind {:keys [lease-first? with] :as opts} f]
-  ;; Inside an allocation — a verb that entered admission as it started — nothing waits: what runs
-  ;; here runs on that allocation [nested-work-runs-on-its-allocation].
-  (if (or (in-scope?) (allocation))
-    (f)
-    (let [;; Inside an admitted start of its own: what it holds covers its kind here too.
-          outer  (:leases (scope))
-          leases (atom {})
-          held?  #(or (contains? outer %) (contains? @leases %))
-          take!  (fn [k]
-                   (when-not (held? k)
-                     (swap! leases assoc k (admit! k opts))))
-          own!   (fn []
-                   (take! kind)
-                   (doseq [k (sort with)] (take! k)))]
-      (try
-        (when lease-first? (own!))
-        (loop []
-          (let [asked (atom nil)
-                r     (try {:value (with-scope {:leases (merge outer @leases) :asked asked} f)}
-                           (catch Throwable e
-                             (let [k (or (needed-kind e) @asked)]
-                               (if (and k (not (held? k))) {:retry k} (throw e)))))
-                ;; A signal a handler in `f` swallowed still asked: the pass ran without a start
-                ;; it needed, so it is run again under the lease.
-                r     (if-let [k (and (not (:retry r)) @asked)]
-                        (if (held? k) r {:retry k})
-                        r)]
-            (if-let [k (:retry r)]
-              (do (if (or (= k kind) (contains? with k)) (own!) (take! k))
-                  (recur))
-              (:value r))))
-        (finally
-          ;; Every lease ends, even past one whose release throws; the first such throw is raised.
-          (end-all! (map (fn [lease] #(release! lease)) (vals @leases))))))))
+(defn ^{:malli/schema [:=> [:cat :keyword] :boolean]}
+  covered?
+  "Whether a start of `kind` made here runs on what is already admitted: the allocation this
+   process runs inside (`allocation`) — a verb that entered admission as it started — or a lease
+   of `kind` this thread holds (`with-lease`)."
+  [kind]
+  (boolean (or (held-lease kind) (allocation))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword :map fn?] :any]}
-  admitted-start
-  "Run `f`, a start of `kind`, admitted: covered by the lease of that kind the scope it is made in
-   holds, or by the allocation this process runs inside (`allocation`), else under a lease of its
-   own, waited for here and held while `f` runs — and inside a scope that holds none of `kind`,
-   not waited for at all (`with-admission-scope`)."
+  with-lease
+  "Run `f`, which starts something of `kind`, admitted: at once when that start is covered
+   (`covered?`) — what runs inside an allocation runs on it [nested-work-runs-on-its-allocation] —
+   else under a lease of `kind` waited for here and held, by this thread, while `f` runs, released
+   however it ends. Taken before any lock `f` takes: inside `under-lock` an uncovered start is
+   refused rather than waited for. Every start `f` makes of `kind` runs on the lease; one of another
+   kind is admitted on its own. `opts` are `admit!`'s."
   [kind opts f]
-  (cond
-    (get-in (scope) [:leases kind]) (f)
-    (in-scope?)                     (needs-lease! kind)
-    ;; Inside an allocation, the start runs on it [nested-work-runs-on-its-allocation].
-    (allocation)                    (f)
-    :else
-    (let [lease (admit! kind opts)]
-      (try (with-scope (-> (or (scope) {:free? true}) (assoc-in [:leases kind] lease)) f)
-           (finally (release! lease))))))
+  (if (covered? kind)
+    (f)
+    (do (when (locked?) (refuse-under-lock! kind))
+        (let [lease (admit! kind opts)
+              outer (when-let [c *covering*]
+                      (when (and (identical? (:owner c) (Thread/currentThread)) @(:live c)) (:leases c)))
+              live  (atom true)]
+          (try (binding [*covering* {:owner (Thread/currentThread) :live live :leases (assoc outer kind lease)}] (f))
+               (finally (reset! live false) (release! lease)))))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword [:map [:class {:optional true} [:enum :person :unit :background]] [:cpu {:optional true} :int]
                                          [:cap-bytes {:optional true} :int]
@@ -1277,8 +1329,8 @@
    never held on CPU. `:on-wait`, called once with the reason a start is first
    held, lets a caller say what it is waiting for rather than appear to hang."
   [kind opts]
-  ;; Inside a scope, a wait would be under the scope's locks: the scope takes its leases itself.
-  (when (in-scope?) (needs-lease! kind))
+  ;; Under a lock, a wait would hold it: the lease is taken before the lock (`with-lease`).
+  (when (locked?) (refuse-under-lock! kind))
   (admit* kind opts true))
 
 (defn ^{:malli/schema [:=> [:cat :keyword [:map [:class {:optional true} [:enum :person :unit :background]] [:cpu {:optional true} :int]
@@ -1302,22 +1354,204 @@
   [kind opts]
   (admit* kind opts false))
 
+(defn- operator-owner
+  "The Owner of this process's clutch's operator, as its composition root gives it
+   (`launch/*operator*`), or nil where it binds none or cannot make it: what the bounded calls a
+   verb makes are confirmed durable under."
+  []
+  (try (some-> launch/*operator* (#(%)) :owner) (catch Throwable _ nil)))
+
+(defn- cap-properties
+  "The unit properties that bound the allocation `enc` — its class's memory cap with no swap, and
+   its task cap — as `systemctl set-property` takes them: the cap its helpers run under
+   [nested-work-runs-on-its-allocation]."
+  [{:keys [caps]}]
+  (cond-> ["MemorySwapMax=0"]
+    (:memory caps) (conj (str "MemoryMax=" (:memory caps)))
+    (:tasks caps)  (conj (str "TasksMax=" (:tasks caps)))))
+
+(def ^:private cap-watch-ms
+  "How often a watchdog-enforced allocation's members are sampled against its memory cap."
+  5000)
+
+(defn- ^:dynamic *read-tagged-processes*
+  "Every process `ps` lists, as `[{:pid :ppid :rss-bytes :tag}]` — :tag the Enclosure id its
+   environment carries (`NIDO_ENCLOSURE`), nil where it shows none (an Apple binary hides its
+   environment) — or nil where ps did not answer."
+  []
+  (try
+    (let [mac? (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
+          {:keys [exit out]} (if mac?
+                               (launch/sh! {:timeout-ms 15000} "/bin/ps" "-axwwE" "-o" "pid=,ppid=,rss=,command=")
+                               (launch/sh! {:timeout-ms 15000} "ps" "axwwe" "-o" "pid=,ppid=,rss=,command="))]
+      (when (zero? exit)
+        (vec (keep (fn [line]
+                     (when-let [[_ pid ppid rss rest] (re-matches #"\s*(\d+)\s+(\d+)\s+(\d+)\s(.*)" line)]
+                       {:pid (parse-long pid) :ppid (parse-long ppid) :rss-bytes (* 1024 (parse-long rss))
+                        :tag (second (re-find #"(?:^|\s)NIDO_ENCLOSURE=(\S+)" rest))}))
+                   (str/split-lines out)))))
+    (catch Exception _ nil)))
+
+(defn- allocation-tree
+  "The processes of `procs` in the allocation whose container is process `root` and whose marker is
+   `marker`: `root`, every process carrying `marker` wherever it now runs — a helper that
+   daemonized and was reparented away from `root` keeps the marker, and is inside the allocation
+   still (`containment`) — and every descendant of those carrying no Enclosure tag or one of `tags`
+   (the allocation's marker, the one its container ran under), stopping at one carrying another's,
+   with all under it — a Job or a Session's service started from inside it runs in its own
+   [nested-work-runs-on-its-allocation]."
+  [procs root tags marker]
+  (let [kids  (group-by :ppid procs)
+        mine? #(or (nil? (:tag %)) (contains? tags (:tag %)))
+        roots (vec (distinct (concat (filter #(= root (:pid %)) procs)
+                                     (when marker (filter #(= marker (:tag %)) procs)))))]
+    (if (some #(= root (:pid %)) roots)
+      (loop [found roots seen (set (map :pid roots)) frontier (mapv :pid roots)]
+        (if-let [p (peek frontier)]
+          (let [new (->> (get kids p) (filter mine?) (remove #(seen (:pid %))))]
+            (recur (into found new) (into seen (map :pid new)) (into (pop frontier) (map :pid new))))
+          found))
+      [])))
+
+(defn- ^:dynamic *end-pids!*
+  "SIGTERM `pids`, and SIGKILL those still live three seconds later."
+  [pids]
+  (when (seq pids)
+    (apply launch/sh! {:timeout-ms 15000} "kill" "-TERM" (map str pids))
+    (Thread/sleep 3000)
+    (when-let [live (seq (filter #(process-alive? % nil) pids))]
+      (apply launch/sh! {:timeout-ms 15000} "kill" "-KILL" (map str live)))))
+
+(defn- watch-cap!
+  "Where Enclosure `enc`'s driver enforces caps by watchdog — it adopts no running process, so the
+   allocation is process `root`, its tree and every process carrying its marker `id`, reparented or
+   not (`allocation-tree`), whatever started each helper and however it was tagged — sample that
+   tree's memory every `cap-watch-ms`, for as long as this process lives, and end its helpers once the allocation uses more than its cap: the helpers this
+   process starts run under its allocation's cap [nested-work-runs-on-its-allocation]. A sample that
+   cannot be read ends nothing."
+  [{:keys [id caps capabilities]} root tags]
+  (when (and (= :watchdog (:enforcement capabilities)) (pos-int? (:memory caps)))
+    (doto (Thread. ^Runnable
+                   (fn []
+                     (loop []
+                       (Thread/sleep (long cap-watch-ms))
+                       (try
+                         (when-let [procs (*read-tagged-processes*)]
+                           (let [tree (allocation-tree procs root tags id)
+                                 v    (reduce + 0 (keep :rss-bytes tree))]
+                             (when (> v (:memory caps))
+                               (binding [*out* *err*]
+                                 (println (str "nido admission: this allocation uses " v
+                                               " bytes, past its cap of " (:memory caps) " — ending its helpers"))
+                                 (flush))
+                               (*end-pids!* (vec (remove #{root} (map :pid tree)))))))
+                         (catch InterruptedException e (throw e))
+                         (catch Throwable _ nil))
+                       (recur)))
+                   (str "nido-allocation-cap-" id))
+      (.setDaemon true)
+      (.start))))
+
 (defn- ^:dynamic *own-allocation!*
   "Make this running process an allocation of its own, before it waits, and answer the container
-   its description names: where the host places (systemd --user), a new :job Enclosure for
-   `owner`, into which this process is moved — the allocation's cgroup, this process its first —
-   so every process it starts is inside it; on a host that places nothing (macOS), this process
-   itself, as `{:pid :start}`. Throws, naming why, where the move fails."
+   its description names: where the host places (systemd --user), a new :job Enclosure — this
+   clutch's operator's, else `owner`'s — into which this process is moved, the allocation's cgroup
+   capped at its class's memory cap, this process its first; and every bounded call it makes from
+   then on is placed in that Enclosure (`launch/*enclosure*`), so every process it starts runs
+   inside the allocation, under its cap, never in an Enclosure beside it; on a host that places
+   nothing (macOS), this process itself, as `{:pid :start :marker}`, its bounded calls placed in
+   that Enclosure all the same, and its whole process tree — however each helper was started —
+   held to its cap by a watchdog (`watch-cap!`). Throws, naming why, where the move or
+   the cap fails."
   [owner]
-  (let [enc (enclosure/make owner :job {})]
+  (let [op  (operator-owner)
+        enc (enclosure/make (or op owner) :job {})]
     (if (= :systemd (:driver enc))
       (let [{:keys [adopted failed]} (enclosure/adopt! launch/call! enc [(self-pid)])]
-        (if (seq adopted)
-          {:enclosure (:id enc)}
+        (when-not (seq adopted)
           (throw (ex-info (str "could not move this process into an allocation of its own: "
                                (or (:why (first failed)) "the manager did not move it"))
-                          {:reason :not-placed :failed failed}))))
-      {:pid (self-pid) :start (process-start (self-pid))})))
+                          {:reason :not-placed :failed failed})))
+        (let [{:keys [exit err] :as r} (launch/call! (into ["systemctl" "--user" "set-property" "--runtime" (:id enc)]
+                                                           (cap-properties enc))
+                                                     {:timeout-ms 30000})]
+          (when-not (= 0 exit)
+            (throw (ex-info (str "could not cap this process's allocation " (:id enc) ": "
+                                 (or (not-empty (some-> err str/trim)) (:message r) "systemctl refused"))
+                            {:reason :not-capped :enclosure (:id enc)}))))
+        ;; Its bounded calls are wrapped into the allocation's own slice, beneath its cap, by an
+        ;; Owner the recorder confirms — never into the operator Enclosure the root bound.
+        (when op
+          (alter-var-root #'launch/*enclosure* (constantly enc))
+          (alter-var-root #'launch/inherited-enclosure (constantly (constantly nil))))
+        ;; The Enclosure this process was started inside: what its helpers started any other way
+        ;; carry, so they are told from one started in another (`placed-tag?`).
+        (cond-> {:enclosure (:id enc)} (*own-tag*) (assoc :tag (*own-tag*))))
+      ;; A driver that adopts no running process (macOS's): this process is the allocation's
+      ;; container, and the Enclosure holds what it starts — every bounded call is placed in it,
+      ;; tagged, and a watchdog ends its members past the allocation's cap, as the launcher's
+      ;; watchdog ends a Job's.
+      ;; Its helpers are this process's tree: those its bounded calls start carry the
+      ;; allocation's marker — or, where this process was itself started inside an Enclosure, whose
+      ;; tag its bounded calls keep, that one — and one it starts any other way carries what it
+      ;; carries; each is inside it (`containment`), and the watchdog holds the tree to its cap.
+      (let [ran-under (*own-tag*)]
+        ;; Every bounded call it makes from here on is placed in the allocation's Enclosure,
+        ;; carrying its marker, never the tag this process inherited: the launcher places a process
+        ;; started inside an Enclosure in that one, so a helper of a verb that was itself started in
+        ;; one (a background boot) would carry the older tag, and once it daemonized and was
+        ;; reparented away nothing would read it as this allocation's — not `containment`, not the
+        ;; watchdog's `allocation-tree` — and it would run past the cap
+        ;; [nested-work-runs-on-its-allocation]. Placed through the bound Enclosure, not the
+        ;; inherited tag, so each call still waits on the recorder's answer that its Owner is
+        ;; durable [owned-before-it-exists]. A process whose root binds no operator port (a
+        ;; wrapper run as `bb -m tasks.nido-admission`) has no Owner the recorder could confirm, so
+        ;; its calls carry the marker as the Enclosure they were started inside, as a helper placed
+        ;; inside an allocation carries its marker (`place-inside!`) — never the inherited tag.
+        (if op
+          (do (alter-var-root #'launch/*enclosure* (constantly enc))
+              (alter-var-root #'launch/inherited-enclosure (constantly (constantly nil))))
+          (alter-var-root #'launch/inherited-enclosure (constantly (constantly (:id enc)))))
+        (watch-cap! enc (self-pid) (cond-> #{(:id enc)} ran-under (conj ran-under)))
+        (cond-> {:pid (self-pid) :start (process-start (self-pid)) :marker (:id enc)}
+          ran-under (assoc :tag ran-under))))))
+
+(defn ^{:malli/schema [:=> [:cat [:map [:kind :keyword] [:id :string]]] :any]}
+  wrapper-container!
+  "The container a wrapper (`nido:admission:run`) that runs inside no allocation admits its start
+   in, made before it waits: `:self` where it was placed in a Job's allocation cgroup no live start
+   names yet (`own-container`) — that cgroup is a `:job` Enclosure's, already under its cap — else
+   an allocation of its own for `owner` (`*own-allocation!*`), capped at its class's memory cap, or
+   held to it by a watchdog where the driver adopts no running process. Never a bare process with
+   no cap: every helper started inside the allocation runs on it and under its cap, admitted no
+   more [nested-work-runs-on-its-allocation]. Throws, naming why, where the allocation cannot be
+   made."
+  [owner]
+  (if (:cgroup (own-container (read-records)))
+    :self
+    (*own-allocation!* owner)))
+
+(defn- place-inside!
+  "Where this process runs inside the allocation `id` but was handed no Enclosure tag (a helper
+   started with a cleared environment, found inside by its cgroup or ancestry), its bounded calls
+   are placed in that allocation's Enclosure — the one its container names, or the marker it
+   hands on — never in the operator Enclosure its composition root bound, which lies outside the
+   allocation and its cap [nested-work-runs-on-its-allocation]. A process handed a tag keeps it.
+   An allocation whose container is a bare cgroup is held by the cgroup itself: what this process
+   starts unwrapped stays in it, so its calls run unwrapped, carrying the tag its starter ran under,
+   else the Enclosure its cgroup path names (the `nido-jobs-` slice its driver placed it in) — a
+   tag `containment` reads as placed there."
+  [id]
+  (when-not (or (= id @entered) (#'launch/inherited-enclosure))
+    (when-let [c (some #(when (= id (:id %)) (or (:container %) (:awaits %))) (read-records))]
+      (when-let [enc (or (some-> (:enclosure c) str)
+                         (:marker c)
+                         (when (string? (:cgroup c))
+                           (or (:tag c)
+                               (last (filter #(re-matches #"nido-jobs-.+\.slice" %)
+                                             (str/split (:cgroup c) #"/")))
+                               (last (remove str/blank? (str/split (:cgroup c) #"/"))))))]
+        (alter-var-root #'launch/inherited-enclosure (constantly (constantly enc)))))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword [:map [:owner [:map [:kind :keyword] [:id :string]]]
                                          [:class {:optional true} [:enum :person :unit :background]]
@@ -1338,8 +1572,8 @@
    allocation, or its description could not be written or the gate's lock taken — and leaves
    nothing behind [one-description-parse]."
   [kind {:keys [owner class cap-bytes on-wait]}]
-  (if (allocation)
-    :inside
+  (if-let [id (allocation)]
+    (do (place-inside! id) :inside)
     (let [why       (fn [what ^Throwable t]
                       (ex-info (str "nido admission: could not enter as " (name kind) ": " what
                                     (some->> (ex-message t) (str " — ")))
@@ -1554,8 +1788,10 @@
   wrap-command
   "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the
    command's life — what a caller prefixes a launch with, so the wait happens inside the launched
-   process. Inside an admission scope holding a lease of `kind`, the command waits for nothing: it
-   runs under that lease, which the scope took before its locks (`with-admission-scope`). A start made from inside a lease this thread holds, or that this process was started
+   process. Inside an allocation — a verb that entered admission as it started — it waits for
+   nothing: it runs on that allocation [nested-work-runs-on-its-allocation]. Under a lock
+   (`under-lock`) it is refused outside one, since its caller would wait for it holding the lock.
+   A start made from inside a lease this thread holds, or that this process was started
    under, is nested in it — unless `:nest? false`, for an argv that is run somewhere else, as a
    command typed into a person's terminal is, and so is inside no lease of this one's. `:class` is
    the admission class it waits in [order-is-class-then-arrival] — a launcher that knows a person
@@ -1572,20 +1808,15 @@
      (when-not (and (int? end-grace-ms) (<= 0 end-grace-ms wrapper-end-grace-ms))
        (throw (ex-info (str "an end grace is 0 to " wrapper-end-grace-ms "ms, not " (pr-str end-grace-ms))
                        {:end-grace-ms end-grace-ms}))))
-   (let [held (when nest? (get-in (scope) [:leases kind]))
-         dir  (nido-dir)]
-     ;; The command waits in its own process, but its caller waits for it: inside a scope, that
-     ;; wait would be under the scope's locks — so the scope takes the lease, and the command
-     ;; runs under it.
-     (when (and nest? (in-scope?) (not held))
-       (needs-lease! kind))
-     (let [nested (when (and nest? (not held)) (enclosing))]
-       (into [(bb-binary) "--classpath" (str dir "/src:" dir "/resources") "-m" "tasks.nido-admission"
-              "run" ":kind" (pr-str kind) ":class" (pr-str (if (class-rank class) class (own-class)))]
-             (concat (when held [":held" (pr-str (:id held))])
-                     (when nested [":nested-in" (pr-str nested)])
-                     (when (some? end-grace-ms) [":end-grace-ms" (str end-grace-ms)])
-                     ["--"] argv))))))
+   (when (and nest? (locked?) (not (allocation)))
+     (refuse-under-lock! kind))
+   (let [dir    (nido-dir)
+         nested (when nest? (enclosing))]
+     (into [(bb-binary) "--classpath" (str dir "/src:" dir "/resources") "-m" "tasks.nido-admission"
+            "run" ":kind" (pr-str kind) ":class" (pr-str (if (class-rank class) class (own-class)))]
+           (concat (when nested [":nested-in" (pr-str nested)])
+                   (when (some? end-grace-ms) [":end-grace-ms" (str end-grace-ms)])
+                   ["--"] argv)))))
 
 (defn ^{:malli/schema [:=> [:cat] :GateStatus]}
   status

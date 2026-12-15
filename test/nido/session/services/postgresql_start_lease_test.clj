@@ -49,22 +49,22 @@
     (is (= [[:admit :session-start] [:pg_ctl] [:release]]
            (run-with (constantly {:id "l"})
                      (fn [d e]
-                       (admission/admitted-start
+                       (admission/with-lease
                         :session-start {}
-                        #(binding [pg/*start-leased?* true]
-                           (pg/with-start-admission d (fn [] (start! d e)))))))))))
+                        #(pg/with-start-admission d (fn [] (start! d e))))))))))
 
-(deftest a-postmaster-started-after-its-session-start-ended-takes-a-lease-of-its-own
+(deftest a-postmaster-started-after-its-session-start-ended-never-runs-on-its-released-lease
   ;; A future conveys the start's bindings past its end: there its lease is released, and a
-  ;; postmaster started there is admitted on its own, never as if that lease still held.
-  (is (= [[:admit :session-start] [:release] [:admit :session-start] [:pg_ctl] [:release]]
-         (run-with (constantly {:id "l"})
-                   (fn [d e]
-                     (let [later (admission/admitted-start
-                                  :session-start {}
-                                  #(binding [pg/*start-leased?* true]
-                                     (bound-fn [] (start! d e))))]
-                       (later)))))))
+  ;; postmaster started there is refused as unadmitted — never run as if that lease still held.
+  (let [ev (run-with (constantly {:id "l"})
+                     (fn [d e]
+                       (let [later (admission/with-lease
+                                    :session-start {}
+                                    #(bound-fn [] (start! d e)))]
+                         (later))))]
+    (is (= [[:admit :session-start] [:release]] (butlast ev)))
+    (is (= :threw (first (last ev))))
+    (is (not-any? #{[:pg_ctl]} ev))))
 
 (deftest the-shared-cluster-is-admitted-before-its-lock-is-taken
   ;; A session start holds its lease, then takes this lock: a standalone start that waited for
@@ -79,9 +79,9 @@
                          (shared/ensure-up! "p" nil))))]
     (is (= [[:admit :session-start] [:lock] [:release]] ev))))
 
-(deftest a-cluster-found-stopped-under-the-lock-is-admitted-holding-nothing
-  ;; Probed running before its lock, stopped by the time the lock is held: the start is unwound,
-  ;; admitted holding no lock, and run again — never refused as unadmitted.
+(deftest a-cluster-found-stopped-under-the-lock-is-refused-never-waited-for
+  ;; Probed running before its lock, stopped by the time the lock is held: the start is refused,
+  ;; naming why, rather than waited for holding the lock — nothing is unwound and run again.
   (let [probes (atom 0)
         ev     (run-with (constantly {:id "l"})
                          (fn [d events]
@@ -93,4 +93,5 @@
                                 (swap! events conj [:lock])
                                 (try (start! d events)
                                      (finally (swap! events conj [:unlock]))))))))]
-    (is (= [[:lock] [:unlock] [:admit :session-start] [:lock] [:pg_ctl] [:unlock] [:release]] ev))))
+    (is (= [[:lock] [:unlock]] (butlast ev)))
+    (is (= :threw (first (last ev))) "refused: not admitted")))
