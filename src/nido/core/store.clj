@@ -16,11 +16,20 @@
    runs (the state of `d/sources-stream`, which the log holds nothing of), each unit's failed
    provision attempts (`attempt`), and every refusal, by command key, so a refused key repeated is
    answered as it was. A lease is written once the commit that takes or ends its claim is in the
-   log; one a crash left unwritten is made again from the claim when the store opens.
+   log; one a crash left unwritten is made again from the claim when the store opens. A committed
+   command's key is found by the log's own index on it (`mlog/position-of`), never held here.
+
+   AccountingRows are control's too, as a function of the log: control holds them through the
+   position its `accounted` row names, and each commit writes its transaction's rows and moves that
+   position in one control transaction, once the log holds it. What control does not hold yet —
+   a crash between the two writes, a write control refused, an older release that wrote none —
+   is kept :pending, written by the next commit or when the store opens, and laid over control's
+   rows when read; a reader writes nothing and reads it pending. Rows are amended only past the
+   position, so a replay never counts an amendment twice.
 
    What a reader asks beyond a state is read from the facts: an entry's content and a record's
-   body from the blobs their rows name, AccountingRows as each transaction's end folds them by
-   `step`'s own rule (`fold/finish`). Paths are read under the home the store lies in: a `:path`
+   body from the blobs their rows name, AccountingRows from control as each transaction's end
+   folds them by `step`'s own rule (`fold/finish`). Paths are read under the home the store lies in: a `:path`
    attribute through the vocabulary's resolver, a path inside a value through
    `clutch/resolve-home-refs`; written, a value names its home's files home-relatively
    (`clutch/home-refs`) and a `:path` keeps them relative.
@@ -107,6 +116,11 @@
    ;; each unit's provision attempts at its session's want since that want last held: how many
    ;; failed, when the next may be made, and why the last failed — one row per unit
    "CREATE TABLE IF NOT EXISTS attempts(ws TEXT NOT NULL, unit TEXT NOT NULL, want TEXT NOT NULL, n INTEGER NOT NULL, next_at INTEGER NOT NULL, reason TEXT, PRIMARY KEY (ws, unit))"
+   ;; the AccountingRows the log's transactions fold to (`fold/finish`), through the position
+   ;; `accounted` names: a function of the log through it, derived, never a truth of their own
+   "CREATE TABLE IF NOT EXISTS accounting(ws TEXT NOT NULL, ref TEXT NOT NULL, type TEXT, ended_at INTEGER NOT NULL, row TEXT NOT NULL, PRIMARY KEY (ws, ref))"
+   "CREATE INDEX IF NOT EXISTS accounting_ended ON accounting(ended_at)"
+   "CREATE TABLE IF NOT EXISTS accounted(id INTEGER PRIMARY KEY CHECK (id = 1), through INTEGER NOT NULL)"
 ])
 
 (defn- control-conn
@@ -121,6 +135,13 @@
               (doseq [s control-schema] (jdbc/execute! c [s]))))
         c))))
 
+(defn- control-reads
+  "A connection reading `dir`'s control store and writing nothing: the one AccountingRows are read
+   on, beside the writer's."
+  ^Connection [^java.io.File dir]
+  (doto (jdbc/get-connection {:dbtype "sqlite" :dbname (str (io/file dir "control.db"))})
+    (jdbc/execute! ["PRAGMA query_only=1"])))
+
 (defn- overlays
   "What the overlay table a release before leases kept holds, by stream — read once, to carry its
    leases and sources into their tables; one written ahead of a log transaction `applied?` (a
@@ -132,16 +153,22 @@
                        (when-let [ov (some-> ov edn/read-string not-empty)] [ws ov]))))
           (jdbc/execute! c ["SELECT ws, data, prev, cmd FROM overlay"] {:builder-fn rs/as-unqualified-lower-maps}))))
 
+(defn- has-table?
+  "Whether control's connection `c` holds table `t` — a reader opens a control store an older
+   release wrote as it stands."
+  [^Connection c t]
+  (and c (some? (jdbc/execute-one! c ["SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?" t]))))
+
 (defn- kept-control
   "Leases and running sources as control keeps them over replayed `db`: a lease for every held
    claim — the one kept when it is that claim's, else the old overlay's, else the one it was taken
    with — and none for a claim not held; the sources kept, else the old overlay's."
-  [^Connection c db]
-  (let [has? (fn [t] (and c (some? (jdbc/execute-one! c ["SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?" t]))))
+  [^Connection c db log]
+  (let [has? (partial has-table? c)
         ;; a reader opens a control store a release before leases wrote, as it stands
         rows (when (has? "leases") (into {} (map (fn [{:keys [ws loop until]}] [ws {:loop loop :until until}]))
                            (jdbc/execute! c ["SELECT ws, loop, until FROM leases"] {:builder-fn rs/as-unqualified-lower-maps})))
-        ovs (overlays c #(contains? (:cmds db) %))
+        ovs (overlays c #(some? (mlog/position-of log :tx-meta [%])))
         leases (into {} (for [[ws st] (:states db)
                               :let [claim (:review-claim st)]
                               ;; a claim naming no loop is one no holder can renew or release
@@ -172,23 +199,32 @@
                                                          (throw (ex-info "a blob the log names is not held" {:digest dig}))))
                               rehome)))
 
-(defn- account
-  "AccountingRows `acct` with event `e` of stream `ws`'s transaction `tx` applied, as the old store
-   kept them: a Job's row under its id, a Session's down under its transaction, an operator day
-   under its day, a :job-metered amending its Job's row; the first row under a ref stands."
-  [acct ws tx e]
-  (if (= :job-metered (:event e))
-    (if (contains? acct [ws (:job e)]) (update-in acct [[ws (:job e)] :row] job/metered-row e) acct)
-    (if-let [ref (case (:event e)
+(def ^:private accounting-kinds
+  "The events an AccountingRow is folded from, or amended by."
+  #{:job-accounted :session-accounted :operator-day-accounted :job-metered})
+
+(defn- row-of
+  "The AccountingRow event `e` of stream `ws`'s transaction `tx` folds to — a Job's under its id, a
+   Session's down under its transaction, an operator day under its day — or nil for one that folds
+   none (a :job-metered amends one)."
+  [ws tx e]
+  (when-let [ref (case (:event e)
                    :job-accounted          (:job e)
                    :session-accounted      (str "down/" tx)
                    :operator-day-accounted (str "day/" (:day e))
                    nil)]
-      (if (contains? acct [ws ref])
-        acct
-        (assoc acct [ws ref] {:ws ws :ref ref :type (name (get-in e [:row :type]))
-                              :ended-at (or (:at e) (:ended-at e) 0) :row (:row e)}))
-      acct)))
+    {:ws ws :ref ref :type (name (get-in e [:row :type]))
+     :ended-at (or (:at e) (:ended-at e) 0) :row (:row e)}))
+
+(defn- account
+  "AccountingRows `acct`, by [ws ref], with event `e` of stream `ws`'s transaction `tx` applied:
+   its row added (`row-of`), or a :job-metered amending its Job's row; the first row under a ref
+   stands."
+  [acct ws tx e]
+  (if (= :job-metered (:event e))
+    (if (contains? acct [ws (:job e)]) (update-in acct [[ws (:job e)] :row] job/metered-row e) acct)
+    (let [r (row-of ws tx e)]
+      (if (or (nil? r) (contains? acct [ws (:ref r)])) acct (assoc acct [ws (:ref r)] r)))))
 
 (defn- kept-accounting
   "The AccountingRows the old store kept, as the migration wrote them beside the log
@@ -221,23 +257,80 @@
                                                   [(:seq row) (:content row)]))
         (update-in [:records ws] (fnil into (sorted-map)) (for [{:keys [rel row]} rows :when (= :record rel)]
                                                             [(:seq row) {:kind (:kind row) :body (:body row)}]))
-        (update :accounting #(reduce (fn [a e] (account a ws tx e)) % (concat events accounted)))
+        ;; what control does not hold yet: every transaction past the position it holds through
+        (cond-> (and (> tx (:through db 0)) (some (comp accounting-kinds :event) (concat events accounted)))
+          (update :pending assoc tx (into [] (comp (filter (comp accounting-kinds :event)) (map (fn [e] [ws e])))
+                                          (concat events accounted))))
         (update-in [:wants ws] merge (into {} (for [{:keys [rel row]} rows :when (= :session-outcome rel)]
                                                 [(:unit row) (:want row)])))
-        (cond-> meta (assoc-in [:cmds (:cmd meta)] {:tx tx :ws ws}))
         (cond-> (:src-pos meta) (update :src-pos max (:src-pos meta)))
         (assoc-in [:stamps ws] tx)
         (assoc :last tx))))
 
 (defn- replay
-  "Every transaction of the log folded, from the AccountingRows `kept` — what the old store kept,
-   which later transactions may amend."
-  [store kept]
+  "Every transaction of the log folded; the AccountingRows of those past `through`, the position
+   control holds them through, kept as :pending."
+  [store through]
   (binding [fold/*fetch* (fetcher store)]
     (reduce (fn [db {:keys [pos changes]}] (fold-tx db store pos changes))
-            {:accs {} :states {} :entries {} :records {} :accounting (or kept {}) :cmds {} :wants {}
-             :last 0 :src-pos 0}
+            {:accs {} :states {} :entries {} :records {} :wants {} :through through
+             :pending (sorted-map) :last 0 :src-pos 0}
             (mlog/read-from (:log store) 0))))
+
+;; ── AccountingRows, control's ───────────────────────────────────────────────
+
+(declare in-control!)
+
+(defn- accounted-through
+  "The log position control holds the AccountingRows through, or nil when it holds none yet —
+   a control store no release that keeps them wrote, or none at all."
+  [^Connection c]
+  (when (has-table? c "accounted")
+    (:through (jdbc/execute-one! c ["SELECT through FROM accounted WHERE id = 1"]
+                                 {:builder-fn rs/as-unqualified-lower-maps}))))
+
+(defn- written [home v] (binding [*print-length* nil *print-level* nil] (pr-str (clutch/home-refs home v))))
+
+(defn- insert-row! [c home {:keys [ws ref type ended-at row]}]
+  (jdbc/execute! c ["INSERT OR IGNORE INTO accounting(ws, ref, type, ended_at, row) VALUES (?,?,?,?,?)"
+                    ws ref type ended-at (written home row)]))
+
+(defn- carry-kept!
+  "Hold in control, once, the AccountingRows the migration kept beside the log (`kept`, by
+   [ws ref]), through no position yet: control is about to catch up over the whole log."
+  [^Connection control home kept]
+  (in-control! control (fn [c]
+                         (doseq [r (vals kept)] (insert-row! c home r))
+                         (jdbc/execute! c ["INSERT OR REPLACE INTO accounted(id, through) VALUES (1, 0)"]))))
+
+(defn- account!
+  "Apply `pending` (position -> [[ws event] …]) to control's AccountingRows on `c`, oldest
+   first, as `account` applies them to rows in memory, and hold them through its last position."
+  [^Connection c home pending]
+  (doseq [[tx wes] pending [ws e] wes]
+    (if (= :job-metered (:event e))
+      (when-let [{:keys [row]} (jdbc/execute-one! c ["SELECT row FROM accounting WHERE ws = ? AND ref = ?" ws (:job e)]
+                                                  {:builder-fn rs/as-unqualified-lower-maps})]
+        ;; a meter carries no path: amended as written
+        (jdbc/execute! c ["UPDATE accounting SET row = ? WHERE ws = ? AND ref = ?"
+                          (written home (job/metered-row (edn/read-string row) e)) ws (:job e)]))
+      (some->> (row-of ws tx e) (insert-row! c home))))
+  (jdbc/execute! c ["INSERT OR REPLACE INTO accounted(id, through) VALUES (1, ?)" (key (last pending))]))
+
+(defn- flush-accounting!
+  "Store value `db` with what it holds :pending written to control, oldest first, in one control
+   transaction, and control's position moved past it; as it was — the rows kept pending for the
+   next commit to write — when control refuses the write."
+  [{:keys [home ^Connection control]} db]
+  (if (empty? (:pending db))
+    db
+    (try (in-control! control #(account! % home (:pending db)))
+         (assoc db :pending (sorted-map) :through (key (last (:pending db))))
+         (catch Throwable t
+           (binding [*out* *err*]
+             (println "nido.core.store: AccountingRows through" (key (last (:pending db)))
+                      "not kept in control; kept pending for the next commit -" (.getMessage t)))
+           db))))
 
 (def ^:private legacy-names
   (delay (edn/read-string (slurp (io/resource "nido/core/legacy-names.edn")))))
@@ -298,9 +391,23 @@
         conn (try (control-conn dir read-only?) (catch Throwable t (mlog/close! log) (throw t)))]
     (try
       (let [store {:path (str path) :home home :dir dir :vocab v :blobs blobs :log log :control conn
+                   ;; AccountingRows are read on a connection of their own, under a lock of their
+                   ;; own: a read never waits on a commit, nor a commit on a read
+                   :accounting-reads (when-not read-only? (control-reads dir)) :read-lock (Object.)
                    :rehome (clutch/rehomer) :read-only read-only? :lock (Object.)}
-            db (replay store (kept-accounting dir home (:rehome store)))
-            {:keys [leases sources changed?]} (kept-control conn db)
+            through (accounted-through conn)
+            ;; a reader reads the log as it stood when it opened, and control moves on with the
+            ;; writer: it folds every row of its snapshot itself, from what the migration kept, and
+            ;; reads none of control's
+            kept (when (or read-only? (nil? through)) (kept-accounting dir home (:rehome store)))
+            ;; the first open of a writer that keeps AccountingRows carries what the migration kept
+            ;; into control, and catches control up over the whole log
+            _ (when (and (nil? through) (not read-only?)) (carry-kept! conn home kept))
+            db (replay store (if read-only? 0 (or through 0)))
+            db (if read-only?
+                 (assoc db :kept (or kept {}))
+                 (flush-accounting! store db))
+            {:keys [leases sources changed?]} (kept-control conn db log)
             ;; the sources stream, which the log holds nothing of, is what control keeps of it
             db (cond-> db sources (assoc-in [:states d/sources-stream] (assoc d/empty-state :running-sources (set sources))))]
         (when (and changed? (not read-only?))
@@ -334,6 +441,7 @@
   "Close a store opened by `open` or `open-reader`."
   [store]
   (try (some-> ^Connection (:control store) .close)
+       (some-> ^Connection (:accounting-reads store) .close)
        (finally (mlog/close! (:log store))))
   nil)
 
@@ -424,7 +532,7 @@
                    (catch Throwable t
                      (binding [*out* *err*]
                        (println "nido.core.store: lease of" ws "not kept; made again at the next open -" (.getMessage t))))))
-            (publish! db')
+            (publish! (flush-accounting! store db'))
             tx))))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:vector [:maybe :int]]]} commit!
@@ -519,7 +627,7 @@
    to — or nil if no such command committed."
   [store key]
   (or (some-> (answer-of store key) :outcome edn/read-string)
-      (when-let [{:keys [tx]} (get-in @(:db store) [:cmds key])]
+      (when-let [tx (mlog/position-of (:log store) :tx-meta [key])]
         (let [{:keys [changes]} (first (mlog/read-from (:log store) (dec tx) {:limit 1}))]
           (binding [fold/*fetch* (fetcher store)]
             {:events (vec (mapcat (fn [{:keys [rel row]}] (when (not= :tx-meta rel) (fold/row-events (readable store rel row))))
@@ -532,7 +640,7 @@
   (let [db @(:db store)]
     ;; a position control kept before positions were the log's transactions is no position here
     (or (when-let [p (:pos (answer-of store key))] (when (<= p (:last db)) p))
-        (:tx (get-in db [:cmds key])))))
+        (mlog/position-of (:log store) :tx-meta [key]))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string] :map]} state
   "Stream `ws`'s committed state; the empty state for a stream with none."
@@ -661,17 +769,55 @@
    :ended-at."
   ([store from to] (accounting store from to nil))
   ([store from to prefix]
-   (->> (vals (:accounting @(:db store)))
-        (filter (fn [{:keys [ws ended-at]}] (and (<= from ended-at) (< ended-at to)
-                                                 (or (nil? prefix) (.startsWith ^String ws prefix)))))
-        (sort-by (juxt :ended-at :ws :ref))
-        (mapv (fn [{:keys [ws ended-at row]}] (assoc row :ws ws :ended-at ended-at))))))
+   (let [{:keys [pending kept]} @(:db store)
+         read (fn [{:keys [ws ref type ended_at row]}]
+                [[ws ref] {:ws ws :ref ref :type type :ended-at ended_at
+                           :row (clutch/resolve-home-refs (:home store) (edn/read-string row) (:rehome store))}])
+         sql (fn [c q & args]
+               (into {} (map read) (jdbc/execute! c (into [q] args) {:builder-fn rs/as-unqualified-lower-maps})))
+         ;; a prefix is read by the database, so a stream's rows are the only ones decoded
+         in-range (str "SELECT ws, ref, type, ended_at, row FROM accounting WHERE ended_at >= ? AND ended_at < ?"
+                       (when prefix " AND substr(ws, 1, ?) = ?"))
+         in-prefix? (fn [ws] (or (nil? prefix) (.startsWith ^String ws prefix)))
+         ;; control's rows and the position they are held through, read in one snapshot; what is
+         ;; pending past that position laid over them, with the rows it amends
+         [held through]
+         (locking (:read-lock store)
+           (let [^Connection control (:accounting-reads store)]
+             (if (and control (has-table? control "accounting"))
+               (jdbc/with-transaction [c control]
+                 (let [through (or (accounted-through c) 0)
+                       pend (subseq pending > through)
+                       touched (distinct (for [[_ wes] pend [ws e] wes
+                                               :when (and (= :job-metered (:event e)) (in-prefix? ws))]
+                                           [ws (:job e)]))]
+                   [(merge (apply sql c in-range from to (when prefix [(count prefix) prefix]))
+                           (into {} (mapcat (fn [[ws ref]] (sql c "SELECT ws, ref, type, ended_at, row FROM accounting WHERE ws = ? AND ref = ?" ws ref)))
+                                 touched))
+                    through]))
+               [{} 0])))
+         rows (reduce (fn [acct [tx wes]] (reduce (fn [a [ws e]] (account a ws tx e)) acct wes))
+                      (merge kept held)
+                      (subseq pending > through))]
+     (->> (vals rows)
+          (filter (fn [{:keys [ws ended-at]}] (and (<= from ended-at) (< ended-at to) (in-prefix? ws))))
+          (sort-by (juxt :ended-at :ws :ref))
+          (mapv (fn [{:keys [ws ended-at row]}] (assoc row :ws ws :ended-at ended-at)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :string :string] :boolean]} job-recorded?
   "Whether stream `ws` has an AccountingRow of a Job by id `job`: one it opened, which ended —
    held still, or settled and retired since."
   [store ws job]
-  (contains? (:accounting @(:db store)) [(current-key ws) job]))
+  (let [ws (current-key ws)
+        {:keys [pending kept]} @(:db store)]
+    (boolean
+     (or (contains? kept [ws job])
+         (some (fn [[_ wes]] (some (fn [[w e]] (and (= ws w) (= :job-accounted (:event e)) (= job (:job e)))) wes))
+               pending)
+         (when-let [^Connection c (:accounting-reads store)]
+           (locking (:read-lock store)
+             (and (has-table? c "accounting")
+                  (some? (jdbc/execute-one! c ["SELECT 1 FROM accounting WHERE ws = ? AND ref = ?" ws job])))))))))
 
 (defn- live? [st]
   (or (some #(#{:running :asked :resolved} (:status %)) (vals (:jobs st)))

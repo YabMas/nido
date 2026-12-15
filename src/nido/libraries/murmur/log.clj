@@ -3,7 +3,7 @@
 
    HIDES where and how transactions are kept. A log is a map of storage capabilities — append a
    transaction at a position, read from a position, ask whether a key of a relation was ever
-   asserted, close — with two implementations: SQLite and memory. In SQLite a transaction is one
+   asserted and at which position, close — with two implementations: SQLite and memory. In SQLite a transaction is one
    row of `murmur_tx` and its changes rows of `murmur_change`, each change's key and row written as
    EDN in the client's canonical serialization, so keys equal as values are one key in the
    database whatever order their maps and sets were built in and whatever types their numbers are,
@@ -131,16 +131,18 @@
 
 (defn- memory-storage []
   (let [txs (atom [])
-        held (atom #{})]
+        held (atom {})]
     {:append (fn [pos changes]
                (swap! txs conj {:pos pos :changes changes})
-               (swap! held into (keep #(when (= :assert (:op %)) [(:rel %) (:key %)]) changes)))
+               (swap! held (fn [h] (reduce (fn [h c] (if (= :assert (:op c)) (update h [(:rel c) (:key c)] #(or % pos)) h))
+                                           h changes))))
      :read   (fn [from limit]
                (let [v @txs n (count v)
                      start (min (max from 0) n)
                      end (if limit (min n (+ start (max limit 0))) n)]
                  (subvec v start end)))
      :held?  (fn [rel k] (contains? @held [rel k]))
+     :position (fn [rel k] (get @held [rel k]))
      :last   (fn [] (count @txs))
      :close  (fn [] nil)}))
 
@@ -223,6 +225,14 @@
                    (.setString st 1 (rel-str rel))
                    (.setString st 2 (client/canonical k))
                    (with-open [rs (.executeQuery st)] (.next rs)))))
+     :position (fn [rel k]
+                 (locking lock
+                   (with-open [st (.prepareStatement conn (str "SELECT MIN(pos) FROM murmur_change"
+                                                               " WHERE rel = ? AND k = ? AND op = 'assert'"))]
+                     (.setString st 1 (rel-str rel))
+                     (.setString st 2 (client/canonical k))
+                     (with-open [rs (.executeQuery st)]
+                       (when (.next rs) (let [p (.getLong rs 1)] (when-not (.wasNull rs) p)))))))
      :last   (fn []
                (locking lock
                  (with-open [st (.createStatement conn)
@@ -297,6 +307,13 @@
             (if-let [rule (:murmur/rule (ex-data e))]
               {:failed {:pos pos :rel (:murmur/rel (ex-data e)) :rule rule :why (ex-message e)}}
               (throw e))))))))
+
+(defn ^{:malli/schema [:=> [:cat :any :keyword :any] [:maybe :int]]}
+  position-of
+  "The position of the transaction that first asserted key `key` of relation `rel`, or nil when
+   none did: read off the log's one index, on a change's relation and key."
+  [log rel key]
+  ((get-in log [:storage :position]) rel key))
 
 (defn ^{:malli/schema [:=> [:cat :any :int [:? :map]] [:sequential :map]]}
   read-from

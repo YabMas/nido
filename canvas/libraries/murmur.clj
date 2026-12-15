@@ -133,6 +133,10 @@
   (Operation read-from
     "The transactions after a position, in position order, up to an optional limit."
     {:signature [:=> [:catn [:log :any] [:from :int] [:opts [:? :map]]] [:sequential :map]]})
+  (Operation position-of
+    "The position of the transaction that first asserted a key of a relation, or nil when none
+     did — read off the log's one index, on a change's relation and key."
+    {:signature [:=> [:catn [:log :any] [:rel :keyword] [:key :any]] [:maybe :int]]})
   (Operation in-memory
     "A log held in memory over a checked vocabulary, optionally naming the blob store its :blob
      attributes' digests must be held by."

@@ -19,11 +19,16 @@
    gives. What control keeps and the log does not — each held review claim's lease as its holder
    renews it, the running sources, each unit's failed provision attempts, every refusal by its key
    — is kept in its own SQLite store and never laid over a fold; a lease a crash left unwritten is
-   made again from its claim when the store opens.
+   made again from its claim when the store opens. A command's key is found by the log's own
+   index, never held in memory.
 
    An entry's content and a record's body are read from the blobs their rows name; AccountingRows
-   are folded at each transaction's end by the domain's own rule, and those the old store kept
-   are carried beside the log by the migration. Paths under the home are kept relative to it and
+   are folded at each transaction's end by the domain's own rule and kept in control, a function
+   of the log through the position control names: a transaction control does not hold yet — a
+   crash between the log's append and control's write, a write control refused, a release that
+   kept them in memory — is written when the store opens or by the next commit, and read pending
+   meanwhile, so no amendment is counted twice. Those the old store kept are carried beside the
+   log by the migration, and into control once. Paths under the home are kept relative to it and
    read under the home that reads them [records-name-their-home-relatively]. A store whose old
    database holds history the log does not is refused when opened, naming the migration."
   (Operation open
