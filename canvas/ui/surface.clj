@@ -474,11 +474,24 @@
      A concern that could not be read says so on its card rather than reading as zero; the
      review-queue card appears only where some project declares the grooming trigger, and the
      nido release card says whether the clutch's release is current or behind nido's main, never
-     current over a fetch of origin that is not fresh. Beside
+     current over a fetch of origin that is not fresh. The schedules card appears only where some
+     project declares a scheduled trigger, and lists every scheduled trigger with its next fire and
+     its last fire's outcome, red ones first. Beside
      them, the operational notices — host casualties to revive — each only
      when there is one: what nido wants a person to know that is no workstream's question."
     {:signature [:=> [:catn [:recovery [:maybe :map]] [:queues [:maybe [:vector :map]]]
-                  [:notices [:maybe :map]] [:host HostModel] [:release [:maybe ReleaseStanding]]] :any]})
+                  [:notices [:maybe :map]] [:host HostModel] [:release [:maybe ReleaseStanding]]
+                  [:schedules [:maybe :map]]] :any]})
+  (Operation schedules-fragment
+    "Every scheduled trigger, one row each: its project and name, its cadence and missed-fire
+     policy, whether it is enabled, paused, halted or a dry run, the next fire, and the last
+     fire's outcome with its subject and when — a red one naming the subjects from its last
+     completed run to the run that failed — or a notice for each project that could not be read."
+    {:signature [:=> [:catn [:schedules [:maybe :map]]] :string]})
+  (Operation schedules-page
+    "The scheduled triggers page under Operations: schedules-fragment, refreshed by a poll."
+    {:signature [:=> [:catn [:ctx :map] [:schedules [:maybe :map]]] :any]
+     :delegates [shell schedules-fragment]})
   (Operation release-fragment
     "The clutch's nido release: which release runs, the main commit it contains, origin's main as
      last fetched and when, how far behind it is, how the newest update went, and — while the

@@ -106,6 +106,12 @@
        [:map [:kind [:= "census-failed"]] [:adapter [:= :drain]] [:id :string] [:project :string]
              [:drain :string] [:cause [:enum :unreadable :invalid :counter-failed]] [:detail :string]]])
 
+(Kind SchedulePayload
+  "What the `:schedule` source delivers: one variant, the instant that came due, its id the
+   instant itself as an ISO-8601 UTC string — a function of the cadence alone, so every observer
+   of one instant names one event."
+  [:map [:kind [:= "scheduled"]] [:id :string] [:project :string] [:instant :string]])
+
 (Kind Event
   "One external change as an adapter hands it to deliver!, tagged by :type — the source plugin
    that registered its payload union — and within that by its payload's :kind. This is the whole
@@ -123,7 +129,8 @@
        [:map [:type [:= :slack-channel]]     [:source-config SourceConfig] [:event-id EventId] [:payload SlackChannelPayload]]
        [:map [:type [:= :slack-events]]      [:source-config SourceConfig] [:event-id EventId] [:payload SlackEventsPayload]]
        [:map [:type [:= :session-failure]]   [:source-config SourceConfig] [:event-id EventId] [:payload SessionFailurePayload]]
-       [:map [:type [:= :drain]]             [:source-config SourceConfig] [:event-id EventId] [:payload DrainPayload]]])
+       [:map [:type [:= :drain]]             [:source-config SourceConfig] [:event-id EventId] [:payload DrainPayload]]
+       [:map [:type [:= :schedule]]          [:source-config SourceConfig] [:event-id EventId] [:payload SchedulePayload]]])
 
 (Module source-queue
   "The envelope queue every arrival waits in, one file per envelope, each with an identity.

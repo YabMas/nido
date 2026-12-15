@@ -14,6 +14,7 @@
             [canvas.coordinator.record.state :refer [Path RunId]]
             [canvas.coordinator.record.workstream :as workstream :refer [Workstream]]
             [canvas.coordinator.view.workstreams :as view]
+            [canvas.coordinator.view.schedules :as schedules]
             [canvas.integration.notion :refer [NotionToken]]
             [canvas.platform.clutch :as clutch]
             [canvas.session.casualties :as casualties]
@@ -212,10 +213,13 @@
      holds whose activity answers :needs-you with no core ask beside them — a landing, a failed
      start, a move their position owes — building no row — the boundary where each project's core
      reply becomes its outcome, its gates or its reason in :unavailable. A workstream its ledger
-     settled is on no list, as its board row reads it settled, whatever the core still holds open."
+     settled is on no list, as its board row reads it settled, whatever the core still holds open.
+     Last, one :system-error card per red scheduled trigger, which is no workstream's: it names the
+     trigger, the subject its failed run reported and the subject of its newest completed run
+     before it, and links to the schedules page."
     {:signature [:=> [:catn] GateReading]
      :delegates [classify-origin workstream/record-of-state start-failures/recoveries
-                 start-failures/running-release start-failures/held]})
+                 start-failures/running-release start-failures/held schedules/red]})
   (Operation all-gates
     "The gates read-gates reads: every project's the core answered for."
     {:signature [:=> [:catn] [:vector Gate]] :delegates [read-gates]})
@@ -463,8 +467,11 @@
     {:signature [:=> [:catn [:project :project/id] [:payload :map] [:caused [:set :int]]] :boolean]
      :delegates [standing/verdict]})
   (Operation start-reaction!
-    "Start the run a fire of a `:run?` trigger asks for: no workstream, one turn of the trigger's
-     skill with no ask tool, in a session of the trigger's profile, told where its artifacts go;
+    "Start the run a fire of a `:run?` or `:command` trigger asks for: no workstream; for a skill
+     trigger one turn of the trigger's skill with no ask tool, in a session of the trigger's
+     profile, told where its artifacts go; for a command trigger one Job of the command executor
+     running the trigger's argv in the project's directory, with no session and no agent, under the
+     trigger's budget;
      keyed by the trigger and the fire's event identity so an envelope dispatched again starts no
      second run, its id named from that key and nothing else of the trigger's config — or, given
      one, the run a retry attempt recorded. Answers {:result :opened|:refused :run-id}, :run-id the

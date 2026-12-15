@@ -183,7 +183,8 @@
     "Every invariant a state breaks, as data; empty when the state is legal."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation session-want
-    "What a unit's session should be in a state: :up, :stopped or :destroyed."
+    "What a unit's session should be in a state: :up, :stopped or :destroyed — or nil for a
+     UnitOfWork whose first Job runs on the command executor, which owes no session."
     {:signature [:=> [:catn [:state :map] [:unit :map]] [:maybe :keyword]]})
   (Operation sessions-owed
     "Every unit whose session is not what it should be, with the want — read from the log alone;
@@ -201,8 +202,8 @@
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation first-jobs-owed
     "The first Jobs owed: each open UnitOfWork opened with a first Job that no Job of it but its
-     rebase has started yet, whose Session is ready, and that owes no rebase
-     [first-turn-waits-for-the-rebase]."
+     rebase has started yet, whose Session is ready — or which owes none, its first Job running on
+     the command executor — and that owes no rebase [first-turn-waits-for-the-rebase]."
     {:signature [:=> [:catn [:state :map]] [:sequential :map]]})
   (Operation latest-seq
     "The seq of the newest entry on a workstream's ledger; 0 when it holds none."

@@ -55,6 +55,10 @@
             [canvas.coordinator.source.notion-pages :as coordinator-source-notion-pages]
             [canvas.coordinator.source.phonehome :as coordinator-source-phonehome]
             [canvas.coordinator.source.review-queue-nightly :as coordinator-source-review-queue-nightly]
+            [canvas.coordinator.source.schedule :as coordinator-source-schedule]
+            [canvas.coordinator.record.triggers :as coordinator-record-triggers]
+            [canvas.coordinator.view.schedules :as coordinator-view-schedules]
+            [canvas.core.executor-command :as core-executor-command]
             [canvas.coordinator.source.slack :as coordinator-source-slack]
             [canvas.coordinator.source.slack-events :as coordinator-source-slack-events]
             [canvas.coordinator.source.start-failures :as coordinator-source-start-failures]
@@ -212,6 +216,10 @@
             coordinator-source-notion-pages/source-notion-pages
             coordinator-source-phonehome/source-phonehome
             coordinator-source-review-queue-nightly/source-review-queue-nightly
+            coordinator-source-schedule/source-schedule
+            coordinator-record-triggers/record-triggers
+            coordinator-view-schedules/view-schedules
+            core-executor-command/executor-command
             coordinator-source-slack/source-slack
             coordinator-source-slack-events/source-slack-events
             coordinator-source-start-failures/source-start-failures
