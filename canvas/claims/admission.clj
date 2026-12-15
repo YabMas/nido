@@ -33,24 +33,20 @@
   "session-preview's dashboard process is the one heavy start declared outside the admission gate: it takes no lease."
   {:evidence "round" :owner chat/session-preview :reads [chat/session-preview chat/refresh!] :kind "guarantee" :source "judged"})
 
-(Claim admit-only-when-it-fits
-  "Where MemAvailable can be read, a start of kind k is admitted only when MemAvailable, less every live lease's outstanding amount, covers k's cost plus a declared headroom — whether or not pressure can be read; a lease's outstanding amount is its cost less the resident memory of the processes it covers, each process counted only for the innermost live lease covering it, and less the costs of starts nested in it [nested-starts-draw-on-their-lease], never below zero; a lease ends when its holder's process ends."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
-
 (Claim agent-launches-take-leases
-  "Every agent session nido starts or reopens — claude, codex or an ACP adapter, whether nido spawns the process, execs into it, or hands its command to a person's terminal tab, the cost bench's agent sample among them — runs inside a command launched through wrap-command with the agent-run kind, admitted as [admit-only-when-it-fits] says against its kind's request [request-is-the-kinds-peak]. A claude or codex invocation that runs no agent session, such as a version probe or an agent listing, is not an agent run and takes no lease."
+  "Every agent session nido starts or reopens — claude, codex or an ACP adapter, whether nido spawns the process, execs into it, or hands its command to a person's terminal tab, the cost bench's agent sample among them — runs inside a command launched through wrap-command with the agent-run kind, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. A claude or codex invocation that runs no agent session, such as a version probe or an agent listing, is not an agent run and takes no lease."
   {:evidence "round" :reads [admission/platform-admission turn/core-turn] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases
-  "Every fukan process design-check starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says against its kind's request [request-is-the-kinds-peak]. The lease is held by the core's dispatcher that admitted the Job: a core that stops ends the leases it held, and one that starts again asks the gate again for one for every Job still running, at each of its passes until the gate admits it, so until [held-is-read-off-the-kernel] holds, a fukan process may run unleased while no core runs and until a starting core's lease for it is admitted."
+  "Every fukan process design-check starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. The lease is the one the core's dispatcher took for the Job, and from the pass that records the Job's Attempt it names the Job's Enclosure, so it is held while that Enclosure has a process [held-is-read-off-the-kernel] — through a core that stops — and a core that starts again finds it under the Job's key and admits the Job no second time."
   {:evidence "round" :owner check/design-check :reads [check/check check/elements check/fukan-argv] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-explorer
-  "Every fukan process design-explorer starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-only-when-it-fits] says against its kind's request [request-is-the-kinds-peak]. The lease is held by the core's dispatcher that admitted the Job: a core that stops ends the leases it held, and one that starts again asks the gate again for one for every Job still running, at each of its passes until the gate admits it, so until [held-is-read-off-the-kernel] holds, a fukan process may run unleased while no core runs and until a starting core's lease for it is admitted."
+  "Every fukan process design-explorer starts runs under a lease of its kind held for the process's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]. The lease is the one the core's dispatcher took for the Job, and from the pass that records the Job's Attempt it names the Job's Enclosure, so it is held while that Enclosure has a process [held-is-read-off-the-kernel] — through a core that stops — and a core that starts again finds it under the Job's key and admits the Job no second time."
   {:evidence "round" :owner explorer/design-explorer :reads [explorer/start! explorer/design-explorer] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-lifecycle
-  "Every start of a session's services or JVM a session-lifecycle verb makes, and an on-demand JVM's start on its first connection, runs under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-only-when-it-fits] says against its kind's request [request-is-the-kinds-peak]."
+  "Every start of a session's services or JVM a session-lifecycle verb makes, and an on-demand JVM's start on its first connection, runs under a session-start lease held for the start's duration and does not start before admission, admitted as [admit-on-observed-headroom] says against its kind's request [request-is-the-kinds-peak]."
   {:evidence "round" :owner lifecycle/session-lifecycle :reads [lifecycle/up! lifecycle/restart! lifecycle/reset!] :kind "guarantee" :source "judged"})
 
 (Claim fukan-and-bringup-take-leases-bench
@@ -69,10 +65,6 @@
   "A session-fleet stop candidate is only offered: nido never stops a session itself for being one."
   {:evidence "round" :owner fleet/session-fleet :reads [fleet/candidates fleet/candidate?] :kind "guarantee" :source "judged"})
 
-(Claim nested-starts-draw-on-their-lease
-  "A start made from inside a process a live lease holds or covers is nested in that lease: while it waits or holds, the enclosing lease's outstanding amount is reduced by the nested start's cost, and it waits ahead of every start that is not nested, whatever priority either was given."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
-
 (Claim pressure-pauses-never-kills
   "While memory pressure (/proc/pressure/memory 'some' avg10) is above a declared threshold, nothing new is admitted; admission never stops, signals or throttles a running process to make room for memory — a stop its wrapper passes on to the job it runs is its caller's."
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
@@ -82,9 +74,9 @@
   {:evidence "round" :owner turn/core-turn :reads [turn/start turn/core-turn] :kind "guarantee" :source "judged"})
 
 (Claim unreadable-admits-and-says-so
-  "A host reading the gate cannot take waives only its own condition: an unreadable MemAvailable never by itself holds a start back, nor does an unreadable pressure reading, while a reading that was taken still refuses as [admit-only-when-it-fits] and [pressure-pauses-never-kills] say; the status then says the gate is unmeasured, naming the readings it could not take."
+  "A host reading the gate cannot take waives only its own condition: an unreadable MemAvailable never by itself holds a start back, nor does an unreadable pressure reading, while a reading that was taken still refuses as [admit-on-observed-headroom] and [pressure-pauses-never-kills] say; the status then says the gate is unmeasured, naming the readings it could not take."
   {:evidence "round" :owner admission/platform-admission :reads [admission/admit! admission/status admission/GateStatus] :kind "guarantee" :source "judged"})
 
 (Claim waiters-in-order
-  "Waiters are admitted strictly in one order: every start nested in a live lease before every start that is not [nested-starts-draw-on-their-lease], then by the caller's priority within each of those two groups, then by arrival; a waiter is never admitted while one ahead of it in that order still waits, so a large start is not starved by starts after it."
+  "Waiters are admitted strictly in one order: every start nested in a live lease — one made from inside a process that lease holds or contains, or naming it as the lease it is nested in — before every start that is not, then by the caller's priority within each of those two groups, then by arrival; a waiter is never admitted while one ahead of it in that order still waits, so a large start is not starved by starts after it."
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})

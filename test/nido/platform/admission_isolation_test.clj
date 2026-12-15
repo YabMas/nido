@@ -30,7 +30,7 @@
   "sh that prints, while its lease holds, `in-suite-gate` — or where the lease is not — to fd `fd`."
   [fd]
   (str "L=\"$NIDO_ADMISSION_LEASE\"; "
-       "if [ -n \"$L\" ] && [ -e \"" (suite-gate) "/$L.lock\" ] && [ ! -e \"" host-gate "/$L.lock\" ]; "
+       "if [ -n \"$L\" ] && [ -e \"" (suite-gate) "/$L.edn\" ] && [ ! -e \"" host-gate "/$L.edn\" ]; "
        "then echo '" in-suite-gate "' >&" fd "; "
        "else echo \"lease '$L' not in the suite gate\" >&" fd "; fi"))
 

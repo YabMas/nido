@@ -69,7 +69,8 @@
   (* 365 24 3600 1000))
 
 (defn- run-holding!
-  "Run `argv` holding `lease`, with its process covered by it, and answer its exit code: a call
+  "Run `argv` holding `lease` — its process descends from this wrapper, the lease's container — and
+   answer its exit code: a call
    through platform-launch inside the wrapper's own Enclosure, its streams this process's. A
    lease the wrapper `owns?` ends with the command; one adopted from its caller's scope is the
    scope's to end. A command that cannot be started at all answers 127, its reason as the last
@@ -100,8 +101,7 @@
                                     :env {wait-file-env nil lease-env (:id lease)}
                                     :on-start (fn [^java.lang.ProcessHandle h]
                                                 (vreset! started h)
-                                                (.unlock guard)
-                                                (admission/cover! lease #{(.pid h)}))}))
+                                                (.unlock guard))}))
                    (finally (when (.isHeldByCurrentThread guard) (.unlock guard))))]
     (cond
       (:stopped r)
@@ -146,7 +146,10 @@
         (System/exit (run-holding! lease argv false (end-grace-ms opts)))))
     (when wait-file (fs/create-dirs (fs/parent wait-file)) (spit wait-file (str (System/currentTimeMillis))))
     (let [lease (try
-                  (admission/admit! kind (cond-> {:on-wait #(err! (str "nido admission: waiting to start "
+                  ;; This wrapper is the start's container: the lease holds while it lives, or, placed
+                  ;; in a Job's allocation cgroup of its own, while that cgroup has a process.
+                  (admission/admit! kind (cond-> {:container :self
+                                                  :on-wait #(err! (str "nido admission: waiting to start "
                                                                        (name kind) " — " %))}
                                            (:priority opts)  (assoc :priority (long (:priority opts)))
                                            (:nested-in opts) (assoc :nested-in (str (:nested-in opts)))))
@@ -159,17 +162,19 @@
   status
   "Print the gate now: its readings, the live leases and the waiters in admission order."
   [& _args]
-  (let [{:keys [measured? unmeasured pressure available-bytes leases waiters]} (admission/status)]
+  (let [{:keys [measured? unmeasured pressure available-bytes leases waiters unparsed]} (admission/status)]
+    (when (seq unparsed)
+      (println (str "UNPARSED descriptions (no start is read from them): " (str/join ", " unparsed))))
     (println (str "gate: " (if measured? "measured" (str "UNMEASURED — could not read "
                                                          (str/join ", " (map name (sort unmeasured)))))
                   " · available " (or (gib available-bytes) "?")
                   " · pressure " (if pressure (format "%.2f" pressure) "?")))
     (println (str "leases: " (count leases)))
-    (doseq [{:keys [id kind cost-bytes holder covers nested-in]} leases]
+    (doseq [{:keys [id kind cost-bytes holder container nested-in]} leases]
       (println (str "  " id "  " (name kind) "  "
                     (gib cost-bytes)
                     "  pid " holder
-                    (when (seq covers) (str "  covers " (str/join "," (sort covers))))
+                    (when container (str "  in " (pr-str container)))
                     (when nested-in (str "  in " nested-in)))))
     (println (str "waiters: " (count waiters)))
     (doseq [{:keys [kind priority holder nested-in]} waiters]

@@ -29,8 +29,7 @@
                                       :max-doublings 10}}
    ;; The machine's gate (`nido.core.buffer` dispatch).
    :machine     {:gate-retry-ms  (* 5 second-ms)   ; asked again while a Job waits on memory or CPU
-                 :lease-grace-ms minute-ms         ; a machine lease outlives its last sync by
-                 :lease-cover-ms (* 30 second-ms)} ; how often a held lease's members are covered
+                 :lease-grace-ms minute-ms}        ; a machine lease outlives its last sync by
    ;; Session provisioning (`nido.core.provision`).
    :provision   {:verb-timeout-ms (* 20 minute-ms)  ; a cold up clones a database and boots a JVM
                  ;; a stop or destroy that failed is made again after this, and given up on at

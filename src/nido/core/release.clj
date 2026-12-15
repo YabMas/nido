@@ -363,39 +363,50 @@
 
 (defn- machine-port
   "The dispatcher's machine port over the machine's gate (platform-admission), for each Job's
-   memory and CPU as one start: `:hold!`
-   takes a lease at once or answers that it cannot — once per key, a key already held answering
-   held, and nested only in the lease of the Job that owns it, never in another this process holds — and `:sync!` keeps exactly the leases the Jobs
-   running now hold, covering the members of each one's Enclosure so what they use is netted off
-   what the lease owes. A running Job this process holds no lease for — one a core before it
-   admitted, whose lease ended with that core — has one taken for it, nested as `:hold!` nests,
-   so what it uses is on the gate again; where the gate cannot admit it at once, the next sync
-   asks again. A lease taken is kept a minute before it is first seen held, while the
-   admission it was taken for commits. Leases end with this process. A start's CPU is the
-   centicores its Job requests — as declared where its opener declared them, else raised to what
-   `cpu-of` (fn [type]) measured its JobType at. Its kind is its JobType's (`job-type-kinds`),
-   else the one its memory Request names."
+   memory and CPU as one start: `:hold!` takes a lease at once or answers that it cannot — once per
+   key, a key already held answering held, and nested only in the lease of the Job that owns it,
+   never in another this process holds — and `:sync!` names, for each running Job whose Attempt is
+   recorded, its Enclosure as its lease's container. From then on whether the lease holds is the
+   kernel's to say: it holds while that Enclosure has a process [held-is-read-off-the-kernel], so it
+   outlives this process, and what the Enclosure uses is netted off what it owes. Each lease is
+   taken under its key, prefixed with this clutch's home, so a core that starts again finds the
+   leases a core before it took (`admission/keyed`) and admits none of them twice; a running Job
+   whose lease is gone — taken by a core that stopped before naming its container — has one taken
+   for it, nested as `:hold!` nests, and where the gate cannot admit it at once the next sync asks
+   again. A lease no running Job wants is withdrawn once it is past a minute's grace, while the
+   admission it was taken for commits; one naming an Enclosure is left to end with it. A start's
+   CPU is the centicores its Job requests — as declared where its opener declared them, else raised
+   to what `cpu-of` (fn [type]) measured its JobType at. Its kind is its JobType's
+   (`job-type-kinds`), else the one its memory Request names."
   [cpu-of]
   (let [req     #(requiring-resolve %)
         leases  (atom {})
         grace   (policy/of [:machine :lease-grace-ms])
-        cover-ms (policy/of [:machine :lease-cover-ms])
+        gate-key (let [home (try (nido-home) (catch Throwable _ ""))] #(str home "#" %))
+        ;; A lease a core before this one took under the same key, still held: adopted, not taken
+        ;; again.
+        adopt!  (fn [k]
+                  (when-let [l (try ((req 'nido.platform.admission/keyed) (gate-key k))
+                                    (catch Throwable t (log "reading the gate's leases failed:" (.getMessage t)) nil))]
+                    (swap! leases assoc k {:lease l :at (System/currentTimeMillis) :contained? (boolean (:container l))})
+                    l))
         ;; Nested only in the lease of the Job that owns it, never in whatever lease this process
         ;; happens to hold: independent Jobs reserve side by side.
         take!   (fn [k {:keys [kind parent cpu type declared?]}]
-                  (let [kind (get job-type-kinds type kind)
-                        nest (some-> parent (@leases) :lease :id)
-                        cpu  (cond
-                               (nil? cpu) nil
-                               declared?  cpu
-                               :else      (max cpu (or (try (cpu-of type) (catch Throwable _ nil)) 0)))
-                        r ((req 'nido.platform.admission/try-admit!) kind
-                           (cond-> {:nest? false}
-                             nest (assoc :nested-in nest)
-                             cpu  (assoc :cpu cpu)))]
-                    (when-not (:starved r)
-                      (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}))
-                    r))]
+                  (or (adopt! k)
+                      (let [kind (get job-type-kinds type kind)
+                            nest (some-> parent (@leases) :lease :id)
+                            cpu  (cond
+                                   (nil? cpu) nil
+                                   declared?  cpu
+                                   :else      (max cpu (or (try (cpu-of type) (catch Throwable _ nil)) 0)))
+                            r ((req 'nido.platform.admission/try-admit!) kind
+                               (cond-> {:nest? false :key (gate-key k)}
+                                 nest (assoc :nested-in nest)
+                                 cpu  (assoc :cpu cpu)))]
+                        (when-not (:starved r)
+                          (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}))
+                        r)))]
     {:hold! (fn [k start]
               (if (contains? @leases k)
                 ;; Dispatched again before its admission was published: the lease it took holds.
@@ -406,6 +417,7 @@
                 (doseq [[k {:keys [lease at seen?]}] @leases
                         :when (and (not (contains? desired k)) (or seen? (> (- now at) grace)))]
                   (swap! leases dissoc k)
+                  ;; Withdrawn only where no Enclosure is named: a named one ends with its work.
                   (try ((req 'nido.platform.admission/release!) lease)
                        (catch Throwable t (log "releasing a memory lease failed:" (.getMessage t)))))
                 (doseq [k (sort-by #(parent-depth desired %) (keys desired))
@@ -413,15 +425,14 @@
                   (try (take! k (get desired k))
                        (catch Throwable t (log "taking a running Job's memory lease failed:" (.getMessage t)))))
                 (doseq [[k {:keys [enclosure]}] desired
-                        :let [{:keys [lease covered-at]} (get @leases k)]
+                        :let [{:keys [lease contained?]} (get @leases k)]
                         :when lease]
                   (swap! leases assoc-in [k :seen?] true)
-                  (when (and enclosure (or (nil? covered-at) (> (- now covered-at) cover-ms)))
-                    (let [m ((req 'nido.platform.enclosure/members) (req 'nido.platform.launch/call!) enclosure)]
-                      (when-let [pids (seq (:members m))]
-                        (swap! leases assoc k (assoc (get @leases k)
-                                                     :lease ((req 'nido.platform.admission/cover!) lease (set pids))
-                                                     :covered-at now))))))))}))
+                  (when (and enclosure (not contained?))
+                    (try (swap! leases assoc k (assoc (get @leases k)
+                                                      :lease ((req 'nido.platform.admission/contain!) lease {:enclosure enclosure})
+                                                      :contained? true))
+                         (catch Throwable t (log "naming a lease's Enclosure failed:" (.getMessage t))))))))}))
 
 (defn- transcript-metered
   "`submit` with every command that reports the end of an Attempt (one carrying :measured and naming

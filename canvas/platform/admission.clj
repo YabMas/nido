@@ -19,19 +19,30 @@
   [:map [:kind :keyword] [:peak-bytes :int]
    [:measured [:map [:at :string] [:host :string] [:samples :int] [:bench :string]]]])
 
+(Kind Container
+  "Where an admitted start's work lives, which the kernel says is live or not: the process that is
+   its wrapper (:pid, with when it started, so a later process given the same pid is not it), the
+   cgroup it was placed in (a path under /sys/fs/cgroup), or the Enclosure a dispatcher's Job runs
+   in (its id).
+
+   HIDES nothing — a value."
+  [:or [:map [:pid :int] [:start {:optional true} [:maybe :int]]]
+   [:map [:cgroup :string]]
+   [:map [:enclosure :string]]])
+
 (Kind Lease
   "One admitted start: its kind and cost — its kind's measured cost, or, for a kind with none,
-   its allocation's memory cap — the process holding it, the processes it covers, and the lease
-   it is nested in when it was started from inside one. What a lease still owes is derived from
-   these and the live resident size of what it covers, never stored; a process covered by a
-   lease nested in it is netted off that nested lease alone. It may carry :cpu, the centicores it
-   requested (none: it reserves no CPU), and a nested one :excess, what of that it took beyond its
-   parent's unspent CPU when it was admitted.
+   its allocation's memory cap — the process that took it, the container its work lives in where
+   one is named [held-is-read-off-the-kernel], and the lease it is nested in when it was started
+   from inside one. What a lease still owes is derived from these and what its container uses now,
+   never stored. It may carry :cpu, the centicores it requested (none: it reserves no CPU), a
+   nested one :excess, what of that it took beyond its parent's unspent CPU when it was admitted,
+   and :key, what a dispatcher took it under.
 
    HIDES nothing — a value."
   [:map [:id :string] [:kind :keyword] [:cost-bytes :int]
-   [:holder :int] [:covers [:set :int]] [:nested-in [:maybe :string]]
-   [:cpu {:optional true} :int] [:excess {:optional true} :int]])
+   [:holder :int] [:nested-in [:maybe :string]] [:container {:optional true} Container]
+   [:cpu {:optional true} :int] [:excess {:optional true} :int] [:key {:optional true} :string]])
 
 (Kind Waiter
   "One start waiting to be admitted: its kind, priority, arrival, the process waiting, the lease it
@@ -53,13 +64,15 @@
 (Kind GateStatus
   "The gate now: measured, carrying every reading, or unmeasured, naming exactly the readings it
    could not take (:memory, :pressure, :load) — each named reading nil, each reading taken present;
-   with its CPU, its live leases and its waiters in the order they will be admitted.
+   with its CPU, its live leases and its waiters in the order they will be admitted, and the names
+   of the description files that do not parse, where there are any [one-description-parse].
 
    HIDES nothing — a value."
   [:map [:measured? :boolean]
    [:unmeasured {:optional true} [:set [:enum :memory :pressure :load]]]
    [:pressure [:maybe :double]] [:available-bytes [:maybe :int]] [:cpu GateCpu]
-   [:leases [:vector Lease]] [:waiters [:vector Waiter]]])
+   [:leases [:vector Lease]] [:waiters [:vector Waiter]]
+   [:unparsed {:optional true} [:vector :string]]])
 
 (Module platform-admission
   "Decides whether a start may take the machine's memory and the CPU it requests now, and nothing
@@ -99,7 +112,7 @@
    current memory are read off cgroups or processes, the admission arithmetic, the pressure
    readings and thresholds, the class order, and how a process learns it is inside an
    allocation."
-  {:child [JobCost Lease Waiter GateCpu GateStatus]}
+  {:child [JobCost Container Lease Waiter GateCpu GateStatus]}
   (Operation darwin-reading
     "The reading macOS gives, from the output of one sysctl of hw.memsize,
      kern.memorystatus_level, kern.memorystatus_vm_pressure_level and vm.loadavg: available bytes
@@ -126,7 +139,8 @@
      will run in, else the Job Enclosure's cap; no start is refused for want of a measurement
      [request-is-the-kinds-peak]."
     {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
-                                                   [:cap-bytes {:optional true} :int]]]]
+                                                   [:cap-bytes {:optional true} :int]
+                                         [:container {:optional true} :any] [:key {:optional true} :string]]]]
                  Lease]})
   (Operation try-admit!
     "A start of `kind` admitted now or not at all: its lease when the gate admits it at once, else
@@ -134,14 +148,23 @@
      Job's machine-scope memory and CPU Requests, as one start, so it keeps the Job Starved rather than waiting
      [whole-request-admission]."
     {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
-                                                   [:cap-bytes {:optional true} :int]]]]
+                                                   [:cap-bytes {:optional true} :int]
+                                         [:container {:optional true} :any] [:key {:optional true} :string]]]]
                  [:or Lease [:map [:starved :string]]]]})
-  (Operation cover!
-    "Name the processes a lease covers, whose resident memory is netted off its outstanding amount
-     unless a lease nested in it covers them too."
-    {:signature [:=> [:catn [:lease Lease] [:pids [:set :int]]] Lease]})
+  (Operation contain!
+    "Name the container a lease's work lives in — the Enclosure a dispatcher's Job runs in, once its
+     Attempt is committed: the lease then holds exactly while that container has a process, or for
+     a short grace before its first one, whatever becomes of the process that took it, and what the
+     container uses is netted off what it still owes [held-is-read-off-the-kernel]."
+    {:signature [:=> [:catn [:lease Lease] [:container Container]] Lease]})
+  (Operation keyed
+    "The admitted start a dispatcher took under a key, read off the gate, or nil where none holds:
+     how a dispatcher that started again finds its Jobs' leases rather than admitting them again."
+    {:signature [:=> [:catn [:key :string]] [:maybe Lease]]})
   (Operation release!
-    "End a lease. A lease also ends when its holder's process does."
+    "Withdraw a lease whose container is none or a process: its description is deleted. One naming a
+     cgroup or an Enclosure is left to the kernel — it holds while its container has a process —
+     so admission writes no end of a start the kernel holds [held-is-read-off-the-kernel]."
     {:signature [:=> [:catn [:lease Lease]] :nil]})
   (Operation wrap-command
     "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the

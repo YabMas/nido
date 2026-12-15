@@ -29,18 +29,26 @@
    excess is live on the machine, a nested start's excess is admitted whatever the load, so one
    always runs. Once admitted, an excess counts in what the leases reserve like any lease.
 
-   The leases are files, one per start, under `/tmp/nido-admission/`, one directory for the host — or under the gate of its own
-   `NIDO_ADMISSION_ROOT` names, which every `bb nido:test` run gets: `<id>.edn` says what the
-   start is, and `<id>.lock` is held under an OS file lock by the start's process for as long as
-   it waits or holds. A record whose lock can be taken belongs to a process that has gone, so a
-   killed holder's lease ends with it and nothing has to time it out. Every decision is made under
-   one more lock, `gate.lock`, so two processes never admit against the same free memory.
+   Every start writes a description of itself, one file per start, under `/tmp/nido-admission/`,
+   one directory for the host — or under the gate of its own `NIDO_ADMISSION_ROOT` names, which
+   every `bb nido:test` run gets: `<id>.edn` says what the start is, what it requests and, once it
+   has one, the container its work lives in. Whether it holds is read off the kernel at every
+   reading, never kept [held-is-read-off-the-kernel]: a waiting start while its own process lives;
+   an admitted one while its container has a process — the cgroup of a Job's allocation it was
+   placed in, the Enclosure a dispatcher's Job runs in (`contain!`), or the wrapper process that is
+   its start — and, with none named, while the process that took it lives. A description whose
+   container is gone is stale, and whoever reads it deletes it; one that does not parse is read as
+   no start and named in `status` (`read-descriptions`, the one place a description is parsed). An
+   Enclosure's lease therefore outlives the dispatcher that took it, and a start whose top process
+   is killed while a child lives on in its cgroup holds until that child exits. Every decision is
+   made under one lock, `gate.lock`, so two processes never admit against the same free memory.
 
-   What a lease still owes is derived at every reading, never stored: its cost, less the resident
-   memory of the processes it covers (and their descendants), less the costs of the starts nested
-   in it. A process is netted off the innermost lease covering it only. A start made inside a
-   leased process learns its lease from the `NIDO_ADMISSION_LEASE` environment variable, or, in
-   the leasing process itself, from the leases it holds — and draws on that lease first.
+   What a start still owes is derived at every reading, never stored: its request, less what its
+   container uses now — a cgroup's or Enclosure's memory, or the resident memory of a wrapper and
+   its descendants, each process counted for the innermost start only — less the requests of the
+   starts nested in it [admit-on-observed-headroom]. A start made inside a leased process learns
+   its lease from the `NIDO_ADMISSION_LEASE` environment variable, or, in the leasing process
+   itself, from the leases it holds — and draws on that lease first.
 
    Waiters are admitted strictly in order: every nested start before every start that is not
    nested, then by the caller's `:priority` within each of those two classes, then by arrival. A
@@ -60,6 +68,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [nido.platform.clutch :as clutch]
+   [nido.platform.enclosure :as enclosure]
    [nido.platform.host :as host]
    [nido.platform.launch :as launch])
   (:import
@@ -216,6 +225,19 @@
         (when (zero? exit) (darwin-reading out)))
       (catch Exception _ nil))))
 
+(defn- read-darwin-processes
+  "This macOS host's process table, `[{:pid :ppid :rss-bytes}]`, from one `ps`, or nil off macOS or
+   where ps cannot be run: what a process container's memory is read from where /proc is not."
+  []
+  (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
+    (try
+      (let [{:keys [exit out]} (launch/sh! {:timeout-ms 10000} "/bin/ps" "-axo" "pid=,ppid=,rss=")]
+        (when (zero? exit)
+          (vec (keep #(when-let [[_ pid ppid rss] (re-matches #"\s*(\d+)\s+(\d+)\s+(\d+)\s*" %)]
+                        {:pid (parse-long pid) :ppid (parse-long ppid) :rss-bytes (* 1024 (parse-long rss))})
+                     (str/split-lines out)))))
+      (catch Exception _ nil))))
+
 (def ^:private host-root
   "The machine-wide gate's directory: one for the whole host, shared by every process on it
    whatever nido home it runs under — a gate keyed by `NIDO_HOME` would be one gate per home, each
@@ -361,9 +383,8 @@
 
 (defn- ^:dynamic *read-host*
   "One reading: `{:available-bytes :pressure :processes :load :cores}` — each but `:cores` nil
-   where the host will not give it. `:processes` is `[{:pid :ppid :rss-bytes}]`, read from /proc
-   and so nil on macOS: there no lease is netted off what it covers, and each owes its whole cost
-   while it lives. `:load` is the CPU busy, in cores: the 1-minute load average where /proc gives
+   where the host will not give it. `:processes` is `[{:pid :ppid :rss-bytes}]`, read from /proc,
+   or on macOS from `ps` (`read-darwin-processes`): a process container's memory is read from it. `:load` is the CPU busy, in cores: the 1-minute load average where /proc gives
    it, the measured minute average on macOS (`measured-cpu-busy`). A gate of its own
    may declare its reading instead (`declared-reading`)."
   []
@@ -372,7 +393,7 @@
             d (when-not (and (get-in h [:memory :available-bytes]) (get-in h [:load :one])) (read-darwin))]
         {:available-bytes (or (get-in h [:memory :available-bytes]) (:available-bytes d))
          :pressure        (or (read-pressure) (:pressure d))
-         :processes       (:processes h)
+         :processes       (or (:processes h) (read-darwin-processes))
          ;; CPU busy, in cores: /proc's load average where there is one; on macOS what the
          ;; processors measured (`measured-cpu-busy`), its load average only if that failed
          :load            (or (get-in h [:load :one]) (measured-cpu-busy (:cores h)) (:load d))
@@ -394,46 +415,116 @@
   86400000)
 
 (defn- record-file [id] (file (*root*) (str id ".edn")))
-(defn- lock-file [id] (file (*root*) (str id ".lock")))
+;; A start's record is a DESCRIPTION it writes of itself — what it is, what it requests, when it
+;; arrived and the CONTAINER its work lives in — and whether it holds is read off the kernel, never
+;; kept: a waiting start while its own process lives; an admitted one while its container has a
+;; process — a cgroup, an Enclosure, or the wrapper process that is its start — and, with none named,
+;; while the process that took it lives. Admission writes no end of a start whose work the kernel
+;; holds: a description whose container is gone is stale, and any reader deletes it.
+
+(defn- lock-file
+  "The lock file an older release kept beside each record: removed with the record, read by nothing."
+  [id]
+  (file (*root*) (str id ".lock")))
 
 (def ^:private held
-  "This process's own starts, by id: `{:ch :thread}`, the open channel whose lock keeps each one
-   alive and the thread that took it. A process never probes its own lock files — opening and
-   closing a second channel on a file can drop the lock the first holds — so a start listed here
-   is live by definition."
+  "This process's own starts, by id: `{:thread}`, the thread that took each one — what a start made
+   here is nested in (`enclosing`). Whether a start holds is never read from here."
   (atom {}))
 
 (def ^:private monitor
   "File locks exclude processes, not threads: the gate's decision is also serialized in-process."
   (Object.))
 
+(def ^:private adopted
+  "The ids of leases this process adopted (`keyed`) from a dispatcher before it: it holds them as
+   that one did, though each still names that one as its holder — a start it nests in one is
+   inside it (`nested-claim`)."
+  (atom #{}))
+
 (defn- self-pid [] (.pid (java.lang.ProcessHandle/current)))
 
+(defn- process-start
+  "When process `pid` started, in epoch ms, or nil where the host will not say."
+  [pid]
+  (try (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) .info .startInstant (.orElse nil) .toEpochMilli)
+       (catch Exception _ nil)))
+
+(defn- process-alive?
+  "Whether process `pid` lives and — where `start` is known and the host says when it started — is
+   the process that started then, not a later one given the same pid."
+  [pid start]
+  (boolean
+   (when-let [h (try (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil)) (catch Exception _ nil))]
+     (and (.isAlive h)
+          (let [s (try (some-> h .info .startInstant (.orElse nil) .toEpochMilli) (catch Exception _ nil))]
+            (or (nil? start) (nil? s) (<= (Math/abs (long (- (long start) (long s)))) 1000)))))))
+
+(def ^:private start-grace-ms
+  "How long an admitted start whose container is named holds while that container has no process
+   yet: a dispatcher names a Job's Enclosure once its Attempt is committed, which is before the
+   Attempt's first process starts in it. Past it, an empty container is gone."
+  60000)
+
+(defn- ^:dynamic *read-container*
+  "What the kernel says of a cgroup or Enclosure `container` now: `{:live? bool :used-bytes n
+   :members [pid…]}`. A {:cgroup path} lives while it or a cgroup beneath it holds a process, and
+   uses its memory.current; an {:enclosure id} lives while its driver lists a member
+   (`enclosure/members`) and uses what the driver samples. A population that cannot be read counts
+   as live; a memory that cannot be read is nil, and the start then owes its whole request."
+  [container]
+  (cond
+    (:cgroup container)
+    (let [dir (io/file (str "/sys/fs/cgroup" (:cgroup container)))]
+      (if-not (.isDirectory dir)
+        {:live? false}
+        {:live?      (boolean (try (some #(not (str/blank? (slurp %)))
+                                         (filter #(= "cgroup.procs" (.getName ^File %)) (file-seq dir)))
+                                   (catch Exception _ true)))
+         :used-bytes (try (some-> (slurp (io/file dir "memory.current")) str/trim parse-long)
+                          (catch Exception _ nil))}))
+
+    (:enclosure container)
+    (let [m (try (enclosure/members launch/call! (:enclosure container))
+                 (catch Exception e {:unavailable true :why (ex-message e)}))]
+      (cond
+        (:unavailable m)      {:live? true}
+        (empty? (:members m)) {:live? false}
+        :else {:live?      true
+               :members    (:members m)
+               :used-bytes (try (get-in (enclosure/sample launch/call! (:enclosure container))
+                                        [:usage :mem-bytes :value])
+                                (catch Exception _ nil))}))
+
+    :else {:live? true}))
+
+(defn- own-container
+  "The container of a start this process is the wrapper of: on a host that places, the cgroup it
+   runs in where that is an allocation of a Job's own (a `nido-jobs-` unit) that no live start
+   names yet — its wrapper the cgroup's first process — else this process itself, as `{:pid
+   :start}`, which is what a start's container is on a host that places nothing."
+  [records]
+  (let [cg (try (some->> (String. (Files/readAllBytes (.toPath (io/file "/proc/self/cgroup"))) "UTF-8")
+                         (re-find #"(?m)^0::(.*)$") second str/trim)
+                (catch Exception _ nil))
+        named (set (keep #(get-in % [:container :cgroup]) records))]
+    (if (and cg (re-find #"/nido-jobs-[^/]+\.(?:slice|scope)$" cg) (not (named cg)))
+      {:cgroup cg}
+      {:pid (self-pid) :start (process-start (self-pid))})))
+
 (defn- write-record!
-  "Replace `id`'s record in one rename, so a reader sees the old record or the new, never half."
+  "Replace `id`'s record in one rename, so a reader sees the old record or the new, never half. What
+   a reader read of its container is not part of it."
   [{:keys [id] :as rec}]
   (let [tmp (file (*root*) (str id ".edn.tmp"))]
-    (spit tmp (pr-str rec))
+    (spit tmp (pr-str (dissoc rec ::reading)))
     (move! tmp (record-file id) StandardCopyOption/REPLACE_EXISTING)))
-
-(defn- live?
-  "Whether the process that wrote `id` still holds it. A lock that can be taken was let go."
-  [id]
-  (or (contains? @held id)
-      (let [f (lock-file id)]
-        (and (.exists f)
-             (try
-               (with-open [ch (open-channel f)]
-                 (nil? (.tryLock ch)))
-               ;; OverlappingFileLockException: another thread here is probing it this instant.
-               (catch IllegalStateException _ true)
-               (catch Exception _ false))))))
 
 (defn- end-all!
   "Run every cleanup in `steps`, each a fn of no arguments, whatever any of them throws — eagerly,
    never as a side effect of a lazy sequence something may stop reading — then raise the first
    throw. Every cleanup here ends what it holds through this, so one that fails never leaves the
-   others' leases, lock files or channels held."
+   others' records behind."
   [steps]
   (when-let [e (first (into [] (keep #(try (%) nil (catch Throwable t t))) steps))]
     (throw e)))
@@ -461,34 +552,79 @@
              #(delete-if-exists! (file (*root*) (str id ".edn.tmp")))
              #(delete-if-exists! (lock-file id))]))
 
-(defn- read-records
-  "Every live record, oldest first; a dead one is removed on the way. A record's `:nested-in`
-   is kept only while it names a lease live now: a start is nested in a live lease, not in one
-   that has ended since it was made — so its place in line, its draw on that lease and its pass
-   through a first measurement are all read from the leases as they are, never as they were."
+(defn- parse-description
+  "A description file's `text` as the one trusted shape every reader takes, or nil where it is not
+   one: an id, a kind, a state (:waiting or :admitted — :leased, an older release's name for
+   :admitted, read as it), a holder pid, an arrival and a request in bytes (an older release's
+   :cost-bytes read as it); a container, where one is named, `{:pid}`, `{:cgroup}` or `{:enclosure}`."
+  [text]
+  (let [m (try (edn/read-string text) (catch Exception _ nil))]
+    (when (map? m)
+      (let [m (cond-> m
+                (= :leased (:state m))                         (assoc :state :admitted)
+                (and (nil? (:request-bytes m)) (:cost-bytes m)) (assoc :request-bytes (:cost-bytes m)))
+            c (:container m)]
+        (when (and (string? (:id m)) (keyword? (:kind m)) (#{:waiting :admitted} (:state m))
+                   (int? (:holder m)) (int? (:arrival m)) (pos-int? (:request-bytes m))
+                   (or (nil? c)
+                       (and (map? c) (or (int? (:pid c)) (string? (:cgroup c)) (string? (:enclosure c))))))
+          (dissoc m :cost-bytes :covers :first-measurement?))))))
+
+(defn- reading-of
+  "What holds `rec` at `now`, or nil once nothing does — it is then stale. A waiting start, or an
+   admitted one naming no container, holds while the process that took it lives; one whose
+   container is a process, while that process lives; one whose container is a cgroup or an
+   Enclosure, while the kernel says it has a process, or for `start-grace-ms` after it was named."
+  [{:keys [state holder holder-start container contained-at]} now]
+  (cond
+    (or (= :waiting state) (nil? container)) (when (process-alive? holder holder-start) {:live? true})
+    (:pid container) (when (process-alive? (:pid container) (:start container)) {:live? true})
+    :else (let [r (*read-container* container)]
+            (when (or (:live? r) (< (- now (or contained-at 0)) start-grace-ms)) r))))
+
+(defn- read-descriptions
+  "Every description in the gate, parsed in one place (`parse-description`): `{:records :unparsed}`
+   — the starts that hold, oldest first, each carrying what its container reads now, and the names
+   of the files that do not parse, which order no waiter, are owed nothing and are deleted by
+   nobody: `status` names them. A description that holds no longer (`reading-of`) is deleted on the
+   way. A start's :nested-in is kept only while it names a start admitted now: its place in line
+   and its draw on that start are read from the starts as they are, never as they were."
   []
   (let [dir  (io/file (str (*root*)))
-        recs (->> (or (.listFiles dir) [])
-                  (keep (fn [^java.io.File f]
+        now  (System/currentTimeMillis)
+        read (->> (or (.listFiles dir) [])
+                  (keep (fn [^File f]
                           (let [n (.getName f)]
                             (when (str/ends-with? n ".edn")
-                              (let [id (subs n 0 (- (count n) 4))]
-                                (if (live? id)
-                                  (try (edn/read-string (slurp f)) (catch Exception _ nil))
-                                  (do (forget! id) nil)))))))
-                  (sort-by (juxt :arrival :id)))
-        live (set (keep #(when (= :leased (:state %)) (:id %)) recs))]
-    (mapv #(cond-> % (and (:nested-in %) (not (live (:nested-in %)))) (assoc :nested-in nil))
-          recs)))
+                              (let [id   (subs n 0 (- (count n) 4))
+                                    text (try (slurp f) (catch Exception _ nil))]
+                                (when text
+                                  (if-let [rec (parse-description text)]
+                                    (if-let [r (reading-of rec now)]
+                                      (assoc rec ::reading r)
+                                      (do (forget! id) nil))
+                                    {::unparsed n})))))))
+                  vec)
+        recs (sort-by (juxt :arrival :id) (remove ::unparsed read))
+        live (set (keep #(when (= :admitted (:state %)) (:id %)) recs))]
+    {:records  (mapv #(cond-> % (and (:nested-in %) (not (live (:nested-in %)))) (assoc :nested-in nil)) recs)
+     :unparsed (vec (sort (keep ::unparsed read)))}))
+
+(defn- read-records
+  "Every start that holds, oldest first (`read-descriptions`)."
+  []
+  (:records (read-descriptions)))
 
 (defn- ->lease
-  "A record as a Lease, carrying its cost; with the CPU it requested and the excess it was admitted
-   with beyond its parent's, where it has them."
-  [{:keys [id kind cost-bytes holder covers nested-in cpu excess]}]
-  (cond-> {:id id :kind kind :cost-bytes cost-bytes
-           :holder holder :covers (set covers) :nested-in nested-in}
+  "A record as a Lease, carrying what it requests as its cost and the container it names, where it
+   names one; with the CPU it requested, the excess it was admitted with beyond its parent's and
+   the key its dispatcher took it under, where it has them."
+  [{:keys [id kind request-bytes holder container nested-in cpu excess key]}]
+  (cond-> {:id id :kind kind :cost-bytes request-bytes :holder holder :nested-in nested-in}
+    container         (assoc :container container)
     (pos-int? cpu)    (assoc :cpu cpu)
-    (pos-int? excess) (assoc :excess excess)))
+    (pos-int? excess) (assoc :excess excess)
+    key               (assoc :key key)))
 
 (defn- ->waiter [{:keys [kind priority arrival holder nested-in cpu]}]
   (cond-> {:kind kind :priority priority :arrival arrival :holder holder :nested-in nested-in}
@@ -530,22 +666,44 @@
                       :else (recur (parent p) (conj seen p))))))
           processes)))
 
-(defn- outstanding
-  "`{lease-id bytes}`: what each live lease still owes — its cost, less the resident memory of
-   the processes it is the innermost cover of, less the costs of every start (waiting or
-   holding) nested in it; never below zero."
-  [records processes]
-  (let [leases  (filter #(= :leased (:state %)) records)
-        cov     (coverage leases processes)
-        rss     (reduce (fn [m {:keys [pid rss-bytes]}]
-                          (if-let [l (cov pid)] (update m l (fnil + 0) (or rss-bytes 0)) m))
-                        {} processes)
-        nested  (reduce (fn [m {:keys [nested-in cost-bytes]}]
-                          (if (and nested-in cost-bytes) (update m nested-in (fnil + 0) cost-bytes) m))
-                        {} records)]
+(defn- used-bytes
+  "`{start-id bytes}`: the memory each admitted start's work uses now, as the kernel reads its
+   container — a cgroup's or an Enclosure's own figure; for a process container, the resident
+   memory of that process and its descendants, each process counted only for the innermost start
+   whose process it descends from, and never also for a cgroup or Enclosure start it is nested in.
+   A start naming no container, or whose memory cannot be read, uses nothing here: it owes its
+   whole request."
+  [leases processes]
+  (let [roots (map (fn [l] (assoc l :covers (if-let [p (get-in l [:container :pid])] #{p} #{}))) leases)
+        cov   (coverage roots processes)
+        rss   (reduce (fn [m {:keys [pid rss-bytes]}]
+                        (if-let [l (cov pid)] (update m l (fnil + 0) (or rss-bytes 0)) m))
+                      {} processes)]
+    ;; A wrapper nested in a start whose container is a cgroup or an Enclosure runs inside that
+    ;; container, so its tree is in the container's figure too: it is the nested start's alone.
     (into {}
-          (map (fn [{:keys [id cost-bytes]}]
-                 [id (max 0 (- (or cost-bytes 0) (get rss id 0) (get nested id 0)))]))
+          (map (fn [l]
+                 [(:id l)
+                  (if-let [u (get-in l [::reading :used-bytes])]
+                    (max 0 (- u (transduce (comp (filter #(and (= (:id l) (:nested-in %)) (get-in % [:container :pid])))
+                                                 (map #(get rss (:id %) 0)))
+                                           + 0 leases)))
+                    (get rss (:id l) 0))]))
+          leases)))
+
+(defn- outstanding
+  "`{start-id bytes}`: what each admitted start still owes — its request, less what its container
+   uses now (`used-bytes`), less the requests of every start (waiting or admitted) nested in it;
+   never below zero."
+  [records processes]
+  (let [leases (filter #(= :admitted (:state %)) records)
+        used   (used-bytes leases processes)
+        nested (reduce (fn [m {:keys [nested-in request-bytes]}]
+                         (if (and nested-in request-bytes) (update m nested-in (fnil + 0) request-bytes) m))
+                       {} records)]
+    (into {}
+          (map (fn [{:keys [id request-bytes]}]
+                 [id (max 0 (- (or request-bytes 0) (get used id 0) (get nested id 0)))]))
           leases)))
 
 (defn- cpu-capacity
@@ -565,7 +723,7 @@
    requests of the leases nested in it, which draw on it first; never below zero. Only admitted
    starts draw on a lease: one still waiting has taken nothing of its parent's."
   [cap records]
-  (let [leases (filter #(= :leased (:state %)) records)
+  (let [leases (filter #(= :admitted (:state %)) records)
         drawn  (reduce (fn [m {:keys [nested-in] :as l}]
                          (if nested-in (update m nested-in (fnil + 0) (own-cpu cap l)) m))
                        {} leases)]
@@ -583,7 +741,7 @@
         want   (own-cpu cap rec)
         owed   (cpu-owed cap records)
         busy   (if load (long (Math/ceil (* 100 (double load)))) 0)
-        leases (filter #(= :leased (:state %)) records)
+        leases (filter #(= :admitted (:state %)) records)
         parent (:nested-in rec)]
     (cond
       (zero? want) {:admit? true :excess 0}
@@ -637,9 +795,9 @@
                         (sort-by precedence)
                         first)
         by-id      (into {} (map (juxt :id identity)) records)
-        leases     (filter #(= :leased (:state %)) records)
+        leases     (filter #(= :admitted (:state %)) records)
         owed       (reduce + 0 (vals (outstanding records (or processes []))))
-        need       (+ (or (:cost-bytes rec) 0) (headroom))
+        need       (+ (or (:request-bytes rec) 0) (headroom))
         free       (some-> available-bytes (- owed))
         cpu        (cpu-decision rec records load cores now)
         unmeasured (cond-> #{}
@@ -691,7 +849,7 @@
    it — else the one this process inherited through its environment — or nil. It follows that two
    bring-ups one process makes at once nest the later in the earlier, as the process rule says."
   []
-  (let [ids    (set (map :id (filter #(= :leased (:state %)) (read-records))))
+  (let [ids    (set (map :id (filter #(= :admitted (:state %)) (read-records))))
         me     (Thread/currentThread)
         newest (fn [pred] (->> @held (keep (fn [[id {:keys [thread]}]] (when (pred thread) id))) (filter ids) sort last))
         env    (*inherited-lease*)]
@@ -700,12 +858,16 @@
 (defn- nested-claim
   "`id` when it names a live lease that holds or covers this process or one of its ancestors —
    a start made here is then inside it — else nil: a claimed nesting is never taken at its word.
-   Where the host gives no process table (macOS), a live lease is."
+   Inside means held by this process — taken here, or adopted here (`keyed`) from a dispatcher
+   before it — descended from the process that took it, the process that is its container, or a
+   member of the Enclosure that is. Where the host gives no process table, a live lease is."
   [id]
-  (when-let [lease (and id (some #(when (and (= :leased (:state %)) (= id (:id %))) %) (read-records)))]
-    (if-let [processes (:processes (*read-host*))]
+  (when-let [lease (and id (some #(when (and (= :admitted (:state %)) (= id (:id %))) %) (read-records)))]
+    (if-let [processes (and (not (contains? @adopted id)) (:processes (*read-host*)))]
       (let [parent (into {} (map (juxt :pid :ppid)) processes)
-            inside (conj (set (:covers lease)) (:holder lease))]
+            inside (into #{(:holder lease)}
+                         (concat (some-> (get-in lease [:container :pid]) vector)
+                                 (get-in lease [::reading :members])))]
         (loop [p (self-pid) seen #{}]
           (cond
             (contains? inside p)             id
@@ -744,7 +906,7 @@
                                      :unit       (*own-unit*)
                                      :priority   (:priority rec)
                                      :nested?    (some? (:nested-in rec))}
-                              (:cost-bytes rec)         (assoc :cost-bytes (:cost-bytes rec))
+                              (:request-bytes rec)      (assoc :cost-bytes (:request-bytes rec))
                               (pos-int? (:cpu rec))     (assoc :cpu (:cpu rec))
                               (pos-int? (:excess rec))  (assoc :excess (:excess rec))
                               (seq unmeasured)          (assoc :unmeasured (set unmeasured))))
@@ -930,7 +1092,8 @@
            (finally (release! lease))))))
 
 (defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
-                                         [:cap-bytes {:optional true} :int]]]
+                                         [:cap-bytes {:optional true} :int]
+                                         [:container {:optional true} :any] [:key {:optional true} :string]]]
                        :Lease]}
   admit!
   "Wait until a start of `kind` is admitted, then return its lease. Its cost is the kind's entry in
@@ -948,7 +1111,8 @@
   (admit* kind opts true))
 
 (defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
-                                         [:cap-bytes {:optional true} :int]]]
+                                         [:cap-bytes {:optional true} :int]
+                                         [:container {:optional true} :any] [:key {:optional true} :string]]]
                        [:or :Lease [:map [:starved :string]]]]}
   try-admit!
   "A start of `kind` admitted now, or not at all: its lease when the gate admits it at once —
@@ -961,89 +1125,106 @@
   (admit* kind opts false))
 
 (defn- admit*
-  [kind {:keys [priority on-wait nested-in nest? cpu cap-bytes] :or {priority 0}} wait?]
+  [kind {:keys [priority on-wait nested-in nest? cpu cap-bytes container key] :or {priority 0}} wait?]
   (let [cost (or (:peak-bytes (get (*read-cost-table*) kind))
                  (when (pos-int? cap-bytes) cap-bytes)
-                 unmeasured-request-bytes)]
-    (let [;; Read before the start's lock exists, so a reading that throws leaves nothing held.
-          ;; `:nest? false`: nested only in the lease `:nested-in` names, never in one this
-          ;; thread or process happens to hold — a dispatcher admitting independent Jobs.
-          nest (nested-claim (or nested-in (when-not (false? nest?) (enclosing))))
-          id   (new-id)]
-      ;; Everything a start holds is taken inside `acquiring`, from its first file on: a start
-      ;; that gives up — interrupted, or failing anywhere — leaves none of it behind.
-      (acquiring
-       (fn [hold!]
-         (.mkdirs (io/file (str (*root*))))
-         (let [tmp (file (*root*) (str id ".lock.tmp"))
-               ch  (hold! #(open-channel tmp)
-                          (fn [^FileChannel ch] (.close ch) (delete-if-exists! tmp)))]
-           (.lock ch)
-           ;; Locked before it has its name, so no reader ever sees an unlocked lock file of a
-           ;; start still being made and takes it for a dead one. Its record goes with it.
-           (hold! #(move! tmp (lock-file id)) (fn [_] (forget! id)))
-           (hold! #(swap! held assoc id {:ch ch :thread (Thread/currentThread)})
-                  (fn [_] (swap! held dissoc id)))
-           (let [rec (with-gate*
-                       (fn []
-                         (let [rec (cond-> {:id        id :state :waiting :kind kind
-                                            :holder    (self-pid) :covers #{} :priority priority
-                                            :arrival   (System/currentTimeMillis)
-                                            :nested-in nest}
-                                     true           (assoc :cost-bytes cost)
-                                     (pos-int? cpu) (assoc :cpu cpu))]
-                           (write-record! rec)
-                           rec)))]
-             (loop [told? false]
-               (let [r (with-gate*
-                         (fn []
-                           ;; The clock is read after the host: the moment an admission is logged
-                           ;; at is never earlier than the reading that admitted it.
-                           (let [records (read-records)
-                                 host    (*read-host*)
-                                 now     (System/currentTimeMillis)
-                                 {:keys [admit? unmeasured why excess]} (decide rec records host now)]
-                             (if admit?
-                               (let [leased (cond-> (assoc rec :state :leased :admitted-at now)
-                                              (pos-int? excess) (assoc :excess excess))]
-                                 (write-record! leased)
-                                 (log-admission! leased now unmeasured)
-                                 {:lease (->lease leased) :unmeasured unmeasured})
-                               {:why why}))))]
-                 (cond
-                   (:lease r)
-                   (do (warn-unmeasured! kind (:unmeasured r)) (:lease r))
+                 unmeasured-request-bytes)
+        ;; `:nest? false`: nested only in the lease `:nested-in` names, never in one this thread or
+        ;; process happens to hold — a dispatcher admitting independent Jobs.
+        nest (nested-claim (or nested-in (when-not (false? nest?) (enclosing))))
+        id   (new-id)]
+    ;; Everything a start holds is taken inside `acquiring`, from its description on: a start that
+    ;; gives up — interrupted, or failing anywhere — leaves none of it behind.
+    (acquiring
+     (fn [hold!]
+       (.mkdirs (io/file (str (*root*))))
+       (hold! #(swap! held assoc id {:thread (Thread/currentThread)})
+              (fn [_] (swap! held dissoc id)))
+       (let [rec (hold! #(with-gate*
+                           (fn []
+                             (let [rec (cond-> {:id            id :state :waiting :kind kind
+                                                :holder        (self-pid)
+                                                :holder-start  (process-start (self-pid))
+                                                :priority      priority
+                                                :arrival       (System/currentTimeMillis)
+                                                :nested-in     nest
+                                                :request-bytes cost}
+                                         (pos-int? cpu)  (assoc :cpu cpu)
+                                         key             (assoc :key key)
+                                         (= :self container) (assoc :container (own-container (read-records)))
+                                         (map? container)    (assoc :container container
+                                                                    :contained-at (System/currentTimeMillis)))]
+                               (write-record! rec)
+                               rec)))
+                        (fn [_] (forget! id)))]
+         (loop [told? false]
+           (let [r (with-gate*
+                     (fn []
+                       ;; The clock is read after the host: the moment an admission is logged at
+                       ;; is never earlier than the reading that admitted it.
+                       (let [records (read-records)
+                             host    (*read-host*)
+                             now     (System/currentTimeMillis)
+                             {:keys [admit? unmeasured why excess]} (decide rec records host now)]
+                         (if admit?
+                           (let [admitted (cond-> (assoc rec :state :admitted :admitted-at now)
+                                            (:container rec)  (assoc :contained-at now)
+                                            (pos-int? excess) (assoc :excess excess))]
+                             (write-record! admitted)
+                             (log-admission! admitted now unmeasured)
+                             {:lease (->lease admitted) :unmeasured unmeasured})
+                           {:why why}))))]
+             (cond
+               (:lease r)
+               (do (warn-unmeasured! kind (:unmeasured r)) (:lease r))
 
-                   (not wait?)
-                   (do (release! {:id id}) {:starved (:why r)})
+               (not wait?)
+               (do (swap! held dissoc id) (forget! id) {:starved (:why r)})
 
-                   :else
-                   (do (when (and on-wait (not told?)) (on-wait (:why r)))
-                       (Thread/sleep (long poll-ms))
-                       (recur true))))))))))))
+               :else
+               (do (when (and on-wait (not told?)) (on-wait (:why r)))
+                   (Thread/sleep (long poll-ms))
+                   (recur true))))))))))
 
-(defn ^{:malli/schema [:=> [:cat :Lease [:set :int]] :Lease]}
-  cover!
-  "Name the processes `lease` covers. Their resident memory — and their descendants' — is netted
-   off what the lease still owes, unless a lease nested in it covers them too."
-  [lease pids]
-  (let [l (update lease :covers (fnil into #{}) pids)]
-    (with-gate*
-      (fn []
-        (when-let [rec (some #(when (= (:id lease) (:id %)) %) (read-records))]
-          (write-record! (assoc rec :covers (:covers l))))))
+(defn ^{:malli/schema [:=> [:cat :Lease :Container] :Lease]}
+  contain!
+  "Name the container `lease`'s work lives in — the Enclosure a dispatcher's Job runs in, once its
+   Attempt is committed. From then on the lease holds exactly while that container has a process,
+   or for `start-grace-ms` before its first one, whatever becomes of the process that took it: it
+   outlives a dispatcher that stops, and ends when its work does. What the container uses is netted
+   off what the lease still owes."
+  [lease container]
+  (with-gate*
+    (fn []
+      (when-let [rec (some #(when (= (:id lease) (:id %)) %) (read-records))]
+        (write-record! (assoc rec :container container :contained-at (System/currentTimeMillis))))))
+  (assoc lease :container container))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :Lease]]}
+  keyed
+  "The admitted start a dispatcher took under `key`, read off the gate, or nil where none holds: what
+   a dispatcher that started again finds its Jobs' leases by, rather than admitting them again.
+   This process holds a lease it finds so, as the dispatcher before it did: a start it nests in
+   that lease is inside it, though the lease still names the earlier dispatcher as its holder."
+  [key]
+  (when-let [l (some #(when (and (= :admitted (:state %)) (= key (:key %))) (->lease %)) (read-records))]
+    (swap! adopted conj (:id l))
     l))
 
 (defn ^{:malli/schema [:=> [:cat :Lease] :nil]}
   release!
-  "End `lease`. A lease also ends when its holder's process does."
+  "Withdraw `lease` where no container the kernel holds is named for it — none, or a process: its
+   description is deleted. One naming a cgroup or an Enclosure is left to the kernel: it holds
+   while its container has a process and is stale once it has none, so a start's end is never
+   written, only read."
   [lease]
-  (let [id (:id lease)]
-    ;; The channel closes even when the record will not go: its lock is what keeps the lease live.
-    (end-all! [#(forget! id)
-               #(when-let [{:keys [ch]} (get @held id)]
-                  (swap! held dissoc id)
-                  (.close ^FileChannel ch))])
+  (let [id  (:id lease)
+        rec (some #(when (= id (:id %)) %) (read-records))
+        c   (or (:container rec) (:container lease))]
+    (swap! held dissoc id)
+    (swap! adopted disj id)
+    (when-not (or (:cgroup c) (:enclosure c))
+      (forget! id))
     nil))
 
 (defn- bb-binary
@@ -1106,10 +1287,11 @@
    take; its CPU — :capacity, :load (the CPU busy in centicores as the gate reads it — the
    1-minute load, or on macOS the measured minute average — nil unread) and :reserved,
    what the live leases reserve (`cpu-owed`), all in centicores; with every live lease and every
-   waiter, the waiters in the order they will be admitted."
+   waiter, the waiters in the order they will be admitted; and `:unparsed`, the description files
+   that do not parse, where there are any — read as no start, so a person can see and remove them."
   []
   (let [{:keys [available-bytes pressure load cores]} (*read-host*)
-        records    (read-records)
+        {:keys [records unparsed]} (read-descriptions)
         cap        (cpu-capacity cores)
         unmeasured (cond-> #{}
                      (nil? available-bytes) (conj :memory)
@@ -1121,6 +1303,7 @@
              :cpu             {:capacity cap
                                :load     (when load (long (Math/ceil (* 100 (double load)))))
                                :reserved (reduce + 0 (vals (cpu-owed cap records)))}
-             :leases          (mapv ->lease (filter #(= :leased (:state %)) records))
+             :leases          (mapv ->lease (filter #(= :admitted (:state %)) records))
              :waiters         (mapv ->waiter (sort-by precedence (filter #(= :waiting (:state %)) records)))}
-      (seq unmeasured) (assoc :unmeasured unmeasured))))
+      (seq unmeasured) (assoc :unmeasured unmeasured)
+      (seq unparsed)   (assoc :unparsed unparsed))))

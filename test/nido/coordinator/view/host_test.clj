@@ -111,7 +111,7 @@
 
 (deftest the-model-carries-the-gate
   (let [gate {:measured? true :pressure 0.0 :available-bytes (* 58 gib)
-              :leases  [{:id "1-1-1" :kind :fukan :cost-bytes (* 3 gib) :holder 70 :covers #{71} :nested-in nil}]
+              :leases  [{:id "1-1-1" :kind :fukan :cost-bytes (* 3 gib) :holder 70 :container {:pid 71} :nested-in nil}]
               :waiters [{:kind :agent-run :priority 0 :arrival 5 :holder 80 :nested-in nil}]}
         m    (sut/host-model (reading) nil 10 {:gate gate})]
     (is (= gate (:gate m)))

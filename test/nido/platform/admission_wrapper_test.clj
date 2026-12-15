@@ -90,7 +90,7 @@
 
 (deftest a-command-under-its-scopes-lease-runs-under-it-and-leaves-it-held
   ;; Inside a scope holding a lease of its kind, the command waits for nothing: it adopts that
-  ;; lease, is covered by it, and leaves it for the scope to end.
+  ;; lease and leaves it for the scope to end.
   (admission/with-admission-scope
    :agent-run {:lease-first? true}
    (fn []
@@ -101,8 +101,7 @@
            p     (.start (doto (wrapped argv) (.redirectErrorStream true)))]
        (is (some #{":held"} argv))
        (is (= 7 (.waitFor p)) "the command ran, and its exit code is the wrapper's")
-       (is (some? (lease)) "the scope's lease is still held")
-       (is (seq (:covers (lease))) "and covered the command while it ran")))))
+       (is (some? (lease)) "the scope's lease is still held")))))
 
 (deftest a-shorter-grace-ends-the-command-sooner
   ;; :end-grace-ms rides the wrapper's command line, and the wrapper kills a command that ignores

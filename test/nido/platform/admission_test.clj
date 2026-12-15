@@ -112,19 +112,165 @@
         (is (= :heavy (:kind @second)))
         (admission/release! @second)))))
 
-(deftest a-lease-owes-its-cost-less-what-its-processes-hold
-  (let [l (admission/admit! :heavy {})
-        l (admission/cover! l #{4242})]
-    (swap! reading assoc
-           :available-bytes (+ (* 8 GiB) headroom (* 2 GiB))
-           ;; the covered process already holds 6 GiB — and its child 1 GiB more — so the lease
-           ;; owes 1 GiB, not 8: MemAvailable already reflects what they hold.
-           :processes [{:pid 4242 :ppid 1 :rss-bytes (* 6 GiB)}
-                       {:pid 4243 :ppid 4242 :rss-bytes (* 1 GiB)}])
-    (let [second (admit-async :heavy)]
-      (is (settles? second 2000) "admitted: 10 GiB + headroom available, 1 GiB owed")
-      (admission/release! @second))
-    (admission/release! l)))
+(deftest a-lease-owes-its-request-less-what-its-container-uses
+  ;; Its container is a wrapper process, 4242, which the stub reads as alive.
+  (with-redefs-fn {#'admission/process-alive? (let [real @#'admission/process-alive?]
+                                                (fn [pid start] (or (= 4242 pid) (real pid start))))}
+    (fn []
+      (let [l (admission/contain! (admission/admit! :heavy {}) {:pid 4242})]
+        (swap! reading assoc
+               :available-bytes (+ (* 8 GiB) headroom (* 2 GiB))
+               ;; the wrapper already holds 6 GiB — and its child 1 GiB more — so the lease owes
+               ;; 1 GiB, not 8: MemAvailable already reflects what they hold.
+               :processes [{:pid 4242 :ppid 1 :rss-bytes (* 6 GiB)}
+                           {:pid 4243 :ppid 4242 :rss-bytes (* 1 GiB)}])
+        (let [second (admit-async :heavy)]
+          (is (settles? second 2000) "admitted: 10 GiB + headroom available, 1 GiB owed")
+          (admission/release! @second))
+        (admission/release! l)))))
+
+(deftest a-cgroup-or-enclosure-lease-owes-its-request-less-its-memory-current
+  (with-redefs-fn {#'admission/*read-container* (constantly {:live? true :used-bytes (* 7 GiB)})}
+    (fn []
+      (let [l (admission/contain! (admission/admit! :heavy {}) {:cgroup "/nido-jobs-x.slice"})]
+        (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 1 GiB)))
+        (let [second (admit-async :heavy)]
+          (is (settles? second 2000) "admitted: 9 GiB + headroom available, 1 GiB owed")
+          (admission/release! @second))
+        (admission/release! l)))))
+
+(deftest a-wrapper-nested-in-a-cgroup-start-is-counted-for-itself-alone
+  ;; The outer start's cgroup reads 6 GiB, 4 GiB of it the nested wrapper's tree: the outer owes
+  ;; 8 − (6 − 4) − 1 (its nested request) = 5 GiB, the nested one 1 − 4 → 0. Counted twice, the
+  ;; outer would owe 1 GiB and a third start would be admitted short.
+  (with-redefs-fn {#'admission/*read-container* (constantly {:live? true :used-bytes (* 6 GiB)})
+                   #'admission/process-alive?   (let [real @#'admission/process-alive?]
+                                                  (fn [pid start] (or (= 4242 pid) (real pid start))))}
+    (fn []
+      (let [outer (admission/contain! (admission/admit! :heavy {}) {:cgroup "/nido-jobs-x.slice"})
+            inner (admission/contain! (admission/admit! :light {:nested-in (:id outer)}) {:pid 4242})]
+        ;; :light costs 1 GiB; the nested wrapper's tree holds 4 GiB.
+        (swap! reading assoc
+               :processes [{:pid 4242 :ppid 1 :rss-bytes (* 4 GiB)}]
+               :available-bytes (+ (* 8 GiB) headroom (* 5 GiB)))
+        (is (= {(:id outer) (* 5 GiB) (:id inner) 0}
+               (select-keys (#'admission/outstanding (#'admission/read-records) (:processes @reading))
+                            [(:id outer) (:id inner)]))
+            "the outer start owes 8 − (6 − 4) − 1")
+        (admission/release! inner)
+        (admission/release! outer)))))
+
+;; ---------------------------------------------------------------------------
+;; What holds is read off the kernel
+;; ---------------------------------------------------------------------------
+
+(deftest a-start-whose-top-process-is-killed-holds-while-its-cgroup-has-a-process
+  ;; The surviving child: the process that took the lease is gone, a child lives on in its cgroup.
+  (let [kernel (atom {:live? true :used-bytes 0})
+        l      (admission/admit! :heavy {})]
+    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)
+                     #'admission/start-grace-ms   0}
+      (fn []
+        (admission/contain! l {:cgroup "/nido-jobs-x.slice"})
+        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+          (fn []
+            (is (= [(:id l)] (mapv :id (:leases (admission/status))))
+                "held: its top process is gone, its cgroup still has a process")
+            (reset! kernel {:live? false})
+            (is (empty? (:leases (admission/status))) "stale once the cgroup is empty")
+            (is (not (fs/exists? (fs/file @root (str (:id l) ".edn")))) "and its description deleted")))))))
+
+(deftest an-unreadable-cgroup-population-counts-as-held
+  (let [d (fs/create-temp-dir)]
+    (try
+      ;; A cgroup directory whose cgroup.procs cannot be read.
+      (fs/create-dirs (fs/path d "x"))
+      (spit (fs/file d "x" "cgroup.procs") "")
+      (fs/set-posix-file-permissions (fs/path d "x" "cgroup.procs") "---------")
+      (with-redefs [clojure.java.io/file (let [real io/file]
+                                           (fn [& xs] (if (= "/sys/fs/cgroup/x" (str (first xs)))
+                                                        (apply real (str d "/x") (rest xs))
+                                                        (apply real xs))))]
+        (is (:live? (@#'admission/*read-container* {:cgroup "/x"}))))
+      (finally (fs/set-posix-file-permissions (fs/path d "x" "cgroup.procs") "rw-------")
+               (fs/delete-tree d)))))
+
+(deftest a-dispatcher-s-lease-outlives-the-dispatcher-and-ends-with-its-enclosure
+  ;; The stopped core: the process that took it is gone, its Job's Enclosure still has a process.
+  (let [kernel (atom {:live? true :used-bytes 0 :members [5150]})
+        l      (admission/try-admit! :heavy {:nest? false :key "home#ws/j1/0"})]
+    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)
+                     #'admission/start-grace-ms   0}
+      (fn []
+        (admission/contain! l {:enclosure "nido-jobs-job:ws/j1_0123.slice"})
+        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+          (fn []
+            (is (= (:id l) (:id (admission/keyed "home#ws/j1/0")))
+                "a core that starts again finds it under its key")
+            (admission/release! l)
+            (is (= (:id l) (:id (admission/keyed "home#ws/j1/0")))
+                "a lease naming an Enclosure is not withdrawn: it ends with its work")
+            (reset! kernel {:live? false})
+            (is (nil? (admission/keyed "home#ws/j1/0")) "gone once its Enclosure is empty")))))))
+
+(deftest a-lease-adopted-from-a-stopped-dispatcher-holds-the-starts-nested-in-it
+  ;; The parent's lease was taken by a core that stopped (pid 777): this process is neither
+  ;; descended from it nor a member of the parent's Enclosure, yet it adopted the lease by its key.
+  (let [kernel (atom {:live? true :used-bytes 0 :members [5150]})
+        l      (admission/try-admit! :light {:nest? false :key "home#ws/p/0"})
+        id     (:id l)
+        file   (fs/file @root (str id ".edn"))]
+    (reset! reading (assoc @reading :processes [{:pid (#'admission/self-pid) :ppid 1 :rss-bytes 0}
+                                                {:pid 777 :ppid 1 :rss-bytes 0}]))
+    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)
+                     #'admission/start-grace-ms   0}
+      (fn []
+        (admission/contain! l {:enclosure "nido-jobs-job:ws/p_0123.slice"})
+        (spit file (pr-str (assoc (edn/read-string (slurp file)) :holder 777)))
+        (swap! @#'admission/held dissoc id)
+        (is (nil? (#'admission/nested-claim id)) "not held here: a claimed nesting is not taken at its word")
+        (is (= id (:id (admission/keyed "home#ws/p/0"))) "the core that started again adopts it")
+        (let [child (admission/try-admit! :light {:nest? false :nested-in id :cpu 100})]
+          (is (:id child))
+          (is (= id (:nested-in (some #(when (= (:id child) (:id %)) %) (#'admission/read-records))))
+              "the child is nested in its adopted parent, drawing on its unspent CPU"))))))
+
+(deftest an-enclosure-named-before-its-first-process-holds-for-the-start-grace
+  (let [l (admission/try-admit! :heavy {:nest? false})]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
+      (fn []
+        (admission/contain! l {:enclosure "nido-jobs-job:ws/j2_0123.slice"})
+        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+          (fn []
+            (is (= [(:id l)] (mapv :id (:leases (admission/status)))) "held: its Attempt has yet to start")
+            (with-redefs-fn {#'admission/start-grace-ms 0}
+              #(is (empty? (:leases (admission/status))) "stale once the grace is past"))))))))
+
+(deftest a-lease-whose-wrapper-is-killed-ends-with-it
+  ;; A real process as the container, as on macOS: its wrapper.
+  (let [p (babashka.process/process ["sleep" "60"])
+        pid (.pid ^Process (:proc p))
+        l (admission/contain! (admission/admit! :light {}) {:pid pid :start (#'admission/process-start pid)})]
+    (with-redefs-fn {#'admission/process-alive? (let [real @#'admission/process-alive?]
+                                                  (fn [q start] (if (= q (#'admission/self-pid)) false (real q start))))}
+      (fn []
+        (is (= [(:id l)] (mapv :id (:leases (admission/status)))) "held while its wrapper lives")
+        (babashka.process/destroy-tree p)
+        @p
+        (is (wait-until #(empty? (:leases (admission/status)))) "ended with it")))))
+
+(deftest a-description-that-does-not-parse-is-no-start-and-is-named
+  (fs/create-dirs @root)
+  (spit (fs/file @root "garbage.edn") "{:id 1 :not")
+  (spit (fs/file @root "half.edn") (pr-str {:id "half" :kind :light}))
+  (let [st (admission/status)]
+    (is (= ["garbage.edn" "half.edn"] (:unparsed st)))
+    (is (empty? (:leases st)))
+    (is (empty? (:waiters st))))
+  (testing "it orders no waiter and is owed nothing"
+    (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
+    (let [l (admission/admit! :light {})] (is (:id l)) (admission/release! l)))
+  (is (fs/exists? (fs/file @root "garbage.edn")) "kept, for a person to see"))
 
 (deftest a-held-start-is-admitted-only-when-its-turn-comes
   (swap! reading assoc :available-bytes 0)
@@ -237,16 +383,24 @@
       (admission/release! l))))
 
 (deftest a-lease-ends-with-its-holder
-  (testing "a record whose lock nobody holds is a start whose process has gone"
+  (testing "a start naming no container, whose process has gone, is stale and deleted"
     (let [root @root
           id   "999999-1-1"]
       (fs/create-dirs root)
+      (spit (fs/file root (str id ".edn"))
+            (pr-str {:id id :state :admitted :kind :heavy :request-bytes (* 8 GiB) :holder 999999
+                     :priority 0 :arrival 1 :nested-in nil}))
+      (is (empty? (:leases (admission/status))))
+      (is (not (fs/exists? (fs/file root (str id ".edn")))))))
+  (testing "an older release's record and its lock file go the same way"
+    (let [root @root
+          id   "999999-1-2"]
       (spit (fs/file root (str id ".edn"))
             (pr-str {:id id :state :leased :kind :heavy :cost-bytes (* 8 GiB) :holder 999999
                      :covers #{} :priority 0 :arrival 1 :nested-in nil}))
       (spit (fs/file root (str id ".lock")) "")
       (is (empty? (:leases (admission/status))))
-      (is (not (fs/exists? (fs/file root (str id ".edn"))))))))
+      (is (not (fs/exists? (fs/file root (str id ".lock"))))))))
 
 (deftest wrap-command-prefixes-the-wait
   (let [argv (admission/wrap-command :fukan ["fukan" "check"])]
@@ -270,15 +424,18 @@
         (is (wait-until #(empty? (:waiters (admission/status))))))))
   (testing "a live lease that neither holds nor covers this process nests nothing"
     (swap! reading assoc :available-bytes (* 64 GiB))
-    (let [other (admission/admit! :light {})]
-      ;; The same lease, as another process holds it: not this one, nor an ancestor of it.
-      (#'admission/write-record! {:id (:id other) :state :leased :kind :light :cost-bytes GiB
-                                  :holder 999999999 :covers #{} :priority 0 :arrival 1 :nested-in nil})
+    (let [other   (admission/admit! :light {})
+          sibling (babashka.process/process ["sleep" "60"])
+          spid    (.pid ^Process (:proc sibling))]
+      ;; The same lease, as another live process holds it: not this one, nor an ancestor of it.
+      (#'admission/write-record! {:id (:id other) :state :admitted :kind :light :request-bytes GiB
+                                  :holder spid :priority 0 :arrival 1 :nested-in nil})
       (swap! reading assoc :available-bytes 0)
       (let [w (admit-async :light {:nested-in (:id other)})]
         (is (wait-until #(= 1 (count (:waiters (admission/status))))))
         (is (= [nil] (mapv :nested-in (:waiters (admission/status)))))
         (future-cancel w))
+      (babashka.process/destroy-tree sibling)
       (admission/release! other))))
 
 (deftest a-command-run-elsewhere-is-not-nested-in-this-process
@@ -473,14 +630,13 @@
     (is (empty? (:leases (admission/status))))))
 
 (deftest a-start-that-fails-before-it-waits-holds-nothing
-  ;; Its channel is locked and its lock file named before its record is written: a start whose
-  ;; first record write throws leaves none of them behind.
+  ;; A start whose first description write throws leaves nothing of it behind.
   (with-redefs-fn {#'admission/write-record! (fn [_] (throw (ex-info "disk full" {})))}
     #(is (thrown-with-msg? Exception #"disk full" (admission/admit! :light {}))))
-  (is (empty? @@#'admission/held) "no channel held")
+  (is (empty? @@#'admission/held) "nothing held")
   ;; gate.lock is the host's one gate, kept by design.
   (is (= ["gate.lock"] (map (comp str fs/file-name) (fs/list-dir @root)))
-      "no lock file, record or temporary of the start left"))
+      "no description or temporary of the start left"))
 
 (deftest work-that-outlives-its-scope-is-admitted-on-its-own
   ;; A future conveys the scope's binding and may run after the scope has ended — its leases

@@ -11,7 +11,7 @@
 
 (def ^:private gate
   {:measured? false :unmeasured #{:pressure} :pressure nil :available-bytes 1
-   :leases  [{:id "1-1-1" :kind :session-start :cost-bytes 2400000000 :holder 70 :covers #{} :nested-in nil}]
+   :leases  [{:id "1-1-1" :kind :session-start :cost-bytes 2400000000 :holder 70 :nested-in nil}]
    :waiters [{:kind :fukan :priority 0 :arrival 5 :holder 80 :nested-in "1-1-1"}]})
 
 (defn- printed [m] (with-out-str (cmd/print-model m)))

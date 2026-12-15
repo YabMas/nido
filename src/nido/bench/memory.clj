@@ -477,7 +477,7 @@
 (defn- tree-rss
   "Resident bytes of the sample's own processes under the `roots` (each root included), from one
    /proc read: those whose innermost covering lease is the sample's own — `own?` picks its leases
-   among the live ones. Never an admission wrapper, and never a subtree another lease covers: a
+   among the live ones. Never an admission wrapper, and never a subtree another lease's wrapper heads: a
    start nested in the job is that lease's to pay for, as the gate counts it. A host that gives no
    process table (macOS) is a reading not taken, never a sample of nothing: it throws."
   [roots own?]
@@ -486,7 +486,7 @@
                                      {:reading :processes})))
         children (group-by :ppid ps)
         by-pid   (into {} (map (juxt :pid identity)) ps)
-        foreign  (into #{} (comp (remove own?) (mapcat :covers)) (:leases (admission/status)))]
+        foreign  (into #{} (comp (remove own?) (keep #(get-in % [:container :pid]))) (:leases (admission/status)))]
     (loop [todo (vec (filter by-pid roots)) seen #{} total 0]
       (if-let [p (peek todo)]
         (cond

@@ -200,7 +200,7 @@
 (deftest the-machine-port-takes-one-lease-per-key-never-nested-by-thread
   (let [calls (atom [])
         port  (#'nido.core.release/machine-port (constantly nil))]
-    (with-redefs [nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj opts) {:id (str "L" (count @calls))})]
+    (with-redefs [nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj (dissoc opts :key)) {:id (str "L" (count @calls))})]
       (is (true? ((:hold! port) "k1" {:kind :agent-run})))
       (is (true? ((:hold! port) "k1" {:kind :agent-run})) "dispatched again before its admission was published")
       (is (true? ((:hold! port) "k2" {:kind :agent-run :parent "k1"}))))
@@ -248,7 +248,7 @@
             "p/ws-1/c/1" {:kind :agent-run :type :review-judge :cpu 100 :parent "p/ws-1/p/1"}} desired)
         "each running Job's lease, with its CPU and the lease of the Job owning it")
     (with-redefs [nido.platform.admission/try-admit!
-                  (fn [_ opts] (swap! calls conj opts)
+                  (fn [_ opts] (swap! calls conj (dissoc opts :key))
                     (if @starve? {:starved "full"} {:id (str "L" (count @calls))}))]
       ((:sync! port) desired)
       (is (= 2 (count @calls)) "the gate is asked for both")
@@ -259,6 +259,26 @@
           "a starved one is asked again at the next sync; the owner's first, the child nested in it")
       ((:sync! port) desired)
       (is (= 2 (count @calls)) "a lease held is not taken twice"))))
+
+(deftest a-core-that-starts-again-adopts-the-leases-a-core-before-it-took
+  ;; The stopped core: its Jobs' leases name their Enclosures, so they outlived it on the gate. The
+  ;; core after it finds each under its key and takes none of them again.
+  (let [calls    (atom [])
+        held     {"k1" {:id "L-old" :kind :agent-run :container {:enclosure "e1"}}}
+        port     (#'nido.core.release/machine-port (constantly nil))
+        home     (nido.core.release/nido-home)]
+    (with-redefs [nido.platform.admission/keyed     (fn [k] (get held (subs k (inc (count home)))))
+                  nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj opts) {:id "L-new"})
+                  nido.platform.admission/contain!   (fn [l c] (swap! calls conj [:contain c]) (assoc l :container c))]
+      (is (true? ((:hold! port) "k1" {:kind :agent-run})) "held: the lease the core before it took")
+      ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"}})
+      (is (empty? @calls) "admitted once, by the core before; its Enclosure already named")
+      ((:hold! port) "k2" {:kind :agent-run})
+      (is (= (str home "#k2") (:key (first @calls))) "a new lease is taken under the clutch's key")
+      ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"} "k2" {:kind :agent-run :enclosure "e2"}})
+      (is (= [:contain {:enclosure "e2"}] (second @calls)) "a running Job's Enclosure is named once")
+      ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"} "k2" {:kind :agent-run :enclosure "e2"}})
+      (is (= 2 (count @calls)) "and never again"))))
 
 (deftest a-job-waiting-on-memory-is-asked-for-again-on-a-timer
   (is (#'b/memory-waiting? {"work:p/a" {:state (fire "a" 100 nil)}}))

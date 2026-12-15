@@ -68,8 +68,8 @@
                                                             {:pid 21 :ppid 20 :argv ["java" "fukan"] :rss-bytes 1000}
                                                             {:pid 22 :ppid 21 :argv ["child"] :rss-bytes 50}
                                                             {:pid 11 :ppid 10 :argv ["sh"] :rss-bytes 3}]})
-                admission/status   (constantly {:leases [{:id "s" :kind :session-start :holder 1 :covers #{}}
-                                                         {:id "f" :kind :fukan :holder 1 :covers #{21}}]})]
+                admission/status   (constantly {:leases [{:id "s" :kind :session-start :holder 1}
+                                                         {:id "f" :kind :fukan :holder 1 :container {:pid 21}}]})]
     (is (= 10 (#'bench/tree-rss [10 20] #(= :session-start (:kind %)))))))
 
 (deftest a-reading-not-taken-fails-the-bench-and-writes-nothing
