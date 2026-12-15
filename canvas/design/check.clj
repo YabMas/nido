@@ -234,6 +234,11 @@
     {:signature [:=> [:catn [:project-name :project/id] [:worktree :string] [:inputs LivenessInputs]]
                  LivenessReading]
      :delegates [design-of fukan-argv fukan-revision]})
+  (Operation source-dirs
+    "The directories of a tree its Clojure namespaces live in: the string entries of the :paths
+     its deps.edn declares, else the default design's :src, each without a leading ./ or a
+     trailing / and each a directory below the tree's root — never the root, nor one outside it."
+    {:signature [:=> [:catn [:tree :string]] [:vector :string]]})
   (Operation reading-src
     "The code a reading extracts, relative to the tree: the source files a change touches that
      still exist, then the files of the scope's and the held design's namespaces, each once, under

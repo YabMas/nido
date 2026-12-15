@@ -173,6 +173,12 @@
   (let [{:keys [exit out]} (jj! dir "log" "-r" "@" "-T" "change_id" "--no-graph")]
     (when (zero? exit) out)))
 
+(defn- exact-file
+  "The fileset naming exactly the file `rel` (relative to the workspace root) — never `rel` bare,
+   which jj parses as a pattern, trimming the whitespace it ends in and globbing what it holds."
+  [rel]
+  (str "root-file:\"" (str/escape rel {\\ "\\\\" \" "\\\"" \newline "\\n" \tab "\\t" \return "\\r"}) "\""))
+
 (defn- materialize!
   "Write the files under `dirs` that `keep?` admits, and every file `paths` names, as they stood at
    `rev`, into a fresh directory named with `prefix`, beside a link to every other top-level entry
@@ -180,22 +186,25 @@
    jj call. A top-level directory holding a named file is the revision's, never linked, so it holds
    only the files named; a named file the revision does not hold is left out."
   [worktree rev dirs prefix keep? flags paths]
-  (let [{:keys [exit out]} (apply jj! worktree "file" "list" "-r" rev flags)]
+  ;; each path NUL-terminated and read untrimmed: a path is the revision's exactly, whatever
+  ;; whitespace it ends in
+  (let [{:keys [exit out]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms}
+                                  "jj" "file" "list" "-r" rev "-T" "path ++ \"\\0\"" flags)]
     (when (zero? (long exit))
       (let [named  (set paths)
             top    #(first (str/split % #"/"))
-            wanted (->> (str/split-lines (str out))
-                        (map str/trim)
-                        (filter (fn [f] (or (named f)
-                                            (and (keep? f)
-                                                 (some #(str/starts-with? f (str % "/")) dirs))))))
+            under? (fn [f] (some #(str/starts-with? f (str % "/")) dirs))
+            wanted (->> (str/split (str out) #"\u0000")
+                        (remove empty?)
+                        (filter (fn [f] (or (named f) (and (keep? f) (under? f))))))
             dir    (fs/create-temp-dir {:prefix prefix})
-            ;; a materialized dir's root, and a root holding a named file, are the revision's; a
-            ;; classpath cache or a VCS store is the worktree's own — none is to be read, or
-            ;; written, through a link
+            ;; a materialized dir's root, a root holding a named file, and every root a written
+            ;; file sits in or is, are the revision's; a classpath cache or a VCS store is the
+            ;; worktree's own — none is to be read, or written, through a link
             unlinked (-> #{".cpcache" ".git" ".jj"}
                          (into (map top) dirs)
-                         (into (map top) (filter #(str/includes? % "/") paths)))]
+                         (into (map top) (filter #(str/includes? % "/") paths))
+                         (into (map top) wanted))]
         (doseq [entry (fs/list-dir worktree)
                 :let [nm (str (fs/file-name entry))]
                 :when (not (or (unlinked nm) (named nm)))]
@@ -203,22 +212,25 @@
         (doseq [f wanted]
           (let [target (fs/path dir f)]
             (fs/create-dirs (fs/parent target))
-            ;; the bytes as they stood, untrimmed: a source file's code is read from them, and
-            ;; what a reading digests is the revision's file, not jj!'s rendering of it
-            (let [{:keys [exit out]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms}
-                                            "jj" "file" "show" "-r" rev f flags)]
-              (when (zero? (long exit)) (spit (str target) out)))))
+            ;; the bytes as they stood, written straight to the file: a source file's code is read
+            ;; from them, a resource may be binary, and what a reading digests is the revision's
+            ;; file — never jj!'s trimmed rendering of it, nor a text decoding of its bytes
+            (let [{:keys [exit]} (apply launch/sh! {:dir worktree :timeout-ms jj-ms :out-file (str target)}
+                                        "jj" "file" "show" "-r" rev (exact-file f) flags)]
+              (when-not (zero? (long exit)) (fs/delete-if-exists target)))))
         (str dir)))))
 
 (defn ^{:malli/schema [:=> [:cat :string :string [:vector :string] [:vector :string]] [:maybe :string]]}
   materialize-files!
-  "`materialize-spec-dirs!`, and the files `paths` names (relative to `worktree`) besides, as they
-   stood at `rev`. A top-level directory holding a named file is the revision's, not linked, so it
-   holds only the files named — a reading handed them reads nothing else from it. A named file the
-   revision does not hold is left out: at the base, a file the change adds does not exist yet. The
-   implementation review's base reading is the caller: the change's files, at its base."
-  [worktree rev spec-dirs paths]
-  (materialize! worktree rev spec-dirs "nido-design-base-" #(str/ends-with? % ".clj") [] paths))
+  "Every file under `dirs`, and the files `paths` names
+   (relative to `worktree`) besides, as they stood at `rev`, beside a link to everything else
+   `worktree` holds. A top-level directory holding a named file or under `dirs` is the revision's,
+   not linked, so it holds only those files — a reading handed them reads nothing else from it. A
+   named file the revision does not hold is left out: at the base, a file the change adds does not
+   exist yet. The implementation review's base reading is the caller: the change's files at its
+   base, the spec dirs and every classpath root as `dirs` — its code and the resources it reads."
+  [worktree rev dirs paths]
+  (materialize! worktree rev dirs "nido-design-base-" (constantly true) [] paths))
 
 (defn ^{:malli/schema [:=> [:cat :string :string [:vector :string]] [:maybe :string]]}
   materialize-spec-dirs!

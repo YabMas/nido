@@ -362,7 +362,14 @@
    namespaces of `probe` the base holds (`probe-facts`). Its facts are written under `label`."
   [project worktree base src probe label]
   (let [held  (when (= :facts (home project worktree)) (rf/read-design project))
-        dir   (jj/materialize-files! worktree base (design/spec-dirs project) (vec src))
+        ;; every file the base holds under its own classpath roots is held beside `src`,
+        ;; never read as code: a vocabulary in `src` lists shapes from namespaces it requires,
+        ;; which fukan reads where their files are. deps.edn is the base's in both trees: the
+        ;; roots, and the classpath fukan reads them on, are the base's
+        dir   (when-let [d (jj/materialize-files! worktree base [] ["deps.edn"])]
+                (let [roots (try (design/source-dirs d) (finally (fs/delete-tree d)))]
+                  (jj/materialize-files! worktree base (into (vec (design/spec-dirs project)) roots)
+                                         (vec (concat src ["deps.edn"])))))
         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
     (try
       (if dir

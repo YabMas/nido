@@ -64,6 +64,7 @@
     (write! repo "src/x/core.clj" "\n(ns x.core)\n(defn f [] 1)\n")
     (write! repo "src/x/other.clj" "(ns x.other)\n")
     (write! repo "deps.edn" "{}\n")
+    (write! repo "src/x/shape.edn" "{:a 1}\n")
     (sh! repo "jj" "commit" "-m" "base")
     (let [base (sh! repo "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")]
       (write! repo "canvas/a.clj" "(ns canvas.a) ; edited\n")
@@ -81,8 +82,55 @@
           (is (fs/sym-link? (fs/path dir "deps.edn")) "everything else is linked")
           (is (str/includes? (slurp (str (fs/path repo "src/x/core.clj"))) "2") "the worktree is untouched")
           (finally (fs/delete-tree dir))))
+      (testing "a classpath root among the dirs: every file the base holds there, as it stood"
+        (write! repo "src/x/twin.cljc" "(ns x.twin)\n")
+        (let [dir (jj/materialize-files! repo base ["canvas" "src"] ["src/x/core.clj"])]
+          (try
+            (is (= "(ns x.other)\n" (slurp (str (fs/path dir "src/x/other.clj")))) "an unnamed source file of the base")
+            (is (= "{:a 1}\n" (slurp (str (fs/path dir "src/x/shape.edn")))) "and a resource beside it")
+            (is (= "\n(ns x.core)\n(defn f [] 1)\n" (slurp (str (fs/path dir "src/x/core.clj")))))
+            (is (not (fs/exists? (fs/path dir "src/x/added.clj"))) "never one only the worktree holds")
+            (is (not (fs/exists? (fs/path dir "src/x/twin.cljc"))))
+            (is (not (fs/sym-link? (fs/path dir "src"))))
+            (finally (fs/delete-tree dir)))))
       (testing "naming no file is materialize-spec-dirs!"
         (let [dir (jj/materialize-spec-dirs! repo base ["canvas"])]
           (try
             (is (fs/sym-link? (fs/path dir "src")))
             (finally (fs/delete-tree dir))))))))
+
+(deftest the-base-holds-a-binary-resource-byte-for-byte
+  (let [repo  (str (fs/create-temp-dir {:prefix "jj-materialize"}))
+        bytes (byte-array (map unchecked-byte (concat [0x89 0x50 0x4e 0x47 0x0d 0x0a 0x1a 0x0a] (range 256))))]
+    (try
+      (sh! repo "jj" "git" "init")
+      (write! repo "src/x/core.clj" "(ns x.core)\n")
+      (fs/create-dirs (fs/path repo "resources"))
+      (fs/write-bytes (fs/path repo "resources/icon.png") bytes)
+      (sh! repo "jj" "commit" "-m" "base")
+      (let [base (sh! repo "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
+            dir  (jj/materialize-files! repo base ["src" "resources"] [])]
+        (try
+          (is (java.util.Arrays/equals ^bytes bytes ^bytes (fs/read-all-bytes (fs/path dir "resources/icon.png")))
+              "a resource is the revision's bytes, never a text decoding of them")
+          (finally (fs/delete-tree dir))))
+      (finally (fs/delete-tree repo)))))
+
+(deftest the-base-holds-a-file-whose-name-ends-in-whitespace-as-named
+  (let [repo (str (fs/create-temp-dir {:prefix "jj-materialize"}))]
+    (try
+      (sh! repo "jj" "git" "init")
+      (write! repo "resources/banner.txt" "plain\n")
+      (write! repo "resources/banner.txt " "spaced\n")
+      (write! repo "resources/a*\"b\\c.txt" "odd\n")
+      (sh! repo "jj" "commit" "-m" "base")
+      (let [base (sh! repo "jj" "log" "--no-graph" "-r" "@-" "-T" "commit_id")
+            dir  (jj/materialize-files! repo base ["resources"] [])]
+        (try
+          (is (= "spaced\n" (slurp (str (fs/path dir "resources/banner.txt "))))
+              "the name the revision holds, untrimmed, with its own bytes")
+          (is (= "plain\n" (slurp (str (fs/path dir "resources/banner.txt")))))
+          (is (= "odd\n" (slurp (str (fs/path dir "resources/a*\"b\\c.txt"))))
+              "a name holding a glob, a quote or a backslash is the file it names")
+          (finally (fs/delete-tree dir))))
+      (finally (fs/delete-tree repo)))))

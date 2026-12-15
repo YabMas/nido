@@ -656,6 +656,20 @@
           (is (not= k1 (key)) "and so is a facts file a plane names")))
       (finally (fs/delete-tree wt) (fs/delete-if-exists ledger) (fs/delete-if-exists facts)))))
 
+(deftest a-trees-source-dirs-are-its-declared-paths
+  (let [wt (str (worktree-with {"deps.edn" "{:paths [\"src\" \"./dev/\" \".\" \"../out\" :alias \"resources\"]}"}))]
+    (try
+      (is (= ["src" "dev" "resources"] (design/source-dirs wt)) "normalized, the root itself never")
+      (spit (str (fs/path wt "deps.edn"))
+            "{:paths [\"src/./\" \"src/../lib\" \"lib//x/..\" \"src/../..\" \"/abs/src\" \"a/../\"]}")
+      (is (= ["src" "lib"] (design/source-dirs wt))
+          "dot segments resolved; the root, anything outside it and an absolute path never")
+      (spit (str (fs/path wt "deps.edn")) "{:paths [:alias]}")
+      (is (= [] (design/source-dirs wt)) "a :paths with no string entry declares none")
+      (fs/delete-if-exists (fs/path wt "deps.edn"))
+      (is (= [(:src design/default-design)] (design/source-dirs wt)) "no deps.edn: the default design's")
+      (finally (fs/delete-tree wt)))))
+
 (deftest a-reading-extracts-what-the-change-and-the-scope-reach
   (let [wt (str (worktree-with {"deps.edn"           "{:paths [\"src\" \"dev\" \"resources\"]}"
                                 "src/nido/a.clj"     "(ns nido.a)"

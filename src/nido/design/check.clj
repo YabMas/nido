@@ -473,6 +473,32 @@
                (catch Exception _ nil))))
       [(:src default-design)]))
 
+(defn- normalize-below-root
+  "`p`, a path relative to a tree's root, with its `.` segments, empty segments and resolved `..`
+   segments gone — or nil when it is absolute, or names the root itself or anything outside it."
+  [p]
+  (when-not (str/starts-with? p "/")
+    (let [segs (reduce (fn [acc seg]
+                         (cond (or (nil? acc) (#{"" "."} seg)) acc
+                               (= ".." seg) (when (seq acc) (pop acc))
+                               :else (conj acc seg)))
+                       []
+                       (str/split p #"/"))]
+      (when (seq segs) (str/join "/" segs)))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
+  source-dirs
+  "The directories, relative to `tree`, its Clojure namespaces live in: the string entries of the
+   `:paths` its `deps.edn` declares — none when it declares none — or, with no `:paths` at all,
+   the default design's `:src`; each with its `.`, empty and `..` segments resolved, and each a
+   directory below the tree's root — never the root itself, which no directory of it stands for,
+   nor one outside it, nor an absolute path."
+  [tree]
+  (let [f     (fs/path tree "deps.edn")
+        deps  (when (fs/regular-file? f) (try (edn/read-string (slurp (fs/file f))) (catch Exception _ nil)))
+        paths (if (contains? deps :paths) (filter string? (:paths deps)) [(:src default-design)])]
+    (vec (distinct (keep normalize-below-root paths)))))
+
 (defn- source-file?
   "Whether `rel` names a Clojure source file under one of `roots`."
   [roots rel]
@@ -1147,6 +1173,8 @@
   (let [design (or (design-of project-name worktree) (assoc (config-of project-name) :files []))
         fukan  (fukan-revision design worktree)
         flags  (vec (concat ["--spec-dirs" (str/join "," (:spec-dirs design))]
+                            ;; no --src is no code: fukan's liveness has no default root, so a
+                            ;; reading handed no files extracts nothing, never the whole tree
                             (when (seq src) ["--src" (str/join "," src)])
                             (mapcat (fn [f] ["--ledger" (str f)]) ledger)
                             (for [[plane fs] (sort-by key facts), f fs, x ["--facts" (str plane "=" f)]] x)))
