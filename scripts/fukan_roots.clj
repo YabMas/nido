@@ -23,8 +23,13 @@
 (defn -main [& args]
   (let [extra (extra-roots)]
     (extraction/register-fact-extractor!
+     ;; `root` is what fukan was handed as --src: one source root, or several paths as a vector,
+     ;; as fukan's own extractor takes it. The extra roots join a whole-tree reading only — one
+     ;; that names a single directory; a reading that names its paths reads those paths alone.
      (fn [root]
-       (let [roots (into [root] (when (.isDirectory (io/file (str root))) extra))]
+       (let [roots (if (sequential? root)
+                     (vec root)
+                     (into [root] (when (.isDirectory (io/file (str root))) extra)))]
          {:planes {"code"   (:roots (target/extract-roots roots))
                    "domain" (:roots (lexicon/extract-roots roots))}})))
     (apply cli/-main args)))
