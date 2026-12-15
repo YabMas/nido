@@ -185,10 +185,27 @@
 
 (defn- conductor-job? [job] (and (nil? (:unit job)) (not (client-job? job))))
 
+(def ^{:malli/schema :keyword} command-executor
+  "The keyword a Job's spec names the command executor by: it runs the spec's `:argv` in its
+   `:cwd`, no agent, so the Job needs no session to run in."
+  :command)
+
+(defn- command-spec?
+  "Whether `spec` names the command executor."
+  [spec]
+  (= command-executor (:executor spec)))
+
+(defn- command-unit?
+  "Whether UnitOfWork `state`'s unit `unit` was opened with a first Job on the command executor."
+  [state unit]
+  (boolean (and (:unit-of-work state) (command-spec? (get-in unit [:first-job :spec])))))
+
 (defn ^{:malli/schema [:=> [:cat :map :map] [:maybe :keyword]]} session-want
-  "What unit `unit`'s session should be in `state`: :up, :stopped or :destroyed."
+  "What unit `unit`'s session should be in `state`: :up, :stopped or :destroyed — or nil for a
+   UnitOfWork whose first Job runs on the command executor, which owes no session."
   [state unit]
   (cond
+    (command-unit? state unit)  nil
     (or (:closed? state) (:discarded? state)) :destroyed
     (= :open (:status unit))    :up
     ;; A UnitOfWork is over once its unit is: nothing will run in its session again.
@@ -213,7 +230,8 @@
   (for [u (sort-by :id (vals (:units state)))
         :let [want (session-want state u)
               {:keys [status gave-up]} (:session u)]
-        :when (and (not= :refused status)
+        :when (and (some? want)
+                   (not= :refused status)
                    (not= want gave-up)
                    (not= (reached want) status)
                    ;; a session is never taken down under a job still active in it
@@ -265,13 +283,14 @@
 
 (defn ^{:malli/schema [:=> [:cat :map] [:sequential :map]]} first-jobs-owed
   "The first jobs owed: [{:unit :job :spec}] for each open unit opened with a first job — a
-   trigger's instructions — whose session is ready, that no job of it but one started as its
-   rebase has started yet, and that owes no rebase: the first job waits for the rebase, so it
-   never runs on the main the unit is being moved off [first-job-waits-for-the-rebase]."
+   trigger's instructions — whose session is ready, or which owes none (a UnitOfWork whose first
+   job runs on the command executor), that no job of it but one started as its rebase has started
+   yet, and that owes no rebase: the first job waits for the rebase, so it never runs on the main
+   the unit is being moved off [first-job-waits-for-the-rebase]."
   [state]
   (for [u (sort-by :id (vals (:units state)))
         :when (and (= :open (:status u)) (:first-job u)
-                   (= :ready (get-in u [:session :status]))
+                   (or (command-unit? state u) (= :ready (get-in u [:session :status])))
                    (not-any? #(and (= (:id u) (:unit %)) (not (get-in % [:spec :rebase-onto])))
                              (vals (:jobs state)))
                    (not (owes-rebase? state (:id u))))]
@@ -835,12 +854,12 @@
     :launched  {:event :attempt-ended :at at :n (:attempt t) :outcome launched
                 :report (if (= :completed outcome) {:status :completed :output output} {:status :failed})}
     :completed {:event :attempt-ended :at at :n (:attempt t) :outcome {:ended :exited :exit 0}
-                :report {:status :completed :output nil}}
+                :report {:status :completed :output output}}
     :asked     {:event :attempt-ended :at at :n (:attempt t) :outcome {:ended :exited :exit 0}
                 :report {:status :asked}}
     :cancelled {:event :cancelled :at at}
     {:event :attempt-ended :at at :n (:attempt t) :outcome {:ended :exited :exit 1}
-     :report {:status :failed}}))
+     :report (cond-> {:status :failed} (some? output) (assoc :output output))}))
 
 (defn- unit-limits
   "What bounds the jobs of `unit`: {:resource :capacity :exclusive :budget-ms}, each optional — a
@@ -1020,7 +1039,9 @@
     (cond-> (-> state
                 (update-in [:jobs job] #(cond-> (-> (assoc % :status outcome :exited attempt)
                                                     (move (ended-event t outcome at (select-keys e [:launched :output :exit]))))
-                                            detail (assoc :detail detail)))
+                                            detail (assoc :detail detail)
+                                            ;; the report its Attempt carried, whatever it ended as
+                                            (and (:output e) (command-spec? (:spec t))) (assoc :output (:output e))))
                 (under-merge job outcome))
       (and actions-unknown? unit)
       (update-in [:units unit :unknowns] conj (attempt-unknown-key job attempt))
@@ -1069,9 +1090,11 @@
   ;; store's events still name it, and they change nothing.
   state)
 
-(defmethod evolve :attempt-exited [state {:keys [job attempt]}]
-  ;; A store-cancelled job's Attempt ended: its exit is recorded, and it stays cancelled.
-  (assoc-in state [:jobs job :exited] attempt))
+(defmethod evolve :attempt-exited [state {:keys [job attempt output]}]
+  ;; A store-cancelled job's Attempt ended: its exit is recorded, and it stays cancelled — with the
+  ;; report a command Job's Attempt carried, when it carried one.
+  (cond-> (assoc-in state [:jobs job :exited] attempt)
+    output (assoc-in [:jobs job :output] output)))
 
 (defmethod evolve :attempt-metered [state {:keys [job attempt conversation tokens usage]}]
   ;; What an Attempt's end was metered at, by Attempt: its row folds every one [one-terminal-row].
@@ -1337,9 +1360,13 @@
 
 (defn- spec-admitted?
   "Whether `spec` may be run: it carries instructions, and names its executor as a keyword or
-   names none, leaving it to the runner's default. An executor is an opaque keyword here."
-  [{:keys [executor instructions]}]
-  (and (string? instructions) (or (nil? executor) (keyword? executor))))
+   names none, leaving it to the runner's default — or it names the command executor, with a
+   non-empty argv of strings and the directory it runs in. Any other executor is an opaque keyword
+   here."
+  [{:keys [executor instructions argv cwd] :as spec}]
+  (if (command-spec? spec)
+    (and (vector? argv) (seq argv) (every? string? argv) (string? cwd) (seq cwd))
+    (and (string? instructions) (or (nil? executor) (keyword? executor)))))
 
 (defn- limits-problem
   "Why `limits` cannot bound a unit's jobs, or nil: a :resource names a string resource and comes
@@ -2055,6 +2082,12 @@
       (not-every? (:inbox state) hears) (refuse :not-in-inbox :items (vec (remove (:inbox state) hears)))
       :else (apply accept (opened state {:event :job-started :job job :unit nil :spec spec :hears (vec (distinct hears))} now)))
     (seq hears)                            (refuse :only-the-conductor-hears)
+    ;; A UnitOfWork's command Job runs its argv where its spec says, needing no session: no
+    ;; session's cwd replaces its own, and no recipe holds code on a stream with no ledger.
+    (and (:unit-of-work state) (command-spec? spec))
+    (if-let [why (unit-blocker state unit)]
+      (refuse why :unit unit)
+      (apply accept (opened state {:event :job-started :job job :unit unit :spec spec} now)))
     :else
     (if-let [why (or (unit-blocker state unit)
                      (when-not (= :ready (get-in state [:units unit :session :status])) :session-not-ready))]
@@ -2124,7 +2157,8 @@
       ;; report and refuses a later one, whichever arrives first; its outcome is discarded, so the
       ;; job stays cancelled.
       (and (not= :running (:status t)) (attempt-awaited? t) (or (nil? attempt) (= attempt (:attempt t))))
-      (accept {:event :attempt-exited :job job :attempt (:attempt t)})
+      (accept (cond-> {:event :attempt-exited :job job :attempt (:attempt t)}
+                (and (command-spec? (:spec t)) (map? output)) (assoc :output output)))
       ;; A report from a job a takeover cancelled, or any job no longer running, is discarded.
       (not= :running (:status t))          (refuse :job-not-running :job job :status (:status t))
       ;; So is one from an earlier Attempt of a job since resumed. A report that names no Attempt
@@ -2161,6 +2195,9 @@
                     ;; but for a clock that ran out, whose Outcome Aborts the Job [one-job-machine]
                     (and launched (or (client-job? t) (= :clock (:ended launched)))) (assoc :launched launched)
                     (and (client-job? t) launched (= :completed outcome)) (assoc :output output)
+                    ;; a command Job's report, read off what its command printed, is kept whatever
+                    ;; its Attempt ended as: a failed run's report says what it was about
+                    (and (command-spec? (:spec t)) (map? output)) (assoc :output output)
                     ;; how a service Job's process was seen to end, which no launcher awaited:
                     ;; {:code n}, or {:unrecorded true} for one gone with no exit written
                     (and (client-job? t) (map? exit)) (assoc :exit exit))]
@@ -2635,7 +2672,8 @@
    summary kept before the key existed still reads equal to its state's.
 
    A UnitOfWork's summary is its identity under :unit-of-work, its `unit-of-work-status`, the detail its job or session
-   ended with, and :closed? once it is over; it never asks. A journal's is its identity under
+   ended with, :closed? once it is over, and :output, the report its job's Attempt carried, when one
+   did (a command Job's); it never asks. A journal's is its identity under
    :journal and how many records it holds. The records themselves are neither's: they are kept by
    (stream, seq) beside the state.
 
@@ -2651,6 +2689,7 @@
                :detail  (or (:detail t) (get-in u [:session :detail]))
                :closed? (not= :open (:status u))
                :asking? false}
+        (:output t) (assoc :output (:output t))
         (seq (refused-sessions state)) (assoc :refused-sessions (refused-sessions state))))
     (cond
       (:journal state)

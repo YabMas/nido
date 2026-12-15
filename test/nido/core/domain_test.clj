@@ -850,6 +850,64 @@
                           :spec (assoc spec :ask? false)}])]
     (is (= s (d/fold events)))))
 
+;; ── a command run: its Job runs an argv, with no session ──────────────────────
+
+(def command-spec {:executor :command :argv ["bb" "nido:test"] :cwd "/c/nido"})
+
+(def a-command-run
+  {:command :start-unit-of-work
+   :unit-of-work {:id "nightly-suite-ab12" :project "nido" :trigger "nightly-suite" :goal "nightly"
+                  :payload {:id "2026-12-17T00:00:00Z"}}
+   :spec command-spec})
+
+(defn- command-run-up []
+  (first (run [a-command-run
+               {:command :start-job :job "nightly-suite-ab12 first" :unit "nightly-suite-ab12"
+                :spec command-spec}])))
+
+(deftest a-command-run-owes-no-session
+  (let [[s] (run [a-command-run])]
+    (is (nil? (d/session-want s (get-in s [:units "nightly-suite-ab12"]))))
+    (is (empty? (d/sessions-owed s)) "no session is brought up for it")
+    (is (= [{:unit "nightly-suite-ab12" :job "nightly-suite-ab12 first" :spec command-spec}] (d/first-jobs-owed s))
+        "its first Job is owed with its session never up")
+    (testing "it starts where its spec says, with no session"
+      (let [s2 (command-run-up)]
+        (is (= :running (d/unit-of-work-status s2)))
+        (is (= "/c/nido" (get-in s2 [:jobs "nightly-suite-ab12 first" :spec :cwd])))
+        (is (empty? (d/first-jobs-owed s2)))))
+    (testing "once over, still no session is owed"
+      (let [[s3] (d/step (command-run-up) {:command :record-outcome :job "nightly-suite-ab12 first" :outcome :completed})]
+        (is (= :done (d/unit-of-work-status s3)))
+        (is (empty? (d/sessions-owed s3)))
+        (is (empty? (d/violations s3)))))))
+
+(deftest a-command-spec-needs-an-argv-and-a-directory
+  (doseq [bad [(dissoc command-spec :argv) (assoc command-spec :argv []) (assoc command-spec :argv ["bb" 1])
+               (dissoc command-spec :cwd)]]
+    (is (= :job-needs-instructions (refusal d/empty-state (assoc a-command-run :spec bad))) (pr-str bad))))
+
+(deftest a-command-jobs-report-is-kept-whatever-it-ended-as
+  (doseq [[outcome status] [[:completed :done] [:failed :failed]]]
+    (let [report {:subject "abc123" :summary "s"}
+          [s] (d/step (command-run-up) {:command :record-outcome :job "nightly-suite-ab12 first"
+                                        :outcome outcome :output report})]
+      (is (= status (d/unit-of-work-status s)))
+      (is (= report (get-in s [:jobs "nightly-suite-ab12 first" :output])))
+      (is (= report (:output (d/summary s))) "its run's summary carries it")))
+  (testing "a skill run's Job keeps no output it was handed"
+    (let [[s] (d/step (run-up) {:command :record-outcome :job "review-queue-ab12 first" :outcome :failed
+                                :output {:subject "x"}})]
+      (is (nil? (:output (d/summary s)))))))
+
+(deftest a-command-run-folds-from-its-events
+  (let [[s events] (run [a-command-run
+                         {:command :start-job :job "nightly-suite-ab12 first" :unit "nightly-suite-ab12"
+                          :spec command-spec}
+                         {:command :record-outcome :job "nightly-suite-ab12 first" :outcome :failed
+                          :output {:subject "abc"}}])]
+    (is (= s (d/fold events)))))
+
 ;; ── a session lost with its host ─────────────────────────────────────────────
 
 (deftest a-lost-session-is-owed-again-on-its-worktree

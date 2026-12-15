@@ -9,7 +9,8 @@
    root, and `nido.coordinator.agent` for every call that is not a Turn — hold an agent only as an
    opaque keyword that configuration or a record gave them."
   (:require [nido.executor.claude :as claude]
-            [nido.executor.codex :as codex]))
+            [nido.executor.codex :as codex]
+            [nido.executor.command :as command]))
 
 (def ^:private installed
   "Every installed provider by its agent keyword: how to build its Turn executor (none for an
@@ -41,9 +42,12 @@
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   executors
   "Every installed Turn executor by its keyword, each built from the core's `opts` — :add-dirs,
-   the directories every run can reach, and :image, (fn [digest]) reading an image a spec names."
+   the directories every run can reach, and :image, (fn [digest]) reading an image a spec names —
+   and, under :command, the command executor, which runs a Job's declared argv and no agent: no
+   provider, so no agent a call may name and no probe to answer."
   [opts]
-  (into {} (keep (fn [[k {:keys [executor]}]] (when executor [k (executor opts)]))) installed))
+  (-> (into {} (keep (fn [[k {:keys [executor]}]] (when executor [k (executor opts)]))) installed)
+      (assoc :command (command/executor opts))))
 
 (defn ^{:malli/schema [:=> [:cat] :keyword]}
   default-executor

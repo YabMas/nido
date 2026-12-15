@@ -12,13 +12,15 @@
                 first resumes the Job with :resolution — but one marked :fresh?, following an
                 Attempt the host refused resources to, starts the Job over as a first does. :executor-state — an agent's conversation — is
                 committed on the Attempt's record before its process starts.
-     :outcome   (fn [{:dir :stdout}] -> outcome or nil)
-                the one outcome a finished Attempt's output carries, or nil when it carries none
+     :outcome   (fn [{:dir :stdout :exit}] -> outcome or nil)
+                the one outcome a finished Attempt's output carries, or nil when it carries none;
+                :exit is the code its process exited with, nil when it did not exit on its own
      :settled?  optional (fn [{:dir :stdout}] -> bool)
                 whether the Attempt's output is at rest at a final answer, with nothing it waits for
    An outcome is {:outcome :completed|:asked|:failed|:cancelled ...}; an asked one carries
-   :call {:id ...}. `parse-outcome` is where an executor's report becomes one: anything that is not
-   one of the four is :failed.
+   :call {:id ...}, and any may carry the :output map its executor read off the Attempt's output.
+   `parse-outcome` is where an executor's report becomes one: anything that is not one of the four
+   is :failed.
 
    What it starts and how. After the commit that admits a Job to an Attempt, this executor makes
    the Attempt an Enclosure of its own, owned by the Job, and starts it with platform-launch's
@@ -70,7 +72,8 @@
     (cond
       (and (= :asked o) (string? (get-in x [:call :id])))     (select-keys x [:outcome :call])
       (= :asked o)                                             {:outcome :failed :detail {:reason :ask-without-call}}
-      (#{:completed :failed :cancelled} o)                     (select-keys x [:outcome :detail])
+      (#{:completed :failed :cancelled} o)                     (cond-> (select-keys x [:outcome :detail])
+                                                                 (map? (:output x)) (assoc :output (:output x)))
       :else {:outcome :failed :detail {:reason :not-an-outcome :reported (pr-str x)}})))
 
 ;; ── where the executor keeps its files ───────────────────────────────────────
@@ -159,8 +162,9 @@
 (defn- output-outcome
   "The outcome an ended Attempt's output carries, read by its executor from `kept` (kept-record):
    :failed with its actions unknown when it carries none, saying what it last wrote to stderr."
-  [executor dir kept]
-  (if-let [o (try ((:outcome executor) {:dir (str dir) :stdout (or (:stdout kept) "")})
+  [executor dir kept ended]
+  (if-let [o (try ((:outcome executor) {:dir (str dir) :stdout (or (:stdout kept) "")
+                                        :exit (when (= :exited (:ended ended)) (:exit ended))})
                   (catch Throwable t (report! (str "reading the outcome in " dir) t) nil))]
     (parse-outcome o)
     {:outcome :failed
@@ -192,7 +196,7 @@
   (if (= :clock (:ended ended))
     {:outcome :cancelled :detail {:reason (if (= :heartbeat (:clock ended)) :heartbeat :deadline)}
      :launched ended}
-    (classify-exhaustion (output-outcome executor dir kept) (:stderr kept) (:forks-refused kept)
+    (classify-exhaustion (output-outcome executor dir kept ended) (:stderr kept) (:forks-refused kept)
                          (System/currentTimeMillis))))
 
 ;; ── the recorder port ────────────────────────────────────────────────────────
