@@ -171,7 +171,15 @@ One `:design` entry, appended to the ledger:
                                      :owner "store" :reads ["store-runs"]}}
               ;; a role names the elements that play it; a generic states one claim of every
               ;; element its :select chooses — fukan makes one instance per element, owned by it
-              :roles    {"readers" {:doc "Elements that read the run store." :plays ["store-runs"]}}
+              ;; a role may instead DESCRIBE its players (:derive, a selection binding ?n over the
+              ;; design and the code); its players are both. Describe, never list, what the code
+              ;; already says: "every namespace whose code reaches app.store by any path"
+              :roles    {"readers" {:doc "Elements that read the run store." :plays ["store-runs"]}
+                         "store-reachers"
+                         {:doc "Namespaces whose code reaches app.store, by any path."
+                          :derive [(is ?n :fukan.common.extraction.clojure.module/Ns)
+                                   (contains ?n ?f) (calls+ ?f ?g) (contains ?d ?g)
+                                   [?d :entity/name ?dn] [(clojure.string/starts-with? ?dn "app.store")]]}}
               :generics {"reads-by-id" {:doc "The reader looks runs up by id, never by scan."
                                         :owner "store"
                                         :select [(plays ?r ?n) [?r :entity/id "design:readers"]]}}}
@@ -186,6 +194,16 @@ held design, the bare names its `:design` declares. A generic's `:select` is rea
 fukan, so it names a held role or element by its design identity, `design:<name>`. A
 generic's instances are never written: fukan makes one per element its selection
 chooses, `<generic>@<element>`, each owned by its element.
+
+**A role says WHO, all at once — never progress.** Players a description finds are
+code nodes (namespaces, functions) or declared elements, never invented ones: don't
+declare a Region or an element per namespace just to name it a player; describe the
+set (`:derive`). Keep the description STABLE under the fix the claim asks for: a
+player must not leave the role because it was fixed. "Reaches the store by any path"
+keeps a namespace routed through the door; "holds a connection itself" is the
+violation itself, and every fix would unbind its player — the reading flags that as
+`:unbound`, and a drain cannot exit while one stands. A role never grows "as the
+drain reaches it": batches are the schedule.
 
 ```bash
 cat > /tmp/design.edn <<'EDN'

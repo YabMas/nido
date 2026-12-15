@@ -210,7 +210,9 @@
    above the code — every element, every claim, every role and generic, and a realization link
    from each element's code. A generic's instances are not among them: fukan's instantiation pass
    makes those from its selection when the design is read. A generic's `:select` names held
-   elements and roles by their design identity, `design:<name>`."
+   elements and roles by their design identity, `design:<name>`. A role's `:derive` describes
+   players over the design and the code — fukan's role pass finds them, code namespaces among them,
+   so a role need not name every namespace it is about."
   [{:keys [elements claims roles generics]}]
   (let [eid #(element-id :facts %)]
     (vec (concat
@@ -227,9 +229,11 @@
             {:sort :fukan.fabric.claim/Claim :id (eid nm) :doc doc
              :slots {:owner (eid owner) :reads (mapv eid reads)
                      :kind (or kind "guarantee") :source (or source "judged")}})
-          (for [[nm {:keys [doc plays]}] (sort-by key roles)]
+          (for [[nm {:keys [doc plays derive]}] (sort-by key roles)]
             {:sort :fukan.common.vocab.role/Role :id (eid nm) :doc doc
-             :slots {:plays (mapv eid plays)}})
+             :slots (cond-> {}
+                      (seq plays) (assoc :plays (mapv eid plays))
+                      derive      (assoc :derive derive))})
           (for [[nm {:keys [doc owner select kind source]}] (sort-by key generics)]
             {:sort :fukan.fabric.generic/Generic :id (eid nm) :doc doc
              :slots {:owner (eid owner) :select select

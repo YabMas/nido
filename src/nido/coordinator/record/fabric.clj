@@ -260,7 +260,9 @@
 (def DesignStore
   "A design as data: elements by name (`:doc`, the namespace or function `:code` realizing it, its
    `:children`), claims by name (`:doc`, the element `:owner`, the elements it `:reads`, `:kind`,
-   `:source`), roles by name (`:doc`, the elements that `:plays` it) and generics by name (`:doc`,
+   `:source`), roles by name (`:doc`; the elements that `:plays` it, named, and its `:derive`, a
+   datalog description binding `?n` over the design and the code that fukan's role pass reads to
+   find more — players are both) and generics by name (`:doc`,
    the statement; the element `:owner` holding it; `:kind`, `:source`; `:select`, the datalog
    selection binding `?n` that chooses the elements it is stated of — fukan's instantiation pass
    makes one claim per element it chooses). The shape of the project's store and of a :design
@@ -279,9 +281,13 @@
                               [:kind {:optional true} [:enum "guarantee" "assumption"]]
                               [:source {:optional true} [:enum "judged" "computed"]]]]]]
    [:roles {:optional true}
-    [:map-of :string [:maybe [:map {:closed true}
-                              [:doc :string]
-                              [:plays [:vector :string]]]]]]
+    [:map-of :string [:maybe [:and
+                              [:map {:closed true}
+                               [:doc :string]
+                               [:plays {:optional true} [:vector :string]]
+                               [:derive {:optional true} [:vector {:min 1} :any]]]
+                              [:fn {:error/message "a role names its players (:plays), describes them (:derive), or both"}
+                               #(or (contains? % :plays) (contains? % :derive))]]]]]
    [:generics {:optional true}
     [:map-of :string [:maybe [:map {:closed true}
                               [:doc :string]
