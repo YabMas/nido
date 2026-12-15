@@ -23,6 +23,7 @@
    [nido.coordinator.record.clock :as clock]
    [nido.coordinator.report :as report]
    [nido.core.client :as client]
+   [nido.core.domain :as d]
    [nido.core.replica :as replica]))
 
 (defn- ^{:malli/schema [:=> [:cat :map] :map]} ->event
@@ -70,6 +71,13 @@
   [project jname]
   (let [k (journal project jname)]
     (replica/derived k #(of k))))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :string]]} running-release
+  "The release the clutch's core runs, as it recorded it when it last started
+   (`nido.core.domain/release-stream`) — read again once it records another — or nil when no core
+   recorded one."
+  []
+  (:running-release (replica/state d/release-stream)))
 
 (defn ^{:malli/schema [:=> [:cat :any] :any]} awaiting-core-restart
   "Call `f` with every core read and append made inside it waiting out a core restart rather than

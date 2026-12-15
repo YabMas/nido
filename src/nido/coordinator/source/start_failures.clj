@@ -32,7 +32,9 @@
    A failure a split left in this clutch settled (`keep-settled!`) reads as settled by one closed
    recovery, whatever became of the runs that settled it, and one held by a recovery in another
    clutch (`keep-held!`) as held by that recovery, whatever became of the run that recorded the
-   hold.
+   hold. What a split keeps is read from the core: a :recovery-kept record on the failure's
+   project's recovery journal, which the intake host records from the file the split hands it
+   (`record-kept!`).
 
    HELD PER RELEASE. A recovery that phones a defect in nido's source home records first, on its
    run, a :session-phoned-home naming the cause's owed failures, the release its clutch runs and
@@ -76,47 +78,62 @@
 (defn- kept-settled-file []
   (str (fs/path (core/nido-home) "state" "recovery-kept-settled.edn")))
 
-(defn- kept-settled
-  "The failures a split kept settled in this clutch."
-  []
-  (let [f (kept-settled-file)]
-    (or (when (fs/exists? f) (set (edn/read-string (slurp f)))) #{})))
+(defn- kept-file
+  "What the kept file `f` holds, or `empty` when there is none."
+  [f empty]
+  (or (when (fs/exists? f) (into empty (edn/read-string (slurp f)))) empty))
+
+(defn- write-kept! [f v]
+  (fs/create-dirs (fs/parent f))
+  (spit (str f ".tmp") (pr-str v))
+  (fs/move (str f ".tmp") f {:replace-existing true :atomic-move true}))
 
 (defn ^{:malli/schema [:=> [:cat [:set :string]] :any]}
   keep-settled!
-  "Keep the failures `failure-ids` settled in the current clutch's home, whatever becomes of the
+  "Keep the failures `failure-ids` settled in the current clutch, whatever becomes of the
    recoveries that settled them: what nido:clutch:split calls for the kept failures it leaves
-   settled in the source clutch, before it moves the runs and journals of the projects it moves."
+   settled in the source clutch, before it moves the runs and journals of the projects it moves.
+   No core serves the clutch while it splits, so they are handed to the core through a file in the
+   home, which the intake host records once it runs (`record-kept!`)."
   [failure-ids]
   (let [f (kept-settled-file)]
-    (fs/create-dirs (fs/parent f))
-    (spit (str f ".tmp") (pr-str (into (sorted-set) (into (kept-settled) failure-ids))))
-    (fs/move (str f ".tmp") f {:replace-existing true :atomic-move true})
+    (write-kept! f (into (sorted-set) (into (kept-file f #{}) failure-ids)))
     nil))
 
 (defn- kept-held-file []
   (str (fs/path (core/nido-home) "state" "recovery-kept-held.edn")))
 
+(defn ^{:malli/schema [:=> [:cat [:sequential :map]] :any]}
+  keep-held!
+  "Keep the :session-phoned-home records `phoned` in the current clutch, whatever becomes of the
+   recoveries that recorded them, so each failure they name stays held under its release: what
+   nido:clutch:split calls in the source clutch, before it moves anything, for the records of the
+   recoveries it moves narrowed to the failures it leaves there, and in the new clutch for the
+   records of the recoveries it leaves narrowed to the failures it moves. Handed to the core as
+   `keep-settled!` hands its failures."
+  [phoned]
+  (let [f (kept-held-file)]
+    (write-kept! f (vec (distinct (into (kept-file f []) phoned))))
+    nil))
+
+(defn- kept-records
+  "The :recovery-kept records of every recovery journal of the clutch's projects: what a split
+   kept settled or held in this clutch, as the core holds it."
+  []
+  (into [] (comp (mapcat #(records/journal-records % journal-name))
+                 (filter #(= :recovery-kept (:kind %))))
+        (clutch-projects)))
+
+(defn- kept-settled
+  "The failures a split kept settled in this clutch."
+  [kept]
+  (into #{} (mapcat :settled) kept))
+
 (defn- kept-held
   "The :session-phoned-home records a split kept in this clutch for the failures it holds whose
    recovery is in another."
-  []
-  (let [f (kept-held-file)]
-    (or (when (fs/exists? f) (vec (edn/read-string (slurp f)))) [])))
-
-(defn ^{:malli/schema [:=> [:cat [:sequential :map]] :any]}
-  keep-held!
-  "Keep the :session-phoned-home records `phoned` in the current clutch's home, whatever becomes
-   of the recoveries that recorded them, so each failure they name stays held under its release:
-   what nido:clutch:split calls in the source clutch, before it moves anything, for the records
-   of the recoveries it moves narrowed to the failures it leaves there, and in the new clutch for
-   the records of the recoveries it leaves narrowed to the failures it moves."
-  [phoned]
-  (let [f (kept-held-file)]
-    (fs/create-dirs (fs/parent f))
-    (spit (str f ".tmp") (pr-str (vec (distinct (into (kept-held) phoned)))))
-    (fs/move (str f ".tmp") f {:replace-existing true :atomic-move true})
-    nil))
+  [kept]
+  (into [] (comp (mapcat :held) (distinct)) kept))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :int]]}
   duration-ms
@@ -172,6 +189,8 @@
   [records]
   (= :closed (:kind (last (filter #(#{:closed :reopened} (:kind %)) records)))))
 
+(declare recoveries*)
+
 (defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
   recoveries
   "Every recovery of the current clutch as data the rest of this namespace decides on, oldest
@@ -183,14 +202,29 @@
    settling them, and holding what it kept held here (`keep-held!`) as its :session-phoned-home
    records. Throws when the core is unreachable."
   []
+  (recoveries* true))
+
+(defn ^{:malli/schema [:=> [:cat] [:vector :map]]}
+  recoveries-in-core
+  "Every recovery as `recoveries` answers it, read from the core alone: without its :cause, which
+   for a recovery fired under a key an earlier release gave is found only by opening the kept
+   failures. What a reader of what is settled and held reads — the failure gate — so that it reads
+   no file."
+  []
+  (recoveries* false))
+
+(defn- recoveries*
+  "`recoveries`, with each recovery's :cause when `causes?`."
+  [causes?]
   (let [rs      (->> (clutch-projects)
                      (mapcat (fn [p] (map #(assoc % :project p) (records/holders p))))
                      (filter #(= adapter (keyword (-> % :run :payload :adapter))))
                      (sort-by #(str (-> % :run :fired-at))))
         settled (into #{} (mapcat (comp settled-by :records)) rs)
         gone    (dismissed-ids)
-        kept    (kept-settled)
-        holds   (kept-held)
+        k-recs  (kept-records)
+        kept    (kept-settled k-recs)
+        holds   (kept-held k-recs)
         ;; Read only when a recovery names its cause by a key an earlier release gave it.
         kept-fs (delay (failure/failures))]
     (cond->
@@ -208,8 +242,9 @@
                   last-at (or (some :at (reverse records)) fired)]]
         {:ws-id    id
          :project  (:project r)
-         :cause    (let [c (str (or (:cause payload) (cause-of-ref (:id payload))))]
-                     (if (str/starts-with? c "cause-") c (failure/current-cause c @kept-fs)))
+         :cause    (when causes?
+                     (let [c (str (or (:cause payload) (cause-of-ref (:id payload))))]
+                       (if (str/starts-with? c "cause-") c (failure/current-cause c @kept-fs))))
          :closed   (when-not (#{:queued :running} state)
                      {:at last-at
                       :outcome (or (when dropped :dismissed)
@@ -266,12 +301,10 @@
 
 (defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
   running-release
-  "The release the clutch runs now — the name of the release its home's core/current points at —
-   or nil when none is installed."
+  "The release the clutch runs now, as its core recorded it when it last started
+   (`nido.core.domain/release-stream`), or nil when no core recorded one."
   []
-  (let [cur (fs/path (core/nido-home) "core" "current")]
-    (when (fs/sym-link? cur)
-      (str (fs/file-name (fs/read-link cur))))))
+  (records/running-release))
 
 (declare innermost-message)
 
@@ -373,6 +406,69 @@
               fresh))
        ;; the core is away (a release swapping): looked at again on the next pass
        []))))
+
+(defn- failure-projects
+  "Failure id → the name of the clutch's project it is kept under, for each of `ids` the core's
+   index names (`kept-index`), else whose kept failure names one; an id of no project of the
+   clutch's is left out — it is never owed here."
+  [ids]
+  (let [mine? (into #{} (map name) (clutch-projects))
+        index (into {} (map (juxt :id :project)) (kept-index))]
+    (into {} (keep (fn [id]
+                     (let [p (or (get index id) (some-> (failure/failure id) :project name))]
+                       (when (mine? p) [id p]))))
+          (distinct ids))))
+
+(defn- kept-key
+  "The key a :recovery-kept record is recorded under: the digest of what it keeps, so the same
+   hand-off recorded again — a pass cut short before the files were set aside — is the same key."
+  [r]
+  (let [d (.digest (java.security.MessageDigest/getInstance "SHA-256")
+                   (.getBytes (pr-str (into (sorted-map) (dissoc r :key))) "UTF-8"))]
+    (subs (apply str (map #(format "%02x" (bit-and % 0xff)) d)) 0 24)))
+
+(defn- kept-by-project
+  "What the kept failures `settled` and the :session-phoned-home records `held` amount to per
+   project, as the :recovery-kept record each project's recovery journal takes: the failures of
+   that project, and each record narrowed to them."
+  [settled held]
+  (let [proj (failure-projects (concat settled (mapcat :failures held)))
+        settled-of (group-by proj (filter proj settled))
+        held-of (apply merge-with into {}
+                       (for [r held
+                             [p fs] (group-by proj (filter proj (:failures r)))]
+                         {p [(assoc (select-keys r [:release :defect]) :failures (vec fs))]}))]
+    (into {} (for [p (distinct (concat (keys settled-of) (keys held-of)))
+                   :let [r (cond-> {:kind :recovery-kept}
+                             (seq (settled-of p)) (assoc :settled (vec (sort (distinct (settled-of p)))))
+                             (seq (held-of p))    (assoc :held (vec (distinct (held-of p)))))]]
+               [p (assoc r :key (kept-key r))]))))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :int]]}
+  record-kept!
+  "Record in the core what a split handed this clutch to keep (`keep-settled!`, `keep-held!`) — and,
+   the first time a release with this runs, what an earlier release kept in the same files — as a
+   :recovery-kept record on each failure's project's recovery journal, then set the files aside
+   (`<file>.recorded-<ms>`, never deleted), so nothing reads them again. Each record is keyed by
+   the digest of what it keeps, and a journal already holding its key takes none, so a pass cut
+   short before the files were set aside records nothing twice. Answers
+   how many projects took one, or nil when there was nothing to record or the core is away."
+  []
+  (let [files (filter fs/exists? [(kept-settled-file) (kept-held-file)])]
+    (when (seq files)
+      (try
+        (let [by-p (kept-by-project (kept-file (kept-settled-file) #{}) (kept-file (kept-held-file) []))]
+          (doseq [[p r] by-p]
+            (records/decide-and-append!
+             (records/journal (keyword p) journal-name)
+             (fn [rs] (if (some #(and (= :recovery-kept (:kind %)) (= (:key r) (:key %))) rs)
+                        {:answer nil}
+                        {:append r :then p}))))
+          (doseq [f files]
+            (fs/move f (str f ".recorded-" (System/currentTimeMillis)) {:replace-existing true}))
+          (count by-p))
+        (catch Exception e
+          (if (client-unavailable? e) nil (throw e)))))))
 
 (defn- fired-by-this-source? [f]
   (= :session-failure (-> f :origin :source-type)))
@@ -507,10 +603,20 @@
   (let [recs (recoveries)]
     (owed (undischarged-failures recs) recs)))
 
-(defn ^{:malli/schema [:=> [:cat :map :any] :map]}
-  poll-once!
-  "One poll: derive the owed failures, emit the events of the causes that may be
-   recovered now, and return the state to persist."
+(defn ^{:malli/schema [:=> [:cat] [:maybe :keyword]]}
+  waiting-on
+  "What a poll must wait for before it can tell what is owed and held, or nil: :kept-import while
+   a split's hand-off files are not yet recorded in the core (`record-kept!`) — a failure they
+   settle or hold would otherwise read owed — and :running-release while the core has recorded no
+   release, under which no hold can be told. Absence is never read as nothing settled or held."
+  []
+  (cond
+    (some fs/exists? [(kept-settled-file) (kept-held-file)]) :kept-import
+    (nil? (running-release))                                 :running-release))
+
+(defn- poll-owed!
+  "One poll over what is settled and held as the core holds it: emit the events of the causes that
+   may be recovered now, and answer the state to persist."
   [source-config emit-fn]
   (let [recs       (recoveries)
         owed-fs    (owed (undischarged-failures recs) recs)
@@ -524,6 +630,21 @@
      :last-poll-result :ok
      :owed             (count owed-fs)
      :emitted          (mapv :id events)}))
+
+(defn ^{:malli/schema [:=> [:cat :map :any] :map]}
+  poll-once!
+  "One poll: derive the owed failures, emit the events of the causes that may be
+   recovered now, and return the state to persist. While what is settled and held cannot be told
+   (`waiting-on`) it emits nothing and says what it waits on."
+  [source-config emit-fn]
+  (if-let [w (waiting-on)]
+    {:type             :session-failure
+     :source-config    source-config
+     :last-polled-at   (clock/now-iso)
+     :last-poll-result :ok
+     :waiting-on       w
+     :emitted          []}
+    (poll-owed! source-config emit-fn)))
 
 (defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
   start-instance!

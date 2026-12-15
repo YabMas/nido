@@ -32,3 +32,7 @@
 (Claim restore-says-what-happened
   "A restore covers every failure of its run's cause still owed when it runs and records on that run one :session-restored giving each exactly one outcome — restored once its start returned, withdrawn, or not-restored saying why — and records nothing when nothing was owed."
   {:evidence "round" :owner lane-restore :reads [lane-restore] :kind "guarantee" :source "judged"})
+
+(Claim recovery-waits-on-what-it-cannot-tell
+  "The recovery source emits no recovery while a clutch split's hand-off of settled and held failures waits to be recorded in the core, or while the core has recorded no running release: a failure the hand-off settles or holds, or one held under the release, is never read as owed because what would settle or hold it is not yet known."
+  {:evidence "test" :owner source-start-failures :reads [source-start-failures] :kind "guarantee" :source "judged"})

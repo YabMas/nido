@@ -2068,9 +2068,9 @@
   [project session]
   (boolean
    (when session
-     ;; the core's records of what was kept and what recoveries did with it, so a row reading it is
-     ;; told when either moves
-     (let [recs (start-failures/recoveries)
+     ;; the core's records of what was kept, what recoveries did with it and the release that
+     ;; runs, so a row reading it is told when any moves, and no file is read
+     (let [recs (start-failures/recoveries-in-core)
            ids  (->> (start-failures/owed-index recs)
                      (filter #(and (= (name project) (:project %)) (= session (:session %))))
                      (map :id))]
@@ -2088,8 +2088,7 @@
           (str "A session failed to start"
                (when-let [d (some-> (get-in u [:session :detail]) (as-> d (or (:message d) d)) str not-empty)]
                  (str ": " d))
-               (when (held-start? project (provision/session-name {:unit (:id u)
-                                                                   :cwd (get-in u [:session :cwd])}))
+               (when (held-start? project (provision/unit-session-name u))
                  (str ". It is held on a nido defect reported home: the clutch runs the code that "
                       "failed, so a retry may fail the same way.")))
           (gate-actions (:stage row) false nil {:awaiting :retry-start}))))

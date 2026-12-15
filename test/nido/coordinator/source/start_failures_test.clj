@@ -9,6 +9,7 @@
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.source.start-failures :as sf]
    [nido.core.client :as client]
+   [nido.core.domain :as d]
    [nido.platform.core :as core]
    [nido.session.failure :as failure]
    [nido.test.runs :as test-runs]))
@@ -269,31 +270,74 @@
     (is (= 1 (count (sf/recovery-events [a] [diagnosed] now (assoc pacing :release "r1"))))
         "a recovery that diagnosed and never recorded the hand-off phoned nothing home")))
 
-(deftest a-failure-kept-settled-reads-settled
-  (let [home (str (fs/create-temp-dir))]
+(defn- with-core
+  "Call `f` with a core, the kept failures and the home under a temp dir, the clutch holding brian."
+  [f]
+  (let [tmp (fs/create-temp-dir)]
     (try
-      (with-redefs [core/nido-home (constantly home)
-                    sf/clutch-projects (constantly [])]
-        (sf/keep-settled! #{"F1" "F2"})
-        (sf/keep-settled! #{"F3"})
-        (let [recs (sf/recoveries)]
-          (is (= #{"F1" "F2" "F3"} (sf/discharged-ids recs)))
-          (is (= ["F4"] (mapv :id (sf/owed [(kept "F1") (kept "F4")] recs))))))
-      (finally (fs/delete-tree home)))))
+      (with-redefs [core/nido-root       (constantly (str tmp))
+                    core/nido-home       (constantly (str tmp))
+                    failure/failures-dir (constantly (str (fs/path tmp "failures")))
+                    sf/clutch-projects   (constantly [:brian])]
+        (cstate/ensure-dirs!)
+        (f tmp))
+      (finally (fs/delete-tree tmp)))))
+
+(defn- keep-failure!
+  "Keep a failed start of brian's session `session` as the session band does, and answer its id."
+  [session]
+  (binding [*err* (java.io.StringWriter.)]
+    (:id (failure/record! {:verb :up :session session :project "brian" :instance-id (str "brian--" session)
+                           :opts {:project "brian"} :origin {:kind :person}}
+                          (ex-info "Timed out waiting for .nrepl-port" {})))))
+
+(defn- kept-files [tmp]
+  (sort (map (comp str fs/file-name) (fs/glob (fs/path tmp "state") "recovery-kept-*"))))
+
+(deftest a-failure-kept-settled-reads-settled
+  (with-core
+    (fn [tmp]
+      (let [[f1 f2 f3 f4] (mapv keep-failure! ["a" "b" "c" "d"])]
+        (sf/observe!)
+        (sf/keep-settled! #{f1 f2})
+        (sf/keep-settled! #{f3})
+        (is (= #{} (sf/discharged-ids (sf/recoveries))) "what a split hands over reads nothing until it is recorded")
+        (is (= 1 (sf/record-kept!)) "one project's journal takes it")
+        (let [recs (sf/recoveries-in-core)]
+          (is (= #{f1 f2 f3} (sf/discharged-ids recs)))
+          (is (= [f4] (mapv :id (sf/owed-index recs)))))
+        (is (= ["recovery-kept-settled.edn.recorded"] (map #(subs % 0 (count "recovery-kept-settled.edn.recorded")) (kept-files tmp)))
+            "the file it was handed is set aside")
+        (is (nil? (sf/record-kept!)) "and nothing is recorded twice")
+        (testing "a pass cut short between the record and the rename records nothing twice"
+          (sf/keep-settled! #{f1 f2 f3})
+          (sf/record-kept!))
+        (is (= 1 (count (filter #(= :recovery-kept (:kind %)) (records/journal-records :brian sf/journal-name)))))))))
 
 (deftest a-failure-kept-held-stays-held-under-its-release
-  (let [home (str (fs/create-temp-dir))]
-    (try
-      (with-redefs [core/nido-home (constantly home)
-                    sf/clutch-projects (constantly [])]
-        (sf/keep-held! [{:failures ["F1"] :release "r1" :defect {:id "d1" :body "b"}}])
-        (sf/keep-settled! #{"F9"})
-        (let [recs (sf/recoveries)]
-          (is (= #{"F1"} (sf/held recs ["F1" "F2"] "r1")) "held under the release it was phoned home under")
-          (is (= #{} (sf/held recs ["F1"] "r2")) "…and no other")
-          (is (= #{"F9"} (sf/discharged-ids recs)) "a hold settles nothing")
-          (is (= ["F1"] (mapv :id (sf/owed [(kept "F1")] recs))))))
-      (finally (fs/delete-tree home)))))
+  (with-core
+    (fn [_]
+      (let [[f1 f9] (mapv keep-failure! ["a" "b"])]
+        (sf/observe!)
+        (sf/keep-held! [{:failures [f1 "of-another-clutch"] :release "r1" :defect {:id "d1" :body "b"}}])
+        (sf/keep-settled! #{f9})
+        (sf/record-kept!)
+        (let [recs (sf/recoveries-in-core)]
+          (is (= #{f1} (sf/held recs [f1 "F2"] "r1")) "held under the release it was phoned home under")
+          (is (= #{} (sf/held recs [f1] "r2")) "…and no other")
+          (is (= #{f9} (sf/discharged-ids recs)) "a hold settles nothing")
+          (is (= [f1] (mapv :id (sf/owed-index recs))))
+          (is (= [{:failures [f1] :release "r1" :defect {:id "d1" :body "b"}}]
+                 (mapcat :held (filter #(= :recovery-kept (:kind %)) (records/journal-records :brian sf/journal-name))))
+              "narrowed to the failures of the project whose journal holds it"))))))
+
+(deftest the-running-release-is-what-the-core-recorded-at-its-start
+  (with-core
+    (fn [_]
+      (is (nil? (sf/running-release)) "none before a core recorded one")
+      (client/command! d/release-stream "release/r1"
+                       {:command :record-running-release :release "20261215-120000-abc"})
+      (is (= "20261215-120000-abc" (sf/running-release))))))
 
 (deftest a-failure-is-held-under-every-release-a-record-names-it-under
   ;; a hold a split kept under r1, and a later recovery's under r2: neither hides the other
@@ -303,3 +347,20 @@
     (is (= #{"F1"} (sf/held recs ["F1"] "r1")))
     (is (sf/held? recs ["F1"] "r2"))
     (is (= #{} (sf/held recs ["F1"] "r3")))))
+
+(deftest the-source-emits-nothing-while-what-is-settled-or-held-cannot-be-told
+  (with-core
+    (fn [_]
+      (let [f1 (keep-failure! "a")
+            emitted (atom [])
+            poll! #(sf/poll-once! {:type :session-failure} (fn [e] (swap! emitted conj e)))]
+        (sf/observe!)
+        (sf/keep-settled! #{f1})
+        (is (= :kept-import (:waiting-on (poll!))) "a split's hand-off not yet recorded settles nothing yet")
+        (sf/record-kept!)
+        (is (= :running-release (:waiting-on (poll!))) "no hold can be told under no recorded release")
+        (client/command! d/release-stream "release/r1" {:command :record-running-release :release "r1"})
+        (let [st (poll!)]
+          (is (nil? (:waiting-on st)))
+          (is (zero? (:owed st)) "the failure the split kept settled is owed nothing"))
+        (is (empty? @emitted))))))

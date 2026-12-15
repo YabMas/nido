@@ -19,6 +19,11 @@
   (Operation journal
     "The core key of a project's named journal."
     {:signature [:=> [:catn [:project :any] [:jname :string]] :string]})
+  (Operation running-release
+    "The release the clutch's core runs, as it recorded it when it last started, read again once it
+     records another; nothing when no core recorded one."
+    {:signature [:=> [:catn] [:maybe :string]]
+     :delegates [replica/state]})
   (Operation awaiting-core-restart
     "Call a function with every core read and append made inside it waiting out a core restart
      rather than failing on it."

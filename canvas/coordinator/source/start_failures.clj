@@ -6,6 +6,7 @@
    and a module pairing two namespaces is ambiguous."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.record.records :as records]
             [canvas.coordinator.source.core :as source]
             [fukan.common.typing.malli]))
 
@@ -134,9 +135,28 @@
                  :boolean]
      :delegates [held]})
   (Operation running-release
-    "The release the clutch runs now — the one its home's core/current points at — or nothing when
-     none is installed; holds read it through release-source."
-    {:signature [:=> [:catn] [:maybe :string]]})
+    "The release the clutch runs now, as its core recorded it when it last started, or nothing when
+     no core recorded one; holds read it through release-source."
+    {:signature [:=> [:catn] [:maybe :string]]
+     :delegates [records/running-release]})
+  (Operation recoveries-in-core
+    "Every recovery as recoveries answers it, without its cause, read from the core alone: what the
+     failure gate reads, so that it opens no kept failure."
+    {:signature [:=> [:catn] [:vector :map]]})
+  (Operation waiting-on
+    "What a poll must wait for before it can tell what is owed and held, or nothing: the kept
+     import while a split's hand-off files are not yet recorded in the core, and the running
+     release while the core has recorded none."
+    {:signature [:=> [:catn] [:maybe :keyword]]
+     :delegates [running-release]})
+  (Operation record-kept!
+    "Record in the core what a split handed the clutch to keep — the failures it kept settled and
+     the holds it kept — as one :recovery-kept record on each failure's project's recovery journal,
+     then set the files it handed them in aside; a journal already holding the same record takes
+     none. Answers how many projects took one, or nothing when there was nothing to record or the
+     core is away."
+    {:signature [:=> [:catn] [:maybe :int]]
+     :delegates [kept-index]})
   (Operation recovery-events
     "One event per cause among owed failures that is due and not held, naming every owed failure of it, under an
      id keyed by the cause, its earliest owed failure and how many recovery runs it has had — the

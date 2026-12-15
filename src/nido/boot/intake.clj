@@ -968,8 +968,10 @@
     (heartbeat! (boolean (halt/read-halt-info)))
     (off-the-loop :attention #(notify-attention! now-ms))
     ;; Not intake: a failure nido kept is its own fact, recorded halted or not.
+    ;; What a split handed the clutch to keep is recorded beside them, the failures it names first.
     (off-the-loop :start-failures #(when (due? :start-failures now-ms (:start-failures-interval-ms defaults))
-                                     (start-failures-source/observe!)))
+                                     (start-failures-source/observe!)
+                                     (start-failures-source/record-kept!)))
     (off-the-loop :session-members #(when (due? :session-members now-ms (:session-members-interval-ms defaults))
                                       (session-members/observe!)))
     ;; Not intake either: a workstream opened before bindings is bound once, halted or not.

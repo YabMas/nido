@@ -4398,6 +4398,24 @@
    [:cause     {:optional true} [:maybe string?]]
    [:message   {:optional true} [:maybe string?]]])
 
+(def RecoveryKept
+  "What a clutch split left in this clutch's keeping for one project's failures, appended to the
+   project's recovery journal by the intake host from the file the split handed over
+   (`start-failures/record-kept!`) — no core serves a clutch while it splits. :settled are failures
+   settled by recoveries that moved to another clutch: they read as settled here, whatever became
+   of those recoveries. :held are :session-phoned-home records of recoveries in another clutch,
+   narrowed to this project's failures: each failure they name stays held under its :release. :key
+   is the digest of what it keeps, so the same hand-off is recorded once."
+  [:map {:closed true}
+   [:format  [:= :recovery-kept]]
+   [:key     string?]
+   [:settled {:optional true} [:vector {:min 1} string?]]
+   [:held    {:optional true} [:vector {:min 1}
+                               [:map
+                                [:failures [:vector {:min 1} string?]]
+                                [:release  string?]
+                                [:defect   {:optional true} :map]]]]])
+
 (def RecoveryDismissed
   "A person dismissed a recovery run that ended leaving its cause owed — stopped for a person, or
    failed — so that what it named is settled without being restored. Appended to the project's
@@ -5290,6 +5308,7 @@
    :session-phoned-home      SessionPhonedHome
    :session-restored         SessionRestored
    :recovery-dismissed       RecoveryDismissed
+   :recovery-kept            RecoveryKept
    :start-failure            StartFailure
    :closed                   Closed
    :reopened                 Reopened
