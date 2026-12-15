@@ -112,15 +112,6 @@
                                "sqlite3 -readonly \"$1/control.db\" \".backup '$tmp/core/control.db'\""
                                "cp -cR \"$1/blobs\" \"$tmp/core/\""
                                "[ ! -e \"$1/accounting.edn\" ] || cp \"$1/accounting.edn\" \"$tmp/core/\""
-                               ;; the release the clutch runs, as a symlink naming the same release
-                               ;; under the copy's own releases/ — which the copy does not hold, so it
-                               ;; dangles and never reaches the live home — so the start-failure holds
-                               ;; read the same release on both sides
-                               "[ ! -L \"$1/current\" ] || ln -s \"releases/$(basename \"$(readlink \"$1/current\")\")\" \"$tmp/core/current\""
-                               ;; the recovery state a split keeps beside the store, which the start-failure
-                               ;; holds read (start-failures/kept-settled, kept-held), when present
-                               "mkdir -m 700 \"$tmp/state\""
-                               "for f in recovery-kept-settled.edn recovery-kept-held.edn; do [ ! -e \"$2/state/$f\" ] || { cp \"$2/state/$f\" \"$tmp/state/\"; chmod 600 \"$tmp/state/$f\"; }; done"
                                "cp \"$2/projects.edn\" \"$tmp/\""
                                "printf '%s\\n' \"$6\" > \"$tmp/copy.edn\""
                                "if [ -e \"$4\" ]; then echo \"$4 appeared meanwhile; not replaced\" >&2; exit 1; fi"
@@ -207,18 +198,6 @@
                              "if $ssh_ -n \"$host\" test -e \"$2/core/accounting.edn\"; then"
                              "  rsync -a -e \"$ssh_\" \"$host:$2/core/accounting.edn\" \"$tmp/core/\""
                              "else rc=$?; [ \"$rc\" -eq 1 ] || { echo \"could not ask $host whether accounting.edn exists ($rc)\" >&2; exit 1; }; fi"
-                             ;; the release the clutch runs, as a symlink naming it under the copy's own
-                             ;; releases/, which it does not hold: it dangles (absent on the host: 1)
-                             "if cur=$($ssh_ -n \"$host\" readlink \"$2/core/current\"); then"
-                             "  ln -s \"releases/$(basename \"$cur\")\" \"$tmp/core/current\""
-                             "else rc=$?; [ \"$rc\" -eq 1 ] || { echo \"could not read $host's core/current ($rc)\" >&2; exit 1; }; fi"
-                             ;; the recovery state the start-failure holds read, when present (absent: 1)
-                             "mkdir -m 700 \"$tmp/state\""
-                             "for f in recovery-kept-settled.edn recovery-kept-held.edn; do"
-                             "  if $ssh_ -n \"$host\" test -e \"$2/state/$f\"; then"
-                             "    rsync -a -e \"$ssh_\" \"$host:$2/state/$f\" \"$tmp/state/\"; chmod 600 \"$tmp/state/$f\""
-                             "  else rc=$?; [ \"$rc\" -eq 1 ] || { echo \"could not ask $host whether state/$f exists ($rc)\" >&2; exit 1; }; fi"
-                             "done"
                              "rsync -a -e \"$ssh_\" \"$host:$2/projects.edn\" \"$tmp/\""
                              "printf '%s\\n' \"$6\" > \"$tmp/copy.edn\""
                              "chmod -R go-rwx \"$tmp\""

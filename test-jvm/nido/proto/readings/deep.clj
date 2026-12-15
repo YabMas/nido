@@ -12,10 +12,9 @@
      `ws/activation` from `:ws-status`, the unanswered blocker from `:owed-blocker`,
      `ws/unspent-grants` from `:unspent-grants`, and the board row's `pipeline/status` from
      `:pipeline`;
-   - the recipe the workstream runs, bound when it opened and again at each activation (`:binding`,
-     over the bench-posted `:recipe-binding`): what `ws/declared` answered of the registry's :qa
-     and :landing when it was bound — R3's recommended shape, which replaces R2's registry
-     broadcast (`:declared`);
+   - the recipe the workstream runs, bound when it opened, again at each activation, or by the
+     backfill (`:binding`, over the writer's `:recipe-bound` facts), which answers
+     `ws/recipe-binding` — and so R2's registry broadcast (`:declared`) is gone;
    - the cross-workstream readings R3 declares (`nido.proto.readings.across`): a drain's or a
      slice's position (`:drain-position`, `:slice-position`) and the claim's loop progress
      (`:claim-progress`), which answer `drain/drain-position`, `drain/slice-position` and the
@@ -37,7 +36,6 @@
             [nido.coordinator.record.drain :as dr]
             [nido.coordinator.view.activity :as act]
             [nido.coordinator.work :as work]
-            [nido.platform.project :as project]
             [nido.proto.readings.group :as group]
             [nido.proto.readings.vocab :as rv]))
 
@@ -70,21 +68,11 @@
   [g w]
   (and (= (:id g) (:id w)) (= (:entries g) (:entries w))))
 
-(defn default-binding
-  "What `ws/declared` answers for a project the registry does not name: `project/qa` and
-   `project/landing` of no entry."
-  []
-  (with-redefs-fn {#'project/get-project (constantly nil)}
-    #(hash-map :qa (project/qa :none) :landing (project/landing :none))))
-
-(defn- declared-of
-  "`ws/declared` answered from the workstream's binding row (`:binding`): what was bound for it —
-   `project/qa` and `project/landing` as the registry answered them when it was bound — or, for a
-   workstream bound to nothing, the registry's defaults (`default-binding`)."
+(defn- binding-of
+  "`ws/recipe-binding` answered from the workstream's binding row (`:binding`): what was bound for
+   it, or nil for a workstream bound to nothing, as it answers."
   [binding]
-  (let [b (or (first (vals binding)) (default-binding))]
-    (fn [what _project]
-      (case what :qa (:qa b) :landing (:landing b)))))
+  (some-> (first (vals binding)) (select-keys [:qa :landing])))
 
 (defn- cell-overrides
   "The functions today's readings call that a declared cell answers, for group workstream `g`:
@@ -99,7 +87,8 @@
         unanswered @#'pl/unanswered-blocker
         unspent @#'ws/unspent-grants
         mine? (fn [p id] (and (= (name p) (name (:project g))) (= id (:id g))))]
-    (cond-> {#'ws/declared (declared-of binding)
+    (cond-> {#'ws/recipe-binding (let [orig @#'ws/recipe-binding b (binding-of binding)]
+                                   (fn [p id] (if (mine? p id) b (orig p id))))
              ;; a drain's and a slice's positions, from the relations R3 declares across groups
              #'dr/slice-position (let [orig @#'dr/slice-position]
                                    (fn [p w] (if (= (:id w) (:id g)) (:position (first (vals slice-pos))) (orig p w))))

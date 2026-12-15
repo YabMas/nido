@@ -29,11 +29,12 @@
      built from the same scenario. It checks the relational statement of the rule against today's
      code on inputs the copies do not have; it does not check the translation from the records.
    - ON A COPY (`on-copy`): the copy's own records translated into the base relations — its kept
-     failures, its recoveries' settled and phoned-home failures, the release its core/current
-     names — and `:held-start` compared with today's `held-start?` reading for every [project
-     session] a kept failure names; and every live workstream's units posted as `:unit-session`
-     under the session name today derives for each (`provision/session-name`), `:unit-held-start`
-     against today's `work/held-start?` per unit, beside the name the unit records (its runtime)."
+     failures, its recoveries' settled and phoned-home failures and the holds a split kept, the
+     release its core recorded at its start — and `:held-start` compared with today's
+     `held-start?` reading for every [project session] a kept failure names; and every live
+     workstream's units posted as `:unit-session` under the session name the unit records, or the
+     name derived from its cwd where it records none (`provision/unit-session-name`, what
+     `work/held-start?` keys by), `:unit-held-start` against today's `work/held-start?` per unit."
   (:require [clojure.string :as str]
             [nido.coordinator.source.start-failures :as sf]
             [nido.coordinator.work :as work]
@@ -177,12 +178,12 @@
 (defn on-copy
   "The copy's own records as the base relations, and `:held-start` against today's reading for
    every [project session] a kept failure names. Read with every core request answered from the
-   copy's store at its head (the home is the copy's, so the release its core/current names)."
+   copy's store at its head, the release its core recorded included."
   [home]
   (let [s (oracle/open-at (str home "/core/core.db") nil)]
     (try
       (with-redefs [local/answer (oracle/whole-answer s)]
-        (let [recs (sf/recoveries)
+        (let [recs (sf/recoveries-in-core)
               kept (#'sf/kept-index)
               release (sf/running-release)
               owed (sf/owed-index recs)
@@ -207,15 +208,16 @@
                                          (seq (sf/held recs (vec ids) release))))
                                      pairs))
               got (held-pairs (:e en))
-              ;; every live workstream's units, by the session name today derives for each
-              ;; (`provision/session-name` of its unit and cwd — what `work/held-start?` keys by),
-              ;; posted as :unit-session; and the name the unit RECORDS — the runtime its :up named
+              ;; every live workstream's units, by the session name the unit records, else the one
+              ;; derived from its unit and cwd (`provision/unit-session-name` — what
+              ;; `work/held-start?` keys by), posted as :unit-session
               units (for [k (oracle/workstream-keys s)
                           :let [[p id] (str/split k #"/" 2) st (store/state s k)]
                           u (vals (:units st))]
                       {:ws k :project p :unit (:id u) :cwd (get-in u [:session :cwd])
-                       :derived (provision/session-name {:unit (:id u) :cwd (get-in u [:session :cwd])})
-                       :recorded (get-in u [:session :runtime])})
+                       :derived (provision/unit-session-name u)
+                       :recorded (get-in u [:session :name])
+                       :cwd-derived (provision/session-name {:unit (:id u) :cwd (get-in u [:session :cwd])})})
               _ (apply! en (vec (for [u units]
                                   {:op :assert :rel :unit-session :key [(:ws u) (:unit u)]
                                    :row {:ws (:ws u) :unit (:unit u) :project (:project u) :session (:derived u)}})))
@@ -226,9 +228,9 @@
               unit-names (into #{} (map (juxt :project :derived)) units)]
           {:units {:count (count units)
                    :with-cwd (count (filter :cwd units))
-                   :recorded-runtime (count (filter :recorded units))
-                   :recorded-equals-derived (count (filter #(= (:recorded %) (:derived %)) units))
-                   :examples (vec (take 3 (map #(select-keys % [:unit :derived :recorded]) (filter :recorded units))))
+                   :recorded-name (count (filter :recorded units))
+                   :recorded-equals-cwd-derived (count (filter #(and (:recorded %) (= (:recorded %) (:cwd-derived %))) units))
+                   :examples (vec (take 3 (map #(select-keys % [:unit :cwd-derived :recorded]) (filter :recorded units))))
                    :kept-failure-sessions (count kept-sessions)
                    :kept-failures-naming-a-unit (count (filter unit-names kept-sessions))
                    :held-per-unit {:today (count per-unit-today) :engine (count per-unit-engine)

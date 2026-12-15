@@ -16,9 +16,8 @@
       readings (`nido.proto.readings.deep`: standing per design, `pipeline/of` and `status`, the
       board row) and the R3 readings across groups (`nido.proto.readings.across`: the recipe
       binding, drain ↔ slice, loop progress, main → open units, the review lease, project gates),
-      with the facts the recommended design records and the log does not hold posted into it —
-      each workstream's recipe binding when it opens and at each activation (`binding-posts`), and
-      control's renewals at the head (`renewal-posts`) — and the bench standing in for control:
+      with the facts the log does not hold posted into it — control's renewals at the head
+      (`renewal-posts`) — and the bench standing in for control:
       once the log's clock passes a held claim's due-at, it posts the lapse. Stepped one position
       at a time with the cost of each relation's repairs; compared at each sampled position, at the
       head, and wherever a reading the samples never saw derive anything first derived a value
@@ -33,9 +32,8 @@
    Writes every number and every disagreement as EDN to :out (default <copy>/../<name>-r3.edn),
    readable by its owner alone, with what `failures` counts under :failures; a run with any exits 1.
    A reading neither side ever derives a value for is reported as :not-exercised, not failed. The
-   shims see core requests and `replica/observed` reads only: a reading that reads a file directly
-   (the start-failure state's release symlink and kept files) is not seen, and both sides read the
-   copy's home. A copy whose log is empty is refused, and a refusal exits 2; a run that breaks
+   shims see core requests and `replica/observed` reads only; a reading that reads a file directly
+   is not seen, and both sides read the copy's home. A copy whose log is empty is refused, and a refusal exits 2; a run that breaks
    exits 3.
 
    `repl [port] [:home <copy>]` serves a socket REPL on the bench's classpath, for development,
@@ -153,39 +151,16 @@
             (when (seq txs) (recur (:pos (peek txs)))))))
       (finally (mlog/close! lg)))))
 
-(defn binding-posts
-  "The recipe bindings the recommended design records, as changes posted into the copy's log: one
-   when each workstream opens (seq 0) and one at each of its :activated entries (that entry's seq),
-   each holding what `ws/declared` answers of the registry for the workstream's project — :qa as
-   `project/qa` reads it, :landing as `project/landing` does. The registry is the copy's: the log
-   holds no history of it, so every binding holds what it declares now — the binding's agreement
-   with today's reading is true by construction on a copy, and shows only that the pipeline reads
-   nothing of the registry but the binding. The project is the one the workstream's identity names
-   at its opening. Answers {:posts {pos [change …]} :bound n :activations n :bound-at {ws pos}
-   :project-of {ws project} :identity-differs n}."
+(defn bindings-in-log
+  "How many recipe bindings the copy's log holds (the writer's `:recipe-bound` facts), by how each
+   came to be bound: {:opened n :activated n :backfill n}. A copy taken before the writer recorded
+   them holds none: every workstream is then bound to nothing, unplaceable on both sides alike."
   [home head]
-  (let [decl (memoize (fn [p] {:qa (ws/declared :qa p) :landing (ws/declared :landing p)}))
-        out (volatile! {:posts {} :bound 0 :activations 0 :bound-at {} :project-of {} :identity-differs 0})
-        post! (fn [pos ws n]
-                ;; the project the workstream's identity names when it opened, never its key's prefix
-                (let [b (decl (get-in @out [:project-of ws]))]
-                  (vswap! out #(-> %
-                                   (update-in [:posts pos] (fnil conj [])
-                                              {:op :assert :rel :recipe-binding :key [ws n] :row (assoc b :ws ws :seq n)})
-                                   (assoc-in [:bound-at ws] pos)))))]
+  (let [out (volatile! {})]
     (scan-log home head
-              (fn [{:keys [pos changes]}]
-                (doseq [{:keys [rel row]} changes]
-                  (cond
-                    (and (= :stream-opened rel) (= :workstream (:kind row)))
-                    (let [p (or (some-> (get-in row [:identity :project]) name keyword)
-                                (keyword (first (str/split (:ws row) #"/" 2))))]
-                      (vswap! out #(cond-> (assoc-in % [:project-of (:ws row)] p)
-                                     (not= (name p) (first (str/split (:ws row) #"/" 2))) (update :identity-differs inc)))
-                      (post! pos (:ws row) 0)
-                      (vswap! out update :bound inc))
-                    (and (= :ledger-entry rel) (= :activated (:kind row)) (get-in @out [:project-of (:ws row)]))
-                    (do (post! pos (:ws row) (:seq row)) (vswap! out update :activations inc))))))
+              (fn [{:keys [changes]}]
+                (doseq [{:keys [rel row]} changes :when (= :recipe-bound rel)]
+                  (vswap! out update (:by row) (fnil inc 0)))))
     @out))
 
 (defn renewal-posts
@@ -389,8 +364,7 @@
    through the discard rule (`rv/discard-rels`), the R2 readings (`deep/relations`) and the R3 ones
    (`across`), which read it themselves or through a join with `:ws-live`. With `raw? true`, the R1
    readings as their own relations derive them, before the discard rule.
-   A workstream bound to nothing reads its project's defaults (`deep/default-binding`), as its
-   pipeline does."
+   A workstream bound to nothing reads nil, as `ws/recipe-binding` does."
   ([e] (engine-readings e false))
   ([e raw?]
    (let [rd (fn [rel] (read-ok e (if raw? rel (get rv/discard-rels rel rel))))
@@ -416,7 +390,6 @@
                 :held (by-ws (rd :claim-held-live))
                 :gate (by-ws (rd :gate))
                 :gate-ops (by-ws (rd :gate-ops))})
-         default (delay (deep/default-binding))
          ;; every stream any relation read holds a row for, so a dead stream holding only an ask,
          ;; a standing or a board row is counted too
          wss (into (sorted-set) (concat (keys status) (keys asks) (keys owed) (keys owed-ops)
@@ -441,7 +414,7 @@
                             :pipeline-status (get-in pipeline [k :status])
                             :board-row (get-in board [k :entry])
                             :binding (when (contains? live k)
-                                       (if-let [b (get binding k)] (select-keys b [:qa :landing]) @default))
+                                       (some-> (get binding k) (select-keys [:qa :landing])))
                             :slice-of (get-in slice-of [k :drain])
                             :slice-position (get-in slice-pos [k :position])
                             :drain-position (get-in drain-pos [k :position])
@@ -467,9 +440,7 @@
 (defn- shape-class
   "Why a disagreement of `reading` on workstream `k` follows from the shape R3 models in place of
    today's, or nil: `ctx` what the oracle read of the store beside the readings, `ectx` what the
-   engine holds beside them (the unbound workstreams, the stand-in's lapses, each project's main).
-   - :binding, :unbound — a workstream the log opened before the bench could bind it reads the
-     registry's defaults, today's function the registry;
+   engine holds beside them (the stand-in's lapses, each project's main).
    - :rebases-owed, :cold-closed — a closed workstream's units are cold, today's reading reads them;
    - :rebases-owed, :main-not-noted-here — the broadcast reads the project's newest main, today's the
      one noted on this workstream (intake notes a main only on workstreams with an open unit, so one
@@ -482,7 +453,6 @@
      log both lapse the same lease [ws loop until], at different positions."
   [reading k a b ctx ectx]
   (case reading
-    :binding (when (contains? (:unbound ectx) k) {:class :unbound})
     :rebases-owed (let [projects (distinct (map :project (concat a b)))]
                     (cond
                       (and (:closed? ctx) (nil? a) (some? b)) {:class :cold-closed}
@@ -922,14 +892,12 @@
                      (partition-all t steps)))}))
 
 (defn- engine-context
-  "What the classes read of the engine beside the readings (`shape-class`): the live workstreams
-   bound to nothing, the stand-in's lapses as [ws loop until], each project's newest main, and —
+  "What the classes read of the engine beside the readings (`shape-class`): the stand-in's lapses
+   as [ws loop until], each project's newest main, and —
    with simulated renewals — the claims the log lapses, as [ws loop]."
   ([e lapses] (engine-context e lapses nil))
   ([e lapses log-lapsed]
-  (cond-> {:unbound (let [b (set (map :ws (vals (read-ok e :binding-live))))]
-                      (into #{} (remove b) (map :ws (vals (read-ok e :ws-live)))))
-           :lapsed (into #{} (map (juxt :ws :loop :until)) lapses)
+  (cond-> {:lapsed (into #{} (map (juxt :ws :loop :until)) lapses)
            :mains (into {} (map (fn [r] [(:project r) r])) (vals (read-ok e :project-main)))}
     log-lapsed (assoc :simulated-renewals true :log-lapsed log-lapsed
                       :held (into {} (map (fn [r] [(:ws r) (select-keys r [:loop :until])])) (vals (read-ok e :claim-held-live)))))))
@@ -1090,12 +1058,12 @@
         shape (if split? jobs-split-shape r3-shape)
         vocab (checked (cond-> across/declaration split? rv/jobs-split))
         cap (atom 0) last-ws (atom nil) clock (atom nil) last-tx (atom []) stamp (atom nil) eref (atom nil)
-        {bposts :posts :as bound} (binding-posts home head)
+        bound (bindings-in-log home head)
         leases (let [s (oracle/open-at (str home "/core/core.db") nil)]
                  (try (store/leases s) (finally (store/close s))))
         sim (when simulated? (simulated-renewals home head))
         _ (when sim (println "step 2: SIMULATED renewals" (dissoc sim :posts)))
-        posts (atom (merge-with into bposts (renewal-posts leases head) (:posts sim)))
+        posts (atom (merge-with into (renewal-posts leases head) (:posts sim)))
         logged-lapses (log-lapses home head)
         log-lapsed (when simulated? (set (keys logged-lapses)))
         _ (reset! rv/stamped {})
@@ -1112,8 +1080,8 @@
         undeclared (atom {})
         _ (reset! rv/parse-cache {}) _ (reset! rv/stats {:hits 0 :misses 0})
         _ (empty-entry-caches!)
-        _ (println "step 2: heap before" (heap-mb) "MB; bindings posted" (:bound bound) "+" (:activations bound)
-                   "at activations; control leases" (count leases))
+        _ (println "step 2: heap before" (heap-mb) "MB; bindings in the log" (pr-str bound)
+                   "; control leases" (count leases))
         e (engine/engine {:log log :vocab vocab :policies {}})
         _ (reset! eref e)
         targets (vec (distinct (concat (sort at) [head])))
@@ -1252,6 +1220,9 @@
         r4 {:by-tenth-of-history (by-tenth-of-history acc)
             :replay (if replay-ws (replay-cost acc replay-ws (loops-of home head replay-ws)) :not-exercised)
             :standing-span-wide (if standing-ws (standing-span-wide acc standing-ws) :not-exercised)}
+        ;; the live workstreams the log binds to no recipe at the head
+        unbound (let [b (set (map :ws (vals (read-ok e :binding-live))))]
+                  (count (remove b (map :ws (vals (read-ok e :ws-live))))))
         ;; last: it spends the engine
         held (heap-held-by! e [[:r3 r3-rels] [:r2 r2-rels] [:discard-rule discard-rels] [:r1 slice-rels]])
         _ (println "step 2: heap held by" held)
@@ -1263,11 +1234,7 @@
                 :heap-mb-held-by held
                 :entry-caches entry-cached
                 :parse-cache cache-stats
-                :bindings (select-keys bound [:bound :activations])
-                :bound-before-registry-edit
-                (let [f (java.io.File. (str home "/projects.edn"))]
-                  {:registry-modified (.lastModified f)
-                   :note "the copy's registry file's mtime; the log holds no registry history"})
+                :bindings (assoc bound :unbound-live-at-head unbound)
                 :control-leases (count leases)
                 :variant (or variant "r3")
                 :jobs-stamped-unnamed (when split? @rv/stamped)

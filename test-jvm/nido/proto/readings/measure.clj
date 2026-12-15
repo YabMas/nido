@@ -102,12 +102,12 @@
     :slice-of :cleared :landing-request :roster :slice-plan :drain-mode :slice-position :drain-position})
 
 (defn- posts-for
-  "Every change the bench posts into the copy's log (the recipe bindings and control's leases at
-   the head), position → changes."
+  "Every change the bench posts into the copy's log (control's leases at the head), position →
+   changes."
   [home head]
   (let [leases (let [s (oracle/open-at (str home "/core/core.db") nil)]
                  (try (store/leases s) (finally (store/close s))))]
-    (merge-with into (:posts (bench/binding-posts home head)) (bench/renewal-posts leases head))))
+    (bench/renewal-posts leases head)))
 
 (defn- open-capped
   "The copy's log under `vocab`, capped at the position the atom `cap` holds, with `posts`, and its

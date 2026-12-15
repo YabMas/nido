@@ -3,10 +3,10 @@
    the ledger it was written on.
 
    - THE RECIPE BINDING. What a workstream's placement reads of the registry — whether its project
-     declares :qa, and its landing — bound when the workstream opens and again at each :activated
-     entry (`:recipe-binding`, which the bench posts at those positions, as the recommended design
-     would record it; `:binding` its newest). It replaces R2's registry broadcast (`:declared`):
-     nothing per workstream reads the registry any more.
+     declares :qa, and its landing — bound when the workstream opens, again at each :activated
+     entry, or once by the backfill: the writer's `:recipe-bound` facts, read from the log
+     (`:binding` their newest). It replaces R2's registry broadcast (`:declared`): nothing per
+     workstream reads the registry any more.
    - DRAIN ↔ SLICE. A clearance, a landing request and the autonomy are recorded on a drain's ledger
      but are facts about a slice, or about all of a drain's slices: `:slice-of` (from the slice's own
      birth), `:cleared` and `:landing-request` (keyed by the slice they name), `:drain-mode` (per
@@ -60,9 +60,9 @@
 
 ;; ── the recipe binding ───────────────────────────────────────────────────────
 
-(defn binding-add [acc r] (if (or (nil? acc) (> (:seq r) (:seq acc))) r acc))
-(defn binding-order [r] (:seq r))
-(defn binding-extract [acc [ws]] (when acc {:ws ws :seq (:seq acc) :qa (:qa acc) :landing (:landing acc)}))
+(defn binding-order [r] [(:tx r) (:i r)])
+(defn binding-add [acc r] (if (or (nil? acc) (pos? (compare (binding-order r) (binding-order acc)))) r acc))
+(defn binding-extract [acc [ws]] (when acc {:ws ws :seq (:tx acc) :qa (:qa acc) :landing (:landing acc)}))
 
 ;; ── drain ↔ slice ────────────────────────────────────────────────────────────
 
@@ -298,11 +298,8 @@
 (def ^:private ix-bound 8192)
 
 (def base
-  "The base relations the bench posts: the recipe bindings, control's renewals and the stand-in's
-   lapses."
-  {:recipe-binding {:key [:ws :seq] :attrs {:ws :string :seq :int :qa :any :landing :any}
-                    :append-only true}
-   :lease-renewal {:key [:ws :tx :i] :attrs {:ws :string :tx :int :i :int :f :keyword :loop :string :until :int}
+  "The base relations the bench posts: control's renewals and the stand-in's lapses."
+  {:lease-renewal {:key [:ws :tx :i] :attrs {:ws :string :tx :int :i :int :f :keyword :loop :string :until :int}
                    :append-only true}
    :lapse-posted {:key [:ws :loop :until] :attrs {:ws :string :loop :string :until :int :at :int}
                   :append-only true}})
@@ -310,7 +307,7 @@
 (def slice
   "The R3 relations."
   {;; the recipe binding
-   :binding {:group [:ws] :key [:ws] :reads {:b {:rel :recipe-binding}}
+   :binding {:group [:ws] :key [:ws] :reads {:b {:rel :recipe-bound}}
              :fold {:init nil :add `binding-add :extract `binding-extract :order `binding-order}}
    :binding-live {:join {:left :binding :right :ws-live :on [[:ws :ws]]} :key [:ws]}
 

@@ -15,7 +15,7 @@
    the oracle's, its own stream's `:stamp` is answered as the constant 1: the copy of the state is
    emptied before and after each call, so no stamp is ever compared. An
    outside input read through `replica/observed` is recorded too, and read for real, as the
-   oracle reads it (the registry never reaches it: `ws/declared` is answered from `:declared`).
+   oracle reads it.
 
    Every entry the group's functions read — its text (`entry/text`) or its parse (`entry/parsed`) —
    is read through the one digest-keyed place the engine keeps parsed entries in

@@ -124,7 +124,12 @@
   "Today's readings of workstream `k` on the store `s`, every core request answered by `answer`
    (`whole-answer`): {:readings {…} :undeclared [request …] :threw {reading message} :context {…}} —
    :undeclared every read about another stream or outside the core, by reading; :context what the
-   bench's classes read of the store beside the readings."
+   bench's classes read of the store beside the readings.
+
+   The recipe binding is read from the copy's log (`ws/recipe-binding` over its :recipe-bound
+   facts), as the engine reads it. A copy taken before the writer recorded bindings holds none, so
+   every workstream is bound to nothing and unplaceable on both sides: their agreement then compares
+   like with like, and says nothing of placement under a binding."
   [s answer k]
   (let [[project ws-id] (split-key k)
         st (store/state s k)
@@ -159,7 +164,7 @@
           :pipeline-status (try* :pipeline-status #(pl/status project ws-id))
           :board-row (try* :board-row #(deep/entry-of project ws-id))
           ;; R3
-          :binding (try* :binding #(hash-map :qa (ws/declared :qa project) :landing (ws/declared :landing project)))
+          :binding (try* :binding #(ws/recipe-binding project ws-id))
           :slice-of (try* :slice-of #(when slice? (some->> (dr/drain-of w) (str (name project) "/"))))
           :slice-position (try* :slice-position #(when slice? (dr/slice-position project w)))
           :drain-position (try* :drain-position #(when drain? (dr/drain-position project w)))
