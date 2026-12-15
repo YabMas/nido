@@ -337,7 +337,7 @@
    census failed; nido while it is an autonomous drain at :drain-closing, or a slice of it is at
    :slice-autonomous; (3) the slices in flight; (4) nido awaiting the first census under the recipe;
    (5) nido awaiting the start of the plan the source would start; (6) else the coordinator."
-  [{:keys [ws-id needs position slices misfits poll next-start readings version observed moved-out]}]
+  [{:keys [ws-id needs position slices misfits poll next-start readings version observed moved-out census]}]
   (let [conductor (get observed ws-id)
         flying    (filter in-flight? slices)
         ready     (filter #(= :ready-to-clear (:column %)) slices)]
@@ -355,6 +355,10 @@
       {:owner :coordinator :why "the coordinator proposes a recipe"}
       (seq (remove :answer misfits))
       {:owner :coordinator :why "the coordinator answers an open misfit"}
+      (seq (:unbound census))
+      {:owner :coordinator
+       :why (str "unbound — left the claim's role while holding: " (str/join ", " (:unbound census))
+                 "; the drain cannot exit until the coordinator restates the role or disputes them")}
       (seq ready)
       {:owner :coordinator :why (str "the coordinator clears " (str/join ", " (map :ws-id ready)))}
       (:failed (:outcome poll))
@@ -459,7 +463,7 @@
                        :recipe      recipe
                        :recipes     recipes
                        :proposals   proposals
-                       :census      (some-> census (select-keys [:seq :remaining :bound :due :generics :groups :exempt :at]))
+                       :census      (some-> census (select-keys [:seq :remaining :bound :due :generics :groups :exempt :unbound :at]))
                        :readings    (mapv (fn [c] {:seq (:seq c) :at (:at c) :remaining (:remaining c)
                                                    :recipe (:recipe c)
                                                    :exempt (when (contains? c :exempt) (count (:exempt c)))})

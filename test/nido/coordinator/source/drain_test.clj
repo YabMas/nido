@@ -123,6 +123,21 @@
           (poll!)
           (is (= [a2] (map :plan @fired)) "the replacing plan is a new one"))))))
 
+(deftest a-newly-unbound-instance-is-fired-once
+  ;; CR: an instance that left its role while holding wakes the coordinator, once
+  (with-tmp
+    (fn [_]
+      (let [d     (with-recipe)
+            fired (atom [])
+            read  (fn [_ _] (assoc (census 1) :unbound ["g@left"]))]
+        (sd/poll-once! {:type :drain :project p} (partial swap! fired conj) read)
+        (is (= [{:kind "instances-unbound" :instances ["g@left"] :drain d}]
+               (map #(select-keys % [:kind :instances :drain]) @fired)))
+        (is (m/validate sd/events (first @fired)))
+        (reset! fired [])
+        (sd/poll-once! {:type :drain :project p} (partial swap! fired conj) read)
+        (is (not-any? #(= "instances-unbound" (:kind %)) @fired) "an unchanged reading fires it no more")))))
+
 (deftest a-failed-census-is-fired-not-recorded
   (with-tmp
     (fn [_]

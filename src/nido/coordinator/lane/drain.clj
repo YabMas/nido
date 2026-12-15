@@ -262,7 +262,11 @@
            (str "Due on main (newest census, #" (:seq c) "): "
                 (if (seq (:due c)) (str/join ", " (:due c)) "none") "\n"
                 (when (seq (:exempt c))
-                  (str "Exempt: " (str/join "; " (map #(str (:instance %) " — " (:why %)) (:exempt c))) "\n"))))
+                  (str "Exempt: " (str/join "; " (map #(str (:instance %) " — " (:why %)) (:exempt c))) "\n"))
+                (when (seq (:unbound c))
+                  (str "Unbound — left the role while holding, so the drain cannot exit: "
+                       (str/join ", " (:unbound c))
+                       ". Restate the role so a fix keeps its player, or dispute the instance.\n"))))
          "Plans:\n" (if-let [ps (seq (drain/plans w))]
                       (bullet-list (map #(str "#" (:seq %) " " (name (:state %)) " " (pr-str (drain/batch-held w %))
                                               (when (seq (:rests-on %)) (str " rests on " (:rests-on %))))
@@ -784,7 +788,7 @@
 (defn ^{:malli/schema [:=> [:cat :map :any] :any]}
   handle-fire!
   "Carry out one fire source-drain emitted: start the slice it names, or wake the coordinator with
-   the census failure it reports. Only an answer returns (`definitive?`): a start the drain's own
+   the census failure it reports, or with the instances its census newly reads unbound. Only an answer returns (`definitive?`): a start the drain's own
    records refuse — the plan no longer open, say — is logged, not thrown. Every other failure — the
    coordinator's wake still pending, a base uncommitted, a rested-on slice unseated, the slice's
    unit not opened, a write the core refused or gave no answer to — is logged and thrown, so the
@@ -798,6 +802,14 @@
     (try
       (case kind
         "start-slice"   (start-slice! core project drain plan cap)
+        "instances-unbound" (when (has-coordinator? core project drain)
+                              (wake! core project drain
+                                     {:key  (str "wake:" (:id fire))
+                                      :text (str "The census reads " (str/join ", " (:instances fire))
+                                                 " UNBOUND: each left the claim's role while it held, so the role's"
+                                                 " description lost a player because it was fixed. The drain cannot"
+                                                 " exit while one is: restate the role so a fixed player stays in it,"
+                                                 " or dispute the instance.")}))
         "census-failed" (when (has-coordinator? core project drain)
                          (wake! core project drain
                                 {:key (str "wake:" (:id fire))

@@ -500,7 +500,31 @@
             :remaining 2
             :due       ["pure@b" "pure@d"]
             :exempt    [{:instance "pure@c" :why "disputed by an open rebuttal: r-9"}]
+            :unbound   []
             :generics  {"pure" "Every renderer is pure."}}
            (drain/census-of reading ["rule"]))
         "only the generics the claim's holders hold; a disputed instance is exempt, never due")
-    (is (= 0 (:bound (drain/census-of reading []))) "no holder, no instance")))
+    (is (= 0 (:bound (drain/census-of reading []))) "no holder, no instance")
+    (testing "an instance the reading flags unbound — it left its role while holding — is named, and
+              only of the drain's own generics"
+      (is (= ["pure@gone"]
+             (:unbound (drain/census-of (assoc reading :flags {:unbound [{:instance "pure@gone" :generic "pure"}
+                                                                         {:instance "other@x" :generic "other"}]})
+                                        ["rule"])))))))
+
+(deftest an-unbound-instance-holds-the-drain-open
+  ;; CR decision 3: an unstable role means the claim no longer says what was drained
+  (with-tmp
+    (fn [_]
+      (let [d (chartered)
+            {:keys [version]} (with-recipe-and-census d)]
+        (drain/record-census! p d {:recipe version :remaining 0 :bound 3 :due [] :exempt [] :unbound ["g@left"]})
+        (is (not (drain/exit-holds? (ws/read-ws p d))))
+        (is (= :draining (drain/drain-standing (ws/read-ws p d))) "never exhausted while one is unbound")
+        (is (= ["g@left"] (drain/newly-unbound (ws/read-ws p d))))
+        (is (refused? #(drain/observe-exit! p d :person)))
+        (drain/record-census! p d {:recipe version :remaining 0 :bound 3 :due [] :exempt [] :unbound ["g@left"]})
+        (is (empty? (drain/newly-unbound (ws/read-ws p d))) "named once, when it first reads unbound")
+        (drain/record-census! p d {:recipe version :remaining 0 :bound 2 :due [] :exempt []})
+        (is (drain/exit-holds? (ws/read-ws p d)) "the role restated, it holds")
+        (is (= :drain-exhausted (drain/drain-standing (ws/read-ws p d))))))))

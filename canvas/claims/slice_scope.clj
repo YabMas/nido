@@ -35,3 +35,7 @@
 (Claim a-stale-instance-is-reported
   "A slice's must-hold instance the tip reading no longer produces — its element renamed or removed, or no longer matching — is routed to the slice's agent as :stale, never dropped, so the review is not clear while one is."
   {:evidence "test" :owner review-cmd :reads [review-cmd] :kind "guarantee" :source "judged"})
+
+(Claim an-unbound-instance-keeps-the-drain-open
+  "exit-holds? does not hold while the newest census names an instance unbound — one that left its role while holding — so a drain whose role's description lost a player because it was fixed cannot exit until the role is restated or the instance disputed."
+  {:evidence "test" :owner exit-holds? :reads [exit-holds?] :kind "guarantee" :source "judged"})

@@ -4977,6 +4977,8 @@
    [:bound     {:optional true} nat-int?]
    [:due       {:optional true} [:vector [:string {:min 1}]]]
    [:generics  {:optional true} [:map-of [:string {:min 1}] :string]]
+   ;; instances that left their role while holding (fukan's :unbound) — present only when some did
+   [:unbound   {:optional true} [:vector [:string {:min 1}]]]
    [:groups    {:optional true} [:vector any?]]
    [:exempt    {:optional true} [:vector [:or
                                           [:map {:closed true}

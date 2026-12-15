@@ -5,6 +5,7 @@
             [babashka.process :as p]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [malli.core :as m]
             [nido.coordinator.record.fabric :as rf]
             [nido.coordinator.record.state :as state]))
 
@@ -51,6 +52,11 @@
             (is (= 20 (count (filter #(str/starts-with? (:id %) "proc") (rf/read-project-records "p")))))
             (is (empty? (fs/glob dir ".*.tmp")) "no temporary file is left behind"))))
       (finally (fs/delete-tree home)))))
+
+(deftest a-role-names-or-describes-its-players
+  (is (m/validate rf/DesignStore {:roles {"cmds" {:doc "Every command." :derive '[(is ?n :x/Ns)]}}}))
+  (is (m/validate rf/DesignStore {:roles {"r" {:doc "Named." :plays ["a"]}}}))
+  (is (not (m/validate rf/DesignStore {:roles {"r" {:doc "Neither."}}})) "a role with no players is no role"))
 
 (deftest a-design-delta-carries-roles-and-generics-like-elements-and-claims
   (let [g {:doc "Pure." :owner "rule" :select '[(plays ?r ?n)]}

@@ -253,7 +253,7 @@
    comes first: :claim-proposed while a claim its Design stage envisioned waits on the person's
    approval (`pending-claim`, a newer claim included), :claim-owed while no claim was ever approved
    — then :drain-chartered with no recipe version, else :awaiting-census with no census under it,
-   :drain-exhausted at zero, :draining above. The one reading of it: drain-position answers it whenever no proposal is
+   :drain-exhausted at zero with no instance unbound (`exit-holds?`), :draining otherwise. The one reading of it: drain-position answers it whenever no proposal is
    pending, and view-drains marks the drain's phase step by it."
   [w]
   (let [census (newest-census w)]
@@ -262,7 +262,7 @@
       (nil? (claim-approval w))   :claim-owed
       (nil? (version w))          :drain-chartered
       (nil? census)               :awaiting-census
-      (zero? (:remaining census)) :drain-exhausted
+      (and (zero? (:remaining census)) (empty? (:unbound census))) :drain-exhausted
       :else                       :draining)))
 
 (declare autonomous? landing-grants landing-requests landing-request-cap)
@@ -271,11 +271,13 @@
   exit-holds?
   "Whether drain `w`'s exit holds: its newest census under the current recipe reads zero — every
    instance of its claim live in the reading of main, or exempt, an instance moved out of every
-   batch or to the closing batch included. The one reading of a drain's exit: its close, nido's
-   close of an autonomous drain and its placement read it."
+   batch or to the closing batch included — and names no instance UNBOUND: one that left its role
+   while holding, which says the role's description is unstable, so the claim no longer says what
+   was drained until the role is restated or the instance disputed. The one reading of a drain's
+   exit: its close, nido's close of an autonomous drain and its placement read it."
   [w]
   (let [c (newest-census w)]
-    (boolean (and c (zero? (:remaining c))))))
+    (boolean (and c (zero? (:remaining c)) (empty? (:unbound c))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any] :keyword]}
   drain-position
@@ -473,8 +475,10 @@
    the drain's generics are those `reading` lists whose holder is one of them (whether the claim
    is held by nido or declared in a canvas), its instances the claim rows of those generics.
    `:bound` counts them; an instance due, or unread, and disputed by an open rebuttal is exempt
-   (D7), each with why; one due otherwise is `:due`, and `:remaining` counts those. `:generics`
-   carries each generic's statement, for the briefs that list instances."
+   (D7), each with why; one due otherwise is `:due`, and `:remaining` counts those. `:unbound`
+   names the instances of those generics the reading flags as having left their role while
+   holding — counted in no other figure. `:generics` carries each generic's statement, for the
+   briefs that list instances."
   [reading holders]
   (let [hs   (set holders)
         gens (filter #(hs (str (:holder %))) (:generics reading))
@@ -489,7 +493,17 @@
      :exempt    (vec (sort-by :instance (for [r ex] {:instance (str (:node r))
                                                      :why (str "disputed by an open rebuttal: "
                                                                (str/join ", " (rebutted r)))})))
+     :unbound   (vec (sort (for [u (get-in reading [:flags :unbound]) :when (gid (str (:generic u)))]
+                             (str (:instance u)))))
      :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))}))
+
+(defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
+  newly-unbound
+  "The instances drain `w`'s newest census reads unbound that the census before it did not — what
+   its coordinator is woken for, once."
+  [w]
+  (let [[prev newest] (take-last 2 (cons nil (censuses w)))]
+    (filterv (complement (set (:unbound prev))) (:unbound newest))))
 
 (defn- stated-generics
   "The generics the :design entry `d` states: its own delta's, in a design nido holds, or — in a
@@ -579,15 +593,16 @@
   record-census!
   "nido's census reading (`census-of`) under the recipe it cites, which must be the current one.
    Answers its seq."
-  [project ws-id {:keys [recipe remaining bound due exempt generics]}]
+  [project ws-id {:keys [recipe remaining bound due exempt generics unbound]}]
   (in-drain! project ws-id
              (fn [{:keys [w append!]}]
                (when-not (and recipe (= recipe (version w)))
                  (refuse! (str "A census cites the current recipe (" (version w) "), not " recipe)
                           {:ws-id ws-id :recipe recipe}))
-               (append! {:format :census :recipe recipe :remaining remaining
+               (append! (cond-> {:format :census :recipe recipe :remaining remaining
                          :bound (or bound (+ remaining (count exempt))) :due (vec due)
-                         :exempt (vec exempt) :generics (into {} generics) :by :nido}))))
+                         :exempt (vec exempt) :generics (into {} generics) :by :nido}
+                         (seq unbound) (assoc :unbound (vec unbound)))))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :any] :any]}
   plan-slice!

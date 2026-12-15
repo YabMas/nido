@@ -73,7 +73,7 @@
       :else
       (let [reading (read project w)
             newest  (drain/newest-census w)
-            same    [:bound :remaining :due :exempt]]
+            same    [:bound :remaining :due :exempt :unbound]]
         (cond
           (= :no-claim (:failed reading)) {:skipped :no-claim}
           (:failed reading) reading
@@ -156,7 +156,9 @@
 
 (defn- fire-for
   "What one poll fires for drain `ws-id` given its census result `taken`: the census failure, when
-   the reading failed; else the start of `next-start`'s plan; else nil."
+   the reading failed; else, when the census it appended reads an instance UNBOUND that the one
+   before did not (`drain/newly-unbound`), that — its coordinator restates the role or disputes the
+   instance; else the start of `next-start`'s plan; else nil."
   [project ws-id taken cap]
   (let [w (ws/read-ws project ws-id)]
     (cond
@@ -164,6 +166,11 @@
       {:adapter adapter :id (str ws-id "/census-failed/" (or (some-> (drain/newest-census w) :seq) 0))
        :project (name project) :drain ws-id :kind "census-failed"
        :cause (:failed taken) :detail (str (:detail taken))}
+
+      (and (:census taken) (seq (drain/newly-unbound w)))
+      {:adapter adapter :id (str ws-id "/unbound/" (:census taken))
+       :project (name project) :drain ws-id :kind "instances-unbound"
+       :instances (drain/newly-unbound w)}
 
       :else
       (when-let [p (next-start project w cap)]
@@ -236,6 +243,8 @@
   [:or
    [:map [:kind [:= "start-slice"]] [:adapter [:= adapter]] [:id :string] [:project :string]
     [:drain :string] [:plan :int]]
+   [:map [:kind [:= "instances-unbound"]] [:adapter [:= adapter]] [:id :string] [:project :string]
+    [:drain :string] [:instances [:vector :string]]]
    [:map [:kind [:= "census-failed"]] [:adapter [:= adapter]] [:id :string] [:project :string]
     ;; :counter-failed, :unreadable and :invalid are a counter's, from before claims: a fire queued
     ;; then is still read back as this variant

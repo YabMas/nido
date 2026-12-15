@@ -57,6 +57,17 @@
     (testing "no instance is written: fukan makes those from the selection"
       (is (not-any? #(re-find #"@" (:id %)) facts)))))
 
+(deftest a-held-role-may-describe-its-players
+  ;; CR: a role need not name every namespace it is about — fukan's role pass finds them
+  (let [d     '[(is ?n :fukan.common.extraction.clojure.module/Ns) [?n :entity/name ?nm]
+                [(clojure.string/starts-with? ?nm "sim.cmd.")]]
+        facts (ev/design-facts {:roles {"cmds"  {:doc "Every command." :derive d}
+                                        "both"  {:doc "Named and found." :plays ["board"] :derive d}}
+                                :elements {"board" {:doc "The board."}}})
+        by    (into {} (map (juxt :id identity)) facts)]
+    (is (= {:derive d} (get-in by ["design:cmds" :slots])) "a described role names no player")
+    (is (= {:plays ["design:board"] :derive d} (get-in by ["design:both" :slots])))))
+
 (def ^:private ob "ws-1:realizes:board:1⊗ws-1:done-when-1")
 
 (defn- reading [& rows]
