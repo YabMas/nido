@@ -40,7 +40,8 @@
   (doseq [h holders]
     (println (str "  holds    " (who h) (when (:amount h) (str "  " (cores (:amount h)))) "  for " (dur (:for-ms h)))))
   (doseq [w waiting]
-    (println (str "  waits #" (:position w) "  " (who w) (when (:amount w) (str "  " (cores (:amount w))))
+    (println (str "  waits #" (:position w) "  " (who w) (some->> (:class w) name (str "  "))
+                  (when (:amount w) (str "  " (cores (:amount w))))
                   "  " (name (:state w)) " for " (dur (:for-ms w))
                   (when (:backing-off? w) "  (backing off)")))))
 

@@ -2605,9 +2605,9 @@
           (list
            [:div.meta "Waiting, in the order they will start:"]
            [:table
-            [:tr [:th "kind"] [:th "priority"] [:th "pid"] [:th "nested in"]]
-            (for [{:keys [kind priority holder nested-in]} (:waiters gate)]
-              [:tr [:td (name kind)] [:td priority] [:td holder] [:td.mono (or nested-in "—")]])])))))))
+            [:tr [:th "kind"] [:th "class"] [:th "pid"] [:th "nested in"]]
+            (for [{:keys [kind class holder nested-in]} (:waiters gate)]
+              [:tr [:td (name kind)] [:td (some-> class name)] [:td holder] [:td.mono (or nested-in "—")]])])))))))
 
 (defn- host-figures
   "The host's figures as lines, shared by the card and its page so the two cannot disagree. A
@@ -3192,7 +3192,7 @@
        [:td (queue-dur (:for-ms h))]])
     (for [w waiting]
       [:tr [:td (str "#" (:position w))] (queue-who w)
-       [:td (str (name (:state w)) (when (:backing-off? w) " · backing off")
+       [:td (str (name (:state w)) (some->> (:class w) name (str " · ")) (when (:backing-off? w) " · backing off")
                  (when (:amount w) (str " · " (cores (:amount w)))))]
        [:td (queue-dur (:for-ms w))]])]])
 
@@ -3226,9 +3226,9 @@
            (for [{:keys [id kind holder] c :cpu x :excess} leases :when c]
              [:tr [:td.mono id] [:td (name kind)] [:td (cores c)] [:td (if x (cores x) "—")] [:td holder]])])
         (when (seq waiters)
-          [:table [:tr [:th "kind"] [:th "priority"] [:th "cpu"] [:th "pid"]]
-           (for [{:keys [kind priority holder] c :cpu} waiters]
-             [:tr [:td (name kind)] [:td priority] [:td (if c (cores c) "—")] [:td holder]])])))
+          [:table [:tr [:th "kind"] [:th "class"] [:th "cpu"] [:th "pid"]]
+           (for [{:keys [kind class holder] c :cpu} waiters]
+             [:tr [:td (name kind)] [:td (some-> class name)] [:td (if c (cores c) "—")] [:td holder]])])))
      [:h3 (str "Queue time by JobType · last " (quot (or window-ms 0) 3600000) "h")]
      (cond
        times-unreadable     [:p.ops-empty (str "Queue times could not be read: " times-unreadable)]

@@ -1,7 +1,7 @@
 (ns tasks.nido-admission
   "Bb task entry points for the memory admission gate.
 
-     bb nido:admission:run :kind :fukan [:nested-in <lease-id> | :held <lease-id>] [:priority n] [:end-grace-ms n] -- <argv…>
+     bb nido:admission:run :kind :fukan [:class :person|:unit|:background] [:nested-in <lease-id> | :held <lease-id>] [:end-grace-ms n] -- <argv…>
      bb nido:admission:status
 
    `wrap-command` runs `run` as `bb --classpath <nido>/src:<nido>/resources -m tasks.nido-admission
@@ -36,6 +36,12 @@
   []
   (doseq [s ["INT" "QUIT"]]
     (sun.misc.Signal/handle (sun.misc.Signal. s) (reify sun.misc.SignalHandler (handle [_ _] nil)))))
+
+(defn- opt-class
+  "The admission class `:class` names — :person, :unit or :background — or nil where it names none
+   of them."
+  [opts]
+  (some #{(keyword (str/replace (str (:class opts)) #"^:" ""))} admission/classes))
 
 (defn- end-grace-ms
   "How long a command asked to stop has before it is killed: the `:end-grace-ms` its wrap-command
@@ -78,8 +84,10 @@
 
    The hook that ends the command's tree is in place before the command starts, and the start and
    the hook take one lock: a stop that lands as the command starts still ends it, never leaving it
-   running past the wrapper, unleased. A stop before the start starts nothing."
-  [lease argv owns? grace-ms]
+   running past the wrapper, unleased. A stop before the start starts nothing. The command finds
+   the admission class it was launched in, `cls`, in `NIDO_ADMISSION_CLASS`, so a start it makes
+   that states none waits in it."
+  [lease argv owns? grace-ms cls]
   (hold-terminal-signals!)
   ;; The lock is taken before the call and let go by :on-start, which the call runs on this thread
   ;; once the command has started: a hook that fires meanwhile waits for the handle, and ends it.
@@ -98,7 +106,7 @@
                      {:stopped true}
                      (launch/call! (vec argv)
                                    {:timeout-ms unbounded-ms :in :inherit :out :inherit :err :inherit
-                                    :env {wait-file-env nil lease-env (:id lease)}
+                                    :env {wait-file-env nil lease-env (:id lease) admission/class-env (name cls)}
                                     :on-start (fn [^java.lang.ProcessHandle h]
                                                 (vreset! started h)
                                                 (.unlock guard))}))
@@ -143,7 +151,7 @@
         (when-not lease
           (err! (str "nido admission: the lease " id " this " (name kind) " was to run under has ended"))
           (System/exit 3))
-        (System/exit (run-holding! lease argv false (end-grace-ms opts)))))
+        (System/exit (run-holding! lease argv false (end-grace-ms opts) (or (opt-class opts) (admission/own-class))))))
     (when wait-file (fs/create-dirs (fs/parent wait-file)) (spit wait-file (str (System/currentTimeMillis))))
     (let [lease (try
                   ;; This wrapper is the start's container: the lease holds while it lives, or, placed
@@ -151,10 +159,10 @@
                   (admission/admit! kind (cond-> {:container :self
                                                   :on-wait #(err! (str "nido admission: waiting to start "
                                                                        (name kind) " — " %))}
-                                           (:priority opts)  (assoc :priority (long (:priority opts)))
+                                           (opt-class opts)  (assoc :class (opt-class opts))
                                            (:nested-in opts) (assoc :nested-in (str (:nested-in opts)))))
                   (finally (when wait-file (fs/delete-if-exists wait-file))))]
-      (System/exit (run-holding! lease argv true (end-grace-ms opts))))))
+      (System/exit (run-holding! lease argv true (end-grace-ms opts) (or (opt-class opts) (admission/own-class)))))))
 
 (defn- gib [b] (when b (format "%.1f GiB" (/ (double b) 1073741824))))
 
@@ -177,8 +185,8 @@
                     (when container (str "  in " (pr-str container)))
                     (when nested-in (str "  in " nested-in)))))
     (println (str "waiters: " (count waiters)))
-    (doseq [{:keys [kind priority holder nested-in]} waiters]
-      (println (str "  " (name kind) "  priority " priority "  pid " holder
+    (doseq [{:keys [kind class holder nested-in]} waiters]
+      (println (str "  " (name kind) "  " (some-> class name) "  pid " holder
                     (when nested-in (str "  nested in " nested-in)))))))
 
 (declare demo)

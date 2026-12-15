@@ -19,7 +19,8 @@
 
    The core names the unit a start is for (`:for-ws`, its workstream's core key, and `:for-unit`),
    so a start that fails is kept with that unit as its origin rather than as a person's. The two
-   count only together, and are read verbatim.
+   count only together, and are read verbatim. The session's starts wait in the admission class of
+   the stream named: :unit for a workstream's, :background for a UnitOfWork's.
 
    Its last line of output is an EDN map: {:cwd <worktree>} for up — with `:writable`, the
    absolute dirs of the project's design declaration in that worktree, when it declares one: what a
@@ -31,7 +32,9 @@
    that is not the session's own."
   (:require [babashka.fs :as fs]
             [nido.coordinator.record.workstream :as cws]
+            [nido.core.client :as client]
             [nido.design.check :as design-check]
+            [nido.platform.admission :as admission]
             [nido.platform.task-args :as task-args]
             [nido.session.lifecycle :as lifecycle]))
 
@@ -62,6 +65,15 @@
   (try (some->> instance-id ((requiring-resolve 'nido.core.client/session-key) (:project lopts)))
        (catch Throwable _ nil)))
 
+(defn- unit-class
+  "The admission class a session the core brings up for the unit of stream `for-ws` starts in, read
+   from the stream the core named [order-is-class-then-arrival]: a workstream's unit is :unit, a
+   UnitOfWork's — a trigger's fire — :background; nil where the core named none (a call made by
+   hand, which keeps its own)."
+  [for-ws]
+  (when (some? for-ws)
+    (if (client/unit-of-work-key? (str for-ws)) :background :unit)))
+
 (defn- result! [m code]
   (prn m)
   (flush)
@@ -84,7 +96,8 @@
         (nil? session) (result! {:error "a session name is required"} 1)
         :else
         (case (some-> (:want opts) name)
-          "up"        (do (lifecycle/up! session (on-its-workstream lopts session (:runtime-key opts)))
+          "up"        (do (binding [admission/*stated-class* (unit-class (:for-ws opts))]
+                            (lifecycle/up! session (on-its-workstream lopts session (:runtime-key opts))))
                           (let [cwd      (str (:wt-path (lifecycle/session-coords session lopts)))
                                 writable (try (writable-dirs (:project lopts) cwd)
                                               (catch Throwable _ nil))

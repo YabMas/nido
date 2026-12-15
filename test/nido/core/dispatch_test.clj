@@ -84,7 +84,7 @@
       (let [held (atom [])
             ds (remove nil? (#'b/dispatch {"work:p/a" {:state s}} 200 (fn [k start] (swap! held conj [k start]) true)))]
         (is (= [{:command :admit-job :job (:id t)}] (mapv :command ds)))
-        (is (= [{:kind :agent-run :type :agent :cpu 200}] (map second @held))
+        (is (= [{:kind :agent-run :type :agent :class :background :arrival 100 :cpu 200}] (map second @held))
             "one start of the memory Request's kind, carrying the CPU Request")))
     (testing "starved while it does not, with no command but the one marking it so"
       (let [ds (remove nil? (#'b/dispatch {"work:p/a" {:state s}} 200 (constantly false)))]
@@ -197,6 +197,60 @@
     (is (= {"p/ws-1/c/1" "p/ws-1/p/1" "p/ws-1/x/1" nil} @held)
         "a child nests in its owning Job's lease; an independent Job in none")))
 
+(deftest a-job-is-asked-of-the-gate-in-the-class-its-committed-state-gives-it
+  (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own {:kind :workstream :id "p/ws-1"}
+        s   (-> ws
+                (step! {:command :open-job :job "p" :type :review :owner own :budget-ms 60000 :spec {} :now 100})
+                (step! {:command :admit-job :job "p" :now 110})
+                (step! {:command :open-job :job "c" :type :review-judge :owner {:kind :job :id "p"}
+                        :budget-ms 60000 :spec {} :now 120}))
+        f   (fire "b" 150 nil)
+        fj  (key (first (:jobs f)))
+        classes (atom {})
+        hold! (fn [k start] (swap! classes assoc k (:class start)) true)]
+    (#'b/dispatch {"p/ws-1" {:state s} "work:p/b" {:state f}} 200 hold!)
+    (is (= {"p/ws-1/c/1" :unit (str "work:p/b/" fj "/1") :background} @classes)
+        "a workstream's Job is :unit, a child its owner's, a trigger fire's :background")
+    (testing "the class each kind of Job reads as"
+      (is (= :person (d/admission-class ws {:id "k" :hears {"1" {:kind :chat}}}))
+          "a conductor hearing a person's message")
+      (is (= :unit (d/admission-class ws {:id "k" :hears {"1" {:kind :unit-ended}}}))
+          "a workstream's conductor hearing no person")
+      (is (= :person (d/admission-class (assoc d/empty-state :operator-stream {:id "op"})
+                                        {:id "k" :owner {:kind :operator :id "op"}}))
+          "a Job the operator owns: a person's verb run in no Job")
+      (is (= :person (d/admission-class (assoc-in ws [:jobs "o"] {:id "o" :owner {:kind :operator :id "op"}})
+                                        {:id "k" :owner {:kind :job :id "o"}}))
+          "a child of a person's Job is the person's")
+      (is (= :background (d/admission-class f (val (first (:jobs f))))) "a trigger fire's unit"))))
+
+(deftest waiting-jobs-are-asked-of-the-gate-nested-first-then-by-class-then-by-arrival
+  ;; [order-is-class-then-arrival]: with room for one start, the gate takes the Job first in its
+  ;; order, never merely the oldest-opened.
+  (let [ws  (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        own {:kind :workstream :id "p/ws-1"}
+        f   (fire "b" 100 nil)
+        fj  (key (first (:jobs f)))
+        s   (step! ws {:command :open-job :job "u" :type :review :owner own :budget-ms 60000 :spec {} :now 150})
+        asked (atom [])
+        one!  (fn [k _] (swap! asked conj k) (= 1 (count @asked)))
+        cmds  (fn [states] (into {} (map (juxt :ws (comp :command :command))) (remove nil? (#'b/dispatch states 200 one!))))]
+    (is (= {"p/ws-1" :admit-job "work:p/b" :starve-job} (cmds {"p/ws-1" {:state s} "work:p/b" {:state f}}))
+        "the younger :unit Job goes ahead of the older :background one")
+    (is (= "p/ws-1/u/1" (first @asked)))
+    (testing "a Job nested in a running Job's lease goes ahead of every Job that is not, whatever its class"
+      (reset! asked [])
+      (let [p (-> ws
+                  (step! {:command :open-job :job "p" :type :review :owner own :budget-ms 60000 :spec {} :now 50})
+                  (step! {:command :admit-job :job "p" :now 60})
+                  (step! {:command :open-job :job "u" :type :review :owner own :budget-ms 60000 :spec {} :now 70})
+                  (step! {:command :open-job :job "c" :type :review-judge :owner {:kind :job :id "p"}
+                          :budget-ms 60000 :spec {} :now 160}))]
+        (cmds {"p/ws-1" {:state p} "work:p/b" {:state f}})
+        (is (= ["p/ws-1/c/1" "p/ws-1/u/1"] @asked)
+            "the nested child first; the :unit Job refused, the :background one behind it is not asked")))))
+
 (deftest the-machine-port-takes-one-lease-per-key-never-nested-by-thread
   (let [calls (atom [])
         port  (#'nido.core.release/machine-port (constantly nil))]
@@ -206,6 +260,14 @@
       (is (true? ((:hold! port) "k2" {:kind :agent-run :parent "k1"}))))
     (is (= [{:nest? false} {:nest? false :nested-in "L1"}] @calls)
         "one lease for k1, and k2 nested in k1's alone")))
+
+(deftest the-machine-port-asks-the-gate-in-the-class-the-dispatcher-stamped
+  (let [calls (atom [])
+        port  (#'nido.core.release/machine-port (constantly nil))]
+    (with-redefs [nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj (:class opts)) {:id (str "L" (count @calls))})]
+      ((:hold! port) "k1" {:kind :agent-run :class :person})
+      ((:hold! port) "k2" {:kind :agent-run :class :background}))
+    (is (= [:person :background] @calls))))
 
 (deftest the-machine-port-raises-a-job-s-cpu-to-what-its-type-measured-unless-declared
   (let [calls (atom [])
@@ -244,9 +306,9 @@
         calls (atom [])
         starve? (atom true)
         port  (#'nido.core.release/machine-port (constantly nil))]
-    (is (= {"p/ws-1/p/1" {:kind :agent-run :type :review :cpu 100}
-            "p/ws-1/c/1" {:kind :agent-run :type :review-judge :cpu 100 :parent "p/ws-1/p/1"}} desired)
-        "each running Job's lease, with its CPU and the lease of the Job owning it")
+    (is (= {"p/ws-1/p/1" {:kind :agent-run :type :review :class :unit :arrival 100 :cpu 100}
+            "p/ws-1/c/1" {:kind :agent-run :type :review-judge :class :unit :arrival 120 :cpu 100 :parent "p/ws-1/p/1"}} desired)
+        "each running Job's lease, with its class, its CPU and the lease of the Job owning it")
     (with-redefs [nido.platform.admission/try-admit!
                   (fn [_ opts] (swap! calls conj (dissoc opts :key))
                     (if @starve? {:starved "full"} {:id (str "L" (count @calls))}))]
@@ -255,7 +317,7 @@
       (reset! calls [])
       (reset! starve? false)
       ((:sync! port) desired)
-      (is (= [{:nest? false :cpu 100} {:nest? false :nested-in "L1" :cpu 100}] @calls)
+      (is (= [{:nest? false :class :unit :arrival 100 :cpu 100} {:nest? false :class :unit :arrival 120 :nested-in "L1" :cpu 100}] @calls)
           "a starved one is asked again at the next sync; the owner's first, the child nested in it")
       ((:sync! port) desired)
       (is (= 2 (count @calls)) "a lease held is not taken twice"))))
@@ -500,6 +562,21 @@
       (is (= ["work:p/b" "work:p/c"] (mapv :ws (:waiting mem)))))
     (is (= :agent (:type (first (:holders cap)))) "each is named by its JobType")))
 
+(deftest the-queues-number-waiters-by-class-as-the-dispatcher-asks-them
+  ;; An older trigger fire (:background) and a younger workstream Job (:unit): the dispatcher asks
+  ;; the unit's first, and the queue numbers it first.
+  (let [ws     (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+                   (step! {:command :open-job :job "r" :type :review :owner {:kind :workstream :id "p/ws-1"}
+                           :budget-ms 60000 :spec {} :now 200}))
+        states {"work:p/a" {:state (fire "a" 100 nil)} "p/ws-1" {:state ws}}
+        asked  (atom [])
+        _      (#'b/dispatch states 300 (fn [k _] (swap! asked conj k) true))
+        mem    (some #(when (= "memory" (:resource %)) %) (b/queues states 300))]
+    (is (= ["p/ws-1" "work:p/a"] (mapv #(subs % 0 (.lastIndexOf ^String % "/" (dec (.lastIndexOf ^String % "/")))) @asked))
+        "asked in class order")
+    (is (= [["p/ws-1" 1 :unit] ["work:p/a" 2 :background]] (mapv (juxt :ws :position :class) (:waiting mem)))
+        "numbered in the order it asks")))
+
 ;; ── CPU on the machine's gate ────────────────────────────────────────────────
 
 (defn- client-job
@@ -534,9 +611,15 @@
         cmds  #(into {} (map (juxt (comp :job :command) (comp :command :command)))
                      (remove nil? (#'b/dispatch {"p/ws-1" {:state %}} 200 hold!)))]
     (is (= {"big" :starve-job "small" :starve-job "child" :starve-job} (cmds s)))
-    (is (= ["p/ws-1/big/1" "p/ws-1/child/1"] @asked)
-        "refused the whole machine, the big one keeps the younger Job from the gate; a nested one
-         is still asked, since its parent waits on it")
+    (is (= ["p/ws-1/child/1"] @asked)
+        "the nested one is asked first, since its parent waits on it; refused the whole machine, it
+         keeps every Job behind it in the gate's order from the gate")
+    (reset! asked [])
+    (let [no-child (update s :jobs dissoc "child")]
+      (is (= {"big" :starve-job "small" :starve-job} (cmds no-child)))
+      (is (= ["p/ws-1/big/1"] @asked)
+          "refused the whole machine, the big one keeps the younger Job from the gate"))
+    (reset! asked [])
     (reset! asked [])
     (reset! gate #{"p/ws-1/big/1" "p/ws-1/small/1" "p/ws-1/child/1"})
     (is (= {"big" :admit-job "small" :admit-job "child" :admit-job} (cmds s))

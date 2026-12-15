@@ -240,8 +240,8 @@
           (doseq [{:keys [kind cost-bytes holder nested-in]} (:leases gate)]
             (println (str "  lease " (name kind) " " (if cost-bytes (proc/human-bytes cost-bytes) "first measurement")
                           " pid " holder (when nested-in (str " nested in " nested-in)))))
-          (doseq [{:keys [kind priority holder nested-in]} (:waiters gate)]
-            (println (str "  waiting " (name kind) " priority " priority " pid " holder
+          (doseq [{:keys [kind class holder nested-in]} (:waiters gate)]
+            (println (str "  waiting " (name kind) " " (some-> class name) " pid " holder
                           (when nested-in (str " nested in " nested-in))))))))
   (section "Spent on failed or redone work"
     (println (str "  CPU of Jobs that ended failed, aborted or cancelled, and of review loops' relaunch and stand-in attempts: "

@@ -45,12 +45,13 @@
    [:cpu {:optional true} :int] [:excess {:optional true} :int] [:key {:optional true} :string]])
 
 (Kind Waiter
-  "One start waiting to be admitted: its kind, priority, arrival, the process waiting, the lease it
-   is nested in when it was started from inside one, and the CPU it requests where it requests
-   any. Its place in line is nested before not nested, then priority, then arrival.
+  "One start waiting to be admitted: its kind, admission class, arrival, the process waiting, the
+   lease it is nested in when it was started from inside one, and the CPU it requests where it
+   requests any. Its place in line is nested before not nested, then class (:person, :unit,
+   :background), then arrival [order-is-class-then-arrival].
 
    HIDES nothing — a value."
-  [:map [:kind :keyword] [:priority :int] [:arrival :int] [:holder :int]
+  [:map [:kind :keyword] [:class [:enum :person :unit :background]] [:arrival :int] [:holder :int]
    [:nested-in [:maybe :string]] [:cpu {:optional true} :int]])
 
 (Kind GateCpu
@@ -138,7 +139,7 @@
      measured cost, or for a kind with none `:cap-bytes`, the memory cap of the allocation it
      will run in, else the Job Enclosure's cap; no start is refused for want of a measurement
      [request-is-the-kinds-peak]."
-    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
+    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:class {:optional true} [:enum :person :unit :background]] [:cpu {:optional true} :int]
                                                    [:cap-bytes {:optional true} :int]
                                          [:container {:optional true} :any] [:key {:optional true} :string]]]]
                  Lease]})
@@ -147,10 +148,20 @@
      that it is starved and why, nothing of it left behind — what the core's dispatcher asks for a
      Job's machine-scope memory and CPU Requests, as one start, so it keeps the Job Starved rather than waiting
      [whole-request-admission]."
-    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
+    {:signature [:=> [:catn [:kind :keyword] [:opts [:map [:class {:optional true} [:enum :person :unit :background]] [:cpu {:optional true} :int]
                                                    [:cap-bytes {:optional true} :int]
                                          [:container {:optional true} :any] [:key {:optional true} :string]]]]
                  [:or Lease [:map [:starved :string]]]]})
+  (Operation stated-class
+    "The admission class the starts this process makes are stated in when they state none, or
+     nothing where nothing states one: the class its caller binds around the work, else the one
+     the environment names — what a wrapper hands the command it runs — else :person where the
+     process has a terminal, a verb a person runs [order-is-class-then-arrival]."
+    {:signature [:=> [:catn] [:maybe [:enum :person :unit :background]]]})
+  (Operation own-class
+    "The admission class of a start that states none: the stated class, else :background
+     [order-is-class-then-arrival]."
+    {:signature [:=> [:catn] [:enum :person :unit :background]]})
   (Operation contain!
     "Name the container a lease's work lives in — the Enclosure a dispatcher's Job runs in, once a
      process runs in it: the lease then holds exactly while that container has a process, whatever
@@ -172,7 +183,8 @@
      command's life — what a caller prefixes a launch with so the wait happens inside the
      launched process. A start built inside a lease is nested in it, unless `:nest? false`: an
      argv run somewhere else, as a command typed into a person's terminal is, is inside none of
-     the building process's leases. With `:end-grace-ms` — from 0 to
+     the building process's leases. `:class` is the admission class it waits in, else the
+     building process's own (`own-class`) [order-is-class-then-arrival]. With `:end-grace-ms` — from 0 to
      `wrapper-end-grace-ms`, never longer, so `wrapper-stop-ms` still covers it — the wrapper gives
      the command that long, once asked to stop, before it kills what lives on of it, instead of
      `wrapper-end-grace-ms`."
@@ -180,6 +192,7 @@
                  [:=> [:catn [:kind :keyword] [:argv [:vector :string]]] [:vector :string]]
                  [:=> [:catn [:kind :keyword] [:argv [:vector :string]]
                        [:opts [:map [:nest? {:optional true} :boolean]
+                               [:class {:optional true} [:enum :person :unit :background]]
                                [:end-grace-ms {:optional true} [:int {:min 0 :max 5000}]]]]]
                   [:vector :string]]]})
   (Operation with-admission-scope

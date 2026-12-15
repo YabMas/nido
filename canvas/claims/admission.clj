@@ -78,5 +78,5 @@
   {:evidence "round" :owner admission/platform-admission :reads [admission/admit! admission/status admission/GateStatus] :kind "guarantee" :source "judged"})
 
 (Claim waiters-in-order
-  "Waiters are admitted strictly in one order: every start nested in a live lease — one made from inside a process that lease holds or contains, or naming it as the lease it is nested in — before every start that is not, then by the caller's priority within each of those two groups, then by arrival; a waiter is never admitted while one ahead of it in that order still waits, so a large start is not starved by starts after it."
+  "Waiters are admitted strictly in one order: every start nested in a live lease — one made from inside a process that lease holds or contains, or naming it as the lease it is nested in — before every start that is not, then by admission class within each of those two groups — :person, :unit, :background [order-is-class-then-arrival] — then by arrival; a waiter is never admitted while one ahead of it in that order still waits, so a large start is not starved by starts after it."
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})

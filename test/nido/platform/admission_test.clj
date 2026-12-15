@@ -55,6 +55,8 @@
                          #'admission/*read-host*       (fn [] @reading)
                          #'admission/*read-cost-table* (constantly costs)
                          #'admission/*inherited-lease* (constantly nil)
+                         #'admission/*own-cgroup*      (constantly nil)
+                         #'admission/*terminal?*       (constantly false)
                          #'admission/enclosing         (fn [] (when-not *elsewhere?* (real-enclosing)))
                          #'admission/poll-ms           20}
           f)
@@ -294,11 +296,20 @@
 
 (deftest a-description-with-a-mistyped-field-is-unparsed
   (fs/create-dirs @root)
-  (spit (fs/file @root "bad-priority.edn")
-        (pr-str {:id "bad-priority" :state :waiting :kind :light :request-bytes GiB
-                 :holder (#'admission/self-pid) :arrival 1 :priority "oops"}))
-  (is (= ["bad-priority.edn"] (:unparsed (admission/status))))
+  (spit (fs/file @root "bad-class.edn")
+        (pr-str {:id "bad-class" :state :waiting :kind :light :request-bytes GiB
+                 :holder (#'admission/self-pid) :arrival 1 :class :urgent}))
+  (is (= ["bad-class.edn"] (:unparsed (admission/status))))
   (is (empty? (:waiters (admission/status))) "it orders no waiter"))
+
+(deftest a-description-that-states-no-class-is-background
+  ;; An older release's description carries a numeric :priority and no class: it waits last.
+  (fs/create-dirs @root)
+  (spit (fs/file @root "older.edn")
+        (pr-str {:id "older" :state :waiting :kind :light :request-bytes GiB
+                 :holder (#'admission/self-pid) :arrival 1 :priority 5}))
+  (is (= [:background] (mapv :class (:waiters (admission/status)))))
+  (is (empty? (:unparsed (admission/status)))))
 
 (deftest a-lease-whose-wrapper-is-killed-ends-with-it
   ;; A real process as the container, as on macOS: its wrapper.
@@ -328,30 +339,30 @@
 
 (deftest a-held-start-is-admitted-only-when-its-turn-comes
   (swap! reading assoc :available-bytes 0)
-  (let [big   (admit-async :heavy {:priority 0})
+  (let [big   (admit-async :heavy {:class :unit})
         _     (wait-until #(= 1 (count (:waiters (admission/status)))))
-        small (admit-async :light {:priority 0})]
+        small (admit-async :light {:class :unit})]
     (wait-until #(= 2 (count (:waiters (admission/status)))))
     ;; Enough for the light start, not the heavy one: the earlier heavy start holds its place.
     (swap! reading assoc :available-bytes (+ (* 2 GiB) headroom))
-    (is (not (settles? small 300)) "a later start of equal priority never jumps an earlier one")
+    (is (not (settles? small 300)) "a later start of the same class never jumps an earlier one")
     (swap! reading assoc :available-bytes (* 64 GiB))
     (is (settles? big 2000))
     (is (settles? small 2000))
     (admission/release! @big)
     (admission/release! @small)))
 
-(deftest nested-starts-wait-above-every-start-not-nested-whatever-its-priority
+(deftest nested-starts-wait-above-every-start-not-nested-whatever-its-class
   (let [outer (admission/admit! :light {})]
     (swap! reading assoc :available-bytes 0)
-    (let [plain  (admit-async :light {:priority 1000000})
+    (let [plain  (admit-async :light {:class :person})
           _      (wait-until #(= 1 (count (:waiters (admission/status)))))
-          nested (admit-async :light {:priority -1000000 :nested-in (:id outer)})]
+          nested (admit-async :light {:class :background :nested-in (:id outer)})]
       (wait-until #(= 2 (count (:waiters (admission/status)))))
       (testing "the status lists the nested start first"
         (is (= [(:id outer) nil] (mapv :nested-in (:waiters (admission/status))))))
       ;; Room for exactly one beside the outer start's 1 GiB: the nested start is admitted first,
-      ;; though the start that is not nested asked for the highest priority there is.
+      ;; though the start that is not nested is a person's and the nested one background.
       (swap! reading assoc :available-bytes (+ (* 2 GiB) headroom))
       (is (settles? nested 2000))
       (is (not (realized? plain)))
@@ -361,13 +372,13 @@
       (admission/release! @plain))
     (admission/release! outer)))
 
-(deftest caller-priority-orders-starts-within-their-own-class
+(deftest waiters-go-by-class-then-arrival
   (swap! reading assoc :available-bytes 0)
-  (let [low  (admit-async :light {:priority 0})
+  (let [low  (admit-async :light {:class :background})
         _    (wait-until #(= 1 (count (:waiters (admission/status)))))
-        high (admit-async :light {:priority 5})]
+        high (admit-async :light {:class :unit})]
     (wait-until #(= 2 (count (:waiters (admission/status)))))
-    (is (= [5 0] (mapv :priority (:waiters (admission/status)))))
+    (is (= [:unit :background] (mapv :class (:waiters (admission/status)))))
     (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
     (is (settles? high 2000))
     (is (not (realized? low)))
@@ -375,6 +386,118 @@
     (swap! reading assoc :available-bytes (* 64 GiB))
     (is (settles? low 2000))
     (admission/release! @low)))
+
+(deftest a-person-s-start-goes-ahead-of-a-unit-s-and-a-unit-s-ahead-of-background
+  (swap! reading assoc :available-bytes 0)
+  (let [bg     (admit-async :light {:class :background})
+        _      (wait-until #(= 1 (count (:waiters (admission/status)))))
+        unit   (admit-async :light {:class :unit})
+        _      (wait-until #(= 2 (count (:waiters (admission/status)))))]
+    ;; States no class of its own: it takes the one its caller binds.
+    (let [person (binding [admission/*stated-class* :person] (admit-async :light))]
+      (wait-until #(= 3 (count (:waiters (admission/status)))))
+      (is (= [:person :unit :background] (mapv :class (:waiters (admission/status))))
+          "class first, whatever the arrival")
+      ;; Room for one: the person's, though it arrived last.
+      (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
+      (is (settles? person 2000))
+      (is (not (realized? unit)))
+      (is (not (realized? bg)))
+      (admission/release! @person)
+      (is (settles? unit 2000) "then the unit's")
+      (is (not (realized? bg)) "and none behind it while one ahead waits")
+      (admission/release! @unit)
+      (is (settles? bg 2000))
+      (admission/release! @bg))))
+
+(deftest a-refused-try-keeps-its-place-in-line-while-its-dispatcher-asks
+  ;; A dispatcher's :person Job is refused for memory; a smaller :background start of another
+  ;; caller must not pass it between the dispatcher's asks.
+  (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
+  (let [r (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"})]
+    (is (contains? r :starved))
+    (is (= [:person] (mapv :class (:waiters (admission/status)))) "it keeps its place, refused")
+    (is (contains? (admission/try-admit! :light {:nest? false :class :background}) :starved)
+        "a smaller, lower-class try is behind it")
+    (let [bg (admit-async :light {:class :background})]
+      (is (not (settles? bg 300)) "and so is a smaller, lower-class wait")
+      (let [arrival (:arrival (first (:waiters (admission/status))))]
+        (is (contains? (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"}) :starved))
+        (is (= 2 (count (:waiters (admission/status)))) "the next ask takes its place up again")
+        (is (= arrival (:arrival (first (:waiters (admission/status))))) "at its first arrival"))
+      (swap! reading assoc :available-bytes (* 64 GiB))
+      (let [l (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jp/0"})]
+        (is (:id l) "admitted at its next ask")
+        (is (settles? bg 2000) "then the one behind it")
+        (admission/release! l)
+        (admission/release! @bg)))))
+
+(deftest a-dispatcher-s-own-kept-place-never-refuses-another-it-asks-for
+  ;; A dispatcher asks for its own Jobs in the gate's order, one at a time, stating each Job's
+  ;; opening as its arrival: a place it keeps for a younger Job it holds Starved is behind an older
+  ;; one it asks for, which is admitted once it fits — by the order, not past it.
+  (let [now (System/currentTimeMillis)]
+    (swap! reading assoc :available-bytes 0)
+    (is (contains? (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jb/0" :arrival (- now 1000)}) :starved))
+    (swap! reading assoc :available-bytes (* 64 GiB))
+    (let [a (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/ja/0" :arrival (- now 5000)})]
+      (is (:id a) "the older Job, asked after its younger one's kept place, is ahead of it")
+      (let [b (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jb/0" :arrival (- now 1000)})]
+        (is (:id b) "and the kept one at its next ask")
+        (admission/release! b))
+      (admission/release! a)))
+  (testing "a younger Job of the same dispatcher waits behind its kept place: no exception to the order"
+    (swap! reading assoc :available-bytes 0)
+    (let [now (System/currentTimeMillis)]
+      (is (contains? (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jd/0" :arrival (- now 5000)}) :starved))
+      (swap! reading assoc :available-bytes (* 64 GiB))
+      (is (contains? (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/je/0" :arrival (- now 1000)}) :starved))
+      (is (:id (doto (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jd/0"}) admission/release!)))
+      (is (:id (doto (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/je/0"}) admission/release!)))))
+  (testing "between Jobs opened together, the key it asks under: the order it asks for them in"
+    (swap! reading assoc :available-bytes 0)
+    (let [at (- (System/currentTimeMillis) 3000)]
+      (is (contains? (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jh/0" :arrival at}) :starved))
+      (swap! reading assoc :available-bytes (* 64 GiB))
+      (is (:id (doto (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jg/0" :arrival at}) admission/release!))
+          "ahead of the kept place of a Job opened with it, keyed after it")
+      (is (:id (doto (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jh/0" :arrival at}) admission/release!)))))
+  (testing "an arrival stated later than now is taken as now"
+    (swap! reading assoc :available-bytes 0)
+    (let [now (System/currentTimeMillis)]
+      (is (contains? (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jf/0" :arrival (+ now 60000)}) :starved))
+      (is (<= (:arrival (first (filter #(= "home#ws/jf/0" (:key %)) (#'admission/read-records))))
+              (System/currentTimeMillis)))
+      (swap! reading assoc :available-bytes (* 64 GiB))
+      (is (:id (doto (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jf/0"}) admission/release!)))))
+  (testing "another caller's start is still behind it"
+    (swap! reading assoc :available-bytes 0)
+    (is (contains? (admission/try-admit! :light {:nest? false :class :unit :key "home#ws/jc/0"
+                                                 :arrival (- (System/currentTimeMillis) 1000)}) :starved))
+    (swap! reading assoc :available-bytes (* 64 GiB))
+    (is (contains? (admission/try-admit! :light {:nest? false :class :unit}) :starved)
+        "a try naming no key is no dispatcher's ask: it waits behind the kept place")))
+
+(deftest a-refused-try-its-dispatcher-stopped-asking-for-holds-its-place-no-longer
+  (swap! reading assoc :available-bytes 0)
+  (is (contains? (admission/try-admit! :heavy {:nest? false :class :person :key "home#ws/jq/0"}) :starved))
+  (let [id   (:id (first (filter #(= "home#ws/jq/0" (:key %)) (#'admission/read-records))))
+        file (fs/file @root (str id ".edn"))]
+    (spit file (pr-str (update (edn/read-string (slurp file)) :asked-at - (inc admission/starved-hold-ms))))
+    (is (empty? (:waiters (admission/status))) "past its hold, stale"))
+  (testing "a refused try naming no key leaves nothing behind"
+    (is (contains? (admission/try-admit! :heavy {:nest? false :class :person}) :starved))
+    (is (empty? (:waiters (admission/status))))))
+
+(deftest a-start-states-its-class-or-takes-its-process-s
+  (is (= :background (admission/own-class)) "no terminal, nothing stated")
+  (binding [admission/*stated-class* :unit]
+    (is (= :unit (admission/own-class)) "the class its caller binds"))
+  (with-redefs-fn {#'admission/*terminal?* (constantly true)}
+    #(is (= :person (admission/own-class)) "a verb a person runs in a terminal"))
+  (testing "a wrapped command waits in the class its launcher states, else the launcher's own"
+    (is (= ":person" (second (drop-while #(not= ":class" %) (admission/wrap-command :agent-run ["claude"] {:class :person})))))
+    (is (= ":background" (second (drop-while #(not= ":class" %) (admission/wrap-command :agent-run ["claude"])))))))
 
 (deftest a-nested-start-owes-its-own-request-never-its-parent-s
   (let [outer (admission/admit! :heavy {})]
@@ -491,6 +614,39 @@
       (babashka.process/destroy-tree sibling)
       (admission/release! other))))
 
+(deftest a-start-made-inside-an-allocation-is-nested-in-it-unasked
+  ;; Nothing names the lease — no environment, no lease this process holds — yet the start runs
+  ;; inside the allocation's container: it is nested in it, and waits ahead of every start that is not.
+  (with-redefs-fn {#'admission/*read-container* (fn [c] (cond-> {:live? true}
+                                                          (:enclosure c) (assoc :members [999999])))}
+    #(let [self (.pid (java.lang.ProcessHandle/current))
+           lease (fn [id container]
+                   (fs/create-dirs @root)
+                   (#'admission/write-record! {:id id :state :admitted :kind :light :request-bytes GiB
+                                               :holder 999998 :class :background :arrival 1
+                                               :nested-in nil :container container}))]
+       (testing "running in the lease's cgroup, or one beneath it"
+         (lease "cg" {:cgroup "/nido.slice/nido-jobs.slice/nido-jobs-x.slice"})
+         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-x.slice/nido-in-y.scope")}
+           (fn [] (is (= "cg" (@#'admission/enclosing)))))
+         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-z.slice")}
+           (fn [] (is (nil? (@#'admission/enclosing)) "a sibling allocation contains nothing of it"))))
+       (testing "running in the cgroup the lease's Enclosure names"
+         (lease "en" {:enclosure "nido-jobs-agent-run:w_1.slice"})
+         (with-redefs-fn {#'admission/*own-cgroup* (constantly "/nido.slice/nido-jobs.slice/nido-jobs-agent-run:w_1.slice/x.scope")}
+           (fn [] (is (= "en" (@#'admission/enclosing))))))
+       (testing "descended from the lease's container process"
+         (#'admission/forget! "cg") (#'admission/forget! "en")
+         (lease "pid" {:pid 4242 :start nil})
+         (with-redefs-fn {#'admission/process-alive? (constantly true)}
+           (fn []
+             (swap! reading assoc :processes [{:pid self :ppid 4242 :rss-bytes 0} {:pid 4242 :ppid 1 :rss-bytes 0}])
+             (is (= "pid" (@#'admission/enclosing)))
+             (is (= "pid" (@#'admission/nested-claim "pid")) "and the nesting it finds stands its check")
+             (swap! reading assoc :processes [{:pid self :ppid 1 :rss-bytes 0}])
+             (is (nil? (@#'admission/enclosing)) "outside it, it is nested in nothing"))))
+       (#'admission/forget! "pid"))))
+
 (deftest a-command-run-elsewhere-is-not-nested-in-this-process
   (let [l (admission/admit! :light {})]
     (is (not-any? #{":nested-in"} (admission/wrap-command :agent-run ["claude"] {:nest? false}))
@@ -583,14 +739,14 @@
   ;; no longer jumps the line it was ahead of.
   (let [outer (admission/admit! :light {})]
     (swap! reading assoc :available-bytes 0)
-    (let [plain  (admit-async :light {:priority 0})
+    (let [plain  (admit-async :light {:class :unit})
           _      (wait-until #(= 1 (count (:waiters (admission/status)))))
-          nested (admit-async :light {:priority -1 :nested-in (:id outer)})]
+          nested (admit-async :light {:class :background :nested-in (:id outer)})]
       (wait-until #(= 2 (count (:waiters (admission/status)))))
       (admission/release! outer)
-      (testing "the status orders it by priority alone"
+      (testing "the status orders it by class alone"
         (is (= [nil nil] (mapv :nested-in (:waiters (admission/status)))))
-        (is (= [0 -1] (mapv :priority (:waiters (admission/status))))))
+        (is (= [:unit :background] (mapv :class (:waiters (admission/status))))))
       (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
       (is (settles? plain 2000) "the older start, not nested now, goes first")
       (is (not (realized? nested)))
@@ -778,7 +934,7 @@
         lines (admission/admissions (- t0 1000) (+ (System/currentTimeMillis) 1000))]
     (is (= 1 (count lines)) "one line per admission")
     (let [l (first lines)]
-      (is (= {:id (:id lease) :kind :light :holder (:holder lease) :priority 0 :nested? false
+      (is (= {:id (:id lease) :kind :light :holder (:holder lease) :class :background :nested? false
               :unit "nido-run-x-0123456789abcdef.scope" :cost-bytes GiB}
              (dissoc l :at :arrival)))
       (is (<= (:arrival l) (:at l)) "admitted no earlier than it arrived"))

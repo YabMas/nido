@@ -45,12 +45,20 @@
   {:evidence "round" :owner admission/platform-admission :reads [admission/JobCost admission/valid-cost?] :kind "guarantee" :source "judged"})
 
 (Claim order-is-class-then-arrival
-  "Waiters are admitted strictly by class — :person (a person is waiting on it now), then :unit (a workstream's unit needs it), then :background (sweeps, analyses, trigger fires) — then by arrival, and none is admitted while one ahead of it waits; the class is the one the launcher states, a verb a person runs in a terminal is :person, and a start that states none is :background. Prior art: Kubernetes PriorityClass and Slurm QOS, both set by the submitter. Deviation: no backfill (Slurm), which needs run-time estimates nido does not have."
+  "Waiters are admitted strictly by class — :person (a person is waiting on it now), then :unit (a workstream's unit needs it), then :background (sweeps, analyses, trigger fires) — then by arrival, and none is admitted while one ahead of it waits; a start nested in a live allocation, whose parent holds its memory and waits on it, goes ahead of every start that is not, whatever either's class. The class is the one the launcher states, a verb a person runs in a terminal is :person, and a start that states none is :background. Prior art: Kubernetes PriorityClass and Slurm QOS, both set by the submitter; Slurm job steps, which run inside an allocation already granted rather than queue behind new jobs. Deviation: no backfill (Slurm), which needs run-time estimates nido does not have."
   {:evidence "round" :owner admission/platform-admission :reads [admission/Waiter admission/admit!] :kind "guarantee" :source "judged"})
 
 (Claim order-is-class-then-arrival-core-stamps-class
-  "The core stamps each turn's admission class from its committed state when it launches it."
-  {:evidence "round" :owner turn/start :reads [turn/start] :kind "guarantee" :source "judged"})
+  "The core stamps each turn's admission class from its committed state when it launches it: its dispatcher asks the machine's gate for each Job's start in the class the Job's stream's committed state gives it — a Job opened from inside another, its owner's; a conductor's hearing a person's input, or a Job the operator owns, :person; a workstream's Job, :unit; a UnitOfWork's, a loop's or a Session's, :background."
+  {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/start] :kind "guarantee" :source "judged"})
+
+(Claim order-is-class-then-arrival-queues-show-the-order
+  "The queues list the waiting Jobs, and number their positions, in the order the dispatcher asks the machine's gate for them — nested first, then by admission class, then by arrival — each with its class, so what the dashboard and nido:queues:show call next is what is asked next."
+  {:evidence "round" :owner buffer/queues :reads [buffer/queues] :kind "guarantee" :source "judged"})
+
+(Claim order-is-class-then-arrival-own-places-never-block
+  "A place in line a dispatcher keeps for a Job it holds Starved never holds back a Job of its own that the gate's order puts ahead of it: the dispatcher states each Job's opening as its arrival and asks for its own Jobs in the gate's order — nested first, then class, then arrival, then the key it asks under — so a Job of its own refused only because another of its own waited is admitted once everything it requests fits, and no exception to the order is made for any caller."
+  {:evidence "round" :owner admission/try-admit! :reads [admission/try-admit!] :kind "guarantee" :source "judged"})
 
 (Claim nested-work-runs-on-its-allocation
   "A helper process started inside an allocation (on Linux, one whose cgroup is inside an allocation's; elsewhere, one that inherits its wrapper's marker) — a bounded call, or any process of the allocation's tree that is no Job, such as a test JVM or a browser an agent starts — is never admitted again and is never placed: it runs in its allocation, on that allocation's request and under its memory cap; a Job opened from inside an allocation — a judge or a fukan check among them — is no helper: its Attempt is admitted as an allocation of its own, nested in the one it was opened from, and runs in an Enclosure of its own. Prior art: Slurm job steps running inside their allocation, and the Kubernetes pod. Deviation: helpers do not queue inside their allocation; its cap bounds them."

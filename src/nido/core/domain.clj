@@ -2747,6 +2747,34 @@
   [t]
   (or (:type t) (get-in t [:spec :job-type]) (if (:unit t) :agent :dispose)))
 
+(def admission-classes
+  "The admission classes a start is stated in, first admitted first [order-is-class-then-arrival]."
+  #{:person :unit :background})
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:enum :person :unit :background]]}
+  admission-class
+  "The admission class the dispatcher asks the machine's gate for Job `t` of stream `state` in,
+   read from committed state [order-is-class-then-arrival-core-stamps-class]: a Job opened from
+   inside another, its owner's; a conductor's hearing a person's input, or a Job the operator owns
+   — a person's verb run in no Job — :person, a person waiting on it now; a workstream's
+   conductor, unit or client Job, :unit; anything else — a UnitOfWork's (a trigger's fire), a
+   loop's, a Session's — :background."
+  [state t]
+  (loop [t t seen #{}]
+    (let [owner (or (get-in t [:machine :owner]) (:owner t))]
+      (cond
+        (and (= :job (:kind owner)) (not (seen (:id owner))) (get-in state [:jobs (:id owner)]))
+        (recur (get-in state [:jobs (:id owner)]) (conj seen (:id owner)))
+
+        (= :operator (:kind owner)) :person
+        (and (conductor-job? t)
+             (some #(person-input-kinds (:kind %)) (vals (:hears t))))
+        :person
+        (or (:unit-of-work state) (:session-stream state) (:operator-stream state)
+            (not (:identity state)))
+        :background
+        :else :unit))))
+
 (defn- terminal-machine? [t] (contains? #{:succeeded :failed :aborted :cancelled} (get-in t [:machine :state])))
 
 (declare stream-owner owner-chain job-type)

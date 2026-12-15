@@ -118,8 +118,10 @@
   (let [of [(str (name project)) (str instance-id)]
         enc (apply service-job/chat-enclosure of)]
     (service-job/record-chat-conversation! of (str resume))
+    ;; A person runs this verb and waits on the agent it opens: :person [order-is-class-then-arrival].
     (launch/exec! (admission/wrap-command :agent-run ["claude" "--resume" (str resume)
-                                                      "--dangerously-skip-permissions"])
+                                                      "--dangerously-skip-permissions"]
+                                          {:class :person})
                   nil enc)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
@@ -147,5 +149,6 @@
     (when conv (service-job/record-chat-conversation! of conv))
     ;; Hand off to the interactive agent in the worktree (inherit the terminal), started inside the
     ;; Session's chat Enclosure, since this process cannot be moved into it. The agent waits for
-    ;; memory in the terminal it runs in, under an agent-run lease.
-    (launch/exec! (admission/wrap-command :agent-run (mapv str cmd)) (some-> dir str) enc)))
+    ;; memory in the terminal it runs in, under an agent-run lease, in the class of a start a person
+    ;; waits on [order-is-class-then-arrival].
+    (launch/exec! (admission/wrap-command :agent-run (mapv str cmd) {:class :person}) (some-> dir str) enc)))

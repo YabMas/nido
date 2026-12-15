@@ -321,7 +321,9 @@
                    ;; The adapter waits for memory inside its wrapper, which marks the wait with
                    ;; this file; initialize's timeout does not run while it is there.
                    wait   (str (fs/path (fs/temp-dir) (str "nido-chat-wait-" (random-uuid))))
-                   conn   (try (acp/connect! {:command (admission/wrap-command :agent-run adapter-command) :dir cwd
+                   conn   (try (acp/connect! {;; a person waits on a chat's reply [order-is-class-then-arrival]
+                                              :command (admission/wrap-command :agent-run adapter-command {:class :person})
+                                              :dir cwd
                                               :enclosure enc
                                               :env {"NIDO_ADMISSION_WAIT_FILE" wait}
                                               ;; beside its conversation id, so it moves with the chat

@@ -50,10 +50,14 @@
    its lease from the `NIDO_ADMISSION_LEASE` environment variable, or, in the leasing process
    itself, from the leases it holds — and draws on that lease first.
 
-   Waiters are admitted strictly in order: every nested start before every start that is not
-   nested, then by the caller's `:priority` within each of those two classes, then by arrival. A
-   caller's priority therefore orders starts of its own class and can never lift a start that is
-   not nested above one that is.
+   Waiters are admitted strictly in order [order-is-class-then-arrival]: every nested start before
+   every start that is not — its parent holds memory and waits on it — then by admission class,
+   :person (a person waits on it now), then :unit (a workstream's unit needs it), then
+   :background (sweeps, analyses, trigger fires), then by arrival; none is admitted while one
+   ahead of it waits. Whoever launches a start states its class (`:class`); one that states none
+   takes the class `NIDO_ADMISSION_CLASS` names, which a wrapper hands the command it runs, else
+   :person where the process has a terminal — a verb a person runs — else :background
+   (`own-class`). The core's dispatcher stamps each Job's class from its committed state.
 
    A kind's cost is its entry in the checked-in cost table. A kind the table lacks requests its
    allocation's memory cap — `unmeasured-request-bytes`, the cap a Job's Enclosure is placed under,
@@ -163,9 +167,64 @@
   "How often a waiting start reads the host again."
   1000)
 
+(def starved-hold-ms
+  "How long a start `try-admit!` refused under a `:key` keeps its place in line after it was last
+   asked [order-is-class-then-arrival]: a dispatcher that keeps its waiting Jobs Starved asks again
+   every few seconds, and while it does each holds its class and arrival, so no start behind it
+   passes it between asks. One its dispatcher stopped asking for — withdrawn, expired, admitted
+   under another key — is stale past this."
+  30000)
+
 (def ^:private lease-env
   "The variable a leased command's children find their lease in."
   "NIDO_ADMISSION_LEASE")
+
+;; ---------------------------------------------------------------------------
+;; Admission classes
+;; ---------------------------------------------------------------------------
+
+(def classes
+  "The admission classes, first admitted first [order-is-class-then-arrival]: :person, a person
+   waits on the start now; :unit, a workstream's unit needs it; :background, sweeps, analyses and
+   trigger fires."
+  [:person :unit :background])
+
+(def ^:private class-rank (zipmap classes (range)))
+
+(def class-env
+  "The variable naming the admission class of the starts a process makes that state none: what a
+   wrapper hands the command it runs, so work the command starts waits in the class it was
+   launched in."
+  "NIDO_ADMISSION_CLASS")
+
+(def ^:dynamic *stated-class*
+  "The admission class a caller states for every start it makes that states none, bound around
+   the work — a verb the core runs for a unit states the unit's — or nil."
+  nil)
+
+(defn- ^:dynamic *terminal?*
+  "Whether this process has a terminal: a verb a person runs."
+  []
+  (some? (System/console)))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe [:enum :person :unit :background]]]}
+  stated-class
+  "The admission class this process's starts are stated in when they state none, or nil where
+   nothing states one: the class its caller binds (`*stated-class*`), else the one
+   `NIDO_ADMISSION_CLASS` names, else :person where the process has a terminal — a verb a person
+   runs in it."
+  []
+  (or (when (class-rank *stated-class*) *stated-class*)
+      (some-> (System/getenv class-env) (str/replace #"^:" "") not-empty keyword class-rank
+              (->> (nth classes)))
+      (when (*terminal?*) :person)))
+
+(defn ^{:malli/schema [:=> [:cat] [:enum :person :unit :background]]}
+  own-class
+  "The admission class of a start that states none (`stated-class`), else :background: a start
+   nobody says a person or a unit waits on is in the last class [order-is-class-then-arrival]."
+  []
+  (or (stated-class) :background))
 
 ;; ---------------------------------------------------------------------------
 ;; The cost table
@@ -561,7 +620,8 @@
    one: an id, a kind, a state (:waiting or :admitted — :leased, an older release's name for
    :admitted, read as it), a holder pid, an arrival and a request in bytes (an older release's
    :cost-bytes read as it); a container, where one is named, `{:pid}`, `{:cgroup}` or `{:enclosure}`;
-   each optional field of its own type where present — :awaits, the Enclosure an admitted start's
+   a class, :person, :unit or :background — :background where it states none; each optional
+   field of its own type where present — :awaits, the Enclosure an admitted start's
    work is to run in before a process runs there, `{:enclosure}`. Nothing else it holds is kept."
   [text]
   (let [m (try (edn/read-string text) (catch Exception _ nil))]
@@ -575,13 +635,16 @@
                    (or (nil? c)
                        (and (map? c) (or (int? (:pid c)) (string? (:cgroup c)) (string? (:enclosure c)))))
                    (every? (fn [[k ok?]] (or (nil? (get m k)) (ok? (get m k))))
-                           {:holder-start int? :priority int? :nested-in string? :cpu int? :excess int?
+                           {:holder-start int? :class class-rank :nested-in string? :cpu int? :excess int?
+                            :asked-at int?
                             :key string? :contained-at int? :admitted-at int? :awaited-at int?
                             :awaits #(and (map? %) (string? (:enclosure %)))
                             :awaited-by #(and (map? %) (int? (:pid %)) (or (nil? (:start %)) (int? (:start %))))}))
-          (select-keys m [:id :kind :state :holder :holder-start :arrival :request-bytes :priority
-                          :nested-in :cpu :excess :key :container :contained-at :admitted-at
-                          :awaits :awaited-at :awaited-by]))))))
+          (-> (select-keys m [:id :kind :state :holder :holder-start :arrival :request-bytes :class
+                              :nested-in :cpu :excess :key :container :contained-at :admitted-at
+                              :awaits :awaited-at :awaited-by :asked-at])
+              ;; A start that states no class — an older release's among them — is :background.
+              (update :class #(or % :background))))))))
 
 (defn- reading-of
   "What holds `rec` at `now`, or nil once nothing does — it is then stale. A waiting start, or an
@@ -589,15 +652,19 @@
    awaits an Enclosure (`contain!`), also while that Enclosure has a process, so work that started
    there before its container was named outlives the process that took its lease, and for
    `await-start-grace-ms` from when it was awaited while that Enclosure is still empty, so work
-   about to start there is not left unleased by a taker that died first — and, where the process
+   about to start there is not left unleased by a taker that died first — and one `try-admit!`
+   refused, only within `starved-hold-ms` of when it was last asked — and, where the process
    that will start it is named (:awaited-by), while that process lives, however long it takes to
    start it: once it has, its work is in the Enclosure; one whose
    container is a process, while that process lives; one whose container is a cgroup or an
    Enclosure, while the kernel says it has a process — a container is named only once it has one
    (`contain!`), so an empty one has ended, never yet to start."
-  [{:keys [state holder holder-start container awaits awaited-at awaited-by]} now]
+  [{:keys [state holder holder-start container awaits awaited-at awaited-by asked-at]} now]
   (cond
-    (= :waiting state) (when (process-alive? holder holder-start) {:live? true})
+    ;; A start `try-admit!` refused keeps its place only while its dispatcher keeps asking.
+    (= :waiting state) (when (and (process-alive? holder holder-start)
+                                  (or (nil? asked-at) (< (- (long now) (long asked-at)) starved-hold-ms)))
+                         {:live? true})
     (nil? container) (if (process-alive? holder holder-start)
                        {:live? true}
                        (when awaits
@@ -656,8 +723,8 @@
     (pos-int? excess) (assoc :excess excess)
     key               (assoc :key key)))
 
-(defn- ->waiter [{:keys [kind priority arrival holder nested-in cpu]}]
-  (cond-> {:kind kind :priority priority :arrival arrival :holder holder :nested-in nested-in}
+(defn- ->waiter [{:keys [kind class arrival holder nested-in cpu]}]
+  (cond-> {:kind kind :class class :arrival arrival :holder holder :nested-in nested-in}
     (pos-int? cpu) (assoc :cpu cpu)))
 
 ;; ---------------------------------------------------------------------------
@@ -797,10 +864,12 @@
       :else          (recur (:nested-in (by-id p)) (conj seen p)))))
 
 (defn- precedence
-  "A waiter's place in line, smallest first: nested before not nested, whatever either's
-   priority; then higher priority; then earlier arrival."
-  [{:keys [nested-in priority arrival id]}]
-  [(if nested-in 0 1) (- (or priority 0)) arrival id])
+  "A waiter's place in line, smallest first: nested before not nested, whatever either's class;
+   then by class, :person, :unit, :background; then earlier arrival; then, between starts that
+   arrived together, by the key a dispatcher asked under — the order it asks for its own Jobs in —
+   and last by id."
+  [{:keys [nested-in class arrival key id]}]
+  [(if nested-in 0 1) (get class-rank class (count classes)) arrival (or key "") id])
 
 (defn- decide
   "Whether waiter `rec` may be admitted now, given the live `records` and a host `reading` at
@@ -811,6 +880,8 @@
   (let [rec        (or (some #(when (= (:id rec) (:id %)) %) records) rec)
         ahead      (->> records
                         (filter #(= :waiting (:state %)))
+                        ;; Strictly, with no exception for any caller: a dispatcher's own Jobs
+                        ;; keep the gate's order because each states its arrival (`admit*`).
                         (sort-by precedence)
                         first)
         by-id      (into {} (map (juxt :id identity)) records)
@@ -860,38 +931,93 @@
   []
   (System/getenv lease-env))
 
+(defn- ^:dynamic *own-cgroup*
+  "The cgroup this process runs in, as /proc/self/cgroup names it (`/user.slice/…`), or nil where
+   the host has no cgroups (macOS)."
+  []
+  (try (some->> (String. (Files/readAllBytes (.toPath (io/file "/proc/self/cgroup"))) "UTF-8")
+                (re-find #"(?m)^0::(.*)$") second str/trim not-empty)
+       (catch Exception _ nil)))
+
+(defn- ancestry
+  "This process and its ancestors, nearest first, as the host's `processes` say ([{:pid :ppid}]);
+   just this process where they are not given."
+  [processes]
+  (let [parent (into {} (map (juxt :pid :ppid)) processes)]
+    (loop [p (self-pid) seen [] ]
+      (if (or (nil? p) (zero? p) (some #{p} seen))
+        seen
+        (recur (parent p) (conj seen p))))))
+
+(defn- containment
+  "How deep inside the live lease `lease`'s container this process is, or nil where it is not:
+   `[0 n]` — n the negated length of the cgroup — where this process runs in the lease's cgroup
+   or one beneath it, or in a cgroup the lease's Enclosure names; `[d 0]` where this process, or
+   its ancestor `d` generations up, is the lease's container process or a member of its Enclosure.
+   Smaller is further in."
+  [lease cg chain]
+  (let [{:keys [cgroup enclosure pid]} (:container lease)
+        members (set (concat (when pid [pid]) (get-in lease [::reading :members])))
+        dist    (first (keep-indexed (fn [i p] (when (contains? members p) i)) chain))]
+    (cond
+      (and cg cgroup (or (= cg cgroup) (str/starts-with? cg (str cgroup "/"))))
+      [0 (- (count cgroup))]
+
+      (and cg enclosure (some #{(str enclosure)} (str/split cg #"/")))
+      [0 (- (count (str enclosure)))]
+
+      dist [dist 0])))
+
+(defn- containing
+  "The id of the live lease, among `leases`, whose container holds this process — its cgroup or
+   Enclosure, or its container process or an Enclosure member, this process's own or an
+   ancestor's — the innermost where several do, the newest among equals; or nil. A start made from
+   inside an allocation is nested in it whether or not anything told it so."
+  [leases]
+  (let [leases (filter :container leases)]
+    (when (seq leases)
+      (let [cg    (*own-cgroup*)
+            chain (if (some #(or (get-in % [:container :pid]) (seq (get-in % [::reading :members]))) leases)
+                    (ancestry (:processes (*read-host*)))
+                    [(self-pid)])]
+        (some->> leases
+                 (keep (fn [l] (when-let [c (containment l cg chain)] [c l])))
+                 (sort-by (fn [[c l]] [c (- (:arrival l 0))]))
+                 first second :id)))))
+
 (defn- enclosing
   "The id of the live lease a start made here is nested in — a start made from inside a process
-   a live lease holds is nested in it, whichever thread holds it: the newest one this thread
-   itself holds, its innermost, else the newest any thread of this process holds — so work this
-   process runs on another thread, which owns no scope of the lease's (`scope`), still draws on
-   it — else the one this process inherited through its environment — or nil. It follows that two
-   bring-ups one process makes at once nest the later in the earlier, as the process rule says."
+   a live lease holds or contains is nested in it, whichever thread holds it: the newest one this
+   thread itself holds, its innermost, else the newest any thread of this process holds — so work
+   this process runs on another thread, which owns no scope of the lease's (`scope`), still draws
+   on it — else the one this process inherited through its environment, else the innermost whose
+   container — its cgroup or Enclosure, or a process it holds — this process runs in (`containing`)
+   — or nil. It follows that two bring-ups one process makes at once nest the later in the
+   earlier, as the process rule says."
   []
-  (let [ids    (set (map :id (filter #(= :admitted (:state %)) (read-records))))
+  (let [leases (filter #(= :admitted (:state %)) (read-records))
+        ids    (set (map :id leases))
         me     (Thread/currentThread)
         newest (fn [pred] (->> @held (keep (fn [[id {:keys [thread]}]] (when (pred thread) id))) (filter ids) sort last))
         env    (*inherited-lease*)]
-    (or (newest #(= me %)) (newest any?) (when (and env (ids env)) env))))
+    (or (newest #(= me %)) (newest any?) (when (and env (ids env)) env) (containing leases))))
 
 (defn- nested-claim
   "`id` when it names a live lease that holds or covers this process or one of its ancestors —
    a start made here is then inside it — else nil: a claimed nesting is never taken at its word.
    Inside means held by this process — taken here, or adopted here (`keyed`) from a dispatcher
    before it — descended from the process that took it, the process that is its container, or a
-   member of the Enclosure that is. Where the host gives no process table, a live lease is."
+   member of the Enclosure that is, or running in its cgroup or Enclosure (`containment`). Where
+   the host gives no process table, a live lease is."
   [id]
   (when-let [lease (and id (some #(when (and (= :admitted (:state %)) (= id (:id %))) %) (read-records)))]
     (if-let [processes (and (not (contains? @adopted id)) (:processes (*read-host*)))]
-      (let [parent (into {} (map (juxt :pid :ppid)) processes)
+      (let [chain  (ancestry processes)
             inside (into #{(:holder lease)}
                          (concat (some-> (get-in lease [:container :pid]) vector)
                                  (get-in lease [::reading :members])))]
-        (loop [p (self-pid) seen #{}]
-          (cond
-            (contains? inside p)             id
-            (or (nil? p) (zero? p) (seen p)) nil
-            :else                            (recur (parent p) (conj seen p)))))
+        (when (or (some inside chain) (containment lease (*own-cgroup*) chain))
+          id))
       id)))
 
 ;; ---------------------------------------------------------------------------
@@ -923,7 +1049,7 @@
                                      :arrival    (:arrival rec)
                                      :holder     (:holder rec)
                                      :unit       (*own-unit*)
-                                     :priority   (:priority rec)
+                                     :class      (:class rec)
                                      :nested?    (some? (:nested-in rec))}
                               (:request-bytes rec)      (assoc :cost-bytes (:request-bytes rec))
                               (pos-int? (:cpu rec))     (assoc :cpu (:cpu rec))
@@ -944,7 +1070,7 @@
 (defn ^{:malli/schema [:=> [:cat :int :int] [:vector :map]]}
   admissions
   "Every admission the log holds whose :at is in [from, to), oldest first: {:at :id :kind :arrival
-   :holder :unit :priority :nested?}, with :cost-bytes, :cpu, :excess and :unmeasured where the admission had them. :unit is the scope or service the admitted process ran in, nil where
+   :holder :unit :class :nested?}, with :cost-bytes, :cpu, :excess and :unmeasured where the admission had them. :unit is the scope or service the admitted process ran in, nil where
    the host has no cgroups. A line that does not parse is left out — the log is a reading's input,
    and what it lacks the reading reports as unknown."
   [from to]
@@ -1110,7 +1236,7 @@
       (try (with-scope (-> (or (scope) {:free? true}) (assoc-in [:leases kind] lease)) f)
            (finally (release! lease))))))
 
-(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:class {:optional true} [:enum :person :unit :background]] [:cpu {:optional true} :int]
                                          [:cap-bytes {:optional true} :int]
                                          [:container {:optional true} :any] [:key {:optional true} :string]]]
                        :Lease]}
@@ -1119,9 +1245,9 @@
    the cost table, or, for a kind the table lacks, `:cap-bytes` — the memory cap of the allocation
    it will run in — else `unmeasured-request-bytes`; no start is refused for want of a measurement.
 
-   `:priority` (default 0) orders this start among waiters of its own class only: a start made
-   inside a leased process is nested in that lease and waits ahead of every start that is not,
-   whatever priority either was given. `:cpu`, centicores, is the CPU it requests; none, it is
+   `:class` — :person, :unit or :background, else `own-class` — orders this start among the
+   waiters [order-is-class-then-arrival]: a start made inside a leased process is nested in that
+   lease and waits ahead of every start that is not, whatever class either was stated in. `:cpu`, centicores, is the CPU it requests; none, it is
    never held on CPU. `:on-wait`, called once with the reason a start is first
    held, lets a caller say what it is waiting for rather than appear to hang."
   [kind opts]
@@ -1129,14 +1255,21 @@
   (when (in-scope?) (needs-lease! kind))
   (admit* kind opts true))
 
-(defn ^{:malli/schema [:=> [:cat :keyword [:map [:priority {:optional true} :int] [:cpu {:optional true} :int]
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:class {:optional true} [:enum :person :unit :background]] [:cpu {:optional true} :int]
                                          [:cap-bytes {:optional true} :int]
                                          [:container {:optional true} :any] [:key {:optional true} :string]]]
                        [:or :Lease [:map [:starved :string]]]]}
   try-admit!
   "A start of `kind` admitted now, or not at all: its lease when the gate admits it at once —
    every waiter ahead of it, the leases' debts and the host's pressure read as `admit!` reads
-   them — else `{:starved why}`, nothing of it left behind and nothing waited for. What a
+   them — else `{:starved why}`, nothing waited for. A refused start that names a `:key` keeps
+   its place in line under that key — its class and first arrival — for `starved-hold-ms` after
+   each ask, and the next ask under the key takes it up again, so a start behind it, of whatever
+   caller, does not pass it between asks [order-is-class-then-arrival]; one naming none leaves
+   nothing behind. A start may state its `:arrival` (epoch ms, never taken as later than now): a
+   dispatcher states each Job's opening, so the gate orders its own Jobs as it asks for them, and
+   a place it keeps for a younger Job of its own is behind an older one it asks for — never an
+   exception to the order [order-is-class-then-arrival-own-places-never-block]. What a
    dispatcher that keeps its own waiting Jobs Starved asks, so none of its threads blocks on
    the machine's memory or cores; a Job's memory and CPU are one start, decided at once. `:nest? false` nests it only in the lease `:nested-in` names, never in
    one this thread or process holds: a dispatcher's Jobs are independent of each other."
@@ -1144,30 +1277,39 @@
   (admit* kind opts false))
 
 (defn- admit*
-  [kind {:keys [priority on-wait nested-in nest? cpu cap-bytes container key] :or {priority 0}} wait?]
+  [kind {:keys [class on-wait nested-in nest? cpu cap-bytes container key arrival]} wait?]
   (let [cost (or (:peak-bytes (get (*read-cost-table*) kind))
                  (when (pos-int? cap-bytes) cap-bytes)
                  unmeasured-request-bytes)
         ;; `:nest? false`: nested only in the lease `:nested-in` names, never in one this thread or
         ;; process happens to hold — a dispatcher admitting independent Jobs.
         nest (nested-claim (or nested-in (when-not (false? nest?) (enclosing))))
-        id   (new-id)]
+        class (if (class-rank class) class (own-class))
+        ;; A refused try under a key keeps its place in line; its next try takes that place up.
+        keep? (and (not wait?) (string? key))]
     ;; Everything a start holds is taken inside `acquiring`, from its description on: a start that
     ;; gives up — interrupted, or failing anywhere — leaves none of it behind.
     (acquiring
      (fn [hold!]
        (.mkdirs (io/file (str (*root*))))
-       (hold! #(swap! held assoc id {:thread (Thread/currentThread)})
-              (fn [_] (swap! held dissoc id)))
        (let [rec (hold! #(with-gate*
                            (fn []
-                             (let [rec (cond-> {:id            id :state :waiting :kind kind
+                             (let [now    (System/currentTimeMillis)
+                                   before (when keep?
+                                            (some (fn [r] (when (and (= :waiting (:state r)) (= key (:key r))) r))
+                                                  (read-records)))
+                                   rec (cond-> {:id            (or (:id before) (new-id)) :state :waiting :kind kind
                                                 :holder        (self-pid)
                                                 :holder-start  (process-start (self-pid))
-                                                :priority      priority
-                                                :arrival       (System/currentTimeMillis)
+                                                :class         class
+                                                ;; A stated arrival — a Job's opening — is never later
+                                                ;; than now: a start cannot arrive after it asks.
+                                                :arrival       (or (:arrival before)
+                                                                   (when (int? arrival) (min (long arrival) now))
+                                                                   now)
                                                 :nested-in     nest
                                                 :request-bytes cost}
+                                         keep?           (assoc :asked-at now)
                                          (pos-int? cpu)  (assoc :cpu cpu)
                                          key             (assoc :key key)
                                          (= :self container) (assoc :container (own-container (read-records)))
@@ -1175,7 +1317,10 @@
                                                                     :contained-at (System/currentTimeMillis)))]
                                (write-record! rec)
                                rec)))
-                        (fn [_] (forget! id)))]
+                        (fn [rec] (forget! (:id rec))))
+             id  (:id rec)]
+         (hold! #(swap! held assoc id {:thread (Thread/currentThread)})
+                (fn [_] (swap! held dissoc id)))
          (loop [told? false]
            (let [r (with-gate*
                      (fn []
@@ -1186,7 +1331,7 @@
                              now     (System/currentTimeMillis)
                              {:keys [admit? unmeasured why excess]} (decide rec records host now)]
                          (if admit?
-                           (let [admitted (cond-> (assoc rec :state :admitted :admitted-at now)
+                           (let [admitted (cond-> (-> rec (assoc :state :admitted :admitted-at now) (dissoc :asked-at))
                                             (:container rec)  (assoc :contained-at now)
                                             (pos-int? excess) (assoc :excess excess))]
                              (write-record! admitted)
@@ -1198,7 +1343,9 @@
                (do (warn-unmeasured! kind (:unmeasured r)) (:lease r))
 
                (not wait?)
-               (do (swap! held dissoc id) (forget! id) {:starved (:why r)})
+               (do (swap! held dissoc id)
+                   (when-not keep? (forget! id))
+                   {:starved (:why r)})
 
                :else
                (do (when (and on-wait (not told?)) (on-wait (:why r)))
@@ -1300,6 +1447,7 @@
                        [:=> [:cat :keyword [:vector :string]] [:vector :string]]
                        [:=> [:cat :keyword [:vector :string]
                              [:map [:nest? {:optional true} :boolean]
+                              [:class {:optional true} [:enum :person :unit :background]]
                               [:end-grace-ms {:optional true} [:int {:min 0 :max 5000}]]]]
                         [:vector :string]]]}
   wrap-command
@@ -1308,7 +1456,9 @@
    process. Inside an admission scope holding a lease of `kind`, the command waits for nothing: it
    runs under that lease, which the scope took before its locks (`with-admission-scope`). A start made from inside a lease this thread holds, or that this process was started
    under, is nested in it — unless `:nest? false`, for an argv that is run somewhere else, as a
-   command typed into a person's terminal is, and so is inside no lease of this one's. With
+   command typed into a person's terminal is, and so is inside no lease of this one's. `:class` is
+   the admission class it waits in [order-is-class-then-arrival] — a launcher that knows a person
+   waits on it states :person — else this process's own (`own-class`). With
    `:end-grace-ms` — from 0 to `wrapper-end-grace-ms`, never
    longer, so `wrapper-stop-ms` still covers it — the wrapper gives the command that long, once
    asked to stop, before it kills what lives on of it, instead of `wrapper-end-grace-ms`.
@@ -1316,7 +1466,7 @@
    While the command waits, the file `NIDO_ADMISSION_WAIT_FILE` names in the environment, when it
    names one, exists; the command does not inherit the variable."
   ([kind argv] (wrap-command kind argv {}))
-  ([kind argv {:keys [nest? end-grace-ms] :or {nest? true}}]
+  ([kind argv {:keys [nest? end-grace-ms class] :or {nest? true}}]
    (when (some? end-grace-ms)
      (when-not (and (int? end-grace-ms) (<= 0 end-grace-ms wrapper-end-grace-ms))
        (throw (ex-info (str "an end grace is 0 to " wrapper-end-grace-ms "ms, not " (pr-str end-grace-ms))
@@ -1330,7 +1480,7 @@
        (needs-lease! kind))
      (let [nested (when (and nest? (not held)) (enclosing))]
        (into [(bb-binary) "--classpath" (str dir "/src:" dir "/resources") "-m" "tasks.nido-admission"
-              "run" ":kind" (pr-str kind)]
+              "run" ":kind" (pr-str kind) ":class" (pr-str (if (class-rank class) class (own-class)))]
              (concat (when held [":held" (pr-str (:id held))])
                      (when nested [":nested-in" (pr-str nested)])
                      (when (some? end-grace-ms) [":end-grace-ms" (str end-grace-ms)])

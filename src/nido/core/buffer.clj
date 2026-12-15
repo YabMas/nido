@@ -278,16 +278,19 @@
   (contains? #{"memory" "cpu"} (:resource r)))
 
 (defn- machine-start
-  "What Job `t` asks of the machine's gate as one start, deciding its memory and its CPU at once
-   [whole-request-admission]: {:kind :type}, with :cpu — the centicores it requests — and
-   :declared? where its opener declared them, so the machine port takes them as they are rather
+  "What Job `t` of stream `state` asks of the machine's gate as one start, deciding its memory and
+   its CPU at once [whole-request-admission]: {:kind :type :class}, :class the admission class its
+   committed state stamps it with (`d/admission-class`), :arrival its opening — the arrival the gate
+   orders it by, as `dispatch-order` does [order-is-class-then-arrival] — with :cpu — the centicores it requests —
+   and :declared? where its opener declared them, so the machine port takes them as they are rather
    than raising them to what its JobType measured. Nil for a Job with no machine-scope Request."
-  [t]
+  [state t]
   (let [rs  (filter machine-scope? (get-in t [:machine :requests]))
         mem (some #(when (= "memory" (:resource %)) %) rs)
         cpu (some #(when (= "cpu" (:resource %)) %) rs)]
     (when (seq rs)
-      (cond-> {:kind (:kind mem :agent-run) :type (d/job-type t)}
+      (cond-> {:kind (:kind mem :agent-run) :type (d/job-type t) :class (d/admission-class state t)}
+        (int? (get-in t [:machine :opened-at])) (assoc :arrival (get-in t [:machine :opened-at]))
         (pos-int? (:amount cpu)) (assoc :cpu (:amount cpu))
         (:declared? cpu)         (assoc :declared? true)))))
 
@@ -300,7 +303,7 @@
 (declare parent-lease-key)
 
 (defn- machine-held
-  "{lease-key {:kind :type :cpu :declared? :parent :enclosure}} — the start every admitted, running
+  "{lease-key {:kind :type :class :cpu :declared? :parent :enclosure}} — the start every admitted, running
    Job of `states` holds on the machine's gate now (`machine-start`), with the lease key of the
    Job owning it (`parent-lease-key`), where one does, and the Enclosure its Attempt's record names
    once committed, whose members the lease covers. What the machine port keeps leased — taking
@@ -311,7 +314,7 @@
         (for [[ws {:keys [state]}] states
               t (vals (:jobs state))
               :when (= :running (get-in t [:machine :state]))
-              :let [start (machine-start t)]
+              :let [start (machine-start state t)]
               :when start
               :let [parent (parent-lease-key states ws t)]]
           [(lease-key ws t) (cond-> start
@@ -342,40 +345,63 @@
                 (vals (:jobs state))))
         (vals states)))
 
+(def ^:private admission-rank
+  "Each admission class's place in the gate's order, first admitted first
+   [order-is-class-then-arrival]."
+  {:person 0 :unit 1 :background 2})
+
+(defn- dispatch-order
+  "The waiting — Pending or Starved — Jobs of `states` ({ws {:state :pos}}) as [ws t], in the order
+   the dispatcher considers them, the gate's [order-is-class-then-arrival]: nested in the lease of
+   the Job owning it before not nested, then by admission class (`d/admission-class`) — :person,
+   :unit, :background — then oldest-opened first. The one order `dispatch` asks in and `queues`
+   numbers."
+  [states]
+  (sort-by (fn [[ws t]]
+             (let [state (:state (states ws))]
+               [(if (parent-lease-key states ws t) 0 1)
+                (get admission-rank (d/admission-class state t) (count admission-rank))
+                (get-in t [:machine :opened-at])
+                ;; between Jobs opened together, by the lease key the gate breaks the tie by
+                (lease-key ws (update-in t [:machine :admissions] conj {}))]))
+           (for [[ws {:keys [state]}] states
+                 t (vals (:jobs state))
+                 :when (#{:pending :starved} (get-in t [:machine :state]))]
+             [ws t])))
+
 (def ^:private memory-retry-ms
   "How soon the dispatcher asks the machine's gate again while a Job waits on its memory or CPU."
   (policy/of [:machine :gate-retry-ms]))
 
 (defn- dispatch
   "The admissions, starvations and expiries to issue at `now` over `states` ({ws {:state :pos}}):
-   each waiting Job, oldest-opened first, admitted when every Request fits what is free once those
-   admitted before it are counted — its machine-scope ones when `hold!` (fn [lease-key start]),
-   `start` its `machine-start` with :parent, the lease key of the Job owning it where one holds a
-   lease, takes them from the machine's gate at once as one start — else Starved (once per wait);
-   each Job whose :budget or schedule-to-start has run out, expired.
+   each waiting Job, in the gate's order [order-is-class-then-arrival] — nested in a lease before
+   not nested, then by admission class (:person, :unit, :background), then oldest-opened first —
+   admitted when every Request fits what is free once those admitted before it are counted — its
+   machine-scope ones when `hold!` (fn [lease-key start]), `start` its `machine-start` with
+   :parent, the lease key of the Job owning it where one holds a lease, takes them from the
+   machine's gate at once as one start — else Starved (once per wait); each Job whose :budget or
+   schedule-to-start has run out, expired.
 
-   Once the gate has refused a Job requesting CPU in a pass, no younger Job requesting CPU that is
-   not nested in a lease is asked of it in that pass, so a large request is never overtaken by a
-   stream of smaller ones [cpu-admission]; a nested one is still asked, since its parent waits on
-   it. The refused Job can always fit at last: the gate clamps a request to its capacity and admits
-   one whatever it reads while nothing reserves CPU."
+   Once the gate has refused a Job requesting CPU in a pass, no Job after it in that order requesting
+   CPU that is not nested in a lease is asked of it in that pass, so a large request is never
+   overtaken by a stream of smaller ones [cpu-admission]; a nested one is still asked, since its
+   parent waits on it. The refused Job can always fit at last: the gate clamps a request to its
+   capacity and admits one whatever it reads while nothing reserves CPU."
   [states now hold!]
-  (let [waiting (sort-by (juxt #(get-in % [1 :machine :opened-at]) first #(get-in % [1 :id]))
-                         (for [[ws {:keys [state]}] states
-                               t (vals (:jobs state))
-                               :when (#{:pending :starved} (get-in t [:machine :state]))
-                               ;; A Dispose Job waits out its backoff unadmitted, holding no lease.
-                               :when (not (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? state now)))]
-                           [ws t]))]
+  (let [waiting (remove (fn [[ws t]]
+                          ;; A Dispose Job waits out its backoff unadmitted, holding no lease.
+                          (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? (:state (states ws)) now)))
+                        (dispatch-order states))]
     (concat
      (loop [[[ws t] & more] waiting, held (held-of states), out [], cpu-refused? false]
        (if-not t
          out
          (let [state (:state (states ws))
                all   (get-in t [:machine :requests])
-               start (machine-start t)
+               start (machine-start state t)
                parent (parent-lease-key states ws t)
-               ;; Behind an older Job the gate refused CPU to, a Job not nested asks nothing of it.
+               ;; Behind a Job ahead of it the gate refused CPU to, a Job not nested asks nothing of it.
                behind? (and cpu-refused? (:cpu start) (nil? parent))
                ;; A unit already holding its resource, or a stream an exclusive, takes no second
                ;; unit of it for its next Job.
@@ -449,10 +475,11 @@
    :holders are what `held-of` counts: a running Job's Requests (:by :job, :since its admission),
    a unit holding its limits' resource (:by :unit, through its latest Job), a stream holding an
    exclusive until it is over (:by :stream). :waiting are the Pending and Starved Jobs in the order
-   the dispatcher considers them — oldest-opened first — each under every resource it still needs
-   (one its unit or stream already holds is not), with its :position in that one order across the
-   catalogue, its :since (opened at), and :backing-off? for a conductor Job waiting out a refusal,
-   which the dispatcher skips until its retry time."
+   the dispatcher considers them (`dispatch-order`: nested first, then by admission class, then
+   oldest-opened first) — each under every resource it still needs (one its unit or stream already
+   holds is not), with its :position in that one order across the catalogue, its admission :class,
+   its :since (opened at), and :backing-off? for a conductor Job waiting out a refusal, which the
+   dispatcher skips until its retry time."
   [states now]
   (let [held  (held-of states)
         caps  (capacities states)
@@ -477,11 +504,7 @@
                (for [[ws {:keys [state]}] states
                      res (stream-holds state)]
                  [res :holders {:ws ws :by :stream}]))
-        order (sort-by (juxt #(get-in % [1 :machine :opened-at]) first #(get-in % [1 :id]))
-                       (for [[ws {:keys [state]}] states
-                             t (vals (:jobs state))
-                             :when (#{:pending :starved} (get-in t [:machine :state]))]
-                         [ws t]))
+        order (dispatch-order states)
         waits (for [[i [ws t]] (map-indexed vector order)
                     :let [state (:state (states ws))
                           kept  (cond-> (stream-holds state)
@@ -490,6 +513,7 @@
                     :when (not (contains? kept (:resource r)))]
                 [(:resource r) :waiting
                  (cond-> (assoc (queue-job ws t) :position (inc i)
+                                :class (d/admission-class state t)
                                 :state (get-in t [:machine :state])
                                 :since (get-in t [:machine :opened-at]))
                    (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? state now))
@@ -1279,9 +1303,10 @@
      :withheld-retry-ms  how soon wakes are decided again after one was withheld
                     (each defaulting to the policy's [:conductor …])
      :machine       the machine port, for machine-scope Requests: {:hold! (fn [lease-key
-                    {:kind :type :cpu :declared? :parent}]) -> whether the machine's gate leased
-                    that start at once, nested in the :parent's lease where one is named, :sync!
-                    (fn [{lease-key {:kind :type :cpu :declared? :parent :enclosure}}]) keep
+                    {:kind :type :class :cpu :declared? :parent}]) -> whether the machine's gate
+                    leased that start at once, in its admission class, nested in the :parent's
+                    lease where one is named, :sync!
+                    (fn [{lease-key {:kind :type :class :cpu :declared? :parent :enclosure}}]) keep
                     exactly those leases, taking any it does not hold, covering each one's
                     Enclosure members}; absent, a machine-scope Request always fits
    Feed it committed changes [{:ws :pos :state} ...] with `changed!`; a start hands it every

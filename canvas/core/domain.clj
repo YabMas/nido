@@ -142,6 +142,13 @@
     "The JobType a Job is of: a client Job's own, a core Job's its spec names, else the conductor's
      :dispose and a unit's :agent."
     {:signature [:=> [:catn [:job :map]] [:or :keyword :string]]})
+  (Operation admission-class
+    "The admission class the dispatcher asks the machine's gate for a Job in, read from the
+     stream's committed state: a Job opened from inside another, its owner's; a conductor's hearing
+     a person's input, or one the operator owns, :person; a workstream's Job, :unit; anything else
+     — a UnitOfWork's, a loop's, a Session's — :background
+     [order-is-class-then-arrival-core-stamps-class]."
+    {:signature [:=> [:catn [:state :map] [:job :map]] [:enum :person :unit :background]]})
   (Operation live-enclosures
     "Every Enclosure an Attempt of a stream's not-yet-ended Jobs recorded, with its Job, JobType and
      owner chain read by the rules a Job's AccountingRow is folded by: what the store's and the

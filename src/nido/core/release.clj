@@ -383,7 +383,9 @@
    admission it was taken for commits; one naming an Enclosure is left to end with it. A start's
    CPU is the centicores its Job requests — as declared where its opener declared them, else raised
    to what `cpu-of` (fn [type]) measured its JobType at. Its kind is its JobType's
-   (`job-type-kinds`), else the one its memory Request names."
+   (`job-type-kinds`), else the one its memory Request names; its admission class the one the
+   dispatcher stamped from the Job's committed state, which orders it among the gate's waiters
+   [order-is-class-then-arrival-core-stamps-class]."
   [cpu-of]
   (let [req     #(requiring-resolve %)
         leases  (atom {})
@@ -399,7 +401,7 @@
                     l))
         ;; Nested only in the lease of the Job that owns it, never in whatever lease this process
         ;; happens to hold: independent Jobs reserve side by side.
-        take!   (fn [k {:keys [kind parent cpu type declared?]}]
+        take!   (fn [k {:keys [kind parent cpu type declared? class arrival]}]
                   (or (adopt! k)
                       (let [kind (get job-type-kinds type kind)
                             nest (some-> parent (@leases) :lease :id)
@@ -409,6 +411,10 @@
                                    :else      (max cpu (or (try (cpu-of type) (catch Throwable _ nil)) 0)))
                             r ((req 'nido.platform.admission/try-admit!) kind
                                (cond-> {:nest? false :key (gate-key k)}
+                                 ;; the class the core stamped from the Job's committed state
+                                 class (assoc :class class)
+                                 ;; its opening, so the gate orders the Jobs as this dispatcher asks
+                                 arrival (assoc :arrival arrival)
                                  nest (assoc :nested-in nest)
                                  cpu  (assoc :cpu cpu)))]
                         (when-not (:starved r)
