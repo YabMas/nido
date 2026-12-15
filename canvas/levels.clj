@@ -123,6 +123,7 @@
             [canvas.platform.project :as platform-project]
             [canvas.platform.secrets :as platform-secrets]
             [canvas.platform.test-slot :as platform-test-slot]
+            [canvas.platform.verdict :as platform-verdict]
             [canvas.requirements.admission :as requirements-admission]
             [canvas.review.merge :as review-merge]
             [canvas.review.passes :as review-passes]
@@ -155,11 +156,13 @@
             [canvas.tasks.nido-land :as tasks-nido-land]
             [canvas.tasks.nido-machine-cmd :as tasks-nido-machine-cmd]
             [canvas.tasks.nido-metrology-cmd :as tasks-nido-metrology-cmd]
+            [canvas.tasks.nido-release :as tasks-nido-release]
             [canvas.tasks.nido-session :as tasks-nido-session]
             [canvas.tasks.nido-session-hook :as tasks-nido-session-hook]
             [canvas.tasks.nido-spend-cmd :as tasks-nido-spend-cmd]
             [canvas.tasks.nido-test :as tasks-nido-test]
             [canvas.tasks.nido-trigger :as tasks-nido-trigger]
+            [canvas.tasks.nido-verify :as tasks-nido-verify]
             [canvas.tasks.nido-workstream :as tasks-nido-workstream]
             [canvas.ui.catalog-chat :as ui-catalog-chat]
             [canvas.ui.chat-change :as ui-chat-change]
@@ -289,6 +292,7 @@
             platform-project/platform-project
             platform-secrets/platform-secrets
             platform-test-slot/platform-test-slot
+            platform-verdict/platform-verdict
             review-merge/review-merge
             review-passes/review-launch
             review-tree/review-tree
@@ -320,11 +324,13 @@
             tasks-nido-land/nido-land
             tasks-nido-machine-cmd/nido-machine-cmd
             tasks-nido-metrology-cmd/nido-metrology-cmd
+            tasks-nido-release/nido-release
             tasks-nido-session/nido-session
             tasks-nido-session-hook/nido-session-hook
             tasks-nido-spend-cmd/nido-spend-cmd
             tasks-nido-test/nido-test
             tasks-nido-trigger/nido-trigger
+            tasks-nido-verify/nido-verify
             tasks-nido-workstream/nido-workstream
             ui-catalog-chat/ui-catalog-chat
             ui-chat-change/ui-chat-change

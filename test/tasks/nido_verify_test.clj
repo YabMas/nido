@@ -1,0 +1,48 @@
+(ns tasks.nido-verify-test
+  (:require [clojure.test :refer [deftest is testing]]
+            [tasks.nido-verify]))
+
+(def ^:private judge #'tasks.nido-verify/judge)
+(def ^:private fails? #'tasks.nido-verify/fails?)
+(def ^:private bisect #'tasks.nido-verify/bisect)
+
+(deftest green-only-when-both-pass
+  (is (= {:verdict :green} (judge nil 0 0)))
+  (is (= :red (:verdict (judge nil 1 0))) "the suite failed")
+  (is (= :red (:verdict (judge nil 0 1))) "the design check found a violation")
+  (is (= :red (:verdict (judge nil 2 0))) "a suite that ran to a non-zero exit")
+  (testing "undecided, saying why"
+    (is (= :undecided (:verdict (judge "no workspace" nil nil))))
+    (is (= "no workspace" (:why (judge "no workspace" nil nil))))
+    (is (= :undecided (:verdict (judge nil nil 0))) "the suite did not run to an exit")
+    (is (= :undecided (:verdict (judge nil 0 2))) "the design check could not decide")
+    (is (string? (:why (judge nil 0 nil))))))
+
+(deftest a-report-names-a-test-or-its-namespace-failing
+  (let [r {:failing [{:ns "a-test" :test "t1"} {:ns "b-test" :test nil}]}]
+    (is (fails? r {:ns "a-test" :test "t1"}))
+    (is (not (fails? r {:ns "a-test" :test "t2"})))
+    (is (fails? r {:ns "b-test" :test "anything"}) "its namespace failed as a whole")
+    (is (fails? r {:ns "a-test" :test nil}) "a namespace whole fails when any of its tests does")
+    (is (not (fails? r {:ns "c-test" :test nil})))
+    (is (not (fails? nil {:ns "a-test" :test "t1"})))))
+
+(deftest bisection-finds-the-transition
+  (let [range ["c1" "c2" "c3" "c4" "c5" "c6"]
+        t     {:ns "a-test" :test "t"}
+        runs  (atom [])
+        at    (fn [first-bad]
+                (fn [c ns]
+                  (swap! runs conj [c ns])
+                  (if (>= (.indexOf range c) (.indexOf range first-bad))
+                    {:failing [t]}
+                    {:failing []})))]
+    (doseq [first-bad range]
+      (reset! runs [])
+      (is (= {:first-failing first-bad} (bisect range t (at first-bad))) first-bad)
+      (is (every? #(= "a-test" (second %)) @runs) "each run runs only the test's namespace")
+      (is (not (some #{["c6" "a-test"]} @runs)) "the red commit is known to fail and not run again"))
+    (testing "a single commit after the green base is it"
+      (is (= {:first-failing "c1"} (bisect ["c1"] t (fn [& _] (throw (ex-info "not run" {})))))))
+    (testing "a bisection run that did not run to an exit says why"
+      (is (:unbisected (bisect range t (fn [_ _] {:failed "did not run to an exit"})))))))

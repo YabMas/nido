@@ -5,7 +5,8 @@
    reaches widely and declares that it does, which is why Tasks is its own band rather than part
    of Surface — holding a hundred of these to a facade would push forwarding functions into the
    work plane and make it shallow."
-  (:require [fukan.common.vocab.code.module :refer [Module]]
+  (:require [fukan.common.vocab.code.kind :refer [Kind]]
+            [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.coordinator.record.standing :as standing]
             [canvas.platform.clutch :as clutch]
@@ -14,6 +15,18 @@
             [canvas.platform.test-slot :as test-slot]
             [canvas.session.misc :as misc]
             [fukan.common.typing.malli]))
+
+(Kind SuiteReport
+  "What one run of nido's own suite found, as `:report` writes it: each child's exit (nil for one
+   whose Job did not run to an exit), and every test a child reported failing or erroring — its
+   namespace and its deftest, nil where the namespace failed as a whole (it did not load, or the
+   child ended before reporting it). A child that exited non-zero names at least one failing
+   namespace, or the report says it named none."
+  [:map {:closed true}
+   [:exit :int]
+   [:children [:vector [:map {:closed true} [:child :string] [:exit [:maybe :int]]
+                        [:unnamed-failure :boolean]]]]
+   [:failing [:vector [:map {:closed true} [:ns :string] [:test [:maybe :string]]]]]])
 
 (Module nido-test
   "`bb nido:test`, which the shell's `nido test` runs: the verb every full test suite on the
@@ -33,6 +46,7 @@
    workstream's design may not be built yet, read from record-standing. A suite of
    nido's is the unit tests under test/ and test-jvm/, each child process against a nido home made
    for it — never the caller's — and a slot of its own."
+  {:child [SuiteReport]}
   (Operation shard-plan
     "The selected namespaces split into at most `n` shards, `n` a positive shard count, every
      namespace in exactly one and no shard empty: heaviest first, each to the lightest shard so
@@ -55,7 +69,9 @@
      was not given, then run its shard, recording each namespace's time. Once every child has
      exited, print each one's output whole, record the timings, remove-machine! each machine
      directory with what register! kept beside it, remove each home, release-ports! each band,
-     and exit with the worst child's code (`worst-exit`)."
+     and exit with the worst child's code (`worst-exit`). With :report <file>, a run of nido's own
+     suite also writes there, before it exits, a SuiteReport: each child's exit and every test a
+     child reported failing or erroring, by namespace and deftest."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [shard-plan worst-exit clutch/register! clutch/home-of clutch/child-env clutch/remove-machine!
                  process/reserve-band! process/release-ports!

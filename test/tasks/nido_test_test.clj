@@ -266,3 +266,29 @@
         (let [d (#'nido-test/short-machine-dir!)]
           (is (= (#'nido-test/this-run) (read-string (slurp (str (fs/path d "run.edn"))))))))
       (finally (fs/delete-tree root)))))
+
+;; ── the suite report ────────────────────────────────────────────────────────
+
+(deftest a-shard-names-each-failing-test-and-each-namespace-it-died-in
+  (let [f (str (fs/create-temp-file {:prefix "failures" :suffix ".edn"}))]
+    (spit f (str/join "\n" (map pr-str [[:start "a-test"] [:fail "a-test" "t1"] [:fail "a-test" nil] [:end "a-test"]
+                                        [:start "b-test"] [:end "b-test"]
+                                        [:start "c-test"]])))
+    (is (= [{:ns "a-test" :test "t1"} {:ns "a-test" :test nil} {:ns "c-test" :test nil}]
+           (#'nido-test/shard-failing f)))
+    (is (= [] (#'nido-test/shard-failing (str f ".absent"))))))
+
+(deftest the-jvm-suite-names-its-failures-from-its-output
+  (is (= [{:ns "x.y-test" :test "t2"} {:ns "z-test" :test "t9"}]
+         (#'nido-test/output-failing
+          (str/join "\n" ["Testing x.y-test" "" "FAIL in (t2) (y_test.clj:3)" "expected: 1"
+                          "Testing z-test" "ERROR in (t9 inner) (z_test.clj:9)"
+                          "Ran 3 tests containing 4 assertions."])))))
+
+(deftest a-report-says-which-child-failed-naming-nothing
+  (let [r (#'nido-test/suite-report 1 [{:label "bb shard 1/2" :exit 0 :text ""}
+                                       {:label "JVM suite" :exit 1 :text "Testing q-test\nFAIL in (t) (q.clj:1)"}
+                                       {:label "bb shard 2/2" :exit -1 :text "killed"}])]
+    (is (= 1 (:exit r)))
+    (is (= [{:ns "q-test" :test "t"}] (:failing r)))
+    (is (= [false false true] (mapv :unnamed-failure (:children r))))))

@@ -132,7 +132,7 @@
   nido:core:update
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Bring this clutch's own nido checkout (the source its running release records) onto origin's main and upgrade the clutch from it, under the upgrade lock: fetch origin, refuse while the checkout's own changes above main touch bb.edn, deps.edn, src/ or resources/, rebase, then bb nido:core:upgrade there; a failed upgrade puts the checkout back. What the dashboard's Update runs."
+   :doc "Bring this clutch's own nido checkout (the source its running release records) onto what the clutch follows — origin's main on the mothership, the newest release tag (release/<date>-<n>) on every other clutch — and upgrade the clutch from it, under the upgrade lock: fetch origin, refuse while no target resolves or the checkout's own changes above main touch bb.edn, deps.edn, src/, resources/ or libraries/, rebase, then bb nido:core:upgrade there; a failed upgrade puts the checkout back. What the dashboard's Update runs."
    :task (nido-core/update)}
 
   nido:clutch:list
@@ -180,7 +180,7 @@
   nido:core:status
   {:admission :light
    :requires ([tasks.nido-core :as nido-core])
-   :doc "Which core release runs, and whether it answers on its socket."
+   :doc "Which core release runs, the release tag it records (or none), and whether it answers on its socket."
    :task (nido-core/status)}
 
   nido:core:start
@@ -483,6 +483,18 @@
    :requires ([tasks.nido-land :as nido-land])
    :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. Fetch, copy its arc onto origin's main in a workspace of the landing's own, bb nido:land:check and then bb nido:test there, push main, record the landing on the worktree's workstream, then rebase the services' checkout onto main and upgrade the core from it (bb nido:core:upgrade). An arc that changes only the Surface band — classified from its paths and the bands canvas/ declares — runs only the tests that reach Surface and is reloaded in the running dashboard instead, with no core upgrade; a reload the dashboard does not confirm ends that dashboard and upgrades the core. Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Refuses, naming the way out, before pushing anything it cannot show green. [:cwd <dir>] [:rev <revision>]"
    :task (apply nido-land/land-cmd *command-line-args*)}
+
+  nido:verify
+  {:admission :light
+   :requires ([tasks.nido-verify :as nido-verify])
+   :doc "Fully verify one commit of nido's main and record its verdict: in a jj workspace of its own at the commit, holding the machine's test slot, run the whole own suite (bb nido:test :suite :own) and bb nido:design:check, and keep one green, red or undecided verdict per commit in the clutch's home; a red one's failing tests are bisected back to the newest green ancestor. Refuses (exit 2) a commit that is not origin's main or an ancestor of it. Exits 0 green, 1 red, 2 undecided. What bb nido:release and the nightly job call. [:rev <commit>]"
+   :task (apply nido-verify/verify *command-line-args*)}
+
+  nido:release
+  {:admission :light
+   :requires ([tasks.nido-release :as nido-release])
+   :doc "Cut a release of nido — the mothership only: tag a commit of origin's main whose verdict is green (verifying it first when it has none) as release/<yyyy-mm-dd>-<n> and push the tag to origin; every clutch but the mothership updates onto the newest release tag. Refuses a red or undecided commit, or one a release tag names already. [:rev <commit>, default main@origin]"
+   :task (apply nido-release/release *command-line-args*)}
 
   nido:land:check
   {:admission :light

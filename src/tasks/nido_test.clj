@@ -19,9 +19,11 @@
    A live hold named in the environment decides only whether a run waits, never which of these it
    does. A run that would hold the slot (2, 4 and 5) is refused, exit 2, before it waits for it when
    it starts in a session whose workstream's design may not be built yet (`unbuildable`): the suite
-   would test code whose premise is still open. :shards <n> sets how many bb processes nido's bb suite is split across; unset, half
-   of the processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine
-   to what else runs on it.
+   would test code whose premise is still open. :report <file> has a run of nido's own suite write
+   its SuiteReport there: each child's exit and every test a child reported failing or erroring.
+   :shards <n> sets how many bb processes nido's bb suite is split across; unset, half of the
+   processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine to
+   what else runs on it.
 
    Every child runs against a nido home of its own. A test that reaches the home it
    was given — a coordinator tick, a session lookup, a registry prune — acts on
@@ -37,6 +39,7 @@
    two running at once in one process would see each other's redefinitions."
   (:require
    [babashka.fs :as fs]
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [clojure.test :as t]
    [nido.boot.jobs :as jobs]
@@ -183,6 +186,32 @@
     (not (fs/exists? (fs/path home marker)))
     (str "the nido home the tests would see (" home ") was not made by bb nido:test")))
 
+(def ^:private failures-out-env
+  "Names the file a bb shard writes, one EDN form a line, as it goes: `[:start ns]` before it loads
+   a namespace, `[:fail ns test]` for each test reported failing or erroring there, `[:end ns]` once
+   the namespace's tests have run — so a namespace a shard died in reads as started and not ended."
+  "NIDO_TEST_FAILURES_OUT")
+
+(defn- failures-marker
+  "A function appending one form a line to the file NIDO_TEST_FAILURES_OUT names, or doing nothing
+   when it names none."
+  []
+  (if-let [f (not-empty (System/getenv failures-out-env))]
+    (fn [form] (spit f (str (pr-str form) "\n") :append true))
+    (fn [_] nil)))
+
+(defn- recording-failures
+  "Call `f` — the tests of `ns-sym` — with every failure and error clojure.test reports also
+   written through `mark!` as `[:fail ns test]`: the deftest it ran in (the outermost of the test
+   vars), nil for one reported outside every test (a fixture)."
+  [mark! ns-sym f]
+  (let [report t/report]
+    (binding [t/report (fn [m]
+                         (when (#{:fail :error} (:type m))
+                           (mark! [:fail (str ns-sym) (some-> (last t/*testing-vars*) meta :name str)]))
+                         (report m))]
+      (f))))
+
 (defn- run-tests!
   "The child: refuse unless the home is the fresh one made for it, then run its namespaces in
    this process, one after another, keeping the time each took — its load and its tests — in the
@@ -202,12 +231,15 @@
       (println "No test namespaces found." (when only (str "filter: " only)))
       (System/exit 0))
     (let [times   (atom {})
+          mark!   (failures-marker)
           results (do
                     (doall
                      (for [ns-sym nses]
                        (let [t0 (System/nanoTime)
+                             _  (mark! [:start (str ns-sym)])
                              _  (require ns-sym)
-                             r  (t/test-ns ns-sym)]
+                             r  (recording-failures mark! ns-sym #(t/test-ns ns-sym))]
+                         (mark! [:end (str ns-sym)])
                          (swap! times assoc ns-sym (max 1 (quot (- (System/nanoTime) t0) 1000000)))
                          r))))
           summary (assoc (apply merge-with + results) :type :summary)]
@@ -353,7 +385,8 @@
    exists. `release!` lets go of them all, from the run's own end or from the shutdown hook an
    interrupt runs, whichever comes first."
   []
-  {:lock (Object.) :held (atom {:machines [] :procs []}) :closed (atom false) :released (promise)})
+  {:lock (Object.) :held (atom {:machines [] :procs []}) :closed (atom false) :released (promise)
+   :report (atom nil)})
 
 (defn- hold!
   "Make `make` — a machine directory, or a started child process — under `k` of `h`, and add it,
@@ -521,13 +554,15 @@
    directory, read whole once it exits."
   [root child nses]
   (let [out (str (fs/path (:machine child) "out.log"))
-        tf  (str (fs/path (:machine child) "timings.edn"))]
+        tf  (str (fs/path (:machine child) "timings.edn"))
+        ff  (str (fs/path (:machine child) "failures.edn"))]
     (assoc child
-           :out out :timings-file tf :nses nses
+           :out out :timings-file tf :failures-file ff :nses nses
            :proc (suite-job! ["bb" (str "-Djava.io.tmpdir=" (:tmp child))
                               "--config" (str (fs/path root "bb.edn")) "nido:test"
                               ":namespaces" (pr-str (vec nses))]
-                             root (suite-env (:machine child) (assoc (:env child) timings-out-env tf))
+                             root (suite-env (:machine child) (assoc (:env child) timings-out-env tf
+                                                                     failures-out-env ff))
                              out bb-shard-cpu))))
 
 (defn- jvm-namespaces
@@ -571,6 +606,64 @@
         bad (re-seq #"(\d+) failures, (\d+) errors\." text)
         sum (fn [xs i] (reduce + 0 (map #(parse-long (nth % i)) xs)))]
     {:tests (sum ran 1) :assertions (sum ran 2) :failures (sum bad 1) :errors (sum bad 2)}))
+
+;; ── The suite report ────────────────────────────────────────────────────────
+
+(defn- shard-failing
+  "The tests a bb shard reported failing or erroring, read from the lines it wrote to
+   `failures-file` (`failures-out-env`): each `[:fail ns test]`, and a namespace it started and
+   never ended — it did not load, or the shard died in it — as failing whole (test nil)."
+  [failures-file]
+  (let [forms   (if (and failures-file (fs/exists? failures-file))
+                  (keep #(try (edn/read-string %) (catch Exception _ nil))
+                        (str/split-lines (slurp failures-file)))
+                  [])
+        ended   (set (keep (fn [[k n]] (when (= :end k) n)) forms))
+        started (distinct (keep (fn [[k n]] (when (= :start k) n)) forms))]
+    (into (vec (keep (fn [[k n test]] (when (= :fail k) {:ns n :test test})) forms))
+          (for [n started :when (not (ended n))] {:ns n :test nil}))))
+
+(defn- output-failing
+  "The tests clojure.test's output `text` reports failing or erroring: each `FAIL in (…)` and
+   `ERROR in (…)` line under the `Testing <ns>` line before it, by that namespace and the deftest
+   the line names first — nil where it names none (a fixture's)."
+  [text]
+  (:failing
+   (reduce (fn [{:keys [ns] :as acc} line]
+             (if-let [[_ n] (re-matches #"^Testing (\S+)\s*$" line)]
+               (assoc acc :ns n)
+               (if-let [[_ _ vars] (re-find #"^(FAIL|ERROR) in \(([^)]*)\)" line)]
+                 (cond-> acc
+                   ns (update :failing conj {:ns ns :test (first (remove str/blank? (str/split vars #"\s+")))}))
+                 acc)))
+           {:ns nil :failing []}
+           (str/split-lines (or text "")))))
+
+(defn- suite-report
+  "The SuiteReport of a run whose children are `outputs` and whose exit code is `exit`: each child's
+   exit, and every test any child reported failing or erroring, by namespace and deftest — a bb
+   shard's from the lines it wrote as it ran, the JVM suite's from its output — with each child that
+   exited non-zero while naming none marked an unnamed failure."
+  [exit outputs]
+  (let [per (mapv (fn [{:keys [label exit failures-file text]}]
+                    {:child label :exit exit
+                     :failing (if failures-file (shard-failing failures-file) (output-failing text))})
+                  outputs)]
+    {:exit     exit
+     :children (mapv (fn [{:keys [child exit failing]}]
+                       {:child child :exit exit
+                        :unnamed-failure (boolean (and (not= 0 exit) (empty? failing)))})
+                     per)
+     :failing  (vec (distinct (mapcat :failing per)))}))
+
+(defn- write-report!
+  "Write `report` to `file`, whole: a temp file renamed into place."
+  [file report]
+  (let [f   (str (fs/absolutize file))
+        tmp (str f "." (random-uuid) ".tmp")]
+    (some-> (fs/parent f) fs/create-dirs)
+    (spit tmp (pr-str report))
+    (fs/move tmp f {:replace-existing true :atomic-move true})))
 
 (defn- secs [ms] (format "%.1fs" (/ ms 1000.0)))
 
@@ -699,7 +792,9 @@
                           " · wall " (secs wall) " ══"))
             (doseq [{:keys [label ms exit]} outputs]
               (println (str "  " label " · " (secs ms) " · exit " exit)))
-            (worst-exit (map :exit outputs))))))))
+            (let [exit (worst-exit (map :exit outputs))]
+              (reset! (:report h) (suite-report exit outputs))
+              exit)))))))
 
 (defn- run-children!
   "The parent of nido's own suite, `n` shards: run it in children (`run-in-children!`), let go of
@@ -707,7 +802,9 @@
    SIGTERM — ends the process without unwinding this thread, so the release is also the shutdown
    hook's: whichever of the two comes first ends the children, removes their machine directories,
    homes and temp dirs, and releases their bands, and the other does nothing again. A launch that
-   failed part-way is released the same way, over what it had made."
+   failed part-way is released the same way, over what it had made. With :report <file>, a run
+   that started its children also writes there its SuiteReport (`suite-report`), whole, before it
+   answers."
   [opts n]
   (let [h (holdings)]
     (let [n (sweep-orphans!)]
@@ -721,8 +818,14 @@
                                  (when (release! h)
                                    (binding [*out* *err*]
                                      (println "\nbb nido:test interrupted: its children were ended and their homes removed"))))))
-    (try (run-in-children! h opts n)
-         (finally (release! h)))))
+    (let [exit (try (run-in-children! h opts n)
+                    (finally (release! h)))]
+      ;; :report <file>: the SuiteReport of a run that started its children — one refused before
+      ;; any started writes none, so a reader never takes a refusal for a run
+      (when-let [f (some-> (:report opts) str not-empty)]
+        (when-let [r (or @(:report h) (when (zero? exit) {:exit 0 :children [] :failing []}))]
+          (write-report! f r)))
+      exit)))
 
 ;; ── Which suite, and the slot ───────────────────────────────────────────────
 
