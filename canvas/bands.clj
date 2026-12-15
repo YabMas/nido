@@ -33,8 +33,10 @@
 (Band Library
   "Libraries nido develops inside its own codebase that are meant to outlive it:
    `nido.libraries.ui`, the UI machinery a server-rendered Clojure + Datastar app builds its
-   visual components with, and `nido.libraries.murmur`, which keeps derived relations up to date
-   over an append-only log of facts at a cost proportional to the change.
+   visual components with; `nido.libraries.murmur`, which keeps derived relations up to date
+   over an append-only log of facts at a cost proportional to the change; and
+   `nido.libraries.dock`, a docking layout for such an app, which loads from a root of its own
+   with its own deps.edn.
 
    It depends on NO other band, not even Platform, and that is the whole point of the band. A
    library here is held to the shape it would have in a repo of its own — a dependency nido takes,

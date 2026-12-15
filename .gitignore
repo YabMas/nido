@@ -14,3 +14,4 @@
 
 # the Clojure CLI classpath cache (deps.edn)
 /.cpcache
+/libraries/*/.cpcache

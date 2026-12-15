@@ -2078,10 +2078,12 @@
   (let [screen {:scope "brian"
                 :selection {:project (:project sample-ws) :ws-id (:ws-id sample-ws)
                             :ws sample-ws :dev-states {} :machine {}}}
-        page   (str (views/workstream-page {:title "x"} screen))
-        pane   (views/workstream-pane sample-ws {} {})]
-    (is (str/includes? page pane) "the page carries the pane exactly as the board's call draws it")
-    (is (str/includes? page "class=\"ws-page\""))
+        page   (str (views/workstream-page {:title "x"} screen))]
+    (doseq [region (views/workstream-page-fragment sample-ws {} {})]
+      (is (str/includes? page region) "the page carries each region as the page's fragment draws it"))
+    (is (str/includes? page "/_fragment/workstream-page/") "the pane names the page's fragment")
+    (is (str/includes? page "class=\"ws-page ws-dock\""))
+    (is (str/includes? page "<dock-frame") "laid out by the dock")
     (is (not (str/includes? page "id=\"workstreams\"")) "no board")
     (is (not (str/includes? page "class=\"gate-wrap\"")) "no board grid")
     (is (str/includes? page (str "/workstreams?scope=brian&amp;sel=" (:project sample-ws) ":" (:ws-id sample-ws)))

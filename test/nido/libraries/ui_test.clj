@@ -169,6 +169,10 @@
     (is (str/includes? css "--accent: var(--blue);"))
     (is (< (str/index-of css ".panel {") (str/index-of css ".app {")))))
 
+(deftest layers-loaded-apart-sit-beneath-the-app-s
+  (is (str/starts-with? (style/stylesheet {:tokens tokens :blocks [] :beneath ["vendor"]})
+                        "@layer vendor, tokens, layout, blocks, app;")))
+
 (deftest the-lint-holds-rules-to-their-tokens
   (let [ok ".a { color: var(--accent); font-size: var(--fs-sm); padding: var(--space-2) 0;
                  border-radius: var(--radius); box-shadow: var(--lift); transition: color var(--quick); }"]

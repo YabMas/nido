@@ -12,6 +12,7 @@
    one. Every declaration here reads a token through var(--…), which the library's lint checks."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
+            [nido.libraries.dock.frame :as frame]
             [nido.ui.components.control :as control]))
 
 ;; ---------------------------------------------------------------------------
@@ -152,6 +153,38 @@
         /* A workstream's own page: the pane is the content area's only column. */
         .ws-page-crumb { margin:0 0 var(--space-10); font-size:var(--fs-sm); }
         .ws-page .pane-open { display:none; }
+        /* The workstream page is laid out by the dock (nido.libraries.dock), dockview under it: the
+           frame fills the content area under the crumb, and each panel scrolls on its own. The
+           library's stylesheets are dockview's and its own structure; these map nido's tokens onto
+           the dockview theme's variables and skin the library's own classes. */
+        .ws-dock { display:grid; grid-template-rows:auto 1fr; height:100%; min-height:0; }
+        .ws-dock > .ws-page-crumb { margin:0; padding:var(--space-10) var(--space-20); }
+        .ws-dock > dock-frame { min-height:0; border-top:1px solid var(--border); }
+        dock-frame .dockview-theme-light {
+          --dv-group-view-background-color:var(--bg);
+          --dv-tabs-and-actions-container-background-color:var(--surface-sunken);
+          --dv-activegroup-visiblepanel-tab-background-color:var(--bg);
+          --dv-activegroup-hiddenpanel-tab-background-color:var(--surface-sunken);
+          --dv-inactivegroup-visiblepanel-tab-background-color:var(--bg);
+          --dv-inactivegroup-hiddenpanel-tab-background-color:var(--surface-sunken);
+          --dv-activegroup-visiblepanel-tab-color:var(--text-strong);
+          --dv-activegroup-hiddenpanel-tab-color:var(--text-muted);
+          --dv-inactivegroup-visiblepanel-tab-color:var(--text);
+          --dv-inactivegroup-hiddenpanel-tab-color:var(--text-muted);
+          --dv-tab-divider-color:var(--border-subtle);
+          --dv-separator-border:var(--border);
+          --dv-paneview-header-border-color:var(--border);
+          --dv-icon-hover-background-color:var(--surface-hover);
+          --dv-drag-over-background-color:var(--accent-bg);
+          --dv-active-sash-color:var(--accent-border);
+          --dv-tabs-and-actions-container-font-size:var(--fs-sm);
+          color:var(--text);
+        }
+        .ws-dock-panel { padding:var(--space-18) var(--space-24); }
+        .dock-slot { border:1px solid var(--border-subtle); border-radius:var(--radius-6); margin:var(--space-8) 0; }
+        .dock-handle { color:var(--text-muted); background:var(--surface-sunken);
+                       border-bottom:1px solid var(--border-subtle); }
+        .dock-slot.dock-drop { outline-color:var(--accent); }
         .pane-tag .pane-open { margin-left:var(--space-10); font-family:var(--font-prose); }
         .pos { display:inline-flex; gap:var(--space-6); align-items:baseline; margin-left:var(--space-8); }
         .pos .pos-at { font-size:var(--fs-xs); color:var(--text-muted); }
@@ -787,6 +820,7 @@
 (defn ^{:malli/schema [:=> [:cat] :map]}
   stylesheet
   "nido's inputs to the library's stylesheet call: `:tokens`, the token map from
-   resources/nido/tokens.edn, and `:rules`, the text of every rule no block registration carries."
+   resources/nido/tokens.edn, `:rules`, the text of every rule no block registration carries, and
+   `:beneath`, the dock frame's layer, so the rules here skin the frame's vendored stylesheets."
   []
-  {:tokens @tokens :rules (str app-css "\n" control/css)})
+  {:tokens @tokens :rules (str app-css "\n" control/css) :beneath [frame/layer]})

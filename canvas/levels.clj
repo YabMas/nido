@@ -91,6 +91,7 @@
             [canvas.integration.github :as integration-github]
             [canvas.integration.notion :as integration-notion]
             [canvas.integration.slack :as integration-slack]
+            [canvas.libraries.dock :as libraries-dock]
             [canvas.libraries.murmur :as libraries-murmur]
             [canvas.libraries.ui :as libraries-ui]
             [canvas.metrology.sample :as metrology-sample]
@@ -247,6 +248,7 @@
             integration-github/github-client
             integration-notion/notion-client
             integration-slack/slack-client integration-slack/slack-socket
+            libraries-dock/libraries-dock-frame
             libraries-murmur/murmur-client libraries-murmur/murmur-engine libraries-murmur/murmur-replay libraries-murmur/murmur-serve libraries-murmur/murmur-store libraries-murmur/murmur-trace libraries-murmur/murmur-vocab
             libraries-ui/libraries-ui-action libraries-ui/libraries-ui-block libraries-ui/libraries-ui-catalog-page libraries-ui/libraries-ui-names libraries-ui/libraries-ui-style libraries-ui/libraries-ui-wire
             metrology-sample/metrology-sample

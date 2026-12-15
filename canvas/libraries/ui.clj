@@ -45,9 +45,11 @@
     {:signature [:=> [:catn [:tokens :map]] :string]})
   (Operation stylesheet
     "The whole stylesheet for an app: its tokens as the single :root block, the layout rules,
-     every registered block's rules and the app's own rules, each in its declared layer."
+     every registered block's rules and the app's own rules, each in its declared layer, beneath
+     them all the layers the app names for stylesheets a page loads apart."
     {:signature [:=> [:catn [:spec [:map [:tokens :map] [:blocks [:sequential :map]]
-                                         [:rules {:optional true} [:maybe :string]]]]] :string]})
+                                         [:rules {:optional true} [:maybe :string]]
+                                         [:beneath {:optional true} [:sequential :string]]]]] :string]})
   (Operation lint
     "What is wrong with a stylesheet against its tokens: a literal colour, size, spacing, radius,
      shadow or duration where a var(--…) belongs, a var() naming an undeclared token, and a

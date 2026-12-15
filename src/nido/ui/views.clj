@@ -9,6 +9,7 @@
             [nido.coordinator.control :as control]
             [nido.platform.process :as process]
             [nido.ui.markdown :as md]
+            [nido.libraries.dock.frame :as frame]
             [nido.libraries.ui.wire :as wire]
             [nido.ui.registry :as registry]
             [nido.ui.components.control :as c]
@@ -635,10 +636,12 @@
 
 (defn- pane-fragment-url
   "The URL of the pane fragment at reading position `pos`. Omits whatever is at rest, so a pane
-   nobody has opened anything in polls the bare URL."
-  [{:keys [project ws-id] :as pos}]
+   nobody has opened anything in polls the bare URL. A pane on the workstream's own page (`:page?`)
+   names that page's fragment, which answers with every region the page draws apart, so a render
+   made for a stream — which carries no signals — knows the page it is for."
+  [{:keys [project ws-id page?] :as pos}]
   (let [ps (position-params pos)]
-    (str "/_fragment/workstream/" project "/" ws-id
+    (str (if page? "/_fragment/workstream-page/" "/_fragment/workstream/") project "/" ws-id
          (when (seq ps) (str "?" (str/join "&" ps))))))
 
 (defn- pane-fragment
@@ -795,12 +798,12 @@
   "Shared shape for the immediate, action-keyed gate-action pane fragment:
    headline `msg` over ws-id + the follow-it links. `pane-id` is the element it
    patches — \"ws-pane\", the workstream pane the action was taken from. It keeps
-   the pane's own poll, so the pane comes back showing the act's effect on whichever
-   page hosts it."
-  [msg project ws-id pane-id]
+   the pane's own poll — the workstream page's fragment when `page?` — so the pane
+   comes back showing the act's effect on whichever page hosts it."
+  [msg project ws-id pane-id page?]
   (str
    (h/html
-    [:div (into {:id pane-id} (live/site 3 (pane-fragment-url {:project project :ws-id ws-id})))
+    [:div (into {:id pane-id} (live/site 3 (pane-fragment-url {:project project :ws-id ws-id :page? page?})))
      [:h1 msg]
      [:p.meta "ws " ws-id]
      [:p "Follow it: "
@@ -808,12 +811,13 @@
       " · "
       [:a {:href "/workstreams"} "workstreams →"]]])))
 
-(defn ^{:malli/schema [:=> [:cat :any :project/id :workstream/id :string] :any]}
+(defn ^{:malli/schema [:=> [:cat :any :project/id :workstream/id :string [:? :boolean]] :any]}
   gate-action-confirm-fragment
   "Immediate, action-keyed confirmation toast for an action that actually ran.
    :promote is intentionally destination-neutral: a :ready ticket provisions the
    work session, an :incoming Slack report starts triage."
-  ([action-id project ws-id pane-id]
+  ([action-id project ws-id pane-id] (gate-action-confirm-fragment action-id project ws-id pane-id false))
+  ([action-id project ws-id pane-id page?]
    (gate-action-fragment
     (cond
       (work/option-action? action-id)
@@ -843,9 +847,9 @@
         :assert-gate (str "Recording the gate with your evidence and opening the next "
                           "phase — its implementation is owed next.")
         "Done."))
-    project ws-id pane-id)))
+    project ws-id pane-id page?)))
 
-(defn ^{:malli/schema [:=> [:cat :string :project/id :workstream/id :string] :any]}
+(defn ^{:malli/schema [:=> [:cat :string :project/id :workstream/id :string [:? :boolean]] :any]}
   gate-action-skip-fragment
   "Rendered instead of gate-action-confirm-fragment when the gate action did NOT
    actually run — e.g. server/gate-resolve!'s in-flight guard dropped a
@@ -853,8 +857,9 @@
    caller-supplied honest copy (server/resolve-failure-msg's :already-in-flight
    sentence) rather than a per-action success claim about something that never
    happened."
-  ([msg project ws-id pane-id]
-   (gate-action-fragment msg project ws-id pane-id)))
+  ([msg project ws-id pane-id] (gate-action-skip-fragment msg project ws-id pane-id false))
+  ([msg project ws-id pane-id page?]
+   (gate-action-fragment msg project ws-id pane-id page?)))
 
 (defn- conf-chip [{:keys [level]}]
   [:span {:class (str "chip c-conf-" (name level))} (name level)])
@@ -2151,6 +2156,125 @@
     [:div (c/button {"data-on:click" (str "@post('/workstreams/" project "/" ws-id "/findings')")}
                     "File findings & reopen")])])
 
+(defn- pane-ask
+  "The Ask card of workstream `ws` — the one render of it on the dashboard, whether the pane
+   draws it inline or the workstream page's Ask panel does. On the workstream's id as instance, so
+   its signals are seeded only where missing and neither home's re-render resets an answer."
+  [{:keys [project ws-id gate pending? error-msg]}]
+  (block/render ask/card ws-id
+                {:project project :ws-id ws-id :ask (:ask gate) :actions (vec (:actions gate))
+                 :pending? (boolean (or (:working? gate) pending?))
+                 :error-msg error-msg :session (:session gate)}
+                {} gate-router))
+
+(defn- pane-regions
+  "The pane of workstream `ws` as its regions, or nil for a ws with no label: `:attrs` of #ws-pane,
+   `:head` — what orients the reader, down to the gate's note — `:ask?`, whether its question card
+   goes between, and `:tail`, from the action bar on. `page?` says the regions are drawn on the
+   workstream's own page, whose fragment keeps them current."
+  [{:keys [project ws-id origin stage label tag links ledger report action-report entries selected-seq open-rounds open-stage history? sessions environment on-latest? error-msg position holds arc doing plan status replyable? gate pending? pause]
+    :or {on-latest? true}} session-dev-states machine-facts page?]
+  (let [pos  {:project project :ws-id ws-id :entry selected-seq :rounds open-rounds
+              :stage open-stage :history? history? :page? page?}
+        ;; Does the open entry belong to the expanded stage? Decides which of the
+        ;; two places that can reach an entry renders the viewer, so that opening
+        ;; one never shows it twice and never shows it somewhere the reader is
+        ;; not looking.
+        in-stage? (boolean (and report selected-seq open-stage
+                                (some #(and (= open-stage (:stage %))
+                                            (some #{selected-seq} (:seqs %)))
+                                      (conj (:stages arc) (:land arc)))))]
+    (when label
+      {:attrs (into {:id "ws-pane"
+                     ;; Re-run by Datastar whenever a patch changes it: the position moved.
+                     :data-init (pane-location pos)}
+                    (live/site 3 (pane-fragment-url pos)))
+       :head
+       (list
+         (pane-heading project ws-id origin label links tag)
+         (links-row links)
+
+         ;; Two sections, and the split is the pane's whole claim: what is
+         ;; TRUE of this workstream, and what HAPPENED to it. They were one
+         ;; stream, so the standing records and the log of every superseded
+         ;; revision of them read as the same kind of thing — which is exactly
+         ;; the confusion the standing records were added to end.
+         [:h2 (state/status-heading position doing status) " " (state/state-mark status doing)]
+         (when-not (= :done stage) (pause-line project ws-id pause))
+         ;; The arc leads. The heading above states where the workstream is;
+         ;; this states how it got there, and it is the one thing on the page
+         ;; that can show the work having been sent back to an earlier stage.
+         (when plan (plan-block plan))
+         (when (seq (:stages arc))
+           (arc-block pos arc entries report in-stage? (state/round-label doing)))
+         (when (seq holds) (holds-block holds))
+         ;; A gate that asks nothing — a stopped conductor, a failed start, a landing — says
+         ;; what it is: what failed and why, or the card's note. Its controls are the action
+         ;; bar's below, never a question card.
+         (when (and gate (not (:ask gate)))
+           (if (:what gate)
+             (error-block gate)
+             (when-let [n (not-empty (str (:note gate)))] [:p.meta.gate-note n]))))
+       ;; What waits on the person comes after the context that orients them, and above the
+       ;; log. A card over an Ask owns the gate's error line and every control, so the pane
+       ;; offers neither of its own beside it.
+       :ask? (boolean (:ask gate))
+       :tail
+       (list
+         ;; The actions belong HERE and not under the log, because they act on
+         ;; the workstream as it stands — pane-action-bar reads :action-report,
+         ;; the CURRENT report, never the entry a reader happens to have open.
+         ;; Left below the ledger they read as actions on the thing being read,
+         ;; which is the one thing they are not.
+         (when (and error-msg (or (and gate (not (:ask gate))) (and on-latest? (not gate))))
+           [:div.action-err "⚠ " error-msg])
+         (cond
+           ;; A gate asking nothing offers its own actions — the ones its card was built with.
+           (and gate (not (:ask gate)))
+           (if (or (:working? gate) pending?)
+             [:p.meta (state/gate-standing {:pending? true :needs (:needs gate)})]
+             (pane-action-bar project ws-id origin stage sessions action-report position plan replyable?
+                              (:needs status) (:actions gate)))
+           (and on-latest? (not gate))
+           (pane-action-bar project ws-id origin stage sessions action-report position plan replyable? (:needs status)))
+         (when (= :done stage) (file-findings-form project ws-id))
+
+         ;; Collapsed by default. The arc above is the reading a driver
+         ;; wants — the raw log is one row per append, which is the ledger's
+         ;; own order rather than the work's, and it is what you open when the
+         ;; arc is not enough rather than what you scroll past to reach it.
+         [:h2 "History"]
+         [:span.hist-head {"data-on:click" (pane-fragment (toggle-history pos))}
+          (if history? "▾" "▸")
+          [:span.hc (str (count entries) " ledger entr"
+                         (if (= 1 (count entries)) "y" "ies"))]
+          (when ledger [:span.hc (str "· " (:report-count ledger) " report(s)")])]
+         (when history?
+           [:div
+            (when ledger
+              [:div.card [:strong "ledger "] (:key ledger) " · " (some-> ledger :status name)])
+            (when (seq entries) (ledger-index pos entries))])
+         ;; Reached from the raw index rather than from a stage — the arc
+         ;; showed it already when it could.
+         (when (and report (not in-stage?))
+           (report-viewer pos (first (filter #(= (:entry pos) (:seq %)) entries)) report))
+
+         [:h2 "Environment"]
+         (if-let [env-name (:name environment)]
+           (let [dev (get session-dev-states env-name)
+                 {:keys [pg-port nrepl-port app-port repl-rss pg-rss heap-max]}
+                 (get machine-facts env-name)]
+             [:div.card.env
+              [:div.env-head [:strong env-name] " " (session-dev-cell project ws-id env-name dev)]
+              (when-let [url (:url dev)]
+                [:div [:a {:href url :target "_blank"} url]])
+              [:div.mono (str/join " · " (keep (fn [[l p]] (when p (str l " " p)))
+                                               [["pg" pg-port] ["repl" nrepl-port] ["app" app-port]]))]
+              [:div.meta (list (when repl-rss (str "jvm " (process/human-bytes repl-rss) " "))
+                               (when pg-rss (str "pg " (process/human-bytes pg-rss) " "))
+                               (when heap-max (str "max " heap-max)))]])
+           [:p.empty "no runnable version yet"]))})))
+
 (defn ^{:malli/schema [:=> [:cat :map [:? :any]] :any]}
   workstream-pane
   "Read-only ledger pane: header · stage · ledger summary · report · the one
@@ -2161,7 +2285,8 @@
    `machine-facts` is a map of session-name → {:pg-port :nrepl-port :app-port
    :repl-rss :pg-rss :heap-max} (also no IO — a projection the caller injects).
    A ws carrying `:gate` (it waits on the person) renders its question card after the
-   status section and before History, and the card is then the pane's only control; `:pending?` marks an action
+   status section and before History, and the card is then the pane's only control — drawn by
+   `pane-ask`; on the workstream's own page the dock draws it (`workstream-page`). `:pending?` marks an action
    on it still resolving. `:error-msg` (a gate action that came back failed) renders
    at the top of the card, or above the action bar when there is no gate — the
    buttons stay clickable to retry either way.
@@ -2169,112 +2294,12 @@
    — see pane-fragment), so transient dev-env states (starting…) self-advance
    without the refresh closing whatever the reader has open."
   ([ws session-dev-states] (workstream-pane ws session-dev-states {}))
-  ([{:keys [project ws-id origin stage label tag links ledger report action-report entries selected-seq open-rounds open-stage history? sessions environment on-latest? error-msg position holds arc doing plan status replyable? gate pending? pause]
-     :or {on-latest? true}} session-dev-states machine-facts]
-   (let [pos  {:project project :ws-id ws-id :entry selected-seq :rounds open-rounds
-               :stage open-stage :history? history?}
-         ;; Does the open entry belong to the expanded stage? Decides which of the
-         ;; two places that can reach an entry renders the viewer, so that opening
-         ;; one never shows it twice and never shows it somewhere the reader is
-         ;; not looking.
-         in-stage? (boolean (and report selected-seq open-stage
-                                 (some #(and (= open-stage (:stage %))
-                                             (some #{selected-seq} (:seqs %)))
-                                       (conj (:stages arc) (:land arc)))))]
-     (str
-      (h/html
-       (if-not label
-         [:div {:id "ws-pane"} [:p.empty "Select a workstream."]]
-         [:div (into {:id "ws-pane"
-                      ;; Re-run by Datastar whenever a patch changes it: the position moved.
-                      :data-init (pane-location pos)}
-                     (live/site 3 (pane-fragment-url pos)))
-          (pane-heading project ws-id origin label links tag)
-          (links-row links)
-
-          ;; Two sections, and the split is the pane's whole claim: what is
-          ;; TRUE of this workstream, and what HAPPENED to it. They were one
-          ;; stream, so the standing records and the log of every superseded
-          ;; revision of them read as the same kind of thing — which is exactly
-          ;; the confusion the standing records were added to end.
-          [:h2 (state/status-heading position doing status) " " (state/state-mark status doing)]
-          (when-not (= :done stage) (pause-line project ws-id pause))
-          ;; The arc leads. The heading above states where the workstream is;
-          ;; this states how it got there, and it is the one thing on the page
-          ;; that can show the work having been sent back to an earlier stage.
-          (when plan (plan-block plan))
-          (when (seq (:stages arc))
-            (arc-block pos arc entries report in-stage? (state/round-label doing)))
-          (when (seq holds) (holds-block holds))
-          ;; A gate that asks nothing — a stopped conductor, a failed start, a landing — says
-          ;; what it is: what failed and why, or the card's note. Its controls are the action
-          ;; bar's below, never a question card.
-          (when (and gate (not (:ask gate)))
-            (if (:what gate)
-              (error-block gate)
-              (when-let [n (not-empty (str (:note gate)))] [:p.meta.gate-note n])))
-          ;; What waits on the person comes after the context that orients them,
-          ;; and above the log. A card over an Ask owns the gate's error line and every
-          ;; control, so the pane offers neither of its own beside it.
-          (when (:ask gate)
-            (block/render ask/card ws-id
-                          {:project project :ws-id ws-id :ask (:ask gate) :actions (vec (:actions gate))
-                           :pending? (boolean (or (:working? gate) pending?))
-                           :error-msg error-msg :session (:session gate)}
-                          {} gate-router))
-          ;; The actions belong HERE and not under the log, because they act on
-          ;; the workstream as it stands — pane-action-bar reads :action-report,
-          ;; the CURRENT report, never the entry a reader happens to have open.
-          ;; Left below the ledger they read as actions on the thing being read,
-          ;; which is the one thing they are not.
-          (when (and error-msg (or (and gate (not (:ask gate))) (and on-latest? (not gate))))
-            [:div.action-err "⚠ " error-msg])
-          (cond
-            ;; A gate asking nothing offers its own actions — the ones its card was built with.
-            (and gate (not (:ask gate)))
-            (if (or (:working? gate) pending?)
-              [:p.meta (state/gate-standing {:pending? true :needs (:needs gate)})]
-              (pane-action-bar project ws-id origin stage sessions action-report position plan replyable?
-                               (:needs status) (:actions gate)))
-            (and on-latest? (not gate))
-            (pane-action-bar project ws-id origin stage sessions action-report position plan replyable? (:needs status)))
-          (when (= :done stage) (file-findings-form project ws-id))
-
-          ;; Collapsed by default. The arc above is the reading a driver
-          ;; wants — the raw log is one row per append, which is the ledger's
-          ;; own order rather than the work's, and it is what you open when the
-          ;; arc is not enough rather than what you scroll past to reach it.
-          [:h2 "History"]
-          [:span.hist-head {"data-on:click" (pane-fragment (toggle-history pos))}
-           (if history? "▾" "▸")
-           [:span.hc (str (count entries) " ledger entr"
-                          (if (= 1 (count entries)) "y" "ies"))]
-           (when ledger [:span.hc (str "· " (:report-count ledger) " report(s)")])]
-          (when history?
-            [:div
-             (when ledger
-               [:div.card [:strong "ledger "] (:key ledger) " · " (some-> ledger :status name)])
-             (when (seq entries) (ledger-index pos entries))])
-          ;; Reached from the raw index rather than from a stage — the arc
-          ;; showed it already when it could.
-          (when (and report (not in-stage?))
-            (report-viewer pos (first (filter #(= (:entry pos) (:seq %)) entries)) report))
-
-          [:h2 "Environment"]
-          (if-let [env-name (:name environment)]
-            (let [dev (get session-dev-states env-name)
-                  {:keys [pg-port nrepl-port app-port repl-rss pg-rss heap-max]}
-                  (get machine-facts env-name)]
-              [:div.card.env
-               [:div.env-head [:strong env-name] " " (session-dev-cell project ws-id env-name dev)]
-               (when-let [url (:url dev)]
-                 [:div [:a {:href url :target "_blank"} url]])
-               [:div.mono (str/join " · " (keep (fn [[l p]] (when p (str l " " p)))
-                                                [["pg" pg-port] ["repl" nrepl-port] ["app" app-port]]))]
-               [:div.meta (list (when repl-rss (str "jvm " (process/human-bytes repl-rss) " "))
-                                (when pg-rss (str "pg " (process/human-bytes pg-rss) " "))
-                                (when heap-max (str "max " heap-max)))]])
-            [:p.empty "no runnable version yet"])]))))))
+  ([ws session-dev-states machine-facts]
+   (str
+    (h/html
+     (if-let [{:keys [attrs head ask? tail]} (pane-regions ws session-dev-states machine-facts false)]
+       (-> [:div attrs] (into head) (conj (when ask? (pane-ask ws))) (into tail))
+       [:div {:id "ws-pane"} [:p.empty "Select a workstream."]])))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   pickup-bar
@@ -2347,22 +2372,57 @@
         (h/raw (workstreams-fragment screen))]]
       [:div.pane (h/raw (workstream-pane (:ws selection) (:dev-states selection) (:machine selection)))]])))
 
+(defn- ask-region
+  "The Ask's panel element, #ws-ask: present while workstream `ws` asks something, and then its card
+   — the same one the board's pane draws inline. Drawn while nothing is asked too, empty and absent,
+   so the patch that brings a question finds it wherever the person put it."
+  [ws]
+  (let [ask? (boolean (get-in ws [:gate :ask]))]
+    [:div (merge {:id "ws-ask" :class "ws-dock-panel"} (frame/panel :ask "Ask" ask?))
+     (when ask? (pane-ask ws))]))
+
+(defn- page-regions
+  "Workstream `ws`'s pane as its own page draws it: #ws-pane down to where the Ask goes, then
+   #ws-pane-tail, and the Ask's own element, #ws-ask — three elements, each patched by id, so the
+   embed slot between the first two belongs to the dock and no patch reaches it."
+  [ws session-dev-states machine-facts]
+  (if-let [{:keys [attrs head tail]} (pane-regions ws session-dev-states machine-facts true)]
+    [(into [:div attrs] head) (into [:div {:id "ws-pane-tail"}] tail) (ask-region ws)]
+    [[:div {:id "ws-pane"} [:p.empty "Select a workstream."]] [:div {:id "ws-pane-tail"}] (ask-region ws)]))
+
+(defn ^{:malli/schema [:=> [:cat :map :any :any] [:sequential :string]]}
+  workstream-page-fragment
+  "What keeps workstream `ws`'s own page current, as HTML: #ws-pane, #ws-pane-tail and #ws-ask, one
+   string each. Nothing of the dock frame around them, which is the browser's."
+  [ws session-dev-states machine-facts]
+  (mapv #(str (h/html %)) (page-regions ws session-dev-states machine-facts)))
+
+(def dock-assets
+  "Where the dashboard serves the dock frame's assets (`nido.libraries.dock.frame/asset`)."
+  "/_dock")
+
 (defn ^{:malli/schema [:=> [:cat :map :map] :any]}
   workstream-page
-  "One workstream's own page, rendered from the screen: its pane alone, filling the
-   content area, under a way back to the board. The pane is drawn by the same call,
-   from the same selection, as the board's pane beside its list — this page only
-   places it — so its poll and actions, which patch #ws-pane alone, work here as
-   they do there."
+  "One workstream's own page, rendered from the screen: under a way back to the board, a dock frame
+   filling the content area. Its panels are the pane, holding the embed slot the Ask sits in until
+   the person drags it out, and the Ask, hidden while nothing is asked. The browser arranges the
+   panels and keeps the arrangement; the server draws their contents, from the same selection the
+   board draws its pane from, and pushes them by id."
   [ctx {:keys [selection] :as screen}]
-  (let [{:keys [project ws-id ws]} selection]
+  (let [{:keys [project ws-id ws dev-states machine]} selection
+        [head tail ask] (page-regions (or ws {:project project :ws-id ws-id}) dev-states machine)]
     (shell
-     (assoc ctx :active :workstreams :title (or (:label ws) ws-id))
-     [:div.ws-page
+     (assoc ctx :active :workstreams :title (or (:label ws) ws-id) :bleed? true)
+     [:div.ws-page.ws-dock
       [:p.ws-page-crumb
        [:a {:href (str "/workstreams" (screen-query screen {:sel (str project ":" ws-id)}))}
         "← board"]]
-      (h/raw (workstream-pane ws (:dev-states selection) (:machine selection)))])))
+      (frame/frame {:page    "workstream"
+                    :assets  dock-assets
+                    :default {:groups [[:workstream]] :embeds {:workstream [:ask]}}}
+                   [:div (merge {:class "ws-dock-panel"} (frame/panel :workstream "Workstream" true))
+                    head (frame/slot :workstream [:ask]) tail]
+                   ask)])))
 
 ;; ---------------------------------------------------------------------------
 ;; Operations — session recovery

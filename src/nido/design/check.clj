@@ -74,6 +74,22 @@
   [project-name]
   (vec (:spec-dirs (config-of project-name))))
 
+(def ^:private worktree-file
+  "A file at a worktree's root by which the tree says how fukan is to be run over it."
+  "fukan.edn")
+
+(defn- worktree-config
+  "The `:cmd` the worktree's own `fukan.edn` states, or nothing. It is read from the tree being
+   checked, not from the registry, because how the checker must be run belongs to the code it
+   reads: a branch that adds a source root outside `src` — nido's dock library — has to be checked
+   with it, and main, which has no such root, without. Only `:cmd` is taken; the rest of the file
+   is the command's own to read."
+  [worktree]
+  (let [f (fs/path worktree worktree-file)]
+    (when (fs/regular-file? f)
+      (try (select-keys (edn/read-string (slurp (str f))) [:cmd])
+           (catch Exception _ nil)))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :string] [:maybe :DesignConfig]]}
   design-of
   "The design configuration for `project-name` in `worktree`, or nil when the project declares
@@ -83,12 +99,13 @@
    `.clj` files. Nothing to add to the registry, nothing to keep in sync with the tree — the
    canvas is checked into the repo, so its presence in a worktree is already the truth about
    whether that branch has a design. A project whose layout differs (a `src/main` root, a
-   canvas somewhere else) overrides via `:design` in the project registry.
+   canvas somewhere else) overrides via `:design` in the project registry. A worktree whose
+   `fukan.edn` names a `:cmd` is checked with that command (`worktree-config`).
 
    `project-name` may be a string or a keyword — callers hold it both ways, and a lookup that
    silently missed on the wrong one would fall back to the defaults and check the wrong tree."
   [project-name worktree]
-  (let [cfg   (config-of project-name)
+  (let [cfg   (merge (config-of project-name) (worktree-config worktree))
         dirs  (for [d (:spec-dirs cfg)] (fs/path worktree d))
         files (mapcat #(when (fs/directory? %) (fs/glob % "**.clj")) dirs)]
     (when (seq files)

@@ -598,10 +598,13 @@
                                :selected-seq sel :entries nil :sessions []})
                 nido.ui.server/read-rail-daemon (fn [] {:state :up})]
     ;; the pane's self-poll URL is where the position surfaces verbatim
-    (doseq [uri ["/workstreams/brian/ws-1" "/_fragment/workstream/brian/ws-1"]]
+    ;; — the page's pane names the page's fragment, the board's pane its own
+    (doseq [[uri frag] [["/workstreams/brian/ws-1" "/_fragment/workstream-page/brian/ws-1"]
+                        ["/_fragment/workstream-page/brian/ws-1" "/_fragment/workstream-page/brian/ws-1"]
+                        ["/_fragment/workstream/brian/ws-1" "/_fragment/workstream/brian/ws-1"]]]
       (let [resp (server/handle-request {:request-method :get :uri uri
                                          :query-string "entry=2&rounds=3,1"})]
-        (is (str/includes? (:body resp) "/_fragment/workstream/brian/ws-1?entry=2&amp;rounds=1,3")
+        (is (str/includes? (:body resp) (str frag "?entry=2&amp;rounds=1,3"))
             (str uri " carries the whole reading position into the pane"))))))
 
 ;; ---------------------------------------------------------------------------
@@ -866,7 +869,7 @@
     (let [body (:body (server/handle-request {:request-method :get :uri "/workstreams/brian/ws-1"}))]
       (is (str/includes? body "Page-label"))
       (is (str/includes? body "id=\"ws-pane\""))
-      (is (str/includes? body "class=\"ws-page\""))
+      (is (str/includes? body "class=\"ws-page ws-dock\""))
       (is (not (str/includes? body "Other-row")) "no board on the workstream's page")
       (is (str/includes? body "id=\"chat:nido-chat:toggle\"") "the page carries the side chat"))
     (let [body (:body (server/handle-request {:request-method :get :uri "/workstreams"

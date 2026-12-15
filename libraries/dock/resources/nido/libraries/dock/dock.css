@@ -1,0 +1,21 @@
+/* <dock-frame>: the frame's own rules, on top of dockview's. A host sizes the frame (it fills the
+   box it is given) and themes it through dockview's --dv-* custom properties. */
+dock-frame { display: block; position: relative; min-height: 0; }
+dock-frame > .dock-host { position: absolute; inset: 0; }
+/* A panel element not yet placed — before the script runs, or between moves — takes no room. */
+dock-frame > [data-dock-panel] { display: none; }
+.dock-content { height: 100%; overflow: auto; }
+
+.dock-tab { padding: 0 4px; white-space: nowrap; user-select: none; }
+.dock-absent { display: none !important; }
+.dock-maximise { border: 0; background: none; cursor: pointer; padding: 0 8px; font: inherit; color: inherit; }
+
+/* The embed slot: its embedded panel under a drag handle; empty, a drop target while a tab is
+   dragged and nothing otherwise. */
+.dock-slot { position: relative; }
+.dock-slot > .dock-handle { cursor: grab; user-select: none; line-height: 1; padding: 2px 6px; opacity: .6; }
+.dock-slot > .dock-handle:hover { opacity: 1; }
+.dock-slot.dock-empty { display: none; }
+dock-frame.dock-dragging .dock-slot.dock-empty { display: block; min-height: 48px; border: 1px dashed currentColor; opacity: .5; }
+dock-frame.dock-dragging .dock-slot.dock-empty > .dock-handle { display: none; }
+.dock-slot.dock-drop { outline: 2px solid var(--dv-active-sash-color, #2563eb); outline-offset: 2px; }

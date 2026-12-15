@@ -1,0 +1,7 @@
+;; How nido's design check runs fukan over this tree (nido.design.check/worktree-config reads
+;; :cmd). nido's code lives in two source roots: src/, and the dock library, which loads from a
+;; root of its own (libraries/dock/, with its own deps.edn) and is declared in canvas/libraries/
+;; dock.clj. fukan's command line takes one --src, so the command is scripts.fukan-roots, which
+;; registers fukan's Clojure extractor over every root below and then runs fukan's CLI.
+{:cmd       ["clojure" "-M:fukan" "-m" "scripts.fukan-roots"]
+ :extra-src ["libraries/dock/src"]}

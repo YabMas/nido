@@ -3,6 +3,8 @@
 
  :deps {de.timokramer/charm.clj {:mvn/version "0.2.71"}
         metosin/malli           {:mvn/version "0.16.4"}
+        ;; The dock library, from its own root and deps.edn (docs/reference/dock-layout.md).
+        nido/dock               {:local/root "libraries/dock"}
         ;; Lexicon declares nido's domain (nido.domain.*); verdict, a module in Lexicon's
         ;; repository, holds the core to it (nido.domain.model-test). One commit pins both;
         ;; babashka ships test.check, which verdict draws with.

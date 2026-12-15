@@ -1,0 +1,21 @@
+;; Runs the library under Babashka from this directory alone: the library itself comes in through
+;; its own deps.edn as a local root, and the tests and demo sit beside it. Nothing of nido is on
+;; this classpath.
+;;
+;;   bb test    the library's tests
+;;   bb demo    the demo page, on http://localhost:8790 (or :port <n>)
+{:deps  {nido/dock {:local/root "."}}
+ :paths ["test" "demo"]
+ :tasks
+ {test {:doc      "Run the library's tests."
+        :requires ([clojure.test :as t]
+                   [nido.libraries.dock.frame-test]
+                   [nido.libraries.dock.boundary-test]
+                   [nido.libraries.dock.demo-test])
+        :task     (let [{:keys [fail error]} (t/run-tests 'nido.libraries.dock.frame-test
+                                                          'nido.libraries.dock.boundary-test
+                                                          'nido.libraries.dock.demo-test)]
+                    (System/exit (if (zero? (+ fail error)) 0 1)))}
+  demo {:doc      "Serve the demo page. [:port <n>]"
+        :requires ([nido.libraries.dock.demo :as demo])
+        :task     (apply demo/-main *command-line-args*)}}}

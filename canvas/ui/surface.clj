@@ -57,8 +57,9 @@
    Its interface is the class names markup may write, and `stylesheet` — the tokens, its own
    rules and the control set's, handed to the library."
   (Operation stylesheet
-    "nido's inputs to the library's stylesheet call: `:tokens`, the token map, and `:rules`, the
-     text of every rule no block registration carries — its own and the control set's."
+    "nido's inputs to the library's stylesheet call: `:tokens`, the token map, `:rules`, the
+     text of every rule no block registration carries — its own and the control set's — and
+     `:beneath`, the dock frame's layer, so those rules skin the frame."
     {:signature [:=> [:catn] :map]}))
 
 (Module ui-components-control
@@ -431,10 +432,10 @@
     {:signature [:=> [:catn [:ctx :map]] :any]})
   (Operation gate-action-confirm-fragment "The immediate confirmation a gate action swaps in."
     {:signature [:=> [:catn [:action-id :any] [:project :project/id] [:ws-id :workstream/id]
-                            [:pane-id :string]] :any]})
+                            [:pane-id :string] [:page? [:? :boolean]]] :any]})
   (Operation gate-action-skip-fragment "What is rendered when a gate action is not offered."
     {:signature [:=> [:catn [:msg :string] [:project :project/id] [:ws-id :workstream/id]
-                            [:pane-id :string]] :any]})
+                            [:pane-id :string] [:page? [:? :boolean]]] :any]})
   (Operation needs-page "The home page: the list of what waits on you beside the pane of the workstream a row selects."
     {:signature [:=> [:catn [:ctx :map] [:data :map]] :any]
      :delegates [shell needs-fragment workstream-pane]})
@@ -452,10 +453,17 @@
     {:signature [:=> [:catn [:ctx :map] [:data :map]] :any]
      :delegates [shell workstreams-fragment workstream-pane pickup-bar]})
   (Operation workstream-page
-    "One workstream's own page: its pane alone, at the content area's full width — the second host
-     of workstream-pane, drawn from the same selection the board's pane is."
+    "One workstream's own page: a dock frame around the pane — the second host of workstream-pane,
+     drawn from the same selection the board's pane is — holding the Ask's embed slot between its
+     regions, and the Ask as a panel of its own. The browser arranges the panels and keeps the
+     arrangement; nothing of it reaches the server."
     {:signature [:=> [:catn [:ctx :map] [:data :map]] :any]
-     :delegates [shell workstream-pane]})
+     :delegates [shell]})
+  (Operation workstream-page-fragment
+    "What keeps a workstream's own page current: #ws-pane, #ws-pane-tail and #ws-ask, one HTML
+     string each, and nothing of the frame around them."
+    {:signature [:=> [:catn [:ws :map] [:session-dev-states :any] [:machine-facts :any]]
+                [:sequential :string]]})
   (Operation recovery-fragment
     "Session recovery: counts, one row per live or recently settled cause, and the activity
      feed — or a notice when recovery could not be read."

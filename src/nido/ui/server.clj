@@ -5,6 +5,7 @@
             [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.string :as str]
+            [hiccup2.core :as h]
             [nido.notion.client :as client]
             [nido.coordinator.view.host :as host-view]
             [nido.coordinator.view.machine :as machine-view]
@@ -19,6 +20,7 @@
             [nido.ui.dev :as dev]
             [nido.coordinator.control :as control]
             [nido.coordinator.control.release :as control-release]
+            [nido.libraries.dock.frame :as frame]
             [nido.libraries.ui.wire :as wire]
             [nido.ui.catalog.chat :as catalog-chat]
             [nido.ui.side-chat :as side-chat]
@@ -563,22 +565,30 @@
 ;; ---------------------------------------------------------------------------
 ;; Routing
 
-(defn- ws-pane-fragment
-  "The workstream pane `ws-pane-fragment-response` answers, rendered."
-  [project ws-id entry rounds stage history?]
+(defn- pane-ws
+  "Workstream `ws-id` as its pane draws it, at the reader's position `pos` (`:entry` the ledger
+   entry open in the viewer, `:rounds` the review rounds unfolded in it, `:stage` the arc stage
+   expanded, `:history?` the raw ledger index showing), a failed gate action riding along as
+   :error-msg — with its sessions' dev-env states and machine facts: `[ws dev-states facts]`."
+  [project ws-id {:keys [entry rounds stage history?]}]
   (let [ws  (work/workstream project ws-id entry)
         k   (str project "/" ws-id)
         err (get (dev/failed-ws-errors) k)]
-    (sse-response
-     (sse-fragment
-      (views/workstream-pane (cond-> ws
-                               rounds   (assoc :open-rounds rounds)
-                               stage    (assoc :open-stage stage)
-                               history? (assoc :history? true)
-                               err      (assoc :error-msg err)
-                               (contains? (dev/pending-resolve-keys) k) (assoc :pending? true))
-                             (dev/ws-session-dev-states project ws)
-                             (work/machine-facts project (map :name (:sessions ws))))))))
+    [(cond-> ws
+       rounds   (assoc :open-rounds rounds)
+       stage    (assoc :open-stage stage)
+       history? (assoc :history? true)
+       err      (assoc :error-msg err)
+       (contains? (dev/pending-resolve-keys) k) (assoc :pending? true))
+     (dev/ws-session-dev-states project ws)
+     (work/machine-facts project (map :name (:sessions ws)))]))
+
+(defn- page-fragment
+  "SSE patching workstream `ws-id`'s own page by id — #ws-pane, #ws-pane-tail and #ws-ask — from
+   the pane read at `pos`. Nothing of the dock frame around them, which is the browser's."
+  [project ws-id pos]
+  (let [[ws dev facts] (pane-ws project ws-id pos)]
+    (apply str (map sse-fragment (views/workstream-page-fragment ws dev facts)))))
 
 (defn- ws-pane-fragment-response
   "SSE that patches #ws-pane with a freshly-rendered workstream pane (ws detail +
@@ -586,12 +596,27 @@
    off the query string: `:entry` is the ledger entry open in the viewer (nil — the
    default — opens nothing), `:rounds` the review rounds unfolded inside it,
    `:stage` the arc stage expanded, `:history?` whether the raw ledger index is
-   showing. A
-   failed gate action rides along as :error-msg — this poll is what replaces the
-   optimistic confirm fragment, so it has to carry the bad news too."
-  ([project ws-id] (ws-pane-fragment-response project ws-id nil))
-  ([project ws-id {:keys [entry rounds stage history?]}]
-   (work/with-request-read #(ws-pane-fragment project ws-id entry rounds stage history?))))
+   showing. A failed gate action rides along as :error-msg — this poll is what
+   replaces the optimistic confirm fragment, so it has to carry the bad news too.
+
+   An action answers with it too, its `signals` riding on the post: from the workstream's own
+   page they name that page (`frame/page-of`), and the answer is then that page's regions
+   (`page-fragment`)."
+  ([project ws-id] (ws-pane-fragment-response project ws-id nil nil))
+  ([project ws-id pos] (ws-pane-fragment-response project ws-id pos nil))
+  ([project ws-id pos signals]
+   (work/with-request-read
+     #(sse-response
+       (if (= "workstream" (frame/page-of signals))
+         (page-fragment project ws-id pos)
+         (let [[ws dev facts] (pane-ws project ws-id pos)]
+           (sse-fragment (views/workstream-pane ws dev facts))))))))
+
+(defn- ws-page-fragment-response
+  "SSE for the workstream page's fragment, the URL its pane is kept current from: the page's
+   regions (`page-fragment`) at the reader's position `pos`."
+  [project ws-id pos]
+  (work/with-request-read #(sse-response (page-fragment project ws-id pos))))
 
 (defn- parse-json-body
   "Read a Datastar JSON signal body into a map, or {} when absent/unparseable."
@@ -810,12 +835,13 @@
   "The pane/gate fragment for a POST'd gate action: the per-action success toast
    when `started?` (gate-resolve! actually kicked off the resolve), else the
    honest :already-in-flight copy — reusing resolve-failure-msg so that sentence
-   has one source of truth, not a second copy written at the call site."
-  [started? action-id project ws-id pane-id]
+   has one source of truth, not a second copy written at the call site. `page?`:
+   posted from the workstream's own page, whose fragment the toast then polls."
+  [started? action-id project ws-id pane-id page?]
   (if started?
-    (views/gate-action-confirm-fragment action-id project ws-id pane-id)
+    (views/gate-action-confirm-fragment action-id project ws-id pane-id page?)
     (views/gate-action-skip-fragment
-     (resolve-failure-msg {:decision :already-in-flight}) project ws-id pane-id)))
+     (resolve-failure-msg {:decision :already-in-flight}) project ws-id pane-id page?)))
 
 (defn- handle-post [{:keys [uri body] :as req}]
   (let [segs (parse-path uri)]
@@ -830,14 +856,16 @@
             action-id (keyword (nth segs 4))
             [blk k]   (gate-decoding action-id)
             ;; Read once: the body is a stream, and a second slurp of it is empty.
-            decoded   (block/decode-action blk k (some-> body slurp) ws-id)]
+            raw       (some-> body slurp)
+            decoded   (block/decode-action blk k raw ws-id)
+            page?     (= "workstream" (frame/page-of (try (json/parse-string (str raw) true) (catch Exception _ nil))))]
         (sse-response
          (sse-fragment
           (if-let [fields (:ok decoded)]
             (gate-action-response-fragment
              (gate-resolve! project ws-id action-id (click-payload req action-id fields))
-             action-id project ws-id "ws-pane")
-            (views/gate-action-skip-fragment (decode-failure-msg decoded) project ws-id "ws-pane")))))
+             action-id project ws-id "ws-pane" page?)
+            (views/gate-action-skip-fragment (decode-failure-msg decoded) project ws-id "ws-pane" page?)))))
 
       ;; POST /workstreams/:project/:ws-id/sessions/:session/dev/:action
       (and (= 7 (count segs)) (= "workstreams" (first segs))
@@ -847,7 +875,7 @@
             action  (nth segs 6)]
         ;; The act runs on a background thread, which refreshes the workstream when it returns.
         (dev/dev-action! project ws-id session action)
-        (ws-pane-fragment-response project ws-id))
+        (ws-pane-fragment-response project ws-id nil (parse-json-body body)))
 
       ;; POST /workstreams/pickup/:project — resolve a pasted Notion ref, start its ticket,
       ;; and patch #pickup-result with the continuing/new report.
@@ -883,7 +911,7 @@
           (work/pause! project ws-id nil)
           (work/resume! project ws-id))
         (refresh-acted! project ws-id)
-        (ws-pane-fragment-response project ws-id))
+        (ws-pane-fragment-response project ws-id nil (parse-json-body body)))
 
       ;; POST /workstreams/:project/:ws-id/winddown — bring a closed workstream's
       ;; leftover sessions down. Optimistic :stopping keyed "project/ws-id" (same
@@ -913,7 +941,7 @@
             (catch Exception e
               (println "[nido ui] work/file-findings! failed:" (ex-message e)))))
         (refresh-acted! project ws-id)
-        (ws-pane-fragment-response project ws-id))
+        (ws-pane-fragment-response project ws-id nil b))
 
       ;; POST /operations/release/update — the person's Update: bring this clutch's nido checkout
       ;; onto origin's main and run the gated upgrade from it. The only caller of update!.
@@ -1369,6 +1397,17 @@
         ;; GET /_fragment/workstream/:project/:ws-id — SSE pane refresh (patches #ws-pane)
         (and (= 4 (count segments)) (= "_fragment" (first segments)) (= "workstream" (nth segments 1)))
         (ws-pane-fragment-response (nth segments 2) (nth segments 3) (view-state req))
+
+        ;; GET /_fragment/workstream-page/:project/:ws-id — SSE refresh of the workstream's own
+        ;; page (patches #ws-pane, #ws-pane-tail and #ws-ask; never the dock frame around them)
+        (and (= 4 (count segments)) (= "_fragment" (first segments)) (= "workstream-page" (nth segments 1)))
+        (ws-page-fragment-response (nth segments 2) (nth segments 3) (view-state req))
+
+        ;; GET /_dock/:asset — the dock frame's scripts and styles (nido.libraries.dock.frame/asset)
+        (and (= 2 (count segments)) (= "_dock" (first segments)))
+        (if-let [{:keys [content-type body]} (frame/asset (second segments))]
+          {:status 200 :headers {"Content-Type" content-type "Cache-Control" "no-cache"} :body body}
+          {:status 404 :headers {"Content-Type" "text/plain"} :body "not found"})
 
         ;; GET /workstreams/:project/:ws-id — the workstream's own page: its pane alone. The
         ;; workstream it shows is the selection view-state/parse reads off the path, the one

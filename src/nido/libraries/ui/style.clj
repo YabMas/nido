@@ -40,13 +40,17 @@
        "}"))
 
 (defn ^{:malli/schema [:=> [:cat [:map [:tokens :map] [:blocks [:sequential :map]]
-                                   [:rules {:optional true} [:maybe :string]]]] :string]}
+                                   [:rules {:optional true} [:maybe :string]]
+                                   [:beneath {:optional true} [:sequential :string]]]] :string]}
   stylesheet
   "The whole stylesheet for an app: its tokens as the single :root block, the layout floor, every
-   block's own rules in registration order, and the app's `:rules` — each in its layer."
-  [{:keys [tokens blocks rules]}]
+   block's own rules in registration order, and the app's `:rules` — each in its layer. `:beneath`
+   names the layers of stylesheets a page loads apart, a vendored library's, ordered below all of
+   these so the app's rules win over them. The order holds only if this stylesheet comes first in
+   the page: the first statement naming a layer is what places it."
+  [{:keys [tokens blocks rules beneath]}]
   (letfn [(layer [k body] (str "@layer " (name k) " {\n" body "\n}\n"))]
-    (str "@layer " (str/join ", " (map name layers)) ";\n"
+    (str "@layer " (str/join ", " (concat beneath (map name layers))) ";\n"
          (layer :tokens (root-block tokens))
          (layer :layout layout-css)
          (layer :blocks (str/join "\n" (keep #(some-> (:css %) str/trim not-empty) blocks)))
