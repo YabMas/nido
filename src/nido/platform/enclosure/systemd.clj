@@ -209,14 +209,17 @@
       r)))
 
 (defn- cgroup-pids
-  "Every pid in cgroup `cg` and the cgroups beneath it, read from cgroup.procs."
+  "Every pid in cgroup `cg` and the cgroups beneath it, read from cgroup.procs; nil where one of
+   them cannot be read — a population not read is never one of no process."
   [cg]
   (let [root (io/file (str "/sys/fs/cgroup" cg))]
-    (->> (file-seq root)
-         (filter #(= "cgroup.procs" (.getName ^java.io.File %)))
-         (mapcat #(try (str/split-lines (slurp %)) (catch Exception _ [])))
-         (keep parse-long)
-         distinct sort vec)))
+    (try
+      (->> (file-seq root)
+           (filter #(= "cgroup.procs" (.getName ^java.io.File %)))
+           (mapcat #(str/split-lines (slurp %)))
+           (keep parse-long)
+           distinct sort vec)
+      (catch Exception _ nil))))
 
 (defn- members [call id]
   (let [{:keys [cgroup why]} (cgroup call id)]
@@ -224,7 +227,9 @@
       why {:unavailable true :why why}
       (nil? cgroup) {:members []}
       (not (.isDirectory (io/file (str "/sys/fs/cgroup" cgroup)))) {:members []}
-      :else {:members (cgroup-pids cgroup)})))
+      :else (if-let [pids (cgroup-pids cgroup)]
+              {:members pids}
+              {:unavailable true :why (str "the population of " cgroup " could not be read")}))))
 
 (defn- end! [call id]
   (let [stop (answered "systemctl stop" (call ["systemctl" "--user" "stop" id] {:timeout-ms 60000}))]

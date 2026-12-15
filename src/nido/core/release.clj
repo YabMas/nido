@@ -361,13 +361,19 @@
    :fukan kind's request, never the agent's."
   {:fukan-check :fukan})
 
+(def ^:private ^:dynamic *probe-ms*
+  "How often the machine port asks an Enclosure a lease awaits whether a process runs in it yet. A
+   test seam: only a test binds it shorter, around the port's construction."
+  5000)
+
 (defn- machine-port
   "The dispatcher's machine port over the machine's gate (platform-admission), for each Job's
    memory and CPU as one start: `:hold!` takes a lease at once or answers that it cannot — once per
    key, a key already held answering held, and nested only in the lease of the Job that owns it,
    never in another this process holds — and `:sync!` names, for each running Job whose Attempt is
-   recorded, its Enclosure as its lease's container. From then on whether the lease holds is the
-   kernel's to say: it holds while that Enclosure has a process [held-is-read-off-the-kernel], so it
+   recorded, its Enclosure as its lease's container, once a process runs in it — as `:expect!`'s
+   probe does, every few seconds from the Attempt's record on, with no commit to prompt it. From then on whether
+   the lease holds is the kernel's to say: it holds while that Enclosure has a process [held-is-read-off-the-kernel], so it
    outlives this process, and what the Enclosure uses is netted off what it owes. Each lease is
    taken under its key, prefixed with this clutch's home, so a core that starts again finds the
    leases a core before it took (`admission/keyed`) and admits none of them twice; a running Job
@@ -382,6 +388,7 @@
   (let [req     #(requiring-resolve %)
         leases  (atom {})
         grace   (policy/of [:machine :lease-grace-ms])
+        probe-ms *probe-ms*
         gate-key (let [home (try (nido-home) (catch Throwable _ ""))] #(str home "#" %))
         ;; A lease a core before this one took under the same key, still held: adopted, not taken
         ;; again.
@@ -406,8 +413,57 @@
                                  cpu  (assoc :cpu cpu)))]
                         (when-not (:starved r)
                           (swap! leases assoc k {:lease r :at (System/currentTimeMillis)}))
-                        r)))]
-    {:hold! (fn [k start]
+                        r)))
+        ;; Lease `k`'s Enclosure named as its container where a process runs in it now — never an
+        ;; empty one, which reads as ended. True once named; a lease withdrawn meanwhile is not
+        ;; taken back.
+        name!   (fn [k enclosure]
+                  (let [{:keys [lease contained?]} (get @leases k)]
+                    (cond
+                      (nil? lease) false
+                      contained?   true
+                      (seq (:members ((req 'nido.platform.enclosure/members) (req 'nido.platform.launch/call!) enclosure)))
+                      (let [named ((req 'nido.platform.admission/contain!) lease {:enclosure enclosure})]
+                        (swap! leases (fn [m] (cond-> m (contains? m k) (update k assoc :lease named :contained? true))))
+                        true)
+                      :else false)))
+        ;; Asked every `probe-ms` until a process runs in the Enclosure and it is named, or the lease
+        ;; is withdrawn: naming waits on no commit, so a Job whose process starts after the last
+        ;; sync has its Enclosure named all the same.
+        await!  (fn [k enclosure]
+                  (doto (Thread. ^Runnable
+                                 (fn []
+                                   (loop []
+                                     (Thread/sleep (long probe-ms))
+                                     (when (and (contains? @leases k)
+                                                (not (try (name! k enclosure)
+                                                          (catch Throwable t
+                                                            (log "naming a lease's Enclosure failed:" (.getMessage t))
+                                                            false))))
+                                       (recur))))
+                                 (str "nido-lease-await-" k))
+                    (.setDaemon true)
+                    (.start)))]
+    {;; The Enclosure an Attempt of Job `job` of stream `ws` is recorded to run in, named on that
+     ;; Job's lease as awaited before its process can start: a core that stops before naming it
+     ;; once a process runs there leaves a lease the kernel still holds [held-is-read-off-the-kernel].
+     ;; `starter`, where its record names one on this host, is the process that will start it
+     ;; ({:pid :start}): the lease awaits it for as long as that process lives.
+     :expect! (fn [ws job enclosure & [starter]]
+                (let [prefix (str ws "/" job "/")
+                      k (->> (keys @leases)
+                             (filter #(str/starts-with? % prefix))
+                             (sort-by #(or (parse-long (subs % (count prefix))) -1))
+                             last)]
+                  (when-let [{:keys [lease contained?]} (when k (get @leases k))]
+                    ;; Thrown, never logged and passed over: a lease that does not await the
+                    ;; Enclosure must not let its Attempt's process start (`attempt-awaited`).
+                    (when-not contained?
+                      ((req 'nido.platform.admission/contain!) lease
+                       (cond-> {:enclosure enclosure :awaiting? true}
+                         starter (assoc :starter starter)))
+                      (await! k enclosure)))))
+     :hold! (fn [k start]
               (if (contains? @leases k)
                 ;; Dispatched again before its admission was published: the lease it took holds.
                 true
@@ -428,10 +484,12 @@
                         :let [{:keys [lease contained?]} (get @leases k)]
                         :when lease]
                   (swap! leases assoc-in [k :seen?] true)
-                  (when (and enclosure (not contained?))
-                    (try (swap! leases assoc k (assoc (get @leases k)
-                                                      :lease ((req 'nido.platform.admission/contain!) lease {:enclosure enclosure})
-                                                      :contained? true))
+                  ;; Named once a process runs in it: an empty Enclosure reads as ended. Asked
+                  ;; again no sooner than `probe-ms`, so an Attempt yet to start costs one reading.
+                  (when (and enclosure (not contained?)
+                             (> (- now (or (:probed-at (get @leases k)) 0)) probe-ms))
+                    (swap! leases assoc-in [k :probed-at] now)
+                    (try (name! k enclosure)
                          (catch Throwable t (log "naming a lease's Enclosure failed:" (.getMessage t))))))))}))
 
 (defn- transcript-metered
@@ -460,6 +518,52 @@
        (if (seq read)
          (assoc-in envelope [:command :measured :tokens] read)
          envelope)))))
+
+(def ^:private this-host
+  (delay (or (System/getenv "HOSTNAME")
+             (try (.getHostName (java.net.InetAddress/getLocalHost)) (catch Exception _ nil))
+             "localhost")))
+
+(defn- starter-of
+  "The process that will start an Attempt recorded as `bound`, as a lease names it ({:pid :start}):
+   its Launcher where that runs on this host, else nil."
+  [bound]
+  (let [{:keys [host pid process-started]} (:launcher bound)]
+    (when (and (int? pid) (= host @this-host))
+      (cond-> {:pid pid} (and (int? process-started) (pos? process-started)) (assoc :start process-started)))))
+
+(defn- attempt-awaited
+  "`submit` with every Attempt's record (`:record-attempt`), once committed, naming the Enclosure it
+   records as awaited on its Job's lease (`expect!`, fn [ws job enclosure starter]) — awaited for as
+   long as the Launcher it records lives, so one slow to start its process finds its lease held —
+   before its outcome is
+   answered — so before whoever recorded it can start a process there: whatever runs in that
+   Enclosure holds the lease through a core that stops before the dispatcher names it. Where
+   naming it fails, the record is answered refused (`:lease-not-awaited`), and where its commit is
+   not answered in time, unanswered: neither lets a process start."
+  [submit expect!]
+  (fn [{:keys [ws command] :as envelope}]
+    (let [p (submit envelope)]
+      (if-not (and (= :record-attempt (:command command)) (string? (:enclosure command)))
+        p
+        ;; The answer is what lets whoever recorded the Attempt start its process: it is answered
+        ;; committed only once the lease awaits the Enclosure. Where that handoff fails — or the
+        ;; record's commit is not known — it is answered refused or unanswered, never committed,
+        ;; so no process starts outside its Job's lease.
+        (let [o (deref p 60000 ::timeout)]
+          (cond
+            (= ::timeout o)
+            (doto (promise) (deliver {:error "the core's writer did not answer in 60s"}))
+
+            (seq (:events o))
+            (try (expect! ws (:job command) (:enclosure command) (starter-of (:bound command)))
+                 p
+                 (catch Throwable t
+                   (log "naming an Attempt's Enclosure on its lease failed:" (.getMessage t))
+                   (doto (promise) (deliver {:refused {:reason :lease-not-awaited
+                                                       :cause  (.getMessage t)}}))))
+
+            :else p))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
@@ -504,13 +608,16 @@
                     ((req 'nido.core.provision/changed!) (:provision @parts) cs))
           w ((req 'nido.core.writer/start) s {:publish publish})
           home-dir (System/getProperty "user.home")
-          submit (transcript-metered
-                  #((req 'nido.core.writer/submit!) w %)
-                  #(get @reaped %)
-                  (fn [conv since]
-                    ((req 'nido.metrology.sample/conversation-tokens)
-                     (str (io/file home-dir ".claude" "projects")) (str (io/file home-dir ".codex" "sessions"))
-                     conv since)))
+          machine (machine-port (measured-cpu #((req 'nido.core.store/accounting) s %1 %2)))
+          submit (attempt-awaited
+                  (transcript-metered
+                   #((req 'nido.core.writer/submit!) w %)
+                   #(get @reaped %)
+                   (fn [conv since]
+                     ((req 'nido.metrology.sample/conversation-tokens)
+                      (str (io/file home-dir ".claude" "projects")) (str (io/file home-dir ".codex" "sessions"))
+                      conv since)))
+                  (:expect! machine))
           ;; The nido checkout's skills reach every turn: a unit's turn runs in its bare worktree.
           ;; The images a relay names are read from the core's image store at launch.
           executors (or executors ((req 'nido.executor.registry/executors)
@@ -521,7 +628,7 @@
                    :default-executor ((req 'nido.executor.registry/default-executor))})
           buffer ((req 'nido.core.buffer/start)
                   {:submit submit :wake-cap (or wake-cap (policy/of [:conductor :wake-cap]))
-                   :machine (machine-port (measured-cpu #((req 'nido.core.store/accounting) s %1 %2)))
+                   :machine machine
                    :spec-fn ((req 'nido.core.buffer/conductor-spec-fn)
                              ;; No :src: the conductor's tools speak this daemon's wire, so they run
                              ;; from the release it loaded, as the executor's hook and ask tool do —

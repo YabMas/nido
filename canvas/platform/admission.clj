@@ -152,19 +152,20 @@
                                          [:container {:optional true} :any] [:key {:optional true} :string]]]]
                  [:or Lease [:map [:starved :string]]]]})
   (Operation contain!
-    "Name the container a lease's work lives in — the Enclosure a dispatcher's Job runs in, once its
-     Attempt is committed: the lease then holds exactly while that container has a process, or for
-     a short grace before its first one, whatever becomes of the process that took it, and what the
-     container uses is netted off what it still owes [held-is-read-off-the-kernel]."
+    "Name the container a lease's work lives in — the Enclosure a dispatcher's Job runs in, once a
+     process runs in it: the lease then holds exactly while that container has a process, whatever
+     becomes of the process that took it, and what the container uses is netted off what it still
+     owes [held-is-read-off-the-kernel]."
     {:signature [:=> [:catn [:lease Lease] [:container Container]] Lease]})
   (Operation keyed
     "The admitted start a dispatcher took under a key, read off the gate, or nil where none holds:
      how a dispatcher that started again finds its Jobs' leases rather than admitting them again."
     {:signature [:=> [:catn [:key :string]] [:maybe Lease]]})
   (Operation release!
-    "Withdraw a lease whose container is none or a process: its description is deleted. One naming a
-     cgroup or an Enclosure is left to the kernel — it holds while its container has a process —
-     so admission writes no end of a start the kernel holds [held-is-read-off-the-kernel]."
+    "Withdraw a lease that names no container: its description is deleted. One naming a container —
+     a cgroup, an Enclosure or a wrapper process — is left to the kernel: it holds while its
+     container has a process, so admission writes no end of a start the kernel holds
+     [held-is-read-off-the-kernel]."
     {:signature [:=> [:catn [:lease Lease]] :nil]})
   (Operation wrap-command
     "The argv that runs `argv` once a start of `kind` is admitted, holding its lease for the

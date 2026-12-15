@@ -139,37 +139,11 @@
           (admission/release! @second))
         (admission/release! l)))))
 
-(deftest a-wrapper-nested-in-a-cgroup-start-is-counted-for-itself-alone
-  ;; The outer start's cgroup reads 6 GiB, 4 GiB of it the nested wrapper's tree: the outer owes
-  ;; 8 − (6 − 4) − 1 (its nested request) = 5 GiB, the nested one 1 − 4 → 0. Counted twice, the
-  ;; outer would owe 1 GiB and a third start would be admitted short.
-  (with-redefs-fn {#'admission/*read-container* (constantly {:live? true :used-bytes (* 6 GiB)})
-                   #'admission/process-alive?   (let [real @#'admission/process-alive?]
-                                                  (fn [pid start] (or (= 4242 pid) (real pid start))))}
-    (fn []
-      (let [outer (admission/contain! (admission/admit! :heavy {}) {:cgroup "/nido-jobs-x.slice"})
-            inner (admission/contain! (admission/admit! :light {:nested-in (:id outer)}) {:pid 4242})]
-        ;; :light costs 1 GiB; the nested wrapper's tree holds 4 GiB.
-        (swap! reading assoc
-               :processes [{:pid 4242 :ppid 1 :rss-bytes (* 4 GiB)}]
-               :available-bytes (+ (* 8 GiB) headroom (* 5 GiB)))
-        (is (= {(:id outer) (* 5 GiB) (:id inner) 0}
-               (select-keys (#'admission/outstanding (#'admission/read-records) (:processes @reading))
-                            [(:id outer) (:id inner)]))
-            "the outer start owes 8 − (6 − 4) − 1")
-        (admission/release! inner)
-        (admission/release! outer)))))
-
-;; ---------------------------------------------------------------------------
-;; What holds is read off the kernel
-;; ---------------------------------------------------------------------------
-
 (deftest a-start-whose-top-process-is-killed-holds-while-its-cgroup-has-a-process
   ;; The surviving child: the process that took the lease is gone, a child lives on in its cgroup.
   (let [kernel (atom {:live? true :used-bytes 0})
         l      (admission/admit! :heavy {})]
-    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)
-                     #'admission/start-grace-ms   0}
+    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)}
       (fn []
         (admission/contain! l {:cgroup "/nido-jobs-x.slice"})
         (with-redefs-fn {#'admission/process-alive? (constantly false)}
@@ -199,8 +173,7 @@
   ;; The stopped core: the process that took it is gone, its Job's Enclosure still has a process.
   (let [kernel (atom {:live? true :used-bytes 0 :members [5150]})
         l      (admission/try-admit! :heavy {:nest? false :key "home#ws/j1/0"})]
-    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)
-                     #'admission/start-grace-ms   0}
+    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)}
       (fn []
         (admission/contain! l {:enclosure "nido-jobs-job:ws/j1_0123.slice"})
         (with-redefs-fn {#'admission/process-alive? (constantly false)}
@@ -213,6 +186,81 @@
             (reset! kernel {:live? false})
             (is (nil? (admission/keyed "home#ws/j1/0")) "gone once its Enclosure is empty")))))))
 
+(deftest a-lease-awaiting-its-enclosure-holds-through-a-dispatcher-that-stops
+  ;; The core recorded the Attempt's Enclosure as awaited, its process started there, and the core
+  ;; stopped before it named the Enclosure as the lease's container.
+  (let [kernel (atom {:live? false})
+        l      (admission/try-admit! :heavy {:nest? false :key "home#ws/j3/0"})
+        enc    "nido-jobs-job:ws/j3_0123.slice"]
+    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)}
+      (fn []
+        (is (= l (admission/contain! l {:enclosure enc :awaiting? true}))
+            "awaiting names no container: an empty Enclosure is yet to start")
+        (is (= (:id l) (:id (admission/keyed "home#ws/j3/0"))) "held by its holder while it lives")
+        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+          (fn []
+            (reset! kernel {:live? true :used-bytes 0 :members [5150]})
+            (is (= (:id l) (:id (admission/keyed "home#ws/j3/0")))
+                "the core that starts again finds it under its key while its Enclosure has a process")
+            (is (nil? (:container (admission/keyed "home#ws/j3/0"))) "still awaiting: not yet named")
+            (admission/release! l)
+            (is (= {:enclosure enc} (:container (admission/keyed "home#ws/j3/0")))
+                "a release once a process runs there names it, and leaves it to the kernel")
+            (reset! kernel {:live? false})
+            (is (nil? (admission/keyed "home#ws/j3/0")) "gone once its Enclosure is empty")))))))
+
+(deftest a-lease-awaiting-an-enclosure-holds-through-its-holder-s-death-until-its-start-grace-ends
+  ;; The Attempt's record was answered committed, so its launcher may still be about to start the
+  ;; process; the core that took the lease stopped first.
+  (let [l    (admission/try-admit! :heavy {:nest? false :key "home#ws/j4/0"})
+        file (fs/file @root (str (:id l) ".edn"))]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
+      (fn []
+        (admission/contain! l {:enclosure "nido-jobs-job:ws/j4_0123.slice" :awaiting? true})
+        (with-redefs-fn {#'admission/process-alive? (constantly false)}
+          (fn []
+            (is (= (:id l) (:id (admission/keyed "home#ws/j4/0")))
+                "its holder is gone, no process runs there yet: held while its start may still come")
+            (spit file (pr-str (update (edn/read-string (slurp file)) :awaited-at
+                                       - (inc admission/await-start-grace-ms))))
+            (is (nil? (admission/keyed "home#ws/j4/0"))
+                "past its start grace with no process run there: the Job is admitted again")))))))
+
+(deftest a-lease-awaiting-an-enclosure-holds-past-its-start-grace-while-its-starter-lives
+  ;; The Attempt's record was answered committed and its launcher paused before starting the
+  ;; process, past the start grace, while the core that took the lease stopped.
+  (let [l       (admission/try-admit! :heavy {:nest? false :key "home#ws/j7/0"})
+        file    (fs/file @root (str (:id l) ".edn"))
+        starter (atom true)]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
+      (fn []
+        (admission/contain! l {:enclosure "nido-jobs-job:ws/j7_0123.slice" :awaiting? true
+                               :starter {:pid 4321 :start 99}})
+        (with-redefs-fn {#'admission/process-alive? (fn [pid _] (and (= 4321 pid) @starter))}
+          (fn []
+            (spit file (pr-str (update (edn/read-string (slurp file)) :awaited-at
+                                       - (inc admission/await-start-grace-ms))))
+            (is (= (:id l) (:id (admission/keyed "home#ws/j7/0")))
+                "past its start grace, held while the process that will start it lives")
+            (reset! starter false)
+            (is (nil? (admission/keyed "home#ws/j7/0"))
+                "its starter gone with nothing run there: nothing is coming")))))))
+
+(deftest a-lease-awaiting-an-enclosure-that-never-started-is-withdrawn-by-its-holder
+  (let [l (admission/try-admit! :heavy {:nest? false :key "home#ws/j5/0"})]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
+      (fn []
+        (admission/contain! l {:enclosure "nido-jobs-job:ws/j5_0123.slice" :awaiting? true})
+        (admission/release! l)
+        (is (nil? (admission/keyed "home#ws/j5/0")) "withdrawn: its awaited Enclosure has no process")))))
+
+(deftest a-lease-that-holds-no-longer-refuses-to-await-an-enclosure
+  (let [l (admission/try-admit! :heavy {:nest? false :key "home#ws/j6/0"})]
+    (admission/release! l)
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (admission/contain! l {:enclosure "nido-jobs-job:ws/j6_0123.slice" :awaiting? true}))
+        "said, never passed over: the work it was to cover must not start unleased")))
+
 (deftest a-lease-adopted-from-a-stopped-dispatcher-holds-the-starts-nested-in-it
   ;; The parent's lease was taken by a core that stopped (pid 777): this process is neither
   ;; descended from it nor a member of the parent's Enclosure, yet it adopted the lease by its key.
@@ -222,8 +270,7 @@
         file   (fs/file @root (str id ".edn"))]
     (reset! reading (assoc @reading :processes [{:pid (#'admission/self-pid) :ppid 1 :rss-bytes 0}
                                                 {:pid 777 :ppid 1 :rss-bytes 0}]))
-    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)
-                     #'admission/start-grace-ms   0}
+    (with-redefs-fn {#'admission/*read-container* (fn [_] @kernel)}
       (fn []
         (admission/contain! l {:enclosure "nido-jobs-job:ws/p_0123.slice"})
         (spit file (pr-str (assoc (edn/read-string (slurp file)) :holder 777)))
@@ -235,16 +282,23 @@
           (is (= id (:nested-in (some #(when (= (:id child) (:id %)) %) (#'admission/read-records))))
               "the child is nested in its adopted parent, drawing on its unspent CPU"))))))
 
-(deftest an-enclosure-named-before-its-first-process-holds-for-the-start-grace
+(deftest an-emptied-container-has-ended-at-once
+  ;; A container is named only once a process runs in it: an empty one has ended, never yet to
+  ;; start, so a Job that ran and exited holds nothing past its last process.
   (let [l (admission/try-admit! :heavy {:nest? false})]
     (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
       (fn []
         (admission/contain! l {:enclosure "nido-jobs-job:ws/j2_0123.slice"})
         (with-redefs-fn {#'admission/process-alive? (constantly false)}
-          (fn []
-            (is (= [(:id l)] (mapv :id (:leases (admission/status)))) "held: its Attempt has yet to start")
-            (with-redefs-fn {#'admission/start-grace-ms 0}
-              #(is (empty? (:leases (admission/status))) "stale once the grace is past"))))))))
+          #(is (empty? (:leases (admission/status))) "stale as soon as its Enclosure is empty"))))))
+
+(deftest a-description-with-a-mistyped-field-is-unparsed
+  (fs/create-dirs @root)
+  (spit (fs/file @root "bad-priority.edn")
+        (pr-str {:id "bad-priority" :state :waiting :kind :light :request-bytes GiB
+                 :holder (#'admission/self-pid) :arrival 1 :priority "oops"}))
+  (is (= ["bad-priority.edn"] (:unparsed (admission/status))))
+  (is (empty? (:waiters (admission/status))) "it orders no waiter"))
 
 (deftest a-lease-whose-wrapper-is-killed-ends-with-it
   ;; A real process as the container, as on macOS: its wrapper.
@@ -296,9 +350,9 @@
       (wait-until #(= 2 (count (:waiters (admission/status)))))
       (testing "the status lists the nested start first"
         (is (= [(:id outer) nil] (mapv :nested-in (:waiters (admission/status))))))
-      ;; Room for exactly one: the nested start draws on its enclosing lease and is admitted
-      ;; first, though the start that is not nested asked for the highest priority there is.
-      (swap! reading assoc :available-bytes (+ (* 1 GiB) headroom))
+      ;; Room for exactly one beside the outer start's 1 GiB: the nested start is admitted first,
+      ;; though the start that is not nested asked for the highest priority there is.
+      (swap! reading assoc :available-bytes (+ (* 2 GiB) headroom))
       (is (settles? nested 2000))
       (is (not (realized? plain)))
       (admission/release! @nested)
@@ -322,18 +376,17 @@
     (is (settles? low 2000))
     (admission/release! @low)))
 
-(deftest a-nested-start-draws-on-its-enclosing-lease
+(deftest a-nested-start-owes-its-own-request-never-its-parent-s
   (let [outer (admission/admit! :heavy {})]
-    ;; The outer lease covers nothing, so it owes its whole 8 GiB. One byte short of 8 + 1 GiB
-    ;; plus headroom: a light start that is not nested does not fit on top of what the outer
-    ;; owes, but one nested in it does — its 1 GiB comes out of the outer's 8.
+    ;; The outer start uses nothing, so it owes its whole 8 GiB. One byte short of 8 + 1 GiB plus
+    ;; headroom: a light start fits on top of that neither nested nor not — a nested start is an
+    ;; allocation of its own, never drawn from its parent's request.
     (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 1 GiB) -1))
-    (let [plain (admit-async :light {})]
-      (is (not (settles? plain 300)) "not nested: counted on top of the outer lease")
-      (let [nested (admit-async :light {:nested-in (:id outer)})]
-        (is (settles? nested 2000) "nested: drawn from the outer lease's outstanding amount")
-        (admission/release! @nested))
-      (future-cancel plain))
+    (let [nested (admit-async :light {:nested-in (:id outer)})]
+      (is (not (settles? nested 300)) "nested: still counted on top of the outer start")
+      (swap! reading assoc :available-bytes (+ (* 8 GiB) headroom (* 1 GiB)))
+      (is (settles? nested 2000) "admitted once its own request fits")
+      (admission/release! @nested))
     (admission/release! outer)))
 
 (deftest pressure-above-the-threshold-pauses-admission-and-signals-nothing

@@ -130,6 +130,15 @@
    only the load counts, so no excess holds another back for longer."
   60000)
 
+(def await-start-grace-ms
+  "How long a lease awaiting an Enclosure (`contain!`) holds, once the process that took it has
+   died, while no process runs in that Enclosure yet: the Attempt whose record named it awaited was
+   answered committed, so whoever recorded it may still be about to start its process there — a
+   core that stops between that answer and the process's start must not leave the process to run
+   unleased, nor a core that starts again admit its Job a second time. Past it, an Enclosure still
+   empty has nothing coming."
+  60000)
+
 (def wrapper-end-grace-ms
   "How long the admission wrapper gives the command it runs, once asked to stop, before it kills
    what lives on of it — and only then ends, ending its lease."
@@ -460,12 +469,6 @@
           (let [s (try (some-> h .info .startInstant (.orElse nil) .toEpochMilli) (catch Exception _ nil))]
             (or (nil? start) (nil? s) (<= (Math/abs (long (- (long start) (long s)))) 1000)))))))
 
-(def ^:private start-grace-ms
-  "How long an admitted start whose container is named holds while that container has no process
-   yet: a dispatcher names a Job's Enclosure once its Attempt is committed, which is before the
-   Attempt's first process starts in it. Past it, an empty container is gone."
-  60000)
-
 (defn- ^:dynamic *read-container*
   "What the kernel says of a cgroup or Enclosure `container` now: `{:live? bool :used-bytes n
    :members [pid…]}`. A {:cgroup path} lives while it or a cgroup beneath it holds a process, and
@@ -500,15 +503,16 @@
 
 (defn- own-container
   "The container of a start this process is the wrapper of: on a host that places, the cgroup it
-   runs in where that is an allocation of a Job's own (a `nido-jobs-` unit) that no live start
-   names yet — its wrapper the cgroup's first process — else this process itself, as `{:pid
-   :start}`, which is what a start's container is on a host that places nothing."
+   runs in where that is a Job's allocation (a `nido-jobs-` slice, or the `nido-in-` scope the
+   systemd driver places a launched command in beneath one) that no live start names yet — its
+   wrapper the cgroup's first process — else this process itself, as `{:pid :start}`, which is
+   what a start's container is on a host that places nothing."
   [records]
   (let [cg (try (some->> (String. (Files/readAllBytes (.toPath (io/file "/proc/self/cgroup"))) "UTF-8")
                          (re-find #"(?m)^0::(.*)$") second str/trim)
                 (catch Exception _ nil))
         named (set (keep #(get-in % [:container :cgroup]) records))]
-    (if (and cg (re-find #"/nido-jobs-[^/]+\.(?:slice|scope)$" cg) (not (named cg)))
+    (if (and cg (re-find #"/nido-jobs-[^/]+\.slice(?:/nido-in-[^/]+\.scope)?$" cg) (not (named cg)))
       {:cgroup cg}
       {:pid (self-pid) :start (process-start (self-pid))})))
 
@@ -556,7 +560,9 @@
   "A description file's `text` as the one trusted shape every reader takes, or nil where it is not
    one: an id, a kind, a state (:waiting or :admitted — :leased, an older release's name for
    :admitted, read as it), a holder pid, an arrival and a request in bytes (an older release's
-   :cost-bytes read as it); a container, where one is named, `{:pid}`, `{:cgroup}` or `{:enclosure}`."
+   :cost-bytes read as it); a container, where one is named, `{:pid}`, `{:cgroup}` or `{:enclosure}`;
+   each optional field of its own type where present — :awaits, the Enclosure an admitted start's
+   work is to run in before a process runs there, `{:enclosure}`. Nothing else it holds is kept."
   [text]
   (let [m (try (edn/read-string text) (catch Exception _ nil))]
     (when (map? m)
@@ -567,20 +573,44 @@
         (when (and (string? (:id m)) (keyword? (:kind m)) (#{:waiting :admitted} (:state m))
                    (int? (:holder m)) (int? (:arrival m)) (pos-int? (:request-bytes m))
                    (or (nil? c)
-                       (and (map? c) (or (int? (:pid c)) (string? (:cgroup c)) (string? (:enclosure c))))))
-          (dissoc m :cost-bytes :covers :first-measurement?))))))
+                       (and (map? c) (or (int? (:pid c)) (string? (:cgroup c)) (string? (:enclosure c)))))
+                   (every? (fn [[k ok?]] (or (nil? (get m k)) (ok? (get m k))))
+                           {:holder-start int? :priority int? :nested-in string? :cpu int? :excess int?
+                            :key string? :contained-at int? :admitted-at int? :awaited-at int?
+                            :awaits #(and (map? %) (string? (:enclosure %)))
+                            :awaited-by #(and (map? %) (int? (:pid %)) (or (nil? (:start %)) (int? (:start %))))}))
+          (select-keys m [:id :kind :state :holder :holder-start :arrival :request-bytes :priority
+                          :nested-in :cpu :excess :key :container :contained-at :admitted-at
+                          :awaits :awaited-at :awaited-by]))))))
 
 (defn- reading-of
   "What holds `rec` at `now`, or nil once nothing does — it is then stale. A waiting start, or an
-   admitted one naming no container, holds while the process that took it lives; one whose
+   admitted one naming no container, holds while the process that took it lives — and one that
+   awaits an Enclosure (`contain!`), also while that Enclosure has a process, so work that started
+   there before its container was named outlives the process that took its lease, and for
+   `await-start-grace-ms` from when it was awaited while that Enclosure is still empty, so work
+   about to start there is not left unleased by a taker that died first — and, where the process
+   that will start it is named (:awaited-by), while that process lives, however long it takes to
+   start it: once it has, its work is in the Enclosure; one whose
    container is a process, while that process lives; one whose container is a cgroup or an
-   Enclosure, while the kernel says it has a process, or for `start-grace-ms` after it was named."
-  [{:keys [state holder holder-start container contained-at]} now]
+   Enclosure, while the kernel says it has a process — a container is named only once it has one
+   (`contain!`), so an empty one has ended, never yet to start."
+  [{:keys [state holder holder-start container awaits awaited-at awaited-by]} now]
   (cond
-    (or (= :waiting state) (nil? container)) (when (process-alive? holder holder-start) {:live? true})
+    (= :waiting state) (when (process-alive? holder holder-start) {:live? true})
+    (nil? container) (if (process-alive? holder holder-start)
+                       {:live? true}
+                       (when awaits
+                         (let [r (*read-container* awaits)]
+                           (cond
+                             (:live? r) r
+                             (and awaited-by (process-alive? (:pid awaited-by) (:start awaited-by)))
+                             {:live? true}
+                             (and awaited-at (< (- (long now) (long awaited-at)) await-start-grace-ms))
+                             {:live? true}))))
     (:pid container) (when (process-alive? (:pid container) (:start container)) {:live? true})
     :else (let [r (*read-container* container)]
-            (when (or (:live? r) (< (- now (or contained-at 0)) start-grace-ms)) r))))
+            (when (:live? r) r))))
 
 (defn- read-descriptions
   "Every description in the gate, parsed in one place (`parse-description`): `{:records :unparsed}`
@@ -670,8 +700,7 @@
   "`{start-id bytes}`: the memory each admitted start's work uses now, as the kernel reads its
    container — a cgroup's or an Enclosure's own figure; for a process container, the resident
    memory of that process and its descendants, each process counted only for the innermost start
-   whose process it descends from, and never also for a cgroup or Enclosure start it is nested in.
-   A start naming no container, or whose memory cannot be read, uses nothing here: it owes its
+   whose process it descends from. A start naming no container, or whose memory cannot be read, uses nothing here: it owes its
    whole request."
   [leases processes]
   (let [roots (map (fn [l] (assoc l :covers (if-let [p (get-in l [:container :pid])] #{p} #{}))) leases)
@@ -679,31 +708,21 @@
         rss   (reduce (fn [m {:keys [pid rss-bytes]}]
                         (if-let [l (cov pid)] (update m l (fnil + 0) (or rss-bytes 0)) m))
                       {} processes)]
-    ;; A wrapper nested in a start whose container is a cgroup or an Enclosure runs inside that
-    ;; container, so its tree is in the container's figure too: it is the nested start's alone.
     (into {}
-          (map (fn [l]
-                 [(:id l)
-                  (if-let [u (get-in l [::reading :used-bytes])]
-                    (max 0 (- u (transduce (comp (filter #(and (= (:id l) (:nested-in %)) (get-in % [:container :pid])))
-                                                 (map #(get rss (:id %) 0)))
-                                           + 0 leases)))
-                    (get rss (:id l) 0))]))
+          (map (fn [l] [(:id l) (or (get-in l [::reading :used-bytes]) (get rss (:id l) 0))]))
           leases)))
 
 (defn- outstanding
-  "`{start-id bytes}`: what each admitted start still owes — its request, less what its container
-   uses now (`used-bytes`), less the requests of every start (waiting or admitted) nested in it;
-   never below zero."
+  "`{start-id bytes}`: what each admitted start still owes — its request less what its container
+   uses now (`used-bytes`), never below zero [admit-on-observed-headroom]. A start nested in
+   another is an allocation of its own: its request is its own to owe, never drawn from its
+   parent's."
   [records processes]
   (let [leases (filter #(= :admitted (:state %)) records)
-        used   (used-bytes leases processes)
-        nested (reduce (fn [m {:keys [nested-in request-bytes]}]
-                         (if (and nested-in request-bytes) (update m nested-in (fnil + 0) request-bytes) m))
-                       {} records)]
+        used   (used-bytes leases processes)]
     (into {}
           (map (fn [{:keys [id request-bytes]}]
-                 [id (max 0 (- (or request-bytes 0) (get used id 0) (get nested id 0)))]))
+                 [id (max 0 (- (or request-bytes 0) (get used id 0)))]))
           leases)))
 
 (defn- cpu-capacity
@@ -1188,17 +1207,45 @@
 
 (defn ^{:malli/schema [:=> [:cat :Lease :Container] :Lease]}
   contain!
-  "Name the container `lease`'s work lives in — the Enclosure a dispatcher's Job runs in, once its
-   Attempt is committed. From then on the lease holds exactly while that container has a process,
-   or for `start-grace-ms` before its first one, whatever becomes of the process that took it: it
-   outlives a dispatcher that stops, and ends when its work does. What the container uses is netted
-   off what the lease still owes."
+  "Name the container `lease`'s work lives in — the Enclosure a dispatcher's Job runs in, once a
+   process runs in it: name none before its first, which an empty container would read as ended.
+   From then on the lease holds exactly while that container has a process, whatever becomes of
+   the process that took it: it outlives a dispatcher that stops, and ends when its work does.
+   What the container uses is netted off what the lease still owes.
+
+   An Enclosure handed `:awaiting? true` — the one a Job's Attempt is recorded to run in, before
+   its process can start — is named as awaited instead: the lease still names no container, and
+   holds while the process that took it lives or that Enclosure has a process, so work that starts
+   there before it is named is never read as ended for want of its name — and, for
+   `await-start-grace-ms`, while that Enclosure is still empty — and, where it names `:starter`
+   ({:pid :start}, the process that will start the work there), for as long as that process lives,
+   so a starter that is slow to start the work never finds its lease gone. A lease that no longer
+   holds throws rather than await anything."
   [lease container]
-  (with-gate*
-    (fn []
-      (when-let [rec (some #(when (= (:id lease) (:id %)) %) (read-records))]
-        (write-record! (assoc rec :container container :contained-at (System/currentTimeMillis))))))
-  (assoc lease :container container))
+  (if (:awaiting? container)
+    (let [awaits  (dissoc container :awaiting? :starter)
+          starter (let [{:keys [pid start]} (:starter container)]
+                    (when (int? pid) (cond-> {:pid pid} (int? start) (assoc :start start))))]
+      (with-gate*
+        (fn []
+          (let [rec (some #(when (= (:id lease) (:id %)) %) (read-records))]
+            ;; A lease that no longer holds cannot carry the work it was to cover: said, never
+            ;; passed over, so whoever is about to start that work does not start it unleased.
+            (when-not rec
+              (throw (ex-info (str "lease " (:id lease) " holds no longer: it cannot await " (pr-str awaits))
+                              {:lease (:id lease) :awaits awaits})))
+            (when-not (:container rec)
+              (write-record! (cond-> (assoc rec :awaits awaits :awaited-at (System/currentTimeMillis))
+                               starter (assoc :awaited-by starter)))))))
+      lease)
+    (do
+      (with-gate*
+        (fn []
+          (when-let [rec (some #(when (= (:id lease) (:id %)) %) (read-records))]
+            (write-record! (-> rec
+                               (dissoc :awaits :awaited-at :awaited-by)
+                               (assoc :container container :contained-at (System/currentTimeMillis)))))))
+      (assoc lease :container container))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :Lease]]}
   keyed
@@ -1213,18 +1260,26 @@
 
 (defn ^{:malli/schema [:=> [:cat :Lease] :nil]}
   release!
-  "Withdraw `lease` where no container the kernel holds is named for it — none, or a process: its
-   description is deleted. One naming a cgroup or an Enclosure is left to the kernel: it holds
-   while its container has a process and is stale once it has none, so a start's end is never
-   written, only read."
+  "Withdraw `lease` where it names no container: its description is deleted. One naming a
+   container — a cgroup, an Enclosure or a wrapper process — is left to the kernel: it holds while
+   its container has a process and is stale once it has none, so a start's end is never written,
+   only read. One that awaits an Enclosure (`contain!`) which has a process now names it, and is
+   left to the kernel so; one whose awaited Enclosure has none is withdrawn."
   [lease]
   (let [id  (:id lease)
         rec (some #(when (= id (:id %)) %) (read-records))
         c   (or (:container rec) (:container lease))]
     (swap! held dissoc id)
     (swap! adopted disj id)
-    (when-not (or (:cgroup c) (:enclosure c))
-      (forget! id))
+    (when-not c
+      (if (and (:awaits rec) (:live? (*read-container* (:awaits rec))))
+        (with-gate*
+          (fn []
+            (when-let [rec (some #(when (= id (:id %)) %) (read-records))]
+              (write-record! (-> rec
+                                 (dissoc :awaits :awaited-at :awaited-by)
+                                 (assoc :container (:awaits rec) :contained-at (System/currentTimeMillis)))))))
+        (forget! id)))
     nil))
 
 (defn- bb-binary

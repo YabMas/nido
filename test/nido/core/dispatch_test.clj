@@ -269,7 +269,8 @@
         home     (nido.core.release/nido-home)]
     (with-redefs [nido.platform.admission/keyed     (fn [k] (get held (subs k (inc (count home)))))
                   nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj opts) {:id "L-new"})
-                  nido.platform.admission/contain!   (fn [l c] (swap! calls conj [:contain c]) (assoc l :container c))]
+                  nido.platform.admission/contain!   (fn [l c] (swap! calls conj [:contain c]) (assoc l :container c))
+                  nido.platform.enclosure/members    (fn [_ id] {:members (if (= "e2" id) [4242] [])})]
       (is (true? ((:hold! port) "k1" {:kind :agent-run})) "held: the lease the core before it took")
       ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"}})
       (is (empty? @calls) "admitted once, by the core before; its Enclosure already named")
@@ -279,6 +280,95 @@
       (is (= [:contain {:enclosure "e2"}] (second @calls)) "a running Job's Enclosure is named once")
       ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"} "k2" {:kind :agent-run :enclosure "e2"}})
       (is (= 2 (count @calls)) "and never again"))))
+
+(deftest an-enclosure-is-named-only-once-a-process-runs-in-it
+  ;; An empty Enclosure reads as ended: until its Attempt's first process runs in it, the lease
+  ;; names none, and holds while this dispatcher does.
+  (let [contained (atom [])
+        members   (atom [])
+        port      (#'nido.core.release/machine-port (constantly nil))]
+    (with-redefs [nido.platform.admission/keyed      (constantly nil)
+                  nido.platform.admission/try-admit! (fn [_ _] {:id "L1"})
+                  nido.platform.admission/contain!   (fn [l c] (swap! contained conj c) (assoc l :container c))
+                  nido.platform.enclosure/members    (fn [_ _] {:members @members})]
+      ((:hold! port) "k1" {:kind :agent-run})
+      ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"}})
+      (is (empty? @contained) "no process in it yet: not named")
+      (reset! members [4242])
+      (Thread/sleep 5100)
+      ((:sync! port) {"k1" {:kind :agent-run :enclosure "e1"}})
+      (is (= [{:enclosure "e1"}] @contained) "named once its first process runs"))))
+
+(deftest an-attempt-s-enclosure-is-awaited-on-its-lease-before-its-record-is-answered
+  ;; A process starts in the Enclosure only once its Attempt's record is answered committed: named
+  ;; as awaited by then, the lease holds through a core that stops before a sync names it.
+  (let [contained (atom [])
+        port      (#'nido.core.release/machine-port (constantly nil))
+        submit    (#'nido.core.release/attempt-awaited
+                   (fn [env] (let [p (promise)]
+                               (deliver p (if (= "refuse" (get-in env [:command :job]))
+                                            {:refused {:reason :stale-attempt}}
+                                            {:events [{:event :attempt-recorded :at 1}]}))
+                               p))
+                   (fn [ws job enc starter] ((:expect! port) ws job enc starter)))]
+    (with-redefs [nido.platform.admission/keyed      (constantly nil)
+                  nido.platform.admission/try-admit! (fn [_ opts] {:id (str "L-" (:key opts))})
+                  nido.platform.admission/contain!   (fn [l c] (swap! contained conj [(:id l) c]) l)]
+      ((:hold! port) "p/ws-1/j/1" {:kind :fukan})
+      ((:hold! port) "p/ws-1/j/2" {:kind :fukan})
+      ((:hold! port) "p/ws-1/jj/1" {:kind :fukan})
+      (is (:events @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1
+                                                    :enclosure "e1"}})))
+      (is (= [[(str "L-" (nido.core.release/nido-home) "#p/ws-1/j/2") {:enclosure "e1" :awaiting? true}]]
+             @contained)
+          "the Job's latest lease awaits the Enclosure, before the record is answered")
+      (reset! contained [])
+      (let [here @@#'nido.core.release/this-host]
+        @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1 :enclosure "e3"
+                                         :bound {:launcher {:host here :pid 4321 :process-started 99}}}})
+        @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "jj" :attempt 1 :enclosure "e4"
+                                         :bound {:launcher {:host (str here "-elsewhere") :pid 4321}}}}))
+      (is (= [[(str "L-" (nido.core.release/nido-home) "#p/ws-1/j/2")
+               {:enclosure "e3" :awaiting? true :starter {:pid 4321 :start 99}}]
+              [(str "L-" (nido.core.release/nido-home) "#p/ws-1/jj/1") {:enclosure "e4" :awaiting? true}]]
+             @contained)
+          "the Launcher the record binds, on this host, is named as the one that will start it")
+      (reset! contained [[:earlier]])
+      @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "refuse" :attempt 1 :enclosure "e2"}})
+      @(submit {:ws "p/ws-1" :command {:command :admit-job :job "jj"}})
+      (is (= 1 (count @contained)) "a refused record, or any other command, names nothing"))))
+
+(deftest an-attempt-s-record-is-refused-where-its-lease-cannot-await-the-enclosure
+  ;; The answer lets the launcher start the process: a lease handoff that failed must not.
+  (let [submit (#'nido.core.release/attempt-awaited
+                (fn [_] (doto (promise) (deliver {:events [{:event :attempt-recorded :at 1}]})))
+                (fn [_ _ _ _] (throw (ex-info "the gate refused the write" {}))))
+        o      @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1
+                                                :enclosure "e1"}})]
+    (is (= :lease-not-awaited (get-in o [:refused :reason])) "answered refused, never committed")
+    (is (not (seq (:events o))))))
+
+(deftest an-awaited-enclosure-is-named-once-a-process-runs-in-it-with-no-sync
+  ;; Naming waits on no commit: a process that starts after the last sync still has its Enclosure
+  ;; named on its lease, so the lease names it before a core that stops could leave it unnamed.
+  (let [contained (atom [])
+        members   (atom [])
+        port      (with-bindings {#'nido.core.release/*probe-ms* 50}
+                    (#'nido.core.release/machine-port (constantly nil)))]
+    (with-redefs [nido.platform.admission/keyed      (constantly nil)
+                  nido.platform.admission/try-admit! (fn [_ _] {:id "L1"})
+                  nido.platform.admission/contain!   (fn [l c] (swap! contained conj c) l)
+                  nido.platform.enclosure/members    (fn [_ _] {:members @members})]
+      ((:hold! port) "p/ws-1/j/0" {:kind :fukan})
+      ((:expect! port) "p/ws-1" "j" "e1")
+      (Thread/sleep 200)
+      (is (= [{:enclosure "e1" :awaiting? true}] @contained) "awaited, not named: no process yet")
+      (reset! members [4242])
+      (Thread/sleep 300)
+      (is (= [{:enclosure "e1" :awaiting? true} {:enclosure "e1"}] @contained)
+          "named once its first process runs, by no sync")
+      (Thread/sleep 200)
+      (is (= 2 (count @contained)) "and never again"))))
 
 (deftest a-job-waiting-on-memory-is-asked-for-again-on-a-timer
   (is (#'b/memory-waiting? {"work:p/a" {:state (fire "a" 100 nil)}}))
