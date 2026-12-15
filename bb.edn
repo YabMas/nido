@@ -75,420 +75,515 @@
                                         (((requiring-resolve 'nido.boot.jobs/background-runner) :fukan-check)
                                          argv opts)))))
 
-  nido:help
-  {:requires ([tasks.nido-help :as nido-help])
+;; Every verb enters host admission as its process starts, before it takes any lock, unless
+  ;; it is declared light (`:admission :light`); a verb that starts heavy work in its own process
+  ;; declares the kind it waits as (`:admission :session-start`), or `:self` where it enters
+  ;; admission itself as its first act, only for what starts something (the core's session verb:
+  ;; its stops, destroys and probes never wait for memory); and one nobody classified is
+  ;; admitted all the same, as :nido-verb [admission-at-process-entry]. Inside an allocation — run
+  ;; by a wrapped launch, or by anything that runs in one — it enters as `:inside` and waits for
+  ;; nothing [nested-work-runs-on-its-allocation]. A light verb loads none of it.
+  :enter (let [declared (:admission (current-task))]
+           (when-not (#{:light :self} declared)
+             ((requiring-resolve 'nido.platform.admission/enter-verb!) (str (:name (current-task))) declared)))
+
+    nido:help
+  {:admission :light
+   :requires ([tasks.nido-help :as nido-help])
    :doc "Show a grouped overview of nido tasks with examples"
    :task (apply nido-help/show *command-line-args*)}
 
   nido:init
-  {:requires ([tasks.nido-project :as nido-project])
+  {:admission :light
+   :requires ([tasks.nido-project :as nido-project])
    :doc "Create ~/.nido/ skeleton directory structure"
    :task (nido-project/init)}
 
   nido:project:add
-  {:requires ([tasks.nido-project :as nido-project])
+  {:admission :light
+   :requires ([tasks.nido-project :as nido-project])
    :doc "Register a project: <name> <directory>"
    :task (apply nido-project/add *command-line-args*)}
 
   nido:project:list
-  {:requires ([tasks.nido-project :as nido-project])
+  {:admission :light
+   :requires ([tasks.nido-project :as nido-project])
    :doc "List registered projects"
    :task (nido-project/list-cmd)}
 
   nido:project:remove
-  {:requires ([tasks.nido-project :as nido-project])
+  {:admission :light
+   :requires ([tasks.nido-project :as nido-project])
    :doc "Unregister a project: <name>"
    :task (apply nido-project/remove-cmd *command-line-args*)}
 
   nido:core:install
-  {:requires ([tasks.nido-core :as nido-core])
+  {:admission :light
+   :requires ([tasks.nido-core :as nido-core])
    :doc "Install this checkout as a core release and the core's supervised service, and start it."
    :task (nido-core/install)}
 
   nido:core:upgrade
-  {:requires ([tasks.nido-core :as nido-core])
+  {:admission :light
+   :requires ([tasks.nido-core :as nido-core])
    :doc "Make this checkout the running core release through a gated restart; the previous release is restored when the new one does not serve."
    :task (nido-core/upgrade)}
 
   nido:core:update
-  {:requires ([tasks.nido-core :as nido-core])
+  {:admission :light
+   :requires ([tasks.nido-core :as nido-core])
    :doc "Bring this clutch's own nido checkout (the source its running release records) onto origin's main and upgrade the clutch from it, under the upgrade lock: fetch origin, refuse while the checkout's own changes above main touch bb.edn, deps.edn, src/ or resources/, rebase, then bb nido:core:upgrade there; a failed upgrade puts the checkout back. What the dashboard's Update runs."
    :task (nido-core/update)}
 
   nido:clutch:list
-  {:requires ([tasks.nido-clutch :as nido-clutch])
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
    :doc "The machine's clutches — name, home, band, which is the mothership — and which one this process acts for."
    :task (apply nido-clutch/list-cmd *command-line-args*)}
 
   nido:clutch:adopt
-  {:requires ([tasks.nido-clutch :as nido-clutch])
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
    :doc "Make the machine's mothership: the legacy ~/.nido moved to ~/.nido/homes/mothership, or a fresh one. [:band [lo hi]] [:install false]"
    :task (apply nido-clutch/adopt *command-line-args*)}
 
   nido:clutch:split
-  {:requires ([tasks.nido-clutch :as nido-clutch])
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
    :doc "Move a project group out of the current clutch into a new one. :name <clutch> :projects [<p> …] [:band [lo hi]] [:install false]"
    :task (apply nido-clutch/split *command-line-args*)}
 
   nido:clutch:export
-  {:requires ([tasks.nido-clutch :as nido-clutch])
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
    :doc "Write what another machine's nido:clutch:import needs to run the current clutch there — its home less what is machine-local, its credentials, a manifest — into a new directory. Changes nothing here. :to <dir>"
    :task (apply nido-clutch/export-cmd *command-line-args*)}
 
   nido:clutch:import
-  {:requires ([tasks.nido-clutch :as nido-clutch])
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
    :doc "Run here a clutch another machine exported: move its home in, relocate the paths it names to this machine's checkouts and home, register it, store its credentials and install its services. :from <dir> [:name <c>] [:band [lo hi]] [:projects {<p> <dir>}] [:remote-host <ssh host>] [:install false]"
    :task (apply nido-clutch/import-cmd *command-line-args*)}
 
   nido:clutch:moved-away
-  {:requires ([tasks.nido-clutch :as nido-clutch])
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
    :doc "Record that a clutch now runs on another machine: remove its units and its entry here; for the mothership, say where it lives now. Its home is left on disk. :name <c> [:host <ssh host> :home <its home there>]"
    :task (apply nido-clutch/moved-away-cmd *command-line-args*)}
 
   nido:phonehome
-  {:requires ([tasks.nido-clutch :as nido-clutch])
+  {:admission :light
+   :requires ([tasks.nido-clutch :as nido-clutch])
    :doc "Hand a message to the mothership. :kind defect :body <text> [:asked <the person's words>]. In a core turn a defect is the calling recovery run's (any other turn is refused, and :asked is refused); in no turn — the operator chat, a person's shell — a defect is the person's report and needs :asked: sent once, it holds nothing."
    :task (apply nido-clutch/phonehome-cmd *command-line-args*)}
 
   nido:core:status
-  {:requires ([tasks.nido-core :as nido-core])
+  {:admission :light
+   :requires ([tasks.nido-core :as nido-core])
    :doc "Which core release runs, and whether it answers on its socket."
    :task (nido-core/status)}
 
   nido:core:start
-  {:requires ([tasks.nido-core :as nido-core])
+  {:admission :light
+   :requires ([tasks.nido-core :as nido-core])
    :doc "Start the core's supervised service."
    :task (nido-core/start)}
 
   nido:core:stop
-  {:requires ([tasks.nido-core :as nido-core])
+  {:admission :light
+   :requires ([tasks.nido-core :as nido-core])
    :doc "Stop the core's supervised service."
    :task (nido-core/stop)}
 
   nido:intake:run
-  {:requires ([tasks.nido-intake :as nido-intake])
+  {:admission :light
+   :requires ([tasks.nido-intake :as nido-intake])
    :doc "Run the intake host in the foreground: the sources and triggers, each arrival turned into core commands [:poll-ms <n>]."
    :task (apply nido-intake/run *command-line-args*)}
 
   nido:session:provision
-  {:requires ([tasks.nido-session-provision :as nido-session-provision])
+  {:admission :self
+   :requires ([tasks.nido-session-provision :as nido-session-provision])
    :doc "The session verb the core calls for a unit's session: :project <p> :want up|stopped|destroyed <session> [:path <worktree>] [:profile <session-profile>]. Works through session-lifecycle alone — no workstream, conductor, seat or agent. Its last line is an EDN result."
    :task (apply nido-session-provision/provision *command-line-args*)}
 
   nido:session:up
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :session-start
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Bring a session of your own up — no workstream's; a workstream's session is the core's to provision: :project <p> <session> [:wait true] — returns once the worktree and session home exist, services boot in the background (:wait true waits for them); prints session-home path. :ws-id puts the session on that workstream (a fork child, say) instead of minting a one-off; refused before provisioning when it cannot join."
    :task (apply nido-session/up *command-line-args*)}
 
   nido:session:revive
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :session-start
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Bring back the sessions a host boot took down: newest activity first, under the memory budget, each conversation reopened where it ran. [:dry-run true] [:only [<session> …]] [:all true] [:dismiss [<session> …]]"
    :task (apply nido-session/revive *command-line-args*)}
 
   nido:session:down
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Stop a session: :project <p> <session> — worktree + state preserved"
    :task (apply nido-session/down *command-line-args*)}
 
   nido:session:reset
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :session-start
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Nuclear recovery: :project <p> <session> — down, drop PGDATA, re-clone template, up"
    :task (apply nido-session/reset *command-line-args*)}
 
   nido:session:destroy
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Destroy a session: :project <p> <session> — down + remove worktree"
    :task (apply nido-session/destroy *command-line-args*)}
 
   nido:session:isolate
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :session-start
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Switch a session to a private DB clone for destructive tests: :project <p> <session>"
    :task (apply nido-session/isolate *command-line-args*)}
 
   nido:session:share
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :session-start
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Switch a session back to the shared DB, dropping its private clone: :project <p> <session>"
    :task (apply nido-session/share *command-line-args*)}
 
   nido:session:enter
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Write session-home path to ~/.nido/.last-cd: :project <p> <session> [:cd home|worktree] (pair with the `nido` shell wrapper)"
    :task (apply nido-session/enter *command-line-args*)}
 
   nido:session:sync
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :session-start
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Bring your runtime's checkout up to date with every member's working copy — run from your worktree"
    :task (nido-session/sync-runtime)}
 
   nido:session:status
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Session status: :project <p> <session>"
    :task (apply nido-session/status *command-line-args*)}
 
   nido:session:cold-starts
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
    :doc "An on-demand JVM's cold starts, oldest first, with how each ended and how long it took: :project <p> [<session>]"
    :task (apply nido-session/cold-starts *command-line-args*)}
 
   nido:session:front
-  {:requires ([nido.session.front :as front])
+  {:admission :light
+   :requires ([nido.session.front :as front])
    :doc "Internal — the front of an on-demand JVM, started by its :process service: <instance-id> <service>"
    :task (front/main *command-line-args*)}
 
   nido:session:list
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
    :doc "List sessions: :project <p>"
    :task (apply nido-session/list-sessions *command-line-args*)}
 
   nido:session:link:add
-  {:requires ([tasks.nido-session-link :as nido-session-link])
+  {:admission :light
+   :requires ([tasks.nido-session-link :as nido-session-link])
    :doc "Add a session link: :type <kw> :url <url> [:title \"...\"]  (project+session auto-resolved from session-home cwd)"
    :task (apply nido-session-link/add *command-line-args*)}
 
   nido:session:link:remove
-  {:requires ([tasks.nido-session-link :as nido-session-link])
+  {:admission :light
+   :requires ([tasks.nido-session-link :as nido-session-link])
    :doc "Remove a session link by url: :url <url>  (project+session auto-resolved from session-home cwd)"
    :task (apply nido-session-link/remove-cmd *command-line-args*)}
 
   nido:session:link:list
-  {:requires ([tasks.nido-session-link :as nido-session-link])
+  {:admission :light
+   :requires ([tasks.nido-session-link :as nido-session-link])
    :doc "List session links grouped by type  (project+session auto-resolved from session-home cwd)"
    :task (apply nido-session-link/list-cmd *command-line-args*)}
 
   nido:template:pg:init
-  {:requires ([tasks.nido-template :as nido-template])
+  {:admission :session-start
+   :requires ([tasks.nido-template :as nido-template])
    :doc "Initialize a per-project Postgres template cluster (empty schema)"
    :task (apply nido-template/init *command-line-args*)}
 
   nido:template:pg:refresh
-  {:requires ([tasks.nido-template :as nido-template])
+  {:admission :session-start
+   :requires ([tasks.nido-template :as nido-template])
    :doc "Refresh the template from a fresh dump via project-declared :refresh-steps"
    :task (apply nido-template/refresh *command-line-args*)}
 
   nido:template:pg:rollback
-  {:requires ([tasks.nido-template :as nido-template])
+  {:admission :light
+   :requires ([tasks.nido-template :as nido-template])
    :doc "Restore the template from the snapshot a killed refresh left behind"
    :task (apply nido-template/rollback *command-line-args*)}
 
   nido:template:pg:status
-  {:requires ([tasks.nido-template :as nido-template])
+  {:admission :light
+   :requires ([tasks.nido-template :as nido-template])
    :doc "Show template cluster status for a project"
    :task (apply nido-template/status *command-line-args*)}
 
   nido:template:pg:stop
-  {:requires ([tasks.nido-template :as nido-template])
+  {:admission :light
+   :requires ([tasks.nido-template :as nido-template])
    :doc "Stop the template cluster (no-op if already stopped)"
    :task (apply nido-template/stop *command-line-args*)}
 
   nido:template:pg:destroy
-  {:requires ([tasks.nido-template :as nido-template])
+  {:admission :light
+   :requires ([tasks.nido-template :as nido-template])
    :doc "Delete the template cluster for a project"
    :task (apply nido-template/destroy *command-line-args*)}
 
   nido:shared:pg:up
-  {:requires ([tasks.nido-shared-pg :as nido-shared-pg])
+  {:admission :session-start
+   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
    :doc "Ensure the project's shared Postgres cluster is up (seed+start). Idempotent."
    :task (apply nido-shared-pg/up *command-line-args*)}
 
   nido:shared:pg:status
-  {:requires ([tasks.nido-shared-pg :as nido-shared-pg])
+  {:admission :light
+   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
    :doc "Show shared cluster status for a project"
    :task (apply nido-shared-pg/status *command-line-args*)}
 
   nido:shared:pg:down
-  {:requires ([tasks.nido-shared-pg :as nido-shared-pg])
+  {:admission :light
+   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
    :doc "Stop the shared cluster (preserves data; does not run on session down)"
    :task (apply nido-shared-pg/down *command-line-args*)}
 
   nido:shared:pg:reset
-  {:requires ([tasks.nido-shared-pg :as nido-shared-pg])
+  {:admission :session-start
+   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
    :doc "Stop, drop PGDATA, re-clone from template, start — recover from a bad migration"
    :task (apply nido-shared-pg/reset *command-line-args*)}
 
   nido:shared:pg:destroy
-  {:requires ([tasks.nido-shared-pg :as nido-shared-pg])
+  {:admission :light
+   :requires ([tasks.nido-shared-pg :as nido-shared-pg])
    :doc "Delete the shared cluster for a project"
    :task (apply nido-shared-pg/destroy *command-line-args*)}
 
   nido:test-pg:status
-  {:requires ([tasks.nido-test-pg :as nido-test-pg])
+  {:admission :light
+   :requires ([tasks.nido-test-pg :as nido-test-pg])
    :doc "Show a project's test cluster and the session test databases in it"
    :task (apply nido-test-pg/status *command-line-args*)}
 
   nido:test-pg:reset
-  {:requires ([tasks.nido-test-pg :as nido-test-pg])
+  {:admission :session-start
+   :requires ([tasks.nido-test-pg :as nido-test-pg])
    :doc "Delete a project's test cluster and every session test database in it"
    :task (apply nido-test-pg/reset *command-line-args*)}
 
   nido:reclaim
-  {:requires ([tasks.nido-reclaim :as nido-reclaim])
+  {:admission :light
+   :requires ([tasks.nido-reclaim :as nido-reclaim])
    :doc "List (or with :force? true, delete) per-instance state dirs not tracked in the registry"
    :task (apply nido-reclaim/run *command-line-args*)}
 
   nido:harness:sync
-  {:requires ([tasks.nido-harness :as nido-harness])
+  {:admission :light
+   :requires ([tasks.nido-harness :as nido-harness])
    :doc "Reconcile nido/.claude/ symlinks against .claude/harness.edn (add new, prune deleted, respect overrides)"
    :task (apply nido-harness/sync-cmd *command-line-args*)}
 
   nido:admission:run
-  {:requires ([tasks.nido-admission :as nido-admission])
+  {:admission :light
+   :requires ([tasks.nido-admission :as nido-admission])
    :doc "Run a command once the memory admission gate admits a start of its kind, holding its lease for the command's life: :kind <kind> [:class :person|:unit|:background] [:nested-in <lease>] -- <argv...>. What nido.platform.admission/wrap-command prefixes a launch with. A kind with no measured cost requests its allocation's memory cap."
    :task (apply nido-admission/run *command-line-args*)}
 
   nido:admission:demo
-  {:requires ([tasks.nido-admission :as nido-admission])
+  {:admission :light
+   :requires ([tasks.nido-admission :as nido-admission])
    :doc "Demonstrate the memory gate on this host: two fukan checks started at once, each as the :fukan-check Job every fukan verb runs as, admitted by the core's dispatcher; records start/end times, OOM kills and swap. [:out <file.edn>]"
    :task (apply nido-admission/demo *command-line-args*)}
 
   nido:admission:status
-  {:requires ([tasks.nido-admission :as nido-admission])
+  {:admission :light
+   :requires ([tasks.nido-admission :as nido-admission])
    :doc "Print the memory admission gate now: MemAvailable and pressure (or which could not be read), the live leases and the waiters in the order they will be admitted."
    :task (apply nido-admission/status *command-line-args*)}
 
   nido:bench:memory
-  {:requires ([tasks.nido-bench :as nido-bench])
+  {:admission :bench-memory
+   :requires ([tasks.nido-bench :as nido-bench])
    :doc "Run the memory-bench lever matrix for a project: :project <name> [:levers [kw...]] [:session <name>]"
    :task (apply nido-bench/memory *command-line-args*)}
 
   nido:bench:costs
-  {:requires ([tasks.nido-bench :as nido-bench])
+  {:admission :bench-memory
+   :requires ([tasks.nido-bench :as nido-bench])
    :doc "Measure each admitted job kind's peak memory and write the admission cost table (resources/nido/admission/costs.edn): [:kinds [:fukan :agent-run :session-start]] [:samples 3] [:session-project \"brian\"] [:session-name \"cost-bench\"]"
    :task (apply nido-bench/costs *command-line-args*)}
 
   nido:bench:memory:levers
-  {:requires ([tasks.nido-bench :as nido-bench])
+  {:admission :light
+   :requires ([tasks.nido-bench :as nido-bench])
    :doc "List known bench levers"
    :task (apply nido-bench/levers *command-line-args*)}
 
   nido:census
-  {:requires ([tasks.nido-bench :as nido-bench])
+  {:admission :light
+   :requires ([tasks.nido-bench :as nido-bench])
    :doc "Load every dashboard page in a browser and print each one's median load: [:port 8800] [:loads 3] [:project nido] [:deadline-s 90] [:out <path>]"
    :task (apply nido-bench/census *command-line-args*)}
 
   nido:bench:surfaces
-  {:requires ([tasks.nido-bench-surfaces :as nido-bench-surfaces])
+  {:admission :light
+   :requires ([tasks.nido-bench-surfaces :as nido-bench-surfaces])
    :doc "Time the dashboard pages and TUI screens on a clone of the store, live and enlarged: [:project <name>] [:ws <id>] [:synthetic <n>] [:runs <n>] [:out <path>]"
    :task (apply nido-bench-surfaces/surfaces *command-line-args*)}
 
   nido:bench:readings
-  {:requires ([tasks.nido-bench-readings :as nido-bench-readings])
+  {:admission :light
+   :requires ([tasks.nido-bench-readings :as nido-bench-readings])
    :doc "Readings bench: Murmur over a read-only copy of a clutch's log against today's readings: copy :clutch mothership | run :home <copy> [:at <pos> ...]"
    :task (apply nido-bench-readings/readings *command-line-args*)}
 
   nido:bench:surfaces:measure
-  {:requires ([tasks.nido-bench-surfaces :as nido-bench-surfaces])
+  {:admission :light
+   :requires ([tasks.nido-bench-surfaces :as nido-bench-surfaces])
    :doc "The bench's child half: time the surfaces against whatever store NIDO_HOME names"
    :task (apply nido-bench-surfaces/measure *command-line-args*)}
 
   nido:ui
-  {:requires ([tasks.nido-ui :as nido-ui])
+  {:admission :light
+   :requires ([tasks.nido-ui :as nido-ui])
    :doc "Start the nido dashboard on its clutch's band's first port"
    :task (apply nido-ui/start *command-line-args*)}
 
   nido:tui
-  {:requires ([tasks.nido-tui :as nido-tui])
+  {:admission :light
+   :requires ([tasks.nido-tui :as nido-tui])
    :doc "Start the nido terminal UI (charm.clj) — projects → sessions CRUD"
    :task (apply nido-tui/run *command-line-args*)}
 
   nido:nrepl
-  {:requires ([tasks.nido-nrepl :as nido-nrepl])
+  {:admission :light
+   :requires ([tasks.nido-nrepl :as nido-nrepl])
    :doc "Dev nREPL for this worktree, on a port platform-process picked: handed :port with :owner — a session's start, {{repl.port}} and its instance — only when the clutch's port ledger holds it for that owner; else one picked from the clutch's band and held until it exits. Writes .nrepl-port, blocks. [:port <n> :owner <owner>]"
    :task (apply nido-nrepl/run *command-line-args*)}
 
 
   nido:run
-  {:requires ([tasks.nido-run :as nido-run])
+  {:admission :light
+   :requires ([tasks.nido-run :as nido-run])
    :doc "Run a project-declared command in a session worktree: :project <p> <session> <command-ref>"
    :task (apply nido-run/run *command-line-args*)}
 
   nido:land
-  {:requires ([tasks.nido-land :as nido-land])
+  {:admission :light
+   :requires ([tasks.nido-land :as nido-land])
    :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. Fetch, copy its arc onto origin's main in a workspace of the landing's own, bb nido:test and bb nido:land:check there, push main, record the landing on the worktree's workstream, then rebase the services' checkout onto main and upgrade the core from it (bb nido:core:upgrade). An arc that changes only the Surface band — classified from its paths and the bands canvas/ declares — runs only the tests that reach Surface and is reloaded in the running dashboard instead, with no core upgrade; a reload the dashboard does not confirm ends that dashboard and upgrades the core. Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Refuses, naming the way out, before pushing anything it cannot show green. [:cwd <dir>] [:rev <revision>]"
    :task (apply nido-land/land-cmd *command-line-args*)}
 
   nido:land:check
-  {:requires ([tasks.nido-land :as nido-land])
+  {:admission :light
+   :requires ([tasks.nido-land :as nido-land])
    :doc "Refuse a landing whose design does not stand: retracted, never decided, or decided on a survey retracted since. Exits non-zero and prints the way out. [:cwd <dir>] [:ws-cwd <dir> — hold :cwd's files to this worktree's workstream]"
    :task (apply nido-land/cmd *command-line-args*)}
 
   nido:recovery:failures
-  {:requires ([tasks.nido-recovery :as nido-recovery])
+  {:admission :light
+   :requires ([tasks.nido-recovery :as nido-recovery])
    :doc "Kept session-start failures with their evidence: the ones owed a recovery, or all of them; for a cause, also the recoveries that tried it — runs, and workstreams from before runs. [:cause <key>] [:all true]"
    :task (apply nido-recovery/failures *command-line-args*)}
 
   nido:recovery:dismiss
-  {:requires ([tasks.nido-recovery :as nido-recovery])
+  {:admission :light
+   :requires ([tasks.nido-recovery :as nido-recovery])
    :doc "Dismiss a recovery run that is over and left its cause owed: settle what it named without restoring it, so it is not retried. :run <run-id> [:note \"…\"]"
    :task (apply nido-recovery/dismiss-cmd *command-line-args*)}
 
   nido:recovery:restore
-  {:requires ([tasks.nido-recovery :as nido-recovery])
+  {:admission :session-start
+   :requires ([tasks.nido-recovery :as nido-recovery])
    :doc "Restore the owed failures of a recovery run's cause: start each session a person was in here, withdraw a start made for a run or a reply, record each outcome on the run. Refuses without a recorded :session-diagnosis. [:run <run-id>, default the calling turn's run]"
    :task (apply nido-recovery/restore-cmd *command-line-args*)}
 
   nido:land:record
-  {:requires ([tasks.nido-land :as nido-land])
+  {:admission :light
+   :requires ([tasks.nido-land :as nido-land])
    :doc "Record that the worktree's tip landed, once origin's main holds it: close the workstream and append a :merged naming the commit and the design that stands. The landing recipe's step after jj git push -b main; a re-run completes what an earlier run left undone. [:cwd <dir>]"
    :task (apply nido-land/record-cmd *command-line-args*)}
 
   nido:reentry:report
-  {:requires ([tasks.nido-reentry :as nido-reentry])
+  {:admission :light
+   :requires ([tasks.nido-reentry :as nido-reentry])
    :doc "Which open workstreams the ledger no longer stands behind, and where each goes back to. A reading, not a gate: exits 0 whatever it finds. [:project <p>]"
    :task (apply nido-reentry/report *command-line-args*)}
 
   nido:design:check
-  {:requires ([tasks.nido-design :as nido-design])
+  {:admission :light
+   :requires ([tasks.nido-design :as nido-design])
    :doc "Check a worktree against the project's declared design (fukan canvas/). Exits 1 on a violation, 2 when undecidable. [:cwd <dir>]"
    :task (apply nido-design/cmd *command-line-args*)}
 
   nido:design:diff
-  {:requires ([tasks.nido-design :as nido-design])
+  {:admission :light
+   :requires ([tasks.nido-design :as nido-design])
    :doc "Show what this branch changes about the project's declared design, rendered by fukan at both ends. A reading, not a gate: exits 0 whatever it finds. [:from main] [:cwd <dir>] [:scope <selection>]"
    :task (apply nido-design/diff-cmd *command-line-args*)}
 
   nido:design:readings
-  {:requires ([tasks.nido-design :as nido-design])
+  {:admission :light
+   :requires ([tasks.nido-design :as nido-design])
    :doc "What the heavy fukan readings (check, elements, domain, liveness) cost on this machine, per project, verb, scope and fukan commit, and which got slower when the pin moved. A reading, not a gate. [:days 7]"
    :task (apply nido-design/readings-cmd *command-line-args*)}
 
   nido:desk
-  {:requires ([tasks.nido-desk :as nido-desk])
+  {:admission :light
+   :requires ([tasks.nido-desk :as nido-desk])
    :doc "Run the desk on the person's machine: hold an ssh connection to nido's host, perform the terminal tabs, URLs and notifications it asks for here, and forward its dashboard. :host <ssh-host> [:remote-dir ~/Code/nido] [:remote-home <NIDO_HOME>] [:dashboard-port 8800] [:local-port <port, default the dashboard's>]"
    :task (apply nido-desk/run-cmd *command-line-args*)}
 
   nido:desk:stream
-  {:requires ([tasks.nido-desk :as nido-desk])
+  {:admission :light
+   :requires ([tasks.nido-desk :as nido-desk])
    :doc "On nido's host, run by a desk over ssh: print the effects requested from now on, one EDN map per line."
    :task (apply nido-desk/stream-cmd *command-line-args*)}
 
   nido:desk:person
-  {:requires ([tasks.nido-desk :as nido-desk])
+  {:admission :light
+   :requires ([tasks.nido-desk :as nido-desk])
    :doc "Declare where the person sits relative to this host. :here (default) performs effects in place; :elsewhere records them for a desk on their machine."
    :task (apply nido-desk/person-cmd *command-line-args*)}
 
   nido:notify:install
-  {:requires ([tasks.nido-notify :as nido-notify])
+  {:admission :light
+   :requires ([tasks.nido-notify :as nido-notify])
    :doc "Install the nido notifier app (~/Applications/nido-notifier.app), so the daemon's desktop notifications carry nido's icon. Needs `brew install terminal-notifier`."
    :task (apply nido-notify/install *command-line-args*)}
 
   nido:test
-  {:requires ([tasks.nido-test :as nido-test])
+  {:admission :light
+   :requires ([tasks.nido-test :as nido-test])
    :doc "The verb every full test suite starts through, holding the machine's one test slot (first come first served). `-- <argv…>` runs that command holding the slot. From a session, runs its project's declared :test-command (projects.edn) holding the slot; elsewhere, or with :suite :own, nido's own unit tests, bb and JVM, at once — the bb suite split across shards beside the JVM suite, each child in a nido home made for it. :only <ns-prefix> or :namespaces [ns …] narrows nido's own suite and takes no slot; :shards <n> sets the shard count (default: processors − 1 for a full run, processors − 2 up to 10 for a narrowed one)."
    :task (apply nido-test/run *command-line-args*)}
 
 
   nido:coordinator:status
-  {:requires ([tasks.nido-coordinator :as nido-coordinator])
+  {:admission :light
+   :requires ([tasks.nido-coordinator :as nido-coordinator])
    :doc "Show coordinator heartbeat + state from status.edn"
    :task (apply nido-coordinator/status *command-line-args*)}
 
   nido:coordinator:halt
-  {:requires ([tasks.nido-coordinator :as nido-coordinator])
+  {:admission :light
+   :requires ([tasks.nido-coordinator :as nido-coordinator])
    :doc "Pause the coordinator: write halted.edn so no new Runs spawn. Optional :note <str>."
    :task (apply nido-coordinator/halt *command-line-args*)}
 
   nido:coordinator:resume
-  {:requires ([tasks.nido-coordinator :as nido-coordinator])
+  {:admission :light
+   :requires ([tasks.nido-coordinator :as nido-coordinator])
    :doc "Resume after halt: remove halted.edn so the daemon ticks again."
    :task (apply nido-coordinator/resume *command-line-args*)}
 
@@ -499,117 +594,140 @@
 
 
   nido:notion:auth:set
-  {:requires ([tasks.nido-notion :as nido-notion])
+  {:admission :light
+   :requires ([tasks.nido-notion :as nido-notion])
    :doc "Store a Notion integration token in the macOS Keychain (interactive)."
    :task (apply nido-notion/auth-set *command-line-args*)}
 
   nido:notion:auth:check
-  {:requires ([tasks.nido-notion :as nido-notion])
+  {:admission :light
+   :requires ([tasks.nido-notion :as nido-notion])
    :doc "Print whether a Notion token is present in the macOS Keychain."
    :task (apply nido-notion/auth-check *command-line-args*)}
 
   nido:slack:auth:set
-  {:requires ([tasks.nido-slack :as nido-slack])
+  {:admission :light
+   :requires ([tasks.nido-slack :as nido-slack])
    :doc "Store a Slack bot token in the macOS Keychain (interactive)."
    :task (apply nido-slack/auth-set *command-line-args*)}
 
   nido:slack:auth:check
-  {:requires ([tasks.nido-slack :as nido-slack])
+  {:admission :light
+   :requires ([tasks.nido-slack :as nido-slack])
    :doc "Print whether a Slack token is present in the macOS Keychain."
    :task (apply nido-slack/auth-check *command-line-args*)}
 
   nido:slack:app-auth:set
-  {:requires ([tasks.nido-slack :as nido-slack])
+  {:admission :light
+   :requires ([tasks.nido-slack :as nido-slack])
    :doc "Store the Slack app-level token (xapp-) for Socket Mode in the macOS Keychain (interactive)."
    :task (apply nido-slack/app-auth-set *command-line-args*)}
 
   nido:slack:app-auth:check
-  {:requires ([tasks.nido-slack :as nido-slack])
+  {:admission :light
+   :requires ([tasks.nido-slack :as nido-slack])
    :doc "Print whether a Slack app-level token is present in the macOS Keychain."
    :task (apply nido-slack/app-auth-check *command-line-args*)}
 
   nido:slack:react
-  {:requires ([tasks.nido-slack :as nido-slack])
+  {:admission :light
+   :requires ([tasks.nido-slack :as nido-slack])
    :doc "React to a Slack message. :channel <C> :ts <ts> [:name eyes]"
    :task (apply nido-slack/react *command-line-args*)}
 
   nido:slack:reply
-  {:requires ([tasks.nido-slack :as nido-slack])
+  {:admission :light
+   :requires ([tasks.nido-slack :as nido-slack])
    :doc "Post a threaded reply. :channel <C> :thread-ts <ts> :text \"...\""
    :task (apply nido-slack/reply *command-line-args*)}
 
   nido:notion:views:check
-  {:requires ([tasks.nido-notion-views-cmd :as nido-notion-views-cmd])
+  {:admission :light
+   :requires ([tasks.nido-notion-views-cmd :as nido-notion-views-cmd])
    :doc "Validate ~/.nido/projects/<p>/notion-views.edn against the live database. :project <p>."
    :task (apply nido-notion-views-cmd/check-cmd *command-line-args*)}
 
   nido:notion:preprocess-ticket
-  {:requires ([tasks.nido-notion-preprocess-cmd :as nido-notion-preprocess-cmd])
+  {:admission :light
+   :requires ([tasks.nido-notion-preprocess-cmd :as nido-notion-preprocess-cmd])
    :doc "Preprocess a Notion ticket (transcribe videos): :page <id> :out <dir> [:budget 10m]"
    :task (apply nido-notion-preprocess-cmd/run *command-line-args*)}
 
   nido:coordinator:source:list
-  {:requires ([tasks.nido-coordinator-source :as nido-coordinator-source])
+  {:admission :light
+   :requires ([tasks.nido-coordinator-source :as nido-coordinator-source])
    :doc "List source-instance state files."
    :task (apply nido-coordinator-source/list-cmd *command-line-args*)}
 
   nido:coordinator:source:reset
-  {:requires ([tasks.nido-coordinator-source :as nido-coordinator-source])
+  {:admission :light
+   :requires ([tasks.nido-coordinator-source :as nido-coordinator-source])
    :doc "Clear breaker + failure counter for a source-instance."
    :task (apply nido-coordinator-source/reset-cmd *command-line-args*)}
 
   nido:ticket:open
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Open/refresh a ticket record (status :investigating)."
    :task (apply nido-ticket/open-cmd *command-line-args*)}
 
   nido:ticket:complete
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Terminal completion of a triage verdict (:triaged + disposition)."
    :task (apply nido-ticket/complete-cmd *command-line-args*)}
 
   nido:ticket:apply
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Execute a parked triage verdict via nido (writes Notion from the typed report)."
    :task (apply nido-ticket/apply-cmd *command-line-args*)}
 
   nido:ticket:conclude
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Carry out a concluded Slack proposal: file it for verification and link it, or post its doubt."
    :task (apply nido-ticket/conclude-cmd *command-line-args*)}
 
   nido:ticket:dismiss
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Take a ticket off the triage radar (:dismissed); skipped by auto-re-triage."
    :task (apply nido-ticket/dismiss-cmd *command-line-args*)}
 
   nido:ticket:append
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Append an entry file (body read from :file) to a ticket record."
    :task (apply nido-ticket/append-cmd *command-line-args*)}
 
   nido:ticket:report
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Print the latest triage report (markdown) for a ticket record."
    :task (apply nido-ticket/report-cmd *command-line-args*)}
 
   nido:ticket:show
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Pretty-print a ticket's meta.edn."
    :task (apply nido-ticket/show-cmd *command-line-args*)}
 
   nido:ticket:promote
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "Promote a :triaged ticket → enqueue a :plan-bug planning Run."
    :task (apply nido-ticket/promote-cmd *command-line-args*)}
 
   nido:tickets:list
-  {:requires ([tasks.nido-ticket :as nido-ticket])
+  {:admission :light
+   :requires ([tasks.nido-ticket :as nido-ticket])
    :doc "List ticket records grouped by stage (Ready to implement / In progress / Dismissed)."
    :task (apply nido-ticket/list-cmd *command-line-args*)}
 
   nido:pickup
-  {:requires ([tasks.nido-pickup :as nido-pickup])
+  {:admission :light
+   :requires ([tasks.nido-pickup :as nido-pickup])
    :doc "Drive a Notion ticket by URL or id: :project <p> <notion-url-or-BR-####>"
    :task (apply nido-pickup/pickup *command-line-args*)}
 
@@ -617,182 +735,218 @@
 
 
   nido:phase:advance
-  {:requires ([tasks.nido-phase :as nido-phase])
+  {:admission :light
+   :requires ([tasks.nido-phase :as nido-phase])
    :doc "Assert a phased workstream's gate with its evidence and open the next phase: :project <p> (:ws-id <id> | :ref <BR-####>) :evidence \"<what was observed>\". Refuses unless it is closed between phases with its phase's landing recorded."
    :task (apply nido-phase/advance-cmd *command-line-args*)}
 
   nido:findings:file
-  {:requires ([tasks.nido-findings :as nido-findings])
+  {:admission :light
+   :requires ([tasks.nido-findings :as nido-findings])
    :doc "File a staging findings round on a shipped workstream (reopens it)."
    :task (apply nido-findings/file-cmd *command-line-args*)}
 
   nido:findings:resolve
-  {:requires ([tasks.nido-findings :as nido-findings])
+  {:admission :light
+   :requires ([tasks.nido-findings :as nido-findings])
    :doc "Mark findings items resolved by a PR/commit ref."
    :task (apply nido-findings/resolve-cmd *command-line-args*)}
 
   nido:followup:add
-  {:requires ([tasks.nido-followup :as nido-followup])
+  {:admission :light
+   :requires ([tasks.nido-followup :as nido-followup])
    :doc "Spin work out to the personal follow-up DB: :title :kind :reason :decay :cold-start [:effort :origin :description]"
    :task (apply nido-followup/add *command-line-args*)}
 
   nido:followup:list
-  {:requires ([tasks.nido-followup :as nido-followup])
+  {:admission :light
+   :requires ([tasks.nido-followup :as nido-followup])
    :doc "List open follow-ups, worst-decay first ([:status Open|Promoted|Declined|Done])."
    :task (apply nido-followup/list-cmd *command-line-args*)}
 
   nido:followup:check
-  {:requires ([tasks.nido-followup :as nido-followup])
+  {:admission :light
+   :requires ([tasks.nido-followup :as nido-followup])
    :doc "Validate the follow-up DB's configured property names against its live schema."
    :task (apply nido-followup/check-cmd *command-line-args*)}
 
   nido:facets:refresh
-  {:requires ([tasks.nido-facets :as nido-facets])
+  {:admission :light
+   :requires ([tasks.nido-facets :as nido-facets])
    :doc "Re-read Notion and rewrite workstream classification facets (:project <p> [:ws <id>])."
    :task (apply nido-facets/refresh-cmd *command-line-args*)}
 
   nido:transcribe-video
-  {:requires ([tasks.nido-transcribe :as nido-transcribe])
+  {:admission :light
+   :requires ([tasks.nido-transcribe :as nido-transcribe])
    :doc "Transcribe a video URL → VTT: <url> :out <path> [:model :small] [:timeout 5m]"
    :task (apply nido-transcribe/run *command-line-args*)}
 
   nido:halt
-  {:requires ([tasks.nido-coordinator :as nido-coordinator])
+  {:admission :light
+   :requires ([tasks.nido-coordinator :as nido-coordinator])
    :doc "Alias for nido:coordinator:halt — the panic button."
    :task (apply nido-coordinator/halt *command-line-args*)}
 
   nido:trigger:fire
-  {:requires ([tasks.nido-trigger :as nido-trigger])
+  {:admission :light
+   :requires ([tasks.nido-trigger :as nido-trigger])
    :doc "Fire a manual trigger: :project <p> <trigger> :<payload-key> <value> ..."
    :task (apply nido-trigger/fire *command-line-args*)}
 
   nido:trigger:list
-  {:requires ([tasks.nido-trigger :as nido-trigger])
+  {:admission :light
+   :requires ([tasks.nido-trigger :as nido-trigger])
    :doc "List configured triggers: :project <p>"
    :task (apply nido-trigger/list-triggers *command-line-args*)}
 
   nido:trigger:enable
-  {:requires ([tasks.nido-trigger :as nido-trigger])
+  {:admission :light
+   :requires ([tasks.nido-trigger :as nido-trigger])
    :doc "Clear circuit-breaker / re-enable a trigger: :project <p> <trigger>"
    :task (apply nido-trigger/enable *command-line-args*)}
 
   nido:trigger:disable
-  {:requires ([tasks.nido-trigger :as nido-trigger])
+  {:admission :light
+   :requires ([tasks.nido-trigger :as nido-trigger])
    :doc "Manually disable a trigger: :project <p> <trigger> [:note <str>]"
    :task (apply nido-trigger/disable *command-line-args*)}
 
   nido:trigger:held
-  {:requires ([tasks.nido-trigger :as nido-trigger])
+  {:admission :light
+   :requires ([tasks.nido-trigger :as nido-trigger])
    :doc "List the fires an open breaker held back that await a person's Fire or Discard"
    :task (apply nido-trigger/held *command-line-args*)}
 
   nido:trigger:held:fire
-  {:requires ([tasks.nido-trigger :as nido-trigger])
+  {:admission :light
+   :requires ([tasks.nido-trigger :as nido-trigger])
    :doc "Fire one held fire — the intake host releases it on its next pass: :project <p> <trigger> :identity <id>"
    :task (apply nido-trigger/held-fire *command-line-args*)}
 
   nido:trigger:held:discard
-  {:requires ([tasks.nido-trigger :as nido-trigger])
+  {:admission :light
+   :requires ([tasks.nido-trigger :as nido-trigger])
    :doc "Discard one held fire, which then never fires: :project <p> <trigger> :identity <id>"
    :task (apply nido-trigger/held-discard *command-line-args*)}
 
   nido:runs:clean
-  {:requires ([tasks.nido-runs-clean :as nido-runs-clean])
+  {:admission :light
+   :requires ([tasks.nido-runs-clean :as nido-runs-clean])
    :doc "Clean the run directories of terminal-state runs the core holds. Dry-run by default. :state, :older-than, :project, :dry-run? options."
    :task (apply nido-runs-clean/clean-cmd *command-line-args*)}
 
   nido:runs:list
-  {:requires ([tasks.nido-runs :as nido-runs])
+  {:admission :light
+   :requires ([tasks.nido-runs :as nido-runs])
    :doc "List runs. Filters: :state <kw> :trigger <kw> :project <kw>"
    :task (apply nido-runs/list-runs *command-line-args*)}
 
   nido:runs:import-loops
-  {:requires ([tasks.nido-runs :as nido-runs])
+  {:admission :light
+   :requires ([tasks.nido-runs :as nido-runs])
    :doc "Import every review loop under ~/.nido/runs from before loops had streams into the core, once each (idempotent; the intake host runs it hourly)"
    :task (apply nido-runs/import-loops *command-line-args*)}
 
   nido:throughput
-  {:requires ([tasks.nido-throughput :as nido-throughput])
+  {:admission :light
+   :requires ([tasks.nido-throughput :as nido-throughput])
    :doc "The host's throughput reading for a past day, from metrology's unit records and admission's log: per kind and class the allocations admitted, ended, killed by the kernel at their own cap or outside it, running and of unknown outcome, wait and run p50/p95; L, λ and W; unadmitted job scopes; OOM kills in nido's services; memory and CPU pressure. Gates nothing. [:day yyyy-MM-dd (default yesterday) | :days n] [:edn true]"
    :task (apply nido-throughput/run-cmd *command-line-args*)}
 
   nido:machine:show
-  {:requires ([tasks.nido-machine-cmd :as nido-machine-cmd])
+  {:admission :light
+   :requires ([tasks.nido-machine-cmd :as nido-machine-cmd])
    :doc "What nido's work used of the machine over a window (:window 1h|24h|7d, default 1h): the same model the Machine page shows, as text — every section, every live session's service scopes by unit name, and why a figure is partial or unavailable."
    :task (apply nido-machine-cmd/show-cmd *command-line-args*)}
 
   nido:metrology:show
-  {:requires ([tasks.nido-metrology-cmd :as nido-metrology-cmd])
+  {:admission :light
+   :requires ([tasks.nido-metrology-cmd :as nido-metrology-cmd])
    :doc "What Metrology has measured: every unit the store holds now with its last values, or one series' last value with p50, p95 and max over a window and the tier it came from. [:unit <u> :metric <m>] [:window 1h]"
    :task (apply nido-metrology-cmd/show-cmd *command-line-args*)}
 
   nido:spend:show
-  {:requires ([tasks.nido-spend-cmd :as nido-spend-cmd])
+  {:admission :light
+   :requires ([tasks.nido-spend-cmd :as nido-spend-cmd])
    :doc "Where nido's work spent tokens and wall clock: tokens by kind and model per workstream, stage, role, turn and conversation, the operator's and the unattributed totals, each workstream's wall clock split into working, waiting on a person and neither, its repeated or wasted spend, daily totals and comparisons — read from Metrology's agent series joined to nido's records. [:project p] [:ws id] [:from YYYY-MM-DD :to YYYY-MM-DD | :days n] [:compare ws-a,ws-b | :compare D..D,D..D]"
    :task (apply nido-spend-cmd/show-cmd *command-line-args*)}
 
   nido:queues:show
-  {:requires ([tasks.nido-queues-cmd :as nido-queues-cmd])
+  {:admission :light
+   :requires ([tasks.nido-queues-cmd :as nido-queues-cmd])
    :doc "What the factory's Jobs wait on now: each resource of the catalogue a Job holds or waits on — its capacity, holders and waiters in admission order — the machine's memory gate, and each JobType's queue time over the last day."
    :task (apply nido-queues-cmd/show-cmd *command-line-args*)}
 
   nido:runs:show
-  {:requires ([tasks.nido-runs :as nido-runs])
+  {:admission :light
+   :requires ([tasks.nido-runs :as nido-runs])
    :doc "Show a run: a review loop's summary and report from the core ([:json true] prints the report alone, as JSON), else the core's summary of the run + last 50 lines of agent.log: <run-id>"
    :task (apply nido-runs/show *command-line-args*)}
 
   nido:workstream:entry:add
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Append an entry to a workstream ledger. :project <p> (:ws-id <id> | :ref <BR-####>) :kind <kw> (:file <path> | :content <str>). A typed kind's body is EDN — pass it as :file."
    :task (apply nido-workstream/entry-add *command-line-args*)}
 
   nido:workstream:watch
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Wait on something by a watch nido wakes the conductor for, on the workstream resolved from cwd (or :project with :ws-id/:ref): :on <condition EDN> :why <words> [:lapse-minutes n] sets one; :withdraw <id> withdraws one (it wakes nobody); :sources true lists the source ids an :event watch may name; with none of these, lists the open watches. Conditions: {:kind :review-claim-free}, {:kind :session :unit u :status :ready}, {:kind :entry :entry-kind k :after seq}, {:kind :time :at epoch-ms} — each optionally with :ws \"<project>/<ws-id>\" — and {:kind :event :source id :filter {...}}."
    :task (apply nido-workstream/watch-cmd *command-line-args*)}
 
   nido:workstream:stage:advance
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Advance a workstream's stage. :project <p> (:ws-id <id> | :ref <BR-####>) :stage <kw>"
    :task (apply nido-workstream/stage-advance *command-line-args*)}
 
   nido:workstream:close
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Close a workstream. :project <p> (:ws-id <id> | :ref <BR-####>) :outcome <done|dropped>"
    :task (apply nido-workstream/close-cmd *command-line-args*)}
 
   nido:workstream:screenshot:add
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Keep a QA walk's screenshot: :file <path>. Keeps its bytes under the nido home's qa/screenshots/ by digest and prints the digest a :qa-walk result names it by."
    :task (apply nido-workstream/screenshot-add *command-line-args*)}
 
   nido:workstream:ref:add
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Add an external ref to a workstream. :project <p> (:ws-id <id> | :ref <BR-####>) :adapter <kw> :id <str> [:url <str> :title <str>]"
    :task (apply nido-workstream/ref-add *command-line-args*)}
 
   nido:workstream:fork
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Fork a unit into a child workstream, from a parent whose newest design stands. :project <p> (:ws-id <parent> | :ref <BR-####>) :goal <str> :done-when <edn vector of str> [:context <str>]. Prints the child's id; writes nothing on the parent. The child owes its own design, envisioned (/design) over the one it was forked from. Hand the child to the core with nido:activate :project <p> :ws <child>."
    :task (apply nido-workstream/fork-cmd *command-line-args*)}
 
   nido:workstream:merge
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Merge a forked unit's design back into its parent: appends to the parent the envisioned design derived from both — the parent's, with both scopes and the three-way combination of their design deltas — which then converges with nido:review:design. :project <p> (:ws-id <child> | :ref <BR-####>) [:file <EDN rewording :summary :rejected :open :effort or :supersedes :why>] [:dry-run true]. Prints every conflict and exits 1 while any stands."
    :task (apply nido-workstream/merge-cmd *command-line-args*)}
 
   nido:run:record
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Record what this run did: :kind <entry kind> :file <edn>, or :outcome done|dropped|vetoed [:note <why>] to say how its work ended. [:project <p> :run <run-id>, default the calling turn's run]"
    :task (apply nido-workstream/run-record-cmd *command-line-args*)}
 
   nido:workstream:layer:complete
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Record a finished stack layer under the design it was built under: :layer <n> :of <m> [:design <seq> — required when the workstream holds more than one] [:bookmark <name>] [:commit <id>] [:seat <id> — a seat's layer, :layer and :of then counted within the seat] [:claims <id,id…> — the design's claims the layer works toward]. Resolves the workstream from cwd, or :project with :ws-id/:ref."
    :task (apply nido-workstream/layer-complete-cmd *command-line-args*)}
 
   nido:workstream:generation:open
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Open the next generation of a workstream's design from a re-cut — a person's verb: :recut <seq> :words \"…\" :base-rev <rev> [:ids a,b — default: the re-cut's]. The falsified claims and the re-cut's tensions are carried from the ledger. Retires every seat occupant of the closing generation; the conductor continues. Resolves the workstream from cwd, or :project with :ws-id/:ref."
    :task (apply nido-workstream/generation-open-cmd *command-line-args*)}
 
@@ -804,225 +958,269 @@
 
 
   nido:workstream:blocker:answer
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Record a person's answer to a blocker, in their words: :answer \"…\" [:blocker-seq <n>] (default: the newest unanswered) [:grants merge|intent] — :grants only when the person's answer hands the seats that act. Resolves the workstream from cwd, or :project with :ws-id/:ref."
    :task (apply nido-workstream/blocker-answer-cmd *command-line-args*)}
 
   nido:workstream:list
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "List where a project's workstreams stand, those waiting on a person first: id, band, who owes the next move, what is underway, title. :project <p> [:all true — include settled work]"
    :task (apply nido-workstream/list-cmd *command-line-args*)}
 
   nido:workstream:start
-  {:requires ([tasks.nido-session :as nido-session])
+  {:admission :light
+   :requires ([tasks.nido-session :as nido-session])
    :doc "Start work on a goal from anywhere: a new workstream handed to the core, whose unit's session — named <session> — the core provisions and whose first turn is the brief. How an exploration becomes nido's work. :project <p> <session> (:brief-file <path> | :brief \"…\"). Prints the workstream's id."
    :task (apply nido-session/start *command-line-args*)}
 
   nido:workstream:send-back
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "The conductor's send_back tool runs this: record that the person's word sent the workstream back for rework from a landing (release candidate, published draft, granted Land) as its :sent-back, withdrawing in the same commit the operator asks named and spending the person's Land. :project <p> :ws-id <id> :words \"…\" [:asks '[\"ask …\"]']. Refused, writing nothing, at any other position."
    :task (apply nido-workstream/send-back-cmd *command-line-args*)}
 
   nido:workstream:tell
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "From a workstream's chat, pass word on to that workstream's conductor: :text \"…\" [:images <digest>,<digest>] [:grants merge|intent|[merge intent]] [:project <p> :ws-id <id>] — :images only the digests the person's message carried, :grants only when the person's word hands the seats that act. Answers the ask awaiting the person when one does. Resolves the workstream from cwd unless named."
    :task (apply nido-workstream/tell-cmd *command-line-args*)}
 
   nido:workstream:bindings
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Print, per registered project, how many workstreams the core has bound to no recipe (the :qa and :landing its registry declared when it opened or was activated). [:backfill true] binds them first to what the registry declares now, recorded as a backfill — what the intake host does at its start."
    :task (apply nido-workstream/bindings-cmd *command-line-args*)}
 
   nido:workstream:pr:land
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Land the workstream from its session by the procedure its project declares (:landing in its registry entry — :pr-auto auto-merge/merge queue, the default; :pr-squash squash-merge; :push-main nido:land). [:pr <owner/repo#n | n>] — the workstream's own PR, required by the PR procedures. A seat on the conductor's instruction may run it only under the person's :merge grant."
    :task (apply nido-workstream/pr-land-cmd *command-line-args*)}
 
   nido:workstream:rebase
-  {:doc "The unit's seat verb for the rebase its workstream owes it onto a moved main, run in a unit's turn the core started: rebase onto the owed commit and print the conflicted paths; [:abandon true] return the arc to its commits before the rebase, and with [:reason <why>] record the failed attempt so it is not tried onto that commit again; [:record true] record the rebase once the working copy holds the noted main with no conflict left."
+  {:admission :light
+   :doc "The unit's seat verb for the rebase its workstream owes it onto a moved main, run in a unit's turn the core started: rebase onto the owed commit and print the conflicted paths; [:abandon true] return the arc to its commits before the rebase, and with [:reason <why>] record the failed attempt so it is not tried onto that commit again; [:record true] record the rebase once the working copy holds the noted main with no conflict left."
    :requires ([tasks.nido-workstream :as nido-workstream] [nido.platform.task-args :as task-args])
    :task (System/exit (let [o (nido-workstream/rebase* (second (task-args/split-args *command-line-args* #{:reason})))]
                         (if (or (:failed o) (:refused o)) 1 0)))}
 
   nido:workstream:show
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Print a workstream's active ledger (own entries else ticket) + latest entry."
    :task (apply nido-workstream/show-cmd *command-line-args*)}
 
   nido:workstream:qa:notion
-  {:requires ([tasks.nido-workstream :as nido-workstream])
+  {:admission :light
+   :requires ([tasks.nido-workstream :as nido-workstream])
    :doc "Print the Notion body of the workstream's landing QA brief — the 🧪 QA instructions callout, as JSON, the plan's sections followed by what its walks recorded, each step's screenshots uploaded with the notion CLI. What /land §6 sends. Exits 2, saying why, when no brief may be written. Resolves the workstream from cwd, or :project with :ws-id/:ref."
    :task (apply nido-workstream/qa-notion *command-line-args*)}
 
   nido:review:loop
-  {:requires ([tasks.nido-envision :as nido-envision])
+  {:admission :light
+   :requires ([tasks.nido-envision :as nido-envision])
    :doc "Review the change in this worktree on the fabric: read the design at the change's base and tip, judge every claim the change put at stake (its code or text moved), let a lens look for defects — each must name the claim it breaks or the claim the design is missing — have a fixer repair what the judge finds broken, and read again. Records the :review on the workstream. Exits 0 when the change is clear, 2 when the workstream's agent owes the items it names (design gaps, unaccounted public functions, disputed claims), 3 when only the person's assumptions are owed, 1 otherwise. [:cwd <dir>] [:budget 30m] [:max-rounds <n>] [:reviewer codex|claude] [:fixer-model sonnet|opus|<full name>]"
    :task (nido-envision/as-review-job "nido:review:loop" *command-line-args*
                                     (fn [] (apply nido-envision/review-cmd *command-line-args*)))}
 
   nido:review:trend
-  {:requires ([tasks.nido-trend :as nido-trend])
+  {:admission :light
+   :requires ([tasks.nido-trend :as nido-trend])
    :doc "Weekly convergence per review loop (runs, median rounds and minutes, converged and handed shares), and whether the last two weeks regressed against the two before. Exits 1 on a regression. [:days <n>]"
    :task (apply nido-trend/trend-cmd *command-line-args*)}
 
   nido:review:design
-  {:requires ([tasks.nido-envision :as nido-envision])
+  {:admission :light
+   :requires ([tasks.nido-envision :as nido-envision])
    :doc "Converge the workstream's envisioned design on the fabric: read it, let the judge answer what is routed to it — claims' truth and form, the arguments that the design meets each Done-when part — and read again, until nothing is left for the judge. Clears the design when it converges (exit 0); otherwise names what the workstream's agent owes (exit 2) or the person's assumptions to accept (exit 3). Only what serves this change is asked; a small edit asks again only what it moved. [:cwd <dir>] [:budget 30m] [:max-rounds <n>] [:reviewer codex|claude]"
    :task (nido-envision/as-review-job "nido:review:design" *command-line-args*
                                     (fn [] (apply nido-envision/converge-cmd *command-line-args*)))}
 
   nido:design:affirm
-  {:requires ([tasks.nido-envision :as nido-envision])
+  {:admission :light
+   :requires ([tasks.nido-envision :as nido-envision])
    :doc "What the design already says about a change's scope: for each namespace, the design elements its code realizes — or NOT COVERED, which the change's design establishes — and the claims whose footprint reaches its code; then the public functions in scope the design does not account for. Run from a session worktree. :scope [ns …] [:cwd <dir>]"
    :task (apply nido-envision/affirm-cmd *command-line-args*)}
 
   nido:design:accept
-  {:requires ([tasks.nido-envision :as nido-envision])
+  {:admission :light
+   :requires ([tasks.nido-envision :as nido-envision])
    :doc "The person accepts an assumption the workstream's design rests on, and every finding open against it, as residual risk, at the digest the design reads now. A person's act: run it on their word. :claim <id> [:cwd <dir>]"
    :task (apply nido-envision/accept-cmd *command-line-args*)}
 
   nido:commit:gate
-  {:requires ([tasks.nido-commit-gate :as nido-commit-gate])
+  {:admission :light
+   :requires ([tasks.nido-commit-gate :as nido-commit-gate])
    :doc "nido's commit gate — a Claude Code PreToolUse hook on Bash. Reads the hook JSON on stdin; exits 2 (reason on stderr) when a `jj git push` would publish, or a `gh pr create/edit --title` would set, a message the project's own commit-msg hook rejects. 0 otherwise, including on anything it cannot read."
    :task (apply nido-commit-gate/gate-cmd *command-line-args*)}
 
   nido:session:hook
-  {:requires ([tasks.nido-session-hook :as nido-session-hook])
+  {:admission :light
+   :requires ([tasks.nido-session-hook :as nido-session-hook])
    :doc "nido's session hook — installed for SessionStart, UserPromptSubmit, Stop, PermissionDenied and Notification in every nido session home and worktree. Records the event in the session's event log, gives the supervisor briefing as SessionStart context, and always exits 0. <Event>"
    :task (apply nido-session-hook/hook-cmd *command-line-args*)}
 
   nido:boundary
-  {:requires ([tasks.nido-boundary :as nido-boundary])
+  {:admission :light
+   :requires ([tasks.nido-boundary :as nido-boundary])
    :doc "What nido asks for at a session's turn boundary — a Claude Code Stop hook. DISABLED (tasks.nido-boundary/enabled?): always exits 0. Enabled, exit 2 asks the turn to continue; 0 asks for nothing. [:cwd <dir>]"
    :task (apply nido-boundary/boundary-cmd *command-line-args*)}
 
   nido:ask:guidance
-  {:requires ([tasks.nido-ask :as nido-ask])
+  {:admission :light
+   :requires ([tasks.nido-ask :as nido-ask])
    :doc "How to word a question for the person: the generic asking guidance plus a kind's addendum. [:kind answer-blocker|design-question|escalation|…]"
    :task (apply nido-ask/guidance-cmd *command-line-args*)}
 
   nido:owed
-  {:requires ([tasks.nido-owed :as nido-owed])
+  {:admission :light
+   :requires ([tasks.nido-owed :as nido-owed])
    :doc "What this worktree's workstream owes, and whether a person owes it. A reading: exits 0 whatever it finds. [:cwd <dir>]"
    :task (apply nido-owed/owed-cmd *command-line-args*)}
 
   nido:establish:start
-  {:requires ([tasks.nido-establish :as nido-establish])
+  {:admission :light
+   :requires ([tasks.nido-establish :as nido-establish])
    :doc "The person starts an Establish workstream stress-testing a candidate pattern; its session is opened in the core, told the Establish guideline. :project <p> :candidate \"…\""
    :task (apply nido-establish/start-cmd *command-line-args*)}
 
   nido:establish:propose
-  {:requires ([tasks.nido-establish :as nido-establish])
+  {:admission :light
+   :requires ([tasks.nido-establish :as nido-establish])
    :doc "An Establish session proposes its outcome — invalidated or established — for the person to confirm. :file <proposal.edn> or :proposal '<edn>'; the workstream resolves from cwd, or :project <p> :ws-id <id>"
    :task (apply nido-establish/propose-cmd *command-line-args*)}
 
   nido:establish:confirm
-  {:requires ([tasks.nido-establish :as nido-establish])
+  {:admission :light
+   :requires ([tasks.nido-establish :as nido-establish])
    :doc "The person confirms an Establish workstream's pending proposal, concluding it and closing the workstream; refused while what an established one leverages is not on main. :proposal <seq> [:project <p> :ws-id <id>]"
    :task (apply nido-establish/confirm-cmd *command-line-args*)}
 
   nido:establish:reject
-  {:requires ([tasks.nido-establish :as nido-establish])
+  {:admission :light
+   :requires ([tasks.nido-establish :as nido-establish])
    :doc "The person rejects an Establish workstream's pending proposal with their reason, told to its conductor. :proposal <seq> :reason \"…\" [:project <p> :ws-id <id>]"
    :task (apply nido-establish/reject-cmd *command-line-args*)}
 
   nido:drain:start
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The person starts a drain rolling an established pattern out in slices. :project <p> :exit \"…\" and :established-by-ws <ws-id> or :established-by-commit <rev>"
    :task (apply nido-drain/start-cmd *command-line-args*)}
 
   nido:drain:approve
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The person approves a recipe proposal; its seq becomes the recipe version. :proposal <seq> [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/approve-cmd *command-line-args*)}
 
   nido:drain:claim
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The person approves the drain's claim — the generic(s) a :design entry on it states — as design, before any recipe. A project whose design nido holds folds it in now; a canvas project names the canvas-only commit, on main and naming the drain, that landed it. :design <seq> [:commit <rev>] [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/claim-cmd *command-line-args*)}
 
   nido:drain:reject
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The person rejects a pending recipe proposal with their reason; the coordinator is woken with it. :proposal <seq> :reason \"…\" [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/reject-cmd *command-line-args*)}
 
   nido:drain:land
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The person lands a slice: a landing Run gives /drive-home to the slice's own session, beside its siblings'. :slice <ws-id> [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/land-cmd *command-line-args*)}
 
   nido:drain:close
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The person closes a drain once its census reads zero and its residue is covered by landed slices. [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/close-cmd *command-line-args*)}
 
   nido:drain:mode
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The person sets a drain's mode: :mode autonomous — nido lands each slice the coordinator cleared and closes the drain on its observed exit, under its current recipe version — or :mode supervised. Refused in any turn nido runs. [:project <p> :drain <ws-id>]"
    :task (apply nido-drain/mode-cmd *command-line-args*)}
 
   nido:drain:propose
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The coordinator proposes a recipe or a change to it. :reason \"…\" :recipe '{…}'"
    :task (apply nido-drain/propose-cmd *command-line-args*)}
 
   nido:drain:plan
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The coordinator plans a batch of due instances from the newest census. :instances '[…]' :census <seq> [:rests-on '[…]' :start on-top|after-landing :replaces <seq> :note \"…\"]"
    :task (apply nido-drain/plan-cmd *command-line-args*)}
 
   nido:drain:withdraw
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The coordinator withdraws an open plan. :plan <seq> :why \"…\""
    :task (apply nido-drain/withdraw-cmd *command-line-args*)}
 
   nido:drain:clear
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The coordinator clears a ready slice. :slice <ws-id>"
    :task (apply nido-drain/clear-cmd *command-line-args*)}
 
   nido:drain:move
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The coordinator moves an instance between batches; it stays due until it holds. :instance \"…\" [:from <plan seq>] :to '{:plan <seq>}'|:closing|:out"
    :task (apply nido-drain/move-cmd *command-line-args*)}
 
   nido:drain:answer
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "The coordinator answers an open misfit. :misfit <seq> :answer '{:as :design-change|:disputed|:moved|:escalated …}'"
    :task (apply nido-drain/answer-cmd *command-line-args*)}
 
   nido:drain:misfit
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "A slice's session records an instance of its batch its recipe does not establish, then ends its turn. :instance \"…\" :note \"…\""
    :task (apply nido-drain/misfit-cmd *command-line-args*)}
 
   nido:drain:brief
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "Print a drain's coordinator brief, as its conductor turn is told it when the turn starts. Exits 1 on a workstream that is no drain. :project <p> :drain <ws-id>"
    :task (apply nido-drain/brief-cmd *command-line-args*)}
 
   nido:drain:census
-  {:requires ([tasks.nido-drain :as nido-drain])
+  {:admission :light
+   :requires ([tasks.nido-drain :as nido-drain])
    :doc "Take a drain's census now: run its current recipe's counter against the project's main checkout and append the reading when it moved. Exits 1 on a failed reading. [:cwd <dir>] or :project <p> :drain <ws-id>"
    :task (apply nido-drain/census-cmd *command-line-args*)}
 
   nido:activate
-  {:requires ([tasks.nido-activate :as nido-activate])
+  {:admission :light
+   :requires ([tasks.nido-activate :as nido-activate])
    :doc "Hand a workstream to the core: its unit opened, in a session the core provisions — never the one this runs in. [:cwd <dir>] or :project <p> :ws <ws-id>"
    :task (apply nido-activate/activate-cmd *command-line-args*)}
 
   nido:deactivate
-  {:requires ([tasks.nido-deactivate :as nido-deactivate])
+  {:admission :light
+   :requires ([tasks.nido-deactivate :as nido-deactivate])
    :doc "Take nido's recipe off this session's workstream: append its :deactivated entry. Its conductor stops, nothing is owed, and its designs no longer gate its landing; `nido:activate` turns it back on. [:cwd <dir>] or :project <p> :ws <ws-id>"
    :task (apply nido-deactivate/deactivate-cmd *command-line-args*)}
 
   nido:attach
-  {:requires ([tasks.nido-attach :as nido-attach])
+  {:admission :light
+   :requires ([tasks.nido-attach :as nido-attach])
    :doc "Attach to this worktree's workstream: follow whatever is running, else say what is owed and who runs it. Takes no stage. [:cwd <dir>]"
    :task (apply nido-attach/attach-cmd *command-line-args*)}
 
   nido:work
-  {:requires ([tasks.nido-work :as nido-work])
+  {:admission :light
+   :requires ([tasks.nido-work :as nido-work])
    :doc "Boot an interactive agent in the current worktree with nido context injected. Default :agent claude; supports :agent codex. [:name <agent name>] [:prompt-file <path> — its contents are the first turn] [:permission-mode <m>] [:model <id>] (claude only)"
    :task (apply nido-work/work *command-line-args*)}
 

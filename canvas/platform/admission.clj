@@ -195,6 +195,33 @@
                                [:class {:optional true} [:enum :person :unit :background]]
                                [:end-grace-ms {:optional true} [:int {:min 0 :max 5000}]]]]]
                   [:vector :string]]]})
+  (Operation enter!
+    "Enter admission as this process starts, as a start of `kind`, before it takes any lock
+     [admission-at-process-entry]: :inside at once where the process already runs inside an
+     allocation, never admitted again [nested-work-runs-on-its-allocation]; else the process first
+     becomes an allocation of its own — on a host that places, moved into a :job Enclosure of its
+     own for `:owner`; elsewhere, the process itself — its description naming that container, and
+     waits there until admitted, answering :admitted. Everything it starts from then on is inside
+     it, and it holds while its container lives. Otherwise it fails before admitting anything,
+     naming why — the process could not become an allocation, its description could not be
+     written or the gate's lock taken [one-description-parse]."
+    {:signature [:=> [:catn [:kind :keyword]
+                      [:opts [:map [:owner [:map [:kind :keyword] [:id :string]]]
+                              [:class {:optional true} [:enum :person :unit :background]]
+                              [:cap-bytes {:optional true} :int]
+                              [:on-wait {:optional true} fn?]]]]
+                 [:enum :admitted :inside]]})
+  (Operation enter-verb!
+    "Enter admission as nido verb `task` starts — what bb.edn's :enter runs for every task it does
+     not declare light — as the kind it declares, else :nido-verb, admitted all the same since
+     nobody classified it [admission-at-process-entry]; a verb that cannot enter ends before it
+     does anything, naming why."
+    {:signature [:=> [:catn [:task :string] [:declared :any]] [:enum :admitted :inside]]})
+  (Operation allocation
+    "The id of the live allocation this process runs inside, or nil: the one it entered as it
+     started, else the one its environment names, else the innermost whose container holds it. A
+     lease one of its threads holds makes no process inside it."
+    {:signature [:=> [:catn] [:maybe :string]]})
   (Operation with-admission-scope
     "Run a verb that takes locks and may start something under them so that no start in it waits
      for memory holding those locks: run first holding no lease, a start that needs one unwinds

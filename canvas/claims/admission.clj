@@ -26,7 +26,7 @@
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim admission-is-host-wide
-  "Every start of an admitted kind — an agent run [agent-launches-take-leases], a start of a session's services or JVM or a fukan reading [fukan-and-bringup-take-leases] — takes a lease and is admitted against one host-wide set of leases; a caller's own bound in front of the gate may only hold a start back longer, never admit one the gate has not."
+  "Every start of an admitted kind — an agent run [agent-launches-take-leases], a start of a session's services or JVM or a fukan reading [fukan-and-bringup-take-leases] — takes a lease and is admitted against one host-wide set of leases (the starts a `bb nido:test` run's children make are admitted against that run's own gate instead, `NIDO_ADMISSION_ROOT`, so a test's stand-in starts neither wait behind nor hold up a real one); a caller's own bound in front of the gate may only hold a start back longer, never admit one the gate has not."
   {:evidence "round" :owner admission/platform-admission :reads [admission/admit! admission/wrap-command admission/Lease] :kind "guarantee" :source "judged"})
 
 (Claim admission-is-host-wide-preview-exempt

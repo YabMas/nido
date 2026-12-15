@@ -143,6 +143,11 @@
     (when (empty? argv)
       (err! "nido:admission:run: nothing to run — usage: :kind <kind> -- <argv…>")
       (System/exit 2))
+    ;; Inside an allocation — launched by a verb that entered admission, or by anything running in
+    ;; one — the command is a helper of it: it runs on that allocation, never admitted again
+    ;; [nested-work-runs-on-its-allocation].
+    (when-let [id (admission/allocation)]
+      (System/exit (run-holding! {:id id} argv false (end-grace-ms opts) (or (opt-class opts) (admission/own-class)))))
     ;; Run under the lease the caller's admission scope holds: admitted before the caller took its
     ;; locks, so nothing waits here.
     (when-let [id (:held opts)]

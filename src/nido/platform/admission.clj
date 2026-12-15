@@ -1002,6 +1002,26 @@
         env    (*inherited-lease*)]
     (or (newest #(= me %)) (newest any?) (when (and env (ids env)) env) (containing leases))))
 
+(def ^:private entered
+  "The id of the lease this process entered admission under as it started (`enter!`), or nil: the
+   process is then an allocation of its own, and everything it starts runs inside it."
+  (atom nil))
+
+(defn ^{:malli/schema [:=> [:cat] [:maybe :string]]}
+  allocation
+  "The id of the live allocation this process runs inside, or nil where it runs outside every one:
+   the one it entered as it started (`enter!`), else the one its environment names, else the
+   innermost whose container — its cgroup or Enclosure, or a process of this one's ancestry —
+   holds it (`containing`). A lease one of its threads merely holds makes no process inside it: a
+   light process, a long-running service among them, admits each start it makes on its own."
+  []
+  (let [leases (filter #(= :admitted (:state %)) (read-records))
+        ids    (set (map :id leases))
+        env    (*inherited-lease*)]
+    (or (some-> @entered ids)
+        (when (and env (ids env)) env)
+        (containing leases))))
+
 (defn- nested-claim
   "`id` when it names a live lease that holds or covers this process or one of its ancestors —
    a start made here is then inside it — else nil: a claimed nesting is never taken at its word.
@@ -1180,8 +1200,9 @@
    the scope holds no lease of (`admit!`, `admitted-start`, `wrap-command`) throws instead of
    waiting, unwinding `f` and every lock it took; the scope then waits for a lease of that kind
    here, holding nothing, and runs `f` again — `f` reads its state anew, under its locks — and
-   every start of a kind it holds is covered by that kind's lease. Inside a scope already open,
-   `f` just runs. A verb that starts nothing never takes a lease.
+   every start of a kind it holds is covered by that kind's lease. Inside a scope already open, or
+   inside an allocation — a verb that entered admission as it started (`enter!`) — `f` just runs.
+   A verb that starts nothing never takes a lease.
 
    `kind` is the scope's own kind. `:with`, a set of kinds, is admitted alongside it — nested in
    it — whenever the scope takes its own, so a verb that starts those too never unwinds after
@@ -1189,7 +1210,9 @@
    `:lease-first? true` takes them all before `f` first runs: for a verb that stops or alters
    something before its start, which a run of `f` unwound after that would leave done."
   [kind {:keys [lease-first? with] :as opts} f]
-  (if (in-scope?)
+  ;; Inside an allocation — a verb that entered admission as it started — nothing waits: what runs
+  ;; here runs on that allocation [nested-work-runs-on-its-allocation].
+  (if (or (in-scope?) (allocation))
     (f)
     (let [;; Inside an admitted start of its own: what it holds covers its kind here too.
           outer  (:leases (scope))
@@ -1225,12 +1248,15 @@
 (defn ^{:malli/schema [:=> [:cat :keyword :map fn?] :any]}
   admitted-start
   "Run `f`, a start of `kind`, admitted: covered by the lease of that kind the scope it is made in
-   holds, else under a lease of its own, waited for here and held while `f` runs — and inside a
-   scope that holds none of `kind`, not waited for at all (`with-admission-scope`)."
+   holds, or by the allocation this process runs inside (`allocation`), else under a lease of its
+   own, waited for here and held while `f` runs — and inside a scope that holds none of `kind`,
+   not waited for at all (`with-admission-scope`)."
   [kind opts f]
   (cond
     (get-in (scope) [:leases kind]) (f)
     (in-scope?)                     (needs-lease! kind)
+    ;; Inside an allocation, the start runs on it [nested-work-runs-on-its-allocation].
+    (allocation)                    (f)
     :else
     (let [lease (admit! kind opts)]
       (try (with-scope (-> (or (scope) {:free? true}) (assoc-in [:leases kind] lease)) f)
@@ -1275,6 +1301,81 @@
    one this thread or process holds: a dispatcher's Jobs are independent of each other."
   [kind opts]
   (admit* kind opts false))
+
+(defn- ^:dynamic *own-allocation!*
+  "Make this running process an allocation of its own, before it waits, and answer the container
+   its description names: where the host places (systemd --user), a new :job Enclosure for
+   `owner`, into which this process is moved — the allocation's cgroup, this process its first —
+   so every process it starts is inside it; on a host that places nothing (macOS), this process
+   itself, as `{:pid :start}`. Throws, naming why, where the move fails."
+  [owner]
+  (let [enc (enclosure/make owner :job {})]
+    (if (= :systemd (:driver enc))
+      (let [{:keys [adopted failed]} (enclosure/adopt! launch/call! enc [(self-pid)])]
+        (if (seq adopted)
+          {:enclosure (:id enc)}
+          (throw (ex-info (str "could not move this process into an allocation of its own: "
+                               (or (:why (first failed)) "the manager did not move it"))
+                          {:reason :not-placed :failed failed}))))
+      {:pid (self-pid) :start (process-start (self-pid))})))
+
+(defn ^{:malli/schema [:=> [:cat :keyword [:map [:owner [:map [:kind :keyword] [:id :string]]]
+                                         [:class {:optional true} [:enum :person :unit :background]]
+                                         [:cap-bytes {:optional true} :int]
+                                         [:on-wait {:optional true} fn?]]]
+                       [:enum :admitted :inside]]}
+  enter!
+  "Enter admission as this process starts, as a start of `kind`, before it takes any lock
+   [admission-at-process-entry]: `:inside` at once where the process already runs inside an
+   allocation (`allocation`) — it runs on that one and is never admitted again
+   [nested-work-runs-on-its-allocation]; else the process first becomes an allocation of its own,
+   for `:owner` (`*own-allocation!*`), its description naming that container, and waits there
+   until the start is admitted, answering `:admitted`. From then on everything this process starts
+   is inside it, and it holds exactly while its container lives [held-is-read-off-the-kernel]:
+   nothing releases it. `:class`, `:cap-bytes` and `:on-wait` are `admit!`'s.
+
+   Otherwise it fails before admitting anything, naming why — the process could not be made an
+   allocation, or its description could not be written or the gate's lock taken — and leaves
+   nothing behind [one-description-parse]."
+  [kind {:keys [owner class cap-bytes on-wait]}]
+  (if (allocation)
+    :inside
+    (let [why       (fn [what ^Throwable t]
+                      (ex-info (str "nido admission: could not enter as " (name kind) ": " what
+                                    (some->> (ex-message t) (str " — ")))
+                               {:reason :not-entered :kind kind} t))
+          container (try (*own-allocation!* owner)
+                         (catch Throwable t (throw (why "this process could not become an allocation" t))))
+          lease     (try (admit* kind (cond-> {:container container :class class :on-wait on-wait}
+                                        (pos-int? cap-bytes) (assoc :cap-bytes cap-bytes))
+                                 true)
+                         (catch InterruptedException t (throw t))
+                         (catch Throwable t (throw (why "its description could not be written or the gate's lock taken" t))))]
+      (reset! entered (:id lease))
+      :admitted)))
+
+(def ^:private verb-kind
+  "The kind a nido verb enters admission as when bb.edn declares it neither light nor of a kind of
+   its own: nobody classified it, so it is admitted [admission-at-process-entry] — requesting its
+   allocation's cap, as every kind the cost table lacks does [request-is-the-kinds-peak]."
+  :nido-verb)
+
+(defn ^{:malli/schema [:=> [:cat :string :any] [:enum :admitted :inside]]}
+  enter-verb!
+  "Enter admission as the nido verb `task` starts — what bb.edn's :enter runs for every task it
+   does not declare light — as a start of the kind it declares (`declared`), else `verb-kind`, in
+   this process's own class (`own-class`: :person at a terminal). Says on stderr, once, what it
+   waits for; a verb that cannot enter is ended with exit 75, before it does anything, naming why."
+  [task declared]
+  (let [kind (if (keyword? declared) declared verb-kind)]
+    (try
+      (enter! kind {:owner   {:kind :verb :id (str task)}
+                    :on-wait #(binding [*out* *err*]
+                                (println (str "nido admission: " task " waits to start as " (name kind) " — " %))
+                                (flush))})
+      (catch clojure.lang.ExceptionInfo e
+        (binding [*out* *err*] (println (ex-message e)) (flush))
+        (System/exit 75)))))
 
 (defn- admit*
   [kind {:keys [class on-wait nested-in nest? cpu cap-bytes container key arrival]} wait?]

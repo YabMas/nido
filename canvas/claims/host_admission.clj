@@ -33,7 +33,7 @@
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/Lease] :kind "guarantee" :source "judged"})
 
 (Claim one-decision-lock
-  "Every admission decision is made under one host-wide file lock, from the readings and the live records at that moment, by the process the start is for: a waiting process deciding for itself, or the core's dispatcher deciding, without waiting, for the Jobs it dispatches [whole-request-admission], keeping one it cannot admit Starved; no other daemon takes part. Prior art: make's jobserver, where cooperating processes share an OS object instead of a scheduler process. Kept from ws-20261127-83859e; the core's part is the factory design's (ws-20261205-0d3cbd), settled after this recut, whose core sequences the Jobs it runs."
+  "Every admission decision is made under one host-wide file lock, from the readings and the live records at that moment, by the process the start is for — the one exception a `bb nido:test` run, which hands its children a gate of their own (`NIDO_ADMISSION_ROOT`, with a declared reading) so a test's stand-in starts neither wait behind nor hold up a real one; every start outside a test run decides under the host's lock: a waiting process deciding for itself, or the core's dispatcher deciding, without waiting, for the Jobs it dispatches [whole-request-admission], keeping one it cannot admit Starved; no other daemon takes part. Prior art: make's jobserver, where cooperating processes share an OS object instead of a scheduler process. Kept from ws-20261127-83859e; the core's part is the factory design's (ws-20261205-0d3cbd), settled after this recut, whose core sequences the Jobs it runs."
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/try-admit!] :kind "guarantee" :source "judged"})
 
 (Claim admit-on-observed-headroom
@@ -62,11 +62,11 @@
 
 (Claim nested-work-runs-on-its-allocation
   "A helper process started inside an allocation (on Linux, one whose cgroup is inside an allocation's; elsewhere, one that inherits its wrapper's marker) — a bounded call, or any process of the allocation's tree that is no Job, such as a test JVM or a browser an agent starts — is never admitted again and is never placed: it runs in its allocation, on that allocation's request and under its memory cap; a Job opened from inside an allocation — a judge or a fukan check among them — is no helper: its Attempt is admitted as an allocation of its own, nested in the one it was opened from, and runs in an Enclosure of its own. Prior art: Slurm job steps running inside their allocation, and the Kubernetes pod. Deviation: helpers do not queue inside their allocation; its cap bounds them."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/needs-lease?] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/allocation] :kind "guarantee" :source "judged"})
 
 (Claim admission-at-process-entry
   "A start waits for admission only where a process begins outside any allocation, before it does anything: a launched command waits inside its own wrapper, and a nido verb not declared light, run outside any allocation, enters admission as its process starts, before its first lock; no start waits mid-verb, so nothing unwinds to wait."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/admit! admission/wrap-command] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/enter! admission/enter-verb! admission/wrap-command] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock
   "A start's wrapper makes its admission visible the moment it happens, so a deadline armed over an admitted start can count from its admission. Prior art: a batch job's time limit runs from its start, not its submission (Slurm --time)."

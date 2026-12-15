@@ -59,8 +59,9 @@
                          #'admission/*terminal?*       (constantly false)
                          #'admission/enclosing         (fn [] (when-not *elsewhere?* (real-enclosing)))
                          #'admission/poll-ms           20}
-          f)
+          (fn [] (reset! @#'admission/entered nil) (f)))
         (finally
+          (reset! @#'admission/entered nil)
           (doseq [id (keys @@#'admission/held)] (admission/release! {:id id}))
           (fs/delete-tree d))))))
 
@@ -1188,3 +1189,71 @@
       ((:hold! port) "k2" {:kind :agent-run :type :agent}))
     (is (= [:fukan :agent-run] @kinds)
         "a fukan process leases against the fukan kind's request, an agent against the agent's")))
+
+;; ---------------------------------------------------------------------------
+;; Admission at process entry
+;; ---------------------------------------------------------------------------
+
+(defn- self-container []
+  (let [pid (.pid (java.lang.ProcessHandle/current))] {:pid pid :start nil}))
+
+(deftest a-verb-enters-as-an-allocation-of-its-own-and-everything-it-starts-runs-on-it
+  ;; The process becomes its own allocation before it waits: its description names the process as
+  ;; its container, and once admitted, a start it makes — a bracket, a wrapped launch — runs on it.
+  (swap! reading assoc :available-bytes 0)
+  (with-redefs-fn {#'admission/*own-allocation!* (fn [_] (self-container))}
+    #(let [entering (future (admission/enter! :light {:owner {:kind :verb :id "nido:x"} :class :person}))]
+       (is (wait-until (fn [] (= 1 (count (:waiters (admission/status)))))) "it waits at its entry")
+       (is (= :person (:class (first (:waiters (admission/status))))))
+       (swap! reading assoc :available-bytes (* 64 GiB))
+       (is (= :admitted (deref entering 2000 ::pending)))
+       (let [[lease :as leases] (:leases (admission/status))]
+         (is (= 1 (count leases)))
+         (is (= (:pid (self-container)) (get-in lease [:container :pid])) "its container is the process itself")
+         (is (= (:id lease) (admission/allocation)) "and the process runs inside it")
+         (testing "nothing it starts waits or is admitted again"
+           (swap! reading assoc :available-bytes 0)
+           (is (= :ran (admission/admitted-start :heavy {} (constantly :ran))))
+           (is (= :ran (admission/with-admission-scope :heavy {} (constantly :ran))))
+           (is (= 1 (count (:leases (admission/status)))) "no second lease")
+           (is (= :inside (admission/enter! :heavy {:owner {:kind :verb :id "nido:y"}}))
+               "a verb that enters again finds itself inside")))
+       (testing "it holds while the process lives, and nothing releases it"
+         (is (= 1 (count (:leases (admission/status)))))))))
+
+(deftest a-verb-run-inside-an-allocation-enters-as-inside-at-once
+  (let [outer (admission/admit! :light {})]
+    (with-redefs-fn {#'admission/*inherited-lease* (constantly (:id outer))
+                     #'admission/*own-allocation!* (fn [_] (throw (ex-info "never made" {})))}
+      #(do (swap! reading assoc :available-bytes 0)
+           (is (= :inside (admission/enter! :heavy {:owner {:kind :verb :id "nido:x"}})))
+           (is (= [(:id outer)] (map :id (:leases (admission/status)))) "it took nothing")
+           (is (empty? (:waiters (admission/status))))))
+    (admission/release! outer)))
+
+(deftest a-verb-that-cannot-enter-fails-before-admitting-anything-naming-why
+  (testing "the process could not become an allocation"
+    (with-redefs-fn {#'admission/*own-allocation!* (fn [_] (throw (ex-info "the manager refused" {})))}
+      #(let [e (try (admission/enter! :light {:owner {:kind :verb :id "nido:x"}}) nil
+                    (catch clojure.lang.ExceptionInfo e e))]
+         (is (some? e))
+         (is (str/includes? (ex-message e) "could not become an allocation"))
+         (is (str/includes? (ex-message e) "the manager refused"))
+         (is (= :not-entered (:reason (ex-data e)))))))
+  (testing "its description could not be written"
+    (with-redefs-fn {#'admission/*own-allocation!* (fn [_] (self-container))
+                     #'admission/write-record!      (fn [_] (throw (java.io.IOException. "read-only")))}
+      #(let [e (try (admission/enter! :light {:owner {:kind :verb :id "nido:x"}}) nil
+                    (catch clojure.lang.ExceptionInfo e e))]
+         (is (str/includes? (ex-message e) "description could not be written"))
+         (is (= :not-entered (:reason (ex-data e)))))))
+  (is (empty? (:leases (admission/status))) "nothing admitted")
+  (is (empty? (:waiters (admission/status))) "nothing left waiting")
+  (is (nil? (admission/allocation))))
+
+(deftest a-light-process-holding-a-lease-on-a-thread-is-inside-no-allocation
+  ;; A service admits each start it makes on its own: a lease one of its threads holds puts the
+  ;; process inside nothing, so its next start is admitted as one of its own.
+  (let [l (admission/admit! :light {})]
+    (is (nil? (admission/allocation)))
+    (admission/release! l)))
