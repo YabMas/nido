@@ -150,7 +150,32 @@
         prompt (ev/judge-prompt rd routed open)]
     (is (= {"design:board-lists" ["Skips archived runs."]} open))
     (is (re-find #"raised against it: Skips archived runs\." prompt))
-    (is (not (re-find #"raised against it" (ev/judge-prompt rd routed))) "nothing open, nothing shown")))
+    (is (not (re-find #"raised against it" (ev/judge-prompt rd routed))) "nothing open, nothing shown")
+    (testing "what was raised counts only while it shows the claim, as it now reads, false — not merely
+              while it is true, or a reworded claim fails on every run"
+      (let [rule (str/replace prompt #"\s+" " ")]
+        (is (re-find #"holds only if nothing raised still shows the claim, as it now reads, false of the code as it is now" rule))
+        (is (re-find #"A point that is true but agrees with the claim's current wording, or that was raised against an earlier wording the claim no longer makes, does not count against it\." rule))
+        (is (not (re-find #"is not true of the code" rule)))))))
+
+(deftest a-hold-clears-what-an-earlier-judge-raised-from-its-own-failure
+  (let [routed {:judge-truth ["design:board-lists"] :judge-form [] :judge-just []}
+        failed (ev/records (reading claim) routed
+                           [{:id "design:board-lists" :aspect "truth" :verdict "fails" :reason "QA comes from the binding."}]
+                           (java.util.Date. 1000) "judge")
+        rb     (some #(when (:aim %) %) failed)
+        ;; the next reading: the claim reworded, the judge's own rebuttal open against it
+        rd     (-> (reading (assoc claim :why [{:because :rebutted :by [(:id rb)]}]))
+                   (assoc-in [:digests (:id rb)] "d7"))
+        open   (#'ev/open-findings rd routed failed)
+        held   (ev/records rd routed [{:id "design:board-lists" :aspect "truth" :verdict "holds"
+                                       :reason "The raised point agrees with the claim's current wording."}]
+                           (java.util.Date. 2000) "judge")]
+    (is (= {"design:board-lists" ["QA comes from the binding."]} open)
+        "the earlier judge's reason is shown as raised against the claim")
+    (is (some #(and (= (:id rb) (:subject %)) (= :fails (:verdict %)) (= [[(:id rb) "d7"]] (:trace %))) held)
+        "holding the claim fails the earlier judge's rebuttal, so it rides forward no further")
+    (is (not-any? :aim held) "a hold raises nothing new")))
 
 (deftest a-judgement-is-traced-at-what-it-read-and-a-confirmation-clears-what-was-raised
   (let [rd     (reading (assoc claim :why [{:because :no-valid-evidence} {:because :rebutted :by ["rb-1"]}])

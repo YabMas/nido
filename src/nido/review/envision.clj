@@ -739,7 +739,10 @@
 (defn ^{:malli/schema [:=> [:cat :map :map [:? [:map-of :string [:vector :string]]]] :string]}
   judge-prompt
   "What the judge is asked about the items `routed` names, at `reading` — and, for a claim a
-   finding stands open against, what the finding says (`open`, `{claim-id [text …]}`)."
+   finding stands open against, what the finding says (`open`, `{claim-id [text …]}`). A finding
+   counts against a claim only while it shows the claim, as it now reads, false: one raised
+   against an earlier wording, an earlier judge's own reason among them, may be true of the code
+   and still agree with the claim, and counting it would fail the claim on every run."
   ([reading routed] (judge-prompt reading routed {}))
   ([reading routed open]
   (let [n    (by-node reading)
@@ -782,8 +785,10 @@
                                   (str/join "; " (for [p premises] (str "`" p "` " (str/trim (doc p))))))))
             "\n\n"))
      (when (seq open)
-       (str "A claim something was raised against holds only if what was raised is not true of the\n"
-            "code as it is now; say which in your reason.\n"))
+       (str "A claim something was raised against holds only if nothing raised still shows the claim,\n"
+            "as it now reads, false of the code as it is now. A point that is true but agrees with the\n"
+            "claim's current wording, or that was raised against an earlier wording the claim no longer\n"
+            "makes, does not count against it. Say which in your reason.\n"))
      "Answer every item listed, once per aspect asked, with the item's id exactly as given.\n"))))
 
 (defn- now [] (java.util.Date.))
