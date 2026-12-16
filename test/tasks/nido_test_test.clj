@@ -274,9 +274,32 @@
     (spit f (str/join "\n" (map pr-str [[:start "a-test"] [:fail "a-test" "t1"] [:fail "a-test" nil] [:end "a-test"]
                                         [:start "b-test"] [:end "b-test"]
                                         [:start "c-test"]])))
-    (is (= [{:ns "a-test" :test "t1"} {:ns "a-test" :test nil} {:ns "c-test" :test nil}]
+    (is (= {:reported [{:ns "a-test" :test "t1"} {:ns "a-test" :test nil}]
+            :unended  [{:ns "c-test" :test nil}]}
            (#'nido-test/shard-failing f)))
-    (is (= [] (#'nido-test/shard-failing (str f ".absent"))))))
+    (is (= {:reported [] :unended []} (#'nido-test/shard-failing (str f ".absent"))))))
+
+(deftest a-shard-that-died-in-a-namespace-reported-no-failure
+  (let [f (str (fs/create-temp-file {:prefix "failures" :suffix ".edn"}))]
+    (spit f (pr-str [:start "c-test"]))
+    (let [r (#'nido-test/suite-report 1 [{:label "bb shard 1/1" :exit 1 :failures-file f}])]
+      (is (= [{:ns "c-test" :test nil}] (:failing r)) "the namespace it died in fails whole")
+      (is (= [true] (mapv :unnamed-failure (:children r)))
+          "yet the shard reported no failing test, so it is marked an unnamed failure"))))
+
+(deftest a-report-is-written-however-the-run-ends
+  (let [dir (str (fs/create-temp-dir))
+        f   #(str (fs/path dir (str % ".edn")))]
+    (try
+      (is (= 2 (#'nido-test/reporting {:report (f "refused")} (fn [_] 2))))
+      (is (= {:exit 2 :children [] :failing []} (read-string (slurp (f "refused")))) "a refusal writes one")
+      (is (thrown? Exception (#'nido-test/reporting {:report (f "threw")} (fn [_] (throw (ex-info "boom" {}))))))
+      (is (= {:exit 2 :children [] :failing []} (read-string (slurp (f "threw")))) "a throw writes one")
+      (let [r {:exit 1 :children [{:child "x" :exit 1 :unnamed-failure false}] :failing [{:ns "a" :test "t"}]}]
+        (is (= 1 (#'nido-test/reporting {:report (f "ran")} (fn [a] (reset! a r) 1))))
+        (is (= r (read-string (slurp (f "ran")))) "a run that set its report writes that"))
+      (is (= 0 (#'nido-test/reporting {} (fn [_] 0))) "no :report, nothing written")
+      (finally (fs/delete-tree dir)))))
 
 (deftest the-jvm-suite-names-its-failures-from-its-output
   (is (= [{:ns "x.y-test" :test "t2"} {:ns "z-test" :test "t9"}]

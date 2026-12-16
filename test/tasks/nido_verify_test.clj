@@ -1,5 +1,7 @@
 (ns tasks.nido-verify-test
   (:require [clojure.test :refer [deftest is testing]]
+            [nido.boot.jobs]
+            [nido.platform.verdict]
             [tasks.nido-verify]))
 
 (def ^:private judge #'tasks.nido-verify/judge)
@@ -46,3 +48,31 @@
       (is (= {:first-failing "c1"} (bisect ["c1"] t (fn [& _] (throw (ex-info "not run" {})))))))
     (testing "a bisection run that did not run to an exit says why"
       (is (:unbisected (bisect range t (fn [_ _] {:failed "did not run to an exit"})))))))
+
+(deftest a-red-verdict-says-when-its-suite-named-no-failure
+  (let [why #'tasks.nido-verify/red-why]
+    (is (re-find #"exited 1 naming no failing test.*bb shard 1/1"
+                 (why {:exit 1 :design 0
+                       :report {:exit 1 :failing []
+                                :children [{:child "bb shard 1/1" :exit 1 :unnamed-failure true}]}})))
+    (is (re-find #"wrote no report" (why {:exit 1 :design 0 :report nil})))
+    (is (nil? (why {:exit 1 :design 0 :report {:exit 1 :failing [{:ns "a" :test "t"}]
+                                               :children [{:child "x" :exit 1 :unnamed-failure false}]}}))
+        "failing tests named, nothing more to say")))
+
+(deftest a-job-ended-without-an-exit-is-no-exit
+  (with-redefs [nido.boot.jobs/command-runner (fn [_] (fn [_ _] {:exit -1 :err "its Job ended cancelled"}))]
+    (is (nil? (#'tasks.nido-verify/run-job! :test-suite "/tmp" {} ["bb"])))))
+
+(deftest the-green-base-is-read-over-every-ancestor
+  (let [revsets (atom [])]
+    (with-redefs [tasks.nido-verify/jj-out (fn [_ & args] (swap! revsets conj (nth args 3)) "b\nc\n")
+                  nido.platform.verdict/verdict-of (fn [c] (when (= "c" c) {:verdict :green}))]
+      (is (= "c" (#'tasks.nido-verify/green-base "/co" "a")))
+      (is (= ["::a ~ a"] @revsets)))))
+
+(deftest a-workspace-is-forgotten-when-the-process-is-ended
+  (let [ran (atom 0)
+        f   (#'tasks.nido-verify/on-shutdown! #(swap! ran inc))]
+    (f) (f)
+    (is (= 1 @ran) "run once, and its hook unregistered")))

@@ -611,8 +611,9 @@
 
 (defn- shard-failing
   "The tests a bb shard reported failing or erroring, read from the lines it wrote to
-   `failures-file` (`failures-out-env`): each `[:fail ns test]`, and a namespace it started and
-   never ended — it did not load, or the shard died in it — as failing whole (test nil)."
+   `failures-file` (`failures-out-env`): {:reported, each `[:fail ns test]`, :unended, a namespace
+   it started and never ended — it did not load, or the shard died in it — as failing whole (test
+   nil)}. An unended namespace is a failure the shard did not report, so it names no failure."
   [failures-file]
   (let [forms   (if (and failures-file (fs/exists? failures-file))
                   (keep #(try (edn/read-string %) (catch Exception _ nil))
@@ -620,8 +621,8 @@
                   [])
         ended   (set (keep (fn [[k n]] (when (= :end k) n)) forms))
         started (distinct (keep (fn [[k n]] (when (= :start k) n)) forms))]
-    (into (vec (keep (fn [[k n test]] (when (= :fail k) {:ns n :test test})) forms))
-          (for [n started :when (not (ended n))] {:ns n :test nil}))))
+    {:reported (vec (keep (fn [[k n test]] (when (= :fail k) {:ns n :test test})) forms))
+     :unended  (vec (for [n started :when (not (ended n))] {:ns n :test nil}))}))
 
 (defn- output-failing
   "The tests clojure.test's output `text` reports failing or erroring: each `FAIL in (…)` and
@@ -642,17 +643,21 @@
 (defn- suite-report
   "The SuiteReport of a run whose children are `outputs` and whose exit code is `exit`: each child's
    exit, and every test any child reported failing or erroring, by namespace and deftest — a bb
-   shard's from the lines it wrote as it ran, the JVM suite's from its output — with each child that
-   exited non-zero while naming none marked an unnamed failure."
+   shard's from the lines it wrote as it ran, with each namespace it started and never ended as
+   failing whole, the JVM suite's from its output — with each child that exited non-zero while
+   reporting no failing or erroring test marked an unnamed failure, a namespace it never ended
+   being none it reported."
   [exit outputs]
   (let [per (mapv (fn [{:keys [label exit failures-file text]}]
-                    {:child label :exit exit
-                     :failing (if failures-file (shard-failing failures-file) (output-failing text))})
+                    (let [{:keys [reported unended]} (if failures-file
+                                                       (shard-failing failures-file)
+                                                       {:reported (output-failing text) :unended []})]
+                      {:child label :exit exit :reported reported :failing (into reported unended)}))
                   outputs)]
     {:exit     exit
-     :children (mapv (fn [{:keys [child exit failing]}]
+     :children (mapv (fn [{:keys [child exit reported]}]
                        {:child child :exit exit
-                        :unnamed-failure (boolean (and (not= 0 exit) (empty? failing)))})
+                        :unnamed-failure (boolean (and (not= 0 exit) (empty? reported)))})
                      per)
      :failing  (vec (distinct (mapcat :failing per)))}))
 
@@ -802,11 +807,10 @@
    SIGTERM — ends the process without unwinding this thread, so the release is also the shutdown
    hook's: whichever of the two comes first ends the children, removes their machine directories,
    homes and temp dirs, and releases their bands, and the other does nothing again. A launch that
-   failed part-way is released the same way, over what it had made. With :report <file>, a run
-   that started its children also writes there its SuiteReport (`suite-report`), whole, before it
-   answers."
-  [opts n]
-  (let [h (holdings)]
+   failed part-way is released the same way, over what it had made. A run whose children all
+   exited sets `report` to its SuiteReport (`suite-report`)."
+  [opts n report]
+  (let [h (assoc (holdings) :report report)]
     (let [n (sweep-orphans!)]
       (when (pos? n)
         (binding [*out* *err*]
@@ -818,14 +822,37 @@
                                  (when (release! h)
                                    (binding [*out* *err*]
                                      (println "\nbb nido:test interrupted: its children were ended and their homes removed"))))))
-    (let [exit (try (run-in-children! h opts n)
-                    (finally (release! h)))]
-      ;; :report <file>: the SuiteReport of a run that started its children — one refused before
-      ;; any started writes none, so a reader never takes a refusal for a run
-      (when-let [f (some-> (:report opts) str not-empty)]
-        (when-let [r (or @(:report h) (when (zero? exit) {:exit 0 :children [] :failing []}))]
-          (write-report! f r)))
-      exit)))
+    (try (run-in-children! h opts n)
+         (finally (release! h)))))
+
+(defn- reporting
+  "Call `(f report)` — a run of nido's own suite, which sets the atom `report` to its SuiteReport
+   once its children have all exited — and answer its exit code, writing a SuiteReport to
+   `opts`'s :report file, when it names one, before the run ends however it ends: the run's own
+   when it set one, else one naming no child and no failure under the run's exit — 2 for a run
+   that refused, threw or was ended by an interrupt (whose shutdown hook writes it). Written once."
+  [opts f]
+  (let [file (some-> (:report opts) str not-empty)]
+    (if-not file
+      (f (atom nil))
+      (let [report  (atom nil)
+            lock    (Object.)
+            written (atom false)
+            write!  (fn [exit]
+                      (locking lock
+                        (when (compare-and-set! written false true)
+                          (try (write-report! file (or @report {:exit exit :children [] :failing []}))
+                               (catch Exception e
+                                 (binding [*out* *err*]
+                                   (println (str "bb nido:test: its report could not be written to " file ": "
+                                                 (or (ex-message e) (str (class e)))))))))))
+            hook    (Thread. ^Runnable #(write! 2))]
+        (.addShutdownHook (Runtime/getRuntime) hook)
+        (let [exit (try (f report)
+                        (catch Throwable t (write! 2) (throw t)))]
+          (write! (if (int? exit) exit 2))
+          (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _ nil))
+          exit)))))
 
 ;; ── Which suite, and the slot ───────────────────────────────────────────────
 
@@ -963,12 +990,14 @@
   "nido's own suite of the loaded tree: narrowed by :only/:namespaces and run without the slot, or
    full and run holding it. Answers the exit code."
   [opts full?]
-  (if-let [n (shard-count opts full?)]
-    (if full?
-      (holding (who (core/nido-source-dir) "bb nido:test (nido's own suite)")
-               (fn [_] (run-children! opts n)))
-      (run-children! opts n))
-    (refuse (str ":shards is a positive integer, not " (pr-str (:shards opts))))))
+  (reporting opts
+             (fn [report]
+               (if-let [n (shard-count opts full?)]
+                 (if full?
+                   (holding (who (core/nido-source-dir) "bb nido:test (nido's own suite)")
+                            (fn [_] (run-children! opts n report)))
+                   (run-children! opts n report))
+                 (refuse (str ":shards is a positive integer, not " (pr-str (:shards opts))))))))
 
 (defn- run-argv
   "Run `argv` in `dir` holding the slot, with the hold — and the clutch this process acts for —

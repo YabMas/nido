@@ -389,6 +389,15 @@
     (is (nil? upgraded-in))
     (is (= before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")) "nothing rebased")))
 
+(deftest an-update-refuses-an-own-change-a-later-own-commit-undoes
+  (let [{:keys [co]} (update-repo! {"src/x.clj" "(ns x)"})
+        _ (babashka.fs/delete (babashka.fs/path co "src/x.clj"))
+        _ (sh! co "jj" "commit" "-m" "undo")
+        {:keys [out code upgraded-in]} (run-update co 0)]
+    (is (= 1 code))
+    (is (str/includes? out "touch what a release copies: src/x.clj") out)
+    (is (nil? upgraded-in))))
+
 (deftest an-update-refuses-own-changes-to-a-library-a-release-copies
   (let [{:keys [co]} (update-repo! {"libraries/dock/src/d.clj" "(ns d)"})
         {:keys [out code upgraded-in]} (run-update co 0)]
@@ -717,3 +726,30 @@
       (is (= "release/2026-12-16-1" (base-tag co first-c)) "by date, then n, among the tags on the base")
       (is (nil? (base-tag co "0000000000000000000000000000000000000001")) "no tag names it")
       (is (nil? (base-tag co nil))))))
+
+(deftest status-prints-the-tag-of-the-running-release-not-currents
+  (let [root (str (babashka.fs/create-temp-dir {:prefix "status"}))
+        ps   (release/paths root)
+        rel  (fn [rev tag]
+               (let [d (babashka.fs/path (:releases ps) rev)]
+                 (babashka.fs/create-dirs d)
+                 (when tag (spit (str (babashka.fs/path d ".nido-release-tag")) (str tag "\n")))
+                 (str d)))
+        print-status #(with-redefs [release/paths (constantly ps)
+                                    release/serving? (constantly true)
+                                    nido-core/read-model-answers? (constantly true)
+                                    supervisor/with-service (fn [& _] :ok)
+                                    nido.platform.process/unit-cgroup (constantly nil)]
+                        (with-out-str (nido-core/status)))]
+    (try
+      (rel "running" "release/2026-12-16-1")
+      (let [cur (rel "newer" "release/2026-12-16-2")]
+        (babashka.fs/create-sym-link (:current ps) cur))
+      (spit (:release-file ps) (pr-str {:rev "running" :pid 1}))
+      (is (re-find #"tag:\s+release/2026-12-16-1" (print-status)) "the running release's tag, not current's")
+      (rel "plain" nil)
+      (spit (:release-file ps) (pr-str {:rev "plain" :pid 1}))
+      (is (re-find #"tag:\s+none" (print-status)))
+      (babashka.fs/delete (:release-file ps))
+      (is (re-find #"tag:\s+unknown" (print-status)))
+      (finally (babashka.fs/delete-tree root)))))

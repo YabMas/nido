@@ -83,19 +83,43 @@
     (catch Exception e {:failed (str "the workspace could not be made: " (or (ex-message e) (str (class e))))})))
 
 (defn- forget!
-  "Forget workspace `ws` and remove its directory, however its run ended. Best-effort."
+  "Forget workspace `ws` and remove its directory, however its run ended: each step is tried even
+   when the other failed, and a step that failed is said on stderr, never passed over silently."
   [checkout {:keys [name dir]}]
-  (when name (try (jj/jj! checkout "--ignore-working-copy" "workspace" "forget" name) (catch Exception _ nil)))
-  (when dir (try (fs/delete-tree (fs/parent dir)) (catch Exception _ nil))))
+  (when name
+    (let [r (try (jj/jj! checkout "--ignore-working-copy" "workspace" "forget" name)
+                 (catch Exception e {:exit -1 :err (or (ex-message e) (str (class e)))}))]
+      (when-not (zero? (:exit r))
+        (binding [*out* *err*] (say "could not forget workspace " name ": " (:err r))))))
+  (when dir
+    (try (fs/delete-tree (fs/parent dir))
+         (catch Exception e
+           (binding [*out* *err*] (say "could not remove " (fs/parent dir) ": " (or (ex-message e) (str (class e)))))))))
+
+(defn- on-shutdown!
+  "Run `f` once: from the shutdown hook this registers, when the process ends before the returned
+   function is called (an interrupt — SIGINT, SIGTERM — ends it without unwinding this thread), or
+   from the returned function, which also unregisters the hook. Whichever comes first runs `f`; the
+   other does nothing."
+  [f]
+  (let [done (atom false)
+        once (fn [] (when (compare-and-set! done false true) (f)))
+        hook (Thread. ^Runnable once)]
+    (.addShutdownHook (Runtime/getRuntime) hook)
+    (fn []
+      (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _ nil))
+      (once))))
 
 (defn- in-workspace
-  "Call `(f dir)` in a workspace of its own at `c`, forgotten afterwards; {:failed why} when none
-   could be made."
+  "Call `(f dir)` in a workspace of its own at `c`, forgotten afterwards — when `f` returns or
+   throws, and, through a shutdown hook, when the process is ended while `f` runs; {:failed why}
+   when none could be made."
   [checkout c f]
   (let [ws (workspace! checkout c)]
     (if (:failed ws)
       ws
-      (try (f (:dir ws)) (finally (forget! checkout ws))))))
+      (let [cleanup! (on-shutdown! #(forget! checkout ws))]
+        (try (f (:dir ws)) (finally (cleanup!)))))))
 
 ;; ── its children ────────────────────────────────────────────────────────────
 
@@ -105,9 +129,13 @@
   [type dir env argv]
   (let [r ((jobs/command-runner type) (vec argv) {:dir (str dir) :env env :echo? true :timeout-ms budget-ms})]
     (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
-    (cond (:exit r)      (:exit r)
-          (:timed-out r) (do (say (first argv) " ran out of its budget") nil)
-          :else          (do (say (:message r)) nil))))
+    (cond
+      ;; a process's exit is never negative: command-runner answers -1 for a Job that ended
+      ;; without one (cancelled, killed with its Enclosure), which is no exit at all
+      (and (int? (:exit r)) (not (neg? (:exit r)))) (:exit r)
+      (:exit r)      (do (say (first argv) " did not run to an exit: " (or (not-empty (str/trim (str (:err r)))) "its Job ended without one")) nil)
+      (:timed-out r) (do (say (first argv) " ran out of its budget") nil)
+      :else          (do (say (:message r)) nil))))
 
 (defn- read-report [f]
   (when (fs/exists? f) (try (edn/read-string (slurp f)) (catch Exception _ nil))))
@@ -156,10 +184,11 @@
     :else {:verdict :green}))
 
 (defn- green-base
-  "The newest ancestor of `c` holding a green verdict, read in `checkout`, or nil when none does."
+  "The newest ancestor of `c` holding a green verdict, read in `checkout`, or nil when none does:
+   every ancestor, through any parent of a merge, newest first as jj orders them."
   [checkout c]
   (some #(when (= :green (:verdict (verdict/verdict-of %))) %)
-        (lines (jj-out checkout "log" "--no-graph" "-r" (str "first_ancestors(" c ") ~ " c) "-T" "commit_id ++ \"\\n\""))))
+        (lines (jj-out checkout "log" "--no-graph" "-r" (str "::" c " ~ " c) "-T" "commit_id ++ \"\\n\""))))
 
 (defn- fails?
   "Whether SuiteReport `report` says test `t` ({:ns :test}) fails: the test named failing, or its
@@ -211,6 +240,33 @@
                                     (catch Exception e {:unbisected (str "the bisection failed: " (or (ex-message e) (str (class e))))}))))
               failing)))))
 
+(defn- red-why
+  "Why a red verdict is red, where its failing tests do not say it: a suite that exited non-zero
+   with a report naming no failing test — and which of its children exited so, or that it wrote
+   no report — or a design check that found a violation, or could not decide beside a failing
+   suite. Nil when the report names the failures and nothing else needs saying."
+  [{:keys [exit report design]}]
+  (let [unnamed (seq (keep #(when (:unnamed-failure %) (str (:child %) " (exit " (:exit %) ")"))
+                           (:children report)))
+        parts   (cond-> []
+                  (and (int? exit) (not (zero? exit)) (empty? (:failing report)))
+                  (conj (str "the suite exited " exit " naming no failing test"
+                             (cond (nil? report) " — it wrote no report"
+                                   unnamed       (str " — non-zero with no failure named: " (str/join ", " unnamed))
+                                   :else         "")))
+
+                  (and (int? exit) (not (zero? exit)) (seq (:failing report)) unnamed)
+                  (conj (str "children exited non-zero naming no failing test: " (str/join ", " unnamed)))
+
+                  (= 1 design)
+                  (conj "the design check found a violation (exit 1)")
+
+                  (not (#{0 1} design))
+                  (conj (if (nil? design)
+                          "the design check did not run to an exit"
+                          (str "the design check could not decide (exit " design ")"))))]
+    (when (seq parts) (str/join "; " parts))))
+
 (defn- print-verdict [{:keys [commit verdict failing why green-base]}]
   (println (str "verify · " (short-id commit) " is " (str/upper-case (name verdict))
                 (when why (str " — " why))))
@@ -237,6 +293,7 @@
         failing (if red?
                   (vec (distinct (map #(select-keys % [:ns :test]) (:failing (:report ran)))))
                   [])
+        why     (or (:why j) (when red? (red-why ran)))
         base    (when red? (green-base checkout commit))
         failing (if (seq failing) (bisect-all checkout commit base failing hold-env) failing)]
     (cond-> {:commit commit :at (System/currentTimeMillis)
@@ -245,7 +302,7 @@
              :design {:exit (:design ran)}
              :failing failing
              :green-base base}
-      (:why j) (assoc :why (:why j)))))
+      why (assoc :why why))))
 
 (defn- verify*
   "The verification of `rev` (main@origin when nil): its exit code."
@@ -259,22 +316,35 @@
           (let [{:keys [commit refused]} (resolve-main-commit dir rev)]
             (if refused
               (do (say "REFUSED — " refused) 2)
-              (test-slot/with-slot
-                {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree dir
-                 :command (str "bb nido:verify " (short-id commit))}
-                {}
-                (fn [hold]
-                  (say "verifying " commit " · holding the test slot")
-                  (let [v (try (verdict-of-run dir commit (test-slot/hold-env hold))
-                               (catch Exception e
-                                 ;; a resolved commit is recorded once whatever happens after
-                                 {:commit commit :at (System/currentTimeMillis) :verdict :undecided
-                                  :suite {:exit nil :wall-ms nil} :design {:exit nil} :failing []
-                                  :green-base nil
-                                  :why (str "the verification failed: " (or (ex-message e) (str (class e))))}))]
-                    (verdict/record! v)
-                    (print-verdict v)
-                    (case (:verdict v) :green 0 :red 1 2)))))))))))
+              (let [undecided (fn [why]
+                                {:commit commit :at (System/currentTimeMillis) :verdict :undecided
+                                 :suite {:exit nil :wall-ms nil} :design {:exit nil} :failing []
+                                 :green-base nil :why why})
+                    lock      (Object.)
+                    kept      (atom nil)
+                    ;; a resolved commit is recorded once whatever happens after: the first verdict
+                    ;; handed here is recorded, and every later one answers it instead
+                    record!   (fn [v] (locking lock (or @kept (do (verdict/record! v) (reset! kept v)))))
+                    disarm!   (on-shutdown!
+                               #(when-not @kept
+                                  (try (record! (undecided "the verification was ended before it recorded a verdict"))
+                                       (catch Throwable _ nil))))
+                    failed    #(str % (or (ex-message %2) (str (class %2))))
+                    v (try
+                        (test-slot/with-slot
+                          {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree dir
+                           :command (str "bb nido:verify " (short-id commit))}
+                          {}
+                          (fn [hold]
+                            (say "verifying " commit " · holding the test slot")
+                            ;; recorded under the hold, so the slot is held until it is recorded
+                            (record! (try (verdict-of-run dir commit (test-slot/hold-env hold))
+                                          (catch Exception e (undecided (failed "the verification failed: " e)))))))
+                        (catch Exception e
+                          (record! (undecided (failed "the test slot could not be held: " e)))))]
+                (disarm!)
+                (print-verdict v)
+                (case (:verdict v) :green 0 :red 1 2)))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   verify

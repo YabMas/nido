@@ -24,7 +24,7 @@
     (with-redefs [tasks.nido-test/session-here     (constantly session)
                   tasks.nido-test/unbuildable      (constantly why)
                   tasks.nido-test/run-argv         (fn [_ argv] (test-slot/with-slot {} {} (fn [_] (swap! seen assoc :argv argv) 0)))
-                  tasks.nido-test/run-children!    (fn [opts n] (swap! seen assoc :suite opts :shards n) 0)
+                  tasks.nido-test/run-children!    (fn [opts n _report] (swap! seen assoc :suite opts :shards n) 0)
                   project/test-command             (fn [_] test-command)
                   test-slot/with-slot              (fn [_ _ f] (swap! seen update :held inc)
                                                      (f {:id "h-1" :pid 1 :arrival 1 :workstream nil

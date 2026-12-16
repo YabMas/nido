@@ -588,12 +588,17 @@
 (defn- update-step [& xs] (line! (apply str "update · " xs)))
 
 (defn- own-copied-changes
-  "The paths the checkout's own commits above main@origin change that a release copies."
+  "The paths a release copies that any of the checkout's own commits above main@origin changes —
+   each commit read on its own, so a change a later commit undoes is still one of them."
   [dir]
-  (let [{:keys [exit out err]} (jj/jj! dir "diff" "--name-only" "--from" "heads(::@ & ::main@origin)" "--to" "@")]
-    (when-not (zero? exit) (throw (ex-info (str "its own changes could not be read: " err) {})))
+  (let [read!   (fn [& args]
+                  (let [{:keys [exit out err]} (apply jj/jj! dir args)]
+                    (when-not (zero? exit) (throw (ex-info (str "its own changes could not be read: " err) {})))
+                    (remove str/blank? (str/split-lines (str out)))))
+        commits (read! "log" "--no-graph" "-r" "::@ ~ ::main@origin" "-T" "commit_id ++ \"\\n\"")
+        paths   (distinct (mapcat #(read! "--ignore-working-copy" "diff" "--name-only" "-r" %) commits))]
     (filterv (fn [path] (some #(if (str/ends-with? % "/") (str/starts-with? path %) (= path %)) copied-parts))
-             (remove str/blank? (str/split-lines (str out))))))
+             paths)))
 
 (defn- update*
   "The update's steps, under the upgrade lock: answers the exit code. No step's throw escapes it:
@@ -735,9 +740,15 @@
   (let [ps (release/paths)
         rel (try (edn/read-string (slurp (:release-file ps))) (catch Exception _ nil))]
     (let [cur (release/current-release ps)]
-      (println "current: " (or (some-> cur fs/file-name) "none"))
-      (println "tag:     " (or (some-> cur str release/release-tag) "none — the release records no release tag")))
+      (println "current: " (or (some-> cur fs/file-name) "none")))
     (println "running: " (or (:rev rel) "unknown") (when-let [pid (:pid rel)] (str "(pid " pid ")")))
+    ;; the tag the RUNNING release records — the one release.edn names — not current's, which an
+    ;; upgrade in flight or one that could not be restored may have moved past it
+    (println "tag:     " (let [dir (some->> (:rev rel) str not-empty (fs/path (:releases ps)) str)]
+                           (cond
+                             (nil? dir)            "unknown — no running release is recorded"
+                             (not (fs/exists? dir)) (str "unknown — the running release " (:rev rel) " is not installed")
+                             :else (or (release/release-tag dir) "none — the release records no release tag"))))
     (println "serving: " (if (release/serving? ps 2000) "yes" "NO"))
     (println "reads:   " (if (read-model-answers?) "yes" "NO"))
     (println "service: " (pr-str (service! supervisor/status)))
