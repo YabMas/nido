@@ -166,6 +166,7 @@
                 :requests (:requests e) :timeouts (:timeouts e) :at (:at e)}]])
       :job-admitted  [[:job-step {:job (:job e) :op :admitted :at (:at e)}]]
       :job-starved   [[:job-step {:job (:job e) :op :starved :at (:at e)}]]
+      :job-unadmitted [[:job-step {:job (:job e) :op :unadmitted :at (:at e)}]]
       :job-asked     [[:job-step {:job (:job e) :op :asked :at (:at e) :call (:call e)}]]
       :job-resumed   [[:job-step {:job (:job e) :op :resumed :at (:at e)}]]
       :job-expired   [[:job-step {:job (:job e) :op :expired :at (:at e) :clock (:clock e)}]]

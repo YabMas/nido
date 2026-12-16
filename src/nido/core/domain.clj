@@ -375,6 +375,11 @@
     (cond-> {:job (:id t) :attempt (:attempt t) :reason (get-in t [:stuck :reason])}
       (:unit t) (assoc :unit (:unit t)))))
 
+(defn- starved?
+  "Whether job `t` waits Starved at the machine's gate: nothing of it runs until it is admitted."
+  [t]
+  (= :starved (get-in t [:machine :state])))
+
 (defn ^{:malli/schema [:=> [:cat :map] [:maybe :map]]} activity
   "What the core is doing on a workstream whose state is `state`, as a surface reads it, or nil
    when it does nothing and is owed nothing: {:kind k}, with the :job and :unit it concerns when
@@ -387,6 +392,9 @@
                 cancelled — and its process lives on regardless (`stuck?`): nothing it does is
                 read until it exits, so it is neither working nor deciding
      :working   a unit's job runs, or resumes with its call answered
+     :waiting-memory a job waits Starved at the machine's gate — never yet admitted, or its admission
+                given back (`:unadmit-job`) — so nothing of it runs, and it is neither working
+                nor deciding [waiting-spends-no-wall-clock-turn]
      :deciding  the conductor runs or resumes, a unit's job waits on the conductor's answer to
                 its call, or the conductor is owed a wake: its inbox holds items
      :starting  an open unit's session is being brought up, or its first job is owed
@@ -417,13 +425,17 @@
         stuck
         stuck
 
-        (job #(and (:unit %) (#{:running :resolved} (:status %))))
-        (let [t (job #(and (:unit %) (#{:running :resolved} (:status %))))]
+        (job #(and (:unit %) (#{:running :resolved} (:status %)) (not (starved? %))))
+        (let [t (job #(and (:unit %) (#{:running :resolved} (:status %)) (not (starved? %))))]
           (of :working t))
 
-        (job #(and (conductor-job? %) (#{:running :resolved} (:status %))))
-        (let [t (job #(and (conductor-job? %) (#{:running :resolved} (:status %))))]
+        (job #(and (conductor-job? %) (#{:running :resolved} (:status %)) (not (starved? %))))
+        (let [t (job #(and (conductor-job? %) (#{:running :resolved} (:status %)) (not (starved? %))))]
           (of :deciding t))
+
+        (job #(and (or (:unit %) (conductor-job? %)) (#{:running :resolved} (:status %)) (starved? %)))
+        (of :waiting-memory (job #(and (or (:unit %) (conductor-job? %)) (#{:running :resolved} (:status %))
+                                (starved? %))))
 
         (job #(and (:unit %) (= :asked (:status %))))
         (of :deciding (job #(and (:unit %) (= :asked (:status %)))))
@@ -911,6 +923,16 @@
 
 (defmethod evolve :job-starved [state {:keys [job at]}]
   (cond-> (move-in state job {:event :starved :at at})
+    (and at (nil? (get-in state [:jobs job :starved-since])))
+    (assoc-in [:jobs job :starved-since] at)))
+
+(defmethod evolve :job-unadmitted [state {:keys [job at]}]
+  ;; The machine's gate no longer covered its admission before its Attempt's record committed (a
+  ;; core that started again found its lease gone, and the gate could not admit it at once): that
+  ;; Attempt, never begun, is withdrawn, and the Job is Starved again — its admission closed, so
+  ;; its budget does not run while it waits [waiting-spends-no-wall-clock-turn] — for the
+  ;; dispatcher to ask the gate for it again in the gate's order [order-is-class-then-arrival].
+  (cond-> (move-in state job {:event :unadmitted :at at})
     (and at (nil? (get-in state [:jobs job :starved-since])))
     (assoc-in [:jobs job :starved-since] at)))
 
@@ -2193,6 +2215,21 @@
           (= :starved (get-in t [:machine :state])) (refuse :job-already-starved :job job)
           :else (accept {:event :job-starved :job job :at now}))))
 
+(defmethod decide :unadmit-job [state {:keys [job now]}]
+  ;; Only an admission whose Attempt has no record: once its record is committed a process of it
+  ;; may have started, and its lease is the kernel's to hold [held-is-read-off-the-kernel].
+  (let [t (get-in state [:jobs job])]
+    (cond
+      (nil? t)                                    (refuse :no-such-job :job job)
+      (nil? now)                                  (refuse :unadmission-needs-a-clock)
+      (nil? (:machine t))                         (refuse :job-not-admissible :job job)
+      (not= :running (:status t))                 (refuse :job-not-running :job job :status (:status t))
+      (not= :running (get-in t [:machine :state])) (refuse :job-not-admitted :job job
+                                                          :state (get-in t [:machine :state]))
+      (not (attempt-awaited? t))                  (refuse :job-not-admitted :job job)
+      (attempt-recorded? t)                       (refuse :attempt-already-recorded :job job :attempt (:attempt t))
+      :else (accept {:event :job-unadmitted :job job :at now}))))
+
 (defmethod decide :expire-job [state {:keys [job clock now]}]
   (let [t (get-in state [:jobs job])]
     (cond
@@ -2957,7 +2994,7 @@
   "The commands a UnitOfWork admits: its one unit's mechanics, and the records of what it did. Every
    other command is a workstream's."
   #{:record-provision-outcome :record-session-lost :record-session-runtime
-    :start-job :record-outcome :append-record :admit-job :starve-job :expire-job
+    :start-job :record-outcome :append-record :admit-job :starve-job :unadmit-job :expire-job
     :record-attempt :record-stuck :open-job})
 
 (def loop-commands

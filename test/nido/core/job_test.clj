@@ -172,3 +172,24 @@
         "the 95th percentile of the peaks, partial as every macOS reading is")
     (is (= {:resource "cpu" :amount 300} (job/cpu-request :fukan-check (mapv row [10 20 30 40 50])))
         "readings below the static figure never lower it: a partial peak is a lower bound")))
+
+(deftest an-admission-the-gate-no-longer-covers-is-given-back-and-stops-its-budget
+  ;; [waiting-spends-no-wall-clock-turn] [budget-counts-admitted-time]: an admitted Job whose
+  ;; Attempt never began goes back to waiting, its admission closed and marked given back, so its
+  ;; budget counts the time it was admitted and none of the wait after.
+  (let [running (step (opened :timeouts {:budget 100})
+                      {:event :admitted :at 10} {:event :attempt-started :at 10 :attempt (attempt 1 10)})
+        back    (step running {:event :unadmitted :at 50})]
+    (is (= :starved (:state back)))
+    (is (empty? (:attempts back)) "the Attempt that never began is withdrawn")
+    (is (= [{:from 10 :to 50 :given-back true}] (:admissions back)))
+    (is (nil? (job/expired back 100000)) "its wait spends none of its budget")
+    (let [again (step back {:event :admitted :at 100} {:event :attempt-started :at 100 :attempt (attempt 1 100)})]
+      (is (= :running (:state again)))
+      (is (nil? (job/expired again 159)) "40 admitted before, 59 now")
+      (is (= :budget (job/expired again 160)) "the 40 it held before giving it back count")))
+  (testing "only a running Job whose Attempt is live gives its admission back"
+    (is (= {:refused :not-admitted} (job/transition (opened) {:event :unadmitted :at 110})))
+    (is (= {:refused :not-admitted}
+           (job/transition (step (opened) {:event :admitted :at 200}) {:event :unadmitted :at 210}))
+        "admitted, no Attempt begun")))

@@ -227,20 +227,27 @@
 (defn- unit-holds?
   "Whether open unit `u` of `state` holds a unit of its limits' resource now
    [max-in-flight-at-dispatch]: from its first Job's admission until it ends, except while its
-   latest Job is Held — or resumed from Held and not yet admitted again, when it takes the unit
-   again as that Job is admitted. A Job with no :machine reads as admitted."
+   latest Job is Held — or resumed from Held and not yet admitted again (its last Attempt ended
+   it Held), when it takes the unit again as that Job is admitted. A latest Job waiting for any
+   other reason — never admitted yet, refused resources for an Attempt, or an admission given
+   back before its Attempt began — was never Held, so the unit keeps its unit through the wait. A
+   Job with no :machine reads as admitted."
   [state u]
   (let [unit (get-in state [:units u])
         js   (filter #(= u (:unit %)) (vals (:jobs state)))
         latest (last (sort-by :started js))
-        admitted? #(or (nil? (:machine %)) (seq (get-in % [:machine :admissions])))]
+        admitted? #(or (nil? (:machine %)) (seq (get-in % [:machine :admissions])))
+        resumed-from-held? (fn [t]
+                             (let [{:keys [admissions attempts]} (:machine t)]
+                               (and (not (:given-back (peek admissions)))
+                                    (= :held (:ended (peek attempts))))))]
     (boolean
      (and (= :open (:status unit))
           latest
           (some admitted? js)
           (case (get-in latest [:machine :state])
             :held               false
-            (:pending :starved) (not (admitted? latest))
+            (:pending :starved) (not (resumed-from-held? latest))
             true)))))
 
 (defn- held-of
@@ -296,9 +303,16 @@
 
 (defn- lease-key
   "The key the machine port holds Job `t` of stream `ws`'s machine-scope Requests under: one per
-   admission, so a Job Held and admitted again takes its memory again."
+   admission, so a Job Held and admitted again takes its memory again. An admission it gave back
+   (:given-back) is not counted: the Job is asked for again under the key it was asked by, where
+   the gate keeps its place [order-is-class-then-arrival]."
   [ws t]
-  (str ws "/" (:id t) "/" (count (get-in t [:machine :admissions]))))
+  (str ws "/" (:id t) "/" (count (remove :given-back (get-in t [:machine :admissions])))))
+
+(defn- given-back
+  "How many admissions Job `t` gave back: each makes its next admission a command of its own."
+  [t]
+  (count (filter :given-back (get-in t [:machine :admissions]))))
 
 (declare parent-lease-key)
 
@@ -412,7 +426,10 @@
                                     :let [cap (capacity state t resource)]
                                     :when cap]
                                 [resource (- cap (get held resource 0))]))
-               k     (str (:id t) "/" (:attempt t))]
+               ;; an admission given back is asked for again as a new command, never answered by
+               ;; the one that admitted it before
+               k     (cond-> (str (:id t) "/" (:attempt t))
+                       (pos? (given-back t)) (str "/g" (given-back t)))]
            ;; The machine's memory and CPU are asked last, once every count fits, so no lease is
            ;; taken for a Job that would starve on a count anyway.
            (let [counted? (job/fits? reqs free)

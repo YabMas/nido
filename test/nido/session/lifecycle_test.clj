@@ -610,6 +610,9 @@
                     engine/read-profile-for-session         (constantly {:worktree {:strategy :symlink}})
                     engine/read-session-edn                 (constantly {:services [{:name :test-db :type :test-pg}]})
                     nido.session.test-pg/drop-session-db!   (fn [_ m] (swap! dropped conj (:instance-id m)))
+                    nido.session.lifecycle/test-cluster?    (constantly true)
+                    nido.platform.admission/admit!          (fn [kind _] {:id "l" :kind kind})
+                    nido.platform.admission/release!        (constantly nil)
                     lifecycle/remove-symlink-worktree!      (fn [_] nil)
                     nido.session.links/delete-links!        (fn [_] nil)]
         (with-redefs [engine/sessions-on (constantly ["other"])]

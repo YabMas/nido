@@ -137,6 +137,26 @@
 
 (defn- overlap [a b from to] (max 0 (- (min b to) (max a from))))
 
+(defn- little-of
+  "Little's law over `allocs`, those whose span is known, for the day [from, to) read at `now`:
+   mean allocations live inside the day (L), completions inside it per hour (λ) and the mean run of
+   those completions (W), so L = λW can be checked; :unknown where no span is known."
+  [allocs from to now]
+  (let [spans (keep (fn [{:keys [at end outcome]}]
+                      (cond end [at end]
+                            (= :running outcome) [at now]))
+                    allocs)
+        done  (filter #(and (:end %) (<= from (:end %)) (< (:end %) to)) allocs)
+        secs  (/ (- to from) 1000.0)]
+    (if (empty? spans)
+      :unknown
+      (let [l      (/ (reduce + (map (fn [[a b]] (overlap a b from to)) spans)) (- to from) 1.0)
+            lambda (/ (count done) secs)
+            w      (when (seq done) (/ (reduce + (map #(/ (- (:end %) (:at %)) 1000.0) done)) (count done)))]
+        {:allocations (count spans) :completed (count done)
+         :l l :lambda-per-hour (* 3600 lambda) :w-s (or w :unknown)
+         :lambda-w (if w (* lambda w) :unknown)}))))
+
 (defn- reading
   "The reading of [from, to) from its records: `:admissions` (admission's log, from a day before
    `from`), `:events` (metrology's unit lifecycle, from a day before `from` to `now`), `:series`
@@ -163,22 +183,16 @@
                     :running (n :running) :unknown (n :unknown)
                     :wait-s (quantiles (keep #(when (:arrival %) (/ (- (:at %) (:arrival %)) 1000.0)) as))
                     :run-s (quantiles runs)})
-        ;; Little's law over the allocations whose span is known: live time inside the day (L),
-        ;; completions inside it (λ), and the mean run of those completions (W).
-        spans    (keep (fn [{:keys [at end outcome]}]
-                         (cond end [at end]
-                               (= :running outcome) [at now]))
-                       allocs)
-        done     (filter #(and (:end %) (<= from (:end %)) (< (:end %) to)) allocs)
-        secs     (/ (- to from) 1000.0)
-        little   (if (empty? spans)
-                   :unknown
-                   (let [l      (/ (reduce + (map (fn [[a b]] (overlap a b from to)) spans)) (- to from) 1.0)
-                         lambda (/ (count done) secs)
-                         w      (when (seq done) (/ (reduce + (map #(/ (- (:end %) (:at %)) 1000.0) done)) (count done)))]
-                     {:allocations (count spans) :completed (count done)
-                      :l l :lambda-per-hour (* 3600 lambda) :w-s (or w :unknown)
-                      :lambda-w (if w (* lambda w) :unknown)}))
+        ;; Little's law over every allocation whose span is known — the machine as a whole — and
+        ;; per kind and class, each group of them, whenever it was admitted: one admitted the day
+        ;; before that runs or ends in this one is counted under its own kind and class
+        little   (little-of allocs from to now)
+        by-kind  (vec (for [[[kind class] as] (sort-by (comp str key)
+                                                       (group-by (juxt :kind #(or (:class %) :unknown)) allocs))
+                            :let [l (little-of as from to now)]
+                            :when (and (map? l)
+                                       (or (pos? (:l l)) (pos? (:completed l))))]
+                        {:kind kind :class class :little l}))
         named    (set (keep :unit admissions))
         appeared (for [[u {:keys [appeared]}] life
                        :when (and (job-scope? u) (some #(and (<= from %) (< % to)) appeared))]
@@ -200,6 +214,7 @@
     {:from from :to to
      :by (vec rows)
      :little little
+     :little-by by-kind
      ;; A process is its pid and start time: one that execs another program or retitles itself
      ;; between censuses is still one process, counted once over the day.
      :unadmitted (let [proc (juxt :pid :started)

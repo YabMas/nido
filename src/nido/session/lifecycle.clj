@@ -720,10 +720,11 @@
 
 (declare runtime-up?)
 
-(defn- test-cluster-starts?
-  "Whether dropping a test database of `project-name` would start its test cluster: the project
-   declares one, and its cluster is initialized but not running — `test-pg/drop-session-db!` brings
-   it up to drop. The cluster's data dir is the one `nido.session.test-pg` keeps under the home."
+(defn- test-cluster?
+  "Whether dropping a test database of `project-name` may start its test cluster: the project
+   declares one and its cluster is initialized — `test-pg/drop-session-db!` brings it up to drop
+   whatever it reads now, and a cluster read running may stop before the drop runs. The cluster's
+   data dir is the one `nido.session.test-pg` keeps under the home."
   [project-name]
   (let [data-dir (str (fs/path (core/nido-home) "test-pg" project-name "pg-data"))]
     ;; A definition that cannot be read drops nothing (`drop-test-databases!` logs it), so it
@@ -731,17 +732,16 @@
     (try
       (boolean
        (and (some #(= :test-pg (:type %)) (:services (engine/read-session-edn project-name)))
-            (fs/exists? (fs/path data-dir "PG_VERSION"))
-            (not= :running (:status (pg/detect-running-postmaster data-dir)))))
+            (fs/exists? (fs/path data-dir "PG_VERSION"))))
       (catch Exception _ false))))
 
 (defn- lease-first?
   "Whether lifecycle verb `verb` on the session `ctx` names takes its :session-start lease before
    its locks: every verb that may start something. Not `down` nor `destroy`, whose stop frees
    memory and must not wait for it first — unless the session's departure restarts its runtime
-   for the sessions still on it (`engine/departure-restarts?`), or a `destroy` must start the
-   project's stopped test cluster to drop the session's test database (`test-cluster-starts?`),
-   the starts a stop makes. And not an `up` with `:wait false` that hands everything it would
+   for the sessions still on it (`engine/departure-restarts?`), the start a stop makes. A
+   `destroy` drops its test databases once these locks are left, on a lease of its own taken
+   before their locks (`drop-test-databases-leased!`). And not an `up` with `:wait false` that hands everything it would
    start to a boot of its own and returns — but one whose runtime is already up joins it in place,
    and the join may restart it under the union of its members' profiles, and one whose profile
    provisions no services is started in place; and one `open!` found joining a runtime that came
@@ -749,8 +749,7 @@
   [verb opts {:keys [wt-path project-name instance-id]}]
   (cond (::join-on-lease opts) true
         (= :down verb)    (boolean (and wt-path (engine/departure-restarts? wt-path)))
-        (= :destroy verb) (boolean (or (and wt-path (engine/departure-restarts? wt-path))
-                                       (and project-name (test-cluster-starts? project-name))))
+        (= :destroy verb) (boolean (and wt-path (engine/departure-restarts? wt-path)))
         (and (= :up verb) (false? (:wait opts)))
         (boolean (or (and instance-id (runtime-up? instance-id))
                      ;; A session whose profile provisions no services is started in place, not
@@ -1270,21 +1269,11 @@
                    (fs/delete-tree pg-data))))
              #(restore-pg-mode-override! instance-id prior)))))))))
 
-(defn- unleased-start?
-  "Whether `e`, or what it wraps, is a start refused for want of a lease: one asked for under a
-   lock it would wait holding (`admission/under-lock`), or a cluster found stopped under its lock
-   though it was running when its admission was read (`pg/pg-ctl-start!`)."
-  [e]
-  (boolean (some #(#{:uncovered-under-lock :start-not-admitted} (:reason (ex-data %)))
-                 (take-while some? (iterate ex-cause e)))))
-
 (defn- drop-test-databases!
   "Drop the test database keyed by `db-key` — a runtime's instance id, or a session's own key for
    the one it was handed on a runtime it did not run out of — in each test cluster the project
    declares. Stop keeps a test database and the service protocol has no destroy, so this is the
-   one place a test database ends. Returns `:needs-lease` when the drop would start the project's
-   test cluster and no lease covers that start here — the cluster stopped after the verb read it
-   running — so its caller drops it again under one (`destroy!`); else nil."
+   one place a test database ends. A drop that fails is logged, naming why."
   [project-name db-key]
   (try
     (doseq [svc (:services (engine/read-session-edn project-name))
@@ -1294,33 +1283,35 @@
                                        :instance-id db-key)))
     nil
     (catch Exception e
-      (if (unleased-start? e)
-        :needs-lease
-        (core/log-step (str "warning: dropping test database: " (ex-message e)))))))
+      (core/log-step (str "warning: dropping test database: " (ex-message e))))))
 
 (defn- drop-test-databases-leased!
-  "Drop again, under a :session-start lease taken before any lock, the test databases a destroy
-   of session `name` could not drop under its locks (`drop-test-databases!` answered
-   `:needs-lease`). `pending` holds `[:own key]` — the session's own database, dropped while the
-   session has not been created again — and `[:runtime instance-id]` — the runtime's, dropped
-   while no session is on it. Each is read again under the locks a destroy takes, in its order."
+  "Drop the test databases a destroy of session `name` leaves behind its locks, once those locks
+   are left: dropping one may start the project's test cluster, so where the project has one
+   (`test-cluster?`) a :session-start lease is taken first, before any lock — what the destroy's
+   stop freed is then free for it — and no start under a lock waits for memory
+   [admission-at-process-entry]. `pending` holds `[:own key]` — the session's own database, dropped
+   while the session has not been created again — and `[:runtime instance-id]` — the runtime's,
+   dropped while no session is on it. Each is read again under the locks a destroy takes, in its
+   order."
   [project-name name wt-path pending]
-  (admission/with-lease
-   :session-start
-   {:on-wait #(core/log-step (str "Waiting for memory to start the test cluster to drop "
-                                  name "'s test database: " %))}
-   (fn []
-     (with-session-lock
-      (str "member-" (state/session-key project-name name)) :destroy
-      (fn []
-        (doseq [[which db-key] pending]
-          (case which
-            :own     (when-not (fs/exists? wt-path)
-                       (drop-test-databases! project-name db-key))
-            :runtime (with-session-lock
-                      db-key :destroy
-                      #(when (empty? (engine/sessions-on db-key))
-                         (drop-test-databases! project-name db-key))))))))))
+  (when (test-cluster? project-name)
+    (admission/with-lease
+     :session-start
+     {:on-wait #(core/log-step (str "Waiting for memory to start the test cluster to drop "
+                                    name "'s test database: " %))}
+     (fn []
+       (with-session-lock
+        (str "member-" (state/session-key project-name name)) :destroy
+        (fn []
+          (doseq [[which db-key] pending]
+            (case which
+              :own     (when-not (fs/exists? wt-path)
+                         (drop-test-databases! project-name db-key))
+              :runtime (with-session-lock
+                        db-key :destroy
+                        #(when (empty? (engine/sessions-on db-key))
+                           (drop-test-databases! project-name db-key)))))))))))
 
 (defn ^{:malli/schema [:=> [:cat :string :map] :any]}
   destroy!
@@ -1364,19 +1355,17 @@
          ;; membership, registry entry and home go with it — and before anything is removed: a
          ;; refusal here leaves the session detached and its worktree where the runtime needs it.
          (engine/refuse-backing-worktree! :destroy name wt-path nil)
-         ;; The test database it was handed on a runtime it did not run out of is its own.
-         ;; A drop refused for want of a lease — the test cluster stopped after the lease was
-         ;; decided without one (`lease-first?`) — is made again once these locks are left,
-         ;; under a lease (`drop-test-databases-leased!`).
+         ;; The test database it was handed on a runtime it did not run out of is its own. Each
+         ;; is dropped once these locks are left, on a lease taken before the drop's own locks
+         ;; (`drop-test-databases-leased!`): dropping one may start the test cluster, and the
+         ;; stop that frees memory never waits for it first.
          (let [pending (volatile! [])
                own     (state/session-key project-name name)]
-           (when (and (not= own instance-id)
-                      (= :needs-lease (drop-test-databases! project-name own)))
+           (when (not= own instance-id)
              (vswap! pending conj [:own own]))
          ;; A runtime other sessions are still on keeps its state and its test database.
          (when (empty? (engine/sessions-on instance-id))
-           (when (= :needs-lease (drop-test-databases! project-name instance-id))
-             (vswap! pending conj [:runtime instance-id]))
+           (vswap! pending conj [:runtime instance-id])
            (let [state-dir (state/instance-state-dir instance-id)
                  survivors (state/pid-files instance-id)]
              (cond

@@ -73,7 +73,7 @@
   {:evidence "round" :owner admission/platform-admission :reads [admission/wrap-command admission/with-lease] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock-turn
-  "Every deadline the core arms over a turn's start counts from its admission, so a start held in the queue longer than its deadline still runs its full deadline once admitted, and while it waits the core reads its run as waiting, not working."
+  "Every deadline the core arms over a turn's start counts from after its admission — from the Attempt it admits, which is recorded and launched only once its admission is held — so a start held in the queue longer than its deadline still runs its full deadline once admitted, and while it waits the core reads its run as waiting for memory (:waiting-memory), not working: a Job whose admission the machine's gate no longer covers before its Attempt is recorded gives that admission back and waits Starved, its budget counting none of the wait."
   {:evidence "round" :owner turn/core-turn :reads [turn/core-turn] :kind "guarantee" :source "judged"})
 
 (Claim waiting-spends-no-wall-clock-agent
@@ -85,8 +85,8 @@
   {:evidence "round" :owner check/check :reads [check/check] :kind "guarantee" :source "judged"})
 
 (Claim core-keeps-no-admission-state
-  "The core holds nothing about admission and reads whether a run is waiting from what the run shows; from phase 2 on it launches every turn and provision it has committed through the admission wrapper, stamped with the turn's class, so stopping, killing or restarting the core changes no admission decision and leaves nothing to rebuild: a start stays admitted or held exactly as its cgroup (on macOS, its wrapper) says."
-  {:evidence "round" :owner turn/core-turn :reads [turn/core-turn turn/start] :kind "guarantee" :source "judged"})
+  "The core keeps no record of the machine's gate of its own: its dispatcher asks the gate for each Job it dispatches as one more start, under a key naming its clutch's home and the Job's stream, Job and admission, stamped with the Job's class, and keeps the leases it took only in memory; what its committed state records is each Job's own JobState — admitted, Starved, given back — which its clocks count. Stopping, killing or restarting the core therefore changes no decision of the gate and rebuilds nothing from a record: a core that starts again reads its leases back off the gate by their keys, a start stays admitted or held exactly as its Enclosure's cgroup (on macOS, its process tree) says [held-is-read-off-the-kernel], and a Job whose lease the gate no longer holds before its Attempt is recorded asks the gate again, never starting unadmitted [bypass-is-closed]. Deviation: the recut had the core take no part in admission, launching every turn through the admission wrapper; the factory design (ws-20261205-0d3cbd) admits each Job on all of its Requests at once [whole-request-admission], so the core's dispatcher is the gate's caller for the Jobs it dispatches."
+  {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim never-kills-to-make-room
   "Admission never stops, signals or throttles running work to free memory or make room for another start: the only work it ends is an allocation's own helper processes once they exceed that allocation's declared memory cap, where no kernel enforces the cap (the darwin watchdog) — the hard limit the cap declares, never a choice among running work under pressure. Prior art followed: systemd resource control's hard limits. Prior art declined: systemd-oomd's kill under pressure, which turns overload into lost and retried work."

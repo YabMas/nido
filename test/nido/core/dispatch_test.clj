@@ -787,3 +787,57 @@
     (is (:machine-scope? cpu) "the machine's gate counts it")
     (is (= [["a" 300]] (mapv (juxt :job :amount) (:holders cpu))))
     (is (= [["b" 900]] (mapv (juxt :job :amount) (:waiting cpu))))))
+
+(deftest a-fire-whose-admission-is-given-back-keeps-its-trigger-s-unit
+  ;; [max-in-flight-at-dispatch]: a unit is held from its first Job's admission until the
+  ;; UnitOfWork ends, released only while its Job is Held. A Job whose admission is given back
+  ;; before its Attempt began was never Held, so a younger fire is not admitted in its place.
+  (let [a  (fire "a" 100 in-flight-1)
+        j  (key (first (:jobs a)))
+        a  (-> a (step! {:command :admit-job :job j :now 100})
+               (step! {:command :unadmit-job :job j :now 130}))
+        states {"work:p/a" {:state a} "work:p/b" {:state (fire "b" 200 in-flight-1)}}
+        ds (remove nil? (#'b/dispatch states 300 (constantly true)))]
+    (is (= :starved (job-state states "work:p/a")))
+    (is (= [["work:p/a" :admit-job]] (mapv (juxt :ws (comp :command :command)) (filter #(= :admit-job (get-in % [:command :command])) ds)))
+        "the given-back fire is admitted again on the unit it holds; the younger one waits")
+    (is (not-any? #(and (= "work:p/b" (:ws %)) (= :admit-job (get-in % [:command :command]))) ds))))
+
+(deftest an-admission-given-back-before-its-record-waits-again-and-spends-no-budget
+  ;; [waiting-spends-no-wall-clock-turn] [order-is-class-then-arrival]: a Job admitted, whose
+  ;; Attempt's record the machine's gate refused (a lost lease it could not take back at once),
+  ;; gives its admission back: Starved again, its budget stopped, its Attempt not begun — and the
+  ;; dispatcher asks the gate for it again on its timer, in the gate's order.
+  (let [s  (fire "a" 100 {:budget "1s"})
+        j  (key (first (:jobs s)))
+        s1 (step! s {:command :admit-job :job j :now 100})
+        s2 (step! s1 {:command :unadmit-job :job j :now 130})
+        t2 (get-in s2 [:jobs j])]
+    (is (d/attempt-awaited? (get-in s1 [:jobs j])) "admitted, its Attempt is the runner's to start")
+    (is (= :starved (get-in t2 [:machine :state])))
+    (is (not (d/attempt-awaited? t2)) "given back, no runner starts it")
+    (is (= :running (:status t2)) "the Job itself still stands")
+    (is (= :working (:kind (d/activity s1))) "admitted, its run is working")
+    (is (= {:kind :waiting-memory :job j :unit (:unit t2)} (d/activity s2))
+        "given back, its run reads as waiting, not working")
+    (is (#'b/memory-waiting? {"work:p/a" {:state s2}}) "it waits on the gate, asked again on a timer")
+    (is (empty? (remove nil? (#'b/dispatch {"work:p/a" {:state s2}} 1000000 (constantly false))))
+        "while the gate refuses it, nothing expires: its wait spends none of its budget")
+    (let [keys-held (atom [])
+          out (remove nil? (#'b/dispatch {"work:p/a" {:state s2}} 5000
+                                         (fn [k _] (swap! keys-held conj k) true)))]
+      (is (= [(str "work:p/a/" j "/1")] @keys-held)
+          "asked for under the key it was first admitted by, where the gate keeps its place")
+      (is (some #(and (= :admit-job (get-in % [:command :command]))
+                      (clojure.string/ends-with? (:key %) "/g1"))
+                out)
+          "its admission is a new command, never answered by the one that admitted it before"))
+    (let [s3 (step! s2 {:command :admit-job :job j :now 5000})]
+      (is (d/attempt-awaited? (get-in s3 [:jobs j])) "admitted anew, the same Attempt starts")
+      (is (= 1 (:attempt (get-in s3 [:jobs j])))))
+    (testing "refused once its record is committed, or while it is not admitted"
+      (let [[_ _ r] (d/step s2 {:command :unadmit-job :job j :now 140})]
+        (is (= :job-not-admitted (:reason r))))
+      (let [rec (step! s1 {:command :record-attempt :job j :attempt 1 :enclosure "e" :bound {:session "s"} :now 120})
+            [_ _ r] (d/step rec {:command :unadmit-job :job j :now 130})]
+        (is (= :attempt-already-recorded (:reason r)))))))

@@ -277,16 +277,29 @@
                                          (vreset! refusal (when (= :refused (:recorded r)) (:reason r)))
                                          r)))))
 
-(defn- readmit-later!
-  "Start Job `t` of stream `ws` again after `:readmit-ms`, its Attempt's record having been refused
-   because the host's gate did not admit it (`:not-admitted`): held in `live` meanwhile, so no
-   commit converged on starts it twice; and not started at all once the store has cancelled it."
-  [{:keys [live queue timer readmit-ms]} ws t]
-  (let [k [ws (:id t) (:attempt t)]]
-    (swap! live assoc k {:readmit true})
-    (.schedule ^ScheduledExecutorService timer
-               ^Runnable (fn [] (.put ^LinkedBlockingQueue queue [{:ws ws :readmit t}]))
-               (long readmit-ms) TimeUnit/MILLISECONDS)))
+(defn- unadmit!
+  "Give back Job `t` of stream `ws`'s admission, its Attempt's record having been refused because the
+   host's gate did not admit it (`:not-admitted`): the Job is Starved again, the admission withdrawn
+   so its budget does not run while it waits [waiting-spends-no-wall-clock-turn], and the dispatcher
+   asks the gate for it again in the gate's order [order-is-class-then-arrival]. Held in `live`
+   until a commit shows it waiting (`converge!`), so no commit converged on meanwhile starts it
+   twice; let go at once where the core refuses to give it back."
+  [{:keys [live submit]} ws t]
+  (let [{job :id n :attempt} t
+        k [ws job n]
+        ;; the admission is named by when it began: one given back is withdrawn, so the next
+        ;; takes its place in the count, never its start
+        from (:from (peek (get-in t [:machine :admissions])))
+        _ (swap! live assoc k {:unadmitted from})
+        p (submit {:key (str "unadmit/" ws "/" job "/" n "/" from)
+                   :ws ws :command {:command :unadmit-job :job job}})]
+    (future
+      (let [o (deref p 60000 {:error :timeout})]
+        (when-not (seq (:events o))
+          (when-not (:refused o) (report! (str "giving back " k "'s admission") (ex-info (str o) {})))
+          ;; refused — no longer this admission's to give back — or not decided: a later commit
+          ;; converged on starts it as that commit says
+          (swap! live #(cond-> % (get-in % [k :unadmitted]) (dissoc k))))))))
 
 (defn- launch!
   "Start Attempt `n` of Job `t` of stream `ws`."
@@ -334,10 +347,10 @@
             (await! runner executor ws job n dir started)
 
             ;; The host's gate did not admit it before its record: nothing was committed, and the
-            ;; Job, admitted and unrecorded, is started again later rather than left running with
-            ;; no process.
+            ;; Job, admitted and unrecorded, gives its admission back to wait at the gate, rather
+            ;; than being left running with no process.
             (and (= :unrecorded (:refused started)) (= :not-admitted @refusal))
-            (readmit-later! runner ws t)
+            (unadmit! runner ws t)
 
             :else
             (do (swap! live dissoc k)
@@ -354,17 +367,6 @@
         (report! (str "launching " k) e)
         (submit-outcome! runner ws job n {:outcome :failed
                                           :detail {:reason :launch-failed :message (or (ex-message e) (str e))}})))))
-
-(defn- readmit!
-  "Start again Job `t` of stream `ws`, held for a later start by `readmit-later!` — unless the store
-   cancelled it meanwhile. A Job since ended or recorded is refused its record again by the core,
-   which starts nothing."
-  [{:keys [live] :as runner} ws t]
-  (let [k [ws (:id t) (:attempt t)]
-        [old _] (swap-vals! live #(if (get-in % [k :readmit]) (dissoc % k) %))
-        held (get old k)]
-    (when (and (:readmit held) (not (:ended-by held)))
-      (launch! runner ws t))))
 
 (defn- end!
   "Ask the launcher to end live Attempt `k` ([ws job n]) because of `why` — the store cancelled its
@@ -393,7 +395,15 @@
   [{:keys [root live] :as runner} ws state]
   (doseq [t (vals (:jobs state))
           :let [{job :id n :attempt} t
-                k [ws job n]]]
+                k [ws job n]
+                ;; An admission given back (`unadmit!`) is let go once this state has moved past
+                ;; it — the Job waits again, was admitted anew, or ended — so a new admission
+                ;; starts it.
+                _ (when-let [from (get-in @live [k :unadmitted])]
+                    (when (or (not= :running (:status t))
+                              (not= :running (get-in t [:machine :state]))
+                              (not= from (:from (peek (get-in t [:machine :admissions])))))
+                      (swap! live #(cond-> % (get-in % [k :unadmitted]) (dissoc k)))))]]
     (cond
       ;; a client Job's Attempt is its opener's to start (`nido.coordinator.agent`)
       (and (= :running (:status t)) (nil? (:owner t)) (d/attempt-awaited? t) (not (d/attempt-recorded? t))
@@ -440,16 +450,13 @@
      :settle-ms            how long an Attempt reads settled before it is ended
      :check-ms             how often Attempts are checked for that
                            (each defaulting to the policy's [:turn …])
-     :readmit-ms           how long a Job the host's gate did not admit before its record waits
-                           before it is started again (default 30s)
    Feed it committed changes with `changed!`; a starting core hands it every open stream so."
-  [{:keys [root executors default-executor submit default-deadline-ms settle-ms check-ms readmit-ms]
-    :or {readmit-ms          30000
-         default-deadline-ms (policy/of [:turn :default-deadline-ms])
+  [{:keys [root executors default-executor submit default-deadline-ms settle-ms check-ms]
+    :or {default-deadline-ms (policy/of [:turn :default-deadline-ms])
          settle-ms           (policy/of [:turn :settle-ms])
          check-ms            (policy/of [:turn :check-ms])}}]
   (let [runner {:root root :executors executors :default-executor default-executor :submit submit
-                :default-deadline-ms default-deadline-ms :settle-ms settle-ms :readmit-ms readmit-ms
+                :default-deadline-ms default-deadline-ms :settle-ms settle-ms
                 :live (atom {})
                 :seen (atom {})           ; ws -> the newest position converged on
                 :queue (LinkedBlockingQueue.)
@@ -461,14 +468,12 @@
                                      (loop []
                                        (let [x (.take ^LinkedBlockingQueue (:queue runner))]
                                          (when-not (= ::stop x)
-                                           (doseq [{:keys [ws state pos readmit]} x
+                                           (doseq [{:keys [ws state pos]} x
                                                    ;; Never converged on a snapshot older than
                                                    ;; one it already converged on.
                                                    :when (not (and pos (some-> (get @(:seen runner) ws) (> pos))))]
                                              (when pos (swap! (:seen runner) update ws (fnil max pos) pos))
-                                             (try (if readmit
-                                                    (readmit! runner ws readmit)
-                                                    (converge! runner ws state))
+                                             (try (converge! runner ws state)
                                                   (catch Throwable e (report! (str "converging " ws) e))))
                                            (recur)))))
                          "nido-attempt-executor")

@@ -491,8 +491,8 @@
     {;; Before Job `job` of stream `ws`'s Attempt is recorded: its lease held — taken now where
      ;; none is held here (`ensure!`) — and claimed, so the record that follows finds it. Throws,
      ;; recording nothing, where the gate does not admit it at once: the record is then never
-     ;; submitted, so no Attempt is committed that could start unadmitted, and its Job, admitted
-     ;; and unrecorded, is started again later by its starter.
+     ;; submitted, so no Attempt is committed that could start unadmitted, and its starter gives the
+     ;; Job's admission back (`:unadmit-job`), so it waits Starved and the dispatcher asks again.
      :admit! (fn [ws job]
                (when-let [k (ensure! ws job)]
                  (claim! k)

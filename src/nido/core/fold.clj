@@ -108,6 +108,7 @@
         [(case (:op r)
            :admitted  (ev :job-admitted j)
            :starved   (ev :job-starved j)
+           :unadmitted (ev :job-unadmitted j)
            :asked     (ev :job-asked (assoc j :call (:call r)))
            :resumed   (ev :job-resumed j)
            :expired   (ev :job-expired (assoc j :clock (:clock r)))

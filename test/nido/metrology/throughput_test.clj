@@ -167,3 +167,22 @@
                 (is (= 1 (+ (:ended (first (:by r))) (:unknown (first (:by r)))))
                     "its end is seen; with no slice counter recorded it cannot be called ended"))))))
       (finally (fs/delete-tree d)))))
+
+(deftest littles-law-per-kind-and-class
+  ;; [throughput-is-a-separate-reading]: L, λ and W per kind and class, beside the day's whole,
+  ;; over every allocation whose span falls in the day, whenever it was admitted.
+  (let [r (reading records)]
+    (is (seq (:little-by r)))
+    (doseq [{:keys [kind class little]} (:little-by r)]
+      (is (and (number? (:l little)) (number? (:lambda-per-hour little))) (str kind " " class)))
+    (is (>= (:allocations (:little r)) (reduce + (map (comp :allocations :little) (:little-by r))))
+        "an allocation is counted under one kind and class at most")))
+
+(deftest an-allocation-admitted-the-day-before-is-read-under-its-kind
+  (let [u (scope 7)
+        r (reading {:from from :to to :now to
+                    :admissions [(assoc (adm "y" u (- from h)) :kind :old-kind)]
+                    :events (life u (- from h -15000) (+ from h))
+                    :series {}})]
+    (is (empty? (filter #(= :old-kind (:kind %)) (:by r))) "admitted the day before: no row of the day's admissions")
+    (is (= [:old-kind] (map :kind (:little-by r))) "but its span in the day is read under its kind")))

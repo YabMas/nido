@@ -21,6 +21,10 @@
                          observed where no launcher awaited it ({:code n}, or {:unrecorded true}
                          for one gone with no exit written), as the reaper reads a service's
      :held / :resumed  — the person's wait, begun and ended (resumed Jobs are Pending again)
+     :unadmitted       — an admission the machine's gate no longer covers, before its Attempt's
+                         record committed: that Attempt withdrawn, never begun, and the Job Starved
+                         again, its admission closed — the budget counts it, and none of the wait
+                         after — and marked :given-back, so it is asked for under the same key
      :expired          — :clock, a Job clock `expired` answered
      :cancelled        — its owner ended, or a person cancelled it
    An :attempt-ended event is where a launch Outcome becomes a JobState: exited 0 with a completed
@@ -129,6 +133,18 @@
         :held (if (#{:running :pending :starved} state)
                 (-> job (assoc :state :held) (update :admissions close-admission at) (open-wait :held at))
                 {:refused :not-holdable})
+        ;; Its Attempt never began: withdrawn. The admission is closed — the time it was held
+        ;; counts, as every admitted interval does — and marked given back, so the gate is asked
+        ;; again under the key it was asked by, keeping the Job's place in line.
+        :unadmitted (let [a   (peek (:attempts job))
+                          adm (peek (:admissions job))]
+                      (if (and (= :running state) a (not (contains? a :ended-at))
+                               adm (not (contains? adm :to)))
+                        (-> job (assoc :state :starved) (update :attempts pop)
+                            (update :admissions close-admission at)
+                            (update :admissions #(conj (pop %) (assoc (peek %) :given-back true)))
+                            (open-wait :queued at))
+                        {:refused :not-admitted}))
         :resumed (if (= :held state) (-> job (assoc :state :pending) (open-wait :queued at)) {:refused :not-held})
         :expired (if (#{:schedule-to-start :budget} (:clock e))
                    (to-terminal job :aborted at)

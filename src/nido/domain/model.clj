@@ -68,7 +68,7 @@
                 :import-loop :record-running-sources :record-running-release :open-job}}
    :job-machine
    {:why "move a Job's machine, which a job has only when started under the writer's clock; the generated jobs start without one"
-    :commands #{:admit-job :starve-job :expire-job :record-attempt :record-stuck}}
+    :commands #{:admit-job :starve-job :unadmit-job :expire-job :record-attempt :record-stuck}}
    :ledger-and-identity
    {:why "append to or read the workstream's ledger of work records, whose entries this vocabulary does not declare"
     :commands #{:append-entry :revise-identity :send-back :wake-conductor :open-generation}}

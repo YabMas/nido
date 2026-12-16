@@ -136,5 +136,5 @@
   {:evidence "round" :owner core-domain :reads [canvas.core.domain/evolve core-domain] :kind "guarantee" :source "judged"})
 
 (Claim executor-state-is-a-handle
-  "What core-turn records for a turn is its executor handle, never the provider's session state, and a handle the executor can no longer resume or take back is that turn's failed outcome, recorded like any other."
+  "What core-turn records for a turn is its executor handle, never the provider's session state, and a handle that can no longer be resumed or taken back is that turn's failed outcome, recorded like any other: one its executor can no longer resume, or one whose Launcher is gone — under the factory design only the process that started an Attempt takes it back, so nothing is asked of the executor once that process has ended, and the handle is carried to the turn's next Attempt to resume the conversation."
   {:evidence "round" :owner core-turn :reads [core-turn canvas.core.turn/start] :kind "guarantee" :source "judged"})

@@ -270,16 +270,14 @@
         (is (= [[:session-start nil]] @admits) "on a lease taken with no lifecycle lock held")
         (is (empty? @kept))))))
 
-(deftest a-destroy-that-starts-the-test-cluster-is-admitted-before-its-locks
-  ;; Dropping a test database brings a stopped test cluster up; under the locks that start would
-  ;; be refused and the database left behind.
-  (doseq [[starts? expected] [[true true] [false false]]]
-    (with-redefs [engine/departure-restarts?                       (constantly false)
-                  nido.session.lifecycle/test-cluster-starts?      (constantly starts?)]
+(deftest a-destroy-takes-no-lease-before-its-locks-for-its-test-database
+  ;; [admission-at-process-entry]: its stop frees memory, so a destroy waits for none before its
+  ;; locks unless its departure restarts the runtime; its test databases are dropped after them.
+  (doseq [[restarts? expected] [[true true] [false false]]]
+    (with-redefs [engine/departure-restarts? (constantly restarts?)]
       (is (= expected (#'lifecycle/lease-first? :destroy {} {:wt-path "/w" :project-name "brian"}))
-          (str "a destroy whose test cluster must start: " starts?))
-      (is (false? (#'lifecycle/lease-first? :down {} {:wt-path "/w" :project-name "brian"}))
-          "a down drops no test database"))))
+          (str "a destroy whose departure restarts its runtime: " restarts?))
+      (is (= expected (#'lifecycle/lease-first? :down {} {:wt-path "/w" :project-name "brian"}))))))
 
 (deftest a-background-boot-carries-a-tag-of-its-own-and-no-allocation-of-its-spawner
   ;; [the-boot-is-an-ordinary-up]: where the host has no cgroups an untagged descendant of an
@@ -298,39 +296,45 @@
             "it carries a tag of its own, never none and never its spawner's"))
       (finally (fs/delete-tree tmp)))))
 
-(deftest a-destroy-whose-test-cluster-stopped-after-its-lease-was-read-drops-on-a-lease
-  ;; Read running before the locks, so no lease was taken; stopped by the time the drop runs under
-  ;; them. The drop's start is refused there, so the destroy leaves the locks, takes its lease and
-  ;; drops again — the session's own database, and the runtime's once nobody is on it.
-  (let [tmp     (fs/create-temp-dir)
-        dropped (atom [])
-        admits  (atom [])]
-    (try
-      (with-redefs [lock/locks-dir                          (constantly (fs/path tmp "locks"))
-                    nido.platform.core/nido-home            (constantly (str tmp))
-                    nido.platform.core/log-step             (constantly nil)
-                    lifecycle/resolve-project               (constantly ["p" {}])
-                    lifecycle/with-context                  (fn [_ _] {:project-dir (str tmp) :project-name "p" :wt-path (str tmp "/wt")
-                                                                       :name "wt" :own-path (str tmp "/wt") :worktrees-dir (str tmp)
-                                                                       :branch "b" :instance-id "p--ws-1"})
-                    nido.session.lifecycle/test-cluster-starts? (constantly false)
-                    engine/departure-restarts?              (constantly false)
-                    engine/refuse-backing-worktree!         (fn [& _] nil)
-                    engine/read-profile-for-session         (constantly {:worktree {:strategy :symlink}})
-                    engine/read-session-edn                 (constantly {:services [{:name :test-db :type :test-pg}]})
-                    engine/sessions-on                      (constantly [])
-                    nido.session.test-pg/drop-session-db!   (fn [_ m]
-                                                              ;; The cluster is stopped: its drop starts it.
-                                                              (admission/with-lease
-                                                               :session-start {}
-                                                               #(swap! dropped conj (:instance-id m))))
-                    admission/admit!                        (fn [kind _]
-                                                              (swap! admits conj [kind (lock/holder "session-member-p--s")])
-                                                              {:id "l" :kind kind})
-                    admission/release!                      (constantly nil)
-                    lifecycle/remove-symlink-worktree!      (fn [_] nil)
-                    nido.session.links/delete-links!        (fn [_] nil)]
-        (lifecycle/destroy! "s" {})
-        (is (= ["p--s" "p--ws-1"] @dropped) "both test databases are dropped, on the lease")
-        (is (= [[:session-start nil]] @admits) "admitted once, with no lifecycle lock held"))
-      (finally (fs/delete-tree tmp)))))
+(deftest a-destroy-drops-its-test-databases-after-its-locks-on-a-lease-taken-first
+  ;; [admission-at-process-entry]: the drop may start the test cluster, whatever was read of it,
+  ;; so it runs once the destroy's locks are left, on a :session-start lease taken before the
+  ;; drop's own locks — never waited for under a lock, never retried after a refusal — the
+  ;; session's own database, and the runtime's once nobody is on it. A project with no test
+  ;; cluster takes no lease.
+  (doseq [cluster? [true false]]
+    (let [tmp     (fs/create-temp-dir)
+          dropped (atom [])
+          admits  (atom [])]
+      (try
+        (with-redefs [lock/locks-dir                          (constantly (fs/path tmp "locks"))
+                      nido.platform.core/nido-home            (constantly (str tmp))
+                      nido.platform.core/log-step             (constantly nil)
+                      lifecycle/resolve-project               (constantly ["p" {}])
+                      lifecycle/with-context                  (fn [_ _] {:project-dir (str tmp) :project-name "p" :wt-path (str tmp "/wt")
+                                                                         :name "wt" :own-path (str tmp "/wt") :worktrees-dir (str tmp)
+                                                                         :branch "b" :instance-id "p--ws-1"})
+                      nido.session.lifecycle/test-cluster?    (constantly cluster?)
+                      engine/departure-restarts?              (constantly false)
+                      engine/refuse-backing-worktree!         (fn [& _] nil)
+                      engine/read-profile-for-session         (constantly {:worktree {:strategy :symlink}})
+                      engine/read-session-edn                 (constantly {:services [{:name :test-db :type :test-pg}]})
+                      engine/sessions-on                      (constantly [])
+                      nido.session.test-pg/drop-session-db!   (fn [_ m]
+                                                                ;; The cluster is stopped: its drop starts it.
+                                                                (admission/with-lease
+                                                                 :session-start {}
+                                                                 #(swap! dropped conj (:instance-id m))))
+                      admission/admit!                        (fn [kind _]
+                                                                (swap! admits conj [kind (lock/holder "session-member-p--s")])
+                                                                {:id "l" :kind kind})
+                      admission/release!                      (constantly nil)
+                      lifecycle/remove-symlink-worktree!      (fn [_] nil)
+                      nido.session.links/delete-links!        (fn [_] nil)]
+          (lifecycle/destroy! "s" {})
+          (if cluster?
+            (do (is (= ["p--s" "p--ws-1"] @dropped) "both test databases are dropped, on the lease")
+                (is (= [[:session-start nil]] @admits) "admitted once, with no lifecycle lock held"))
+            (do (is (empty? @dropped) "no test cluster: nothing to drop")
+                (is (empty? @admits) "and no lease"))))
+        (finally (fs/delete-tree tmp))))))

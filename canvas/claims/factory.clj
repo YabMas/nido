@@ -110,7 +110,7 @@
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim cpu-admission-macos-nice
-  "On macOS a Job's process runs under `nice -n 10`, never macOS's background policy."
+  "On macOS a Job's process placed in a :job Enclosure runs under `nice -n 10`, never macOS's background policy. A session's service Jobs, placed in :session Enclosures, are not niced: they serve a person interactively — the app and REPL a person works against — and a lowered priority would slow what the person is waiting on."
   {:evidence "round" :owner admission/platform-admission :reads [admission/wrap-command admission/platform-admission] :kind "guarantee" :source "judged"})
 
 (Claim tokens-metered-only

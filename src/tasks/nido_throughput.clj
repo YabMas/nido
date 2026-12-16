@@ -21,7 +21,7 @@
 
 (defn- q [m] (if (map? m) (str (fmt (:p50 m)) " / " (fmt (:p95 m))) "unknown"))
 
-(defn- print-reading [{:keys [day zone by little unadmitted service-oom-kills pressure]}]
+(defn- print-reading [{:keys [day zone by little little-by unadmitted service-oom-kills pressure]}]
   (println (str "── " day " (" zone ") ──"))
   (if (empty? by)
     (println "  no admissions logged")
@@ -32,10 +32,18 @@
       (doseq [{:keys [kind class admitted ended killed-at-cap killed-outside-cap running unknown wait-s run-s]} by]
         (println (format "  %-16s %-11s %8d %6d %8d %8d %8d %8d  %-17s %s"
                          (name kind) (name class) admitted ended killed-at-cap killed-outside-cap
-                         running unknown (q wait-s) (q run-s))))))
+                         running unknown (q wait-s) (q run-s))))
+      ))
+  (when (seq little-by)
+    (println "  Little's law per kind and class (allocations with a known span in the day):")
+    (doseq [{:keys [kind class little]} little-by]
+      (let [{:keys [allocations completed l lambda-per-hour w-s lambda-w]} little]
+        (println (str "    " (name kind) " " (name class) ": " allocations " allocations, " completed
+                      " completed: L " (fmt l) " · λ " (fmt lambda-per-hour) "/h · W " (fmt w-s)
+                      " s · λW " (fmt lambda-w))))))
   (if (map? little)
     (let [{:keys [allocations completed l lambda-per-hour w-s lambda-w]} little]
-      (println (str "  Little's law over " allocations " allocations with a known span, "
+      (println (str "  Little's law, every kind and class, over " allocations " allocations with a known span, "
                     completed " completed: L " (fmt l) " · λ " (fmt lambda-per-hour) "/h · W "
                     (fmt w-s) " s · λW " (fmt lambda-w))))
     (println "  Little's law: unknown — no allocation's span is known"))

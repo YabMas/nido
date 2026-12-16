@@ -140,8 +140,10 @@
 
 (Kind Admission
   "One interval a Job held its admission: from the commit time of the event admitting it to the
-   commit time of the event that Held or ended it, absent while it still holds it."
-  [:map {:closed true} [:from :int] [:to {:optional true} :int]])
+   commit time of the event that Held or ended it, absent while it still holds it. :given-back
+   marks one the Job gave back before its Attempt began, the machine's gate no longer covering it:
+   its time counts, and the Job is asked for again under the same lease key."
+  [:map {:closed true} [:from :int] [:to {:optional true} :int] [:given-back {:optional true} :boolean]])
 
 (Kind Job
   "One owned piece of work: id, type, Owner, the Recipe stage it serves (when it serves one),
