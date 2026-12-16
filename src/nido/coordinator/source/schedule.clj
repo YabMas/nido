@@ -182,11 +182,14 @@
    Stopped, the instance delivers nothing more — not even from a pass already in flight, which the
    poller's :stop! does not wait for: its deliver! answers :failed from then on, so its cursor stays
    where it was and the instance started after it (intake resumed) settles that instant again. A
-   pass cut short that way is no failure of the source and counts toward no breaker."
+   pass cut short that way is no failure of the source and counts toward no breaker. The check and
+   the delivery are one step under the instance's gate, and :stop! takes that gate: a delivery
+   already under way finishes before :stop! returns, and none starts after it."
   ([source-config deliver] (start-instance! source-config deliver {}))
   ([source-config deliver opts]
    (let [stopped? (atom false)
-         deliver' (fn [event] (if @stopped? :failed (deliver event)))
+         gate     (Object.)
+         deliver' (fn [event] (locking gate (if @stopped? :failed (deliver event))))
          handle   (sources/poller source-config
                                   (fn [_prior]
                                     (if @stopped?
@@ -198,7 +201,7 @@
                                           :else {:result {:error :deliver-failed :instant (:deliver-failed s)}
                                                  :state (dissoc s :deliver-failed)}))))
                                   (merge {:default-poll default-poll} opts {:deliver deliver'}))]
-     (assoc handle :stop! (fn [] (reset! stopped? true) ((:stop! handle)))))))
+     (assoc handle :stop! (fn [] (locking gate (reset! stopped? true)) ((:stop! handle)))))))
 
 (def ^:private hh-mm #"^([01]\d|2[0-3]):[0-5]\d$")
 

@@ -125,6 +125,29 @@
           (is (= ["2026-12-16T00:00:00Z"] (map :event-id @delivered))
               "the instance started after it settles the instant"))))))
 
+;; A stop that comes while a delivery is under way returns only once it has finished: nothing the
+;; stopped instance delivers lands after the halt that stopped it.
+(deftest a-stop-waits-for-a-delivery-under-way
+  (let [now (atom "2026-12-15T12:00:00Z") log (atom []) states (atom {})
+        entered (promise) release (promise)]
+    (with-redefs [sst/read-state   (fn [k] (get @states k))
+                  sst/write-state! (fn [k st] (swap! states assoc k st))
+                  clock/now-iso    (fn [] @now)]
+      (let [deliver! (fn [e] (deliver entered true) @release (swap! log conj [:delivered (:event-id e)]) :delivered)
+            h        (s/start-instance! daily deliver! {:manual? true})]
+        ((:poll-now! h))
+        (reset! now "2026-12-16T00:00:30Z")
+        (let [pass    (future ((:poll-now! h)))
+              _       (deref entered 5000 nil)
+              stopper (future ((:stop! h)) (swap! log conj [:stopped]))]
+          (Thread/sleep 100)
+          (is (not (realized? stopper)) "the stop waits for the delivery under way")
+          (deliver release true)
+          (deref stopper 5000 nil)
+          (deref pass 5000 nil)
+          (is (= [[:delivered "2026-12-16T00:00:00Z"] [:stopped]] @log)
+              "the delivery finishes before the stop returns, and nothing follows it"))))))
+
 (deftest downtime-is-settled-by-the-policy-at-the-next-poll
   (testing "catch-up: three nights asleep fire the latest once, the others recorded missed"
     (with-instance [poll! daily now delivered _ states]
