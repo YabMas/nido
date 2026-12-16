@@ -1313,7 +1313,7 @@
       (nil? a) opts
       (= ":home" a) (recur (rest more) (assoc opts :home (first more)))
       (= ":out" a) (recur (rest more) (assoc opts :out (first more)))
-      (#{":variant" ":renewals" ":budget-mb" ":only" ":tail"} a) (recur (rest more) (assoc opts (keyword (subs a 1)) (first more)))
+      (#{":variant" ":renewals" ":budget-mb" ":only" ":tail" ":mode" ":idle-days" ":sweep" ":seeds" ":n" ":window" ":speed" ":hard-mb" ":soft-mb" ":inflate-at"} a) (recur (rest more) (assoc opts (keyword (subs a 1)) (first more)))
       (= ":at" a) (let [[ps rest*] (split-with #(re-matches #"\d+" %) more)]
                     (recur rest* (update opts :at into (map parse-long ps))))
       :else (throw (ex-info (str "unknown argument " a) {:args args})))))
@@ -1418,6 +1418,16 @@
       "measure" (let [r ((requiring-resolve 'nido.proto.readings.measure/run) (parse-args (rest args)))]
                   (shutdown-agents)
                   (System/exit (if (seq (:failures r)) 1 0)))
+      "l2a" (let [r ((requiring-resolve 'nido.proto.readings.l2a/run) (parse-args (rest args)))]
+              (shutdown-agents)
+              (System/exit (if (pos? (:unexplained r 0)) 1 0)))
+      "props" (let [{:keys [seeds n out]} (parse-args (rest args))
+                    r ((requiring-resolve 'nido.proto.readings.bounded-props/run)
+                       (cond-> {} seeds (assoc :seeds (parse-long seeds)) n (assoc :n (parse-long n))))]
+                (pprint/pprint r)
+                (when out (spit-private! out (with-out-str (pprint/pprint r))))
+                (shutdown-agents)
+                (System/exit (if (:ok r) 0 1)))
       "holds" (let [{:keys [home out]} (parse-args (rest args))
                     home (use-home! home)
                     scenario (requiring-resolve 'nido.proto.readings.holds/scenario)
@@ -1441,6 +1451,8 @@
                @(promise))
       (do (println "usage: run :home <copy> [:at <pos> …] [:out <file>] [:variant jobs-split] [:renewals simulated]")
           (println "       measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]")
+          (println "       l2a :home <copy> [:mode memory|check] [:idle-days 7] [:sweep 1000] [:budget-mb 64] [:out <file>]")
+          (println "       props [:seeds 20] [:n 400] [:out <file>]")
           (println "       repl [port] [:home <copy>]")
           (System/exit 2)))
     (catch clojure.lang.ExceptionInfo e

@@ -36,6 +36,9 @@
 
    `measure :home <copy> …` runs the R4 measurements on the engine alone, and `holds :home <copy>`
    the start-failure holds (both in `nido.proto.readings.bench`'s JVM, held apart as `run` is).
+   L2a: `l2a :home <copy> [:mode memory|check] …` runs R3's declaration through the bounded host
+   (`nido.proto.readings.l2a`), and `props` the host's property checks on generated logs
+   (`nido.proto.readings.bounded-props`).
 
    Examples:
      bb nido:bench:readings copy :clutch mothership
@@ -244,6 +247,23 @@
                       (absolute-paths args))
                 root))
 
+(defn- run-guard!
+  "The guard's test (`nido.proto.readings.guard`) in a JVM under the core's production flags
+   (-Xmx4g, G1 with a periodic collection every 60 s, `nido_core.clj`), not the bench alias's 16 GB:
+   java on the :readings-bench classpath, held apart from every live home as `run` is."
+  [args]
+  (refuse-root-inside-a-home!)
+  ;; one exec through the launch seam: the shell asks clojure for the classpath and replaces
+  ;; itself with java; $@ are the guard's arguments
+  (launch/exec! (into ["env" "-u" "NIDO_HOME" "NIDO_CORE_LOCAL=1" "sh" "-c"
+                       (str "exec java --enable-native-access=ALL-UNNAMED -Xmx4g -XX:+UseG1GC"
+                            " -XX:G1PeriodicGCInterval=60000 -Djava.io.tmpdir=/tmp"
+                            " -cp \"$(clojure -Spath -A:readings-bench)\""
+                            " clojure.main -m nido.proto.readings.guard \"$@\"")
+                       "sh"]
+                      (absolute-paths args))
+                root))
+
 (defn readings
   "`copy :clutch <name> [:host <ssh host> [:home <its home there>]]` | `run :home <copy> [:at <pos> …] [:out <file>] [:variant jobs-split] [:renewals simulated]` | `measure :home <copy> [:budget-mb n] [:tail n] [:variant no-tiers] [:only items] [:out <file>]`."
   [& args]
@@ -252,6 +272,9 @@
     "run"  (run-bench! "run" (rest args))
     "measure" (run-bench! "measure" (rest args))
     "holds" (run-bench! "holds" (rest args))
+    "l2a" (run-bench! "l2a" (rest args))
+    "props" (run-bench! "props" (rest args))
+    "guard" (run-guard! (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")
         (println "       bb nido:bench:readings copy :clutch <name> :host <ssh host> [:home <its home there>]")
         (println "       bb nido:bench:readings run :home <copy> [:at <pos> ...] [:out <file>] [:variant jobs-split] [:renewals simulated]")
