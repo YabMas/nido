@@ -1986,9 +1986,12 @@
                       ;; A unit that comes up with no first job and none run yet has nothing to
                       ;; start it but the conductor, which wakes only on its inbox. Decided here and
                       ;; carried on the event, so a ledger recorded before the rule folds as it did.
+                      ;; Once: while the conductor has yet to hear one, the same outcome again is
+                      ;; nothing more to hear, and the log writes no such outcome (`nido.core.facts`).
                       (and (= :done outcome) (= :up (:want a))
                            (not (get-in state [:units unit :first-job]))
-                           (not-any? #(= unit (:unit %)) (vals (:jobs state))))
+                           (not-any? #(= unit (:unit %)) (vals (:jobs state)))
+                           (not-any? #(= {:kind :unit-ready :unit unit} (dissoc % :id)) (vals (:inbox state))))
                       (assoc :unit-ready? true))
                     (when gave-up? {:event :provision-gave-up :unit unit})))))
 
