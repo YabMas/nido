@@ -1,0 +1,169 @@
+(ns tasks.nido-release
+  "`bb nido:release [:rev <commit>]` — a person cutting a release of nido.
+
+   A release is a commit of nido's main whose full verification (`bb nido:verify`) is green,
+   published as a tag `release/<yyyy-mm-dd>-<n>` on origin, where every machine's clutch can read
+   it. The mothership's services follow main through its landings; every other clutch upgrades only
+   onto releases, so this verb is what moves them. Nothing cuts one on a timer: the nightly
+   verification only records verdicts. It is the only code of nido's that makes or pushes a
+   release tag [release-tags-only-by-release].
+
+   HIDES how the tag is made and pushed (jj's tag, pushed by name), and how the next tag's name is
+   read from the release tags origin already holds."
+  (:require [clojure.string :as str]
+            [nido.platform.clutch :as clutch]
+            [nido.platform.core :as core]
+            [nido.platform.jj :as jj]
+            [nido.platform.launch :as launch]
+            [nido.platform.task-args :as task-args]
+            [nido.platform.project :as project]
+            [nido.platform.verdict :as verdict]))
+
+(def ^:private release-tag-re #"^release/(\d{4}-\d{2}-\d{2})-(\d+)$")
+
+(defn ^{:malli/schema [:=> [:cat :string [:sequential :string]] :string]}
+  next-tag
+  "The name of the next release tag cut on `date` (yyyy-mm-dd), given the release tags that exist:
+   `release/<date>-<n>`, n one more than the largest n among that date's tags, 1 when there is
+   none — so never one that exists."
+  [date existing]
+  (let [ns (keep #(when-let [[_ d n] (re-matches release-tag-re (str %))]
+                    (when (= d date) (parse-long n)))
+                 existing)]
+    (str "release/" date "-" (inc (reduce max 0 ns)))))
+
+(defn- say [& parts] (println (apply str "release · " parts)) (flush))
+
+(defn- short-id [c] (subs (str c) 0 (min 12 (count (str c)))))
+
+(defn- origin-tags
+  "The release tags checkout `dir` knows from origin, as {name commit}, read without snapshotting
+   its working copy; a throw when jj cannot say."
+  [dir]
+  (let [{:keys [exit out err]} (jj/jj! dir "--ignore-working-copy" "tag" "list" "--remote" "origin" "release/*"
+                                       "-T" "if(remote == \"origin\" && normal_target, name ++ \" \" ++ normal_target.commit_id() ++ \"\\n\")")]
+    (when-not (zero? exit) (throw (ex-info (str "the release tags could not be read: " err) {})))
+    (into {} (keep #(let [[n c] (str/split (str/trim %) #" ")]
+                      (when (and c (re-matches release-tag-re n)) [n c])))
+          (str/split-lines (str out)))))
+
+(defn- lines [s] (vec (remove str/blank? (str/split-lines (or s "")))))
+
+(defn- jj-out
+  "The trimmed output of a jj read in `dir` that does not snapshot its working copy, or nil."
+  [dir & args]
+  (let [{:keys [exit out]} (apply jj/jj! dir "--ignore-working-copy" args)]
+    (when (zero? exit) (str/trim (str out)))))
+
+(defn- nido-checkout
+  "The nido project's registered checkout: {:dir} or {:refused why}."
+  []
+  (let [dir (:directory (project/get-project "nido"))]
+    (cond
+      (str/blank? (str dir)) {:refused "the nido project is not registered (projects.edn) — no checkout to release from"}
+      (not (jj/repo? dir))   {:refused (str "the nido project's checkout " dir " is not a jj repository")}
+      :else                  {:dir (str dir)})))
+
+(defn- resolve-main-commit
+  "Revision `rev` (main@origin when nil) resolved in checkout `dir` to a full commit id, as
+   {:commit id}, only when it is main@origin or an ancestor of it; otherwise {:refused why}."
+  [dir rev]
+  (let [rev (if (str/blank? rev) "main@origin" (str/trim rev))
+        ids (some-> (jj-out dir "log" "--no-graph" "-r" rev "-T" "commit_id ++ \"\\n\"") lines)]
+    (cond
+      (nil? ids)           {:refused (str rev " does not resolve in " dir)}
+      (not= 1 (count ids)) {:refused (str rev " names " (count ids) " commits, not one")}
+      :else
+      (let [c (first ids)]
+        (if (seq (jj-out dir "log" "--no-graph" "-r" (str c " & ::main@origin") "-T" "commit_id"))
+          {:commit c}
+          {:refused (str rev " (" (short-id c) ") is not origin's main or an ancestor of it")})))))
+
+(defn- not-the-mothership
+  "nil when this process acts for the mothership or the legacy home, else why it may not release."
+  []
+  (let [[tag c] (clutch/current)]
+    (case tag
+      :legacy  nil
+      :refused (:why c)
+      (when-not (:mothership? c)
+        (str "nido releases only from the mothership, and this is clutch " (:name c))))))
+
+(defn- verify-child!
+  "Run `bb nido:verify :rev <commit>` as a child, from nido's own checkout, acting for this
+   process's clutch, its output passed through; its exit code."
+  [commit]
+  (let [src (core/nido-source-dir)]
+    (:exit (launch/sh! {:dir src :env (clutch/child-env) :out :inherit :err :inherit
+                        :timeout-ms (* 6 60 60 1000)}
+                       "bb" "--config" (str src "/bb.edn") "nido:verify" ":rev" commit))))
+
+(defn- failing-words [{:keys [failing why]}]
+  (str (when why (str " — " why))
+       (when (seq failing)
+         (str " — failing: " (str/join ", " (map (fn [{:keys [ns test]}] (str ns (when test (str "/" test)))) failing))))))
+
+(defn- release*
+  "The release of `rev` (main@origin when nil): its exit code."
+  [rev]
+  (if-let [why (not-the-mothership)]
+    (do (say "REFUSED — " why) 2)
+    (let [{:keys [dir refused]} (nido-checkout)]
+      (if refused
+        (do (say "REFUSED — " refused) 2)
+        (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})]
+          (if-not (zero? exit)
+            (do (say "REFUSED — origin could not be fetched in " dir ": " err) 2)
+            (let [{:keys [commit refused]} (resolve-main-commit dir rev)]
+              (if refused
+                (do (say "REFUSED — " refused) 2)
+                (let [v (or (verdict/verdict-of commit)
+                            (do (say "no verdict is kept for " (short-id commit) " — verifying it first")
+                                (verify-child! commit)
+                                (verdict/verdict-of commit)))]
+                  (cond
+                    (nil? v)
+                    (do (say "REFUSED — " (short-id commit) " has no verdict: its verification recorded none") 2)
+
+                    (not= :green (:verdict v))
+                    (do (say "REFUSED — " (short-id commit) " is " (name (:verdict v)) (failing-words v)) 1)
+
+                    :else
+                    (let [tags  (origin-tags dir)
+                          named (some (fn [[n c]] (when (= c commit) n)) tags)]
+                      (if named
+                        (do (say "REFUSED — " (short-id commit) " is released already as " named) 2)
+                        (let [tag (next-tag (str (java.time.LocalDate/now)) (keys tags))
+                              set (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit)
+                              push (when (zero? (:exit set))
+                                     (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
+                              _    (jj/fetch-origin! dir {:ignore-working-copy? true})
+                              held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
+                          (cond
+                            (not (zero? (:exit set)))
+                            (do (say "FAILED — the tag " tag " could not be made: " (:err set)) 1)
+
+                            (not= commit held)
+                            (do (say "FAILED — origin does not hold " tag " on " (short-id commit)
+                                     (when-not (zero? (:exit push)) (str ": " (:err push))))
+                                1)
+
+                            :else
+                            (do (say "released " (short-id commit) " as " tag) 0)))))))))))))))
+
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  release
+  "`bb nido:release [:rev <commit>]`: refuse, exit 2, outside the mothership (or the legacy home).
+   Fetch origin in the nido project's registered checkout; resolve :rev (main@origin when not
+   given) to a full commit id, refusing one that is not main@origin or an ancestor of it. Read its
+   verdict; when it has none, run `bb nido:verify :rev <commit>` as a child and read the verdict it
+   recorded. Refuse, naming the verdict and its failing tests or why, unless that verdict is green.
+   Refuse a commit a release tag already names. Otherwise make the tag `next-tag` names on the
+   commit, push it to origin, and print it; exit 0 only once origin holds it."
+  [& args]
+  (let [[_ opts] (task-args/split-args args #{:rev})
+        code (try (release* (some-> (:rev opts) str))
+                  (catch Exception e
+                    (say "FAILED — " (or (ex-message e) (str (class e))))
+                    1))]
+    (System/exit code)))

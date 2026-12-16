@@ -1,0 +1,36 @@
+(ns canvas.tasks.nido-release
+  "Self-spec: `tasks.nido-release` — `bb nido:release`, a person cutting a release of nido.
+
+   A release is a commit of nido's main whose full verification is green, published as a tag
+   `release/<yyyy-mm-dd>-<n>` on origin, where every machine's clutch can read it. The mothership's
+   services follow main through its landings; every other clutch upgrades only onto releases, so
+   this verb is what moves them. Nothing cuts one on a timer: the nightly verification only
+   records verdicts."
+  (:require [fukan.common.vocab.code.module :refer [Module]]
+            [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.platform.clutch :as clutch]
+            [canvas.platform.jj :as jj]
+            [canvas.platform.project :as project]
+            [canvas.platform.verdict :as verdict]
+            [fukan.common.typing.malli]))
+
+(Module nido-release
+  "`bb nido:release [:rev <commit>]`: release a commit of origin's main.
+
+   HIDES how the tag is made and pushed, and how the next tag's name is read from the release tags
+   origin already holds."
+  (Operation release
+    "Refuse, exit 2, outside the mothership (or the legacy home). Fetch origin in the nido
+     project's registered checkout; resolve :rev (main@origin when not given) to a full commit id,
+     refusing one that is not an ancestor of main@origin. Read its verdict; when it has none, run
+     `bb nido:verify :rev <commit>` as a child and read the verdict it recorded. Refuse, naming the
+     verdict and its failing tests or why, unless that verdict is green. Refuse a commit a release
+     tag already names. Otherwise make the tag `next-tag` names on the commit, push it to origin,
+     and print it; exit 0 only once origin holds it."
+    {:signature [:=> [:catn [:args [:* :any]]] :any]
+     :delegates [next-tag clutch/current jj/fetch-origin! jj/jj! project/get-project verdict/verdict-of]})
+  (Operation next-tag
+    "The name of the next release tag cut on `date` (yyyy-mm-dd), given the release tags that
+     exist: `release/<date>-<n>`, n one more than the largest n among that date's tags, 1 when there
+     is none."
+    {:signature [:=> [:catn [:date :string] [:existing [:sequential :string]]] :string]}))
