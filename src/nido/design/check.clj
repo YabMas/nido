@@ -347,7 +347,9 @@
 (defn ^{:malli/schema [:=> [:cat :DesignConfig :string] :FukanRevision]}
   fukan-revision
   "Which fukan the configured command resolves, read as a check starts: the root that provides
-   fukan's main namespace on the command's classpath (`clojure -Spath` over the command's own
+   fukan's CLI (`fukan.cli`) on the command's classpath — whatever namespace the command enters
+   through, a wrapper the worktree holds included; the command's main namespace only where no
+   entry provides fukan's CLI — (`clojure -Spath` over the command's own
    aliases, in `worktree`) and, where that root is a jj workspace, the commit its working copy
    sits on, whether the copy holds edits of its own, and whether the root is the fukan project's
    registered checkout (`:working-copy`) rather than a workspace kept for a pin. The commit is read
@@ -380,7 +382,11 @@
                   (throw (ex-info (str "the classpath of " (str/join " " argv) " could not be read"
                                        (when-let [e (not-empty (str/trim (str (:err cp))))] (str ": " e)))
                                   {})))
-           root (or (providing-root (:out cp) worktree main)
+           ;; fukan answers whatever the command enters through: a project may enter through a
+           ;; wrapper of its own (nido's scripts.fukan-roots, in the worktree), and which fukan that
+           ;; runs is the root providing fukan's CLI on the same classpath, never the wrapper's
+           root (or (providing-root (:out cp) worktree "fukan.cli")
+                    (providing-root (:out cp) worktree main)
                     (throw (ex-info (str "no classpath entry of " (str/join " " argv) " provides " main) {})))]
        (if-not (fs/directory? (fs/path root ".jj"))
          {:kind :root :root (str root)}

@@ -476,6 +476,15 @@
       (fs/set-posix-file-permissions (fs/path bin "clojure") "rwxr-xr-x")
       (testing "a root that is no jj workspace says only where it is"
         (is (= {:kind :root :root root} (design/fukan-revision (cfg) (str wt)))))
+      (testing "a command entering through a wrapper the worktree holds is still read at fukan's root"
+        (let [wrap (worktree-with {"deps.edn" "{}" "scripts/fukan_roots.clj" "(ns scripts.fukan-roots)"})
+              b2   (worktree-with {"clojure" (str "#!/bin/sh\necho '" wrap ":" fukan "/src'\n")})]
+          (try
+            (fs/set-posix-file-permissions (fs/path b2 "clojure") "rwxr-xr-x")
+            (is (= {:kind :root :root root}
+                   (design/fukan-revision (assoc (cfg) :cmd [(str (fs/path b2 "clojure")) "-M:fukan" "-m" "scripts.fukan-roots"])
+                                          (str wt))))
+            (finally (fs/delete-tree wrap) (fs/delete-tree b2)))))
       (sh! fukan "jj" "git" "init")
       (sh! fukan "jj" "commit" "-m" "fukan")
       (let [base (sh! fukan "jj" "log" "-r" "@-" "--no-graph" "-T" "commit_id")
