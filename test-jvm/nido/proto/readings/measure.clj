@@ -49,6 +49,7 @@
             [nido.proto.readings.across :as across]
             [nido.proto.readings.bench :as bench]
             [nido.proto.readings.blobcache :as blobcache]
+            [nido.proto.readings.fact-select :as fact-select]
             [nido.proto.readings.group :as group]
             [nido.proto.readings.oracle :as oracle]
             [nido.proto.readings.vocab :as rv])
@@ -332,6 +333,7 @@
                            :charge-over-heap (when (pos? (- full empty))
                                                (/ (Math/round (* 100.0 (/ (/ (:charged-bytes m) 1048576.0) (- full empty)))) 100.0)))
      :tiers (tiers e)
+     :groups (fact-select/group-counts e)
      :hot-index-entries (reduce + 0 (for [[_ m] (:hot (:state (engine/value e)))] (reduce + 0 (map count (vals m)))))}))
 
 ;; ── 5. rebuild per landing ───────────────────────────────────────────────────
@@ -591,8 +593,11 @@
         budget (* 1048576 (count-arg :budget-mb budget-mb 1024 1))
         only (if only (disj (set (map keyword (str/split only #","))) :steps) #{:stampede :explain :memory :rebuild :cold :parts})
         split? (= "jobs-split" variant)
-        decl (cond-> across/declaration (= "no-tiers" variant) without-tiers split? rv/jobs-split)
-        vocab (checked decl)
+        decl (cond-> across/declaration
+               (= "no-tiers" variant) without-tiers
+               split? rv/jobs-split
+               (= "fact-select" variant) fact-select/fact-select)
+        vocab (fact-select/checked decl)
         posts (posts-for home head)
         svc (blobcache/declare-readers! (blobcache/service budget) blob-readers)
         _ (reset! rv/parse-service svc)
