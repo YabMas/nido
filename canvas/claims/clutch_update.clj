@@ -32,7 +32,7 @@
   {:evidence "round" :owner control-release/control-release :reads [control-release/update! control-release/control-release] :kind "guarantee" :source "judged"})
 
 (Claim update-brings-its-own-checkout-to-main
-  "bb nido:core:update acts for the clutch and machine it runs on, on the checkout its running release records as its source: it fetches origin there; refuses, changing nothing, when that checkout is not a jj repository or its commits above main@origin change bb.edn, deps.edn, src/ or resources/; rebases the checkout's working copy onto main@origin through platform-jj's rebase-onto-main!; and only then runs bb nido:core:upgrade in that checkout as a child, so the gated upgrade and its rollback are that verb's own."
+  "bb nido:core:update acts for the clutch and machine it runs on, on the checkout its running release records as its source: it fetches origin there; refuses, changing nothing, when that checkout is not a jj repository or its commits above main@origin change any path install-release! copies into a release (bb.edn, deps.edn, src/, resources/, libraries/); rebases the checkout's working copy onto main@origin through platform-jj's rebase-onto-main!; and only then runs bb nido:core:upgrade in that checkout as a child, so the gated upgrade and its rollback are that verb's own."
   {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
 
 (Claim update-brings-its-own-checkout-to-main-rebase-undoes-itself

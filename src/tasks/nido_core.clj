@@ -475,9 +475,9 @@
 ;; ── the person's update ──────────────────────────────────────────────────────
 
 (def ^:private copied-parts
-  "What a release copies of a checkout: a change of the checkout's own to any of them would reach
-   the release an update installs."
-  ["bb.edn" "deps.edn" "src/" "resources/"])
+  "What a release copies of a checkout (`release/install-release!`'s parts, kept in step with it):
+   a change of the checkout's own to any of them would reach the release an update installs."
+  ["bb.edn" "deps.edn" "src/" "resources/" "libraries/"])
 
 (defn- update-step [& xs] (line! (apply str "update · " xs)))
 

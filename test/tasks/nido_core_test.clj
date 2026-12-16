@@ -387,6 +387,13 @@
     (is (nil? upgraded-in))
     (is (= before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")) "nothing rebased")))
 
+(deftest an-update-refuses-own-changes-to-a-library-a-release-copies
+  (let [{:keys [co]} (update-repo! {"libraries/dock/src/d.clj" "(ns d)"})
+        {:keys [out code upgraded-in]} (run-update co 0)]
+    (is (= 1 code))
+    (is (str/includes? out "touch what a release copies: libraries/dock/src/d.clj") out)
+    (is (nil? upgraded-in))))
+
 (deftest an-update-refuses-a-checkout-that-is-not-jj
   (let [dir (str (babashka.fs/create-temp-dir {:prefix "plain"}))
         {:keys [out code upgraded-in]} (run-update dir 0)]

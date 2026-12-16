@@ -754,7 +754,8 @@
   ".nido-base")
 
 (defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]]] :string]} install-release!
-  "Copy checkout `from-dir`'s bb.edn, deps.edn, src/ and resources/ into release `rev`, recording in
+  "Copy checkout `from-dir`'s bb.edn, deps.edn, src/, resources/ and libraries/ (the libraries its
+   deps name by :local/root) into release `rev`, recording in
    it, through platform-core's mark-source!, the checkout it was copied from — what nido-source-dir
    answers in the intake host and the dashboard that run it — and, when given, `base`: the newest
    commit of origin's main the checkout's working copy contains, as the checkout then knew
@@ -766,7 +767,7 @@
   (let [dest (io/file (:releases ps) rev)]
     (when-not (.exists dest)
       (let [tmp (io/file (:releases ps) (str "." rev ".tmp"))]
-        (doseq [part ["bb.edn" "deps.edn" "src" "resources"]
+        (doseq [part ["bb.edn" "deps.edn" "src" "resources" "libraries"]
                 :let [src (io/file from-dir part)]
                 :when (.exists src)]
           (doseq [^java.io.File f (file-seq src) :when (.isFile f)]

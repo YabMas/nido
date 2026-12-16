@@ -46,3 +46,12 @@
                                :rebuild! (fn [_]) :start-others! (constantly nil) :restore-others! (constantly nil)}))]
     (is (str/includes? (str (:refused r)) "home unreadable") (pr-str r))
     (is (false? @stopped) "nothing was stopped")))
+
+(deftest a-release-holds-the-libraries-its-deps-name-from-the-checkout
+  ;; bb.edn and deps.edn name nido's own libraries by :local/root under libraries/: a release
+  ;; without them cannot build its classpath, and neither the intake host nor the dashboard starts.
+  (let [{:keys [ps from]} (home! false)]
+    (fs/create-dirs (fs/path from "libraries" "dock" "src"))
+    (spit (str (fs/path from "libraries" "dock" "deps.edn")) "{:paths [\"src\"]}")
+    (let [dir (release/install-release! ps from "r3" nil)]
+      (is (fs/exists? (fs/path dir "libraries" "dock" "deps.edn"))))))
