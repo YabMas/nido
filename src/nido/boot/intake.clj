@@ -159,6 +159,11 @@
                          declared)]
     (-> (vec kept) (into own))))
 
+(triggers/register-builtins!
+ ;; A reader below the host — the schedules view — reads the triggers this host runs, its built-ins
+ ;; among them.
+ (fn [p declared] (with-builtins p declared {:nido? (boolean (some #{:nido} (registered-projects)))})))
+
 (defn- load-all-triggers []
   (let [ps   (registered-projects)
         opts {:nido? (boolean (some #{:nido} ps))}]

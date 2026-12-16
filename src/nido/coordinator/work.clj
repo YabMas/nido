@@ -47,6 +47,7 @@
    [nido.coordinator.view.review-queue :as review-queue-view]
    [nido.coordinator.view.activity :as act]
    [nido.coordinator.view.workstreams :as wsv]
+   [nido.coordinator.view.schedules :as schedules]
    [nido.coordinator.work.core :as wcore]
    [nido.core.provision :as provision]
    [nido.core.client :as core-client]
@@ -2308,6 +2309,39 @@
         (into stalled)
         (into (held-ledger-gates project (into asked-ids (map :ws-id) stalled))))))
 
+(defn- red-schedule-gate
+  "The :system-error card of red scheduled trigger `r` (`schedules/red`), which is no workstream's:
+   it names the trigger, the subject its failed run reported and the subject of its newest run that
+   completed before it — the range a person reads from — and links to the schedules page."
+  [{:keys [project trigger run-id subject summary green-subject]}]
+  {:ws-id        (str "schedule/" trigger)
+   :project      project
+   :schedule     {:trigger trigger :run-id run-id :subject subject :green-subject green-subject}
+   :href         "/operations/schedules"
+   :needs        :system-error
+   :origin       :schedule
+   :stage        :scheduled
+   :label        (str trigger " failed")
+   :tag          nil
+   :links        []
+   :doing        nil
+   :status       nil
+   :owes         nil
+   :note         (str "The scheduled " trigger " failed at " (or subject "an unreported subject")
+                      (if green-subject
+                        (str "; it last passed at " green-subject
+                             " — the cause is in " green-subject ".." (or subject "?"))
+                        "; it has not passed before")
+                      (when summary (str " — " summary)) ".")
+   :report       nil
+   :actions      []
+   :ask          nil
+   :core-ask     nil
+   :session      nil
+   :denials      []
+   :resume-error nil
+   :working?     false})
+
 (defn ^{:malli/schema [:=> [:cat] GateReading]}
   read-gates
   "Every registered project's gates, in list-projects order: first the core's asks, in key order
@@ -2319,10 +2353,13 @@
    core's held state and the workstream's own records (`stall-gates`), whatever rows this process
    holds. A process that holds no rows has only the core's asks and its stalls. The boundary where each project's core
    reply becomes its outcome: its gates, or its key in :unavailable with the reason it could not
-   be read."
+   be read. Last of each project's, one :system-error card per red scheduled trigger
+   (`red-schedule-gate`), derived from `schedules/red` on every read and kept nowhere between
+   reads — so once a later run of it completes, its card is gone."
   []
   (reduce (fn [acc [pname _entry]]
-            (try (update acc :gates into (project-gates pname))
+            (try (update acc :gates into (concat (project-gates pname)
+                                                 (map red-schedule-gate (schedules/red (keyword pname)))))
                  (catch Throwable t
                    (assoc-in acc [:unavailable (name pname)] (or (ex-message t) (str t))))))
           {:gates [] :unavailable {}}

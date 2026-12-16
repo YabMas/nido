@@ -152,6 +152,27 @@
                  vec))))
       [])))
 
+(defonce ^:private !builtins
+  ;; (fn [project declared] -> triggers): the merge of a project's declared triggers with the
+  ;; built-ins nido's code declares for it, as the process that holds them registered it.
+  (atom nil))
+
+(defn ^{:malli/schema [:=> [:cat fn?] :any]}
+  register-builtins!
+  "Register `f`, (fn [project declared] -> triggers), the merge of a project's declared triggers
+   with the built-ins nido's code declares for it — the intake host's, registered as it loads — so
+   a reader of triggers below it reads the ones the intake host runs (`effective`)."
+  [f]
+  (reset! !builtins f))
+
+(defn ^{:malli/schema [:=> [:cat :project/id] [:vector :Trigger]]}
+  effective
+  "Every trigger `project` runs: those it declares (`load-for-project`), merged with the built-ins
+   registered (`register-builtins!`); its declared ones alone in a process that registered none."
+  [project]
+  (let [declared (load-for-project project)]
+    (if-let [f @!builtins] (vec (f project declared)) declared)))
+
 (defn ^{:malli/schema [:=> [:cat [:vector :Trigger] :keyword] [:maybe :Trigger]]}
   find-by-name
   "Find a trigger in a loaded vector by :name. Returns nil if absent."
