@@ -33,6 +33,9 @@
   (Operation working-directory
     "The checkout the installed unit runs the daemon from, or nil when none is installed."
     {:signature [:=> [:catn] [:maybe :string]] :delegates [installed? unit-path]})
+  (Operation path-env-of
+    "The PATH a unit file's text gives its service, or nil when it sets none. Pure."
+    {:signature [:=> [:catn [:text :string]] [:maybe :string]]})
   (Operation sh!
     "Shell out and answer with what happened — a redef seam, so the verbs can be tested
      without a systemd."

@@ -103,3 +103,15 @@
 (Claim upgrade-refuses-before-it-stops-verb
   "bb nido:core:upgrade answers a failure in its own steps, before it calls upgrade!, as upgrade! answers one before it stops the core — changing no release, never throwing, leaving current on the release that ran and no service stopped — and for either prints `core upgrade REFUSED — <why> — restored <previous>`, <previous> being the release current still names, only when the core serves as that release and the intake host and the dashboard serve, and otherwise `core upgrade FAILED — <why> — previous <previous> not restored` naming what does not serve; it exits 1 for both, so an update reads it as restored or unrestored [update-reported-after-the-restart] and puts its checkout back [update-puts-its-checkout-back]."
   {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/nido-core] :kind "guarantee" :source "judged"})
+
+(Claim restore-puts-back-every-definition
+  "After a refused upgrade, nido:core:upgrade starts the core, the intake host and the dashboard on the previous release under the definitions — unit files or LaunchAgent plists — each was installed under before the upgrade began, which it read before rewriting any, removing a service that had none then; it never renders one anew for the restore, so nothing the upgrade wrote, its PATH included, outlives the refusal."
+  {:evidence "round" :owner nido-core/upgrade :reads [nido-core/upgrade] :kind "guarantee" :source "judged"})
+
+(Claim service-path-never-narrows
+  "nido:core:install and nido:core:upgrade install every service with service-path's PATH: the invoking shell's PATH, then each directory it lacks of the PATH a definition nido installed before gives its service, which nido's own rendering of a definition reads back whole — rendering a PATH and reading it back answers that PATH — so an install or upgrade never takes from a service a directory nido installed it with, whichever shell ran it."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/service-path nido-core/upgrade nido-core/install] :kind "guarantee" :source "judged"})
+
+(Claim upgrade-refuses-an-unreachable-gate
+  "Before it stops anything, nido:core:upgrade asks the gate's probes — the check of each provider that runs Turns, as the core's start asks them, and the session verb — as processes with the PATH the services will be installed with, and refuses the upgrade, as a failure before the stop, naming each probe whose command is not on that PATH or does not answer; nido:core:install installs nothing on the same answer."
+  {:evidence "round" :owner nido-core/nido-core :reads [nido-core/upgrade nido-core/install] :kind "guarantee" :source "judged"})

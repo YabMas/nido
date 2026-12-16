@@ -117,17 +117,44 @@
 
 ;; ── the health gate ──────────────────────────────────────────────────────────
 
-(defn- answers? [argv]
-  (try (= 0 (:exit (launch/call! (vec argv) {:timeout-ms 120000 :err :out :env (clutch/child-env)})))
+(defn ^{:malli/schema [:=> [:cat :string :string] [:maybe :string]]} on-path
+  "The executable `cmd` names as a process whose PATH is `path-env` would find it: `cmd` itself when
+   it names a directory, else the first executable file of that name in `path-env`'s directories;
+   nil when there is none."
+  [cmd path-env]
+  (if (str/includes? cmd "/")
+    (when (.canExecute (io/file cmd)) cmd)
+    (some (fn [d] (let [f (io/file d cmd)] (when (and (.isFile f) (.canExecute f)) (str f))))
+          (remove str/blank? (str/split (str path-env) #":")))))
+
+(defn- answers? [argv env]
+  (try (= 0 (:exit (launch/call! (vec argv) {:timeout-ms 120000 :err :out :env env})))
        (catch Exception _ false)))
 
-(defn ^{:malli/schema [:=> [:cat :map :map] [:sequential :map]]} gate
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] [:maybe :string]] :map]} gate-probes
+  "The probes the gate of a core run from nido checkout `nido-dir` asks, as {what argv}: the
+   check of each provider that runs Turns and the session verb, run with `bb-bin` (bb on the PATH when nil)."
+  [nido-dir bb-bin]
+  (assoc ((requiring-resolve 'nido.executor.registry/probes))
+         :session-verb [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn")
+                        "nido:session:provision" ":check" "true"]))
+
+(defn ^{:malli/schema [:=> [:cat :any :map] [:sequential :map]]} gate
   "Why this release may not serve, as data; empty when it may: each executor and the session verb
    answer. The store `s` opened (its log replayed, every stream folded from it) before it is asked.
-   `checks` names the executors' and verb's argv."
-  [_s {:keys [probes]}]
-  (vec (for [[what argv] probes :when (not (answers? argv))]
-         {:problem :does-not-answer :what what})))
+   `probes` names the executors' and verb's argv. Given `path-env`, each probe is run as a process
+   whose PATH is that would run it — its command found on that PATH, or {:problem :not-on-path} —
+   which is how an upgrade asks, before it stops anything, whether the PATH it gives the services
+   reaches what this gate asks for; without it, under this process's own."
+  [_s {:keys [probes path-env]}]
+  (vec (for [[what argv] probes
+             :let [found (if path-env (on-path (first argv) path-env) (first argv))]
+             :when (or (nil? found)
+                       (not (answers? (assoc (vec argv) 0 found)
+                                      (cond-> (clutch/child-env) path-env (assoc "PATH" path-env)))))]
+         (if found
+           {:problem :does-not-answer :what what}
+           {:problem :not-on-path :what what :command (first argv)}))))
 
 ;; ── a start ──────────────────────────────────────────────────────────────────
 
@@ -685,7 +712,7 @@
                  turn is given; the conductor tools run from this release, not from it
      :bb-bin     bb's path
      :executors  {kw executor}; default every executor `nido.executor.registry` installs
-     :probes     {what argv} the gate runs; default each installed provider's check and the
+     :probes     {what argv} the gate runs; default the check of each provider that runs Turns and the
                  session verb
      :wake-cap   see nido.core.buffer/start
    Exits 3 without binding the socket when the gate refuses."
@@ -700,9 +727,7 @@
         ;; Its clutch's operator, durable before any bounded call the core makes in its Enclosure
         ;; — the gate's probes the first [owned-before-it-exists].
         _ (alter-var-root #'launch/*recorder* (constantly (operator-recorded! s (:home ps))))
-        probes (or probes (assoc ((req 'nido.executor.registry/probes))
-                                 :session-verb [(or bb-bin "bb") "--config" (str nido-dir "/bb.edn")
-                                                "nido:session:provision" ":check" "true"]))
+        probes (or probes (gate-probes nido-dir bb-bin))
         refused (gate s {:probes probes})]
     (when (seq refused)
       (log "gate refused:" (pr-str refused))
@@ -1040,7 +1065,7 @@
 (defn- prepare
   "upgrade!'s steps before it stops anything: install the release and decide what the swap must do.
    {:new :rebuild? :decode?} or {:refused why}; never a throw."
-  [ps old {:keys [from-dir rev base decode-store! start-others! restore-others!]}]
+  [ps old {:keys [from-dir rev base decode-store! start-others! restore-others! preflight!]}]
   (try
     (cond
       (not (and (fn? start-others!) (fn? restore-others!)))
@@ -1058,7 +1083,10 @@
           {:refused (str "release " rev " writes a later store format than the one that runs: "
                          "upgrade! needs :decode-store! to roll the store back if it does not serve")}
 
-          :else {:new new :rebuild? (fold-changed? old new) :decode? decode?})))
+          :else
+          (if-let [why (when preflight! (try (preflight! new) (catch Exception e (str "the check threw: " (message e)))))]
+            {:refused (str "release " rev " would not pass its gate: " why)}
+            {:new new :rebuild? (fold-changed? old new) :decode? decode?}))))
     (catch Exception e {:refused (str "installing release " rev " failed: " (message e))})))
 
 (defn- restore!
@@ -1068,8 +1096,10 @@
    runs even when one before it threw — the check that the core serves included — and the others
    are put back whether or not there is a previous release; with none, current is unlinked rather
    than left on `new`. Answers the steps that did not come back, empty when the core serves as
-   `old` again and :restore-others! answered nil."
-  [ps old new {:keys [stop! start! rebuild! decode-store! restore-others! timeout-ms]} {:keys [rebuild? decode?]}]
+   `old` again and :restore-others! answered nil. When the previous core is not started — there is
+   none, or the store could not be converted back — its definition is still given back, through
+   :put-back-core!, so what the upgrade wrote does not outlive the restore."
+  [ps old new {:keys [stop! start! start-previous! put-back-core! rebuild! decode-store! restore-others! timeout-ms]} {:keys [rebuild? decode?]}]
   (let [failed (atom [])
         step!  (fn [what f] (try (f) true
                                  (catch Exception e (swap! failed conj (str what " failed: " (message e))) false)))]
@@ -1078,12 +1108,14 @@
       (when (and rebuild? old) (step! "rebuilding the previous fold" #(rebuild! old)))
       (if-not old
         (do (swap! failed conj "there is no previous release for the core to serve as")
-            (step! "unlinking the failed release" #(relink! (:current ps) nil)))
+            (step! "unlinking the failed release" #(relink! (:current ps) nil))
+            (when put-back-core! (step! "putting back the core's definition" put-back-core!)))
         (do
           (step! "relinking the previous release" #(relink! (:current ps) old))
           (if-not decoded?
-            (swap! failed conj "the previous core was not started, since its store could not be converted back")
-            (when (step! "starting the previous core" start!)
+            (do (swap! failed conj "the previous core was not started, since its store could not be converted back")
+                (when put-back-core! (step! "putting back the core's definition" put-back-core!)))
+            (when (step! "starting the previous core" (or start-previous! start!))
               (let [served (atom nil)]
                 (when (step! "checking that the previous core serves"
                              #(reset! served (serving? (assoc ps :rev (.getName (io/file old))) timeout-ms)))
@@ -1104,6 +1136,14 @@
                     release (`release-base`); optional
      :stop!         (fn []) stop the supervised daemon and wait for it to exit
      :start!        (fn []) start it again; it runs whatever `current` points at
+     :start-previous! (fn []) start the core again in a restore, as the previous release ran it —
+                    its service's definition as it was before the upgrade, not as :start! writes
+                    it now; optional, :start! by default
+     :put-back-core! (fn []) give the core back the definition it had before the upgrade without
+                    starting it — what a restore does in place of :start-previous! when it does
+                    not start the previous core; optional
+     :preflight!    (fn [release-dir]) why the installed release could not serve under what the
+                    upgrade would run it with, or nil; asked before anything is stopped. Optional
      :rebuild!      (fn [release-dir]) rebuild the stored state under that release's fold
      :decode-store! (fn [release-dir]) convert the store back to the format before that release's,
                     with that release's code (`nido.core.store/decode-store!`). Required only when
@@ -1122,7 +1162,8 @@
    Answers {:live rev}; {:restored previous-rev :why} only when the core then serves as the
    previous release and :restore-others! answers nil; otherwise {:unrestored previous-rev :why},
    :why naming each step that did not come back. A failure before it stops the core — reading the
-   clutch's release, installing the release, a store format it has no way back from — is
+   clutch's release, installing the release, a store format it has no way back from, a
+   :preflight! that answers why — is
    {:refused why}, with current left on the release that ran and nothing stopped: nothing before
    the stop throws."
   [{:keys [home rev stop! start! rebuild! start-others! timeout-ms] :or {timeout-ms upgrade-timeout-ms} :as opts}]

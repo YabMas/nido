@@ -83,6 +83,9 @@
      installing it."
     {:signature [:=> [:catn [:opts :map]] :string]
      :delegates [label]})
+  (Operation plist-path-env
+    "The PATH a plist's text gives its service, or nil when it sets none. Pure."
+    {:signature [:=> [:catn [:text :string]] [:maybe :string]]})
   (Operation working-directory
     "The checkout the installed plist runs the daemon from, or nil when none is installed."
     {:signature [:=> [:catn] [:maybe :string]]
@@ -131,6 +134,18 @@
      plist — or nil when none is installed: what an upgrade reads before it installs the service
      anew, so a rollback can give it back [services-run-a-release]."
     {:signature [:=> [:catn] [:maybe :string]]})
+  (Operation write-definition!
+    "Install a definition `definition` answered, as it was, without starting it — what a refused
+     upgrade gives back to a core it does not start again; given nil, remove the service
+     [restore-puts-back-every-definition]."
+    {:signature [:=> [:catn [:definition [:maybe :string]]] :map]
+     :delegates [manager uninstall!]})
+  (Operation path-env-of
+    "The PATH a definition `definition` answered gives its service, or nil when it sets none or
+     there is none: what an install or upgrade keeps of what the services ran with
+     [service-path-never-narrows]."
+    {:signature [:=> [:catn [:text [:maybe :string]]] [:maybe :string]]
+     :delegates [manager]})
   (Operation put-definition!
     "Install a definition `definition` answered, as it was, and start it; given nil, remove the
      service, as uninstall! does."

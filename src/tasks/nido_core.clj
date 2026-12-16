@@ -41,6 +41,27 @@
   []
   (let [e (clutch/child-env)] {:nido-home (get e "NIDO_HOME") :nido-machine (get e "NIDO_MACHINE")}))
 
+(def ^:dynamic *path-env*
+  "The PATH every service is installed with, as `service-path` derives it once per install or
+   upgrade; nil reads the caller's own."
+  nil)
+
+(defn- path-env [] (or *path-env* (System/getenv "PATH")))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string] [:map-of :keyword [:maybe :string]]] :string]} service-path
+  "The PATH the services are installed with: the caller's own `caller`, then every directory the
+   PATH of a definition in `before` — what the services ran with before this install or upgrade —
+   names that the caller's does not. What a service could run therefore never depends on which
+   shell ran the upgrade: a non-login ssh shell lacking ~/.local/bin no longer takes it from a core
+   whose gate asks for what is there [service-path-never-narrows]. A directory comes off it only
+   when a person edits it out of the definitions; one gone from disk is harmless."
+  [caller before]
+  (->> (cons caller (keep supervisor/path-env-of (vals (into (sorted-map) before))))
+       (mapcat #(str/split (str %) #":"))
+       (remove empty?)
+       distinct
+       (str/join ":")))
+
 (defn- checkout-base
   "The newest commit of origin's main checkout `dir`'s working copy contains, as the checkout last
    fetched main@origin, or nil when it is no jj checkout or knows no main@origin."
@@ -78,7 +99,7 @@
   (let [ps (release/paths)
         clj (or (some-> (fs/which "clojure") str) "clojure")]
     (merge {:bb-path (str (fs/which "bb")) :nido-dir (:current ps)
-            :log-path (str (:core ps) "/core.log") :path-env (System/getenv "PATH")
+            :log-path (str (:core ps) "/core.log") :path-env (path-env)
             :description (str "nido core (" (core/nido-home) ")") :kill-mode "process"
             :oom-policy "continue" :oom-score-adjust 100 :memory-low "8G"
             ;; Capped heap, and idle G1 hands committed memory back: uncapped, the default (¼ of RAM)
@@ -106,7 +127,7 @@
       (throw (ex-info (str "the release at " cur " carries no bb.edn, so it cannot run the " (name k))
                       {:refused :release-without-bb-edn :service k})))
     (merge {:bb-path bb :nido-dir cur :log-path (str (:core ps) "/" (name k) ".log")
-            :path-env (System/getenv "PATH")
+            :path-env (path-env)
             :description (str "nido " (name k) " (" (core/nido-home) ")") :oom-policy "continue"
             :argv (if (= :read k)
                     [(or (some-> (fs/which "clojure") str) "clojure") "-J--enable-native-access=ALL-UNNAMED"
@@ -236,37 +257,81 @@
         (not-serving (to-run) since))))
 
 (defn- definitions
-  "The intake host's and the dashboard's installed definitions, as the supervisor keeps them, read
-   before an upgrade rewrites them: {:intake text-or-nil :dashboard text-or-nil}."
+  "Every service's installed definition, as the supervisor keeps it, read before an install or
+   upgrade rewrites it: {:core :read :intake :dashboard}, each text or nil."
   []
-  (into {} (map (fn [k] [k (supervisor/with-service k supervisor/definition)])) others))
+  (into {} (map (fn [k] [k (supervisor/with-service k supervisor/definition)])) (cons :core others)))
 
 (defn- restore-others!
   "upgrade!'s :restore-others!: put the intake host and the dashboard back on the release a refused
-   upgrade linked back. A release carrying a bb.edn is installed from as an upgrade installs it; a
-   release that carries none — from before releases ran these services — has its services given
-   back `before`, the definitions the upgrade read before it rewrote them, a service that had none
-   then being removed. Never the checkout. Answers nil once both serve, or why either does not."
+   upgrade linked back, each given back `before`, the definition the upgrade read before it
+   rewrote it, a service that had none then being removed. Never rendered anew: what the upgrade
+   wrote — its PATH, its environment, its argv — is what may have refused it, and the previous
+   release served under what it had [restore-puts-back-every-definition]. Answers nil once each
+   that had a definition serves, or why one does not."
   [before]
   (let [since (System/currentTimeMillis)]
-    (if (fs/exists? (fs/path (:current (release/paths)) "bb.edn"))
-      (start-others!)
-      (or (each-other! (fn [k] (supervisor/put-definition! (get before k))) "put back")
-          (not-serving (remove #(nil? (get before %)) others) since)))))
+    (or (each-other! (fn [k] (supervisor/put-definition! (get before k))) "put back")
+        (not-serving (remove #(nil? (get before %)) others) since))))
+
+(defn- refused-throws!
+  "Supervisor outcome `r`, thrown when the manager refused it: a restore step is read as done
+   unless it throws, so a refusal answered as data would go unnamed in the restore's verdict."
+  [r]
+  (when-not (:ok? r)
+    (throw (ex-info (str (:did r) ": " (str/trim (str (:err r)))) r)))
+  r)
+
+(defn- start-previous!
+  "upgrade!'s :start-previous!: start the core again on the release a refused upgrade linked back,
+   under the definition `before` it ran with, not the one the upgrade wrote. A core that had none
+   is removed, as the others are [restore-puts-back-every-definition]: the restore then reads that
+   no core serves, which is what there was. Throws when the manager refused it."
+  [before]
+  (refused-throws! (service! #(supervisor/put-definition! (:core before)))))
+
+(defn- put-back-core!
+  "upgrade!'s :put-back-core!: give the core back the definition `before` it had, without starting
+   it, when a refused upgrade's restore does not start the previous core — there is none, or the
+   store could not be converted back — so what the upgrade wrote, its PATH included, does not
+   outlive the refusal; a core that had none is removed [restore-puts-back-every-definition].
+   Throws when the manager refused it, so the restore names the step that did not come back."
+  [before]
+  (refused-throws! (service! #(supervisor/write-definition! (:core before)))))
+
+(defn- unreachable
+  "Why a core run from checkout `dir` would not pass its gate under the PATH the services are
+   installed with (`*path-env*`), or nil: the gate's own probes, each run as that PATH would run it
+   — asked before anything is stopped, so a PATH that cannot reach what the gate asks for refuses
+   the upgrade instead of discovering it in a core that will not start [refuse-before-the-stop]."
+  [dir]
+  (let [path (path-env)
+        bad  (release/gate nil {:probes (release/gate-probes dir nil) :path-env path})]
+    (when (seq bad)
+      (str (str/join ", " (map (fn [{:keys [problem what command]}]
+                                 (if (= :not-on-path problem)
+                                   (str (name what) " (" command " is not on it)")
+                                   (str (name what) " does not answer")))
+                               bad))
+           " under the services' PATH " path))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} install
   "Install this checkout as a release, point `current` at it, and install and start the core's
    supervised service; once it serves, the intake host's and the dashboard's, run from that
    release, as an upgrade starts them (`start-others!`). On a clutch whose store records no
    operator yet, it first opens that store and records its operator (`release/set-up!`), so every
-   bounded call it makes after runs in its operator Enclosure with that Owner durable. Exits 1 when
-   the setup fails, the core does not serve or either of the others is not installed or does not
-   serve."
+   bounded call it makes after runs in its operator Enclosure with that Owner durable. Every service
+   is installed with `service-path`'s PATH, and nothing is installed when the gate's probes do not
+   answer under it (`unreachable`). Exits 1 when the setup fails, that check refuses, the core does
+   not serve or either of the others is not installed or does not serve."
   [& _]
   (let [ps (release/paths)]
     (try (release/set-up! (:home ps) (nido-dir) (clutch/child-env))
          (catch clojure.lang.ExceptionInfo e (println "core NOT installed —" (ex-message e)) (System/exit 1)))
-    (do
+    (binding [*path-env* (service-path (System/getenv "PATH") (definitions))]
+      (when-let [why (unreachable (nido-dir))]
+        (println "core NOT installed —" why)
+        (System/exit 1))
       (let [dir (nido-dir) rev (release-name dir)
             rdir (release/install-release! ps dir rev (checkout-base dir))]
         (fs/create-dirs (:core ps))
@@ -433,13 +498,17 @@
                  (let [{:keys [dir rev base before]} prep]
                    (reset! tried (:tried prep))
                    (report-adoptions! (:tried prep))
-                   (release/upgrade! {:from-dir dir :rev rev :base base
-                                      :stop! #(service! supervisor/stop!)
-                                      :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
-                                      :rebuild! rebuild!
-                                      :decode-store! decode-store!
-                                      :start-others! start-others!
-                                      :restore-others! #(restore-others! before)}))))))]
+                   (binding [*path-env* (service-path (System/getenv "PATH") before)]
+                     (release/upgrade! {:from-dir dir :rev rev :base base
+                                        :preflight! (fn [_] (unreachable dir))
+                                        :stop! #(service! supervisor/stop!)
+                                        :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
+                                        :start-previous! #(start-previous! before)
+                                        :put-back-core! #(put-back-core! before)
+                                        :rebuild! rebuild!
+                                        :decode-store! decode-store!
+                                        :start-others! start-others!
+                                        :restore-others! #(restore-others! before)})))))))]
     (verdict! ps r @tried)))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} upgrade
@@ -450,7 +519,10 @@
    (`restore-others!`, with the definitions read before anything changed), and the verb exits 1. Acts on the
    current clutch's services alone, under its upgrade lock: a second upgrade of the clutch is
    refused, naming the process holding it, and changes nothing. Every start writes the service's
-   unit as it renders now and reloads the manager first. Before it stops the core it tries to adopt
+   unit as it renders now, with `service-path`'s PATH, and reloads the manager first; before it
+   stops anything the upgrade asks the gate's probes under that PATH (`unreachable`) and refuses
+   when one does not answer. A restore gives every service back the definition it had before the
+   upgrade — the core's included — never one rendered anew. Before it stops the core it tries to adopt
    every live session's process out of the units and run scopes the stop and the restarts reach
    (`adopt-live-sessions!`), and names each process it could not, and each one a restart then
    ended.

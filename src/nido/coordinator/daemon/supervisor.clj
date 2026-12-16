@@ -62,6 +62,16 @@
     :launchd (when (lc/installed?) (slurp (lc/plist-path)))
     :systemd (when (sd/installed?) (slurp (sd/unit-path)))))
 
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:maybe :string]]}
+  path-env-of
+  "The PATH a definition `definition` answered gives its service, or nil when it sets none or
+   there is no definition."
+  [text]
+  (when text
+    (case (manager)
+      :launchd (lc/plist-path-env text)
+      :systemd (sd/path-env-of text))))
+
 (declare uninstall!)
 
 (defn- bootstrap-once-more!
@@ -96,6 +106,23 @@
    service had none — remove the service, as uninstall! does."
   [text]
   (if (nil? text) (uninstall!) (install-rendered! text)))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] :map]}
+  write-definition!
+  "Install `text`, a definition `definition` answered, as it was, without starting it: the service
+   is left stopped, to run at its next start, boot or login; given nil — the service had none —
+   remove the service, as uninstall! does. What a refused upgrade gives back to a service it does
+   not start again."
+  [text]
+  (if (nil? text)
+    (uninstall!)
+    (case (manager)
+      :launchd (let [r (if (lc/loaded?) (lc/bootout!) done)]
+                 (if (zero? (:exit r))
+                   (do (lc/write-plist! text) (outcome "launchctl bootout" r))
+                   (outcome "launchctl bootout" r)))
+      :systemd (do (sd/write-unit! text)
+                   (outcome "systemctl --user daemon-reload" (sd/daemon-reload!))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   install!

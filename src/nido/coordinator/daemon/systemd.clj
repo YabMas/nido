@@ -60,6 +60,75 @@
   (when (installed?)
     (some->> (slurp (unit-path)) (re-find #"(?m)^WorkingDirectory=(.+)$") second str/trim)))
 
+(defn- unescape
+  "The characters the escape at the head of `cs` (the characters after a backslash) stands for, and
+   the characters after it, as systemd decodes a C-style escape: `\\n`, `\\t`, `\\s`, `\\xHH`,
+   `\\NNN` (octal), `\\uXXXX`, `\\UXXXXXXXX` and the rest. Any other character after a backslash
+   is taken as it is."
+  [cs]
+  (let [c (first cs)
+        code (fn [n radix]
+               (let [ds (take n (rest cs))]
+                 (when (= n (count ds))
+                   (try [(String. (Character/toChars (Integer/parseInt (apply str ds) radix)))
+                         (drop (inc n) cs)]
+                        (catch Exception _ nil)))))
+        simple {\a "\u0007" \b "\b" \f "\f" \n "\n" \r "\r" \t "\t" \v "\u000b" \s " "}]
+    (or (when-let [r (simple c)] [r (rest cs)])
+        (case c
+          \x (code 2 16)
+          \u (code 4 16)
+          \U (code 8 16)
+          nil)
+        (when (and c (<= (int \0) (int c) (int \7)))
+          (let [ds (take 3 cs)]
+            (when (and (= 3 (count ds)) (every? #(<= (int \0) (int %) (int \7)) ds))
+              [(String. (Character/toChars (Integer/parseInt (apply str ds) 8))) (drop 3 cs)])))
+        [(str c) (rest cs)])))
+
+(defn- words
+  "The words of an Environment= value as systemd splits them: separated by whitespace, each
+   unquoted — a double- or single-quoted stretch keeps its whitespace — and a backslash outside
+   single quotes starting a C-style escape, decoded by `unescape`."
+  [s]
+  (loop [cs (seq s) word nil quote nil out []]
+    (if-let [c (first cs)]
+      (cond
+        (and (= c \\) (not= quote \') (next cs))
+        (let [[decoded more] (unescape (next cs))] (recur (seq more) (str word decoded) quote out))
+        quote (if (= c quote) (recur (next cs) (str word) nil out) (recur (next cs) (str word c) quote out))
+        (#{\" \'} c) (recur (next cs) (str word) c out)
+        (Character/isWhitespace ^char c) (recur (next cs) nil nil (cond-> out word (conj word)))
+        :else (recur (next cs) (str word c) nil out))
+      (cond-> out word (conj word)))))
+
+(defn- quoted
+  "`assignment` as one double-quoted word of an Environment= line, which `words` reads back whole:
+   a PATH naming a directory with a space in it would otherwise be split there, and one with a `%`
+   in it read as a specifier, so `%` is written `%%`, which systemd resolves to `%`. A control
+   character — a newline above all, which would end the line — is written as a `\\xHH` escape."
+  [assignment]
+  (str "\"" (-> assignment
+                (str/replace #"[\\\"]" #(str "\\" %))
+                (str/replace #"[\x00-\x1f\x7f]" #(format "\\x%02x" (int (first %))))
+                (str/replace "%" "%%")) "\""))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
+  path-env-of
+  "The PATH unit file `text` gives its service, or nil when it sets none: of every Environment=
+   assignment, quoted or not, the last to set PATH — a later one overrides an earlier one, as
+   systemd reads them, and an empty Environment= clears what came before it; a `%%` read as the
+   `%` systemd resolves it to. Read whole, never trimmed: a directory may end in whitespace."
+  [text]
+  (some-> (reduce (fn [path [_ v]]
+                    (if (str/blank? v)
+                      nil
+                      (reduce (fn [p w] (if (str/starts-with? w "PATH=") (str/replace (subs w 5) "%%" "%") p))
+                              path (words v))))
+                  nil
+                  (re-seq #"(?m)^\s*Environment\s*=(.*)$" (or text "")))
+          not-empty))
+
 (defn ^{:malli/schema [:=> [:cat :any] :map]}
   sh!
   "`launch/sh!` of `args` under the deadline of a systemctl start/stop/daemon-reload, returning
@@ -137,7 +206,7 @@
        "Type=simple\n"
        "ExecStart=" (str/join " " (or argv [bb-path "nido:coordinator:run"])) "\n"
        "WorkingDirectory=" nido-dir "\n"
-       "Environment=PATH=" path-env "\n"
+       "Environment=" (quoted (str "PATH=" path-env)) "\n"
        (when nido-home (str "Environment=NIDO_HOME=" nido-home "\n"))
        (when nido-machine (str "Environment=NIDO_MACHINE=" nido-machine "\n"))
        "Restart=always\n"

@@ -30,6 +30,12 @@
      anew from this spec before it starts the core."
     {:signature [:=> [:catn [:dir :string]] :map]
      :delegates [release/paths clutch/child-env]})
+  (Operation service-path
+    "The PATH every service is installed with: the caller's own, then every directory the PATH of a
+     definition installed before names that the caller's does not, so what a service can run never
+     depends on which shell ran the install or upgrade [service-path-never-narrows]."
+    {:signature [:=> [:catn [:caller [:maybe :string]] [:before [:map-of :keyword [:maybe :string]]]] :string]
+     :delegates [lifecycle/path-env-of]})
   (Operation bb-service-spec
     "The intake host's or the dashboard's supervised service: bb run in the release under the
      clutch's home's `core/current`, against that release's bb.edn, with the current clutch's
@@ -39,27 +45,34 @@
      :delegates [release/paths clutch/child-env]})
   (Operation install
     "`bb nido:core:install`: install this checkout as a release, then the three services, each
-     run from that release, failing unless each serves."
+     run from that release with service-path's PATH, failing unless each serves; nothing is
+     installed when the gate's probes do not answer under that PATH."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/install-release! release/serving? lifecycle/install! lifecycle/with-service]})
+     :delegates [release/install-release! release/serving? release/gate release/gate-probes
+                 lifecycle/install! lifecycle/definition lifecycle/with-service service-path]})
   (Operation upgrade
     "`bb nido:core:upgrade`: one gated restart of all three services onto a release of this
      checkout, through release/upgrade!, adopting the live sessions the previous release ran so
      they outlive the restart. Before anything changes it reads the intake host's and the
-     dashboard's installed definitions. Its :start-others! installs both anew from bb-service-spec
+     dashboard's installed definitions, and the core's. Every service is installed with
+     service-path's PATH, and before anything is stopped the gate's probes are asked under that
+     PATH: one that does not answer refuses the upgrade [upgrade-refuses-an-unreachable-gate].
+     Its :start-others! installs both anew from bb-service-spec
      and waits, bounded, for the first sign each serves: the intake host's heartbeat written since,
-     from a live process, and the dashboard answering on its port. Its :restore-others!, run on the
-     previous release after a refused upgrade, does the same when that release carries a bb.edn,
-     and otherwise puts back the definitions it read — removing a service that had none — and
-     waits for them as well. The release is kept only once the core and both others serve;
+     from a live process, and the dashboard answering on its port. Its :start-previous! and
+     :restore-others!, run on the previous release after a refused upgrade, put back the
+     definitions it read — the core's, the intake host's and the dashboard's, removing a service
+     that had none — never rendered anew, and wait for them as well
+     [restore-puts-back-every-definition]. The release is kept only once the core and both others serve;
      otherwise the verb exits 1 [services-run-a-release]. It prints one verdict line: `core
      upgraded: release <rev> is live…` for {:live}, `core upgrade REFUSED — <why> — restored
      <previous>` for {:restored}, and `core upgrade FAILED — <why> — previous <previous> not
      restored` for {:unrestored}; a failure before the core is stopped prints one of those two,
      by whether the release current still names serves [upgrade-refuses-before-it-stops]."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/upgrade! release/with-upgrade-lock lifecycle/install! lifecycle/definition
-                 lifecycle/put-definition! lifecycle/with-service]})
+     :delegates [release/upgrade! release/with-upgrade-lock release/gate release/gate-probes
+                 lifecycle/install! lifecycle/definition lifecycle/put-definition! lifecycle/with-service
+                 service-path]})
   (Operation update
     "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
      release records — onto origin's main and upgrade the clutch from it: under the upgrade lock,

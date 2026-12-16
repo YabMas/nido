@@ -125,6 +125,34 @@
   []
   (sh! ["launchctl" "kickstart" "-k" (target)]))
 
+(defn- xml-escape
+  "`s` as the text of a plist <string>: the three characters XML reads as markup written as
+   entities, so a PATH naming /opt/A&B/bin reaches launchd as that directory."
+  [s]
+  (some-> s (str/escape {\& "&amp;" \< "&lt;" \> "&gt;"})))
+
+(defn- xml-unescape
+  "The text a plist <string> holds, its entity and character references decoded in one pass, as an
+   XML reader decodes them: what one reference decodes to is never read as another."
+  [s]
+  (str/replace s #"&(#[xX][0-9a-fA-F]+|#[0-9]+|lt|gt|amp|quot|apos);"
+               (fn [[whole ref]]
+                 (case ref
+                   "lt" "<" "gt" ">" "amp" "&" "quot" "\"" "apos" "'"
+                   (try (String. (Character/toChars
+                                  (if (#{\x \X} (get ref 1))
+                                    (Integer/parseInt (subs ref 2) 16)
+                                    (Integer/parseInt (subs ref 1)))))
+                        (catch Exception _ whole))))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
+  plist-path-env
+  "The PATH plist `text` gives its service, or nil when it sets none: the directories launchd
+   hands it, entities decoded, read whole — never trimmed, as a
+   directory may end in whitespace."
+  [text]
+  (some->> text (re-find #"<key>PATH</key>\s*<string>([^<]*)</string>") second xml-unescape not-empty))
+
 (defn ^{:malli/schema [:=> [:cat :map] :string]}
   render-plist
   "Render the LaunchAgent plist XML for the coordinator.
@@ -148,14 +176,14 @@
        "<plist version=\"1.0\">\n"
        "<dict>\n"
        "    <key>Label</key>\n"
-       "    <string>" (label) "</string>\n"
+       "    <string>" (xml-escape (label)) "</string>\n"
        "    <key>ProgramArguments</key>\n"
        "    <array>\n"
        (apply str (for [a (or argv [bb-path "nido:coordinator:run"])]
-                    (str "        <string>" a "</string>\n")))
+                    (str "        <string>" (xml-escape a) "</string>\n")))
        "    </array>\n"
        "    <key>WorkingDirectory</key>\n"
-       "    <string>" nido-dir "</string>\n"
+       "    <string>" (xml-escape nido-dir) "</string>\n"
        "    <key>RunAtLoad</key>\n"
        "    <true/>\n"
        "    <key>KeepAlive</key>\n"
@@ -165,19 +193,19 @@
        "    <key>ThrottleInterval</key>\n"
        "    <integer>10</integer>\n"
        "    <key>StandardOutPath</key>\n"
-       "    <string>" log-path "</string>\n"
+       "    <string>" (xml-escape log-path) "</string>\n"
        "    <key>StandardErrorPath</key>\n"
-       "    <string>" log-path "</string>\n"
+       "    <string>" (xml-escape log-path) "</string>\n"
        "    <key>EnvironmentVariables</key>\n"
        "    <dict>\n"
        "        <key>PATH</key>\n"
-       "        <string>" path-env "</string>\n"
+       "        <string>" (xml-escape path-env) "</string>\n"
        (when nido-home
          (str "        <key>NIDO_HOME</key>\n"
-              "        <string>" nido-home "</string>\n"))
+              "        <string>" (xml-escape nido-home) "</string>\n"))
        (when nido-machine
          (str "        <key>NIDO_MACHINE</key>\n"
-              "        <string>" nido-machine "</string>\n"))
+              "        <string>" (xml-escape nido-machine) "</string>\n"))
        "    </dict>\n"
        "</dict>\n"
        "</plist>\n"))

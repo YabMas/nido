@@ -3,6 +3,7 @@
    [babashka.fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.daemon.launchctl :as lc]
    [nido.coordinator.daemon.supervisor :as supervisor]
    [nido.coordinator.daemon.systemd :as sd]
    [nido.coordinator.control.release]
@@ -495,6 +496,8 @@
                                                                 {:ok? true})
                                    release/serving?           (constantly true)
                                    nido-core/start-others!    (constantly nil)
+                                   nido-core/definitions      (constantly {})
+                                   nido-core/unreachable      (constantly nil)
                                    nido.platform.launch/inherited-enclosure (constantly nil)]
                        (binding [nido.platform.launch/*enclosure* (delay enc)
                                  nido.platform.launch/*recorder* {:owner (fn [_] (if (babashka.fs/exists? op)
@@ -515,3 +518,171 @@
           (is (str/includes? (str (:message r)) "not confirmed durable"))))
       (finally (babashka.fs/delete-tree root)))))
 
+
+;; ── what a restore gives back, and the PATH the services run with ───────────
+
+(deftest the-services-path-keeps-what-they-ran-with-and-adds-the-callers
+  ;; 2026-12-16: an upgrade run over a plain `ssh host 'bb nido:core:upgrade'` wrote that non-login
+  ;; shell's PATH, without ~/.local/bin, into every unit, and the core's gate could no longer run
+  ;; claude [service-path-never-narrows].
+  (with-redefs [supervisor/manager (constantly :systemd)]
+    (is (= "/usr/bin:/bin:/home/u/.local/bin:/opt/x"
+           (nido-core/service-path "/usr/bin:/bin"
+                                   {:core      "[Service]\nEnvironment=PATH=/home/u/.local/bin:/usr/bin\n"
+                                    :intake    "[Service]\nEnvironment=PATH=/opt/x\n"
+                                    :dashboard nil :read "[Service]\nNo path here\n"})))
+    (is (= "/usr/bin:/opt/tools"
+           (nido-core/service-path "/usr/bin" {:core "[Service]\nEnvironment=\"PATH=/opt/tools:/usr/bin\" NIDO_HOME=/h\n"}))
+        "a quoted assignment is read")
+    (is (= "/usr/bin:/new/bin"
+           (nido-core/service-path "/usr/bin" {:core "[Service]\nEnvironment=PATH=/old/bin\nEnvironment=PATH=/new/bin\n"}))
+        "a later assignment overrides an earlier one, as systemd reads them")
+    (is (= "/usr/bin:/bin" (nido-core/service-path "/usr/bin::/bin:" {})) "with nothing installed, the caller's")
+    (testing "a PATH a unit is rendered with is read back whole, a directory with a space or a quote in it included"
+      (let [path "/opt/Tool Bin:/odd\\\"dir:/usr/bin"
+            unit (sd/render-unit {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env path})]
+        (is (= path (sd/path-env-of unit)))
+        (is (= (str "/usr/bin:/opt/Tool Bin:/odd\\\"dir") (nido-core/service-path "/usr/bin" {:core unit}))))
+      (let [unit (sd/render-unit {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env "/opt/50%h/bin:/usr/bin"})]
+        (is (str/includes? unit "\"PATH=/opt/50%%h/bin:/usr/bin\"") "a % is written %%, which systemd resolves to %")
+        (is (= "/opt/50%h/bin:/usr/bin" (sd/path-env-of unit))))
+      (let [path "/usr/bin:/opt/tools "]
+        (is (= path (sd/path-env-of (sd/render-unit {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env path})))
+            "a directory ending in whitespace is read back whole, never trimmed"))
+      (let [path "/usr/bin:/opt/line\nbreak/bin:/opt/tab\tbin"
+            unit (sd/render-unit {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env path})]
+        (is (str/includes? unit "\"PATH=/usr/bin:/opt/line\\x0abreak/bin:/opt/tab\\x09bin\"")
+            "a control character is written as an escape, never a line break")
+        (is (= path (sd/path-env-of unit)) "a directory with a newline in it is read back whole"))
+      (is (= "/opt/Tool Bin:/usr/bin"
+             (sd/path-env-of "[Service]\nEnvironment=\"PATH=/opt/Tool\\x20Bin:/usr/bin\"\n"))
+          "a C-style escape is decoded, as systemd decodes it")
+      (is (= "/opt/a b\tc/A:/x"
+             (sd/path-env-of "[Service]\nEnvironment=PATH=/opt/a\\sb\\tc/\\101:/x\n"))
+          "\\s, \\t and an octal escape are decoded")))
+  (with-redefs [supervisor/manager (constantly :launchd)]
+    (let [plist (lc/render-plist {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env "/opt/homebrew/bin:/usr/bin"})]
+      (is (= "/opt/homebrew/bin:/usr/bin" (supervisor/path-env-of plist)))
+      (is (= "/usr/bin:/opt/homebrew/bin" (nido-core/service-path "/usr/bin" {:core plist}))))
+    (testing "a plist's PATH is the directories launchd hands the service, its entities decoded"
+      (is (= "/usr/bin:/opt/A&B/bin"
+             (nido-core/service-path "/usr/bin" {:core "<key>PATH</key>\n<string>/opt/A&amp;B/bin:/usr/bin</string>"})))
+      (let [path  "/opt/A&B/bin:/opt/<x>:/usr/bin"
+            plist (lc/render-plist {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env path})]
+        (is (str/includes? plist "<string>/opt/A&amp;B/bin:/opt/&lt;x&gt;:/usr/bin</string>"))
+        (is (= path (supervisor/path-env-of plist)) "rendered and read back whole"))
+      (let [path "/opt/&lt;t&#38;:/usr/bin"]
+        (is (= path (supervisor/path-env-of (lc/render-plist {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env path})))
+            "a reference's decoding is never decoded again"))
+      (let [path "/usr/bin:/opt/tools "]
+        (is (= path (supervisor/path-env-of (lc/render-plist {:bb-path "/b/bb" :nido-dir "/n" :log-path "/l" :path-env path})))
+            "a directory ending in whitespace is read back whole, never trimmed")))))
+
+(defn- unit-home!
+  "A clutch home holding release r1 as current, a checkout to upgrade from, and a unit directory
+   holding the three services' units as r1 ran them."
+  []
+  (let [root  (str (babashka.fs/create-temp-dir {:prefix "units"}))
+        home  (str root "/home")
+        from  (str root "/from")
+        units (str root "/units")
+        ps    (release/paths home)
+        orig  (into {} (for [k [:core :intake :dashboard]]
+                         [k (str "[Service]\nExecStart=/old/" (name k) "\nEnvironment=PATH=/good/bin:/usr/bin\n")]))]
+    (babashka.fs/create-dirs from)
+    (spit (str from "/deps.edn") "{}")
+    (spit (str from "/bb.edn") "{}")
+    (babashka.fs/create-dirs (:core ps))
+    (babashka.fs/create-sym-link (:current ps) (release/install-release! ps from "r1" nil))
+    (babashka.fs/create-dirs units)
+    (doseq [[k text] orig] (spit (str units "/nido-t-" (name k) ".service") text))
+    {:root root :home home :from from :units units :ps ps :orig orig}))
+
+(defn- unit-text [units k]
+  (let [f (str units "/nido-t-" (name k) ".service")]
+    (when (babashka.fs/exists? f) (slurp f))))
+
+(defn- upgrade-in! [{:keys [home from units]} redefs]
+  (let [exited (atom nil) calls (atom [])]
+    (with-redefs [release/nido-home              (constantly home)
+                  nido-core/nido-dir             (constantly from)
+                  nido-core/release-name         (constantly "r2")
+                  nido-core/checkout-base        (constantly nil)
+                  nido-core/adopt-live-sessions! (constantly [])
+                  nido-core/ready-timeout-ms     0
+                  nido-core/exit!                (fn [c] (reset! exited c))
+                  supervisor/manager             (constantly :systemd)
+                  supervisor/with-service        (fn [k f] (binding [sd/*unit* (str "nido-t-" (name k))] (f)))
+                  sd/unit-dir                    (constantly units)
+                  sd/sh!                         (fn [args] (swap! calls conj args) {:exit 0 :out "" :err ""})]
+      (let [out (with-redefs-fn redefs #(with-out-str (nido-core/upgrade)))]
+        {:out out :exit @exited :calls @calls}))))
+
+(deftest a-refused-upgrade-gives-every-service-back-the-unit-it-ran-under
+  ;; The new release's core served but its intake host and dashboard did not; each service serves
+  ;; only under the unit it had. The restore must put all three units back as they were — the
+  ;; core's included — not render them again with what the upgrade brought.
+  (let [{:keys [units orig root ps] :as h} (unit-home!)]
+    (try
+      (let [{:keys [out exit calls]}
+            (upgrade-in! h {#'release/serving?         (constantly true)
+                            #'nido-core/serving?       (fn [k _] (= (get orig k) (unit-text units k)))
+                            #'nido-core/separate-read-model? (constantly false)
+                            #'nido-core/unreachable    (constantly nil)
+                            #'nido-core/service-path   (constantly "/narrow/bin")})]
+        (is (= 1 exit))
+        (is (re-find #"core upgrade REFUSED — .* — restored r1" out) out)
+        (is (str/ends-with? (str (release/current-release ps)) "/r1"))
+        (doseq [k [:core :intake :dashboard]]
+          (is (= (get orig k) (unit-text units k)) (str (name k) "'s unit is the one it ran under")))
+        (is (some #{["systemctl" "--user" "daemon-reload"]} calls) "the manager re-read what was put back"))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest an-upgrade-whose-path-cannot-reach-the-gate-is-refused-before-the-stop
+  (let [{:keys [units orig root ps] :as h} (unit-home!)]
+    (try
+      (let [{:keys [out exit calls]}
+            (upgrade-in! h {#'release/gate-probes (constantly {:claude ["nido-no-such-command-for-test" "--version"]})
+                            #'release/serving?    (constantly true)
+                            #'nido-core/serving?  (constantly true)
+                            #'nido-core/separate-read-model? (constantly false)})]
+        (is (= 1 exit))
+        (is (re-find #"core upgrade REFUSED — release r2 would not pass its gate: claude \(nido-no-such-command-for-test is not on it\) under the services' PATH .*/good/bin" out)
+            out)
+        (is (empty? calls) "systemctl was never asked to stop, write or start anything")
+        (doseq [k [:core :intake :dashboard]]
+          (is (= (get orig k) (unit-text units k))))
+        (is (str/ends-with? (str (release/current-release ps)) "/r1")))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-core-that-had-no-unit-has-none-after-a-refused-upgrade
+  ;; The restore renders nothing anew: the core's unit the upgrade wrote is removed, as a service
+  ;; that had none is, and the verdict says no previous core serves.
+  (let [{:keys [units root] :as h} (unit-home!)]
+    (try
+      (babashka.fs/delete (str units "/nido-t-core.service"))
+      (let [{:keys [out exit]}
+            (upgrade-in! h {#'release/serving?         (constantly false)
+                            #'nido-core/serving?       (constantly true)
+                            #'nido-core/separate-read-model? (constantly false)
+                            #'nido-core/unreachable    (constantly nil)})]
+        (is (= 1 exit))
+        (is (re-find #"core upgrade FAILED — .* — previous r1 not restored" out) out)
+        (is (nil? (unit-text units :core)) "the unit the upgrade wrote is gone"))
+      (finally (babashka.fs/delete-tree root)))))
+
+(deftest a-core-definition-the-manager-refuses-to-put-back-is-a-failed-step
+  ;; restore!'s step! reads a return as success: a refusal must throw, or the verdict would omit it.
+  (with-redefs [nido-core/service!         (fn [f] (f))
+                supervisor/write-definition! (fn [_] {:ok? false :did "launchctl bootout" :err "Boot-out failed: 5\n"})]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"launchctl bootout: Boot-out failed: 5"
+                          (#'nido-core/put-back-core! {:core "unit"}))))
+  (with-redefs [nido-core/service!         (fn [f] (f))
+                supervisor/write-definition! (fn [_] {:ok? true})]
+    (is (:ok? (#'nido-core/put-back-core! {:core "unit"})))))
+
+(deftest a-core-the-manager-refuses-to-start-again-is-a-failed-step
+  (with-redefs [nido-core/service!          (fn [f] (f))
+                supervisor/put-definition!  (fn [_] {:ok? false :did "systemctl --user daemon-reload" :err "Access denied"})]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"systemctl --user daemon-reload: Access denied"
+                          (#'nido-core/start-previous! {:core "unit"})))))

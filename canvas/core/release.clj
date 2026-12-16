@@ -55,11 +55,21 @@
     "The store format a release writes: the format-version its store declares, or 0 for a release
      from before the store declared one."
     {:signature [:=> [:catn [:dir [:maybe :string]]] :int]})
+  (Operation on-path
+    "The executable a command names as a process with a given PATH would find it, or nil."
+    {:signature [:=> [:catn [:cmd :string] [:path-env :string]] [:maybe :string]]})
   (Operation gate
     "Why a store and this release may not serve, as data; empty when they may: the store opens at
      its schema, a sample of workstreams folds to the state stored for them, and each executor and
-     the session verb answer."
-    {:signature [:=> [:catn [:store :map] [:checks :map]] [:sequential :map]]})
+     the session verb answer. Given a PATH, each probe runs as a process with that PATH would run
+     it — its command found on it, or named as not on it — which is how an upgrade asks, before it
+     stops anything, whether the services' PATH reaches what the gate asks for."
+    {:signature [:=> [:catn [:store :any] [:checks :map]] [:sequential :map]]
+     :delegates [on-path]})
+  (Operation gate-probes
+    "The probes the gate of a core run from a nido checkout asks: the check of each provider that runs Turns
+     and the session verb."
+    {:signature [:=> [:catn [:nido-dir [:maybe :string]] [:bb-bin [:maybe :string]]] :map]})
   (Operation install-release!
     "Copy a checkout's bb.edn, deps.edn, src/ and resources/ into a named release, recording in it,
      through platform-core's mark-source!, the checkout it was copied from, and answer its directory.
@@ -107,7 +117,10 @@
      :why} only when the core then serves as the previous release and :restore-others! answers nil;
      otherwise {:unrestored previous-rev :why}, :why naming each step that did not come back. A
      failure before it stops the core — installing the release, a store format it has no way back
-     from — it answers as {:refused why}, current left on the release that ran and nothing stopped."
+     from, a caller's :preflight! answering why the installed release could not serve — it answers
+     as {:refused why}, current left on the release that ran and nothing stopped. A restore starts
+     the previous core with the caller's :start-previous! when given — as it ran before the
+     upgrade, not as :start! writes it now [restore-puts-back-every-definition]."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation session-claims
     "The processes live sessions claim under a nido home, each with the owner its claiming record
