@@ -115,6 +115,16 @@
   (when-let [k (some (fn [[k d]] (when ((:owns? d) (str id)) k)) drivers)]
     (when-let [f (get-in drivers [k :owner-of])] (f (str id)))))
 
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe [:enum :job :session :operator]]]}
+  class-of
+  "The class an Enclosure id names, or nil for an id no driver made: read from its Owner where
+   the id names one (`owner-of`), else from the id alone where its driver names its class there
+   (macOS's)."
+  [id]
+  (or (:class (owner-of id))
+      (when-let [k (some (fn [[k d]] (when ((:owns? d) (str id)) k)) drivers)]
+        (when-let [f (get-in drivers [k :class-of])] (f (str id))))))
+
 (defn ^{:malli/schema [:=> [:cat :Enclosure [:sequential :string]]
                         [:map [:argv [:sequential :string]] [:env [:map-of :string :string]]]]}
   wrap

@@ -323,6 +323,11 @@
       (.start pb))
     (catch Exception e {:host-refused (or (ex-message e) (str e))})))
 
+(defn- process-start-of
+  "When the started Process `p` began, in epoch ms, or nil where the host will not say."
+  [^Process p]
+  (try (some-> p .toHandle .info .startInstant (.orElse nil) .toEpochMilli) (catch Exception _ nil)))
+
 (def ^:private live-attempts
   "The Process of every Attempt this process started and has not yet seen end, by [job n]."
   (atom {}))
@@ -356,9 +361,18 @@
                              {:in in :out :kept :err :kept})]
               (if-let [why (:host-refused p)]
                 {:started false :refused :host-refused :because why}
-                (do (when awaited? (swap! live-attempts assoc [id attempt] p))
-                    {:started true :job id :attempt attempt :enclosure (:id enc)
-                     :started-at (:committed-at rec)})))))))))
+                (let [^Process p p]
+                  (when awaited?
+                    (swap! live-attempts assoc [id attempt] p)
+                    ;; Said once its top process runs, so its Job's lease holds from now on while
+                    ;; that process or its Enclosure lives — never past work that ended before the
+                    ;; Enclosure was named its container. A recorder that keeps no lease answers
+                    ;; nothing it is asked here; the Attempt has started either way.
+                    (recorder-answer :began {:job id :attempt attempt :enclosure (:id enc)
+                                             :process (cond-> {:pid (.pid p)}
+                                                        (process-start-of p) (assoc :start (process-start-of p)))}))
+                  {:started true :job id :attempt attempt :enclosure (:id enc)
+                   :started-at (:committed-at rec)})))))))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] :Started]}
   start-attempt!

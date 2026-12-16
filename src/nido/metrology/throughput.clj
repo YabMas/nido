@@ -141,8 +141,9 @@
   "The reading of [from, to) from its records: `:admissions` (admission's log, from a day before
    `from`), `:events` (metrology's unit lifecycle, from a day before `from` to `now`), `:series`
    ({[unit metric label] points} of :unit/oom-kills, :unit/oom-events, :host/psi-memory-some-us
-   and :host/psi-cpu-some-us over the same span) and `now`. Pure."
-  [{:keys [from to now admissions events series]}]
+   and :host/psi-cpu-some-us over the same span), `:censuses` (admission's census lines in
+   [from, to)) and `now`. Pure."
+  [{:keys [from to now admissions events series censuses]}]
   (let [life     (lifecycle events)
         owned    (owned-units admissions)
         ctx      {:lifecycle life :series series :now now}
@@ -199,11 +200,23 @@
     {:from from :to to
      :by (vec rows)
      :little little
-     :unadmitted {:jobs-slice (count stray)
-                  :jobs-slice-units (vec stray)
-                  :started-by-services :unknown
-                  :started-by-services-why
-                  "no launcher is declared yet, so no process a service starts can be told to be of a named kind"}
+     ;; A process is its pid and start time: one that execs another program or retitles itself
+     ;; between censuses is still one process, counted once over the day.
+     :unadmitted (let [proc (juxt :pid :started)
+                       seen (fn [k] (->> censuses (mapcat k) (map proc) distinct count))]
+                   (if (empty? censuses)
+                     {:jobs-slice :unknown :started-by-services :unknown
+                      :why "no census of the processes running around the gate was taken that day"
+                      :jobs-slice-units (vec stray)}
+                     {:jobs-slice (seen :jobs-slice)
+                      :started-by-services (seen :started-by-services)
+                      ;; each process under the kind its first census named
+                      :started-by-services-kinds (->> censuses (mapcat :started-by-services)
+                                                      (reduce (fn [m p] (if (contains? m (proc p)) m (assoc m (proc p) (:kind p))))
+                                                              {})
+                                                      vals frequencies (into (sorted-map)))
+                      :censuses (count censuses)
+                      :jobs-slice-units (vec stray)}))
      :service-oom-kills (if (empty? svc-kill) :unknown svc-kill)
      :pressure {:memory-some (psi :host/psi-memory-some-us)
                 :cpu-some (psi :host/psi-cpu-some-us)}}))
@@ -231,6 +244,7 @@
         hi        (min now (+ to reach-ms))
         r         (reading {:from from :to to :now now
                             :admissions (admission/admissions lo to)
+                            :censuses (admission/censuses from to)
                             :events (if (fs/directory? root) (store/events root lo hi) [])
                             :series (if (fs/directory? root) (:series (store/read-series root read-metrics lo hi)) {})})]
     (assoc r :day (str d) :zone (str (java.time.ZoneId/systemDefault)))))

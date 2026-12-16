@@ -6,6 +6,7 @@
    Each Claim's name is the claim's id, its docstring the statement, and its :reads the elements
    it is about — the same three the design record states, which the landing check compares."
   (:require [canvas.vocab.claim :refer [Claim]]
+            [fukan.canvas.core.structure :refer [defrelation]]
             [canvas.coordinator.record.workstream :as record-ws]
             [canvas.coordinator.view.machine :as machine]
             [canvas.coordinator.view.spend :as spend]
@@ -25,6 +26,36 @@
 (Claim one-spawn-seam
   "Only nido.platform.launch starts an operating-system process; every other namespace that needs one has it started through it, whoever owns the process and whatever ends it — a Job's Attempt, an owned process, a bounded call or the desk's tethered process [desk-owned-by-its-lifetime] — and the SpawnSeam law job-launch is the only seam declared."
   {:evidence "law" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "computed"})
+
+(defrelation :factory-spawn-seam-breached
+  "The claim `?c`, one-spawn-seam, and something breaks it: a function that starts an
+   operating-system process in a namespace no SpawnSeam names, or a SpawnSeam other than job-launch.
+   The first is what the SpawnSeam law :launch/spawn-outside-seam finds, read again here so a rule
+   answers the claim rather than leaving it to no one."
+  [?c]
+  [(identity ?c "canvas.claims.factory/one-spawn-seam")
+   (or-join [?x]
+     (and (is ?x :fukan.common.extraction.clojure.operation/Fn)
+          (performs ?x ?e) [?e :val/name "spawn"]
+          (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?x)
+          (not-join [?nse]
+            (is ?nse :fukan.common.extraction.clojure.module/Ns) (named ?nse ?n)
+            (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px)
+            [?px :val/value ?n]))
+     (and (is ?x :canvas.vocab.launch/SpawnSeam)
+          (not (identity ?x "canvas.platform.launch/job-launch"))))])
+
+(defrelation :factory-spawn-seam-fails
+  "one-spawn-seam fails: something breaks it."
+  (:sub :fabric-computed-fails)
+  [?c ?c]
+  [(factory-spawn-seam-breached ?c)])
+
+(defrelation :factory-spawn-seam-holds
+  "one-spawn-seam holds: nothing breaks it."
+  (:sub :fabric-computed-holds)
+  [?c ?c]
+  [(identity ?c "canvas.claims.factory/one-spawn-seam") (not (factory-spawn-seam-breached ?c))])
 
 (Claim owned-before-it-exists
   "No process nido starts for a Job or an Enclosure starts until the launcher's recorder port has answered that its Owner is durable in the core store; a launch the core refused, or could not be reached for, is refused, never run unrecorded. Exempt by name: the command a person types to set up a clutch, which nido does not start and which may run before that clutch's store exists; and, on a machine that holds no clutch only, every process the desk starts [desk-owned-by-its-lifetime]."

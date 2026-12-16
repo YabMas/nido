@@ -39,13 +39,16 @@
                     completed " completed: L " (fmt l) " · λ " (fmt lambda-per-hour) "/h · W "
                     (fmt w-s) " s · λW " (fmt lambda-w))))
     (println "  Little's law: unknown — no allocation's span is known"))
-  (println (str "  unadmitted: " (:jobs-slice unadmitted) " job scope(s) no admission names"
+  (println (str "  unadmitted: " (fmt (:jobs-slice unadmitted)) " process(es) in the jobs slice outside an allocation"
+                "; " (fmt (:started-by-services unadmitted)) " of a named kind started by nido's services outside one"
+                (when-let [ks (not-empty (:started-by-services-kinds unadmitted))]
+                  (str " (" (str/join ", " (for [[k n] ks] (str (name k) " " n))) ")"))
+                (if-let [n (:censuses unadmitted)]
+                  (str " — " n " census(es) taken")
+                  (str " — " (:why unadmitted)))
                 (when-let [us (seq (:jobs-slice-units unadmitted))]
-                  (str " (" (str/join ", " (take 5 us))
-                       (when (> (count us) 5) (str ", … " (- (count us) 5) " more; :edn true lists all")) ")"))
-                "; started by services: " (fmt (:started-by-services unadmitted))
-                (when (= :unknown (:started-by-services unadmitted))
-                  (str " — " (:started-by-services-why unadmitted)))))
+                  (str "; job scope(s) no admission names: " (str/join ", " (take 5 us))
+                       (when (> (count us) 5) (str ", … " (- (count us) 5) " more; :edn true lists all"))))))
   (println (str "  OOM kills in nido's services: "
                 (if (map? service-oom-kills)
                   (str/join ", " (for [[u n] service-oom-kills] (str u " " n)))

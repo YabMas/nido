@@ -42,6 +42,12 @@
 (defn- new-id [_owner class]
   (str "nido-enc-" (name class) "-" (nonce)))
 
+(defn- class-of
+  "The class id `id` names — a macOS Enclosure's id is its class and a nonce — or nil."
+  [id]
+  (some->> (re-matches #"nido-enc-([a-z]+)-[0-9a-f]{16}" (str id)) second keyword
+           (#{:job :session :operator})))
+
 (defn- default-caps [class]
   (if (= :job class) {:memory (* 12 1024 1024 1024)} {}))
 
@@ -174,6 +180,7 @@
    :available?   (constantly true)
    :capabilities capabilities
    :new-id       new-id
+   :class-of     class-of
    :default-caps default-caps
    :wrap         wrap
    :adopt!       adopt!

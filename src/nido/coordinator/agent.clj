@@ -22,6 +22,7 @@
    [nido.coordinator.record.records :as records]
    [nido.coordinator.record.state :as cstate]
    [nido.executor.registry :as registry]
+   [nido.platform.admission :as admission]
    [nido.platform.enclosure :as enclosure]
    [nido.platform.launch :as launch]
    [nido.platform.process :as nprocess]))
@@ -262,6 +263,9 @@
                   (:refused o)            {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
                   (:at e)                 {:recorded :committed :position (or (:position o) 0) :committed-at (:at e)}
                   :else                   {:recorded :unreachable :cause (pr-str o)})))
+   :began   (fn [{:keys [enclosure process]}]
+              (admission/began! enclosure process)
+              {:recorded :committed})
    :owner   owner-recorded})
 
 (def ^:private terminal-statuses #{:completed :failed :cancelled})
@@ -359,6 +363,35 @@
               (assoc argv-of :log-from (if (fs/exists? log-path) (fs/size log-path) 0)))))
       (catch Exception e
         {:refused (str "could not set up the call to " (name agent) ": " (ex-message e))}))))
+
+(def ^:dynamic *readmit-ms*
+  "How long an opener waits before it starts its Job's Attempt again, the host's gate not having
+   admitted it before its record. A test seam: only a test binds it shorter."
+  30000)
+
+(defn- start-admitted!
+  "Start client Job `job` of stream `k`'s Attempt — `start` (fn [job recorder]) starts Job `job`'s
+   Attempt through recorder port `recorder` — and, for as long as the core refuses its record
+   because the host's gate did not admit it at once (`:not-admitted`), start it again as a fresh
+   Job: `reopen!` (fn [job]) ends Job `job`, which committed nothing, waits `*readmit-ms*`, opens
+   the call's next Job and awaits its admission, answering {:job <its id>} or, where none was
+   admitted, {:answer <the call's answer>}. Waiting is bounded by no budget of the call's: the
+   refused Job is ended rather than held admitted, so the dispatcher's budget — which counts a
+   Job's admissions — never runs over the wait, and the budget arms afresh over the Job that is
+   admitted and starts [waiting-spends-no-wall-clock-agent], so a call held longer than its budget
+   still runs it whole. Answers {:job <the Job that started, or whose start was answered> :st
+   <the start's answer>}, or {:answer …} from `reopen!`."
+  [start k job reopen!]
+  (loop [job job]
+    (let [refusal (volatile! nil)
+          st (start job (update (recorder k job) :attempt
+                                (fn [f] (fn [a] (let [r (f a)]
+                                                  (vreset! refusal (when (= :refused (:recorded r)) (:reason r)))
+                                                  r)))))]
+      (if (and (not (:started st)) (= :unrecorded (:refused st)) (= :not-admitted @refusal))
+        (let [r (reopen! job)]
+          (if (:job r) (recur (:job r)) r))
+        {:job job :st st}))))
 
 (defn- watch!
   "Watch the running Attempt of client Job `job` of stream `k`, awaited on `awaiting`: every
@@ -555,8 +588,10 @@
                                  (throw (ex-info "a call needs a :run-id or an :out-file for its log"
                                                  {:reason :no-log}))))
                   type     (or (:job-type call) (:role loop-launch) (if command? :command :agent-call))
-                  job      (str (name type) "-" (subs (str (random-uuid)) 0 8))
-                  opened   (client/command! stream (str "open/" stream "/" job)
+                  new-job  #(str (name type) "-" (subs (str (random-uuid)) 0 8))
+                  job      (new-job)
+                  open!    (fn [job]
+                             (client/command! stream (str "open/" stream "/" job)
                                             (cond-> {:command :open-job :job job :type type :owner owner
                                                      :budget-ms budget
                                                      ;; the opener awaits it: gone before its
@@ -568,12 +603,34 @@
                                               ;; the review loop it is part of, which its row is
                                               ;; attributed by
                                               loop-launch (assoc :review (select-keys loop-launch [:loop :round :role :attempt]))
-                                              (pos-int? (:cpu call)) (assoc :cpu (:cpu call))))]
+                                              (pos-int? (:cpu call)) (assoc :cpu (:cpu call)))))
+                  opened   (open! job)]
               (or (not-reached opened)
                   (let [ended (volatile! false)
+                        ;; the call's current Job: a fresh one replaces a Job the host's gate did
+                        ;; not admit at its start (`start-admitted!`)
+                        jobv  (volatile! job)
                         end!  (fn [outcome launched output & [m]]
                                 (vreset! ended true)
-                                (end-job! stream job outcome launched output m))]
+                                (end-job! stream @jobv outcome launched output m))
+                        ;; The Job `old` whose start the host's gate refused is ended, so its
+                        ;; admission stops counting against the budget, and after `*readmit-ms*`
+                        ;; the call opens its next Job and awaits its admission.
+                        reopen! (fn [old]
+                                  (end-job! stream old :cancelled nil nil)
+                                  (Thread/sleep (long *readmit-ms*))
+                                  (let [nj (new-job)
+                                        o  (open! nj)]
+                                    (if-let [a (not-reached o)]
+                                      (do (vreset! ended true) a)
+                                      (let [_   (vreset! jobv nj)
+                                            adm (admitted stream nj)]
+                                        (cond
+                                          (:unreachable adm) {:answer :unreachable :cause (:unreachable adm)}
+                                          (:ended adm)       (do (vreset! ended true)
+                                                                 {:answer :ended :job nj
+                                                                  :state (case (:ended adm) :failed :failed :aborted :aborted :cancelled)})
+                                          :else              {:job nj})))))]
                     (try
                       (let [adm (admitted stream job)]
                         (cond
@@ -587,10 +644,12 @@
                             (if refused
                               (do (end! :failed nil nil)
                                   {:answer :not-started :job job :refused :host-refused :because refused})
-                              (let [lkey    (launch-key stream job)
-                                    enc     (enclosure/make {:kind :job :id lkey} :job
-                                                            (cond-> {} (:caps call) (assoc :caps (:caps call))))
-                                    st      (binding [launch/*recorder* (recorder stream job)]
+                              (let [started (start-admitted!
+                                             (fn [job rec]
+                                              (let [lkey (launch-key stream job)
+                                                    enc  (enclosure/make {:kind :job :id lkey} :job
+                                                                         (cond-> {} (:caps call) (assoc :caps (:caps call))))]
+                                              (binding [launch/*recorder* rec]
                                               (launch/start-attempt!
                                                (cond-> {:id lkey :attempt 1 :argv (vec argv)
                                                         :dir (str (or (:cwd call) "."))
@@ -607,11 +666,17 @@
                                                         :timeouts (cond-> {:start-to-close budget}
                                                                     idle (assoc :heartbeat idle))}
                                                  (string? stdin) (assoc :stdin stdin))
-                                               enc))]
-                                (if-not (:started st)
+                                               enc))))
+                                             stream job reopen!)
+                                    {job :job st :st} started
+                                    lkey    (when job (launch-key stream job))]
+                                (cond
+                                 (:answer started) started
+                                 (not (:started st))
                                   (do (when-not (= :unrecorded (:refused st)) (end! :failed nil nil))
                                       {:answer :not-started :job job :refused (:refused st)
                                        :because (:because st)})
+                                 :else
                                   (let [_          (when-let [f (:on-start call)] (f st))
                                         degenerate (atom nil)
                                         cancelled  (atom false)
@@ -687,7 +752,7 @@
                       (finally
                         ;; Every way out but one that recorded an end ends the Job, so nothing is
                         ;; left Pending in the dispatcher's queue for an opener that has gone.
-                        (when-not @ended (end-job! stream job :cancelled nil nil)))))))
+                        (when-not @ended (end-job! stream @jobv :cancelled nil nil)))))))
             {:answer :core-refused :reason :no-owner}))]
     (when loop-launch
       (keep-launch! loop-launch agent answer started (System/currentTimeMillis)))

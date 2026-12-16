@@ -385,8 +385,11 @@
    to what `cpu-of` (fn [type]) measured its JobType at. Its kind is its JobType's
    (`job-type-kinds`), else the one its memory Request names; its admission class the one the
    dispatcher stamped from the Job's committed state, which orders it among the gate's waiters
-   [order-is-class-then-arrival-core-stamps-class]."
-  [cpu-of]
+   [order-is-class-then-arrival-core-stamps-class]. `held-of` (fn [ws]) answers the starts stream
+   `ws`'s committed state holds now ({key start}, as a sync is handed them): what `:expect!` reads
+   of a Job it holds no lease for, since its Attempt's record is committed before it is asked.
+   Absent, or throwing, every such Job's Attempt is refused."
+  [cpu-of & [held-of]]
   (let [req     #(requiring-resolve %)
         leases  (atom {})
         grace   (policy/of [:machine :lease-grace-ms])
@@ -404,7 +407,10 @@
         take!   (fn [k {:keys [kind parent cpu type declared? class arrival]}]
                   (or (adopt! k)
                       (let [kind (get job-type-kinds type kind)
-                            nest (some-> parent (@leases) :lease :id)
+                            nest (when parent
+                                   ;; its owner's lease, held here or — a core that started
+                                   ;; again before a sync adopted it — still on the gate
+                                   (:id (or (some-> (@leases parent) :lease) (adopt! parent))))
                             cpu  (cond
                                    (nil? cpu) nil
                                    declared?  cpu
@@ -449,26 +455,60 @@
                                        (recur))))
                                  (str "nido-lease-await-" k))
                     (.setDaemon true)
-                    (.start)))]
-    {;; The Enclosure an Attempt of Job `job` of stream `ws` is recorded to run in, named on that
+                    (.start)))
+        newest  (fn [prefix ks]
+                  (->> ks
+                       (filter #(str/starts-with? % prefix))
+                       (sort-by #(or (parse-long (subs % (count prefix))) -1))
+                       last))
+        ;; The key of the lease Job `job` of stream `ws` holds here, taken now where it holds none
+        ;; and its stream's committed state says it has machine-scope Requests; nil for a Job that
+        ;; has none. A Job a core before this one took a lease for and stopped, or whose lease was
+        ;; withdrawn, is admitted now if the gate admits it at once — never left to start
+        ;; unadmitted for a later sync to lease [bypass-is-closed]: which Jobs have them is read
+        ;; off the stream's committed state, never off a sync, whose snapshot can omit a Job it
+        ;; has not been handed yet. Nothing here waits — an Attempt's clock runs from its record
+        ;; [waiting-spends-no-wall-clock-turn] — so one the gate cannot admit now, or one whose
+        ;; state cannot be read, throws.
+        ensure! (fn [ws job]
+                  (let [prefix (str ws "/" job "/")]
+                    (or (newest prefix (keys @leases))
+                        (let [d (if held-of
+                                  (held-of ws)
+                                  (throw (ex-info (str "nothing reads whether Job " job " holds a lease")
+                                                  {:ws ws :job job})))]
+                          (when-let [dk (newest prefix (keys d))]
+                            (if (:starved (take! dk (get d dk)))
+                              (throw (ex-info (str "the gate did not admit Job " job "'s lease: its Attempt does not start unadmitted")
+                                              {:ws ws :job job :key dk :not-admitted true}))
+                              dk))))))
+        ;; Lease `k` claimed for an Attempt about to be recorded or just recorded: a sync does not
+        ;; withdraw it before its grace runs again from now. Answers what was held under `k`.
+        claim!  (fn [k]
+                  (get (first (swap-vals! leases #(cond-> % (contains? % k)
+                                                    (assoc-in [k :expected-at] (System/currentTimeMillis)))))
+                       k))]
+    {;; Before Job `job` of stream `ws`'s Attempt is recorded: its lease held — taken now where
+     ;; none is held here (`ensure!`) — and claimed, so the record that follows finds it. Throws,
+     ;; recording nothing, where the gate does not admit it at once: the record is then never
+     ;; submitted, so no Attempt is committed that could start unadmitted, and its Job, admitted
+     ;; and unrecorded, is started again later by its starter.
+     :admit! (fn [ws job]
+               (when-let [k (ensure! ws job)]
+                 (claim! k)
+                 k))
+     ;; The Enclosure an Attempt of Job `job` of stream `ws` is recorded to run in, named on that
      ;; Job's lease as awaited before its process can start: a core that stops before naming it
      ;; once a process runs there leaves a lease the kernel still holds [held-is-read-off-the-kernel].
      ;; `starter`, where its record names one on this host, is the process that will start it
      ;; ({:pid :start}): the lease awaits it for as long as that process lives.
      :expect! (fn [ws job enclosure & [starter]]
-                (let [prefix (str ws "/" job "/")
-                      k (->> (keys @leases)
-                             (filter #(str/starts-with? % prefix))
-                             (sort-by #(or (parse-long (subs % (count prefix))) -1))
-                             last)
+                (let [k (ensure! ws job)
                       ;; Claimed for this Attempt in the same step that reads it, so a sync that
                       ;; would withdraw it — its Job's admission is committed, but not yet in the
                       ;; states the sync was handed, and the lease is past its grace — leaves it
                       ;; held: it is this Attempt's, and the Attempt's record is committed.
-                      claimed (when k
-                                (get (first (swap-vals! leases #(cond-> % (contains? % k)
-                                                                  (assoc-in [k :expected-at] (System/currentTimeMillis)))))
-                                     k))]
+                      claimed (when k (claim! k))]
                   (when (and k (nil? claimed))
                     ;; withdrawn between finding it and claiming it: no lease covers the Attempt
                     (throw (ex-info (str "the lease " k " was withdrawn before its Attempt's Enclosure was named")
@@ -580,12 +620,31 @@
    before its outcome is
    answered — so before whoever recorded it can start a process there: whatever runs in that
    Enclosure holds the lease through a core that stops before the dispatcher names it. Where
-   naming it fails, the record is answered refused (`:lease-not-awaited`), and where its commit is
-   not answered in time, unanswered: neither lets a process start."
-  [submit expect!]
+   naming it fails, the record is answered refused (`:lease-not-awaited`) and, the record having
+   committed, its Attempt is recorded ended :failed for want of the host's resources
+   (`:resource-exhausted`), so its Job is tried again later rather than left running with no process;
+   where its commit is not answered in time, unanswered: neither lets a process start.
+
+   Given `admit!` (fn [ws job]), the whole handoff happens before the record is submitted: its
+   Job's lease is held — taken now for a Job whose lease a core before this one took and lost —
+   and the Enclosure named on it as awaited, so a Job the gate does not admit at once, or whose
+   lease cannot await its Enclosure, is answered refused (`:not-admitted`) with nothing committed:
+   no Attempt is recorded that could start unadmitted, nor ended to fail its Job for good — the
+   domain retries only a conductor's Job an Attempt ended so — and its starter, told so, starts it
+   again later, whatever kind of Job it is. Nothing is then left to fail once the record commits."
+  [submit expect! & [admit!]]
   (fn [{:keys [ws command] :as envelope}]
+    (if-let [refused (when (and admit! (= :record-attempt (:command command)) (string? (:enclosure command)))
+                       (try (admit! ws (:job command))
+                            (expect! ws (:job command) (:enclosure command) (starter-of (:bound command)))
+                            nil
+                            (catch Throwable t
+                              (log "admitting an Attempt before its record failed:" (.getMessage t))
+                              {:refused {:reason :not-admitted :cause (.getMessage t)}})))]
+      (doto (promise) (deliver refused))
     (let [p (submit envelope)]
-      (if-not (and (= :record-attempt (:command command)) (string? (:enclosure command)))
+      (if-not (and (nil? admit!) (= :record-attempt (:command command)) (string? (:enclosure command)))
+        ;; handed off before the record, where `admit!` is given
         p
         ;; The answer is what lets whoever recorded the Attempt start its process: it is answered
         ;; committed only once the lease awaits the Enclosure. Where that handoff fails — or the
@@ -601,10 +660,22 @@
                  p
                  (catch Throwable t
                    (log "naming an Attempt's Enclosure on its lease failed:" (.getMessage t))
+                   ;; The record committed, and no process will start for it: end the Attempt, as
+                   ;; its starter would have, so its Job is tried again rather than left running.
+                   (try (let [n (:attempt command)]
+                          (deref (submit {:key (str "outcome/" ws "/" (:job command) "/" n) :ws ws
+                                          :command {:command :record-outcome :job (:job command) :attempt n
+                                                    :outcome :failed
+                                                    :detail {:reason :resource-exhausted
+                                                             :at (System/currentTimeMillis)
+                                                             :message (str "not admitted: " (.getMessage t))}}})
+                                 60000 nil))
+                        (catch Throwable t2
+                          (log "ending an Attempt the gate did not admit failed:" (.getMessage t2))))
                    (doto (promise) (deliver {:refused {:reason :lease-not-awaited
                                                        :cause  (.getMessage t)}}))))
 
-            :else p))))))
+            :else p)))))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :any]} run!
   "Run the core daemon until the process is killed. Options:
@@ -649,7 +720,11 @@
                     ((req 'nido.core.provision/changed!) (:provision @parts) cs))
           w ((req 'nido.core.writer/start) s {:publish publish})
           home-dir (System/getProperty "user.home")
-          machine (machine-port (measured-cpu #((req 'nido.core.store/accounting) s %1 %2)))
+          machine (machine-port (measured-cpu #((req 'nido.core.store/accounting) s %1 %2))
+                                ;; a stream's leases as its committed state holds them, read off
+                                ;; the store the writer committed the Attempt's record to
+                                (fn [ws] ((req 'nido.core.buffer/machine-held)
+                                          {ws {:state ((req 'nido.core.store/state) s ws)}})))
           submit (attempt-awaited
                   (transcript-metered
                    #((req 'nido.core.writer/submit!) w %)
@@ -658,7 +733,8 @@
                      ((req 'nido.metrology.sample/conversation-tokens)
                       (str (io/file home-dir ".claude" "projects")) (str (io/file home-dir ".codex" "sessions"))
                       conv since)))
-                  (:expect! machine))
+                  (:expect! machine)
+                  (:admit! machine))
           ;; The nido checkout's skills reach every turn: a unit's turn runs in its bare worktree.
           ;; The images a relay names are read from the core's image store at launch.
           executors (or executors ((req 'nido.executor.registry/executors)

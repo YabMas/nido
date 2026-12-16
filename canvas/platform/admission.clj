@@ -103,7 +103,10 @@
    owning Job's lease where a Job opened it [nested-work-runs-on-its-allocation]. Admission happens
    only where a process begins outside any allocation, before its first lock. It never stops,
    signals or throttles running work to make room; where no kernel enforces an allocation's cap,
-   it ends that allocation's helpers once they exceed it [never-kills-to-make-room].
+   it ends that allocation's helpers once they exceed it [never-kills-to-make-room]. Beside the
+   gate, a census counts what runs around it — the processes in the jobs slice no allocation
+   holds, and those of a named kind nido's long-running services started outside every allocation
+   — for the throughput reading alone [bypass-is-closed-unadmitted-reading].
 
    HIDES how a waiting start and an allocation describe themselves across processes (a
    description per start, meaningful only while its cgroup or wrapper lives, parsed at one
@@ -112,8 +115,9 @@
    request beyond the memory its cgroup already uses, and the status names it; a cgroup whose
    population cannot be read counts as held), how liveness and
    current memory are read off cgroups or processes, the admission arithmetic, the pressure
-   readings and thresholds, the class order, and how a process learns it is inside an
-   allocation."
+   readings and thresholds, the class order, how a process learns it is inside an
+   allocation, and how the census tells a service, a declared launcher's command and a tool call
+   apart."
   {:child [JobCost Container Lease Waiter GateCpu GateStatus]}
   (Operation darwin-reading
     "The reading macOS gives, from the output of one sysctl of hw.memsize,
@@ -169,6 +173,12 @@
      becomes of the process that took it, and what the container uses is netted off what it still
      owes [held-is-read-off-the-kernel]."
     {:signature [:=> [:catn [:lease Lease] [:container Container]] Lease]})
+  (Operation began!
+    "Say that an Attempt's top process was started in the Enclosure a lease awaits: from then on the
+     lease holds only while that process or the Enclosure lives, never for its taker's sake, so
+     work that ran and ended before the Enclosure was named its container holds nothing
+     [held-is-read-off-the-kernel]."
+    {:signature [:=> [:catn [:enclosure-id :string] [:process [:map [:pid :int] [:start {:optional true} :int]]]] :nil]})
   (Operation keyed
     "The admitted start a dispatcher took under a key, read off the gate, or nil where none holds:
      how a dispatcher that started again finds its Jobs' leases rather than admitting them again."
@@ -253,6 +263,17 @@
      when it was admitted and arrived, its kind, the process holding it and the unit it ran in.
      It outlives the host's boot; an end is never logged, and a line that does not parse is left
      out. Nothing that admits, orders or ends work reads it."
+    {:signature [:=> [:catn [:from :int] [:to :int]] [:vector :map]]})
+  (Operation census!
+    "Count, at a moment, what runs around the gate — every process in the jobs slice no admitted
+     start's allocation holds, and every process of a named kind (an agent's CLI, a fukan reading,
+     a nido verb not declared light) one of nido's long-running services started outside every
+     allocation and outside every Session's Enclosure — and append it to the census beside the
+     admission log; nil where the processes could not be read. It admits, orders and ends nothing
+     [bypass-is-closed-unadmitted-reading]."
+    {:signature [:=> [:catn [:now :int]] [:maybe :map]]})
+  (Operation censuses
+    "The census lines over a window, oldest first; a line that does not parse is left out."
     {:signature [:=> [:catn [:from :int] [:to :int]] [:vector :map]]})
   (Operation status
     "The gate now: measured, or naming the readings it could not take, with its CPU's capacity,

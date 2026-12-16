@@ -15,11 +15,12 @@
    HIDES how a day's allocations are reconstructed from metrology's unit appearances and
    vanishings and admission's append-only log; how kernel kills are told apart from each unit's
    memory.events counters (an oom kill with its own limit's oom event is at its cap, one without
-   is outside it); how unadmitted processes are counted from the jobs-slice units that are not
-   allocations and from the processes nido's long-running services start outside an allocation
-   whose command is a form a declared launcher starts, leaving out the services' own processes,
-   their tool calls and the light verbs they run — each figure a metrology catalog entry; and
-   which outcomes it can and cannot tell."
+   is outside it); how unadmitted processes are counted — each process once over the day — from
+   the census platform-admission takes every minute of the jobs slice's processes no allocation
+   holds and of the processes nido's long-running services start outside an allocation whose
+   command is a form a declared launcher starts, leaving out the services' own processes, their
+   tool calls and the light verbs they run, and :unknown for a day no census was taken; and which
+   outcomes it can and cannot tell."
   (Operation day
     "The reading for one day, as a map; :unknown wherever a record is missing."
     {:signature [:=> [:catn [:day :string]] :map]}))

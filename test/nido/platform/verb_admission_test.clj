@@ -20,7 +20,14 @@
     (is (str/includes? enter ":self") "or one that enters admission itself"))
   (testing "every verb is classified: light, or the kind it waits as"
     (doseq [[n t] (tasks)]
-      (is (keyword? (:admission t)) (str n " declares no :admission")))))
+      (is (keyword? (:admission t))
+          (str "bb.edn task " n " declares no :admission. Add one key to its task map in bb.edn: "
+               "`:admission :light` for a verb that only reads, orchestrates or talks to a "
+               "service (it starts no heavy work in its own process); "
+               "`:admission :session-start` for one that brings a session's services or JVM up "
+               "in its own process; `:admission :nido-verb` for any other verb that does heavy "
+               "work itself. A light verb waits for nothing; any other waits at the host's "
+               "admission gate as its process starts [admission-at-process-entry].")))))
 
 (deftest a-verb-that-starts-a-session-in-its-own-process-is-admitted-as-a-session-start
   (doseq [n '[nido:session:up nido:session:reset nido:session:sync

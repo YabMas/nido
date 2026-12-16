@@ -95,6 +95,10 @@
   (Operation sample
     "What an enclosure's members use now, each figure marked partial where the driver cannot see it whole; any command read through `call`; or that nothing could be read, and why."
     {:signature [:=> [:catn [:call fn?] [:enclosure-id :string]] [:or [:map {:closed true} [:usage :map]] Unavailable]]})
+  (Operation class-of
+    "The class an Enclosure id names, or nil for an id no driver made: from its Owner where the id
+     names one, else from the id alone where its driver names its class there (macOS's)."
+    {:signature [:=> [:catn [:id :string]] [:maybe [:enum :job :session :operator]]]})
   (Operation owner-of
     "The class and Owner an Enclosure id names, read from the id alone — truncated where its driver
      cut the owner to fit — or nil for an id that names none (a macOS or container id is a nonce).

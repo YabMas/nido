@@ -261,6 +261,17 @@
     (is (= [{:nest? false} {:nest? false :nested-in "L1"}] @calls)
         "one lease for k1, and k2 nested in k1's alone")))
 
+(deftest a-child-is-nested-in-its-owner-s-lease-a-core-before-took
+  ;; [nested-work-runs-on-its-allocation]: a core that started again takes a child's lease before
+  ;; any sync adopted its owner's, which still holds on the gate.
+  (let [calls (atom [])
+        home  (nido.core.release/nido-home)
+        port  (#'nido.core.release/machine-port (constantly nil))]
+    (with-redefs [nido.platform.admission/keyed     (fn [k] (when (= k (str home "#k1")) {:id "L-owner" :kind :agent-run}))
+                  nido.platform.admission/try-admit! (fn [_ opts] (swap! calls conj opts) {:id "L-child"})]
+      (is (true? ((:hold! port) "k2" {:kind :agent-run :parent "k1"}))))
+    (is (= "L-owner" (:nested-in (first @calls))) "nested in the owner's lease the gate still holds")))
+
 (deftest the-machine-port-asks-the-gate-in-the-class-the-dispatcher-stamped
   (let [calls (atom [])
         port  (#'nido.core.release/machine-port (constantly nil))]
@@ -402,13 +413,22 @@
 
 (deftest an-attempt-s-record-is-refused-where-its-lease-cannot-await-the-enclosure
   ;; The answer lets the launcher start the process: a lease handoff that failed must not.
-  (let [submit (#'nido.core.release/attempt-awaited
-                (fn [_] (doto (promise) (deliver {:events [{:event :attempt-recorded :at 1}]})))
+  (let [sent   (atom [])
+        submit (#'nido.core.release/attempt-awaited
+                (fn [env] (swap! sent conj env)
+                  (doto (promise) (deliver {:events [{:event :attempt-recorded :at 1}]})))
                 (fn [_ _ _ _] (throw (ex-info "the gate refused the write" {}))))
         o      @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1
                                                 :enclosure "e1"}})]
     (is (= :lease-not-awaited (get-in o [:refused :reason])) "answered refused, never committed")
-    (is (not (seq (:events o))))))
+    (is (not (seq (:events o))))
+    (let [{:keys [key ws command]} (second @sent)]
+      (is (= ["outcome/p/ws-1/j/1" "p/ws-1"] [key ws]))
+      (is (= {:command :record-outcome :job "j" :attempt 1 :outcome :failed}
+             (dissoc command :detail))
+          "the committed Attempt is ended, so its Job is not left running with no process")
+      (is (= :resource-exhausted (get-in command [:detail :reason]))
+          "for want of the host's resources: tried again later, not counted against its work"))))
 
 (deftest a-lease-an-attempt-claimed-is-not-withdrawn-under-it
   ;; The dispatcher's pass can take a lease a minute before its admission's commit reaches the
@@ -460,6 +480,99 @@
           "named once its first process runs, by no sync")
       (Thread/sleep 200)
       (is (= 2 (count @contained)) "and never again"))))
+
+(deftest an-attempt-the-port-holds-no-lease-for-is-admitted-before-it-is-answered
+  ;; [bypass-is-closed]: a core that started again under a Job whose lease a core before it took
+  ;; and lost is asked to name its Attempt's Enclosure before any sync has taken its lease.
+  ;; Which Jobs hold one is read off the stream's committed state, which holds the Attempt's
+  ;; record, never off the last sync, whose snapshot can omit a Job it was not yet handed.
+  (let [contained (atom [])
+        starve?   (atom true)
+        committed (atom {})
+        ;; its await probe never fires within the run: no other test's redefinitions reach it
+        port      (with-bindings {#'nido.core.release/*probe-ms* 3600000}
+                    (#'nido.core.release/machine-port (constantly nil) (fn [ws] (get @committed ws {}))))]
+    (with-redefs [nido.platform.admission/keyed      (constantly nil)
+                  nido.platform.admission/try-admit! (fn [_ _] (if @starve? {:starved "full"} {:id "L1"}))
+                  nido.platform.admission/contain!   (fn [l c] (swap! contained conj [(:id l) c]) l)
+                  nido.platform.enclosure/members    (fn [_ _] {:members []})]
+      (testing "with no committed state to read, it is refused at once: nothing waits once the Attempt's clock runs"
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"nothing reads whether"
+                              ((:expect! (#'nido.core.release/machine-port (constantly nil))) "p/ws-1" "j" "e1"))))
+      ;; a sync that has not yet been handed the recovered stream says nothing of the Job
+      ((:sync! port) {})
+      (reset! committed {"p/ws-1" {"p/ws-1/j/1" {:kind :agent-run}}})
+      (testing "a Job the gate cannot admit at once: refused, never started unadmitted — though the last sync omitted it"
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"did not admit"
+                              ((:expect! port) "p/ws-1" "j" "e1")))
+        (is (empty? @contained)))
+      (testing "admitted, its lease awaits the Enclosure before the record is answered"
+        (reset! starve? false)
+        ((:expect! port) "p/ws-1" "j" "e1")
+        (is (= [["L1" {:enclosure "e1" :awaiting? true}]] @contained)))
+      (testing "a Job with no machine-scope Request holds no lease, and its Attempt starts as it is"
+        (is (nil? ((:expect! port) "p/ws-1" "nolease" "e2")))
+        (is (= 1 (count @contained)))))))
+
+(deftest a-job-the-gate-does-not-admit-before-its-record-is-recorded-nothing
+  ;; [bypass-is-closed]: a Job whose lease a core before this one took and lost is admitted before
+  ;; its Attempt's record is submitted. Refused there, nothing commits — no Attempt to start
+  ;; unadmitted, none ended to fail a unit's or a client's Job for good — and its starter, told
+  ;; :not-admitted, starts it again later.
+  (let [sent      (atom [])
+        starve?   (atom true)
+        contained (atom [])
+        port      (with-bindings {#'nido.core.release/*probe-ms* 3600000}
+                    (#'nido.core.release/machine-port (constantly nil)
+                     (fn [ws] (get {"p/ws-1" {"p/ws-1/j/1" {:kind :agent-run}}} ws {}))))
+        submit    (#'nido.core.release/attempt-awaited
+                   (fn [env] (swap! sent conj env)
+                     (doto (promise) (deliver {:events [{:event :attempt-recorded :at 1}]})))
+                   (fn [ws job enc starter] ((:expect! port) ws job enc starter))
+                   (:admit! port))]
+    (with-redefs [nido.platform.admission/keyed      (constantly nil)
+                  nido.platform.admission/try-admit! (fn [_ _] (if @starve? {:starved "full"} {:id "L1"}))
+                  nido.platform.admission/contain!   (fn [l c] (swap! contained conj [(:id l) c]) l)
+                  nido.platform.enclosure/members    (fn [_ _] {:members []})]
+      (let [o @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1 :enclosure "e1"}})]
+        (is (= :not-admitted (get-in o [:refused :reason])) "refused, as not admitted")
+        (is (empty? @sent) "nothing submitted: no Attempt recorded, none ended")
+        (is (empty? @contained)))
+      (reset! starve? false)
+      (let [o @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1 :enclosure "e1"}})]
+        (is (seq (:events o)) "admitted, its record is submitted and answered")
+        (is (= 1 (count @sent)))
+        (is (= [["L1" {:enclosure "e1" :awaiting? true}]] @contained)
+            "the lease taken before the record awaits its Enclosure"))
+      (testing "a Job with no machine-scope Request is recorded as it is"
+        (is (seq (:events @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "none"
+                                                            :attempt 1 :enclosure "e2"}})))))))
+  (testing "a lease that cannot await the Enclosure refuses the record before it commits: no Attempt is ended to fail a unit's or a client's Job for good"
+    (let [sent   (atom [])
+          submit (#'nido.core.release/attempt-awaited
+                  (fn [env] (swap! sent conj env)
+                    (doto (promise) (deliver {:events [{:event :attempt-recorded :at 1}]})))
+                  (fn [_ _ _ _] (throw (ex-info "the gate refused the write" {})))
+                  (fn [_ _] "p/ws-1/j/1"))
+          o      @(submit {:ws "p/ws-1" :command {:command :record-attempt :job "j" :attempt 1 :enclosure "e1"}})]
+      (is (= :not-admitted (get-in o [:refused :reason])))
+      (is (empty? @sent) "nothing submitted: no record, no outcome"))))
+
+(deftest a-lost-lease-taken-before-a-sync-nests-in-its-parent-s-lease-on-the-gate
+  ;; [nested-work-runs-on-its-allocation]: a core that started again, before any sync adopted the
+  ;; parent's lease, takes a child's lease nested in the parent's as the gate still holds it.
+  (let [asked (atom [])
+        port  (with-bindings {#'nido.core.release/*probe-ms* 3600000}
+                (#'nido.core.release/machine-port
+                 (constantly nil)
+                 (fn [_] {"p/ws-1/child/1" {:kind :agent-run :parent "p/ws-1/parent/1"}
+                          "p/ws-1/parent/1" {:kind :agent-run}})))
+        home  (nido.core.release/nido-home)]
+    (with-redefs [nido.platform.admission/keyed      (fn [k] (when (= k (str home "#p/ws-1/parent/1")) {:id "LP"}))
+                  nido.platform.admission/try-admit! (fn [_ opts] (swap! asked conj opts) {:id "LC"})
+                  nido.platform.admission/contain!   (fn [l _] l)]
+      ((:admit! port) "p/ws-1" "child")
+      (is (= "LP" (:nested-in (first @asked))) "nested in its parent's live lease"))))
 
 (deftest a-job-waiting-on-memory-is-asked-for-again-on-a-timer
   (is (#'b/memory-waiting? {"work:p/a" {:state (fire "a" 100 nil)}}))

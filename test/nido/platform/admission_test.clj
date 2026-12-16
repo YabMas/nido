@@ -251,6 +251,51 @@
             (is (nil? (admission/keyed "home#ws/j7/0"))
                 "its starter gone with nothing run there: nothing is coming")))))))
 
+(deftest a-lease-whose-work-ran-and-ended-before-its-enclosure-was-named-holds-nothing
+  ;; [held-is-read-off-the-kernel]: the Attempt's process started and exited between the
+  ;; dispatcher's probes, its Enclosure never seen with a process; its holder (the core) and its
+  ;; launcher still live.
+  (let [l    (admission/try-admit! :heavy {:nest? false :key "home#ws/j8/0"})
+        enc  "nido-jobs-job:ws/j8_0123.slice"
+        work (atom true)]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
+      (fn []
+        (admission/contain! l {:enclosure enc :awaiting? true :starter {:pid 4321 :start 99}})
+        (with-redefs-fn {#'admission/process-alive? (fn [pid _] (case (long pid) 4321 true 777 @work true))}
+          (fn []
+            (is (= (:id l) (:id (admission/keyed "home#ws/j8/0"))) "held while its process is yet to start")
+            (is (nil? (admission/began! enc {:pid 777 :start 5})))
+            (is (= (:id l) (:id (admission/keyed "home#ws/j8/0")))
+                "held while the process started there lives, its Enclosure not yet seen populated")
+            (reset! work false)
+            (is (nil? (admission/keyed "home#ws/j8/0"))
+                "its process gone and its Enclosure empty: held no longer, though the core that took
+                 it and the launcher that started it both live")))))))
+
+(deftest a-start-said-begun-in-another-enclosure-leaves-a-lease-as-it-is
+  (let [l (admission/try-admit! :heavy {:nest? false :key "home#ws/j9/0"})]
+    (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
+      (fn []
+        (admission/contain! l {:enclosure "nido-jobs-job:ws/j9_0123.slice" :awaiting? true
+                               :starter {:pid 4321 :start 99}})
+        (with-redefs-fn {#'admission/process-alive? (fn [pid _] (= 4321 pid))}
+          (fn []
+            (admission/began! "nido-jobs-job:ws/other_0123.slice" {:pid 777})
+            (is (= (:id l) (:id (admission/keyed "home#ws/j9/0")))
+                "still held for the launcher that will start its process")))))))
+
+(deftest a-process-allocation-s-memory-stops-at-another-enclosure
+  ;; [admit-on-observed-headroom]: a session service a verb started in an Enclosure of its own
+  ;; uses memory that is that Enclosure's, never netted off the verb's request.
+  (let [procs [{:pid 100 :ppid 1 :rss-bytes (* 1 GiB)}
+               {:pid 101 :ppid 100 :rss-bytes (* 1 GiB)}
+               {:pid 102 :ppid 100 :rss-bytes (* 4 GiB) :tag "nido-enc-session-0123456789abcdef"}
+               {:pid 103 :ppid 102 :rss-bytes (* 2 GiB)}]
+        leases [{:id "v" :state :admitted :request-bytes (* 8 GiB) :container {:pid 100}}]]
+    (is (= {"v" (* 2 GiB)} (#'admission/used-bytes leases procs))
+        "the verb and its own helper; not the service placed elsewhere, nor what that one started")
+    (is (= {"v" (* 6 GiB)} (#'admission/outstanding leases procs)))))
+
 (deftest a-lease-awaiting-an-enclosure-that-never-started-is-withdrawn-by-its-holder
   (let [l (admission/try-admit! :heavy {:nest? false :key "home#ws/j5/0"})]
     (with-redefs-fn {#'admission/*read-container* (constantly {:live? false})}
@@ -304,6 +349,18 @@
                  :holder (#'admission/self-pid) :arrival 1 :class :urgent}))
   (is (= ["bad-class.edn"] (:unparsed (admission/status))))
   (is (empty? (:waiters (admission/status))) "it orders no waiter"))
+
+(deftest a-description-whose-container-is-mistyped-is-unparsed
+  ;; A container's every field is read: a wrapper's start that is no number would break whatever
+  ;; reads the gate after it.
+  (fs/create-dirs @root)
+  (spit (fs/file @root "bad-start.edn")
+        (pr-str {:id "bad-start" :state :admitted :kind :light :request-bytes GiB
+                 :holder (#'admission/self-pid) :arrival 1
+                 :container {:pid (#'admission/self-pid) :start "bad"}}))
+  (let [st (admission/status)]
+    (is (= ["bad-start.edn"] (:unparsed st)))
+    (is (empty? (:leases st)))))
 
 (deftest a-description-that-states-no-class-is-background
   ;; An older release's description carries a numeric :priority and no class: it waits last.
@@ -1538,3 +1595,81 @@
   (let [l (admission/admit! :light {})]
     (is (nil? (admission/allocation)))
     (admission/release! l)))
+
+;; ── the census [bypass-is-closed-unadmitted-reading] ─────────────────────────
+
+(deftest the-census-counts-what-runs-around-the-gate
+  (let [job-enc  "nido-enc-job-0123456789abcdef"
+        free-enc "nido-enc-job-fedcba9876543210"
+        ses-enc  "nido-enc-session-0123456789abcdef"
+        records  [{:id "l1" :state :admitted :holder 1 :arrival 1 :container {:enclosure job-enc}}
+                  {:id "w1" :state :waiting :holder 70 :arrival 2}]
+        procs    [{:pid 1 :ppid 0 :command "launchd"}
+                  {:pid 10 :ppid 1 :command "/opt/homebrew/bin/bb --config x/bb.edn nido:intake:run"}
+                  ;; a turn inside its Job's admitted allocation
+                  {:pid 20 :ppid 10 :command "claude -p hello" :tag job-enc}
+                  ;; its child, whose environment ps does not show: the Enclosure still holds it
+                  {:pid 21 :ppid 20 :command "codex exec child"}
+                  ;; an agent's CLI asked about itself: a provider's health probe, not a run
+                  {:pid 22 :ppid 10 :command "claude --version"}
+                  {:pid 23 :ppid 10 :command "codex --version"}
+                  ;; an agent run the intake host started outside every allocation
+                  {:pid 30 :ppid 10 :command "/usr/local/bin/claude -p stray"}
+                  ;; a tool call, and a light verb the service runs
+                  {:pid 40 :ppid 10 :command "jj log -r @"}
+                  {:pid 41 :ppid 10 :command "bb nido:session:status"}
+                  ;; a heavy verb the service started outside an allocation
+                  {:pid 50 :ppid 10 :command "bb --config x/bb.edn nido:review:loop"}
+                  ;; an agent run a service started in a Session's Enclosure: no allocation
+                  {:pid 60 :ppid 10 :command "claude -p session" :tag ses-enc}
+                  ;; a tool call whose arguments name an agent, and an agent whose prompt names a
+                  ;; service: read by their program, not their arguments
+                  {:pid 61 :ppid 10 :command "rg claude src"}
+                  {:pid 62 :ppid 10 :command "claude -p Please investigate nido:ui today"}
+                  {:pid 63 :ppid 10 :command "node /opt/homebrew/bin/codex exec go"}
+                  {:pid 64 :ppid 10 :command "java -cp x clojure.main -m fukan.cli check"}
+                  ;; a start still waiting at the gate
+                  {:pid 70 :ppid 10 :command "bb nido:test"}
+                  ;; a process in a Job's Enclosure that no admitted start holds
+                  {:pid 80 :ppid 1 :command "python3 job.py" :tag free-enc}
+                  ;; its untagged helper: the Enclosure's member, so in the jobs slice with it
+                  {:pid 81 :ppid 80 :command "python3 helper.py"}
+                  ;; something nobody of nido started
+                  {:pid 90 :ppid 1 :command "claude -p mine"}]
+        c (#'admission/census-of records procs #{"nido:review:loop" "nido:test"} (constantly nil))]
+    (is (= [80 81] (map :pid (:jobs-slice c)))
+        "a process in a Job's Enclosure no admitted start holds, its untagged helper with it, and
+         not one its lease holds")
+    (is (= #{30 50 60 62 63 64} (set (map :pid (:started-by-services c))))
+        "an agent run, a fukan reading and a heavy verb a service started outside every
+         allocation; not a tool call, a light verb, a start waiting at the gate, or what no
+         service started")
+    (is (= {30 :agent-run 50 :nido-verb 60 :agent-run 62 :agent-run 63 :agent-run 64 :fukan}
+           (into {} (map (juxt :pid :kind)) (:started-by-services c))))
+    (is (every? #(= :intake (:service %)) (:started-by-services c)))))
+
+(deftest the-census-counts-a-chats-agent-and-a-tagged-job-where-the-cgroup-places-nothing
+  (let [job-enc  "nido-enc-job-0123456789abcdef"
+        free-enc "nido-enc-job-fedcba9876543210"
+        records  [{:id "l1" :state :admitted :holder 1 :arrival 1 :container {:enclosure job-enc}}]
+        procs    [{:pid 1 :ppid 0 :command "systemd --user"}
+                  {:pid 10 :ppid 1 :command "bb --config x/bb.edn nido:ui"}
+                  ;; a chat's agent the dashboard started outside every allocation, as npx starts it
+                  {:pid 20 :ppid 10 :command "npm exec @agentclientprotocol/claude-agent-acp@0.107.0"}
+                  {:pid 21 :ppid 10 :command "npx -y @agentclientprotocol/claude-agent-acp@0.107.0"}
+                  {:pid 22 :ppid 21 :command "node /home/u/.npm/_npx/x/node_modules/.bin/claude-agent-acp"}
+                  ;; a tool call whose arguments name the adapter
+                  {:pid 23 :ppid 10 :command "rg claude-agent-acp src"}
+                  ;; a Job the tagging driver started, admitted, and one no lease holds — each left in
+                  ;; its starter's cgroup, which names no Enclosure
+                  {:pid 30 :ppid 1 :command "python3 held.py" :tag job-enc}
+                  {:pid 31 :ppid 30 :command "python3 held-helper.py"}
+                  {:pid 40 :ppid 1 :command "python3 job.py" :tag free-enc}
+                  {:pid 41 :ppid 40 :command "python3 helper.py"}]
+        c (#'admission/census-of records procs #{} (constantly "/user.slice/user-1000.slice/session-3.scope"))]
+    (is (= [40 41] (map :pid (:jobs-slice c)))
+        "a tagged Job's processes no admitted start holds count, though a cgroup unrelated to any
+         Enclosure is read; the admitted one's do not")
+    (is (= #{21 22} (set (map :pid (:started-by-services c))))
+        "the ACP adapter a chat's agent runs as, through npx and as its script")
+    (is (every? #(= :agent-run (:kind %)) (:started-by-services c)))))

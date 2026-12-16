@@ -52,6 +52,7 @@
             [clojure.edn :as edn]
             [nido.core.domain :as d]
             [nido.core.policy :as policy]
+            [nido.platform.admission :as admission]
             [nido.platform.clutch :as clutch]
             [nido.platform.enclosure :as enclosure]
             [nido.platform.launch :as launch])
@@ -199,7 +200,9 @@
 (defn- recorder
   "The recorder port for Attempt `n` of Job `job` of stream `ws`: its :attempt commits the record
    through the core's writer, with `executor-state`; it answers :committed with the commit's time,
-   :refused with the core's reason, or :unreachable."
+   :refused with the core's reason, or :unreachable; its :began says on the gate that the
+   Attempt's top process was started in its Enclosure, so its Job's lease holds from then on only
+   while that process or the Enclosure lives (`admission/began!`)."
   [{:keys [submit]} ws job n executor-state]
   {:attempt (fn [{:keys [enclosure bound]}]
               (let [o (deref (submit {:key (str "attempt/" ws "/" job "/" n) :ws ws
@@ -213,6 +216,9 @@
                   (:refused o)     {:recorded :refused :reason (or (get-in o [:refused :reason]) :refused)}
                   (:at e)          {:recorded :committed :position (or (:position o) 0) :committed-at (:at e)}
                   :else            {:recorded :unreachable :cause (pr-str (or (:error o) o))})))
+   :began   (fn [{:keys [enclosure process]}]
+              (admission/began! enclosure process)
+              {:recorded :committed})
    :owner   (fn [_] {:recorded :refused :reason :not-an-owned-process})})
 
 ;; ── the executor ─────────────────────────────────────────────────────────────
@@ -263,6 +269,25 @@
     (or (:stdout (launch/kept-record (launch-key ws job) (dec n)))
         (let [f (io/file (legacy-run-dir jdir (dec n)) "out")] (when (.exists f) (slurp f))))))
 
+(defn- noting-refusal
+  "Recorder port `rec` with the reason the core refused its Attempt's record, if it did, kept in
+   `refusal`."
+  [rec refusal]
+  (update rec :attempt (fn [f] (fn [a] (let [r (f a)]
+                                         (vreset! refusal (when (= :refused (:recorded r)) (:reason r)))
+                                         r)))))
+
+(defn- readmit-later!
+  "Start Job `t` of stream `ws` again after `:readmit-ms`, its Attempt's record having been refused
+   because the host's gate did not admit it (`:not-admitted`): held in `live` meanwhile, so no
+   commit converged on starts it twice; and not started at all once the store has cancelled it."
+  [{:keys [live queue timer readmit-ms]} ws t]
+  (let [k [ws (:id t) (:attempt t)]]
+    (swap! live assoc k {:readmit true})
+    (.schedule ^ScheduledExecutorService timer
+               ^Runnable (fn [] (.put ^LinkedBlockingQueue queue [{:ws ws :readmit t}]))
+               (long readmit-ms) TimeUnit/MILLISECONDS)))
+
 (defn- launch!
   "Start Attempt `n` of Job `t` of stream `ws`."
   [{:keys [root default-deadline-ms live] :as runner} ws t]
@@ -297,14 +322,24 @@
                                   "NIDO_CORE_JOB" job
                                   "NIDO_CORE_DEADLINE" (str (+ (System/currentTimeMillis) deadline-ms))}
                            (:unit t) (assoc "NIDO_CORE_UNIT" (:unit t))))
-              started (binding [launch/*recorder* (recorder runner ws job n executor-state)]
+              refusal (volatile! nil)
+              started (binding [launch/*recorder* (noting-refusal (recorder runner ws job n executor-state) refusal)]
                         (launch/start-attempt! {:id (launch-key ws job) :attempt n :argv (vec argv)
                                                 :dir (str (or (:cwd spec) dir))
                                                 :env (update-keys env str)
                                                 :timeouts {:start-to-close deadline-ms}}
                                                enc))]
-          (if (:started started)
+          (cond
+            (:started started)
             (await! runner executor ws job n dir started)
+
+            ;; The host's gate did not admit it before its record: nothing was committed, and the
+            ;; Job, admitted and unrecorded, is started again later rather than left running with
+            ;; no process.
+            (and (= :unrecorded (:refused started)) (= :not-admitted @refusal))
+            (readmit-later! runner ws t)
+
+            :else
             (do (swap! live dissoc k)
                 ;; A record the core refused is the core's word that the Job is no longer this
                 ;; Attempt's to start; any other refusal is the Attempt's outcome.
@@ -319,6 +354,17 @@
         (report! (str "launching " k) e)
         (submit-outcome! runner ws job n {:outcome :failed
                                           :detail {:reason :launch-failed :message (or (ex-message e) (str e))}})))))
+
+(defn- readmit!
+  "Start again Job `t` of stream `ws`, held for a later start by `readmit-later!` — unless the store
+   cancelled it meanwhile. A Job since ended or recorded is refused its record again by the core,
+   which starts nothing."
+  [{:keys [live] :as runner} ws t]
+  (let [k [ws (:id t) (:attempt t)]
+        [old _] (swap-vals! live #(if (get-in % [k :readmit]) (dissoc % k) %))
+        held (get old k)]
+    (when (and (:readmit held) (not (:ended-by held)))
+      (launch! runner ws t))))
 
 (defn- end!
   "Ask the launcher to end live Attempt `k` ([ws job n]) because of `why` — the store cancelled its
@@ -394,13 +440,16 @@
      :settle-ms            how long an Attempt reads settled before it is ended
      :check-ms             how often Attempts are checked for that
                            (each defaulting to the policy's [:turn …])
+     :readmit-ms           how long a Job the host's gate did not admit before its record waits
+                           before it is started again (default 30s)
    Feed it committed changes with `changed!`; a starting core hands it every open stream so."
-  [{:keys [root executors default-executor submit default-deadline-ms settle-ms check-ms]
-    :or {default-deadline-ms (policy/of [:turn :default-deadline-ms])
+  [{:keys [root executors default-executor submit default-deadline-ms settle-ms check-ms readmit-ms]
+    :or {readmit-ms          30000
+         default-deadline-ms (policy/of [:turn :default-deadline-ms])
          settle-ms           (policy/of [:turn :settle-ms])
          check-ms            (policy/of [:turn :check-ms])}}]
   (let [runner {:root root :executors executors :default-executor default-executor :submit submit
-                :default-deadline-ms default-deadline-ms :settle-ms settle-ms
+                :default-deadline-ms default-deadline-ms :settle-ms settle-ms :readmit-ms readmit-ms
                 :live (atom {})
                 :seen (atom {})           ; ws -> the newest position converged on
                 :queue (LinkedBlockingQueue.)
@@ -412,12 +461,14 @@
                                      (loop []
                                        (let [x (.take ^LinkedBlockingQueue (:queue runner))]
                                          (when-not (= ::stop x)
-                                           (doseq [{:keys [ws state pos]} x
+                                           (doseq [{:keys [ws state pos readmit]} x
                                                    ;; Never converged on a snapshot older than
                                                    ;; one it already converged on.
                                                    :when (not (and pos (some-> (get @(:seen runner) ws) (> pos))))]
                                              (when pos (swap! (:seen runner) update ws (fnil max pos) pos))
-                                             (try (converge! runner ws state)
+                                             (try (if readmit
+                                                    (readmit! runner ws readmit)
+                                                    (converge! runner ws state))
                                                   (catch Throwable e (report! (str "converging " ws) e))))
                                            (recur)))))
                          "nido-attempt-executor")

@@ -12,7 +12,10 @@
    the previous one of its kind still runs is skipped, and no other kind waits on it. Nothing here
    reads the halt flag or the intake tick; a halt stops intake, never measurement.
 
-   Beside the passes, :operator-days accounts the operator chat: every hour, each of the seven UTC
+   Beside the passes, :census counts, every minute, what runs around the host's admission gate —
+   in the one clutch that reads the machine's agent conversations, since the gate is the host's
+   (`admission/census!`) [bypass-is-closed-unadmitted-reading] — and :operator-days accounts the
+   operator chat: every hour, each of the seven UTC
    days before today whose operator row the core does not hold yet is read off the transcripts of
    this clutch's operator directory — the conversations its chats recorded, and no other — and
    committed as that day's row [operator-row] — one keyed
@@ -22,12 +25,13 @@
    [nido.coordinator.record.operator-day :as operator-day]
    [nido.metrology.sample :as sample]
    [nido.metrology.store :as store]
+   [nido.platform.admission :as admission]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]))
 
 (def cadence
   "How often each pass kind is due, in ms."
-  {:fast 15000 :jvm 60000 :pg 300000 :dirs 3600000 :agents 60000 :operator-days 3600000})
+  {:fast 15000 :jvm 60000 :pg 300000 :dirs 3600000 :agents 60000 :operator-days 3600000 :census 60000})
 
 (def ^:private operator-lookback-days
   "How many finished UTC days back an :operator-days pass accounts: a clutch down for longer
@@ -164,8 +168,11 @@
           (try (Thread/sleep wait) (catch InterruptedException _ nil))))
       (when @running
         (try
-          (let [r (if (= :operator-days kind)
-                    (account-operator-days! (System/currentTimeMillis))
+          (let [r (case kind
+                    :operator-days (account-operator-days! (System/currentTimeMillis))
+                    ;; host-wide, like the agents' logs: counted by the one clutch that reads those
+                    :census (or (admission/census! (System/currentTimeMillis))
+                                {:failed :census :why "the process table could not be read"})
                     (collect! kind (System/currentTimeMillis)
                               (cond-> opts (= :agents kind) (assoc :since-ms @since :unread @unread))))]
             (when (and (= :agents kind) (not (:failed r)))
@@ -196,7 +203,7 @@
         ;; conversation is read whole once, rather than one read past.
         since (atom (when kept last-pass))
         unread (atom (or kept #{}))
-        kinds (cond-> (merge cadence (:cadence opts)) (not agents?) (dissoc :agents))
+        kinds (cond-> (merge cadence (:cadence opts)) (not agents?) (dissoc :agents :census))
         threads (vec (for [[kind every] kinds]
                        (doto (Thread. ^Runnable (fn [] (pass-loop kind every opts running since unread))
                                       (str "nido-collector-" (name kind)))

@@ -100,11 +100,42 @@
   (let [r (reading records)]
     (is (= ["nido-run-p:wsX-t-1-aaaaaaaaaaaaaaaa.scope"] (get-in r [:unadmitted :jobs-slice-units]))
         "a job scope that appeared in the day and no admission names")
-    (is (= :unknown (get-in r [:unadmitted :started-by-services])) "no launcher declared yet")
+    (is (= :unknown (get-in r [:unadmitted :started-by-services])) "no census was taken that day")
+    (is (= :unknown (get-in r [:unadmitted :jobs-slice])))
     (is (= {"nido-core.service" 2} (:service-oom-kills r)))
     (is (< (Math/abs (- 1.0 (get-in r [:pressure :memory-some :pct]))) 1e-9)
         "360 s stalled over the 10 h the series covers: 1%")
     (is (= 0.0 (get-in r [:pressure :cpu-some :pct])))))
+
+(deftest the-census-counts-each-process-once-over-the-day
+  (let [p1 {:pid 11 :command "claude -p x"}
+        p2 {:pid 12 :command "python3 job"}
+        r  (reading (assoc records :censuses
+                           [{:at (+ from 1000) :jobs-slice [p2] :started-by-services [(assoc p1 :service :core :kind :agent-run)]}
+                            {:at (+ from 61000) :jobs-slice [p2] :started-by-services [(assoc p1 :service :core :kind :agent-run)]}
+                            {:at (+ from 121000) :jobs-slice [] :started-by-services []}]))]
+    (is (= 1 (get-in r [:unadmitted :jobs-slice])) "one process seen in two censuses is one")
+    (is (= 1 (get-in r [:unadmitted :started-by-services])))
+    (is (= {:agent-run 1} (get-in r [:unadmitted :started-by-services-kinds])))
+    (is (= 3 (get-in r [:unadmitted :censuses])))
+    (testing "a later process reusing a pid for the same command is another process"
+      (let [a  {:pid 11 :command "claude -p x" :started "Wed Dec 16 09:00:00 2026" :service :core :kind :agent-run}
+            r2 (reading (assoc records :censuses
+                               [{:at (+ from 1000) :jobs-slice [] :started-by-services [a]}
+                                {:at (+ from 61000) :jobs-slice []
+                                 :started-by-services [(assoc a :started "Wed Dec 16 09:01:00 2026")]}]))]
+        (is (= 2 (get-in r2 [:unadmitted :started-by-services])))
+        (is (= {:agent-run 2} (get-in r2 [:unadmitted :started-by-services-kinds])))))
+    (testing "a process that execs another program or retitles itself between censuses is still one"
+      (let [a  {:pid 11 :command "bash -c claude" :started "Wed Dec 16 09:00:00 2026" :service :core :kind :agent-run}
+            j  {:pid 12 :command "sh job.sh" :started "Wed Dec 16 09:00:00 2026"}
+            r3 (reading (assoc records :censuses
+                               [{:at (+ from 1000) :jobs-slice [j] :started-by-services [a]}
+                                {:at (+ from 61000) :jobs-slice [(assoc j :command "python3 job")]
+                                 :started-by-services [(assoc a :command "claude -p x")]}]))]
+        (is (= 1 (get-in r3 [:unadmitted :jobs-slice])))
+        (is (= 1 (get-in r3 [:unadmitted :started-by-services])))
+        (is (= {:agent-run 1} (get-in r3 [:unadmitted :started-by-services-kinds])))))))
 
 (deftest a-day-with-no-records-is-unknown-never-an-error
   (let [r (reading {:from from :to to :now to :admissions [] :events [] :series {}})]

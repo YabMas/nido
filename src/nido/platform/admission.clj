@@ -294,15 +294,18 @@
       (catch Exception _ nil))))
 
 (defn- read-darwin-processes
-  "This macOS host's process table, `[{:pid :ppid :rss-bytes}]`, from one `ps`, or nil off macOS or
-   where ps cannot be run: what a process container's memory is read from where /proc is not."
+  "This macOS host's process table, `[{:pid :ppid :rss-bytes :tag}]`, from one `ps` — :tag the
+   Enclosure id a process's environment carries (`NIDO_ENCLOSURE`), nil where it shows none — or
+   nil off macOS or where ps cannot be run: what a process container's memory is read from where
+   /proc is not, its allocation stopping where another Enclosure's process begins (`used-bytes`)."
   []
   (when (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
     (try
-      (let [{:keys [exit out]} (launch/sh! {:timeout-ms 10000} "/bin/ps" "-axo" "pid=,ppid=,rss=")]
+      (let [{:keys [exit out]} (launch/sh! {:timeout-ms 10000} "/bin/ps" "-axwwE" "-o" "pid=,ppid=,rss=,command=")]
         (when (zero? exit)
-          (vec (keep #(when-let [[_ pid ppid rss] (re-matches #"\s*(\d+)\s+(\d+)\s+(\d+)\s*" %)]
-                        {:pid (parse-long pid) :ppid (parse-long ppid) :rss-bytes (* 1024 (parse-long rss))})
+          (vec (keep #(when-let [[_ pid ppid rss rest] (re-matches #"\s*(\d+)\s+(\d+)\s+(\d+)\s?(.*)" %)]
+                        {:pid (parse-long pid) :ppid (parse-long ppid) :rss-bytes (* 1024 (parse-long rss))
+                         :tag (second (re-find #"(?:^|\s)NIDO_ENCLOSURE=(\S+)" rest))})
                      (str/split-lines out)))))
       (catch Exception _ nil))))
 
@@ -661,6 +664,20 @@
              #(delete-if-exists! (file (*root*) (str id ".edn.tmp")))
              #(delete-if-exists! (lock-file id))]))
 
+(defn- container-shape?
+  "Whether `c` is a container every reader can take: `{:pid int :start int?}`, `{:cgroup string}`
+   or `{:enclosure string}`, each with an optional `:tag` and `:marker` string — no field of
+   another type."
+  [c]
+  (and (map? c)
+       (or (nil? (:tag c)) (string? (:tag c)))
+       (or (nil? (:marker c)) (string? (:marker c)))
+       (cond
+         (contains? c :pid)       (and (int? (:pid c)) (or (nil? (:start c)) (int? (:start c))))
+         (contains? c :cgroup)    (string? (:cgroup c))
+         (contains? c :enclosure) (string? (:enclosure c))
+         :else                    false)))
+
 (defn- parse-description
   "A description file's `text` as the one trusted shape every reader takes, or nil where it is not
    one: an id, a kind, a state (:waiting or :admitted — :leased, an older release's name for
@@ -668,7 +685,9 @@
    :cost-bytes read as it); a container, where one is named, `{:pid}`, `{:cgroup}` or `{:enclosure}`;
    a class, :person, :unit or :background — :background where it states none; each optional
    field of its own type where present — :awaits, the Enclosure an admitted start's
-   work is to run in before a process runs there, `{:enclosure}`. Nothing else it holds is kept."
+   work is to run in before a process runs there, `{:enclosure}`; :awaited-by, the process that
+   will start it there or, once :began-at says its process was started (`began!`), that process.
+   Nothing else it holds is kept."
   [text]
   (let [m (try (edn/read-string text) (catch Exception _ nil))]
     (when (map? m)
@@ -678,52 +697,55 @@
             c (:container m)]
         (when (and (string? (:id m)) (keyword? (:kind m)) (#{:waiting :admitted} (:state m))
                    (int? (:holder m)) (int? (:arrival m)) (pos-int? (:request-bytes m))
-                   (or (nil? c)
-                       (and (map? c) (or (int? (:pid c)) (string? (:cgroup c)) (string? (:enclosure c)))))
+                   (or (nil? c) (container-shape? c))
                    (every? (fn [[k ok?]] (or (nil? (get m k)) (ok? (get m k))))
                            {:holder-start int? :class class-rank :nested-in string? :cpu int? :excess int?
                             :asked-at int?
                             :key string? :contained-at int? :admitted-at int? :awaited-at int?
+                            :began-at int?
                             :awaits #(and (map? %) (string? (:enclosure %)))
                             :awaited-by #(and (map? %) (int? (:pid %)) (or (nil? (:start %)) (int? (:start %))))}))
           (-> (select-keys m [:id :kind :state :holder :holder-start :arrival :request-bytes :class
                               :nested-in :cpu :excess :key :container :contained-at :admitted-at
-                              :awaits :awaited-at :awaited-by :asked-at])
+                              :awaits :awaited-at :awaited-by :began-at :asked-at])
               ;; A start that states no class — an older release's among them — is :background.
-              (update :class #(or % :background))))))))
+              (update :class #(or % :background))
+              (cond-> c (assoc :container (select-keys c [:pid :start :cgroup :enclosure :tag :marker])))))))))
 
 (defn- reading-of
-  "What holds `rec` at `now`, or nil once nothing does — it is then stale. A waiting start, or an
-   admitted one naming no container, holds while the process that took it lives — and one that
-   awaits an Enclosure (`contain!`), also while that Enclosure has a process, so work that started
-   there before its container was named outlives the process that took its lease, and for
-   `await-start-grace-ms` from when it was awaited while that Enclosure is still empty, so work
-   about to start there is not left unleased by a taker that died first — and one `try-admit!`
-   refused, only within `starved-hold-ms` of when it was last asked — and, where the process
-   that will start it is named (:awaited-by), while that process lives, however long it takes to
-   start it: once it has, its work is in the Enclosure; one whose
-   container is a process, while that process lives; one whose container is a cgroup or an
-   Enclosure, while the kernel says it has a process — a container is named only once it has one
-   (`contain!`), so an empty one has ended, never yet to start."
-  [{:keys [state holder holder-start container awaits awaited-at awaited-by asked-at]} now]
-  (cond
-    ;; A start `try-admit!` refused keeps its place only while its dispatcher keeps asking.
-    (= :waiting state) (when (and (process-alive? holder holder-start)
-                                  (or (nil? asked-at) (< (- (long now) (long asked-at)) starved-hold-ms)))
-                         {:live? true})
-    (nil? container) (if (process-alive? holder holder-start)
-                       {:live? true}
-                       (when awaits
-                         (let [r (*read-container* awaits)]
-                           (cond
-                             (:live? r) r
-                             (and awaited-by (process-alive? (:pid awaited-by) (:start awaited-by)))
-                             {:live? true}
-                             (and awaited-at (< (- (long now) (long awaited-at)) await-start-grace-ms))
-                             {:live? true}))))
-    (:pid container) (when (process-alive? (:pid container) (:start container)) {:live? true})
-    :else (let [r (*read-container* container)]
-            (when (:live? r) r))))
+  "What holds `rec` at `now`, or nil once nothing does — it is then stale. A waiting start holds
+   while the process that took it lives — and one `try-admit!` refused, only within
+   `starved-hold-ms` of when it was last asked. An admitted one naming no container holds while
+   the process that took it lives, until it awaits an Enclosure (`contain!`): from then on while
+   that Enclosure has a process, and — before its process is started — while the process that will
+   start it lives (:awaited-by), else, that being unnamed, while its taker lives or for
+   `await-start-grace-ms` from when it was awaited; once its process was started there (`began!`),
+   only while that process or the Enclosure lives, whatever its taker does, so work that ran and
+   ended before anything named the Enclosure as its container holds nothing
+   [held-is-read-off-the-kernel]. One whose container is a process holds while that process lives;
+   one whose container is a cgroup or an Enclosure, while the kernel says it has a process — a
+   container is named only once it has one (`contain!`), so an empty one has ended, never yet to
+   start."
+  [{:keys [state holder holder-start container awaits awaited-at awaited-by began-at asked-at]} now]
+  (let [alive? (fn [p] (and p (process-alive? (:pid p) (:start p))))]
+    (cond
+      ;; A start `try-admit!` refused keeps its place only while its dispatcher keeps asking.
+      (= :waiting state) (when (and (process-alive? holder holder-start)
+                                    (or (nil? asked-at) (< (- (long now) (long asked-at)) starved-hold-ms)))
+                           {:live? true})
+      (and (nil? container) (nil? awaits)) (when (process-alive? holder holder-start) {:live? true})
+      (nil? container) (let [r (*read-container* awaits)]
+                         (cond
+                           (:live? r)          r
+                           (alive? awaited-by) {:live? true}
+                           began-at            nil
+                           awaited-by          nil
+                           (process-alive? holder holder-start) {:live? true}
+                           (and awaited-at (< (- (long now) (long awaited-at)) await-start-grace-ms))
+                           {:live? true}))
+      (:pid container) (when (process-alive? (:pid container) (:start container)) {:live? true})
+      :else (let [r (*read-container* container)]
+              (when (:live? r) r)))))
 
 (defn- read-descriptions
   "Every description in the gate, parsed in one place (`parse-description`): `{:records :unparsed}`
@@ -777,49 +799,37 @@
 ;; The arithmetic
 ;; ---------------------------------------------------------------------------
 
-(defn- depth
-  "How many leases `rec` is nested inside, among `by-id`."
-  [by-id rec]
-  (loop [r rec n 0 seen #{}]
-    (let [p (:nested-in r)]
-      (if (and p (contains? by-id p) (not (seen p)))
-        (recur (by-id p) (inc n) (conj seen p))
-        n))))
-
-(defn- coverage
-  "pid → the id of the innermost lease covering it: the nearest ancestor (the pid itself first)
-   that a lease names, and where two leases name one pid, the deeper-nested of them."
-  [leases processes]
-  (let [by-id   (into {} (map (juxt :id identity)) leases)
-        named   (reduce (fn [m l]
-                          (reduce (fn [m pid]
-                                    (update m pid (fn [cur]
-                                                    (if (and cur (>= (depth by-id (by-id cur)) (depth by-id l)))
-                                                      cur
-                                                      (:id l)))))
-                                  m (:covers l)))
-                        {} leases)
-        parent  (into {} (map (juxt :pid :ppid)) processes)]
-    (into {}
-          (keep (fn [{:keys [pid]}]
-                  (loop [p pid seen #{}]
-                    (cond
-                      (contains? named p) [pid (named p)]
-                      (or (nil? p) (zero? p) (seen p)) nil
-                      :else (recur (parent p) (conj seen p))))))
-          processes)))
+(declare allocation-tree)
 
 (defn- used-bytes
   "`{start-id bytes}`: the memory each admitted start's work uses now, as the kernel reads its
    container — a cgroup's or an Enclosure's own figure; for a process container, the resident
-   memory of that process and its descendants, each process counted only for the innermost start
-   whose process it descends from. A start naming no container, or whose memory cannot be read, uses nothing here: it owes its
-   whole request."
+   memory of its allocation's process tree (`allocation-tree`) — the process, what carries its
+   marker, and its descendants, stopping at one placed in another Enclosure, which is that
+   Enclosure's to count, never this start's — each process counted only for the deepest-nested
+   start whose tree holds it. A start naming no container, or whose memory cannot be read, uses
+   nothing here: it owes its whole request [admit-on-observed-headroom]."
   [leases processes]
-  (let [roots (map (fn [l] (assoc l :covers (if-let [p (get-in l [:container :pid])] #{p} #{}))) leases)
-        cov   (coverage roots processes)
+  (let [by-id (into {} (map (juxt :id identity)) leases)
+        depth (fn [rec] (loop [r rec n 0 seen #{}]
+                          (let [p (:nested-in r)]
+                            (if (and p (contains? by-id p) (not (seen p)))
+                              (recur (by-id p) (inc n) (conj seen p))
+                              n))))
+        trees (keep (fn [l]
+                      (when-let [pid (get-in l [:container :pid])]
+                        (let [{:keys [marker tag]} (:container l)]
+                          [l (set (map :pid (allocation-tree processes pid
+                                                             (set (remove nil? [marker tag]))
+                                                             marker)))])))
+                    leases)
+        owner (reduce (fn [m [l pids]]
+                        (reduce (fn [m pid]
+                                  (update m pid (fn [cur] (if (and cur (>= (depth cur) (depth l))) cur l))))
+                                m pids))
+                      {} trees)
         rss   (reduce (fn [m {:keys [pid rss-bytes]}]
-                        (if-let [l (cov pid)] (update m l (fnil + 0) (or rss-bytes 0)) m))
+                        (if-let [l (owner pid)] (update m (:id l) (fnil + 0) (or rss-bytes 0)) m))
                       {} processes)]
     (into {}
           (map (fn [l] [(:id l) (or (get-in l [::reading :used-bytes]) (get rss (:id l) 0))]))
@@ -1725,9 +1735,26 @@
         (fn []
           (when-let [rec (some #(when (= (:id lease) (:id %)) %) (read-records))]
             (write-record! (-> rec
-                               (dissoc :awaits :awaited-at :awaited-by)
+                               (dissoc :awaits :awaited-at :awaited-by :began-at)
                                (assoc :container container :contained-at (System/currentTimeMillis)))))))
       (assoc lease :container container))))
+
+(defn ^{:malli/schema [:=> [:cat :string [:map [:pid :int] [:start {:optional true} :int]]] :nil]}
+  began!
+  "Say that `process` ({:pid :start}) — an Attempt's top process — was started in Enclosure
+   `enclosure-id`: every lease that awaits that Enclosure (`contain!`) and names no container yet
+   holds from now on only while that process or the Enclosure lives, never for its taker's sake,
+   so work that runs and ends before the Enclosure is named as its container holds nothing once it
+   has [held-is-read-off-the-kernel]. A lease that awaits no such Enclosure is left as it is."
+  [enclosure-id {:keys [pid start]}]
+  (with-gate*
+    (fn []
+      (doseq [rec (read-records)
+              :when (and (nil? (:container rec)) (= enclosure-id (get-in rec [:awaits :enclosure])))]
+        (write-record! (assoc rec
+                              :awaited-by (cond-> {:pid pid} (int? start) (assoc :start start))
+                              :began-at (System/currentTimeMillis))))))
+  nil)
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :Lease]]}
   keyed
@@ -1759,7 +1786,7 @@
           (fn []
             (when-let [rec (some #(when (= id (:id %)) %) (read-records))]
               (write-record! (-> rec
-                                 (dissoc :awaits :awaited-at :awaited-by)
+                                 (dissoc :awaits :awaited-at :awaited-by :began-at)
                                  (assoc :container (:awaits rec) :contained-at (System/currentTimeMillis)))))))
         (forget! id)))
     nil))
@@ -1844,3 +1871,266 @@
              :waiters         (mapv ->waiter (sort-by precedence (filter #(= :waiting (:state %)) records)))}
       (seq unmeasured) (assoc :unmeasured unmeasured)
       (seq unparsed)   (assoc :unparsed unparsed))))
+
+;; ---------------------------------------------------------------------------
+;; The census: what runs around the gate
+;; ---------------------------------------------------------------------------
+
+(defn- argv-of
+  "The command line `command` as its words: the program's base name and the arguments after it.
+   An interpreter (node, bun, bash, sh) running a script is read as the script: `node …/claude -p x`
+   is the program claude."
+  [command]
+  (let [ws   (str/split (str/trim (str command)) #"\s+")
+        base #(last (str/split (str %) #"/"))
+        prog (base (first ws))]
+    (if (and (#{"node" "bun" "bash" "sh" "zsh"} prog) (second ws) (not (str/starts-with? (second ws) "-")))
+      {:program (base (second ws)) :args (vec (nnext ws))}
+      {:program prog :args (vec (rest ws))})))
+
+(def ^:private bb-valued-options
+  #{"--config" "--deps-root" "-cp" "--classpath" "--init" "-f" "--file" "-e" "--eval" "-m" "--main"
+    "-x" "--exec"})
+
+(defn- bb-task
+  "The task a bb command line runs — the first of its arguments that is no option — or nil where it
+   is not bb's, or runs no task."
+  [{:keys [program args]}]
+  (when (= "bb" program)
+    (loop [[a & more] args]
+      (cond (nil? a)                     nil
+            (bb-valued-options a)        (recur (rest more))
+            (str/starts-with? a "-")     (recur more)
+            :else                        a))))
+
+(defn- clojure-main
+  "The main namespace a Clojure command line runs and the aliases it names:
+   `{:main ns :aliases #{…}}` for `java … clojure.main -m ns …` or `clojure|clj … -M[:a:b] [-m ns]`,
+   else nil. Only what precedes the program's own arguments is read."
+  [{:keys [program args]}]
+  (case program
+    "java" (let [i (.indexOf ^java.util.List args "clojure.main")]
+             (when (and (>= i 0) (= "-m" (get args (inc i))))
+               {:main (get args (+ i 2)) :aliases #{}}))
+    ("clojure" "clj")
+    (let [i (first (keep-indexed (fn [i a] (when (or (str/starts-with? a "-M") (str/starts-with? a "-X")) i)) args))]
+      (when i
+        {:aliases (set (rest (str/split (get args i) #":")))
+         :main    (when (= "-m" (get args (inc i))) (get args (+ i 2)))}))
+    nil))
+
+(def ^:private service-forms
+  "nido's long-running services, each a predicate of the command line's words: the core, the
+   intake host, the dashboard, the TUI, the desk and an on-demand front. Each is light: it is not
+   admitted itself [bypass-is-closed]. What a service's command line names in its arguments makes
+   no process a service."
+  [[:core      #(or (= "nido.core.release" (:main (clojure-main %))) (= "nido:core:start" (bb-task %)))]
+   [:intake    #(= "nido:intake:run" (bb-task %))]
+   [:dashboard #(= "nido:ui" (bb-task %))]
+   [:tui       #(= "nido:tui" (bb-task %))]
+   [:desk      #(= "nido:desk" (bb-task %))]
+   [:front     #(= "nido:session:front" (bb-task %))]])
+
+(def ^:private launcher-forms
+  "The commands a declared launcher starts work of a named kind as, each a predicate of the command
+   line's words — an agent's CLI (an agent turn, a judge, a review or design run's agent), a fukan
+   reading — besides every nido verb bb.edn does not declare light (`heavy-verbs`): what the census
+   counts where one runs outside every allocation [bypass-is-closed-unadmitted-reading]. A tool
+   call (git, jj, rg, ps, systemctl and the like) matches none, whatever its arguments name, and
+   neither does an agent's CLI asked about itself (`claude --version`, a provider's health probe):
+   an agent run is the form the executors start one as — `claude -p|--print …`, `codex exec …` —
+   or the ACP adapter a chat's agent runs as (`npx … @agentclientprotocol/claude-agent-acp@…`, and
+   the `claude-agent-acp` script npx starts)."
+  [[:agent-run #(case (:program %)
+                  "claude" (boolean (some #{"-p" "--print"} (:args %)))
+                  "codex"  (= "exec" (first (remove (fn [a] (str/starts-with? a "-")) (:args %))))
+                  "claude-agent-acp" true
+                  "npx"    (boolean (some-> (first (remove (fn [a] (str/starts-with? a "-")) (:args %)))
+                                            (str/replace #"@[^/@]*$" "")
+                                            (str/ends-with? "claude-agent-acp")))
+                  false)]
+   [:fukan     #(let [m (clojure-main %)]
+                  (or (contains? (:aliases m) "fukan") (#{"fukan.cli" "fukan.main"} (:main m))))]])
+
+(defn- heavy-verbs
+  "The nido verbs the bb.edn beside this code declares anything but light — each enters admission
+   as its process starts [admission-at-process-entry] — or none where it holds no bb.edn."
+  []
+  (try
+    (let [f (io/file (nido-dir) "bb.edn")]
+      (when (.exists f)
+        (->> (:tasks (edn/read-string {:default (fn [_ v] v)} (slurp f)))
+             (keep (fn [[k v]] (when (and (symbol? k) (map? v) (not= :light (:admission v)))
+                                 (str k))))
+             set)))
+    (catch Exception _ nil)))
+
+(defn- named-kind
+  "The named kind `command` is a form of, or nil: an agent's CLI, a fukan reading, or a nido verb
+   not declared light — read off the program and the task it runs, never off its arguments."
+  [verbs command]
+  (let [argv (argv-of command)]
+    (or (some (fn [[k form?]] (when (form? argv) k)) launcher-forms)
+        (when (some-> (bb-task argv) verbs) :nido-verb))))
+
+(defn- ^:dynamic *read-census-processes*
+  "Every process as `[{:pid :ppid :pgid :started :command :tag :lease}]` — when it started, as ps prints
+   it (`lstart`, to the second: with the pid, what tells one process from a later one reusing its
+   pid), its own command line, the Enclosure id and the lease id its environment carries where ps
+   shows them — or nil where ps did not answer.
+   Two listings joined by pid: the command is read without the environment, so a variable's value
+   is never read as a command."
+  []
+  (try
+    (let [mac? (str/starts-with? (str/lower-case (System/getProperty "os.name" "")) "mac")
+          ps   (if mac? "/bin/ps" "ps")
+          cmds (launch/sh! {:timeout-ms 15000} ps (if mac? "-axww" "axww") "-o" "pid=,ppid=,pgid=,lstart=,command=")
+          envs (launch/sh! {:timeout-ms 15000} ps (if mac? "-axwwE" "axwwe") "-o" "pid=,command=")]
+      (when (and (zero? (:exit cmds)) (zero? (:exit envs)))
+        (let [env (into {} (keep (fn [line]
+                                   (when-let [[_ pid rest] (re-matches #"\s*(\d+)\s(.*)" line)]
+                                     [(parse-long pid)
+                                      {:tag   (second (re-find #"(?:^|\s)NIDO_ENCLOSURE=(\S+)" rest))
+                                       :lease (second (re-find (re-pattern (str "(?:^|\\s)" lease-env "=(\\S+)")) rest))}])))
+                        (str/split-lines (:out envs)))]
+          (vec (keep (fn [line]
+                       (when-let [[_ pid ppid pgid started command]
+                                  (re-matches #"\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d+\s+\d\d:\d\d:\d\d\s+\d{4})\s+(.*)" line)]
+                         (let [pid (parse-long pid)]
+                           (merge {:pid pid :ppid (parse-long ppid) :pgid (parse-long pgid)
+                                   :started (str/replace started #"\s+" " ")
+                                   :command command}
+                                  (env pid)))))
+                     (str/split-lines (:out cmds)))))))
+    (catch Exception _ nil)))
+
+(defn- enclosure-members
+  "The pids of `procs` an Enclosure `id` holds where no cgroup says so, reconstructed as the driver
+   that tags what it starts reconstructs them: those tagged with it, every process sharing a tagged
+   one's process group, and every descendant of either — stopping at every process in another
+   Enclosure, with all under it: one tagged with another's id, or one that shows no tag in the
+   process group of one that is. A process whose environment ps hides (an Apple binary, a child
+   whose environment was not read) is its tagged ancestor's member."
+  [procs id]
+  (let [tagged (filter #(= id (:tag %)) procs)
+        groups (set (keep :pgid tagged))
+        others (into #{} (comp (filter #(and (:tag %) (not= id (:tag %)))) (keep :pgid) (remove groups))
+                     procs)
+        other? #(if (:tag %) (not= id (:tag %)) (boolean (some-> (:pgid %) others)))
+        seed   (into (set (map :pid tagged))
+                     (comp (filter #(and (:pgid %) (groups (:pgid %)) (not (other? %)))) (map :pid))
+                     procs)
+        kids   (group-by :ppid procs)]
+    (loop [found seed, frontier (vec seed)]
+      (if-let [p (peek frontier)]
+        (let [new (->> (get kids p) (remove other?) (map :pid) (remove found))]
+          (recur (into found new) (into (pop frontier) new)))
+        found))))
+
+(defn- census-of
+  "What runs around the gate among `procs`, given the starts that hold now (`records`) and the nido
+   verbs that are not light (`verbs`): `{:jobs-slice [...] :started-by-services [...]}`, each
+   `{:pid :started :command}` — every process in the jobs slice (on a host that places, under
+   nido-jobs.slice; elsewhere, in a :job Enclosure) that no admitted start's allocation holds; and
+   every process one of nido's long-running services started, directly or not, that is of a named
+   kind (`named-kind`) and that no admitted start's allocation holds — a Session's Enclosure is
+   none. Where no cgroup an Enclosure driver placed it in says where a process is — it has none,
+   or a driver that tags rather than places left it in its starter's (Linux without a systemd user
+   manager) — an Enclosure holds what its driver reconstructs as
+   its members (`enclosure-members`): an untagged descendant of a tagged process is its — both for
+   whether it is in the jobs slice and for whether an admitted allocation holds it. A
+   service's own processes, its tool calls, the light verbs it runs and a start still waiting at
+   the gate are none of these [bypass-is-closed-unadmitted-reading]."
+  [records procs verbs cgroup-of]
+  (let [admitted (filter #(= :admitted (:state %)) records)
+        waiting  (set (keep #(when (= :waiting (:state %)) (:holder %)) records))
+        parent   (into {} (map (juxt :pid :ppid)) procs)
+        chain    (fn [pid] (loop [p pid acc [] seen #{}]
+                             (if (or (nil? p) (zero? p) (seen p)) acc
+                                 (recur (parent p) (conj acc p) (conj seen p)))))
+        class-of (fn [tag] (some-> tag enclosure/class-of))
+        service  (into {} (keep (fn [{:keys [pid command]}]
+                                  (let [argv (argv-of command)]
+                                    (some (fn [[k form?]] (when (form? argv) [pid k])) service-forms))))
+                       procs)
+        ;; where no cgroup places a process, it is in the jobs slice when a :job Enclosure holds it
+        ;; as that Enclosure's driver reconstructs it — its untagged helpers with it
+        in-job   (delay (into #{} (comp (keep :tag) (distinct) (filter #(= :job (class-of %)))
+                                        (mapcat #(enclosure-members procs %)))
+                              procs))
+        held     (delay (into #{} (comp (keep #(some-> (or (:container %) (:awaits %)) :enclosure str))
+                                         (distinct)
+                                         (mapcat #(enclosure-members procs %)))
+                              admitted))
+        ;; a cgroup an Enclosure driver placed the process in: one under a class slice. Any other
+        ;; — none, or the one a host whose driver tags rather than places leaves it in — says
+        ;; nothing of which Enclosure holds it
+        placed?  (fn [cg] (boolean (and cg (some #(str/includes? cg %)
+                                                 ["nido-jobs.slice" "nido-sessions.slice" "nido-operator.slice"]))))
+        inside?  (fn [{:keys [pid tag lease]} cg]
+                   (or (some #(containment % cg (chain pid) tag lease) admitted)
+                       ;; no cgroup places it: an Enclosure holds it as its driver reconstructs it
+                       (and (not (placed? cg)) (contains? @held pid))))
+        row      (fn [{:keys [pid started command]}]
+                   (cond-> {:pid pid :command (subs command 0 (min 300 (count command)))}
+                     started (assoc :started started)))]
+    (reduce
+     (fn [acc {:keys [pid command] :as p}]
+       (if (or (service pid) (waiting pid))
+         acc
+         (let [cg      (cgroup-of pid)
+               in-jobs (if (placed? cg)
+                         (str/includes? cg "nido-jobs.slice")
+                         (contains? @in-job pid))
+               by-svc  (some service (rest (chain pid)))
+               kind    (when by-svc (named-kind verbs command))
+               out?    (delay (not (inside? p cg)))]
+           (cond-> acc
+             (and in-jobs @out?)
+             (update :jobs-slice conj (row p))
+             (and kind @out?)
+             (update :started-by-services conj (assoc (row p) :service by-svc :kind kind))))))
+     {:jobs-slice [] :started-by-services []}
+     procs)))
+
+(defn- ^:dynamic *census-root*
+  "Where the census lines live: beside the admission log, under the machine directory."
+  []
+  (file (clutch/machine-dir) "admission" "census"))
+
+(defn ^{:malli/schema [:=> [:cat :int] [:maybe :map]]}
+  census!
+  "Count, at `now`, what runs around the gate (`census-of`), and append it as one line to the
+   census beside the admission log; answers the line, or nil where the processes could not be read
+   — nothing is appended then, and the reading reports that stretch :unknown. Admits, orders and
+   ends nothing [throughput-is-a-separate-reading]."
+  [now]
+  (when-let [procs (*read-census-processes*)]
+    (let [c    (census-of (read-records) procs (or (heavy-verbs) #{}) *cgroup-of*)
+          line (assoc c :at now)
+          dir  (*census-root*)
+          f    (file dir (str (* log-day-ms (quot now log-day-ms)) ".edn"))]
+      (.mkdirs (io/file (str dir)))
+      (Files/write (.toPath f) (.getBytes (str (pr-str line) "\n") "UTF-8")
+                   ^"[Ljava.nio.file.OpenOption;" (into-array OpenOption [StandardOpenOption/CREATE
+                                                                          StandardOpenOption/APPEND]))
+      line)))
+
+(defn ^{:malli/schema [:=> [:cat :int :int] [:vector :map]]}
+  censuses
+  "Every census line whose :at is in [from, to), oldest first: {:at :jobs-slice
+   :started-by-services}. A line that does not parse is left out."
+  [from to]
+  (let [dir (io/file (str (*census-root*)))]
+    (->> (or (.listFiles dir) [])
+         (keep (fn [^File f]
+                 (when-let [start (some->> (.getName f) (re-matches #"(\d+)\.edn") second parse-long)]
+                   (when (and (< start to) (> (+ start log-day-ms) from)) f))))
+         (mapcat (fn [^File f]
+                   (with-open [r (io/reader f)]
+                     (into [] (keep #(try (let [m (edn/read-string %)] (when (and (map? m) (int? (:at m))) m))
+                                          (catch Exception _ nil)))
+                           (line-seq r)))))
+         (filter #(and (<= from (:at %)) (< (:at %) to)))
+         (sort-by :at)
+         vec)))
