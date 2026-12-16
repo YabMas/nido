@@ -439,6 +439,10 @@
     "The reaction a trigger-routed fire already produced, found by its target and its envelope's
      identity — a unit or a run — or nil: what tells a replay from a first fire."
     {:signature [:=> [:catn [:routed :map]] [:maybe :map]] :delegates [fire-key external-ref]})
+  (Operation run-trigger?
+    "Whether a fire of a trigger is a run rather than a workstream's unit: a `:run?` trigger's, and
+     every `:command` trigger's — a command has no ledger to write to."
+    {:signature [:=> [:catn [:trigger :map]] :boolean]})
   (Operation open-reaction!
     "Open the unit a spawning fire asks for, on the workstream its ref names or a new one, keyed by
      the trigger and the fire's event identity so an envelope dispatched again is answered rather

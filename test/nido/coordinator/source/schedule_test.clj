@@ -125,5 +125,5 @@
 (deftest the-source-registers-under-schedule
   (s/register!)
   (is (some? (sources/lookup :schedule)))
-  (is (str/blank? (str (s/cadence-problem daily))))
-  (is (some? (s/cadence-problem {:every "6h" :at "00:00"}))))
+  (is (str/blank? (str (#'s/cadence-problem daily))))
+  (is (some? (#'s/cadence-problem {:every "6h" :at "00:00"}))))

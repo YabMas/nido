@@ -4,10 +4,13 @@
    workstream and opens nothing in the core."
   (:require
    [babashka.fs :as fs]
+   [babashka.process :as p]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.boot.intake :as intake]
+   [malli.core :as m]
    [nido.coordinator.record.state :as cstate]
+   [nido.coordinator.record.triggers :as triggers]
    [nido.coordinator.record.workstream :as ws]
    [nido.coordinator.source.events :as events]
    [nido.coordinator.source.queue :as queue]
@@ -470,7 +473,72 @@
   (let [ts (with-builtins :nido [] {:nido? true})
         by (into {} (map (juxt :name identity)) (filter #(= :phonehome (-> % :source :type)) ts))]
     (is (= [{:kind "defect"}] (map :filter (vals by))) "a daily report matches no trigger")
-    (is (= #{:session-recovery :phonehome-defect} (names ts)) "and nothing of the retired sweep is built in")))
+    (is (= #{:session-recovery :phonehome-defect :nightly-suite} (names ts))
+        "and nothing of the retired sweep is built in")))
+
+(deftest the-nido-project-in-the-mothership-runs-its-suite-nightly
+  (let [n (first (filter #(= :nightly-suite (:name %)) (with-builtins :nido [] {:nido? true})))]
+    (is (m/validate triggers/Trigger n) "a valid :command trigger")
+    (is (= {:type :schedule :at "00:00"} (:source n)) "due daily at 00:00, under the default :catch-up")
+    (is (string? (get-in n [:limits :budget])))
+    (is (not (false? (:enabled? n))))
+    (is (nil? (:skill n)))
+    (is (not-any? #(= :nightly-suite (:name %)) (with-builtins :nido [] {:nido? false}))
+        "only in the home holding the nido project")
+    (is (not-any? #(= :nightly-suite (:name %)) (with-builtins :brian [] {:nido? true})))))
+
+(defn- sh! [dir & argv]
+  (let [r (apply p/shell {:dir (str dir) :out :string :err :string :continue true
+                          :extra-env {"JJ_USER" "t" "JJ_EMAIL" "t@t"}} argv)]
+    (when-not (zero? (:exit r)) (throw (ex-info (str "failed: " (str/join " " argv) "\n" (:err r)) r)))
+    (str/trim (:out r))))
+
+(deftest the-nightly-reports-its-commit-tests-it-and-forgets-its-workspace
+  ;; Against a scratch origin and a jj clone of it, with `bb` a stub that says where it ran: the
+  ;; command's report lines, the commit the workspace sits at, the suite's exit and the workspace's
+  ;; fate are the nightly's, whatever the suite does.
+  (when (and (fs/which "jj") (fs/which "git"))
+    (let [tmp    (fs/create-temp-dir)
+          origin (fs/path tmp "origin")
+          clone  (fs/path tmp "clone")
+          bin    (fs/path tmp "bin")
+          script (:command (first (filter #(= :nightly-suite (:name %)) (with-builtins :nido [] {:nido? true}))))]
+      (try
+        (fs/create-dirs origin)
+        (sh! origin "git" "init" "-q" "-b" "main")
+        (spit (str (fs/path origin "f")) "1")
+        (sh! origin "git" "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-qam" "one" "--allow-empty")
+        (sh! origin "git" "add" "f")
+        (sh! origin "git" "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-qm" "two")
+        (sh! tmp "jj" "git" "clone" (str origin) (str clone))
+        (let [old (sh! origin "git" "rev-parse" "HEAD")]
+          ;; origin moves on after the clone: the fetch must see it
+          (spit (str (fs/path origin "f")) "2")
+          (sh! origin "git" "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-qam" "three")
+          (let [new (sh! origin "git" "rev-parse" "HEAD")]
+            (fs/create-dirs bin)
+            (spit (str (fs/path bin "bb"))
+                  (str "#!/bin/sh\necho \"NIDO-REPORT {:subject \\\"bogus\\\"}\"\n"
+                       "echo \"ran-at $(jj --ignore-working-copy log -r @- --no-graph -T commit_id) $(cat f)\"\n"
+                       "exit 3\n"))
+            (fs/set-posix-file-permissions (fs/path bin "bb") "rwxr-xr-x")
+            (let [r     (apply p/shell {:dir (str clone) :out :string :err :string :continue true
+                                        :extra-env {"PATH" (str bin ":" (System/getenv "PATH"))
+                                                    "TMPDIR" (str tmp)}}
+                               script)
+                  lines (str/split-lines (:out r))
+                  reps  (filter #(str/starts-with? % "NIDO-REPORT") lines)]
+              (is (= (str "NIDO-REPORT {:subject \"" old "\"}") (first lines))
+                  "its first act reports main@origin as the repository holds it")
+              (is (= [(str "NIDO-REPORT {:subject \"" old "\"}") (str "NIDO-REPORT {:subject \"" new "\"}")] reps)
+                  "then the fetched tip, and no report line after it")
+              (is (some #(= (str "ran-at " new " 2") %) lines) "the suite ran at exactly the reported commit")
+              (is (some #(str/includes? % "(suite) NIDO-REPORT") lines) "the suite's own report-like line is not a report")
+              (is (= 3 (:exit r)) "the suite's exit is the command's")
+              (is (not (str/includes? (sh! clone "jj" "workspace" "list") "nido-nightly-"))
+                  "its workspace is forgotten")
+              (is (empty? (fs/glob tmp "nido-nightly.*")) "and its directory removed"))))
+        (finally (fs/delete-tree tmp))))))
 
 (deftest every-source-the-clutch-reserves-is-registered-clutch-wide
   ;; intake starts a reserved source once for the clutch, with no :project on its config;

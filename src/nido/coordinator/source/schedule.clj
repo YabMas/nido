@@ -190,8 +190,7 @@
 
 (def ^:private hh-mm #"^([01]\d|2[0-3]):[0-5]\d$")
 
-(defn ^{:malli/schema [:=> [:cat :map] [:maybe :string]]}
-  cadence-problem
+(defn- cadence-problem
   "Why `source-config` declares no cadence a :schedule source can fire on, or nil when it declares
    one: daily at :at, weekly on :on days at :at, or every :every interval — exactly one shape."
   [{:keys [at on every zone]}]

@@ -27,6 +27,16 @@
      than failing the load: one bad trigger should not take the other twelve down with it."
     {:signature [:=> [:catn [:project :project/id]] [:vector Trigger]]
      :delegates [state/triggers-path]})
+  (Operation register-builtins!
+    "Register the merge of a project's declared triggers with the built-ins nido's code declares
+     for it, as the intake host that runs them holds it, so a reader below the host reads the
+     triggers the host runs (`effective`)."
+    {:signature [:=> [:catn [:f fn?]] :any]})
+  (Operation effective
+    "Every trigger a project runs: those it declares (`load-for-project`) merged with the built-ins
+     registered (`register-builtins!`); its declared ones alone where none are registered."
+    {:signature [:=> [:catn [:project :project/id]] [:vector Trigger]]
+     :delegates [load-for-project]})
   (Operation find-by-name
     "The trigger with this name among ones already loaded, or nil."
     {:signature [:=> [:catn [:triggers [:vector Trigger]] [:name :keyword]] [:maybe Trigger]]})

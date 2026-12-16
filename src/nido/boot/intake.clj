@@ -145,14 +145,49 @@
     :payload-key         :id
     :limits              {:budget "4h" :max-failures 3}}])
 
+;; The suite, run nightly at the tip of origin's main in a jj workspace the run makes and forgets.
+;; Its first act is to print main@origin's tip as the repository holds it, so a fetch that fails
+;; still names a subject; once the fetch succeeds it prints the fetched tip and makes its workspace
+;; at exactly that commit. It prints no report line after that one: a line the suite's own output
+;; carries that would read as one is dropped, and the suite's exit is the command's. Workspaces an
+;; earlier run could not forget (a kill -9) are forgotten before the fetch: :max-in-flight 1, so
+;; none is another run's.
+(def ^:private nightly-script
+  "set -u -o pipefail
+tip=$(jj --ignore-working-copy log -r 'main@origin' --no-graph -T commit_id 2>/dev/null)
+echo \"NIDO-REPORT {:subject \\\"$tip\\\"}\"
+jj --ignore-working-copy workspace list -T 'name ++ \"\\n\"' 2>/dev/null | grep '^nido-nightly-' |
+  while read -r w; do jj --ignore-working-copy workspace forget \"$w\" >/dev/null 2>&1; done
+jj --ignore-working-copy git fetch || { echo 'nightly: the fetch of origin failed'; exit 2; }
+tip=$(jj --ignore-working-copy log -r 'main@origin' --no-graph -T commit_id) || exit 2
+echo \"NIDO-REPORT {:subject \\\"$tip\\\"}\"
+root=$(mktemp -d \"${TMPDIR:-/tmp}/nido-nightly.XXXXXX\") || exit 2
+name=\"nido-nightly-$(basename \"$root\")\"
+here=$(pwd)
+forget() { (cd \"$here\" && jj workspace forget \"$name\" >/dev/null 2>&1); rm -rf \"$root\"; }
+trap forget EXIT
+trap 'exit 143' TERM INT HUP
+jj workspace add --name \"$name\" -r \"$tip\" \"$root/tree\" || exit 2
+cd \"$root/tree\" || exit 2
+bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
+
+(def ^:private nightly-trigger
+  "The nido project's nightly suite, in the home holding it: a command trigger on a :schedule due
+   daily at 00:00, catching up once on what it missed."
+  {:name          :nightly-suite
+   :source        {:type :schedule :at "00:00"}
+   :command       ["bash" "-c" nightly-script]
+   :max-in-flight 1
+   :limits        {:budget "3h" :max-failures 3}})
+
 (defn- with-builtins
   "A project's declared triggers merged with the built-ins nido's code declares for it: declared
    triggers on a reserved source dropped, and a built-in taking the place of a declared trigger of
    its name. Every project gets the session recovery; the nido project, in the home holding it,
-   the triggers phonehome's messages fire at."
+   the triggers phonehome's messages fire at and the nightly suite."
   [p declared {:keys [nido?]}]
   (let [own      (cond-> [(assoc recovery-trigger :filter {:project (name p)})]
-                   (and nido? (= :nido p)) (into phonehome-triggers))
+                   (and nido? (= :nido p)) (into (conj phonehome-triggers nightly-trigger)))
         names    (set (map :name own))
         kept     (remove #(or (reserved-sources (-> % :source :type))
                               (names (:name %)))
