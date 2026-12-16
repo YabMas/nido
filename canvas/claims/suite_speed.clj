@@ -15,7 +15,11 @@
             [canvas.coordinator.view.activity :refer [view-activity of Observation Activity]]))
 
 (Claim suite-runs-concurrently
-  "One `bb nido:test` runs its JVM suite while its bb shards run, not after them, and each bb shard is a bb process of its own; every bb test namespace the run selects is run exactly once, in exactly one shard, and no shard runs a namespace the run did not select."
+  "One `bb nido:test` runs its JVM suite while its bb shards run, not after them, and each bb shard is a bb process of its own."
+  {:evidence "round" :owner run :reads [run] :kind "guarantee" :source "judged"})
+
+(Claim suite-runs-concurrently-each-namespace-once
+  "Every bb test namespace one `bb nido:test` selects is run exactly once, in exactly one shard, and no shard runs a namespace the run did not select."
   {:evidence "round" :owner run :reads [run] :kind "guarantee" :source "judged"})
 
 (Claim shard-plan-longest-first

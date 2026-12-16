@@ -71,14 +71,21 @@
      and the session verb."
     {:signature [:=> [:catn [:nido-dir [:maybe :string]] [:bb-bin [:maybe :string]]] :map]})
   (Operation install-release!
-    "Copy a checkout's bb.edn, deps.edn, src/ and resources/ into a named release, recording in it,
-     through platform-core's mark-source!, the checkout it was copied from, and answer its directory.
-     A release already installed is left as it is."
-    {:signature [:=> [:catn [:paths :map] [:from-dir :string] [:rev :string] [:base [:? [:maybe :string]]]] :string]
+    "Copy a checkout's bb.edn, deps.edn, src/, resources/ and libraries/ into a named release, recording in it,
+     through platform-core's mark-source!, the checkout it was copied from, and, when given, its
+     base and the release tag naming that base, and answer its directory. A release already
+     installed is left as it is."
+    {:signature [:=> [:catn [:paths :map] [:from-dir :string] [:rev :string] [:base [:? [:maybe :string]]]
+                 [:tag [:? [:maybe :string]]]] :string]
      :delegates [core/mark-source!]})
   (Operation release-source
     "The checkout a release records it was copied from — the mark mark-source! wrote at install —
      or nil when it records none."
+    {:signature [:=> [:catn [:release-dir :string]] [:maybe :string]]})
+  (Operation release-tag
+    "The release tag (`release/<yyyy-mm-dd>-<n>`) naming the base a release recorded at install, or
+     nil when it recorded none — its base carried no release tag, or it was installed before
+     releases recorded one."
     {:signature [:=> [:catn [:release-dir :string]] [:maybe :string]]})
   (Operation release-base
     "The newest commit of nido's main a release's tree contains, as the release recorded it at
@@ -124,7 +131,8 @@
      from, a caller's :preflight! answering why the installed release could not serve — it answers
      as {:refused why}, current left on the release that ran and nothing stopped. A restore starts
      the previous core with the caller's :start-previous! when given — as it ran before the
-     upgrade, not as :start! writes it now [restore-puts-back-every-definition]."
+     upgrade, not as :start! writes it now [restore-puts-back-every-definition]. The options' :base
+     and :tag, when given, are recorded in the release it installs."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation session-claims
     "The processes live sessions claim under a nido home, each with the owner its claiming record

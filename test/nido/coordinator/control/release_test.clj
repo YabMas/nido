@@ -5,6 +5,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.control.release :as control-release]
             [nido.core.release :as release]
+            [nido.platform.clutch :as clutch]
             [nido.platform.jj :as jj]
             [nido.platform.kept-run :as kept-run]
             [nido.platform.launch :as launch]))
@@ -176,3 +177,65 @@
       (let [rs (mapv deref (doall (repeatedly 2 #(future (control-release/update!)))))]
         (is (= 1 (count @started)) (pr-str rs))
         (is (= 1 (count (filter :refused rs))) (pr-str rs))))))
+
+;; ── what a clutch follows ───────────────────────────────────────────────────
+
+(defn- tagged!
+  "A checkout of an origin with two commits on main, its first tagged on origin with every name of
+   `tags` and its second untagged, fetched; answers the checkout and both commits."
+  [tags]
+  (let [root   (fs/create-temp-dir {:prefix "target"})
+        origin (str (fs/path root "origin.git"))
+        seed   (str (fs/path root "seed"))
+        co     (str (fs/path root "co"))]
+    (sh! root "git" "init" "--bare" "-b" "main" origin)
+    (sh! root "jj" "git" "clone" origin seed)
+    (spit (str (fs/path seed "a.txt")) "a")
+    (sh! seed "jj" "commit" "-m" "one")
+    (spit (str (fs/path seed "b.txt")) "b")
+    (sh! seed "jj" "commit" "-m" "two")
+    (sh! seed "jj" "bookmark" "set" "main" "-r" "@-")
+    (sh! seed "jj" "git" "push" "-b" "main")
+    (doseq [t tags]
+      (sh! seed "jj" "tag" "set" t "-r" "@--")
+      (sh! seed "jj" "git" "push" "--tag" (str "exact:" t)))
+    (sh! root "jj" "git" "clone" origin co)
+    {:co co :first (commit-id co "main@origin-") :main (commit-id co "main@origin")}))
+
+(def ^:private satellite [:clutch {:name "devbox" :home "/tmp/x" :band [1 2] :mothership? false}])
+(def ^:private mothership [:clutch {:name "mothership" :home "/tmp/y" :band [1 2] :mothership? true}])
+
+(deftest the-mothership-follows-main
+  (let [{:keys [co]} (tagged! ["release/2026-12-16-1"])]
+    (with-redefs [clutch/current (constantly mothership)]
+      (is (= "main@origin" (control-release/target co))))
+    (with-redefs [clutch/current (constantly [:legacy "/tmp/z"])]
+      (is (= "main@origin" (control-release/target co))))))
+
+(deftest every-other-clutch-follows-the-newest-release-tag
+  (let [{:keys [co]} (tagged! ["release/2026-12-09-7" "release/2026-12-16-2" "release/2026-12-16-10"
+                               "release/2026-12-15-30" "v9.9"])]
+    (with-redefs [clutch/current (constantly satellite)]
+      (is (= "release/2026-12-16-10" (control-release/target co)) "by date, then n — never main"))))
+
+(deftest a-clutch-following-releases-with-none-has-no-target
+  (let [{:keys [co] :as s} (tagged! [])]
+    (with-redefs [clutch/current (constantly satellite)]
+      (is (nil? (control-release/target co)))
+      (with-release {:home (str (fs/create-temp-dir)) :co co} (commit-id co "main@origin-")
+        (fn []
+          (let [r (control-release/standing)]
+            (is (= :unreadable (:reading r)) (pr-str r))
+            (is (= :main (:part r)))))))
+    s))
+
+(deftest a-release-following-clutch-is-behind-the-tag-not-main
+  (let [{:keys [co first]} (tagged! ["release/2026-12-16-1"])]
+    (with-redefs [clutch/current (constantly satellite)]
+      (with-release {:home (str (fs/create-temp-dir)) :co co} (commit-id co "main@origin--")
+        (fn []
+          (let [r (control-release/standing)]
+            (is (= :read (:reading r)) (pr-str r))
+            (is (= "release/2026-12-16-1" (:target r)))
+            (is (= first (:main r)))
+            (is (= 1 (:behind r)) "one commit to the release, though main is two ahead")))))))

@@ -1,6 +1,7 @@
 (ns tasks.nido-core-test
   (:require
    [babashka.fs]
+   [babashka.process]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [nido.coordinator.daemon.launchctl :as lc]
@@ -384,7 +385,7 @@
         before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")
         {:keys [out code upgraded-in]} (run-update co 0)]
     (is (= 1 code))
-    (is (str/includes? out "update REFUSED · the checkout's own changes above origin's main touch what a release copies: src/x.clj") out)
+    (is (str/includes? out "update REFUSED · the checkout's own changes, in no commit of origin's, touch what a release copies: src/x.clj") out)
     (is (nil? upgraded-in))
     (is (= before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")) "nothing rebased")))
 
@@ -686,3 +687,33 @@
                 supervisor/put-definition!  (fn [_] {:ok? false :did "systemctl --user daemon-reload" :err "Access denied"})]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"systemctl --user daemon-reload: Access denied"
                           (#'nido-core/start-previous! {:core "unit"})))))
+
+;; ── the release tag a release records ───────────────────────────────────────
+
+(defn- sh-in! [dir & args]
+  (let [{:keys [exit out err]} (apply babashka.process/shell {:dir (str dir) :out :string :err :string :continue true} args)]
+    (when-not (zero? exit) (throw (ex-info (str args " failed: " err) {})))
+    (str/trim out)))
+
+(deftest the-tag-naming-the-base-is-the-greatest-on-it
+  (let [root   (babashka.fs/create-temp-dir {:prefix "base-tag"})
+        origin (str (babashka.fs/path root "origin.git"))
+        seed   (str (babashka.fs/path root "seed"))
+        co     (str (babashka.fs/path root "co"))]
+    (sh-in! root "git" "init" "--bare" "-b" "main" origin)
+    (sh-in! root "jj" "git" "clone" origin seed)
+    (spit (str (babashka.fs/path seed "a.txt")) "a")
+    (sh-in! seed "jj" "commit" "-m" "one")
+    (spit (str (babashka.fs/path seed "b.txt")) "b")
+    (sh-in! seed "jj" "commit" "-m" "two")
+    (sh-in! seed "jj" "bookmark" "set" "main" "-r" "@-")
+    (sh-in! seed "jj" "git" "push" "-b" "main")
+    (doseq [[t r] [["release/2026-12-15-3" "@--"] ["release/2026-12-16-1" "@--"] ["release/2026-12-17-1" "@-"]]]
+      (sh-in! seed "jj" "tag" "set" t "-r" r)
+      (sh-in! seed "jj" "git" "push" "--tag" (str "exact:" t)))
+    (sh-in! root "jj" "git" "clone" origin co)
+    (let [first-c (sh-in! co "jj" "log" "--no-graph" "-r" "main@origin-" "-T" "commit_id")
+          base-tag #'nido-core/base-tag]
+      (is (= "release/2026-12-16-1" (base-tag co first-c)) "by date, then n, among the tags on the base")
+      (is (nil? (base-tag co "0000000000000000000000000000000000000001")) "no tag names it")
+      (is (nil? (base-tag co nil))))))

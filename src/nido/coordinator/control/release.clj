@@ -1,8 +1,9 @@
 (ns nido.coordinator.control.release
-  "The current clutch's release, for a surface: whether it is behind nido's main, and the person's
-   update of it to main, started and read back.
+  "The current clutch's release, for a surface: whether it is behind what the clutch follows
+   (`target` — origin's main on the mothership, the newest release tag elsewhere), and the person's
+   update of it, started and read back.
 
-   HIDES how the standing is derived (the release's recorded base against origin's main in the
+   HIDES how the standing is derived (the release's recorded base against the target in the
    checkout the release came from, counted by jj), how stale a fetch may be before it is made again
    in the background, how an update is started so that the dashboard it restarts does not end it,
    and where the update runs' output is kept.
@@ -62,6 +63,38 @@
   (when (> (- (System/currentTimeMillis) (or started 0)) fresh-ms)
     (jj/fetch-origin! source {:ignore-working-copy? true :async? true})))
 
+(def ^:private release-tag-re
+  "A release tag's name, as bb nido:release cuts it: its date and its count within that day."
+  #"^release/(\d{4}-\d{2}-\d{2})-(\d+)$")
+
+(defn- release-tag-key
+  "The order of release tag `tag`: by date, then n; nil for a name that is no release tag."
+  [tag]
+  (when-let [[_ date n] (re-matches release-tag-re (str tag))]
+    [date (parse-long n)]))
+
+(defn- origin-release-tags
+  "The release tags checkout `dir` knows from origin, as it last fetched it."
+  [dir]
+  (->> (str/split-lines (jj-read dir "tag" "list" "--remote" "origin" "release/*"
+                                 "-T" "if(remote == \"origin\", name ++ \"\\n\")"))
+       (map str/trim)
+       (filter release-tag-key)
+       distinct))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]}
+  target
+  "The revision the current clutch's release follows, read in checkout `dir` as it last fetched
+   origin: `main@origin` for the mothership (and the legacy home); for every other clutch the
+   newest release tag origin holds — the greatest `release/<yyyy-mm-dd>-<n>` by date, then n — or
+   nil when it holds none. Never main for a clutch that is not the mothership
+   [follows-main-or-releases]."
+  [dir]
+  (let [[tag c] (clutch/current)]
+    (if (or (= :legacy tag) (and (= :clutch tag) (:mothership? c)))
+      "main@origin"
+      (some->> (seq (origin-release-tags dir)) (sort-by release-tag-key) last))))
+
 (defn- unreadable [part why & [rel]]
   (cond-> {:reading :unreadable :part part :why why} rel (assoc :release rel)))
 
@@ -69,9 +102,11 @@
   standing
   "The current clutch's ReleaseStanding, read now from the release and its source checkout, and
    stored nowhere. Its parts are read in order — the release `current` names, the base it records,
-   the checkout it records as its source, origin's main there — and at the first that cannot be
-   read it answers {:reading :unreadable :part :why}, with :release once that was read: no count.
-   Otherwise :behind is the number of commits of base..main@origin, counted by jj in that checkout,
+   the checkout it records as its source, the target there (`target`: origin's main, or the newest
+   release tag) — and at the first that cannot be read it answers {:reading :unreadable :part
+   :why}, with :release once that was read: no count; a clutch following releases while origin
+   holds none is unreadable at :main. Otherwise :target names the revision followed and :main its
+   commit, and :behind is the number of commits of base..that commit, counted by jj in that checkout,
    and :fresh says whether that checkout last fetched origin successfully within ten minutes, so 0
    means current only while :fresh. When no fetch of origin there was started within those ten
    minutes, whether or not it succeeded, it starts one in the background and answers without
@@ -100,21 +135,29 @@
                     success (max (or (:succeeded record) 0) (or (op-log-fetched-at source) 0))
                     success (when (pos? success) success)
                     _       (step #(fetch-in-background! source (max (or (:started record) 0) (or success 0))))
-                    main    (step #(jj-read source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))]
+                    tgt     (step #(target source))
+                    main    (when (string? tgt)
+                              (step #(jj-read source "log" "--no-graph" "-r" tgt "-T" "commit_id")))]
                 (cond
+                  (::threw tgt)
+                  (unreadable :main (str "what the release follows could not be read in " source ": " (::threw tgt)) rel)
+
+                  (nil? tgt)
+                  (unreadable :main (str source " knows no release tag from origin, and this clutch follows releases") rel)
+
                   (::threw main)
-                  (unreadable :main (str "origin's main could not be read in " source ": " (::threw main)) rel)
+                  (unreadable :main (str tgt " could not be read in " source ": " (::threw main)) rel)
 
                   (str/blank? main)
-                  (unreadable :main (str source " knows no main@origin") rel)
+                  (unreadable :main (str source " knows no " tgt) rel)
 
                   :else
                   (let [behind (step #(count (remove str/blank? (str/split-lines
-                                                                 (jj-read source "log" "--no-graph" "-r" (str base "..main@origin")
+                                                                 (jj-read source "log" "--no-graph" "-r" (str base ".." main)
                                                                           "-T" "commit_id ++ \"\\n\"")))))]
                     (if (::threw behind)
                       (unreadable :base (str "the base " base " the release records is not known to " source ": " (::threw behind)) rel)
-                      {:reading :read :release rel :base base :source source :main main
+                      {:reading :read :release rel :base base :source source :target tgt :main main
                        :fetched-at success
                        :fresh (boolean (and success (<= (- (System/currentTimeMillis) success) fresh-ms)))
                        :behind behind})))))))))))

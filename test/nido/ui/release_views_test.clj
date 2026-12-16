@@ -46,3 +46,9 @@
     (let [f (views/release-fragment read-standing {:outcome :refused :log "/l" :why "w" :checkout-back false})]
       (is (not (str/includes? f "changed nothing")) f)
       (is (str/includes? f "left its checkout changed") f))))
+
+(deftest a-clutch-following-releases-reads-behind-its-tag
+  (let [s (assoc read-standing :target "release/2026-12-16-2" :behind 4)]
+    (is (= "4 behind release/2026-12-16-2" (card s)))
+    (is (= "4 behind main" (card (assoc s :target "main@origin"))))
+    (is (str/includes? (views/release-fragment s nil) "Update to release/2026-12-16-2 (4 behind)"))))

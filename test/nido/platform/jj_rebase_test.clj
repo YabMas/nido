@@ -88,3 +88,16 @@
     (is (zero? (:exit r)) (pr-str r))
     (is (and started (>= started before)))
     (is (and succeeded (>= succeeded started)))))
+
+(deftest a-rebase-onto-an-older-revision-moves-only-the-arc
+  ;; a clutch following releases: its checkout sits on origin's main, and the release it follows is
+  ;; older — only the checkout's own commits move, onto the release
+  (let [{:keys [co main]} (repo! "mine\n" "other.txt")
+        release (commit-id co "main@origin-")
+        _  (sh! co "jj" "rebase" "-b" "@" "-d" "main@origin")
+        r  (jj/rebase-onto-main! co release release)]
+    (is (contains? r :op) (pr-str r))
+    (is (= release (commit-id co "@--")) "the arc sits on the release")
+    (is (str/blank? (sh! co "jj" "log" "--no-graph" "-r" (str main " & ::@") "-T" "commit_id"))
+        "main's newer commit is no longer under the working copy")
+    (is (= "mine\n" (slurp (str (fs/path co "own.txt")))))))

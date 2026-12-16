@@ -3,8 +3,9 @@
 
      bb nido:core:install            install this checkout as a release and the supervised service
      bb nido:core:upgrade            make this checkout's code the running release, or restore the last
-     bb nido:core:update             bring the clutch's own checkout onto origin's main, then upgrade from it
-     bb nido:core:status             which release runs, and whether it answers
+     bb nido:core:update             bring the clutch's own checkout onto what it follows (main, or
+                                     the newest release tag), then upgrade from it
+     bb nido:core:status             which release runs, its release tag, and whether it answers
      bb nido:core:start / stop       the supervised service
 
    All three services run the release the current clutch's home's `core/current` points at: the
@@ -20,6 +21,7 @@
             [nido.coordinator.record.state :as cstate]
             [nido.core.api :as api]
             [nido.core.client :as client]
+            [nido.coordinator.control.release :as control-release]
             [nido.core.release :as release]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
@@ -70,6 +72,33 @@
     (when (zero? exit)
       (let [c (str/trim (str out))]
         (when (re-matches #"[0-9a-f]{40,}" c) c)))))
+
+(def ^:private release-tag-re #"^release/(\d{4}-\d{2}-\d{2})-(\d+)$")
+
+(defn- base-tag
+  "The release tag naming commit `base` among the tags checkout `dir` knows — local or origin's,
+   read after the caller fetched — the greatest by date, then n, when several do; nil when none
+   does, `base` is nil, or jj cannot say."
+  [dir base]
+  (when base
+    (let [{:keys [exit out]} (jj/jj! dir "--ignore-working-copy" "tag" "list" "--all-remotes" "release/*"
+                                     "-T" "if(normal_target, name ++ \" \" ++ normal_target.commit_id() ++ \"\\n\")")]
+      (when (zero? exit)
+        (some->> (str/split-lines (str out))
+                 (keep #(let [[tag commit] (str/split (str/trim %) #" ")]
+                          (when-let [[_ date n] (and (= base commit) (re-matches release-tag-re (str tag)))]
+                            [[date (parse-long n)] tag])))
+                 (sort-by first) last second)))))
+
+(defn- fetch-for-tag!
+  "Fetch origin in checkout `dir` so the release tag naming its base is read from what origin
+   holds now [upgrade-fetches-before-the-tag]; a fetch that fails is said and the tags the checkout
+   already knows are read."
+  [dir]
+  (when (jj/repo? dir)
+    (let [{:keys [exit err]} (try (jj/fetch-origin! dir) (catch Exception e {:exit -1 :err (ex-message e)}))]
+      (when-not (zero? exit)
+        (println (str "origin could not be fetched in " dir " — the release tag is read from the tags it knows: " err))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] :string]} release-name
   "The name a release of checkout `dir` is installed under: the time, so the same commit installed
@@ -332,8 +361,11 @@
       (when-let [why (unreachable (nido-dir))]
         (println "core NOT installed —" why)
         (System/exit 1))
-      (let [dir (nido-dir) rev (release-name dir)
-            rdir (release/install-release! ps dir rev (checkout-base dir))]
+      (let [dir  (nido-dir)
+            _    (fetch-for-tag! dir)
+            rev  (release-name dir)
+            base (checkout-base dir)
+            rdir (release/install-release! ps dir rev base (base-tag dir base))]
         (fs/create-dirs (:core ps))
         (fs/delete-if-exists (:current ps))
         (fs/create-sym-link (:current ps) rdir)
@@ -486,8 +518,10 @@
            ps
            (fn []
              (let [prep (try
-                          (let [dir (nido-dir)]
-                            {:dir dir :rev (release-name dir) :base (checkout-base dir) :before (definitions)
+                          (let [dir  (nido-dir)
+                                _    (fetch-for-tag! dir)
+                                base (checkout-base dir)]
+                            {:dir dir :rev (release-name dir) :base base :tag (base-tag dir base) :before (definitions)
                              ;; Before the stop: a live session's process the core, a bb service or a
                              ;; run started is moved out of what the stop and the restarts reach.
                              :tried (adopt-live-sessions! ps)})
@@ -495,11 +529,11 @@
                             {:refused (str "preparing the upgrade failed: " (or (ex-message e) (str (class e))))}))]
                (if (:refused prep)
                  prep
-                 (let [{:keys [dir rev base before]} prep]
+                 (let [{:keys [dir rev base tag before]} prep]
                    (reset! tried (:tried prep))
                    (report-adoptions! (:tried prep))
                    (binding [*path-env* (service-path (System/getenv "PATH") before)]
-                     (release/upgrade! {:from-dir dir :rev rev :base base
+                     (release/upgrade! {:from-dir dir :rev rev :base base :tag tag
                                         :preflight! (fn [_] (unreachable dir))
                                         :stop! #(service! supervisor/stop!)
                                         :start! #(service! (fn [] (supervisor/install! (service-spec dir))))
@@ -570,32 +604,40 @@
   (let [refuse (fn [why] (line! (str "update REFUSED · " why)) 1)
         why    #(or (ex-message %) (str (class %)))]
     (update-step "checkout " source)
-    (let [[main threw] (try
-                            (cond
-                              (not (jj/repo? source))
-                              [nil (str source " is not a jj repository")]
+    (let [[main tgt threw]
+          (try
+            (cond
+              (not (jj/repo? source))
+              [nil nil (str source " is not a jj repository")]
 
-                              :else
-                              (do
-                                (update-step "fetching origin")
-                                (let [{:keys [exit err]} (jj/fetch-origin! source)]
-                                  (if-not (zero? exit)
-                                    [nil (str "origin could not be fetched: " err)]
-                                    (let [main (:out (jj/jj! source "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))
-                                          own  (try (own-copied-changes source) (catch Exception e (ex-message e)))]
-                                      (cond
-                                        (str/blank? main) [nil "the checkout knows no main@origin"]
-                                        (string? own)     [nil own]
-                                        (seq own)         [nil (str "the checkout's own changes above origin's main touch what a release copies: "
-                                                                    (str/join ", " own))]
-                                        :else             [main nil]))))))
-                            (catch Exception e [nil (str "the update failed before its rebase: " (why e))]))]
+              :else
+              (do
+                (update-step "fetching origin")
+                (let [{:keys [exit err]} (jj/fetch-origin! source)]
+                  (if-not (zero? exit)
+                    [nil nil (str "origin could not be fetched: " err)]
+                    ;; what this clutch follows: origin's main on the mothership, the newest release
+                    ;; tag elsewhere [follows-main-or-releases]
+                    (let [tgt  (control-release/target source)
+                          main (when tgt (:out (jj/jj! source "log" "--no-graph" "-r" tgt "-T" "commit_id")))
+                          own  (try (own-copied-changes source) (catch Exception e (ex-message e)))]
+                      (cond
+                        (nil? tgt)        [nil nil "origin holds no release tag, and this clutch follows releases"]
+                        (str/blank? main) [nil nil (str "the checkout knows no " tgt)]
+                        (string? own)     [nil nil own]
+                        (seq own)         [nil nil (str "the checkout's own changes, in no commit of origin's, touch what a release copies: "
+                                                        (str/join ", " own))]
+                        :else             [main tgt nil]))))))
+            (catch Exception e [nil nil (str "the update failed before its rebase: " (why e))]))
+          main? (= "main@origin" tgt)]
       (if threw
         (refuse threw)
         (do
-          (update-step "rebasing onto origin's main " (subs main 0 12))
+          (update-step "rebasing onto " (if main? "origin's main " (str tgt " ")) (subs main 0 12))
           (let [{:keys [op op-unknown failed not-undone threw]}
-                (try (jj/rebase-onto-main! source main)
+                (try (if main?
+                       (jj/rebase-onto-main! source main)
+                       (jj/rebase-onto-main! source main main))
                      (catch Exception e {:threw (str "the rebase failed: " (why e))}))]
             (cond
               threw
@@ -653,10 +695,11 @@
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} update
   "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
-   release records — onto origin's main and upgrade the clutch from it: under the upgrade lock,
-   fetch origin there, refuse while the checkout is no jj repository or its own changes above
-   origin's main touch a part a release copies, rebase its working copy onto main@origin
-   (`jj/rebase-onto-main!`, which undoes itself when it fails), then run nido:core:upgrade in it as
+   release records — onto what the clutch follows (`control-release/target`: origin's main on the
+   mothership, the newest release tag elsewhere) and upgrade the clutch from it: under the upgrade
+   lock, fetch origin there, refuse while the checkout is no jj repository, no target resolves
+   there, or its own changes (in no commit of origin's) touch a part a release copies, rebase its working
+   copy onto the target (`jj/rebase-onto-main!`, which undoes itself when it fails), then run nido:core:upgrade in it as
    a child, under the hold. When that upgrade exits non-zero, revert the rebase's own operation, so
    the checkout holds again what it held before. Prints one `update · ` line per step, whether the
    checkout was put back among them, and exits non-zero on any refusal or a failed upgrade. No
@@ -686,11 +729,14 @@
       "effective (MemoryLow=8G)")))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]} status
-  "Which release the core runs, and whether it answers on its socket."
+  "Which release the core runs — and the release tag it records, or that it records none — and
+   whether it answers on its socket."
   [& _]
   (let [ps (release/paths)
         rel (try (edn/read-string (slurp (:release-file ps))) (catch Exception _ nil))]
-    (println "current: " (or (some-> (release/current-release ps) fs/file-name) "none"))
+    (let [cur (release/current-release ps)]
+      (println "current: " (or (some-> cur fs/file-name) "none"))
+      (println "tag:     " (or (some-> cur str release/release-tag) "none — the release records no release tag")))
     (println "running: " (or (:rev rel) "unknown") (when-let [pid (:pid rel)] (str "(pid " pid ")")))
     (println "serving: " (if (release/serving? ps 2000) "yes" "NO"))
     (println "reads:   " (if (read-model-answers?) "yes" "NO"))

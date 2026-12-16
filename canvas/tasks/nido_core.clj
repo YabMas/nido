@@ -8,6 +8,7 @@
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.release :as release]
+            [canvas.coordinator.control.release :as control-release]
             [canvas.platform.clutch :as clutch]
             [canvas.platform.core :as core]
             [canvas.platform.jj :as jj]
@@ -52,7 +53,8 @@
                  lifecycle/install! lifecycle/definition lifecycle/with-service service-path]})
   (Operation upgrade
     "`bb nido:core:upgrade`: one gated restart of all three services onto a release of this
-     checkout, through release/upgrade!, adopting the live sessions the previous release ran so
+     checkout, through release/upgrade!, the release recording the checkout's base and the release
+     tag origin's tags name that base by, when one does, adopting the live sessions the previous release ran so
      they outlive the restart. Before anything changes it reads the intake host's and the
      dashboard's installed definitions, and the core's. Every service is installed with
      service-path's PATH, and before anything is stopped the gate's probes are asked under that
@@ -75,15 +77,18 @@
                  service-path]})
   (Operation update
     "`bb nido:core:update`: bring the current clutch's own nido checkout — the source its running
-     release records — onto origin's main and upgrade the clutch from it: under the upgrade lock,
-     fetch origin there, refuse while the checkout's own changes above origin's main touch a part a
-     release copies, rebase its working copy onto main@origin, then run nido:core:upgrade in it;
+     release records — onto what the clutch follows (control-release's target: origin's main on the
+     mothership, the newest release tag elsewhere) and upgrade the clutch from it: under the upgrade
+     lock, fetch origin there, refuse while no target resolves or the checkout's own changes above
+     origin's main touch a part a release copies, rebase its working copy onto the target, then run
+     nido:core:upgrade in it;
      when that upgrade exits non-zero, revert the rebase's own operation, so the checkout holds
      again what it held before [update-puts-its-checkout-back]. Prints one `update · ` line per
      step, whether the checkout was put back among them, and exits non-zero on any refusal or a
      restored upgrade."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/current-release release/with-upgrade-lock jj/rebase-onto-main! jj/fetch-origin! jj/jj! release/release-source]})
+     :delegates [release/current-release release/with-upgrade-lock jj/rebase-onto-main! jj/fetch-origin! jj/jj! release/release-source
+                 control-release/target]})
   (Operation adopt-live-sessions!
     "Move every process a live session claims, with its descendants, out of the clutch's services
      an upgrade restarts into a :session Enclosure of its own through the Enclosure port's adopt!,
@@ -98,9 +103,10 @@
     {:signature [:=> [:catn [:cgroup [:maybe :string]]] [:maybe :string]]
      :delegates [proc/memory-floor-blocker]})
   (Operation status
-    "`bb nido:core:status`: which release runs, and whether it answers on its socket."
+    "`bb nido:core:status`: which release runs — and the release tag it records, or that it is
+     untagged — and whether it answers on its socket."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
-     :delegates [release/paths release/current-release release/serving? lifecycle/status]})
+     :delegates [release/paths release/current-release release/release-tag release/serving? lifecycle/status]})
   (Operation start
     "`bb nido:core:start`."
     {:signature [:=> [:catn [:args [:* :any]]] :any]

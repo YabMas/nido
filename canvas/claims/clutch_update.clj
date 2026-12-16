@@ -20,11 +20,11 @@
   {:evidence "round" :owner release/core-release :reads [release/install-release! release/release-base] :kind "guarantee" :source "judged"})
 
 (Claim standing-is-derived
-  "standing derives the current clutch's ReleaseStanding when asked and stores none of it. It reads the release, the base it records, the checkout it records as its source and main@origin there, in that order; at the first it cannot read it answers unreadable naming that part and why (with the release when it was read), never a count. Otherwise behind is the number of commits in base..main@origin, counted by jj in that checkout, and the reading is fresh only when that checkout last fetched origin successfully within ten minutes, so 0 means current only while fresh. When no fetch of origin in that checkout was started within the last ten minutes, whether or not it succeeded, it starts one in the background and answers without waiting for it."
+  "standing derives the current clutch's ReleaseStanding when asked and stores none of it."
   {:evidence "round" :owner control-release/standing :reads [control-release/standing] :kind "guarantee" :source "judged"})
 
 (Claim release-card-and-page
-  "The Operations home shows a nido release card — current only for a fresh reading 0 behind [standing-is-derived], otherwise N behind main, as of when origin was last fetched while the reading is not fresh, or could not be read — linking to /operations/release, whose fragment shows the release, its base, origin's main and when it was fetched, the newest update's outcome, and the Update action only while the release is behind and no update runs."
+  "The Operations home shows a nido release card — current only for a fresh reading 0 behind [standing-is-derived], otherwise N behind the target the reading names (main, or the release tag), as of when origin was last fetched while the reading is not fresh, or could not be read — linking to /operations/release, whose fragment shows the release, its base, origin's main and when it was fetched, the newest update's outcome, and the Update action only while the release is behind and no update runs."
   {:evidence "round" :owner surface/ui-views :reads [surface/operations-home-cards surface/release-page surface/release-fragment] :kind "guarantee" :source "judged"})
 
 (Claim update-only-when-the-person-asks
@@ -32,7 +32,7 @@
   {:evidence "round" :owner control-release/control-release :reads [control-release/update! control-release/control-release] :kind "guarantee" :source "judged"})
 
 (Claim update-brings-its-own-checkout-to-main
-  "bb nido:core:update acts for the clutch and machine it runs on, on the checkout its running release records as its source: it fetches origin there; refuses, changing nothing, when that checkout is not a jj repository or its commits above main@origin change any path install-release! copies into a release (bb.edn, deps.edn, src/, resources/, libraries/); rebases the checkout's working copy onto main@origin through platform-jj's rebase-onto-main!; and only then runs bb nido:core:upgrade in that checkout as a child, so the gated upgrade and its rollback are that verb's own."
+  "bb nido:core:update acts for the clutch and machine it runs on, on the checkout its running release records as its source."
   {:evidence "round" :owner nido-core/update :reads [nido-core/update] :kind "guarantee" :source "judged"})
 
 (Claim update-brings-its-own-checkout-to-main-rebase-undoes-itself

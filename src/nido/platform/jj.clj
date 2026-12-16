@@ -125,13 +125,13 @@
               (jj! path "new" head))
             (when (= head (at "@-")) path)))))))
 
-(defn ^{:malli/schema [:=> [:cat :Path :string]
+(defn ^{:malli/schema [:=> [:cat :Path :string [:? :string]]
                         [:or [:map {:closed true} [:op [:maybe :string]]]
                              [:map {:closed true} [:op-unknown :string]]
                              [:map {:closed true} [:failed :string] [:not-undone {:optional true} :boolean]]]]}
   rebase-onto-main!
   "Rebase the working copy's arc of checkout `dir` onto origin's main, as the checkout last fetched
-   it, and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
+   it — or onto the revision `onto` names, when given (a release tag's commit) — and answer {:op <id>} — the operation its rebase recorded, found by a mark it carries, nil
    when it recorded none — once the checkout holds commit `must-hold` cleanly, so a caller can
    revert that rebase later, or {:op-unknown <why>} when it holds it but the operation log could not
    be read to find that operation, so nothing can revert it; otherwise undo that rebase — reverting its own operation, never
@@ -139,13 +139,18 @@
    recorded meanwhile — and answer {:failed <why>}; or {:failed <why> :not-undone true} when that
    undo did not land — its revert failed, or the rebase landed and its operation could not be
    found — so the checkout may still hold the rebase."
-  [dir must-hold]
+  [dir must-hold & [onto]]
   (let [mark   (str "nido.landing-rebase=" (random-uuid))
-        {:keys [exit err]} (jj! dir "rebase" "-b" "@" "-d" "main@origin" "--config" mark)
+        dest   (or onto "main@origin")
+        ;; onto a revision that may lie behind origin's main (an older release), only the arc's
+        ;; own commits move — `-b @` would also take main's commits after it, which are immutable
+        {:keys [exit err]} (if onto
+                             (jj! dir "rebase" "-s" (str "roots((main@origin | " onto ")..@)") "-d" onto "--config" mark)
+                             (jj! dir "rebase" "-b" "@" "-d" dest "--config" mark))
         oplog  (jj! dir "op" "log" "--ignore-working-copy" "--no-graph" "-T"
                     (str "if(attributes.contains(\"" mark "\") && description.starts_with(\"rebase\"), id ++ \"\\n\")"))
         op     (when (zero? (:exit oplog)) (not-empty (:out oplog)))
-        conflicted (:out (jj! dir "log" "--no-graph" "-r" "(main@origin..@) & conflicts()" "-T" "change_id.short()"))
+        conflicted (:out (jj! dir "log" "--no-graph" "-r" (str "(" dest "..@) & conflicts()") "-T" "change_id.short()"))
         holds? (let [{:keys [exit out]} (jj! dir "log" "--no-graph" "-r" (str "present(" must-hold ") & ::@")
                                              "-T" "commit_id")]
                  (and (zero? exit) (not (str/blank? out))))]
@@ -158,7 +163,7 @@
                                            (str "reverting its operation " op " failed: " (:err r))))
                        (zero? exit) "its operation could not be found to revert"
                        :else        nil)
-            why  (str "rebasing " dir " onto origin's main "
+            why  (str "rebasing " dir " onto " (if onto onto "origin's main") " "
                       (cond (not (zero? exit)) (str "failed: " err)
                             (not (str/blank? conflicted)) "conflicts"
                             :else (str "left it without " must-hold)))]

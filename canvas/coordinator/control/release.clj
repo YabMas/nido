@@ -5,21 +5,25 @@
             [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
             [canvas.core.release :as release]
+            [canvas.platform.clutch :as clutch]
             [canvas.platform.jj :as jj]
             [canvas.platform.kept-run :as kept-run]
             [fukan.common.typing.malli]))
 
 (Kind ReleaseStanding
-  "How the release the current clutch runs stands to nido's main, derived when asked and stored
+  "How the release the current clutch runs stands to the revision it follows (`target`): origin's
+   main on the mothership, the newest release tag elsewhere — derived when asked and stored
    nowhere. Its parts are read in order — the release, the main commit it records as its base, the
-   checkout it came from, origin's main there — and each needs the ones before it. Read: all four,
+   checkout it came from, the target there — and each needs the ones before it. Read: all four,
+   :target naming the revision followed (`main@origin` or the release tag) and :main its commit,
    when the checkout last fetched origin successfully (nil when that cannot be told), :fresh, whether
    that was within ten minutes, and :behind, the commits of that main the release lacks — 0 meaning
    current only while :fresh. Unreadable: the first part that could not be read and
-   why, with the release when it was read — no count, so never read as current."
+   why, with the release when it was read — no count, so never read as current. A clutch that follows releases when
+   origin holds no release tag is unreadable at :main."
   [:or
    [:map {:closed true} [:reading [:= :read]] [:release :string] [:base :string] [:source :string]
-    [:main :string] [:fetched-at [:maybe :int]] [:fresh :boolean] [:behind [:int {:min 0}]]]
+    [:target :string] [:main :string] [:fetched-at [:maybe :int]] [:fresh :boolean] [:behind [:int {:min 0}]]]
    [:map {:closed true} [:reading [:= :unreadable]] [:part [:= :release]] [:why :string]]
    [:map {:closed true} [:reading [:= :unreadable]] [:part [:enum :base :source :main]] [:why :string]
     [:release :string]]])
@@ -46,22 +50,29 @@
    [:map {:closed true} [:outcome [:= :unknown]] [:log :string] [:why :string]]])
 
 (Module control-release
-  "The current clutch's release, for a surface: whether it is behind nido's main, and the
-   person's update of it to main, started and read back.
+  "The current clutch's release, for a surface: whether it is behind what the clutch follows, and
+   the person's update of it, started and read back.
 
    HIDES how the standing is derived (the release's recorded base against origin's main in the
    checkout the release came from, counted by jj), how stale a fetch may be before it is made
    again in the background, how an update is started so that the dashboard it restarts does not
    end it, and where the update runs' output is kept.
 
-   Its interface: `standing`, `update!`, `last-update`."
+   Its interface: `target`, `standing`, `update!`, `last-update`."
   {:child [ReleaseStanding UpdateOutcome]}
+  (Operation target
+    "The revision the current clutch's release follows, read in checkout `dir` as it last fetched
+     origin: `main@origin` for the mothership (and the legacy home); for every other clutch the
+     newest release tag origin holds — the greatest `release/<yyyy-mm-dd>-<n>` by date, then n — or
+     nil when it holds none."
+    {:signature [:=> [:catn [:dir :string]] [:maybe :string]]
+     :delegates [jj/jj! clutch/current]})
   (Operation standing
     "The current clutch's ReleaseStanding, read now from the release and its source checkout. When
      no fetch of origin there was started within the staleness bound, whether or not it succeeded,
      it starts one in the background and answers without waiting for it."
     {:signature [:=> [:catn] ReleaseStanding]
-     :delegates [release/paths release/current-release release/release-base release/release-source jj/jj! jj/fetch-origin! jj/origin-fetch]})
+     :delegates [target release/paths release/current-release release/release-base release/release-source jj/jj! jj/fetch-origin! jj/origin-fetch]})
   (Operation update!
     "Start bb nido:core:update for the current clutch as a kept run, its output kept with the
      newest ten under the home's updates/, and answer {:log <file>}; or {:refused <why>}, starting

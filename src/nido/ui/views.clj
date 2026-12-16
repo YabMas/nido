@@ -2750,15 +2750,20 @@
   [ms]
   (if ms (str (runs-view/format-age (str (java.time.Instant/ofEpochMilli ms))) " ago") "never"))
 
+(defn- target-words
+  "What a reading follows, as a person reads it: `main` for origin's main, else the release tag."
+  [target]
+  (if (or (nil? target) (= "main@origin" target)) "main" target))
+
 (defn- release-headline
   "What the nido release card says of a ReleaseStanding: current only for a fresh reading 0
-   behind; otherwise how far behind main, as of when origin was last fetched while the reading is
-   not fresh; or that it could not be read."
-  [{:keys [reading behind fresh fetched-at]}]
+   behind; otherwise how far behind the target it names (main, or the release tag), as of when
+   origin was last fetched while the reading is not fresh; or that it could not be read."
+  [{:keys [reading behind fresh fetched-at target]}]
   (cond
     (not= :read reading)          "could not be read"
     (and (zero? behind) fresh)    "current"
-    :else                         (str behind " behind main"
+    :else                         (str behind " behind " (target-words target)
                                        (when-not fresh (str ", as of " (fetched-words fetched-at))))))
 
 (defn- release-card
@@ -2919,7 +2924,7 @@
    release is behind and no update runs — the action that starts one, which POSTs
    /operations/release/update."
   [standing last-update]
-  (let [{:keys [reading release base main source fetched-at behind part why]} standing
+  (let [{:keys [reading release base main source fetched-at behind part why target]} standing
         short #(when % (subs % 0 (min 12 (count %))))
         running? (= :running (:outcome last-update))]
     (str
@@ -2940,7 +2945,8 @@
           [:table
            [:tr [:th "release"] [:td.mono release]]
            [:tr [:th "contains main at"] [:td.mono (short base)]]
-           [:tr [:th "origin's main"] [:td.mono (short main)]]
+           [:tr [:th (if (= "main" (target-words target)) "origin's main" (str "follows " target))]
+            [:td.mono (short main)]]
            [:tr [:th "origin fetched"] [:td (fetched-words fetched-at)]]
            [:tr [:th "checkout"] [:td.mono source]]]))
        (when last-update
@@ -2950,9 +2956,11 @@
        (when (and (= :read reading) (pos? behind) (not running?))
          [:div.actions
           (c/button {:emphasis :primary "data-on:click" "@post('/operations/release/update')"}
-                    (str "Update to main (" behind " behind)"))])
+                    (str "Update to " (target-words target) " (" behind " behind)"))])
        (when (and (= :read reading) (pos? behind) (not running?))
-         [:p.meta "Brings this clutch's nido checkout onto origin's main and runs the gated core upgrade from it; a release that does not serve is rolled back and the checkout put back."])]))))
+         [:p.meta (str "Brings this clutch's nido checkout onto "
+                       (if (= "main" (target-words target)) "origin's main" (str "the release " target))
+                       " and runs the gated core upgrade from it; a release that does not serve is rolled back and the checkout put back.")])]))))
 
 (defn ^{:malli/schema [:=> [:cat :map [:maybe :ReleaseStanding] [:maybe :UpdateOutcome]] :any]}
   release-page

@@ -887,20 +887,26 @@
              root (str root)
              :else (str ns " " name (when in (str " in " in))))))
 
-(defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]]] :string]} install-release!
+(def ^:private tag-mark
+  "The file install-release! writes into a release naming the release tag that names its base."
+  ".nido-release-tag")
+
+(defn ^{:malli/schema [:=> [:cat :map :string :string [:? [:maybe :string]] [:? [:maybe :string]]] :string]} install-release!
   "Copy checkout `from-dir`'s bb.edn, deps.edn, src/, resources/ and libraries/ (the libraries its
    deps name by :local/root) into release `rev`, recording in
    it, through platform-core's mark-source!, the checkout it was copied from — what nido-source-dir
    answers in the intake host and the dashboard that run it — and, when given, `base`: the newest
    commit of origin's main the checkout's working copy contains, as the checkout then knew
-   main@origin, which `release-base` reads back; and every namespace's code key, computed over the
-   release's own tree, which `release-code-keys` reads back. Answers its directory. A release whose
-   declared readings `nido.core.readings/check` refuses is not installed: its copy is removed and
-   the refusal thrown, naming what was found; a release that declares no readings is never refused. A release already
+   main@origin, which `release-base` reads back — and, when given, `tag`: the release tag
+   (`release/<yyyy-mm-dd>-<n>`) naming that base, which `release-tag` reads back; and every
+   namespace's code key, computed over the release's own tree, which `release-code-keys` reads back.
+   Answers its directory. A release whose declared readings `nido.core.readings/check` refuses is
+   not installed: its copy is removed and the refusal thrown, naming what was found; a release that
+   declares no readings is never refused. A release already
    installed is left as it is. Runs under bb, the upgrade verb's process: platform-core is resolved
    at the call, since the core's JVM, which loads this namespace too, cannot load it — a JVM, where
    no upgrade runs but a test may, writes no source mark."
-  [ps from-dir rev & [base]]
+  [ps from-dir rev & [base tag]]
   (let [dest (io/file (:releases ps) rev)]
     (when-not (.exists dest)
       (let [tmp (io/file (:releases ps) (str "." rev ".tmp"))]
@@ -917,6 +923,9 @@
         (when-not (str/blank? base)
           (io/make-parents (io/file tmp base-mark))
           (spit (io/file tmp base-mark) (str (str/trim base) "\n")))
+        (when-not (str/blank? tag)
+          (io/make-parents (io/file tmp tag-mark))
+          (spit (io/file tmp tag-mark) (str (str/trim tag) "\n")))
         (spit (io/file tmp code-keys-file) (pr-str (code-key/of-tree (str tmp))))
         (let [r (readings/check (str tmp))]
           (when-let [found (:refused r)]
@@ -940,6 +949,14 @@
    mark-source! wrote at install — or nil when it records none."
   [release-dir]
   (let [f (io/file release-dir ".nido-source")]
+    (when (.isFile f) (not-empty (str/trim (slurp f))))))
+
+(defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} release-tag
+  "The release tag (`release/<yyyy-mm-dd>-<n>`) naming the base release `release-dir` recorded at
+   install, or nil when it recorded none — its base carried no release tag, or it was installed
+   before releases recorded one."
+  [release-dir]
+  (let [f (io/file release-dir tag-mark)]
     (when (.isFile f) (not-empty (str/trim (slurp f))))))
 
 (defn ^{:malli/schema [:=> [:cat :string] [:maybe :string]]} release-base
@@ -1095,14 +1112,14 @@
 (defn- prepare
   "upgrade!'s steps before it stops anything: install the release and decide what the swap must do.
    {:new :rebuild? :decode?} or {:refused why}; never a throw."
-  [ps old {:keys [from-dir rev base decode-store! start-others! restore-others! preflight!]}]
+  [ps old {:keys [from-dir rev base tag decode-store! start-others! restore-others! preflight!]}]
   (try
     (cond
       (not (and (fn? start-others!) (fn? restore-others!)))
       {:refused "upgrade! restarts all three services: :start-others! and :restore-others! are required"}
 
       :else
-      (let [new (install-release! ps from-dir rev base)
+      (let [new (install-release! ps from-dir rev base tag)
             decode? (and old (> (store-format new) (store-format old)))]
         (cond
           (and decode? (pos? (store-format old)))
@@ -1164,6 +1181,8 @@
      :home :from-dir :rev
      :base          the newest commit of origin's main the checkout contains, recorded in the
                     release (`release-base`); optional
+     :tag           the release tag naming that base, recorded in the release (`release-tag`);
+                    optional
      :stop!         (fn []) stop the supervised daemon and wait for it to exit
      :start!        (fn []) start it again; it runs whatever `current` points at
      :start-previous! (fn []) start the core again in a restore, as the previous release ran it —
