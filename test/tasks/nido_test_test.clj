@@ -301,6 +301,30 @@
       (is (= 0 (#'nido-test/reporting {} (fn [_] 0))) "no :report, nothing written")
       (finally (fs/delete-tree dir)))))
 
+(deftest a-run-ended-before-its-children-all-exited-reports-what-they-reported
+  (let [dir (str (fs/create-temp-dir))
+        ff  (str (fs/path dir "failures.edn"))
+        out (str (fs/path dir "out.log"))
+        h   (#'nido-test/holdings)]
+    (try
+      (spit ff (str (pr-str [:start "a-test"]) "\n" (pr-str [:fail "a-test" "t1"]) "\n" (pr-str [:end "a-test"]) "\n"))
+      (spit out "")
+      (let [done (doto (promise) (deliver 1))]
+        (swap! (:started h) conj {:label "bb shard 1/2" :failures-file ff :out out :proc {:run done}}
+               {:label "bb shard 2/2" :failures-file (str ff ".absent") :out out :proc {:run (promise)}}))
+      (#'nido-test/snapshot-report! h)
+      (let [r @(:report h)]
+        (is (= 2 (:exit r)))
+        (is (= [{:ns "a-test" :test "t1"}] (:failing r)) "the exited shard's failure is named")
+        (is (= [1 nil] (mapv :exit (:children r))) "the shard still running had no exit"))
+      (testing "a report the run set itself is kept"
+        (let [h2 (#'nido-test/holdings)]
+          (reset! (:report h2) {:exit 0 :children [] :failing []})
+          (swap! (:started h2) conj {:label "x" :failures-file ff :out out :proc {:run (promise)}})
+          (#'nido-test/snapshot-report! h2)
+          (is (= {:exit 0 :children [] :failing []} @(:report h2)))))
+      (finally (fs/delete-tree dir)))))
+
 (deftest the-jvm-suite-names-its-failures-from-its-output
   (is (= [{:ns "x.y-test" :test "t2"} {:ns "z-test" :test "t9"}]
          (#'nido-test/output-failing

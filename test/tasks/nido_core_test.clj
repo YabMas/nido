@@ -412,17 +412,36 @@
     (is (str/includes? out "is not a jj repository"))
     (is (nil? upgraded-in))))
 
-(deftest an-update-acts-on-the-source-the-current-release-records
-  (let [home (str (babashka.fs/create-temp-dir {:prefix "upd-src"}))
-        ps   (nido.core.release/paths home)
-        seen (atom nil)]
+(deftest an-update-acts-on-the-source-the-running-release-records
+  (let [home    (str (babashka.fs/create-temp-dir {:prefix "upd-src"}))
+        ps      (nido.core.release/paths home)
+        running (str (babashka.fs/path (:releases ps) "r1"))
+        seen    (atom nil)]
+    (babashka.fs/create-dirs running)
+    (babashka.fs/create-dirs (babashka.fs/parent (:release-file ps)))
+    (spit (:release-file ps) (pr-str {:rev "r1" :pid 1}))
     (with-redefs [nido.core.release/paths           (fn ([] ps) ([h] (nido.core.release/paths h)))
-                  nido.core.release/current-release (constantly "/rel/r1")
-                  nido.core.release/release-source  (fn [dir] (when (= "/rel/r1" dir) "/src/recorded"))
+                  ;; an upgrade in flight has moved core/current past the running release
+                  nido.core.release/current-release (constantly "/rel/r2")
+                  nido.core.release/release-source  (fn [dir] (cond (= running dir) "/src/recorded"
+                                                                    (= "/rel/r2" dir) "/src/current"))
                   nido.platform.core/nido-source-dir (constantly "/src/invoking")
                   nido-core/update*                 (fn [source] (reset! seen source) 0)]
       (nido-core/update)
-      (is (= "/src/recorded" @seen) "never the checkout the invoking code was loaded from"))))
+      (is (= "/src/recorded" @seen)
+          "the running release's source — never core/current's, nor the invoking code's"))))
+
+(deftest an-update-with-no-running-release-refuses
+  (let [home   (str (babashka.fs/create-temp-dir {:prefix "upd-none"}))
+        ps     (nido.core.release/paths home)
+        _      (babashka.fs/create-dirs (:core ps))
+        exited (atom nil)
+        out    (with-redefs [nido.core.release/paths (fn ([] ps) ([h] (nido.core.release/paths h)))
+                             nido-core/exit!         (fn [c] (reset! exited c))
+                             nido-core/update*       (fn [_] (throw (ex-info "must not run" {})))]
+                 (with-out-str (nido-core/update)))]
+    (is (= 1 @exited))
+    (is (str/includes? out "update REFUSED · no running release is recorded") out)))
 
 (deftest an-update-whose-rebase-operation-is-unknown-says-it-did-not-put-it-back
   (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})

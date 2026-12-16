@@ -679,21 +679,31 @@
                           (update-step "checkout NOT put back · reverting its rebase " op " failed: " err)))))
                   code)))))))))
 
+(defn- running-rev
+  "The name of the release the core runs, as `release.edn` records it, or nil when it records none."
+  [ps]
+  (some-> (try (edn/read-string (slurp (:release-file ps))) (catch java.io.FileNotFoundException _ nil))
+          :rev str))
+
 (defn- update-cmd*
   "update's steps, from resolving the clutch's paths to its last line: answers the exit code."
   []
   (let [ps (release/paths)
         r  (release/with-upgrade-lock
             ps
-            #(let [[cur source threw] (try (let [cur (release/current-release ps)]
-                                             [cur (some-> cur release/release-source) nil])
+            ;; the RUNNING release — the one release.edn names — not core/current, which an
+            ;; upgrade in flight or one that could not be restored may have moved past it
+            #(let [[cur source threw] (try (let [rev (some-> (running-rev ps) not-empty)
+                                                 cur (some->> rev (fs/path (:releases ps)) str)]
+                                             [cur (when (and cur (fs/exists? cur)) (release/release-source cur)) nil])
                                            (catch Exception e
                                              [nil nil (or (ex-message e) (str (class e)))]))]
                (cond
-                 threw         (do (line! (str "update REFUSED · the release could not be read: " threw)) 1)
-                 (nil? cur)    (do (line! "update REFUSED · no release is installed: core/current names none") 1)
-                 (nil? source) (do (line! (str "update REFUSED · the release " cur " records no source checkout")) 1)
-                 :else         (update* source))))]
+                 threw                (do (line! (str "update REFUSED · the release could not be read: " threw)) 1)
+                 (nil? cur)           (do (line! "update REFUSED · no running release is recorded: core/release.edn names none") 1)
+                 (not (fs/exists? cur)) (do (line! (str "update REFUSED · the running release " cur " is not installed")) 1)
+                 (nil? source)        (do (line! (str "update REFUSED · the running release " cur " records no source checkout")) 1)
+                 :else                (update* source))))]
     (if (map? r)
       (do (line! (str "update REFUSED · " (:refused r))) 1)
       r)))

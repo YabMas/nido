@@ -8,8 +8,10 @@
    exactly the commit and nothing a session holds.
 
    HIDES the workspace the verification runs in (a jj workspace of the nido project's registered
-   checkout, at the commit, in a temporary directory of its own, forgotten and removed however the
-   run ends), the order of its steps, how it reads which tests failed (the SuiteReport
+   checkout, at the commit, in a directory of its own under the checkout's ignored
+   `.cpcache/nido-verify/` — inside the checkout, so `bb nido:design:check` there reads it as the
+   nido project's — forgotten and removed however the run ends, and any an earlier run left
+   swept before the next one starts), the order of its steps, how it reads which tests failed (the SuiteReport
    `bb nido:test :report` writes), and how it bisects."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
@@ -68,13 +70,24 @@
 
 ;; ── a workspace of its own ──────────────────────────────────────────────────
 
+(def ^:private ws-prefix "nido-verify-")
+
+(defn- workspace-root
+  "Where `checkout`'s verification workspaces are made: a directory the checkout ignores
+   (`/.cpcache` is in its .gitignore), so no snapshot of the person's working copy takes them in,
+   and inside the checkout, so a check run in one resolves to the project the checkout is
+   registered as (`tasks.nido-design/coords`) rather than to none."
+  [checkout]
+  (str (fs/path checkout ".cpcache" "nido-verify")))
+
 (defn- workspace!
-  "A jj workspace of `checkout`'s repository at commit `c`, in a temporary directory made for it:
-   {:name :dir}, or {:failed why}."
+  "A jj workspace of `checkout`'s repository at commit `c`, in a directory made for it under
+   `workspace-root`: {:name :dir}, or {:failed why}."
   [checkout c]
   (try
-    (let [dir  (str (fs/path (fs/create-temp-dir {:prefix "nido-verify-"}) "tree"))
-          name (str "nido-verify-" (subs (str (random-uuid)) 0 8))
+    (let [root (doto (workspace-root checkout) fs/create-dirs)
+          dir  (str (fs/path (fs/create-temp-dir {:dir root :prefix ws-prefix}) "tree"))
+          name (str ws-prefix (subs (str (random-uuid)) 0 8))
           {:keys [exit err]} (jj/jj! checkout "--ignore-working-copy" "workspace" "add" "--name" name "-r" c dir)]
       (if (zero? exit)
         {:name name :dir dir}
@@ -82,19 +95,52 @@
             {:failed (str "jj could not make a workspace at " (short-id c) ": " err)})))
     (catch Exception e {:failed (str "the workspace could not be made: " (or (ex-message e) (str (class e))))})))
 
+(defn- attempt
+  "Try `f` up to three times, a moment apart, until it answers nil: nil once it did, or the reason
+   the last try gave."
+  [f]
+  (loop [n 1]
+    (let [why (try (f) (catch Exception e (or (ex-message e) (str (class e)))))]
+      (cond (nil? why) nil
+            (< n 3)    (do (Thread/sleep (* 200 n)) (recur (inc n)))
+            :else      why))))
+
+(defn- forget-workspace! [checkout name]
+  (attempt #(let [r (jj/jj! checkout "--ignore-working-copy" "workspace" "forget" name)]
+              (when-not (zero? (:exit r)) (str (:err r))))))
+
+(defn- remove-dir! [d]
+  (attempt #(do (fs/delete-tree d) (when (fs/exists? d) "it is still there"))))
+
 (defn- forget!
   "Forget workspace `ws` and remove its directory, however its run ended: each step is tried even
-   when the other failed, and a step that failed is said on stderr, never passed over silently."
+   when the other failed, and tried again when it fails; one that still fails is said on stderr and
+   left to the sweep the next verification starts with (`sweep!`)."
   [checkout {:keys [name dir]}]
   (when name
-    (let [r (try (jj/jj! checkout "--ignore-working-copy" "workspace" "forget" name)
-                 (catch Exception e {:exit -1 :err (or (ex-message e) (str (class e)))}))]
-      (when-not (zero? (:exit r))
-        (binding [*out* *err*] (say "could not forget workspace " name ": " (:err r))))))
+    (when-let [why (forget-workspace! checkout name)]
+      (binding [*out* *err*] (say "could not forget workspace " name ": " why))))
   (when dir
-    (try (fs/delete-tree (fs/parent dir))
-         (catch Exception e
-           (binding [*out* *err*] (say "could not remove " (fs/parent dir) ": " (or (ex-message e) (str (class e)))))))))
+    (when-let [why (remove-dir! (fs/parent dir))]
+      (binding [*out* *err*] (say "could not remove " (fs/parent dir) ": " why)))))
+
+(defn- sweep!
+  "Forget every verification workspace `checkout`'s repository still lists and remove every
+   directory under `workspace-root`: what a run ended past its own cleanup left (a SIGKILL, a host
+   that went down, a cleanup step that kept failing). Run under the machine's test slot, so no
+   other verification's workspace is live. Each one that could not be cleaned is said on stderr."
+  [checkout]
+  (doseq [name (lines (jj-out checkout "workspace" "list" "-T" "name ++ \"\\n\""))
+          :when (str/starts-with? name ws-prefix)]
+    (say "forgetting workspace " name ", left by an earlier verification")
+    (when-let [why (forget-workspace! checkout name)]
+      (binding [*out* *err*] (say "could not forget workspace " name ": " why))))
+  (let [root (workspace-root checkout)]
+    (when (fs/directory? root)
+      (doseq [d (fs/list-dir root)]
+        (say "removing " d ", left by an earlier verification")
+        (when-let [why (remove-dir! d)]
+          (binding [*out* *err*] (say "could not remove " d ": " why)))))))
 
 (defn- on-shutdown!
   "Run `f` once: from the shutdown hook this registers, when the process ends before the returned
@@ -123,19 +169,27 @@
 
 ;; ── its children ────────────────────────────────────────────────────────────
 
-(defn- run-job!
-  "Run `argv` in `dir` with `env` added as a Job of JobType `type`, its output echoed: its exit code,
-   or nil, saying why, when its Job did not run to an exit."
+(defn- run-job*
+  "Run `argv` in `dir` with `env` added as a Job of JobType `type`, its output echoed: {:exit :out},
+   :exit nil, saying why, when its Job did not run to an exit."
   [type dir env argv]
   (let [r ((jobs/command-runner type) (vec argv) {:dir (str dir) :env env :echo? true :timeout-ms budget-ms})]
     (when-let [e (not-empty (:err r))] (binding [*out* *err*] (print e) (flush)))
-    (cond
-      ;; a process's exit is never negative: command-runner answers -1 for a Job that ended
-      ;; without one (cancelled, killed with its Enclosure), which is no exit at all
-      (and (int? (:exit r)) (not (neg? (:exit r)))) (:exit r)
-      (:exit r)      (do (say (first argv) " did not run to an exit: " (or (not-empty (str/trim (str (:err r)))) "its Job ended without one")) nil)
-      (:timed-out r) (do (say (first argv) " ran out of its budget") nil)
-      :else          (do (say (:message r)) nil))))
+    {:out (str (:out r))
+     :exit
+     (cond
+        ;; a process's exit is never negative: command-runner answers -1 for a Job that ended
+        ;; without one (cancelled, killed with its Enclosure), which is no exit at all
+        (and (int? (:exit r)) (not (neg? (:exit r)))) (:exit r)
+        (:exit r)      (do (say (first argv) " did not run to an exit: " (or (not-empty (str/trim (str (:err r)))) "its Job ended without one")) nil)
+        (:timed-out r) (do (say (first argv) " ran out of its budget") nil)
+        :else          (do (say (:message r)) nil))}))
+
+(defn- run-job!
+  "Run `argv` as `run-job*` does: its exit code, or nil, saying why, when its Job did not run to an
+   exit."
+  [type dir env argv]
+  (:exit (run-job* type dir env argv)))
 
 (defn- read-report [f]
   (when (fs/exists? f) (try (edn/read-string (slurp f)) (catch Exception _ nil))))
@@ -153,10 +207,22 @@
         exit (run-job! :test-suite dir (merge (clutch/child-env) hold-env) argv)]
     {:exit exit :wall-ms (- (System/currentTimeMillis) t0) :report (read-report rf)}))
 
+(def ^:private design-stood
+  "The line `bb nido:design:check` prints when it checked nido's tree against nido's declared design
+   and found it stands. Its exit 0 alone does not say so: it exits 0 too for a directory it reads as
+   no registered project's, or as a project with no design — \"nothing to check\"."
+  "design:check ok · nido stands up its declared design")
+
 (defn- design-check!
-  "bb nido:design:check over workspace `dir`: its exit code, nil when it did not run to an exit."
+  "bb nido:design:check over workspace `dir`: its exit code, nil when it did not run to an exit —
+   and 2, saying why, for an exit 0 that is no reading of nido's design (`design-stood` unsaid)."
   [dir]
-  (run-job! :fukan-check dir (clutch/child-env) ["bb" "nido:design:check" ":cwd" (str dir)]))
+  (let [{:keys [exit out]} (run-job* :fukan-check dir (clutch/child-env) ["bb" "nido:design:check" ":cwd" (str dir)])]
+    (if (and (= 0 exit) (not (str/includes? out design-stood)))
+      (do (say "the design check exited 0 without checking nido's design: "
+               (or (some #(when (str/starts-with? % "design:check ok") %) (lines out)) "it said nothing"))
+          2)
+      exit)))
 
 ;; ── the verdict ─────────────────────────────────────────────────────────────
 
@@ -191,10 +257,12 @@
         (lines (jj-out checkout "log" "--no-graph" "-r" (str "::" c " ~ " c) "-T" "commit_id ++ \"\\n\""))))
 
 (defn- fails?
-  "Whether SuiteReport `report` says test `t` ({:ns :test}) fails: the test named failing, or its
-   namespace failing as a whole — any test of the namespace, for `t` that is a namespace whole."
+  "Whether SuiteReport `report` says test `t` ({:ns :test}) fails: a deftest only when the report
+   names that deftest failing — its namespace failing as a whole (it did not load) is not that test
+   reported failing, so a bisection never puts the test's first failure where it never ran — and a
+   namespace whole (test nil) when the report names any failure of that namespace."
   [report {:keys [ns test]}]
-  (boolean (some (fn [f] (and (= ns (:ns f)) (or (nil? test) (nil? (:test f)) (= test (:test f)))))
+  (boolean (some (fn [f] (and (= ns (:ns f)) (or (nil? test) (= test (:test f)))))
                  (:failing report))))
 
 (defn- bisect
@@ -220,7 +288,7 @@
   (if (nil? base)
     (mapv #(assoc % :unbisected "no green ancestor is recorded") failing)
     (let [range  (lines (jj-out checkout "log" "--no-graph" "--reversed" "-r"
-                                (str "first_ancestors(" c ") ~ first_ancestors(" base ")")
+                                (str "first_ancestors(" c ") ~ ::" base)
                                 "-T" "commit_id ++ \"\\n\""))
           cache  (atom {})
           run-at (fn [commit ns]
@@ -280,6 +348,7 @@
   "The Verdict of verifying `commit` in a workspace of `checkout`'s own under `hold-env`: the whole
    own suite and the design check, then, for a red one, each failing test bisected."
   [checkout commit hold-env]
+  (sweep! checkout)
   (let [t0      (System/currentTimeMillis)
         ran     (in-workspace checkout commit
                               (fn [wdir]

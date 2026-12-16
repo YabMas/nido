@@ -386,7 +386,7 @@
    interrupt runs, whichever comes first."
   []
   {:lock (Object.) :held (atom {:machines [] :procs []}) :closed (atom false) :released (promise)
-   :report (atom nil)})
+   :report (atom nil) :started (atom [])})
 
 (defn- hold!
   "Make `make` — a machine directory, or a started child process — under `k` of `h`, and add it,
@@ -692,6 +692,23 @@
             (enclosure/end! launch/call! enc))
           (some? (deref (:settled proc) child-stop-wait-ms nil)))))
 
+(defn- snapshot-report!
+  "Set `h`'s report, when its run has set none, to the SuiteReport of what the children it started
+   reported so far — each one's exit where it exited, nil where it did not — under exit 2: a run
+   ended before every child exited (an interrupt, a throw) still names every failure a child
+   reported. `release!` takes it once the children have ended and before it removes the machine
+   directories their reports are written in."
+  [h]
+  (let [started @(:started h)]
+    (when (seq started)
+      (compare-and-set!
+       (:report h) nil
+       (suite-report 2 (mapv (fn [{:keys [proc out] :as c}]
+                               (assoc c
+                                      :exit (let [r (:run proc)] (when (and r (realized? r)) @r))
+                                      :text (try (slurp out) (catch Exception _ ""))))
+                             started))))))
+
 (defn- release!
   "Let go of everything `h` holds, once: end every child — cancelling a launch still queued — and
    wait for each to settle, then remove every machine directory — the home, the temp dir and what
@@ -712,11 +729,16 @@
               {:keys [procs machines]} @(:held h)]
           (if (every? identity (doall (for [proc procs]
                                         (try (stop-child! proc) (catch Exception _ false)))))
-            (doseq [machine machines]
-              (try (remove-child! machine) (catch Exception _ nil)))
-            (binding [*out* *err*]
-              (println (str "bb nido:test: a child's launch did not settle; its machine directories are kept: "
-                            (str/join ", " machines)))))
+            (do
+              ;; every child has ended: what each reported is whole, and still on disk
+              (try (snapshot-report! h) (catch Exception _ nil))
+              (doseq [machine machines]
+                (try (remove-child! machine) (catch Exception _ nil))))
+            (do
+              (try (snapshot-report! h) (catch Exception _ nil))
+              (binding [*out* *err*]
+                (println (str "bb nido:test: a child's launch did not settle; its machine directories are kept: "
+                              (str/join ", " machines))))))
           (when interrupted? (.interrupt (Thread/currentThread)))
           true)
         (finally (deliver (:released h) true))))))
@@ -758,14 +780,17 @@
                                       (hold! h :procs #(:proc (reset! c (start))))
                                       @c))
                 made    (mapv make-child! children)
+                ;; each child is kept in `h` as it starts, so a run ended before they all exit
+                ;; still reports what they reported (`snapshot-report!`)
+                began!  (fn [c] (swap! (:started h) conj c) c)
                 shards  (mapv (fn [i c ns]
-                                (assoc (begun #(start-bb-shard! root c ns))
-                                       :label (str "bb shard " (inc i) "/" (count plan))))
+                                (began! (assoc (begun #(start-bb-shard! root c ns))
+                                               :label (str "bb shard " (inc i) "/" (count plan)))))
                               (range) made plan)
                 started (cond-> shards
                           (not= ::none jvm)
-                          (conj (assoc (begun #(start-jvm-suite! root (peek made) only jvm))
-                                       :label "JVM suite")))
+                          (conj (began! (assoc (begun #(start-jvm-suite! root (peek made) only jvm))
+                                               :label "JVM suite"))))
                 ;; each child's time is taken as it exits, not as this thread reaches it
                 waits   (mapv (fn [{:keys [proc]}]
                                 (future (let [exit (deref (:run proc))]
@@ -811,6 +836,9 @@
    exited sets `report` to its SuiteReport (`suite-report`)."
   [opts n report]
   (let [h (assoc (holdings) :report report)]
+    ;; the report's writer, from an interrupt's shutdown hook, waits for this run's release, which
+    ;; sets the report from what the children reported before it removes their machine directories
+    (alter-meta! report assoc ::released (:released h))
     (let [n (sweep-orphans!)]
       (when (pos? n)
         (binding [*out* *err*]
@@ -846,7 +874,11 @@
                                  (binding [*out* *err*]
                                    (println (str "bb nido:test: its report could not be written to " file ": "
                                                  (or (ex-message e) (str (class e)))))))))))
-            hook    (Thread. ^Runnable #(write! 2))]
+            ;; shutdown hooks run at once: wait for the run's own release (`run-children!`), which
+            ;; sets the report from what its children reported, before writing it
+            hook    (Thread. ^Runnable #(do (some-> (::released (meta report))
+                                                    (deref (* 4 child-stop-wait-ms) nil))
+                                            (write! 2)))]
         (.addShutdownHook (Runtime/getRuntime) hook)
         (let [exit (try (f report)
                         (catch Throwable t (write! 2) (throw t)))]

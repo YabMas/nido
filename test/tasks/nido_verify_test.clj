@@ -1,6 +1,8 @@
 (ns tasks.nido-verify-test
-  (:require [clojure.test :refer [deftest is testing]]
+  (:require [babashka.fs]
+            [clojure.test :refer [deftest is testing]]
             [nido.boot.jobs]
+            [nido.platform.jj]
             [nido.platform.verdict]
             [tasks.nido-verify]))
 
@@ -24,7 +26,9 @@
   (let [r {:failing [{:ns "a-test" :test "t1"} {:ns "b-test" :test nil}]}]
     (is (fails? r {:ns "a-test" :test "t1"}))
     (is (not (fails? r {:ns "a-test" :test "t2"})))
-    (is (fails? r {:ns "b-test" :test "anything"}) "its namespace failed as a whole")
+    (is (not (fails? r {:ns "b-test" :test "anything"}))
+        "its namespace failing as a whole is not the named test reported failing")
+    (is (fails? r {:ns "b-test" :test nil}) "a namespace whole fails when it failed as a whole")
     (is (fails? r {:ns "a-test" :test nil}) "a namespace whole fails when any of its tests does")
     (is (not (fails? r {:ns "c-test" :test nil})))
     (is (not (fails? nil {:ns "a-test" :test "t1"})))))
@@ -44,6 +48,13 @@
       (is (= {:first-failing first-bad} (bisect range t (at first-bad))) first-bad)
       (is (every? #(= "a-test" (second %)) @runs) "each run runs only the test's namespace")
       (is (not (some #{["c6" "a-test"]} @runs)) "the red commit is known to fail and not run again"))
+    (testing "a commit where the namespace only failed to load is not where the named test first failed"
+      (let [at (fn [c _]
+                 (case c
+                   ("c1" "c2") {:failing []}
+                   ("c3" "c4") {:failing [{:ns "a-test" :test nil}]}
+                   {:failing [t]}))]
+        (is (= {:first-failing "c5"} (bisect range t at)))))
     (testing "a single commit after the green base is it"
       (is (= {:first-failing "c1"} (bisect ["c1"] t (fn [& _] (throw (ex-info "not run" {})))))))
     (testing "a bisection run that did not run to an exit says why"
@@ -76,3 +87,35 @@
         f   (#'tasks.nido-verify/on-shutdown! #(swap! ran inc))]
     (f) (f)
     (is (= 1 @ran) "run once, and its hook unregistered")))
+
+(deftest the-bisection-range-excludes-every-ancestor-of-the-green-base
+  (let [revsets (atom [])]
+    (with-redefs [tasks.nido-verify/jj-out (fn [_ & args] (swap! revsets conj (nth args 4)) "c\n")]
+      (#'tasks.nido-verify/bisect-all "/co" "c" "b" [{:ns "x" :test "t"}] {})
+      (is (= ["first_ancestors(c) ~ ::b"] @revsets)
+          "the base may sit off the first-parent line, through a merge: all of its ancestors are excluded"))))
+
+(deftest a-design-check-that-checked-nothing-is-undecided
+  (let [answer (atom nil)]
+    (with-redefs [nido.boot.jobs/command-runner (fn [_] (fn [_ _] @answer))]
+      (reset! answer {:exit 0 :out "design:check ok · /tmp/x belongs to no registered project — nothing to check\n"})
+      (is (= 2 (#'tasks.nido-verify/design-check! "/tmp/x")) "exit 0 for no project is no reading")
+      (reset! answer {:exit 0 :out "design:check · fukan: /f @ abc\ndesign:check ok · nido stands up its declared design\n"})
+      (is (= 0 (#'tasks.nido-verify/design-check! "/tmp/x")))
+      (reset! answer {:exit 1 :out "design:check REFUSED · 1 violation of nido's declared design\n"})
+      (is (= 1 (#'tasks.nido-verify/design-check! "/tmp/x"))))))
+
+(deftest a-workspace-is-made-inside-the-checkout-where-it-is-ignored
+  (is (= "/co/.cpcache/nido-verify" (#'tasks.nido-verify/workspace-root "/co"))))
+
+(deftest the-sweep-forgets-and-removes-what-an-earlier-run-left
+  (let [co     (str (babashka.fs/create-temp-dir {:prefix "sweep"}))
+        root   (#'tasks.nido-verify/workspace-root co)
+        left   (str (babashka.fs/path root "nido-verify-old"))
+        forgot (atom [])]
+    (babashka.fs/create-dirs (babashka.fs/path left "tree"))
+    (with-redefs [tasks.nido-verify/jj-out (fn [_ & _] "default\nnido-verify-abc\nsession-x\n")
+                  nido.platform.jj/jj!     (fn [_ & args] (swap! forgot conj (last args)) {:exit 0})]
+      (#'tasks.nido-verify/sweep! co))
+    (is (= ["nido-verify-abc"] @forgot) "only a verification's workspaces")
+    (is (not (babashka.fs/exists? left)))))
