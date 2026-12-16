@@ -460,8 +460,20 @@
                       k (->> (keys @leases)
                              (filter #(str/starts-with? % prefix))
                              (sort-by #(or (parse-long (subs % (count prefix))) -1))
-                             last)]
-                  (when-let [{:keys [lease contained?]} (when k (get @leases k))]
+                             last)
+                      ;; Claimed for this Attempt in the same step that reads it, so a sync that
+                      ;; would withdraw it — its Job's admission is committed, but not yet in the
+                      ;; states the sync was handed, and the lease is past its grace — leaves it
+                      ;; held: it is this Attempt's, and the Attempt's record is committed.
+                      claimed (when k
+                                (get (first (swap-vals! leases #(cond-> % (contains? % k)
+                                                                  (assoc-in [k :expected-at] (System/currentTimeMillis)))))
+                                     k))]
+                  (when (and k (nil? claimed))
+                    ;; withdrawn between finding it and claiming it: no lease covers the Attempt
+                    (throw (ex-info (str "the lease " k " was withdrawn before its Attempt's Enclosure was named")
+                                    {:key k :enclosure enclosure})))
+                  (when-let [{:keys [lease contained?]} claimed]
                     ;; Thrown, never logged and passed over: a lease that does not await the
                     ;; Enclosure must not let its Attempt's process start (`attempt-awaited`).
                     (when-not contained?
@@ -475,10 +487,19 @@
                 true
                 (not (:starved (take! k start)))))
      :sync! (fn [desired]
-              (let [now (System/currentTimeMillis)]
-                (doseq [[k {:keys [lease at seen?]}] @leases
-                        :when (and (not (contains? desired k)) (or seen? (> (- now at) grace)))]
-                  (swap! leases dissoc k)
+              (let [now (System/currentTimeMillis)
+                    ;; A lease an Attempt's record claimed (`:expect!`) and no sync has seen yet
+                    ;; gets its grace again from that claim: its Job's admission is committed,
+                    ;; only not yet in the states handed here.
+                    stale? (fn [k {:keys [at seen? expected-at]}]
+                             (and (not (contains? desired k))
+                                  (or seen?
+                                      (> (- now (max at (or expected-at 0))) grace))))
+                    ;; Withdrawn in one step against `:expect!`'s claim, so a lease is never
+                    ;; withdrawn between that claim and the naming it was claimed for.
+                    [before _] (swap-vals! leases #(into {} (remove (fn [[k v]] (stale? k v))) %))]
+                (doseq [[k {:keys [lease] :as v}] before
+                        :when (stale? k v)]
                   ;; Withdrawn only where no Enclosure is named: a named one ends with its work.
                   (try ((req 'nido.platform.admission/release!) lease)
                        (catch Throwable t (log "releasing a memory lease failed:" (.getMessage t)))))

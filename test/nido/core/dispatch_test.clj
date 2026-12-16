@@ -410,6 +410,35 @@
     (is (= :lease-not-awaited (get-in o [:refused :reason])) "answered refused, never committed")
     (is (not (seq (:events o))))))
 
+(deftest a-lease-an-attempt-claimed-is-not-withdrawn-under-it
+  ;; The dispatcher's pass can take a lease a minute before its admission's commit reaches the
+  ;; states a sync is handed. An Attempt recorded meanwhile claims the lease as it names its
+  ;; Enclosure, and a sync that runs then, the lease past its grace and its Job not yet among the
+  ;; running, does not withdraw it under that naming — which read "holds no longer" and refused
+  ;; the Attempt (`lease-not-awaited`).
+  (let [released (atom [])
+        contained (atom [])
+        port     (with-redefs [nido.core.policy/of (fn [path] (if (= path [:machine :lease-grace-ms]) 1000 100))]
+                   (#'nido.core.release/machine-port (constantly nil)))]
+    (with-redefs [nido.platform.admission/keyed      (constantly nil)
+                  nido.platform.admission/try-admit! (fn [_ {:keys [key]}] {:id (str "L-" key)})
+                  nido.platform.admission/release!   (fn [l] (swap! released conj (:id l)) nil)
+                  nido.platform.admission/contain!   (fn [l c] (swap! contained conj [(:id l) c]) l)
+                  nido.platform.enclosure/members    (fn [_ _] {:members []})]
+      ((:hold! port) "p/ws-1/claimed/1" {:kind :agent-run})
+      ((:hold! port) "p/ws-1/unclaimed/1" {:kind :agent-run})
+      ;; Past a grace of a second: the claim, not a sync that came quickly, is what keeps it.
+      (Thread/sleep 1100)
+      ((:expect! port) "p/ws-1" "claimed" "e1")
+      ((:sync! port) {})
+      (is (= 1 (count @contained)) "the claimed lease awaits its Enclosure")
+      (is (= [(str "L-" (nido.core.release/nido-home) "#p/ws-1/unclaimed/1")] @released)
+          "an unclaimed lease past its grace and wanted by no running Job is withdrawn")
+      (testing "once a sync has seen it running and it is wanted no longer, it is withdrawn too"
+        ((:sync! port) {"p/ws-1/claimed/1" {:kind :agent-run}})
+        ((:sync! port) {})
+        (is (= 2 (count @released)))))))
+
 (deftest an-awaited-enclosure-is-named-once-a-process-runs-in-it-with-no-sync
   ;; Naming waits on no commit: a process that starts after the last sync still has its Enclosure
   ;; named on its lease, so the lease names it before a core that stops could leave it unnamed.
