@@ -3734,8 +3734,28 @@
   (let [md (java.security.MessageDigest/getInstance "SHA-1")]
     (subs (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest md (.getBytes s "UTF-8")))) 0 8)))
 
-(defn- run-spec [trigger payload id]
-  (assoc (turn-spec trigger payload (run-briefing id)) :ask? false))
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]}
+  run-trigger?
+  "Whether a fire of `trigger` is a run rather than a workstream's unit: a `:run?` trigger's, and
+   every `:command` trigger's — a command has no ledger to write to."
+  [trigger]
+  (boolean (or (:run? trigger) (:command trigger))))
+
+(defn- command-spec
+  "The spec of the one Job a fire of `:command` trigger `trigger` in `project` runs: the command
+   executor running the trigger's argv in the project's registered directory, its start-to-close
+   the trigger's budget so the budget alone is its wall clock."
+  [project trigger]
+  (let [budget (some-> (get-in trigger [:limits :budget]) sources/duration-ms)]
+    (cond-> {:executor domain/command-executor
+             :argv     (vec (:command trigger))
+             :cwd      (str (:directory (project/get-project (name project))))}
+      budget (assoc :deadline-ms budget))))
+
+(defn- run-spec [project trigger payload id]
+  (if (:command trigger)
+    (command-spec project trigger)
+    (assoc (turn-spec trigger payload (run-briefing id)) :ask? false)))
 
 (defn- run-id-of
   "The id of the run a fire `routed` of a `:run?` trigger names. One carrying an envelope identity
@@ -3751,19 +3771,23 @@
 
 (defn ^{:malli/schema [:function [:=> [:cat :map] :map] [:=> [:cat :map :string] :map]]}
   start-reaction!
-  "Start the run a fire `routed` ({:project :trigger :payload}) of a `:run?` trigger asks for: its
-   id named from the fire's key when it carries an envelope identity, else fresh (`run-id-of`) —
-   its artifacts directory made, and `:start-unit-of-work` sent to the core keyed by the trigger and the fire's event identity
-   (`fire-key`), so an envelope dispatched again is answered rather than run twice. Its turn runs
-   the trigger's skill on the rendered payload, offered no ask tool, in a session of the trigger's
-   profile. Answers {:result :opened|:refused :run-id}, :run-id the run the core recorded under
+  "Start the run a fire `routed` ({:project :trigger :payload}) of a `:run?` or `:command` trigger
+   (`run-trigger?`) asks for: its id named from the fire's key when it carries an envelope identity,
+   else fresh (`run-id-of`) — its artifacts directory made, and `:start-unit-of-work` sent to the
+   core keyed by the trigger and the fire's event identity (`fire-key`), so an envelope dispatched
+   again is answered rather than run twice. A skill trigger's turn runs the trigger's skill on the
+   rendered payload, offered no ask tool, in a session of the trigger's profile; a command
+   trigger's one Job runs its argv on the command executor in the project's directory, with no
+   session and no agent (`command-spec`). Either's Jobs carry the trigger's limits, its :limits
+   :budget as each one's :budget Timeout. Answers {:result :opened|:refused :run-id}, :run-id the run the core recorded under
    that key — the one an earlier dispatch admitted, when one did — else the one it named; throws
    when the core committed nothing (`wcore/committed!`). Given `id`, the run it names is that one
    — a retry attempt's recorded target."
   ([routed] (start-reaction! routed (run-id-of routed)))
   ([{:keys [project trigger payload] :as routed} id]
    (let [tname (name (:name trigger))
-         goal  (str/trim (str (name (:skill trigger)) " " (or (:title payload) (:id payload) "")))]
+         goal  (str/trim (str (name (or (:skill trigger) (:name trigger))) " "
+                              (or (:title payload) (:id payload) "")))]
      (fs/create-dirs (cstate/run-artifacts-dir id))
      (let [o        (wcore/committed!
                      (wcore/request!
@@ -3773,9 +3797,10 @@
                        :command {:command :start-unit-of-work
                                  :unit-of-work (cond-> {:id id :project (name project) :trigger tname :goal goal
                                                    :payload payload :fired-at (str (java.time.Instant/now))}
-                                            (:session-profile trigger) (assoc :profile (:session-profile trigger))
+                                            (and (:session-profile trigger) (not (:command trigger)))
+                                            (assoc :profile (:session-profile trigger))
                                             (trigger-limits project trigger payload) (assoc :limits (trigger-limits project trigger payload)))
-                                 :spec    (run-spec trigger payload id)}}))
+                                 :spec    (run-spec project trigger payload id)}}))
            ;; A repeated key is answered with the events it admitted: their run is this fire's.
            admitted (some #(get-in % [:unit-of-work :id]) (:events o))]
        {:run-id (or admitted id)
@@ -3796,7 +3821,7 @@
   [{:keys [project trigger payload event-id] :as routed}]
   (when event-id
     (let [tname (name (:name trigger))]
-      (if (:run? trigger)
+      (if (run-trigger? trigger)
         (let [id (run-id-of routed)]
           (when (:unit-of-work (:state (wcore/request! {:op :state :ws (core-client/unit-of-work-key project id)})))
             {:kind :run :run-id id}))

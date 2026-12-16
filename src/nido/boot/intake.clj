@@ -238,13 +238,14 @@
    supersedes its item's held fires under the trigger, and a newer identity takes its item's
    older retry over. Otherwise: held for a person when its breaker is open — answering :held —
    said when it is a dry run, penned when its trigger queues, skipped when its ticket is
-   settled, else started in the core — as a run when its trigger is a `:run?` one, as a
+   settled, else started in the core — as a run when its trigger is a `:run?` or `:command` one
+   (`work/run-trigger?`), as a
    workstream's unit otherwise."
   [routed & [{:keys [release?]}]]
   (let [tname (-> routed :trigger :name)
         label (str (name (:project routed)) "/" (name tname))
         start! (fn []
-                 (if (-> routed :trigger :run?)
+                 (if (work/run-trigger? (:trigger routed))
                    (let [{:keys [result run-id]} (work/start-reaction! routed)]
                      (println "nido intake:" label "run" (name result) (or (-> routed :payload :id) ""))
                      (when (= :opened result)

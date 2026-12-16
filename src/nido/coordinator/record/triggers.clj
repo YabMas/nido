@@ -47,8 +47,12 @@
    [:map {:closed true}
    [:name           keyword?]
    [:source         [:map [:type keyword?]]]
-   [:skill          keyword?]
-   [:payload        string?]
+   ;; What a fire runs: a :skill's turn, or a :command — an argv the core runs as a run's one Job
+   ;; on its command executor, in the project's directory, with no session and no agent. Exactly
+   ;; one of the two; a :skill trigger renders :payload into its turn's prompt.
+   [:skill          {:optional true} keyword?]
+   [:command        {:optional true} [:vector {:min 1} string?]]
+   [:payload        {:optional true} string?]
    [:filter      {:optional true} [:map-of keyword? any?]]
    ;; ⚠ INERT, as :preprocess is: configured triggers carry it and a closed schema would reject
    ;; them, but nothing reads it — every event's id is the key a fire of it is admitted under.
@@ -115,6 +119,10 @@
    [:exclusive      {:optional true} [:vector string?]]
    [:session-name-prefix {:optional true} string?]
    [:on-promote          {:optional true} [:map-of keyword? any?]]]
+   [:fn {:error/message "a trigger runs exactly one of :skill and :command"}
+    (fn [{:keys [skill command]}] (not= (some? skill) (some? command)))]
+   [:fn {:error/message "a :skill trigger declares its :payload template"}
+    (fn [{:keys [skill payload]}] (or (nil? skill) (string? payload)))]
    ;; A trigger on the :schedule source is kept only with a cadence and a missed-fire policy the
    ;; source can settle (ScheduleSource).
    [:fn {:error/message "a :schedule source declares one cadence and :catch-up or :skip"}
