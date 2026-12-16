@@ -852,7 +852,9 @@
     ;; A client Job's opener records the launcher's own Outcome and, once it succeeded, its typed
     ;; output: the machine moves by those rather than by the outcome's word alone.
     :launched  {:event :attempt-ended :at at :n (:attempt t) :outcome launched
-                :report (if (= :completed outcome) {:status :completed :output output} {:status :failed})}
+                :report (if (= :completed outcome)
+                          {:status :completed :output output}
+                          (cond-> {:status :failed} (some? output) (assoc :output output)))}
     :completed {:event :attempt-ended :at at :n (:attempt t) :outcome {:ended :exited :exit 0}
                 :report {:status :completed :output output}}
     :asked     {:event :attempt-ended :at at :n (:attempt t) :outcome {:ended :exited :exit 0}

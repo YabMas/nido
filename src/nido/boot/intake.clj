@@ -277,13 +277,17 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
    rest of its dispatch completed — its outcome answered, its retry armed. Any other fire
    supersedes its item's held fires under the trigger, and a newer identity takes its item's
    older retry over. Otherwise: held for a person when its breaker is open — answering :held —
-   said when it is a dry run, penned when its trigger queues, skipped when its ticket is
+   said when it is a dry run (which every branch says, none holds and none starts), penned when its trigger queues, skipped when its ticket is
    settled, else started in the core — as a run when its trigger is a `:run?` or `:command` one
    (`work/run-trigger?`), as a
    workstream's unit otherwise."
   [routed & [{:keys [release?]}]]
   (let [tname (-> routed :trigger :name)
         label (str (name (:project routed)) "/" (name tname))
+        dry?  (boolean (-> routed :trigger :dry-run?))
+        ;; A dry run's fire is said, whichever branch takes it, and never started.
+        say-dry! (fn [why] (println "nido intake: dry run —" label "would fire" (str "(" why ")")
+                                    (or (:event-id routed) "")))
         start! (fn []
                  (if (work/run-trigger? (:trigger routed))
                    (let [{:keys [result run-id]} (work/start-reaction! routed)]
@@ -304,15 +308,19 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
       ;; A held fire's envelope dispatched again — whatever its record's state, breaker open or
       ;; not. The one fire that passes is the release of a record a person chose to fire.
       (and (not release?) (:event-id routed) (held/record (:project routed) tname (:event-id routed)))
-      (println "nido intake:" label "held fire — starts nothing" (:event-id routed))
+      (if dry? (say-dry! "a held fire; starts nothing")
+          (println "nido intake:" label "held fire — starts nothing" (:event-id routed)))
       ;; Sorted before the breaker too: a newer change it dropped would leave the older retry to
       ;; be attempted after it. Taken over, the newer attempt is what the breaker holds back.
-      (= :replay (arrival routed)) (println "nido intake:" label "repeat — starts nothing" (:event-id routed))
+      (= :replay (arrival routed))
+      (if dry? (say-dry! "a repeat; starts nothing")
+          (println "nido intake:" label "repeat — starts nothing" (:event-id routed)))
       ;; The fire already produced its reaction — found by its target and identity — and a stop
       ;; came before the rest of its dispatch: completed, past every first-fire guard, which would
       ;; read its own reaction as another one underway.
       (work/own-reaction routed)
-      (do (println "nido intake:" label "replay — completing its dispatch" (:event-id routed)) (start!))
+      (if dry? (say-dry! "its reaction exists; starts nothing")
+          (do (println "nido intake:" label "replay — completing its dispatch" (:event-id routed)) (start!)))
       :else
       (do
         ;; A later change to the item, read before the breaker: the operator is offered at most
@@ -324,10 +332,9 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
           (do (retry/supersede! (reaction-of routed (retry/policy (-> routed :trigger :retry))))
               (println "nido intake:" label "newer change takes over its retry" (:event-id routed)))
           ;; A dry run's fire is only ever said, held or not.
-          (and (breakers/tripped? (:project routed) tname) (-> routed :trigger :dry-run?))
-          (println "nido intake: dry run —" label "would fire (its breaker is open; not held)")
+          (and dry? (breakers/tripped? (:project routed) tname)) (say-dry! "its breaker is open; not held")
           (breakers/tripped? (:project routed) tname) (hold-fire! routed label)
-          (-> routed :trigger :dry-run?) (println "nido intake: dry run —" label "would fire")
+          dry? (say-dry! "starts nothing")
           (= :queue (-> routed :trigger :intake)) (work/enqueue-inbox! routed)
           (and (= :triage-bug (-> routed :trigger :skill))
                (some->> (-> routed :payload :id) (tickets/gate-decision (:project routed)) (not= :spawn)))

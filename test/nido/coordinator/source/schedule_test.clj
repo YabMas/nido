@@ -175,3 +175,19 @@
   (is (some? (sources/lookup :schedule)))
   (is (str/blank? (str (#'s/cadence-problem daily))))
   (is (some? (#'s/cadence-problem {:every "6h" :at "00:00"}))))
+
+;; The instance's own thread polls at once and at every interval after its start, and its stop
+;; returns only once no pass of it runs: nothing of it runs while intake is halted.
+(deftest a-running-instance-polls-every-interval-and-stops-whole
+  (let [states (atom {}) passes (atom 0)]
+    (with-redefs [sst/read-state   (fn [k] (get @states k))
+                  sst/write-state! (fn [k st] (swap! states assoc k st))
+                  clock/now-iso    (fn [] "2026-12-15T12:00:00Z")
+                  s/poll-once!     (fn [_ _] (swap! passes inc) (Thread/sleep 5) {:policy :catch-up})]
+      (let [h (s/start-instance! daily (fn [_] :delivered) {:poll-ms 40})]
+        (Thread/sleep 230)
+        ((:stop! h))
+        (let [n @passes]
+          (is (<= 3 n 7) "once at its start and at each interval after it")
+          (Thread/sleep 150)
+          (is (= n @passes) "no pass runs once :stop! has returned"))))))

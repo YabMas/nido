@@ -89,3 +89,11 @@
     (let [s (run-command "echo 'NIDO-REPORT {:subject \"c2\"}'; echo noise; exit 3")]
       (is (= :failed (d/unit-of-work-status s)))
       (is (= {:subject "c2"} (:output (d/summary s))) "the failed run's report is kept"))))
+
+(deftest a-command-its-clock-ended-keeps-its-report
+  (let [ex (command/executor {})
+        o  (#'turn/recorded-outcome ex "/tmp/none" {:stdout "NIDO-REPORT {:subject \"abc\"}\nrunning…\n"}
+                                    {:ended :clock :clock :deadline})]
+    (is (= :cancelled (:outcome o)) "a clock that ran out cancels it")
+    (is (= {:ended :clock :clock :deadline} (:launched o)) "carrying the launcher's Outcome, so its Job is Aborted")
+    (is (= {:subject "abc"} (:output o)) "and the report it printed before the clock ran out")))

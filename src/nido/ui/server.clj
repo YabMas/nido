@@ -11,6 +11,10 @@
             [nido.coordinator.view.machine :as machine-view]
             [nido.coordinator.view.queues :as queues-view]
             [nido.coordinator.view.schedules :as schedules-view]
+            ;; loaded for the built-in triggers it registers as it loads (`triggers/register-builtins!`):
+            ;; the dashboard's schedules and red-schedule cards read every trigger the intake host
+            ;; runs, the built-in nightly suite among them, and this process is not the intake host
+            [nido.boot.intake]
             [nido.coordinator.view.spend :as spend-view]
             [nido.platform.admission :as admission]
             [nido.platform.core :as core]

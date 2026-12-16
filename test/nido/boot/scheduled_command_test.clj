@@ -6,6 +6,7 @@
    [babashka.fs :as fs]
    [clojure.test :refer [deftest is testing]]
    [nido.boot.intake :as intake]
+   [nido.coordinator.daemon.held-fires :as held]
    [nido.coordinator.record.state :as cstate]
    [nido.coordinator.source.queue :as queue]
    [nido.coordinator.source.registry :as sources]
@@ -71,4 +72,10 @@
           (intake/dispatch-claims! {:nido [(assoc nightly :enabled? false)]})
           (deliver! "2026-12-20T00:00:00Z")
           (is (re-find #"dry run" (with-out-str (intake/dispatch-claims! {:nido [(assoc nightly :dry-run? true)]}))))
-          (is (= 2 (count (runs c)))))))))
+          (is (= 2 (count (runs c))))))
+        (testing "a dry run's fire an earlier breaker held still says it would fire, and starts nothing"
+          (held/hold! {:project :nido :trigger :nightly :identity "2026-12-21T00:00:00Z"
+                       :payload {:kind "scheduled" :id "2026-12-21T00:00:00Z"}})
+          (deliver! "2026-12-21T00:00:00Z")
+          (is (re-find #"would fire" (with-out-str (intake/dispatch-claims! {:nido [(assoc nightly :dry-run? true)]}))))
+          (is (= 2 (count (runs c))))))))

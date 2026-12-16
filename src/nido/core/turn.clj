@@ -189,13 +189,17 @@
 (defn- recorded-outcome
   "The outcome to record for an Attempt that ended with launcher Outcome `ended`: a clock that ran
    out cancels it, carrying the launcher's clock Outcome as :launched so its Job is Aborted, never
-   merely cancelled [one-job-machine]; otherwise — it exited, or this executor asked the launcher to end it (settled,
+   merely cancelled [one-job-machine], and the output its executor reads off what it wrote; otherwise — it exited, or this executor asked the launcher to end it (settled,
    or the store cancelled its Job) — it is its output's, read as :resource-exhausted when it failed
    and the host refused it."
   [executor dir kept ended]
   (if (= :clock (:ended ended))
-    {:outcome :cancelled :detail {:reason (if (= :heartbeat (:clock ended)) :heartbeat :deadline)}
-     :launched ended}
+    ;; the output its executor reads off what it wrote before the clock ran out is kept: a command
+    ;; that printed its report and then overran still says what it was about
+    (let [output (:output (output-outcome executor dir kept ended))]
+      (cond-> {:outcome :cancelled :detail {:reason (if (= :heartbeat (:clock ended)) :heartbeat :deadline)}
+               :launched ended}
+        (map? output) (assoc :output output)))
     (classify-exhaustion (output-outcome executor dir kept ended) (:stderr kept) (:forks-refused kept)
                          (System/currentTimeMillis))))
 

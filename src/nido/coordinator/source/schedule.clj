@@ -175,20 +175,26 @@
 
 (defn ^{:malli/schema [:function [:=> [:cat :map :any] :map] [:=> [:cat :map :any :map] :map]]}
   start-instance!
-  "Start one configured instance on its `deliver` function: a poller of its own (`sources/poller`)
-   runs `poll-once!` when it starts and then every :poll (default 1m). `opts` are the poller's —
-   :manual? true starts no thread, leaving each pass to :poll-now!.
+  "Start one configured instance on its `deliver` function: a thread of its own runs `poll-once!`
+   — as a pass of `sources/poll-pass!`, through its breaker — when it starts and then at every
+   :poll (default 1m) after that start: each pass is due at a whole number of intervals from it, so
+   a pass's own length never pushes the next one back; one that overran the next due time is
+   followed by the first time still ahead. `opts` are the poller's — :manual? true starts no
+   thread, leaving each pass to :poll-now!; :poll-ms overrides the interval.
 
-   Stopped, the instance delivers nothing more — not even from a pass already in flight, which the
-   poller's :stop! does not wait for: its deliver! answers :failed from then on, so its cursor stays
-   where it was and the instance started after it (intake resumed) settles that instant again. A
-   pass cut short that way is no failure of the source and counts toward no breaker. The check and
-   the delivery are one step under the instance's gate, and :stop! takes that gate: a delivery
-   already under way finishes before :stop! returns, and none starts after it."
+   Stopped, the instance runs nothing more and delivers nothing more: its deliver! answers :failed
+   from then on, so its cursor stays where it was and the instance started after it (intake
+   resumed) settles that instant again; a pass cut short that way is no failure of the source and
+   counts toward no breaker, and persists none of what it settled. :stop! returns only once a pass
+   in flight has ended (bounded by a minute, so a wedged one cannot wedge the host): from its
+   return, no poll-once! of this instance is running. The check and the delivery are one step
+   under the instance's gate, and :stop! takes that gate: a delivery already under way finishes
+   before :stop! returns, and none starts after it."
   ([source-config deliver] (start-instance! source-config deliver {}))
   ([source-config deliver opts]
    (let [stopped? (atom false)
          gate     (Object.)
+         sleeper  (Object.)
          deliver' (fn [event] (locking gate (if @stopped? :failed (deliver event))))
          handle   (sources/poller source-config
                                   (fn [_prior]
@@ -196,12 +202,42 @@
                                       {:result :ok :state {}}
                                       (let [s (poll-once! source-config deliver')]
                                         (cond
+                                          ;; stopped mid-pass: what it settled is the next instance's to settle
+                                          @stopped?                 {:result :ok :state {}}
                                           (not (:deliver-failed s)) {:result :ok :state s}
-                                          @stopped? {:result :ok :state (dissoc s :deliver-failed)}
                                           :else {:result {:error :deliver-failed :instant (:deliver-failed s)}
                                                  :state (dissoc s :deliver-failed)}))))
-                                  (merge {:default-poll default-poll} opts {:deliver deliver'}))]
-     (assoc handle :stop! (fn [] (locking gate (reset! stopped? true)) ((:stop! handle)))))))
+                                  (merge {:default-poll default-poll} opts {:deliver deliver' :manual? true}))
+         every-ms (or (:poll-ms opts) (sources/duration-ms (:poll source-config))
+                      (sources/duration-ms default-poll))
+         worker   (when-not (:manual? opts)
+                    (doto (Thread.
+                           ^Runnable
+                           (fn []
+                             (let [t0 (System/currentTimeMillis)]
+                               (loop []
+                                 (when-not @stopped?
+                                   (try ((:poll-now! handle))
+                                        (catch Throwable t
+                                          (binding [*out* *err*]
+                                            (println "nido source: schedule pass threw —" (ex-message t)))))
+                                   (let [now  (System/currentTimeMillis)
+                                         due  (+ t0 (* every-ms (inc (quot (- now t0) every-ms))))
+                                         wait (- due now)]
+                                     (locking sleeper
+                                       (when (and (not @stopped?) (pos? wait))
+                                         (try (.wait sleeper (long wait))
+                                              (catch InterruptedException _ nil)))))
+                                   (recur)))))
+                           (str "nido-source-schedule-" (sources/state-key source-config)))
+                      (.setDaemon true)
+                      (.start)))]
+     {:poll-now! (:poll-now! handle)
+      :stop!     (fn []
+                   (locking gate (reset! stopped? true))
+                   (locking sleeper (.notifyAll sleeper))
+                   (when (and worker (not= worker (Thread/currentThread)))
+                     (.join ^Thread worker 60000)))})))
 
 (def ^:private hh-mm #"^([01]\d|2[0-3]):[0-5]\d$")
 
