@@ -7,6 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.record.activity :as activity]
             [nido.coordinator.record.records :as records]
+            [nido.review.envision]
             [nido.review.implementation :as impl]))
 
 (defn- claim [id status & {:as more}]
@@ -82,6 +83,27 @@
                                  (claim "assumed" :due :assumption true :why [{:because :unaccepted}]))
                         {:claims ["fine" "assumed"] :unaccounted []} {})]
       (is (true? (:clear? r))))))
+
+(deftest a-claim-standing-on-a-judgement-given-without-the-judge-s-rule-is-the-judge-s-again
+  (let [rb  {:id "rb-1" :aim "c" :against :truth :by "reviewer" :at (java.util.Date. 100) :text "drops archived runs"}
+        old (fn [v] {:id "ev-1" :subject "c" :aspect :truth :verdict v :by "judge" :at (java.util.Date. 200)
+                     :trace [["c" "1"] ["a/f" "x"]]})]
+    (doseq [[status v why] [[:live :holds nil] [:due :fails [{:because :failed} {:because :rebutted :by ["rb-9"]}]]]]
+      (testing (str "an old " v ", given with a finding open, is neither " (if (= :holds v) "live" "the fixer's"))
+        (let [tip (nido.review.envision/with-unruled
+                    (reading {"c" "1" "a/f" "x"} (claim "c" status :footprint ["a/f"] :why why))
+                    [rb (old v)])
+              r   (impl/route tip {:claims ["c"] :unaccounted []} {})]
+          (is (= ["c"] (:judge r)))
+          (is (empty? (:fixer r)))
+          (is (empty? (:live r)))
+          (is (false? (:clear? r))))))
+    (testing "one given with nothing open against it stands, whatever the rule now says"
+      (let [tip (nido.review.envision/with-unruled
+                  (reading {"c" "1" "a/f" "x"} (claim "c" :live :footprint ["a/f"])) [(old :holds)])
+            r   (impl/route tip {:claims ["c"] :unaccounted []} {})]
+        (is (empty? (:judge r)))
+        (is (true? (:clear? r)))))))
 
 (deftest a-tip-the-fabric-could-not-read-is-the-readings-error-never-a-clear-change
   ;; the agenda's readings answered; the last, over the whole code, did not

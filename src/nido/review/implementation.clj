@@ -224,8 +224,9 @@
    they disagree only where the change moved something. The `agenda` (`agenda`) is read off the
    two. The tip is then read again over the WHOLE code (`tip-src`), with the change's goal wanting
    what is at stake — and the claims `:raised` names besides — over the project's fabric ledger
-   and, given `:ws-id`, the workstream's: that reading's statuses are the ones routed, and every
-   judgement is traced at its digests, over every footprint whole.
+   and, given `:ws-id`, the workstream's: that reading's statuses are the ones routed, with the
+   claims whose truth stands on a judgement not traced at the judge's rule marked
+   (`ev/with-unruled`), and every judgement is traced at its digests, over every footprint whole.
 
    `ctx`: `:project :worktree`, optional `:ws-id`, `:design` (the workstream's governing design
    record), `:raised`, `:change` when the caller has read it already, and `:bases`, an atom of
@@ -274,7 +275,9 @@
       (let [ag    (agenda base plain changed (code-nss worktree src))
             keeps (concat (:claims ag) raised)]
         (try
-          (let [tip (if (seq keeps) (read-tip src keeps nil) plain)]
+          (let [tip (ev/with-unruled (if (seq keeps) (read-tip src keeps nil) plain)
+                                     (concat (when ws-id (rf/read-records project ws-id))
+                                             (rf/read-project-records project)))]
             ;; a tip the fabric could not read routes nothing — every claim at stake would drop out
             ;; and the change read as clear — so it is this reading's error, never a reading
             (cond-> (assoc out :agenda ag :tip tip)
@@ -369,11 +372,12 @@
      :fixer    (vec fixer)
      :agent    (vec agent)
      :person   (vec person)
-     :live     (vec (keep #(when (= :live (:status %)) (:node %)) at))
+     ;; a claim live only on a judgement given without the judge's rule is the judge's, not live
+     :live     (vec (keep #(when (and (= :live (:status %)) (not (:unruled %))) (:node %)) at))
      :pre-existing (vec (filter pre ids))
      :at-stake ids
      :clear?   (boolean (and (empty? judge) (empty? fixer) (empty? agent)
-                             (every? #(or (= :live (:status %))
+                             (every? #(or (and (= :live (:status %)) (not (:unruled %)))
                                           (pre (:node %))
                                           (and (:assumption %) (= :person (actor %))
                                                (not-any? (comp #{:rebutted} :because) (:why %))))
@@ -672,7 +676,8 @@
    (main already got it wrong; `reason` is what was found at the tip, from `:found`); one live there,
    one the base does not declare at all (the change brought it), or one of `:redefined` — a claim
    the change rewrote, whose failure at the base was another guarantee's — is a REGRESSION — this
-   change's to repair. One nothing valid answers for at the base is asked of
+   change's to repair. One nothing valid answers for at the base, or whose
+   truth there stands on a judgement not traced at the judge's rule (`ev/with-unruled`), is asked of
    `judge` (when given) in the base tree, its verdict recorded as evidence alone — traced at the
    base's digests, so the next review whose base has them reads it and asks nothing — else left
    `:unknown`.
@@ -703,13 +708,17 @@
                                          ;; main cannot have got it wrong, and there is nothing to ask
                                          (cond (nil? r)              :regress
                                                (contains? (set (:redefined ctx)) id) :regress
+                                               ;; what stands there was judged without the rule
+                                               ;; for what was raised: asked again, as anywhere
+                                               (:unruled r)          :unknown
                                                (= :live (:status r)) :regress
                                                (b :failed)           :pre
                                                :else                 :unknown)))
                                      ids)))
               reason #(str/join " · " (get found % []))]
           (try
-            (let [reading (read!)]
+            (let [reading (ev/with-unruled (read!) (concat (when ws-id (rf/read-records project ws-id))
+                                                           (rf/read-project-records project)))]
               (if (not= :read (:status reading))
                 {:pre {} :regress #{} :unknown (set ids) :error (:error reading)}
                 (let [{:keys [pre regress unknown]} (sort-out reading)

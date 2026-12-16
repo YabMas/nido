@@ -120,7 +120,9 @@
    reads; the justifications; the flags; the counts; the elements each piece of code realizes; and
    the current digest of every node a ledger record can name, so a record written from this reading
    traces what it read. `:undecidable` when fukan did not answer, never an empty reading. The
-   Design stage adds the design's `:home`."
+   Design stage adds the design's `:home`, and the review stages `:unruled`: the claims whose truth
+   stands on a judgement given with a finding open and not traced at the judge's rule, each with
+   the findings that were open then."
   [:map [:status [:enum :read :undecidable]]
         [:cause {:optional true} [:enum :timeout :unanswered]]
         [:error {:optional true} :string]
@@ -132,6 +134,7 @@
         [:digests {:optional true} [:map-of :string :string]]
         [:realized {:optional true} [:map-of :string [:vector :string]]]
         [:home {:optional true} [:enum :canvas :facts]]
+        [:unruled {:optional true} [:map-of :string [:vector :string]]]
         [:fukan {:optional true} :any]])
 
 (Kind DeclaredElements

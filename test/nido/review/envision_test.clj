@@ -64,7 +64,7 @@
    :nodes (vec rows)
    :flags {:unformed [] :compound [] :unaccounted [] :unresolved []}
    :digests {"design:board-lists" "d1" "ws-1:fulfils:board:1" "d2" "sim.board/render" "d3"
-             "ws-1:realizes:board:1" "d4" "ws-1:done-when-1" "d5" "rb-1" "d6"}})
+             "ws-1:realizes:board:1" "d4" "ws-1:done-when-1" "d5" "rb-1" "d6" ev/rule-id "r1"}})
 
 (def ^:private claim
   {:node "design:board-lists" :kind :claim :status :due :root-cause true
@@ -173,7 +173,7 @@
                            (java.util.Date. 2000) "judge")]
     (is (= {"design:board-lists" ["QA comes from the binding."]} open)
         "the earlier judge's reason is shown as raised against the claim")
-    (is (some #(and (= (:id rb) (:subject %)) (= :fails (:verdict %)) (= [[(:id rb) "d7"]] (:trace %))) held)
+    (is (some #(and (= (:id rb) (:subject %)) (= :fails (:verdict %)) (= [[(:id rb) "d7"] [ev/rule-id "r1"]] (:trace %))) held)
         "holding the claim fails the earlier judge's rebuttal, so it rides forward no further")
     (is (not-any? :aim held) "a hold raises nothing new")))
 
@@ -187,8 +187,9 @@
                                       {:id "not-asked" :aspect "truth" :verdict "holds" :reason "?"}]
                        at "judge")
         ev-on  (fn [s] (some #(when (= s (:subject %)) %) recs))]
-    (is (= [["design:board-lists" "d1"] ["sim.board/render" "d3"]] (:trace (ev-on "design:board-lists")))
-        "a claim's truth is traced at its footprint, the elements and code it reads, at the reading's digests")
+    (is (= [["design:board-lists" "d1"] ["sim.board/render" "d3"] [ev/rule-id "r1"]] (:trace (ev-on "design:board-lists")))
+        "a claim's truth is traced at its footprint, the elements and code it reads, at the reading's digests —
+         and, something raised against it, at the judge's rule for that")
     (is (= :fails (:verdict (ev-on "rb-1"))) "confirming a claim fails the finding open against it")
     (is (= [["ws-1:fulfils:board:1" "d2"] ["ws-1:realizes:board:1" "d4"] ["ws-1:done-when-1" "d5"]
             ["design:board-lists" "d1"]]
@@ -197,6 +198,107 @@
     (is (some #(= {:aim "ws-1:fulfils:board:1" :text "no"} (select-keys % [:aim :text])) recs)
         "a failing judgement raises a rebuttal carrying the judge's reason")
     (is (nil? (ev-on "not-asked")) "a verdict on something not asked writes nothing")))
+
+(deftest every-reading-carries-the-judge-s-rule
+  (let [planes (with-redefs [nido.coordinator.record.fabric/read-standing (constantly [])]
+                 (ev/with-standing "p" {"intent" []}))]
+    (is (= [{:sort :fukan.common.vocab.grouping/Grouping :id ev/rule-id :doc ev/raised-rule}]
+           (get planes "judge"))
+        "the rule is a node of the reading, so a judgement can be traced at its digest")
+    (is (= [] (get planes "intent")))))
+
+(deftest a-judgement-of-a-claim-something-was-raised-against-is-traced-at-the-rule
+  (let [routed {:judge-truth ["design:board-lists"] :judge-form [] :judge-just []}
+        held   [{:id "design:board-lists" :aspect "truth" :verdict "holds" :reason "it does"}]
+        at     (java.util.Date. 1000)
+        ev-on  (fn [recs s] (some #(when (= s (:subject %)) %) recs))]
+    (testing "with something raised, the evidence and the failing evidence it puts on the finding read the rule"
+      (let [recs (ev/records (reading (assoc claim :why [{:because :rebutted :by ["rb-1"]}])) routed held at "judge")]
+        (is (= [["design:board-lists" "d1"] ["sim.board/render" "d3"] [ev/rule-id "r1"]]
+               (:trace (ev-on recs "design:board-lists"))))
+        (is (= [["rb-1" "d6"] [ev/rule-id "r1"]] (:trace (ev-on recs "rb-1"))))))
+    (testing "with nothing raised, the rule was never shown for it, and is not traced"
+      (let [recs (ev/records (reading claim) routed held at "judge")]
+        (is (= [["design:board-lists" "d1"] ["sim.board/render" "d3"]] (:trace (ev-on recs "design:board-lists"))))))
+    (testing "an argument is shown no finding, so it never reads the rule"
+      (let [rd   (reading claim (assoc argument :status :rebutted :rebutted-by ["rb-1"]) (obligation :due))
+            recs (ev/records rd {:judge-truth [] :judge-form [] :judge-just ["ws-1:fulfils:board:1"]}
+                             [{:id "ws-1:fulfils:board:1" :aspect "truth" :verdict "holds" :reason "ok"}] at "judge")]
+        (is (not-any? #(= ev/rule-id (first %)) (mapcat :trace recs)))))
+    (testing "a reading without the rule cannot say what such a judgement read, and writes nothing"
+      (is (thrown? clojure.lang.ExceptionInfo
+                   (ev/records (update (reading (assoc claim :why [{:because :rebutted :by ["rb-1"]}])) :digests dissoc ev/rule-id)
+                               routed held at "judge"))))))
+
+(defn- rec-at [ms m] (assoc m :at (java.util.Date. (long ms))))
+
+(deftest a-judgement-given-under-the-rule-stands-only-while-the-rule-does
+  (let [live    (assoc claim :status :live :why [])
+        rb      (rec-at 100 {:id "rb-1" :aim "design:board-lists" :against :truth :by "reviewer" :text "Skips archived runs."})
+        traced  (fn [rule-digest]
+                  (rec-at 200 {:id "ev-1" :subject "design:board-lists" :aspect :truth :verdict :holds :by "judge"
+                               :trace [["design:board-lists" "d1"] ["sim.board/render" "d3"] [ev/rule-id rule-digest]]}))
+        cleared (rec-at 200 {:id "ev-2" :subject "rb-1" :aspect :truth :verdict :fails :by "judge"
+                             :trace [["rb-1" "d6"] [ev/rule-id "r1"]]})]
+    (testing "under rule text A it stands while the rule reads A"
+      (let [rd (ev/with-unruled (reading live) [rb (traced "r1") cleared])]
+        (is (= {} (:unruled rd)))
+        (is (nil? (ev/claim-actor (first (:nodes rd)) false)) "live, and nobody's")))
+    (testing "a judgement traced at rule A reads as gone once the reading's rule is B: the fabric finds
+              no valid evidence, so the claim is due and the judge's again"
+      ;; what fukan answers for that reading: the evidence stale, the finding open again
+      (let [rd (ev/with-unruled (-> (reading (assoc claim :why [{:because :no-valid-evidence} {:because :rebutted :by ["rb-1"]}]))
+                                    (assoc-in [:digests ev/rule-id] "r2"))
+                                [rb (traced "r1") cleared])]
+        (is (= {} (:unruled rd)) "a traced judgement is the fabric's to void, not this guard's")
+        (is (= :judge (ev/claim-actor (first (:nodes rd)) false)))))
+    (testing "with nothing raised against it, a judgement reads no rule and a new rule moves nothing"
+      (let [plain (rec-at 200 {:id "ev-1" :subject "design:board-lists" :aspect :truth :verdict :holds :by "judge"
+                               :trace [["design:board-lists" "d1"] ["sim.board/render" "d3"]]})
+            rd    (ev/with-unruled (assoc-in (reading live) [:digests ev/rule-id] "r2") [plain])]
+        (is (= {} (:unruled rd)))
+        (is (nil? (ev/claim-actor (first (:nodes rd)) false)))))))
+
+(deftest a-judgement-recorded-before-the-rule-was-traced-does-not-stand-when-something-was-raised
+  (let [routed {:judge-truth ["design:board-lists"] :judge-form [] :judge-just []}
+        rb     (rec-at 100 {:id "rb-1" :aim "design:board-lists" :against :truth :by "reviewer" :text "Skips archived runs."})
+        old    (fn [verdict] (rec-at 200 {:id "ev-1" :subject "design:board-lists" :aspect :truth :verdict verdict :by "judge"
+                                         :trace [["design:board-lists" "d1"] ["sim.board/render" "d3"]]}))
+        old-clear (rec-at 200 {:id "ev-2" :subject "rb-1" :aspect :truth :verdict :fails :by "judge" :trace [["rb-1" "d6"]]})]
+    (testing "an old hold — the finding it answered was open when it was given — is asked again, shown
+              that finding again though its old answer still closes it"
+      (let [rd (ev/with-unruled (reading (assoc claim :status :live :why [])) [rb (old :holds) old-clear])]
+        (is (= {"design:board-lists" ["rb-1"]} (:unruled rd)))
+        (is (= :judge (ev/claim-actor (first (:nodes rd)) false)))
+        (is (= ["design:board-lists"] (:judge-truth (ev/route (update rd :nodes conj (obligation :due)) ws intent design))))
+        (is (= {"design:board-lists" ["Skips archived runs."]} (#'ev/open-findings rd routed [rb (old :holds) old-clear])))
+        (testing "and the judgement it is asked for is traced at the rule, so it stands from then on"
+          (let [new (ev/records rd routed [{:id "design:board-lists" :aspect "truth" :verdict "holds" :reason "ok"}]
+                                (java.util.Date. 300) "judge")
+                again (ev/with-unruled (reading (assoc claim :status :live :why [])) (concat [rb (old :holds) old-clear] new))]
+            (is (some #(= [ev/rule-id "r1"] %) (:trace (first new))))
+            (is (= {} (:unruled again)))))))
+    (testing "an old failure is the judge's again, not the designer's or the fixer's"
+      (let [rd (ev/with-unruled (reading (assoc claim :why [{:because :failed} {:because :rebutted :by ["rb-0"]}]))
+                                [rb (old :fails)])]
+        (is (= :judge (ev/claim-actor (first (:nodes rd)) false)))
+        (is (not-any? #(= "design:board-lists" (:id %)) (:designer (ev/route rd ws intent design))))))
+    (testing "a finding answered before the judgement was not shown to it: the judgement stands"
+      (let [earlier (rec-at 150 {:id "ev-0" :subject "rb-1" :aspect :truth :verdict :fails :by "judge" :trace [["rb-1" "d6"]]})
+            rd      (ev/with-unruled (reading (assoc claim :status :live :why [])) [rb earlier (old :holds)])]
+        (is (= {} (:unruled rd)))))
+    (testing "a finding raised by the judgement itself was not shown to it"
+      (let [own (rec-at 200 {:id "rb-2" :aim "design:board-lists" :against :truth :by "judge" :text "no"})
+            rd  (ev/with-unruled (reading (assoc claim :why [{:because :failed}])) [own (old :fails)])]
+        (is (= {} (:unruled rd)))))
+    (testing "only the judgement that decides counts: an older one given without the rule is superseded"
+      (let [newer (rec-at 300 {:id "ev-3" :subject "design:board-lists" :aspect :truth :verdict :holds :by "judge"
+                               :trace [["design:board-lists" "d1"] ["sim.board/render" "d3"] [ev/rule-id "r1"]]})
+            rd    (ev/with-unruled (reading (assoc claim :status :live :why [])) [rb (old :fails) newer])]
+        (is (= {} (:unruled rd)))))
+    (testing "a judgement whose trace moved is no longer the one that decides"
+      (let [rd (ev/with-unruled (assoc-in (reading claim) [:digests "sim.board/render"] "d9") [rb (old :holds)])]
+        (is (= {} (:unruled rd)))))))
 
 (deftest coverage-reads-which-elements-the-code-of-each-namespace-realizes
   (is (= {"sim.board" ["design:board"] "sim.queue" []}

@@ -170,12 +170,39 @@
                  {:sort :fukan.fabric.realizes/Realizes :id (str standing-id ":" h)
                   :slots {:lower h :upper standing-id}})))))
 
+(def raised-rule
+  "What the judge is told about a claim something was raised against: a finding counts against it
+   only while it shows the claim, as it now reads, false — one raised against an earlier wording, an
+   earlier judge's own reason among them, may be true of the code and still agree with the claim,
+   and counting it would fail the claim on every run. A judgement of such a claim reads these words
+   as surely as it reads the code, so it is traced at them (`rule-id`): reworded, they no longer
+   answer for it, and it is asked again."
+  (str "A claim something was raised against holds only if nothing raised still shows the claim,\n"
+       "as it now reads, false of the code as it is now. A point that is true but agrees with the\n"
+       "claim's current wording, or that was raised against an earlier wording the claim no longer\n"
+       "makes, does not count against it. Say which in your reason.\n"))
+
+(def rule-id
+  "The node every reading carries the judge's `raised-rule` as (`rule-facts`), whose digest a
+   judgement of a claim something was raised against is traced at."
+  "nido-judge:raised-rule")
+
+(defn ^{:malli/schema [:=> [:cat] [:map-of :string [:vector :map]]]}
+  rule-facts
+  "The words the judge is given beside the design and the code, on the \"judge\" plane: the rule
+   for a claim something was raised against, as the node `rule-id`, so a reading carries their
+   digest and a judgement given under other words stops answering for its claim."
+  []
+  {"judge" [{:sort :fukan.common.vocab.grouping/Grouping :id rule-id :doc raised-rule}]})
+
 (defn ^{:malli/schema [:=> [:cat :project/id [:map-of :string [:vector :map]]] [:map-of :string [:vector :map]]]}
   with-standing
-  "`planes` with the project's standing intent (`standing-facts`) on the \"intent\" plane."
+  "`planes` with what every reading carries beside its own facts: the project's standing intent
+   (`standing-facts`) on the \"intent\" plane, and the judge's rule (`rule-facts`) — a reading
+   without it would read every judgement traced at that rule as one whose words are gone."
   [project planes]
   (let [st (standing-facts (rf/read-standing project))]
-    (cond-> planes (seq st) (update "intent" (fnil into []) st))))
+    (cond-> (merge planes (rule-facts)) (seq st) (update "intent" (fnil into []) st))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]}
   design-facts
@@ -210,6 +237,57 @@
           (for [[nm {:keys [code]}] (sort-by key elements) :when code]
             {:sort :fukan.fabric.realizes/Realizes :id (str "design:realization:" nm)
              :slots {:lower code :upper (eid nm)}})))))
+
+;; ── judgements given under the rule, and those given without it ──────────────
+
+(defn- at-ms [r] (let [t (:at r)] (if (inst? t) (inst-ms t) (long t))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:map-of :string [:vector :string]]]}
+  unruled
+  "`{claim-id [finding-id …]}`: the claims of `reading` whose truth stands on a judgement given with
+   something raised against them that is not traced at the judge's rule (`rule-id`), each with the
+   findings that were open against it then, read from `records` (the ledgers the reading read).
+
+   The judgement that decides a claim is its newest valid truth evidence — every pair of its trace
+   current at the reading's digests, the newest by `:at` and then id, as the fabric takes it. A
+   finding was open against the claim when it was judged if it was raised before the judgement and
+   no valid failing evidence recorded before the judgement answered it — what the judge was shown,
+   under the rule then. A judgement traced at the rule stands while the rule does, the fabric
+   telling; one given before judgements were (`records`) read the rule all the same, and nothing
+   says under which words, so it does not stand: it is asked again, shown what it was shown."
+  [reading records]
+  (let [dg       (:digests reading)
+        current? (fn [[id d]] (and (some? d) (= d (get dg id))))
+        valid?   #(and (seq (:trace %)) (every? current? (:trace %)))
+        raised   (group-by :aim (filter #(and (:aim %) (= :truth (keyword (:against %)))) records))
+        on       (group-by :subject (filter #(and (:subject %) (= :truth (keyword (:aspect %))) (valid? %)) records))
+        newest   #(last (sort-by (juxt at-ms (comp str :id)) %))]
+    (into (sorted-map)
+          (for [r (:nodes reading)
+                :when (and (= :claim (:kind r)) (not (:computed r)) (not (:assumption r)))
+                :let [e (newest (on (:node r)))]
+                :when (and e (not-any? #(= rule-id (first %)) (:trace e)))
+                :let [t    (at-ms e)
+                      open (vec (for [f (raised (:node r))
+                                      :when (< (at-ms f) t)
+                                      :when (not-any? #(and (= :fails (keyword (:verdict %))) (< (at-ms %) t))
+                                                      (on (:id f)))]
+                                  (:id f)))]
+                :when (seq open)]
+            [(:node r) open]))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] :map]}
+  with-unruled
+  "`reading` with what `unruled` finds in `records`: `:unruled` `{claim-id [finding-id …]}`, and
+   each such claim's row marked `:unruled`, so whoever routes it asks the judge again
+   (`claim-actor`) and the judge is shown those findings again (`open-findings`). A reading that
+   was not read is returned as it is."
+  [reading records]
+  (if (not= :read (:status reading))
+    reading
+    (let [u (unruled reading records)]
+      (cond-> (assoc reading :unruled u)
+        (seq u) (update :nodes (fn [rows] (mapv #(cond-> % (contains? u (:node %)) (assoc :unruled true)) rows)))))))
 
 ;; ── the reading ──────────────────────────────────────────────────────────────
 
@@ -444,7 +522,8 @@
   "The fabric's reading of the workstream now, at `worktree`: its facts rewritten from `intent` and
    `design` — and, in a project with no canvas, the design nido holds with the workstream's delta
    over it — then fukan's liveness over the declaration, the code, the facts and the ledger.
-   Carries `:home`, and the digests of the scope's functions (`probe-facts`).
+   Carries `:home`, the digests of the scope's functions (`probe-facts`), and the claims whose
+   truth stands on a judgement not traced at the judge's rule (`with-unruled`).
 
    Read beside main's design (`base`: a `design-base!` reading, read here when not given), it
    carries `:own` — the claims the change states itself (`own-claims`) — `:main-unaccounted`, the
@@ -464,9 +543,11 @@
                         (when-not (false? base) (probe-facts (probed-nss worktree (map str (:scope design))))))
          facts   (into {} (for [[plane nodes] planes] [plane [(rf/write-facts! project ws-id plane nodes)]]))
          ledger  (into [(rf/touch-ledger! project ws-id)] (rf/project-ledger-files project))
-         reading (assoc (without-probes
-                         (design/liveness project worktree {:ledger ledger :facts facts
-                                                            :src (code-paths worktree h design store)}))
+         reading (assoc (with-unruled
+                         (without-probes
+                          (design/liveness project worktree {:ledger ledger :facts facts
+                                                             :src (code-paths worktree h design store)}))
+                         (concat (rf/read-records project ws-id) (rf/read-project-records project)))
                         :home h)
          base    (if (nil? base) (when (= :read (:status reading)) (design-base! project ws-id worktree design)) base)
          scope   (set (map str (:scope design)))
@@ -540,10 +621,13 @@
    - `:judge` — a guarantee at its root nothing valid answers for: never judged, its evidence
      moved under it, or a finding open against it with no failing evidence beside it — raised by a
      reviewer, or left by a refutation whose code or text has since moved. The judge's :holds is
-     what clears the finding; its :fails is a refutation, and is acted on."
+     what clears the finding; its :fails is a refutation, and is acted on. So is a guarantee whose
+     truth, live or failed, stands on a judgement that read the judge's rule for what was raised
+     without being traced at it (`:unruled`, `with-unruled`)."
   [row compound?]
   (let [b (becauses row)]
     (cond
+      (and (:unruled row) (not compound?) (not (:assumption row)) (not (:computed row))) :judge
       (not= :due (:status row))                 nil
       ;; an instance whose element has no code yet is simply due: no judge has anything to rule on
       ;; until a batch builds it, and a verdict now would be traced at no code at all
@@ -724,25 +808,33 @@
     (str (str/join ", " (take n fp))
          (when (> (count fp) n) (str ", … and " (- (count fp) n) " more")))))
 
+(defn- raised-on
+  "The ids of the findings a judgement of the claim `id` is shown as raised against it, at
+   `reading`: the rebuttals the reading names open against it, and those that were open when the
+   judgement it stands on was given without the judge's rule (`with-unruled`). Nil for an argument,
+   whose findings no judge is shown."
+  [reading id]
+  (let [r ((by-node reading) id)]
+    (when-not (= :justification (:kind r))
+      (seq (distinct (concat (mapcat :by (filter #(= :rebutted (:because %)) (:why r)))
+                             (get (:unruled reading) id)))))))
+
 (defn- open-findings
-  "`{claim-id [text …]}`: what stands open against each claim routed for its truth — the rebuttals
-   the reading names, with the texts `records` (the workstream's fabric ledger) carry."
+  "`{claim-id [text …]}`: what stands open against each claim routed for its truth — the findings
+   `raised-on` names, with the texts `records` (the workstream's fabric ledger) carry."
   [reading routed records]
-  (let [n    (by-node reading)
-        text (into {} (keep (fn [r] (when (:aim r) [(:id r) (:text r)]))) records)]
+  (let [text (into {} (keep (fn [r] (when (:aim r) [(:id r) (:text r)]))) records)]
     (into {}
           (for [id (:judge-truth routed)
-                :let [ts (vec (keep text (mapcat :by (filter #(= :rebutted (:because %)) (:why (n id))))))]
+                :let [ts (vec (keep text (raised-on reading id)))]
                 :when (seq ts)]
             [id ts]))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map [:? [:map-of :string [:vector :string]]]] :string]}
   judge-prompt
   "What the judge is asked about the items `routed` names, at `reading` — and, for a claim a
-   finding stands open against, what the finding says (`open`, `{claim-id [text …]}`). A finding
-   counts against a claim only while it shows the claim, as it now reads, false: one raised
-   against an earlier wording, an earlier judge's own reason among them, may be true of the code
-   and still agree with the claim, and counting it would fail the claim on every run."
+   finding stands open against, what the finding says (`open`, `{claim-id [text …]}`), under the
+   judge's `raised-rule`."
   ([reading routed] (judge-prompt reading routed {}))
   ([reading routed open]
   (let [n    (by-node reading)
@@ -784,11 +876,7 @@
                                   "\n    resting on: "
                                   (str/join "; " (for [p premises] (str "`" p "` " (str/trim (doc p))))))))
             "\n\n"))
-     (when (seq open)
-       (str "A claim something was raised against holds only if nothing raised still shows the claim,\n"
-            "as it now reads, false of the code as it is now. A point that is true but agrees with the\n"
-            "claim's current wording, or that was raised against an earlier wording the claim no longer\n"
-            "makes, does not count against it. Say which in your reason.\n"))
+     (when (seq open) raised-rule)
      "Answer every item listed, once per aspect asked, with the item's id exactly as given.\n"))))
 
 (defn- now [] (java.util.Date.))
@@ -798,7 +886,13 @@
   "The fabric records the judge's `verdicts` on `routed` write at `reading`, at instant `at`, by
    `by`: evidence traced at what each judgement read, a rebuttal for each that fails, and — for
    one that holds — failing evidence on every finding still open against it, which is how a
-   confirmed claim or argument clears what was raised against it."
+   confirmed claim or argument clears what was raised against it.
+
+   A claim's truth judged with something raised against it (`raised-on`) read the judge's
+   `raised-rule` too: its evidence, and the failing evidence it puts on each finding, are traced at
+   the rule's digest as well, so the rule reworded asks both again. A reading that carries no digest
+   for the rule (`rule-facts`) cannot say what such a judgement read, and throws rather than
+   write one that stands under any words."
   [reading routed verdicts at by]
   (let [n       (by-node reading)
         dg      (:digests reading)
@@ -807,17 +901,24 @@
         rid     (let [k (atom 0)] (fn [p] (str p "-" stamp "-" (swap! k inc))))
         asked   {:truth (set (concat (:judge-truth routed) (:judge-just routed)))
                  :form  (set (:judge-form routed))}
+        raised  (fn [id aspect] (when (and (= :truth aspect) (contains? (set (:judge-truth routed)) id))
+                                  (raised-on reading id)))
+        rule    (fn [] (or (pair rule-id)
+                           (throw (ex-info (str "the reading carries no digest for the judge's rule (" rule-id
+                                                "), so a judgement of a claim something was raised against cannot be traced at it")
+                                           {:rule rule-id}))))
         trace   (fn [id aspect]
                   (let [{:keys [kind footprint target premises]} (n id)]
-                    (vec (keep pair (distinct
-                                     (cond
-                                       (= :form aspect)             [id]
-                                       (= :justification kind)      (concat [id] (str/split target #"⊗") premises)
-                                       :else                        (cons id footprint)))))))
+                    (cond-> (vec (keep pair (distinct
+                                             (cond
+                                               (= :form aspect)             [id]
+                                               (= :justification kind)      (concat [id] (str/split target #"⊗") premises)
+                                               :else                        (cons id footprint)))))
+                      (raised id aspect) (conj (rule)))))
         open-on (fn [id] (let [r (n id)]
                            (if (= :justification (:kind r))
                              (:rebutted-by r)
-                             (mapcat :by (filter #(= :rebutted (:because %)) (:why r))))))]
+                             (raised-on reading id))))]
     (vec
      (for [{:keys [id aspect verdict reason]} verdicts
            :let [aspect (keyword aspect) verdict (keyword verdict)]
@@ -828,7 +929,8 @@
                 [{:id (rid "rb") :aim id :against :truth :by by :at at :text (str reason)}])
               (when (and (= :truth aspect) (= :holds verdict))
                 (for [o (open-on id) :let [p (pair o)] :when p]
-                  {:id (rid "ev") :subject o :aspect :truth :verdict :fails :by by :at at :trace [p]})))]
+                  {:id (rid "ev") :subject o :aspect :truth :verdict :fails :by by :at at
+                   :trace (cond-> [p] (raised id aspect) (conj (rule)))})))]
        r))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :map] [:vector :map]]}

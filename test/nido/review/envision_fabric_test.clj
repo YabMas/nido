@@ -82,6 +82,50 @@
                 (is (= [] @asked)))))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
 
+(deftest a-judgement-is-asked-again-when-the-judge-s-rule-for-what-was-raised-changes
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
+        asked (atom [])
+        design (-> design
+                   (assoc-in [:design :claims "board-labels"]
+                             {:doc "The board labels each run by its id." :owner "board" :reads ["board"]})
+                   (assoc-in [:argue 0 :premises] ["board-lists" "board-labels"]))
+        ledger #(rf/ledger-path "p" "ws-1")
+        traces (fn [] (set (for [r (rf/read-records "p" "ws-1") :when (:subject r)
+                                 :when (some (fn [[i _]] (= ev/rule-id i)) (:trace r))]
+                             (:subject r))))]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "board.clj")) board-v1)
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (let [ctx {:project "p" :ws-id "ws-1" :worktree wt :intent intent :design design
+                     :judge (judge asked) :max-rounds 4}
+                again! (fn [] (reset! asked []) (let [r (ev/converge! ctx)] (is (= :cleared (:status r)) (pr-str (dissoc r :reading))) @asked))]
+            (is (= :cleared (:status (ev/converge! ctx))))
+            (is (empty? (traces)) "judged with nothing raised, no judgement reads the rule")
+            (rf/write-records! "p" "ws-1" [{:id "rb-x" :aim "design:board-lists" :against :truth :by "reviewer"
+                                            :at (java.util.Date.) :text "Skips archived runs."}])
+            (testing "a finding raised against a claim is ruled on under the rule, and traced at it"
+              (is (= [["design:board-lists"]] (again!)))
+              (is (= #{"design:board-lists" "rb-x"} (traces))))
+            (testing "while the rule reads the same, the judgement stands"
+              (is (= [] (again!))))
+            (testing "a judgement recorded before judgements were traced at the rule, with a finding shown
+                      to it, does not stand: it is asked again"
+              (spit (ledger) (apply str (for [r (rf/read-records "p" "ws-1")]
+                                          (str (pr-str (cond-> r (:trace r) (update :trace (fn [t] (vec (remove #(= ev/rule-id (first %)) t))))))
+                                               "\n"))))
+              (is (empty? (traces)))
+              (is (= [["design:board-lists"]] (again!)))
+              (is (= [] (again!)) "and, traced at the rule now, stands"))
+            (testing "the rule reworded asks again exactly the judgements that read it"
+              (with-redefs [ev/raised-rule "A claim something was raised against holds only if nothing raised is true.\n"]
+                (is (= [["design:board-lists"]] (again!)))
+                (is (= [] (again!))))))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
 (deftest a-held-design-states-a-generic-of-the-players-of-a-role
   (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
         wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))]
