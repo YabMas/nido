@@ -100,6 +100,31 @@
     (poll!)
     (is (= ["2026-12-16T00:00:00Z"] (map :event-id @delivered)))))
 
+;; A halt stops the instance without waiting for a pass in flight: that pass delivers nothing, and
+;; the instant is settled by the instance started once intake resumes.
+(deftest a-stopped-instance-delivers-nothing-from-a-pass-in-flight
+  (let [now (atom "2026-12-15T12:00:00Z") delivered (atom []) states (atom {}) handle (atom nil)]
+    (with-redefs [sst/read-state   (fn [k] (get @states k))
+                  sst/write-state! (fn [k st] (swap! states assoc k st))
+                  clock/now-iso    (fn [] @now)]
+      (let [deliver (fn [e] (swap! delivered conj e) :delivered)
+            h       (s/start-instance! daily deliver {:manual? true})]
+        (reset! handle h)
+        ((:poll-now! h))
+        (reset! now "2026-12-16T00:00:30Z")
+        ;; stopped while the pass reads its clock — after it began, before it delivers
+        (with-redefs [clock/now-iso (fn [] ((:stop! @handle)) @now)]
+          ((:poll-now! h)))
+        (is (empty? @delivered) "nothing is delivered once the instance is stopped")
+        (let [st (get @states (sources/state-key daily))]
+          (is (= "2026-12-15T12:00:00Z" (:cursor st)) "its cursor stays where it was")
+          (is (not= :open (:breaker st)))
+          (is (zero? (or (:consecutive-failures st) 0)) "and the cut-short pass counts toward no breaker"))
+        (let [h2 (s/start-instance! daily deliver {:manual? true})]
+          ((:poll-now! h2))
+          (is (= ["2026-12-16T00:00:00Z"] (map :event-id @delivered))
+              "the instance started after it settles the instant"))))))
+
 (deftest downtime-is-settled-by-the-policy-at-the-next-poll
   (testing "catch-up: three nights asleep fire the latest once, the others recorded missed"
     (with-instance [poll! daily now delivered _ states]

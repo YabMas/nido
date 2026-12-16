@@ -177,16 +177,28 @@
   start-instance!
   "Start one configured instance on its `deliver` function: a poller of its own (`sources/poller`)
    runs `poll-once!` when it starts and then every :poll (default 1m). `opts` are the poller's —
-   :manual? true starts no thread, leaving each pass to :poll-now!."
+   :manual? true starts no thread, leaving each pass to :poll-now!.
+
+   Stopped, the instance delivers nothing more — not even from a pass already in flight, which the
+   poller's :stop! does not wait for: its deliver! answers :failed from then on, so its cursor stays
+   where it was and the instance started after it (intake resumed) settles that instant again. A
+   pass cut short that way is no failure of the source and counts toward no breaker."
   ([source-config deliver] (start-instance! source-config deliver {}))
   ([source-config deliver opts]
-   (sources/poller source-config
-                   (fn [_prior]
-                     (let [s (poll-once! source-config deliver)]
-                       (if-let [i (:deliver-failed s)]
-                         {:result {:error :deliver-failed :instant i} :state (dissoc s :deliver-failed)}
-                         {:result :ok :state s})))
-                   (merge {:default-poll default-poll} opts {:deliver deliver}))))
+   (let [stopped? (atom false)
+         deliver' (fn [event] (if @stopped? :failed (deliver event)))
+         handle   (sources/poller source-config
+                                  (fn [_prior]
+                                    (if @stopped?
+                                      {:result :ok :state {}}
+                                      (let [s (poll-once! source-config deliver')]
+                                        (cond
+                                          (not (:deliver-failed s)) {:result :ok :state s}
+                                          @stopped? {:result :ok :state (dissoc s :deliver-failed)}
+                                          :else {:result {:error :deliver-failed :instant (:deliver-failed s)}
+                                                 :state (dissoc s :deliver-failed)}))))
+                                  (merge {:default-poll default-poll} opts {:deliver deliver'}))]
+     (assoc handle :stop! (fn [] (reset! stopped? true) ((:stop! handle)))))))
 
 (def ^:private hh-mm #"^([01]\d|2[0-3]):[0-5]\d$")
 

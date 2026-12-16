@@ -49,6 +49,15 @@
     (is (str/includes? f "done at aaa111"))
     (is (str/includes? f "bbb222..ccc333") "a red row names its range, last green to the failure")
     (is (str/includes? f "brian: its runs could not be read")))
+  (testing "a row that would start nothing still shows its next fire, beside why"
+    (let [f (views/schedules-fragment {:schedules [(assoc green :enabled? false)
+                                                   (assoc green :trigger "h" :halted? true)
+                                                   (assoc green :trigger "q" :paused? true)]
+                                       :unavailable {}})]
+      (is (= 3 (count (re-seq #"next in" f))))
+      (is (str/includes? f "off"))
+      (is (str/includes? f "halted"))
+      (is (str/includes? f "breaker open"))))
   (is (str/includes? (views/schedules-fragment {:schedules [] :unavailable {}}) "No project declares"))
   (is (str/includes? (views/schedules-fragment nil) "could not be read")))
 

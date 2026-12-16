@@ -325,7 +325,7 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
               (println "nido intake:" label "newer change takes over its retry" (:event-id routed)))
           ;; A dry run's fire is only ever said, held or not.
           (and (breakers/tripped? (:project routed) tname) (-> routed :trigger :dry-run?))
-          (warn "trigger breaker open — dry run, skipping " label)
+          (println "nido intake: dry run —" label "would fire (its breaker is open; not held)")
           (breakers/tripped? (:project routed) tname) (hold-fire! routed label)
           (-> routed :trigger :dry-run?) (println "nido intake: dry run —" label "would fire")
           (= :queue (-> routed :trigger :intake)) (work/enqueue-inbox! routed)

@@ -2783,14 +2783,15 @@
     "never fired"))
 
 (defn- schedule-next
-  "When a scheduled trigger fires next, or why it will not."
+  "When a scheduled trigger is next due, and what would keep that instant from starting
+   anything: the trigger switched off, intake halted, its breaker open or a dry run."
   [{:keys [next enabled? paused? halted? dry-run?]}]
-  (cond
-    (not enabled?) "off"
-    halted?        "halted"
-    paused?        "paused — breaker open"
-    :else          (str (if next (str "next " (until next)) "no next fire")
-                        (when dry-run? " · dry run"))))
+  (str (if next (str "next " (until next)) "no next fire")
+       (cond
+         (not enabled?) " · off"
+         halted?        " · halted"
+         paused?        " · paused — breaker open"
+         dry-run?       " · dry run")))
 
 (defn- schedules-card
   "The schedules card: every scheduled trigger in a line — its next fire and its last fire's
