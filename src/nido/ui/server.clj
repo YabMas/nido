@@ -10,6 +10,7 @@
             [nido.coordinator.view.host :as host-view]
             [nido.coordinator.view.machine :as machine-view]
             [nido.coordinator.view.queues :as queues-view]
+            [nido.coordinator.view.schedules :as schedules-view]
             [nido.coordinator.view.spend :as spend-view]
             [nido.platform.admission :as admission]
             [nido.platform.core :as core]
@@ -529,6 +530,11 @@
           (swap! spend-models assoc subject {:at now :model (or m (:model held)) :reading? false}))))
     (:model held)))
 
+(defn- schedules-model
+  "Every scheduled trigger as the schedules view reads it, nil when it could not be read."
+  []
+  (try (schedules-view/schedules) (catch Throwable _ nil)))
+
 (defn- operations-home-cards []
   ;; Notices are no workstream's question, so they are here rather than in the needs-you list. An
   ;; unreadable record costs its notice, never the page.
@@ -537,7 +543,8 @@
                                {:casualties (try (:casualties (work/shown-revivals)) (catch Throwable _ []))
                                 :refused    (try (work/refused-sessions) (catch Throwable _ nil))}
                                (host-model)
-                               (try (control-release/standing) (catch Throwable _ nil))))
+                               (try (control-release/standing) (catch Throwable _ nil))
+                               (schedules-model)))
 
 (defn- release-fragment-response []
   (sse-response (sse-fragment (views/release-fragment (try (control-release/standing) (catch Throwable _ nil))
@@ -1321,6 +1328,15 @@
 
       ["_fragment" "operations" "spend"]
       (sse-response (sse-fragment (views/spend-fragment (spend-model (spend-subject req)))))
+
+      ;; GET /operations/schedules — every scheduled trigger, its next fire and its last run
+      ["operations" "schedules"]
+      (html-response 200 (views/schedules-page
+                          (let [vs (view-state req)] (rail-ctx req :operations (:scope vs) (needs-screen vs)))
+                          (schedules-model)))
+
+      ["_fragment" "operations" "schedules"]
+      (sse-response (sse-fragment (views/schedules-fragment (schedules-model))))
 
       ;; GET /operations/recovery — session recovery and its activity feed
       ["operations" "recovery"]

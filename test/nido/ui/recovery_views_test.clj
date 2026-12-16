@@ -5,6 +5,10 @@
    [clojure.test :refer [deftest is]]
    [nido.ui.views :as views]))
 
+(def ^:private no-schedules
+  "What the schedules view answers where no project declares a scheduled trigger."
+  {:schedules [] :unavailable {}})
+
 (def ^:private empty-overview
   {:counts {:owed 0 :recovering 0 :needs-you 0 :waiting 0 :restored 0} :causes []
    :feed {:from nil :events [] :next nil}})
@@ -49,6 +53,6 @@
     (is (str/includes? html "href=\"/operations/recovery\"") "and there is a way back to the newest")))
 
 (deftest a-recovery-card-says-when-it-could-not-read
-  (let [cards (str (views/operations-home-fragment (views/operations-home-cards nil [] nil {:cores 4 :load nil :memory nil :disk nil :coordinator nil :kinds nil :need nil} nil)))]
+  (let [cards (str (views/operations-home-fragment (views/operations-home-cards nil [] nil {:cores 4 :load nil :memory nil :disk nil :coordinator nil :kinds nil :need nil} nil no-schedules)))]
     (is (str/includes? cards "could not be read")
         "zero would read as nothing needing anyone")))

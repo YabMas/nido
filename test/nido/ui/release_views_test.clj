@@ -3,10 +3,14 @@
             [clojure.test :refer [deftest is testing]]
             [nido.ui.views :as views]))
 
+(def ^:private no-schedules
+  "What the schedules view answers where no project declares a scheduled trigger."
+  {:schedules [] :unavailable {}})
+
 (def ^:private host {:cores 4 :load nil :memory nil :disk nil :coordinator nil :kinds nil :need nil})
 
 (defn- card [standing]
-  (let [grid (str (views/operations-home-fragment (views/operations-home-cards nil [] {} host standing)))]
+  (let [grid (str (views/operations-home-fragment (views/operations-home-cards nil [] {} host standing no-schedules)))]
     (second (re-find #"nido release</div><div class=\"ops-card-num[^\"]*\">([^<]*)<" grid))))
 
 (def ^:private read-standing

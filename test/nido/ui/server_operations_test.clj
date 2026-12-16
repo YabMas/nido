@@ -5,6 +5,7 @@
    [clojure.test :refer [deftest is]]
    [nido.platform.core :as core]
    [nido.coordinator.control :as control]
+   [nido.coordinator.view.schedules :as schedules-view]
    [nido.platform.admission :as admission]
    [nido.platform.host :as host]
    [nido.ui.server :as server]))
@@ -49,6 +50,20 @@
       (let [recovery (page "/operations/recovery")]
         (is (str/includes? recovery "id=\"recovery\""))
         (is (str/includes? recovery "_fragment/operations/recovery"))))))
+
+(deftest the-schedules-page-is-served-over-the-schedules-view
+  (with-root
+    (fn []
+      (with-redefs [schedules-view/schedules
+                    (constantly {:schedules [{:project "nido" :trigger "nightly-suite" :cadence {:at "00:00"}
+                                              :missed :catch-up :enabled? true :next "2099-01-01T00:00:00Z"
+                                              :missed-instants [] :red? false}]
+                                 :unavailable {}})]
+        (doseq [body [(page "/operations/schedules") (page "/_fragment/operations/schedules")]]
+          (is (str/includes? body "id=\"schedules\""))
+          (is (str/includes? body "nido/nightly-suite")))
+        (is (str/includes? (page "/operations") "href=\"/operations/schedules\"")
+            "the home's card links to it")))))
 
 (deftest a-failed-host-read-is-not-retried-inside-the-interval
   (let [readings @#'server/host-readings

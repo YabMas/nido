@@ -5,6 +5,10 @@
    [nido.coordinator.view.host :as host-view]
    [nido.ui.views :as views]))
 
+(def ^:private no-schedules
+  "What the schedules view answers where no project declares a scheduled trigger."
+  {:schedules [] :unavailable {}})
+
 (def ^:private gib (* 1024 1024 1024))
 
 (def ^:private reading
@@ -20,7 +24,7 @@
 (defn- home
   "The Host card alone, out of the home's grid — the other cards carry tones of their own."
   [host]
-  (let [grid (str (views/operations-home-fragment (views/operations-home-cards nil [] {} host nil)))]
+  (let [grid (str (views/operations-home-fragment (views/operations-home-cards nil [] {} host nil no-schedules)))]
     (re-find #"<a class=\"ops-card\" href=\"/operations/machine\">.*?</a>" grid)))
 
 (deftest host-card-shows-the-figures

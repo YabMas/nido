@@ -733,13 +733,15 @@
   "One item of a kind's section: a gate as its needs-you row, an unread chat as the row of the
    workstream its chat is pinned to (the screen's `:chat-rows`, else the workstream named by its
    id). Either opens that workstream's pane beside the list (/?sel=), where the gate is answered
-   or the chat is read in the side panel, and the open one is marked."
+   or the chat is read in the side panel, and the open one is marked — unless the gate names its
+   own :href, as a card no workstream holds does."
   [{:keys [selection chats-unseen chat-rows] :as screen} kind item]
   (let [project (str (:project item))
         ws-id   (str (:ws-id item))
         sel     (str project ":" ws-id)
         open?   (and (= project (str (:project selection))) (= ws-id (str (:ws-id selection))))
-        href    (str "/" (screen-query screen {:sel sel}))]
+        ;; A card that is no workstream's (a red schedule) names the page it is answered on.
+        href    (or (:href item) (str "/" (screen-query screen {:sel sel})))]
     (if (gate-kind? kind)
       (list
        (block/render row/gate-row sel
@@ -2772,7 +2774,44 @@
                 (= :read (:reading standing)) [(:release standing)]
                 :else [(:release standing) (str (name (:part standing)) ": " (:why standing))])}))
 
-(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe [:vector :map]] [:maybe :map] :HostModel [:maybe :ReleaseStanding]] :any]}
+(defn- schedule-outcome
+  "A scheduled trigger's last fire in words: its status, the subject its report named, and when."
+  [{:keys [last]}]
+  (if last
+    (str (name (:status last)) (when (:subject last) (str " at " (:subject last)))
+         (when (:fired-at last) (str " · " (ago (:fired-at last)))))
+    "never fired"))
+
+(defn- schedule-next
+  "When a scheduled trigger fires next, or why it will not."
+  [{:keys [next enabled? paused? halted? dry-run?]}]
+  (cond
+    (not enabled?) "off"
+    halted?        "halted"
+    paused?        "paused — breaker open"
+    :else          (str (if next (str "next " (until next)) "no next fire")
+                        (when dry-run? " · dry run"))))
+
+(defn- schedules-card
+  "The schedules card: every scheduled trigger in a line — its next fire and its last fire's
+   outcome — red ones first. nil `model` is said on the card rather than read as none scheduled."
+  [model]
+  (let [{:keys [schedules unavailable]} model
+        reds (filter :red? schedules)
+        rows (concat reds (remove :red? schedules))]
+    (ops-card
+     {:href     "/operations/schedules"
+      :title    "Schedules"
+      :headline (cond (nil? model)       "could not be read"
+                      (seq reds)         (str (count reds) " red")
+                      :else              (str (count schedules) " scheduled"))
+      :tone     (when (or (nil? model) (seq reds) (seq unavailable)) :you)
+      :lines    (concat
+                 (for [r rows]
+                   (str (:project r) "/" (:trigger r) " · " (schedule-next r) " · last " (schedule-outcome r)))
+                 (for [[p why] unavailable] (str p ": could not be read — " why)))})))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map] [:maybe [:vector :map]] [:maybe :map] :HostModel [:maybe :ReleaseStanding] [:maybe :map]] :any]}
   operations-home-cards
   "The card for each operational concern, read from the same values their own
    pages render — so a card and the page behind it cannot disagree about a count.
@@ -2786,8 +2825,10 @@
 
    `host` is `nido.coordinator.view.host/host-model`'s answer, `{:unreadable :host}` included.
    `release` is the clutch's ReleaseStanding (`nido.coordinator.control.release/standing`), nil
-   when it could not be asked: its card says whether the clutch runs nido's main."
-  [recovery queues {:keys [casualties] :as notices} host release]
+   when it could not be asked: its card says whether the clutch runs nido's main.
+   `schedules` is `nido.coordinator.view.schedules/schedules`'s answer, nil when it could not be
+   read; its card appears only where some project declares a scheduled trigger."
+  [recovery queues {:keys [casualties] :as notices} host release schedules]
   (let [{:keys [needs-you recovering waiting-rec]}
         (let [c (:counts recovery)]
           {:needs-you (:needs-you c) :recovering (:recovering c) :waiting-rec (:waiting c)})]
@@ -2810,6 +2851,9 @@
          (review-queue-card queues)))
      (host-card host)
      (release-card release)
+     ;; Only where something is scheduled, or where that could not be read.
+     (when (or (nil? schedules) (seq (:schedules schedules)) (seq (:unavailable schedules)))
+       (schedules-card schedules))
      (ops-card
       {:href     "/operations/queues"
        :title    "Queues"
@@ -2917,6 +2961,59 @@
    [:div.ops-col (live/site 5 "/_fragment/operations/release")
     (ops-crumb "nido release")
     (h/raw (release-fragment standing last-update))]))
+
+;; ── the Schedules page ───────────────────────────────────────────────────────
+
+(defn- cadence-words
+  "A schedule's cadence as a person reads it."
+  [{:keys [at on every zone]}]
+  (str (cond every (str "every " every)
+             on    (str (str/join ", " (map name on)) " at " at)
+             :else (str "daily at " at))
+       (when zone (str " (" zone ")"))))
+
+(defn ^{:malli/schema [:=> [:cat [:maybe :map]] :string]}
+  schedules-fragment
+  "Every scheduled trigger, one row each: its project and name, its cadence and missed-fire
+   policy, whether it is enabled, paused, halted or a dry run, the next fire, and the last fire's
+   outcome with its subject and when — a red one naming the subjects from its last completed run
+   to the run that failed — or a notice for each project that could not be read. Patched under
+   #schedules by the page's poll."
+  [model]
+  (let [{:keys [schedules unavailable]} model
+        rows (concat (filter :red? schedules) (remove :red? schedules))]
+    (str
+     (h/html
+      [:div {:id "schedules"}
+       (cond
+         (nil? model)     [:p.ops-empty "The schedules could not be read — see the dashboard log."]
+         (empty? rows)    [:p.ops-empty "No project declares a scheduled trigger."]
+         :else
+         [:table
+          [:tr [:th "trigger"] [:th "cadence"] [:th "missed"] [:th "next"] [:th "last"] [:th "red"]]
+          (for [{:keys [project trigger cadence missed red missed-instants] :as r} rows]
+            [:tr
+             [:td.mono (str project "/" trigger)]
+             [:td (cadence-words cadence)]
+             [:td (str (name missed)
+                       (when (seq missed-instants) (str " · " (count missed-instants) " missed")))]
+             [:td (schedule-next r)]
+             [:td (schedule-outcome r)]
+             [:td (when red
+                    (let [{:keys [failed last-green]} red]
+                      (str (or (:subject last-green) "never green") ".." (or (:subject failed) "?"))))]])])
+       (for [[p why] unavailable]
+         [:p.meta (str p ": its runs could not be read — " why)])]))))
+
+(defn ^{:malli/schema [:=> [:cat :map [:maybe :map]] :any]}
+  schedules-page
+  "The Schedules page: schedules-fragment, refreshed by a poll."
+  [ctx model]
+  (shell
+   (assoc ctx :active :operations :title "Schedules")
+   [:div.ops-col (live/site 5 "/_fragment/operations/schedules")
+    (ops-crumb "Schedules")
+    (h/raw (schedules-fragment model))]))
 
 ;; ── the Machine page ─────────────────────────────────────────────────────────
 
