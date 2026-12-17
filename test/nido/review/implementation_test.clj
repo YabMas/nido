@@ -7,7 +7,7 @@
             [clojure.test :refer [deftest is testing]]
             [nido.coordinator.record.activity :as activity]
             [nido.coordinator.record.records :as records]
-            [nido.review.envision]
+            [nido.review.envision :as ev]
             [nido.review.implementation :as impl]))
 
 (defn- claim [id status & {:as more}]
@@ -174,12 +174,12 @@
       (spit (str (fs/path wt "deps.edn")) (pr-str {:paths ["backend" "resources"]}))
       (fs/create-dirs (fs/path wt "backend"))
       (spit (str (fs/path wt "backend" "foo.clj")) "(ns foo)")
-      (let [roots (impl/source-roots wt)]
+      (let [roots (ev/source-roots wt)]
         (is (= "foo" (impl/path-ns roots "backend/foo.clj"))
             "a file under a root deps.edn declares names its namespace from that root")
         (is (= "foo" (impl/file-ns roots "backend/foo.clj")))
         (is (nil? (impl/path-ns roots "src/foo.clj")) "a root the project does not declare is none")
-        (is (= ["backend"] (impl/tip-src wt)) "a declared root holding no Clojure source is not read"))
+        (is (= ["backend"] (ev/tip-src wt)) "a declared root holding no Clojure source is not read"))
       (finally (fs/delete-tree wt)))))
 
 (defn- sh! [dir & args]

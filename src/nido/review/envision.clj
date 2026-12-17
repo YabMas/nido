@@ -304,76 +304,42 @@
   [project worktree]
   (if (design/design-of project worktree) :canvas :facts))
 
-(defn- source-roots
-  "The directories, relative to it, the code of the tree at `dir` may live in: the conventional ones,
-   and every path its `deps.edn` declares, its aliases' included."
-  [dir]
-  (let [f    (fs/path dir "deps.edn")
-        deps (when (fs/regular-file? f) (try (edn/read-string (slurp (fs/file f))) (catch Exception _ nil)))
-        all  (mapcat #(concat (:paths %) (:extra-paths %))
-                     (cons deps (filter map? (vals (:aliases deps)))))]
-    (vec (distinct (concat ["src" "src/main" "src/clj" "dev"]
-                           (design/source-dirs dir)
-                           (for [p all :when (string? p)
-                                 :let [p (str/replace p #"^(\./)+|/+$" "")]
-                                 :when (not (or (str/blank? p) (= "." p) (str/starts-with? p "/") (str/includes? p "..")))]
-                             p))))))
+(def ^:private default-roots
+  "Where a project with no `deps.edn` `:paths` keeps its namespaces."
+  ["src/main" "src/clj" "src" "dev"])
 
-(defn- ns->path
-  "The source file `ns-name` lives in, relative to the tree `{:holds? :roots}`, or nil when the tree
-   holds none."
-  [{:keys [holds? roots]} ns-name]
-  (let [rel (str (-> ns-name (str/replace "-" "_") (str/replace "." "/")))]
-    (some (fn [root]
-            (some (fn [ext] (let [p (str root "/" rel ext)] (when (holds? p) p)))
-                  [".clj" ".cljc" ".cljs"]))
-          roots)))
-
-(defn- code-namespaces
-  "Every namespace `x`, a design or a part of one, may name code in: that of each string in it
-   outside its prose (`:doc`, `:because`), wherever it stands — an element's code, a claim's owner or
-   what it reads, a role's players, a selection, a premise. A string that names a design node and no
-   code is among them: no source file answers to it, so it selects none (`ns->path`)."
-  [x]
-  (cond
-    (map? x)    (mapcat code-namespaces (concat (keys x) (vals (dissoc x :doc :because))))
-    (coll? x)   (mapcat code-namespaces x)
-    (string? x) (when-not (str/starts-with? x "design:") [(first (str/split x #"/"))])
-    :else       nil))
-
-(defn ^{:malli/schema [:=> [:cat [:map [:holds? ifn?] [:roots [:vector :string]]] [:enum :canvas :facts] [:maybe :map] [:sequential [:maybe :map]]] [:vector :string]]}
-  code-paths
-  "The code a reading extracts, relative to `tree` — which paths it `:holds?`, and the `:roots` its
-   code lives under (`held-by`, `held-at`): in a canvas project the whole source root,
-   which its correspondence reads whole; in a project nido holds the design for, the files of the
-   change's scope, of every namespace its own links and arguments name, and of every namespace any
-   of the designs `stores` names (`code-namespaces`), so a large codebase is read only where the
-   design and the change reach."
-  [tree home design stores]
-  (if (= :canvas home)
-    (vec (filter (:holds? tree) ["src"]))
-    (let [nss (into (set (map str (:scope design)))
-                    (code-namespaces [(select-keys design [:serves :establishes :argue]) stores]))]
-      (vec (sort (distinct (keep #(when (seq %) (ns->path tree %)) nss)))))))
-
-(defn- held-by
-  "The working copy at `worktree`, as `code-paths` reads a tree."
+(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :string]]}
+  source-roots
+  "Where `worktree`'s Clojure namespaces live, relative to it: the `:paths` its `deps.edn`
+   declares, else `default-roots` (also when `worktree` is nil). Deepest first, so a file under a
+   nested root names its namespace from the nearest one."
   [worktree]
-  {:holds? #(fs/exists? (fs/path worktree %)) :roots (source-roots worktree)})
+  (let [declared (when worktree
+                   (let [f (fs/path worktree "deps.edn")]
+                     (when (fs/regular-file? f)
+                       (try (seq (filter string? (:paths (edn/read-string (slurp (fs/file f))))))
+                            (catch Exception _ nil)))))]
+    (->> (or declared default-roots)
+         (map #(str/replace % #"/+$" ""))
+         (remove #(contains? #{"" "."} %))
+         distinct
+         (sort-by (comp - count))
+         vec)))
 
-(defn- held-at
-  "Commit `rev` of `worktree`, as `code-paths` reads a tree: its paths are the files it holds and the
-   directories it holds files under, its roots those its own deps.edn declares. Throws when jj cannot
-   list the commit."
-  [worktree rev]
-  (let [{:keys [exit out err]} (jj/jj! worktree "file" "list" "-r" rev "-T" "path ++ \"\\n\"")]
-    (when-not (zero? (long exit))
-      (throw (ex-info (str "jj file list -r " rev ": " err) {:dir worktree})))
-    (let [files (set (str/split-lines (str out)))
-          dir   (or (jj/materialize-files! worktree rev [] ["deps.edn"])
-                    (throw (ex-info (str "the deps.edn of " rev " could not be read") {:dir worktree})))]
-      {:holds? #(or (contains? files %) (boolean (some (fn [f] (str/starts-with? f (str % "/"))) files)))
-       :roots  (try (source-roots dir) (finally (fs/delete-tree dir)))})))
+(defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
+  tip-src
+  "The code every reading of `worktree` extracts — the `--src` it names: every source root the
+   worktree holds (`source-roots`) that holds Clojure source, the whole code. The one choice: the
+   Design stage, a drain's census and the implementation review all read it, so a function's
+   fingerprint — its own text and the calls it makes — is the same in each, and a verdict one
+   records stands in the others on code that did not change. A canvas project and a project nido
+   holds the design for read it alike: a design held as facts names its code, but a call path,
+   and a role describing its players, reach past whatever it names."
+  [worktree]
+  (let [roots (filterv #(and (fs/directory? (fs/path worktree %))
+                             (seq (fs/glob (fs/path worktree %) "**.{clj,cljc,cljs}")))
+                       (source-roots worktree))]
+    (vec (remove (fn [r] (some #(and (not= % r) (str/starts-with? r (str % "/"))) roots)) roots))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :map]] :map]}
   design-delta
@@ -573,34 +539,20 @@
   [project ws-id home design]
   (when (= :facts home) (rf/overlay (rf/read-design project) (design-delta project ws-id design))))
 
-(defn- designs-read
-  "The designs whose code both readings of a change cover, where nido holds the design: main's, and
-   `store`, the one the workstream reads. The change may have moved an element to other code, and a
-   claim may still name the code main's design had it at; with only `store`'s code read, main would
-   seem never to have answered that name. Empty in a project whose `home` is its canvas."
-  [project home store]
-  (if (= :facts home) [(rf/read-design project) store] []))
-
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:maybe :map]] :map]}
   design-base!
-  "Main's design for the workstream's change at `worktree`: `read-base!` over the files the
-   workstream's own reading reads (`code-paths`), as main had them, and the files main held for the
-   same namespaces that the change deleted or moved — what its claims say there, the
-   digests of the scope's functions and which of them it accounted for. A node's digest counts its
-   outgoing relations, so over fewer files a function calling into one left out would read as
-   altered, and a name the design holds for it as unanswered, though the change moved neither; and
-   a name whose code the change deleted would read as one main never answered. A
-   reading whose `:status` is not `:read`, with its `:error`, when it could not be read — the
-   worktree is no jj workspace, or fukan did not answer."
+  "Main's design for the workstream's change at `worktree`: `read-base!` over the base's whole code
+   (`tip-src`, as the tip is read — a function's digest holds the calls it makes, so a base read
+   over less would give unchanged code another digest and every function a change's) — what its
+   claims say there, the digests of the scope's functions and which of them it accounted for. A reading whose `:status` is not
+   `:read`, with its `:error`, when it could not be read — the worktree is no jj workspace, or fukan
+   did not answer."
   [project ws-id worktree design]
   (try
-    (let [h     (home project worktree)
-          base  (base-of worktree)
-          reads (designs-read project h (design-store project ws-id h design))
-          paths #(code-paths % h design reads)]
-      (read-base! project worktree base
-                  (vec (sort (distinct (concat (paths (held-by worktree)) (paths (held-at worktree base))))))
-                  (mapv str (:scope design))
+    (let [scope (mapv str (:scope design))]
+      (read-base! project worktree (base-of worktree)
+                  (tip-src worktree)
+                  scope
                   (str ws-id ".design-base")))
     (catch Exception e {:status :undecidable :error (or (ex-message e) (str e))})))
 
@@ -634,8 +586,7 @@
          reading (assoc (with-unruled
                          (without-probes
                           (design/liveness project worktree {:ledger ledger :facts facts
-                                                             :src (code-paths (held-by worktree) h design
-                                                                              (designs-read project h store))}))
+                                                             :src (tip-src worktree)}))
                          (concat (rf/read-records project ws-id) (rf/read-project-records project)))
                         :home h)
          base    (if (nil? base) (when (= :read (:status reading)) (design-base! project ws-id worktree design)) base)

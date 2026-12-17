@@ -553,16 +553,17 @@
     (is (= ["database-connection"] (#'ev/census-holders (assoc reading :home :canvas) holders))
         "a canvas names its holders as written")))
 
-(deftest the-code-read-is-every-namespace-the-designs-name-wherever-they-name-it
-  (let [tree  #{"src/s/scope.clj" "src/s/element.clj" "src/s/owner.clj" "src/s/reads.clj" "src/s/plays.clj"
-                "src/s/generic.clj" "src/s/select.clj" "src/s/derive.clj" "src/s/serves.clj"
-                "src/s/premise.clj" "src/s/prose.clj" "src/s/unnamed.clj"}
-        store {:elements {"e" {:doc "s.prose/f" :code "s.element"}}
-               :claims   {"c" {:doc "Holds." :owner "s.owner/f" :reads ["e" "s.reads/f"]}}
-               :roles    {"r" {:doc "Players." :plays ["s.plays/f"] :derive '[[?p :entity/id "s.derive"]]}}
-               :generics {"g" {:doc "Each." :owner "s.generic/f" :select '[[?x :entity/id "s.select/f"]]}}}
-        design {:scope ["s.scope"] :serves {"s.serves/f" [1]}
-                :argue [{:element "e" :part 1 :premises ["s.premise/f"] :because "s.prose/f"}]}]
-    (is (= (vec (sort (disj tree "src/s/prose.clj" "src/s/unnamed.clj")))
-           (ev/code-paths {:holds? tree :roots ["src"]} :facts design [store nil]))
-        "never one only prose mentions")))
+(deftest every-reading-of-a-tree-reads-the-same-code
+  ;; the Design stage, a drain's census and the implementation review read one choice of code
+  ;; (`ev/tip-src`), so a function's fingerprint — its calls among it — is the same in each
+  (let [wt (str (fs/create-temp-dir {:prefix "nido-tip-src"}))]
+    (try
+      (doseq [f ["src/main/app/store.clj" "src/main/app/cmd/a.clj" "src/test/app/store_test.clj"]]
+        (fs/create-dirs (fs/parent (fs/path wt f)))
+        (spit (str (fs/path wt f)) "(ns x)"))
+      (spit (str (fs/path wt "deps.edn")) (pr-str {:paths ["src/main" "resources"]}))
+      (is (= ["src/main"] (ev/tip-src wt))
+          "the source roots deps.edn declares that hold Clojure: never the tests beside them")
+      (fs/delete-if-exists (fs/path wt "deps.edn"))
+      (is (= ["src"] (ev/tip-src wt)) "with no deps.edn, the conventional roots, read from the outermost held")
+      (finally (fs/delete-tree wt)))))

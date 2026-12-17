@@ -205,6 +205,14 @@ violation itself, and every fix would unbind its player — the reading flags th
 `:unbound`, and a drain cannot exit while one stands. A role never grows "as the
 drain reaches it": batches are the schedule.
 
+**Every reading reads the whole source.** A held design names its code, but the
+Design stage, a drain's census and the implementation review all extract the
+project's source roots whole (`ev/tip-src`): a function's fingerprint holds the
+calls it makes, so a reading of less would fingerprint the same unchanged code
+differently and no verdict would carry between them — and a role's `:derive` finds
+players wherever a call path starts. Naming an element's `:code` says what realizes
+it, not what is read.
+
 ```bash
 cat > /tmp/design.edn <<'EDN'
 …

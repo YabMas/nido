@@ -370,7 +370,9 @@
 (deftest a-name-only-a-claim-gives-the-code-of-is-read-at-both-ends
   ;; no element of main's design has sim.store as its code: a claim alone names a function there,
   ;; outside the change's scope
-  (doseq [[root deps] [["src" nil] ["lib" "{:paths [\"lib\"]}"] ["tools" "{:paths [\"src\"] :aliases {:dev {:extra-paths [\"tools\"]}}}"]]
+  ;; every reading reads the roots deps.edn :paths declares (`ev/tip-src`): a root only an alias
+  ;; adds — brian's src/test, src/dev — is read at neither end
+  (doseq [[root deps] [["src" nil] ["lib" "{:paths [\"lib\"]}"]]
           gone? [true false]]
     (testing (str "under " root (if gone? ", the code deleted" ", the code kept"))
       (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
@@ -400,3 +402,35 @@
                 (is (= [] (:main-unresolved rd)) "main answered it")
                 (is (= (if gone? #{"sim.store/put!"} #{}) owed) (pr-str (:flags rd))))))
           (finally (fs/delete-tree home) (fs/delete-tree wt)))))))
+
+(deftest a-verdict-the-review-records-stands-in-the-design-reading-on-unchanged-code
+  ;; the held design names only sim.board, whose render calls into sim.store, which it does not
+  ;; name. A function's fingerprint holds the calls it makes, so a reading of only the named code
+  ;; and the review's reading of the whole disagreed on it, and a verdict one recorded never stood
+  ;; in the other. Both read the same code now (`ev/tip-src`).
+  (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+        wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "store.clj"))
+            "(ns sim.store \"The store.\")\n(defn fetch \"Every run.\" [] [{:id 1}])\n")
+      (spit (str (fs/path wt "src" "sim" "board.clj"))
+            (str "(ns sim.board \"The board.\" (:require [sim.store]))\n"
+                 "(defn render \"Every run, labelled.\" [] (map :id (sim.store/fetch)))\n"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (let [design-reading (ev/read! "p" "ws-1" wt intent design false)
+                ;; the implementation review's tip: the whole code, over an empty ledger
+                ledger         (str (fs/create-temp-file {:prefix "nido-review-ledger-" :suffix ".edn"}))
+                review-reading (design/liveness "p" wt {:ledger [ledger] :src (ev/tip-src wt)
+                                                         :facts {"design" [(rf/write-project-facts! "p" "review.design"
+                                                                                                   (ev/design-facts (:design design)))]}})]
+            (is (= :read (:status design-reading)) (pr-str (:error design-reading)))
+            (is (= :read (:status review-reading)) (pr-str (:error review-reading)))
+            (is (some? (get-in design-reading [:digests "sim.board/render"])))
+            (is (= (get-in review-reading [:digests "sim.board/render"])
+                   (get-in design-reading [:digests "sim.board/render"]))
+                "the review and the design reading fingerprint unchanged code alike, so a verdict
+                 traced at one is valid in the other"))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))

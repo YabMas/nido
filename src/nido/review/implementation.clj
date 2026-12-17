@@ -72,35 +72,13 @@
                                                          (jj-out worktree "diff" "--name-only"
                                                                  "--from" base "--to" "@"))))))}))
 
-(def ^:private default-roots
-  "Where a project with no `deps.edn` `:paths` keeps its namespaces."
-  ["src/main" "src/clj" "src" "dev"])
-
-(defn ^{:malli/schema [:=> [:cat [:maybe :string]] [:vector :string]]}
-  source-roots
-  "Where `worktree`'s Clojure namespaces live, relative to it: the `:paths` its `deps.edn`
-   declares, else `default-roots` (also when `worktree` is nil). Deepest first, so a file under a
-   nested root names its namespace from the nearest one."
-  [worktree]
-  (let [declared (when worktree
-                   (let [f (fs/path worktree "deps.edn")]
-                     (when (fs/regular-file? f)
-                       (try (seq (filter string? (:paths (edn/read-string (slurp (fs/file f))))))
-                            (catch Exception _ nil)))))]
-    (->> (or declared default-roots)
-         (map #(str/replace % #"/+$" ""))
-         (remove #(contains? #{"" "."} %))
-         distinct
-         (sort-by (comp - count))
-         vec)))
-
 (defn ^{:malli/schema [:function [:=> [:cat :string] [:maybe :string]]
                        [:=> [:cat [:sequential :string] :string] [:maybe :string]]]}
   path-ns
   "The namespace a Clojure source file at `path` (relative to its worktree) declares by its place
    under one of `roots` (the worktree's `source-roots`; `default-roots` when not given), or nil
    when it is not one."
-  ([path] (path-ns (source-roots nil) path))
+  ([path] (path-ns (ev/source-roots nil) path))
   ([roots path]
    (when-let [[_ rel] (some (fn [root]
                               (re-matches (re-pattern (str "\\Q" root "/\\E(.+)\\.clj[cs]?")) path))
@@ -113,7 +91,7 @@
   "The namespace a Clojure file at `path` (relative to its worktree) declares by its place — under
    one of `roots` (`path-ns`), or, for a file outside every one (a spec dir's, which is on the
    classpath from the worktree itself), from its whole path — or nil when it is no Clojure file."
-  ([path] (file-ns (source-roots nil) path))
+  ([path] (file-ns (ev/source-roots nil) path))
   ([roots path]
    (or (path-ns roots path)
        (when-let [[_ rel] (re-matches #"(.+)\.clj[cs]?" path)]
@@ -122,21 +100,11 @@
 (defn- code-nss
   "Every namespace the source files under `roots` of `worktree` declare by their place."
   [worktree roots]
-  (let [all (source-roots worktree)]
+  (let [all (ev/source-roots worktree)]
     (into #{} (comp (mapcat #(when (fs/directory? (fs/path worktree %))
                                (fs/glob (fs/path worktree %) "**.{clj,cljc,cljs}")))
                     (keep #(path-ns all (str (fs/relativize worktree %)))))
           roots)))
-
-(defn ^{:malli/schema [:=> [:cat :string] [:vector :string]]}
-  tip-src
-  "The `--src` a reading of the tip names: every source root `worktree` holds (`source-roots`)
-   that holds Clojure source, the whole code."
-  [worktree]
-  (let [roots (filterv #(and (fs/directory? (fs/path worktree %))
-                             (seq (fs/glob (fs/path worktree %) "**.{clj,cljc,cljs}")))
-                       (source-roots worktree))]
-    (vec (remove (fn [r] (some #(and (not= % r) (str/starts-with? r (str % "/"))) roots)) roots))))
 
 ;; ── the readings ─────────────────────────────────────────────────────────────
 
@@ -222,7 +190,7 @@
    ledger, since only its digests are read). A node's digest counts its outgoing relations, so two
    readings over different code would disagree about code neither changed; over the same files
    they disagree only where the change moved something. The `agenda` (`agenda`) is read off the
-   two. The tip is then read again over the WHOLE code (`tip-src`), with the change's goal wanting
+   two. The tip is then read again over the WHOLE code (`ev/tip-src`), with the change's goal wanting
    what is at stake — and the claims `:raised` names besides — over the project's fabric ledger
    and, given `:ws-id`, the workstream's: that reading's statuses are the ones routed, with the
    claims whose truth stands on a judgement not traced at the judge's rule marked
@@ -239,8 +207,8 @@
         ;; from its parent's unlanded work — never its own alone, or an inherited claim whose code
         ;; the change moves would fall off the agenda and the landing
         tip-st (when held (rf/overlay held (if ws-id (ev/design-delta project ws-id design) (:design design))))
-        src    (tip-src worktree)
-        roots  (source-roots worktree)
+        src    (ev/tip-src worktree)
+        roots  (ev/source-roots worktree)
         ;; the change's files the base reads: those the tip holds, and those the change deleted —
         ;; a function it removed is a member the base has and the tip has not, which moved
         bsrc   (vec (distinct (concat (design/reading-src worktree {:changed (:files chg) :scope []
@@ -695,7 +663,7 @@
               read!  #(design/liveness project dir
                                        {:ledger (cond-> (conj (rf/project-ledger-files project) none)
                                                   ws-id (conj (rf/touch-ledger! project ws-id)))
-                                        :src    (tip-src dir)
+                                        :src    (ev/tip-src dir)
                                         :facts  (write-facts! project (str (subs (goal-id worktree) 7) ".at-base")
                                                               (ev/with-standing project home
                                                                                 (merge (when held {"design" (ev/design-facts held)})
