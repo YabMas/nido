@@ -671,6 +671,41 @@
     (is (not (cand? [{:kind :scratch}])) "a workstream never activated is no candidate")
     (is (cand? [{:kind :scratch} {:kind :activated}]))))
 
+(deftest dropping-a-workstream-cancels-a-job-still-waiting-to-start
+  (let [waiting [{:command :open-unit :unit "u" :project "brian" :goal "g"}
+                 {:command :record-provision-outcome :unit "u" :attempt "up" :want :up :outcome :done :cwd "/w"}
+                 {:command :start-job :job "t" :unit "u" :spec {:executor :fake :instructions "i"} :now 100}]]
+    (testing "a job never admitted has done nothing to lose: it is cancelled and the workstream closes"
+      (with-ws
+        (fn [c ws-id]
+          (fake-core/seed! c :brian ws-id (conj waiting {:command :starve-job :job "t" :now 110}))
+          (is (= {:decision :dropped} (work/core-resolve! :brian ws-id :drop nil)))
+          (let [s (core-state c ws-id)]
+            (is (:closed? s))
+            (is (= :cancelled (get-in s [:jobs "t" :status])))))))
+    (testing "a job that began is left running, and the refusal says why"
+      (with-ws
+        (fn [c ws-id]
+          (fake-core/seed! c :brian ws-id (conj waiting {:command :admit-job :job "t" :now 110}))
+          (is (= {:decision :core-refused :because "unit-has-active-job"} (work/core-resolve! :brian ws-id :drop nil)))
+          (let [s (core-state c ws-id)]
+            (is (not (:closed? s)))
+            (is (= :running (get-in s [:jobs "t" :status])))))))
+    (testing "so is one that began after the drop read it and before it was cancelled"
+      (with-ws
+        (fn [c ws-id]
+          (fake-core/seed! c :brian ws-id (conj waiting {:command :starve-job :job "t" :now 110}))
+          (let [act!  wcore/act!
+                raced (fn [p w command & [opts]]
+                        (when (= :hold-unit (:command command))
+                          (act! p w {:command :admit-job :job "t" :now 120} {}))
+                        (act! p w command (or opts {})))]
+            (is (= {:decision :core-refused :because "unit-has-active-job"}
+                   (with-redefs [wcore/act! raced] (work/core-resolve! :brian ws-id :drop nil)))))
+          (let [s (core-state c ws-id)]
+            (is (not (:closed? s)))
+            (is (= :running (get-in s [:jobs "t" :status])))))))))
+
 (deftest retry-hands-back-the-failed-start-the-card-describes
   (with-ws
     (fn [c ws-id]

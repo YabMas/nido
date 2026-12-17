@@ -274,23 +274,21 @@
       (:review measured)  (assoc :review (:review measured)))))
 
 (def ^:private exclusives
-  "The catalogue's exclusive resources, by family: clutch-scope, capacity one, and who holds the
-   one unit once granted [exclusive-not-capacity]. A family names one resource, or one per scope
-   as `<family>/<scope>` — a recovery per cause."
-  {"improvement-sweep" :workstream
-   "recovery"          :job
-   "merge-lane"        :job})
+  "The catalogue's exclusive resources, by family: clutch-scope, capacity one, the one unit held by
+   the Job it was granted to [exclusive-not-capacity]. A family names one resource, or one per scope
+   as `<family>/<scope>` — a recovery per cause. Nothing opened now requests improvement-sweep: it
+   is named by the limits of units opened while a nido defect's repair took it."
+  #{"improvement-sweep" "recovery" "merge-lane"})
 
 (defn ^{:malli/schema [:=> [:cat :any] [:maybe :Resource]]}
   exclusive
   "The Resource `resource` names when it is one of the catalogue's exclusives — {:name :scope
-   :clutch :capacity 1 :held-by}, held by the Job (released when it is Held or terminal) or by the
-   workstream its Job serves (released only when that closes, or, for a UnitOfWork with no
-   workstream, when that is over) — else nil, a resource whose capacity is declared elsewhere."
+   :clutch :capacity 1 :held-by :job}, released when the Job holding it is Held or terminal — else
+   nil, a resource whose capacity is declared elsewhere."
   [resource]
   (when (string? resource)
-    (when-let [held-by (get exclusives (first (str/split resource #"/" 2)))]
-      {:name resource :scope :clutch :capacity 1 :held-by held-by})))
+    (when (exclusives (first (str/split resource #"/" 2)))
+      {:name resource :scope :clutch :capacity 1 :held-by :job})))
 
 (def ^:private min-measured 5)
 

@@ -3104,17 +3104,11 @@
       (is (str/starts-with? (get paths "status") (str home "/")))
       (is (str/starts-with? (get paths "artifacts") (str home "/"))))))
 
-(deftest every-repair-of-a-phoned-home-defect-requests-the-slot
-  ;; [exclusive-not-capacity]: a nido defect's repair takes the improvement-sweep exclusive by what
-  ;; it runs, whatever its trigger declares; nothing else takes it unasked.
+(deftest a-repair-of-a-phoned-home-defect-requests-no-exclusive
+  ;; [exclusive-not-capacity]: repairs run side by side; their landings take the merge lane.
   (let [limits #'nido.coordinator.work/trigger-limits]
-    (is (= ["improvement-sweep"]
-           (:exclusive (limits :nido {:name :phonehome-defect :source {:type :phonehome} :skill :fix-nido-defect} {})))
-        "a phoned-home defect's repair, declared without the slot, takes it by what it runs")
-    (is (= ["improvement-sweep"]
-           (:exclusive (limits :nido {:name :x :source {:type :phonehome} :skill :fix-nido-defect
-                                      :exclusive ["improvement-sweep"]} {})))
-        "named once")
-    (is (nil? (:exclusive (limits :nido {:name :improvement-claim :source {:type :improvement-sweep}} {})))
-        "a trigger still declared on the retired sweep's source takes nothing by its source")
-    (is (nil? (:exclusive (limits :nido {:name :y :source {:type :notion-view} :skill :triage-bug} {}))))))
+    (is (nil? (:exclusive (limits :nido {:name :phonehome-defect :source {:type :phonehome} :skill :fix-nido-defect} {}))))
+    (is (= ["recovery/jvm"]
+           (:exclusive (limits :nido {:name :r :source {:type :session-failure} :skill :recover-session
+                                      :exclusive ["recovery/{{event/cause}}"]} {:cause "jvm"})))
+        "a trigger that declares one takes it")))

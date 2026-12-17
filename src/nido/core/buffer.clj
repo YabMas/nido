@@ -177,10 +177,8 @@
 ;; for its fires' units, a drain's cap for its slices' — and what is held of it is the Jobs
 ;; holding it, a Job holding its Requests while it is admitted and running, never while Held.
 ;; The catalogue's exclusives (`job/exclusive`) have a capacity of one each and are counted here
-;; too: one the Job holds is held as any other Request; one the workstream holds is held from the
-;; admission of the first Job of the stream requesting it until that stream closes — a UnitOfWork
-;; with no workstream until it is over — Held or not, and a later Job of that stream is admitted on
-;; it [exclusive-not-capacity]. A Job is admitted on all of its Requests at once or on none
+;; too, held as any other Request: by a Job while it is admitted and running, never by a stream
+;; between its Jobs [exclusive-not-capacity]. A Job is admitted on all of its Requests at once or on none
 ;; [whole-request-admission].
 ;; Waiting Jobs are considered oldest-opened first, so a trigger's waiting fires are admitted in
 ;; the order they arrived as units of its resource free, none fired again. A Job that requests
@@ -193,30 +191,6 @@
   (if (job/exclusive resource)
     1
     (get-in state [:units (:unit t) :limits :capacity])))
-
-(defn- stream-held?
-  "Whether `resource` is an exclusive the stream itself holds once granted."
-  [resource]
-  (= :workstream (:held-by (job/exclusive resource))))
-
-(defn- stream-over?
-  "Whether the stream `state` folds has ended: a workstream closed or discarded, a UnitOfWork with
-   no unit open."
-  [state]
-  (boolean (or (:closed? state) (:discarded? state)
-               (and (:unit-of-work state) (not-any? #(= :open (:status %)) (vals (:units state)))))))
-
-(defn- stream-holds
-  "The exclusives held by the stream `state` folds (`stream-held?`): each one a Job of it requests
-   once such a Job was admitted, until the stream is over."
-  [state]
-  (if (stream-over? state)
-    #{}
-    (set (for [t (vals (:jobs state))
-               :when (seq (get-in t [:machine :admissions]))
-               r (get-in t [:machine :requests])
-               :when (stream-held? (:resource r))]
-           (:resource r)))))
 
 (defn- unit-resource
   "The clutch-scope resource unit `u` of `state` declares in its limits — a trigger's in-flight
@@ -252,23 +226,20 @@
 
 (defn- held-of
   "{resource amount} held across `states` ({ws {:state}}): one unit of its resource for every
-   unit that holds one (`unit-holds?`), one of each exclusive a stream holds (`stream-holds`),
-   and every other Request of an admitted, running Job."
+   unit that holds one (`unit-holds?`), and every other Request of an admitted, running Job."
   [states]
   (let [by-job (for [{:keys [state]} (vals states) t (vals (:jobs state))
                      :when (= :running (get-in t [:machine :state]))
                      :let [own (unit-resource state (:unit t))]
                      r (get-in t [:machine :requests])
-                     :when (and (not= own (:resource r)) (not (stream-held? (:resource r))))]
+                     :when (not= own (:resource r))]
                  r)
         by-unit (for [{:keys [state]} (vals states) u (keys (:units state))
                       :let [res (unit-resource state u)]
                       :when (and res (unit-holds? state u))]
-                  {:resource res :amount 1})
-        by-stream (for [{:keys [state]} (vals states) res (stream-holds state)]
-                    {:resource res :amount 1})]
+                  {:resource res :amount 1})]
     (reduce (fn [a {:keys [resource amount]}] (update a resource (fnil + 0) amount))
-            {} (concat by-job by-unit by-stream))))
+            {} (concat by-job by-unit))))
 
 (defn- checked
   "`envelope` when the domain admits its command against `state` at `now`, else nil — a rule never
@@ -287,8 +258,8 @@
 (defn- machine-start
   "What Job `t` of stream `state` asks of the machine's gate as one start, deciding its memory and
    its CPU at once [whole-request-admission]: {:kind :type :class}, :class the admission class its
-   committed state stamps it with (`d/admission-class`), :arrival its opening — the arrival the gate
-   orders it by, as `dispatch-order` does [order-is-class-then-arrival] — with :cpu — the centicores it requests —
+   committed state stamps it with (`d/admission-class`), :arrival its place in line
+   (`d/arrival`) — the arrival the gate orders it by, as `dispatch-order` does [order-is-class-then-arrival] — with :cpu — the centicores it requests —
    and :declared? where its opener declared them, so the machine port takes them as they are rather
    than raising them to what its JobType measured. Nil for a Job with no machine-scope Request."
   [state t]
@@ -297,7 +268,7 @@
         cpu (some #(when (= "cpu" (:resource %)) %) rs)]
     (when (seq rs)
       (cond-> {:kind (:kind mem :agent-run) :type (d/job-type t) :class (d/admission-class state t)}
-        (int? (get-in t [:machine :opened-at])) (assoc :arrival (get-in t [:machine :opened-at]))
+        (int? (d/arrival t))     (assoc :arrival (d/arrival t))
         (pos-int? (:amount cpu)) (assoc :cpu (:amount cpu))
         (:declared? cpu)         (assoc :declared? true)))))
 
@@ -375,7 +346,7 @@
              (let [state (:state (states ws))]
                [(if (parent-lease-key states ws t) 0 1)
                 (get admission-rank (d/admission-class state t) (count admission-rank))
-                (get-in t [:machine :opened-at])
+                (d/arrival t)
                 ;; between Jobs opened together, by the lease key the gate breaks the tie by
                 (lease-key ws (update-in t [:machine :admissions] conj {}))]))
            (for [[ws {:keys [state]}] states
@@ -405,7 +376,7 @@
 
    A Job that `ended?` (fn [ws job]) says has ended since `states` was read is passed over: no lease
    is taken for it and no command issued. What it requests is counted all the same, since it may
-   have been admitted first and its unit or stream hold that still; the next pass, over the state
+   have been admitted first and its unit hold that still; the next pass, over the state
    it ended in, counts what is really held."
   [states now hold! & [ended?]]
   (let [waiting (remove (fn [[ws t]]
@@ -422,10 +393,8 @@
                parent (parent-lease-key states ws t)
                ;; Behind a Job ahead of it the gate refused CPU to, a Job not nested asks nothing of it.
                behind? (and cpu-refused? (:cpu start) (nil? parent))
-               ;; A unit already holding its resource, or a stream an exclusive, takes no second
-               ;; unit of it for its next Job.
-               kept  (cond-> (stream-holds state)
-                       (unit-holds? state (:unit t)) (conj (unit-resource state (:unit t))))
+               ;; A unit already holding its resource takes no second unit of it for its next Job.
+               kept  (when (unit-holds? state (:unit t)) #{(unit-resource state (:unit t))})
                reqs  (vec (remove #(or (machine-scope? %) (contains? kept (:resource %))) all))
                free  (into {} (for [{:keys [resource]} reqs
                                     :let [cap (capacity state t resource)]
@@ -502,10 +471,9 @@
    its JobType measured.
 
    :holders are what `held-of` counts: a running Job's Requests (:by :job, :since its admission),
-   a unit holding its limits' resource (:by :unit, through its latest Job), a stream holding an
-   exclusive until it is over (:by :stream). :waiting are the Pending and Starved Jobs in the order
+   a unit holding its limits' resource (:by :unit, through its latest Job). :waiting are the Pending and Starved Jobs in the order
    the dispatcher considers them (`dispatch-order`: nested first, then by admission class, then
-   oldest-opened first) — each under every resource it still needs (one its unit or stream already
+   oldest-opened first) — each under every resource it still needs (one its unit already
    holds is not), with its :position in that one order across the catalogue, its admission :class,
    its :since (opened at), and :backing-off? for a conductor Job waiting out a refusal, which the
    dispatcher skips until its retry time."
@@ -519,7 +487,7 @@
                      :when (= :running (get-in t [:machine :state]))
                      :let [own (unit-resource state (:unit t))]
                      r (get-in t [:machine :requests])
-                     :when (and (not= own (:resource r)) (not (stream-held? (:resource r))))]
+                     :when (not= own (:resource r))]
                  [(:resource r) :holders
                   (cond-> (assoc (queue-job ws t) :by :job
                                  :since (:from (peek (get-in t [:machine :admissions]))))
@@ -529,15 +497,11 @@
                      :let [res (unit-resource state u)]
                      :when (and res (unit-holds? state u))
                      :let [t (last (sort-by :started (filter #(= u (:unit %)) (vals (:jobs state)))))]]
-                 [res :holders (assoc (queue-job ws t) :by :unit)])
-               (for [[ws {:keys [state]}] states
-                     res (stream-holds state)]
-                 [res :holders {:ws ws :by :stream}]))
+                 [res :holders (assoc (queue-job ws t) :by :unit)]))
         order (dispatch-order states)
         waits (for [[i [ws t]] (map-indexed vector order)
                     :let [state (:state (states ws))
-                          kept  (cond-> (stream-holds state)
-                                  (unit-holds? state (:unit t)) (conj (unit-resource state (:unit t))))]
+                          kept  (when (unit-holds? state (:unit t)) #{(unit-resource state (:unit t))})]
                     r (get-in t [:machine :requests])
                     :when (not (contains? kept (:resource r)))]
                 [(:resource r) :waiting
@@ -954,6 +918,10 @@
 (def ^:private chat-rule
   "- The person's chat messages reach you as they decided, often passed on by the workstream's chat agent, which answers their questions itself; each is the person's word. Answer every chat message the person sent with reply_chat. What you settle in chat takes effect only through the same tools.")
 
+(def ^:private ask-cancels-rule
+  "What an ask does to the jobs of the units it concerns, so no card says a job it cancels waits."
+  "- An ask cancels the running or queued job of every unit it concerns, in the commit that raises it, and none starts until it is settled. Never write in an ask that such a job is queued, waiting or will run next: say what you will start once it is answered. A job cancelled while it was still queued leaves its place in line to that unit's next job. Never ask the person to free a resource a job waits on: nido frees it when the job holding it ends.")
+
 (def ^:private design-run-rule
   "The review loop alone decides what a design run puts to the person, and puts it on the one
    blocker the run appends at its stop; a unit's ask over that question is the loop's, never this
@@ -1010,6 +978,7 @@
      "- Answer a unit yourself only when the answer follows from the goal and what is recorded. Anything that is the person's to decide goes to them."
      "- For a decision of your own that only the person can make (a new unit, a change of goal, a trade-off), ask with mcp__nido__ask as the ONLY tool call in its job. A new unit is proposed that way and opened only once granted."
      (str "- How an ask is written and read, for every ask you raise or make:\n\n" (ask-tool/briefing) "\n")
+     ask-cancels-rule
      design-run-rule
      "- Directing a unit to ask several product questions, tell it to give each its own entry in the ask's `questions`."
      "- A unit with an unknown runs nothing until you settle it (settle_unknown) by observing what happened."

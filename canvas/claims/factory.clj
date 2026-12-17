@@ -210,8 +210,12 @@
   {:evidence "round" :owner job/core-job :reads [job/session-row job/AccountingRow] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity
-  "The improvement-sweep slot, one recovery per cause and the merge lane's one landing at a time are clutch-scope Resources of the catalogue, each of capacity one: the improvement-sweep slot, which every fire repairing a phoned-home nido defect requests, is held by the workstream its Job serves and released only when that workstream closes — for a fire that is a UnitOfWork with no workstream, only when that UnitOfWork is over; a recovery's, which the recovery trigger names per cause, and the merge lane, which every :landing Job requests, are held by the Job; a Job waiting on one is Starved, never refused."
+  "One recovery per cause and the merge lane's one landing at a time are clutch-scope Resources of the catalogue, each of capacity one, the first named per cause by the recovery trigger and the second by a landing [every-landing-requests-the-merge-lane]; an exclusive is held by the Job it is granted to and released when that Job is Held or terminal, so a workstream none of whose Jobs runs — one waiting on the person, on a landing or on its own queue — holds none of them and keeps no other work waiting; a Job waiting on one is Starved, never refused. The repair of a phoned-home nido defect requests none: repairs run side by side, and only their landings are one at a time."
   {:evidence "round" :owner job/core-job :reads [job/Resource job/exclusive job/fits?] :kind "guarantee" :source "judged"})
+
+(Claim every-landing-requests-the-merge-lane
+  "Every :landing Job the core opens requests the merge lane, whoever its Owner is and whichever command opens it; a session's service Job, which requests nothing, is refused when it names that type."
+  {:evidence "round" :owner domain/core-domain :reads [domain/core-domain domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim exclusive-not-capacity-store-uniqueness
   "One active Job per UnitOfWork and one running Dispose Job per workstream are core-store's uniqueness constraints on one aggregate's own Jobs, not capacity gates, so a second is refused at commit, never Starved."

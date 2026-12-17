@@ -183,14 +183,13 @@
    a counter the core keeps), its capacity, and who holds a unit of it once granted: the Job
    (:job — released when the Job is Held or terminal), the UnitOfWork the Job serves
    (:unit-of-work — released when that UnitOfWork ends, whether or not it has a workstream, and
-   while its active Job is Held, taken again before that Job runs once more) or
-   the workstream the Job serves (:workstream — released when that workstream closes, and by
-   nothing else; for a UnitOfWork with no workstream, when that UnitOfWork is over). A later Job
-   of a UnitOfWork or workstream that already holds a unit is admitted on that unit. The
-   catalogue's exclusives are clutch-scope resources of capacity one: the improvement-sweep slot
-   (named for the sweep it once served; a nido defect's repair takes it now), held by the workstream; a recovery per cause and the merge lane, held by the Job."
+   while its active Job is Held, taken again before that Job runs once more). A later Job
+   of a UnitOfWork that already holds a unit is admitted on that unit. The catalogue's exclusives
+   are clutch-scope resources of capacity one, each held by the Job: a recovery per cause, the
+   merge lane, and the improvement-sweep slot, which nothing opened now requests and which is kept
+   for the units whose limits already name it."
   [:map {:closed true} [:name :string] [:scope [:enum :machine :clutch]] [:capacity :int]
-   [:held-by [:enum :job :unit-of-work :workstream]]])
+   [:held-by [:enum :job :unit-of-work]]])
 
 (Kind Tokens
   "Tokens by model, then kind."
@@ -265,8 +264,8 @@
     {:signature [:=> [:catn [:job Job] [:event :map]] [:or Job [:map [:refused :keyword]]]]})
   (Operation exclusive
     "The Resource a resource name is when it is one of the catalogue's exclusives —
-     improvement-sweep, merge-lane, or recovery/<cause> — clutch-scope, of capacity one, with who
-     holds it once granted; nil for any other name."
+     improvement-sweep, merge-lane, or recovery/<cause> — clutch-scope, of capacity one, held by
+     the Job it is granted to; nil for any other name."
     {:signature [:=> [:catn [:resource :any]] [:maybe Resource]]})
   (Operation fits?
     "Whether every Request of a Job fits what the catalogue has free now."

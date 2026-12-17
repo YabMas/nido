@@ -690,20 +690,66 @@
         (is (= [["work:p/b" :admit-job]] (dispatched s2 600 (constantly true)))
             "its run over, the slot is the next's")))))
 
-(deftest a-workstream-holds-its-exclusive-until-it-closes
-  ;; The sweep's slot is the workstream's, not its Job's: a Job of it ending, or Held, frees nothing.
-  (let [ws  (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
-                (step! {:command :open-unit :unit "u" :project "p" :goal "g" :limits sweep})
-                (step! {:command :record-provision-outcome :unit "u" :attempt "up" :want :up :outcome :done :cwd "/w"}))
-        ws  (step! ws {:command :start-job :job "t" :unit "u" :spec spec :now 100})
-        ws  (step! ws {:command :admit-job :job "t" :now 110})
-        ended (step! ws {:command :record-outcome :job "t" :attempt 1 :outcome :completed :now 200})
-        other (fire "b" 300 sweep)]
-    (is (= [["work:p/b" :starve-job]] (dispatched {"p/ws" {:state ended} "work:p/b" {:state other}} 400 (constantly true)))
-        "its Job ended, the workstream still holds the slot")
-    (let [closed (step! (step! ended {:command :record-merge :unit "u"}) {:command :close-workstream})]
-      (is (= [["work:p/b" :admit-job]] (dispatched {"p/ws" {:state closed} "work:p/b" {:state other}} 400 (constantly true)))
-          "closed, it frees it"))))
+(defn- ws-unit
+  "A workstream's state with unit u open under `limits` and its session up."
+  [limits]
+  (-> (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+      (step! {:command :open-unit :unit "u" :project "p" :goal "g" :limits limits})
+      (step! {:command :record-provision-outcome :unit "u" :attempt "up" :want :up :outcome :done :cwd "/w"})))
+
+(deftest a-workstream-between-its-jobs-holds-no-exclusive
+  ;; [exclusive-not-capacity]: an exclusive is its Job's, so a workstream waiting on anything keeps
+  ;; no other work waiting.
+  (let [sweep {:exclusive ["improvement-sweep"]}
+        ws    (-> (ws-unit sweep)
+                  (step! {:command :start-job :job "t" :unit "u" :spec spec :now 100})
+                  (step! {:command :admit-job :job "t" :now 110}))
+        other {:state (fire "b" 300 sweep)}
+        next-of #(dispatched {"p/ws" {:state %} "work:p/b" other} 400 (constantly true))]
+    (is (= [["work:p/b" :starve-job]] (next-of ws)) "while its Job runs, it is held")
+    (is (= [["work:p/b" :admit-job]]
+           (next-of (step! ws {:command :record-outcome :job "t" :attempt 1 :outcome :completed :now 200})))
+        "its Job ended, it is free, though the workstream is open")
+    (is (= [["work:p/b" :admit-job]]
+           (next-of (step! ws {:command :record-outcome :job "t" :attempt 1 :outcome :asked :now 200
+                               :call {:id "c" :question "Go?"}})))
+        "its Job Held on the person, it is free")))
+
+(deftest an-ask-that-cancels-a-queued-job-costs-its-unit-no-place-in-line
+  (let [ready   {:question "Wait for it?" :explored "It waits." :after "Started on your answer."
+                 :options [{:option "Yes" :consequence "It waits."} {:option "No" :consequence "It ends."}]}
+        ask     (fn [s n now]
+                  (-> s
+                      (step! {:command :open-unit :unit (str "asker" n) :project "p" :goal "g"})
+                      (step! {:command :record-provision-outcome :unit (str "asker" n) :attempt (str "up" n)
+                              :want :up :outcome :done :cwd "/w2"})
+                      (step! {:command :start-job :job (str "q" n) :unit (str "asker" n) :spec spec :now now})
+                      (step! {:command :admit-job :job (str "q" n) :now now})
+                      (step! {:command :record-outcome :job (str "q" n) :attempt 1 :outcome :asked :now now
+                              :call {:id "c" :question "Go?"}})
+                      (step! {:command :raise-operator-ask :ask (str "a" n) :binds [(str "q" n)] :concerns "u"
+                              :content ready :now now})
+                      (step! {:command :answer-operator-ask :ask (str "a" n) :answer "Yes" :by :person})))
+        start   (fn [s job now] (step! s {:command :start-job :job job :unit "u" :spec spec :now now}))
+        job     (fn [s id] (get-in s [:jobs id]))
+        queued  (-> (ws-unit nil) (start "t1" 100) (ask 1 200))
+        again   (start queued "t2" 500)
+        thrice  (-> again (ask 2 600) (start "t3" 900))]
+    (is (= [:cancelled :concerned-ask] ((juxt :status :ended-by) (job queued "t1"))) "the ask cancels it still")
+    (is (= 100 (d/arrival (job again "t2"))) "the unit's next job stands where it stood")
+    (is (= 500 (get-in (job again "t2") [:machine :opened-at])) "and says when it was itself opened")
+    (is (= 100 (d/arrival (job thrice "t3"))) "asked twice, its place is still the first")
+    (is (= ["p/ws" "work:p/b"]
+           (mapv first (filter #(= :admit-job (second %))
+                               (dispatched {"work:p/b" {:state (assoc (fire "b" 300 nil) :identity {:project :p})}
+                                            "p/ws"     {:state (-> (ws-unit nil) (start "t1" 100) (ask 1 200) (start "t2" 500)
+                                                                   (update :jobs dissoc "q1"))}}
+                                           1000 (constantly true)))))
+        "it goes ahead of a job opened after the first and before the second")
+    (testing "a job that had begun leaves no place: its wait was spent"
+      (let [ran (-> (ws-unit nil) (start "t1" 100) (step! {:command :admit-job :job "t1" :now 110})
+                    (ask 1 200) (start "t2" 500))]
+        (is (= 500 (d/arrival (job ran "t2"))))))))
 
 (deftest an-exclusive-scoped-per-cause-is-one-per-cause
   (let [cause #(hash-map :exclusive [(str "recovery/" %)])
@@ -757,7 +803,13 @@
         ds    (remove nil? (#'b/dispatch {op {:state st}} 200 (constantly true)))]
     (is (= {"land-1" :admit-job "land-2" :starve-job "test-1" :admit-job}
            (into {} (map (juxt (comp :job :command) (comp :command :command))) ds))
-        "one landing at a time; a Job of another type waits on no lane")))
+        "one landing at a time; a Job of another type waits on no lane"))
+  (testing "a Job the core starts whose spec names the type requests it as a client's does"
+    (let [started  #(step! d/empty-state {:command :start-job :job "j" :unit nil :now 100
+                                          :spec {:instructions "x" :job-type %}})
+          lane?    (fn [st] (some #{"merge-lane"} (map :resource (get-in st [:jobs "j" :machine :requests]))))]
+      (is (lane? (started :landing)))
+      (is (not (lane? (started :agent)))))))
 
 (deftest the-queues-read-what-the-dispatcher-counts-holders-and-waiters-in-its-order
   (let [states {"work:p/a" {:state (fire "a" 100 in-flight-1)}

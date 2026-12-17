@@ -416,6 +416,19 @@
         (is (nil? r) "the job starts")
         (is (= :work-in-flight (refusal s3 {:command :discard-workstream})))))))
 
+(deftest a-hold-for-waiting-work-only-never-cancels-work-that-began
+  (let [hold    {:command :hold-unit :unit "u" :waiting-only? true}
+        waiting (steps d/empty-state [{:command :open-unit :unit "u" :project "nido" :goal "g" :session-cwd "/w"}
+                                  {:command :start-job :job "t" :unit "u" :now 100
+                                   :spec {:executor :fake :instructions "i"}}])
+        [began] (d/step waiting {:command :admit-job :job "t" :now 110})]
+    (testing "a job never admitted is cancelled"
+      (is (= :cancelled (get-in (first (d/step waiting hold)) [:jobs "t" :status]))))
+    (testing "one admitted since its holder read it is left running, and the hold refused"
+      (is (= :unit-has-active-job (refusal began hold))))
+    (testing "the person's own hold still cancels it"
+      (is (= :cancelled (get-in (first (d/step began (dissoc hold :waiting-only?))) [:jobs "t" :status]))))))
+
 (deftest the-events-the-retired-import-committed-still-fold
   (let [events [{:event :workstream-created :identity id* :imported true}
                 {:event :entry-appended :row {:kind :intent :seq 1 :at "a" :ext "edn" :session "s"} :content "{}"}
@@ -1492,6 +1505,8 @@
     (is (nil? (job/expired (:machine t) Long/MAX_VALUE)) "no Job clock ever runs out on it"))
   (testing "refused"
     (is (= :service-job-has-no-budget (refusal session-opened (assoc (service-job "pg") :budget-ms 1000))))
+    (is (= :service-job-takes-no-exclusive (refusal session-opened (assoc (service-job "pg") :type :landing)))
+        "a landing takes the merge lane whoever opens it")
     (is (= :owner-not-held (refusal session-opened (open-job "j" ws-owner)))
         "a Session's stream holds its service Jobs alone")
     (is (= :owner-not-held (refusal session-opened (service-job-of "pg" "session:nido/other")))

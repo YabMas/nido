@@ -57,7 +57,7 @@
   {:evidence "round" :owner buffer/queues :reads [buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim order-is-class-then-arrival-own-places-never-block
-  "A place in line a dispatcher keeps for a Job it holds Starved never holds back a Job of its own that the gate's order puts ahead of it: the dispatcher states each Job's opening as its arrival and asks for its own Jobs in the gate's order — nested first, then class, then arrival, then the key it asks under — so a Job of its own refused only because another of its own waited is admitted once everything it requests fits, and no exception to the order is made for any caller."
+  "A place in line a dispatcher keeps for a Job it holds Starved never holds back a Job of its own that the gate's order puts ahead of it: the dispatcher states each Job's place in line as its arrival — its opening, or the place of the Job before it on its UnitOfWork where an operator ask cancelled that one before it was ever admitted — and asks for its own Jobs in the gate's order — nested first, then class, then arrival, then the key it asks under — so a Job of its own refused only because another of its own waited is admitted once everything it requests fits, and no exception to the order is made for any caller."
   {:evidence "round" :owner admission/try-admit! :reads [admission/try-admit!] :kind "guarantee" :source "judged"})
 
 (Claim nested-work-runs-on-its-allocation

@@ -142,8 +142,7 @@
     :session-name-prefix "defect-"
     :payload             "Defect report {{event/id}} from clutch {{event/origin}}.\n\n{{event/body}}"
     :payload-key         :id
-    :limits              {:budget "4h" :max-failures 3}
-    :exclusive           ["improvement-sweep"]}])
+    :limits              {:budget "4h" :max-failures 3}}])
 
 (defn- with-builtins
   "A project's declared triggers merged with the built-ins nido's code declares for it: declared

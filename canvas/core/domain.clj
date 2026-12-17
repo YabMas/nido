@@ -149,6 +149,14 @@
      — a UnitOfWork's, a loop's, a Session's — :background
      [order-is-class-then-arrival-core-stamps-class]."
     {:signature [:=> [:catn [:state :map] [:job :map]] [:enum :person :unit :background]]})
+  (Operation never-admitted?
+    "Whether a Job was opened to wait and has never been admitted, so none of its work exists."
+    {:signature [:=> [:catn [:job :map]] :boolean]})
+  (Operation arrival
+    "When a Job took its place in line: its opening — or, where an operator ask cancelled the Job of
+     its UnitOfWork before it while that one had never been admitted, that Job's place, so asking
+     the person costs a UnitOfWork none of the wait it has done."
+    {:signature [:=> [:catn [:job :map]] [:maybe :int]]})
   (Operation live-enclosures
     "Every Enclosure an Attempt of a stream's not-yet-ended Jobs recorded, with its Job, JobType and
      owner chain read by the rules a Job's AccountingRow is folded by: what the store's and the

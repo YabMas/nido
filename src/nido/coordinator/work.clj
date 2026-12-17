@@ -3630,30 +3630,14 @@
       (:agent trigger) (assoc :executor (:agent trigger))
       (seq paths)      (assoc :paths paths))))
 
-(def ^:private slot-skills
-  "The skills whose work takes the catalogue's improvement-sweep exclusive: the repair of a nido
-   defect a clutch phoned home, which lands nido's main, one at a time. The exclusive kept its name
-   when the improvement sweep that once shared it was retired: Jobs opened before then request it
-   by that name."
-  #{:fix-nido-defect})
-
-(defn- takes-the-slot?
-  "Whether a fire of `trigger` takes the improvement-sweep exclusive: it runs a skill of
-   `slot-skills`, whatever the trigger declares."
-  [trigger]
-  (boolean (slot-skills (some-> (:skill trigger) name keyword))))
-
 (defn- trigger-limits
   "What bounds the jobs of a unit `trigger`'s fire on `payload` opens in `project`, as the core
    admits them, or nil: its :max-in-flight as the capacity of the trigger's in-flight resource, its
    :exclusive — each rendered on the payload, as its :payload is — as the catalogue's exclusives
-   every job requests, and its :limits :budget as each job's :budget. A fire that repairs a
-   phoned-home nido defect (`takes-the-slot?`), built in or declared, requests the improvement-sweep
-   exclusive whatever the trigger declares, so every Job of it takes it [exclusive-not-capacity]."
+   every job requests, and its :limits :budget as each job's :budget."
   [project trigger payload]
   (let [cap    (:max-in-flight trigger)
-        excl   (vec (distinct (concat (map #(triggers/render-payload % (or payload {})) (:exclusive trigger))
-                                      (when (takes-the-slot? trigger) ["improvement-sweep"]))))
+        excl   (vec (distinct (map #(triggers/render-payload % (or payload {})) (:exclusive trigger))))
         budget (some-> (get-in trigger [:limits :budget]) sources/duration-ms)]
     (not-empty (cond-> {}
                  cap        (assoc :resource (str "trigger:" (name project) "/" (name (:name trigger)))
@@ -4156,8 +4140,8 @@
    the one string `questions-answer` renders from a pick per question — its option, the person's
    comment on it, both — a withdrawal takes it back; Wake answers the machine's stop,
    the one recovery an error offers; Land grants the landing; Promote is
-   the person's start, opening the workstream's unit; Done and Drop retract its open units and
-   close it."
+   the person's start, opening the workstream's unit; Done and Drop retract its open units — a job
+   of theirs that was never admitted cancelled first — and close it."
   [project ws-id action-id payload]
   (let [w     (wcore/state project ws-id)
         open  (sort-by :id (filter #(= :open (:status %)) (vals (:operator-asks w))))
@@ -4246,10 +4230,24 @@
                        :promoted))
 
       (#{:done :drop} action-id)
-      (do (doseq [u (cws/chosen-targets ws-id :retract-unit-goal
-                                        #(->> (vals (:units w)) (filter (fn [u] (= :open (:status u)))) (map :id)))]
-            (act! {:command :retract-unit-goal :unit u}))
-          (core-decision (act! {:command :close-workstream}) (if (= :done action-id) :done :dropped)))
+      (let [units   (cws/chosen-targets ws-id :retract-unit-goal
+                                        #(->> (vals (:units w)) (filter (fn [u] (= :open (:status u)))) (map :id)))
+            waiting (set (keep #(when (and (= :running (:status %)) (domain/never-admitted? %)) (:unit %))
+                               (vals (:jobs w))))
+            refused (doall (for [u units
+                                 ;; A job still waiting for its first admission has done nothing to
+                                 ;; lose: holding its unit cancels it, so it never keeps a
+                                 ;; workstream open. The core refuses the hold when the job was
+                                 ;; admitted since `w` was read, and the retraction then says why.
+                                 :let [_ (when (and (waiting u) (not (get-in w [:units u :held?])))
+                                           (act! {:command :hold-unit :unit u :waiting-only? true}))
+                                       o (act! {:command :retract-unit-goal :unit u})]
+                                 :when (not (wcore/admitted? o))]
+                             o))
+            closed  (act! {:command :close-workstream})]
+        ;; A unit that could not be retracted is why the close was refused, so its reason is told.
+        (core-decision (if (wcore/admitted? closed) closed (or (first refused) closed))
+                       (if (= :done action-id) :done :dropped)))
 
       :else nil)))
 

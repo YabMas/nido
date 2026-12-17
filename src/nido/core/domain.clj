@@ -102,6 +102,8 @@
                         ; (`:starve-job`), :held while it asks, :aborted when its :budget ran out
                         ; (`:expire-job`). A job opened before Jobs were admitted has none, and
                         ; reads as admitted.
+                        ; :place is the place in line a unit's job took over from the job before
+                        ; it, which an ask cancelled before it was ever admitted (`arrival`).
                         ; :spec {:executor kw? :instructions str ...} is what the executor runs;
                         ; :attempt counts the job's Attempts, 1 at start and one more per resumption,
                         ; so an outcome names the Attempt it is for and a stale one is refused.
@@ -867,25 +869,59 @@
     {:resource "cpu" :amount declared :declared? true}
     (job/cpu-request type [])))
 
+(def ^:private type-exclusives
+  "The catalogue's exclusives a Job of a JobType requests whoever opens it: a landing the
+   merge lane, one landing at a time [every-landing-requests-the-merge-lane]."
+  {:landing ["merge-lane"]})
+
 (defn- job-opening
   "What job `e` of `state` opens with: the machine's memory and its JobType's CPU, one unit of its
-   unit's limits' resource and the one unit of each exclusive those limits name as its Requests,
-   and the limits' :budget-ms as its :budget Timeout."
+   unit's limits' resource and the one unit of each exclusive those limits or its JobType name as
+   its Requests, and the limits' :budget-ms as its :budget Timeout."
   [state {:keys [unit] :as e}]
-  (let [{:keys [resource exclusive budget-ms]} (unit-limits state unit)]
-    {:requests (cond-> [memory-request (cpu-request-of (job-type e) nil)]
+  (let [{:keys [resource exclusive budget-ms]} (unit-limits state unit)
+        type       (job-type e)
+        exclusives (distinct (concat exclusive (type-exclusives (keyword type))))]
+    {:requests (cond-> [memory-request (cpu-request-of type nil)]
                  resource (conj {:resource resource :amount 1})
-                 true     (into (map (fn [r] {:resource r :amount 1})) exclusive))
+                 true     (into (map (fn [r] {:resource r :amount 1})) exclusives))
      :timeouts (if budget-ms {:budget budget-ms} {})}))
 
+(defn ^{:malli/schema [:=> [:cat :map] :boolean]}
+  never-admitted?
+  "Whether job `t` was opened to wait and has never been admitted: no Attempt of it ran, and none
+   of its work exists. A job with no :machine reads as admitted."
+  [t]
+  (boolean (and (:machine t) (empty? (get-in t [:machine :admissions])))))
+
+(defn ^{:malli/schema [:=> [:cat :map] [:maybe :int]]}
+  arrival
+  "When job `t` took its place in line (epoch ms): its opening — or, where the job of its unit
+   before it was cancelled by an operator ask before it was ever admitted, that job's. Nil for a
+   job no clock stamped."
+  [t]
+  (or (:place t) (get-in t [:machine :opened-at])))
+
+(defn- inherited-place
+  "The place in line the next job of `unit` takes over, or nil: the `arrival` of the unit's latest
+   job, when an operator ask cancelled it before it was ever admitted. The person's answer may
+   change what runs next, so the job is not kept; the wait it had done is."
+  [state unit]
+  (when unit
+    (let [t (last (sort-by :started (filter #(= unit (:unit %)) (vals (:jobs state)))))]
+      (when (and (= :concerned-ask (:ended-by t)) (never-admitted? t))
+        (arrival t)))))
+
 (defmethod evolve :job-started [state {:keys [job unit spec hears at requests timeouts]}]
-  (let [heard (select-keys (:inbox state) hears)]
+  (let [heard (select-keys (:inbox state) hears)
+        place (inherited-place state unit)]
     (-> state
         (assoc-in [:jobs job] (cond-> {:id job :unit unit :status :running :spec spec :attempt 1
                                          ;; Its place among the workstream's jobs, by start —
                                          ;; what tells a unit's latest job; jobs are never removed.
                                          :started (long (count (:jobs state)))}
                                   (nil? unit) (assoc :hears heard)
+                                  place       (assoc :place place)
                                   ;; committed under the writer's clock: a Job core-job moves
                                   at          (assoc :machine {:id job :state :pending :opened-at at
                                                                :admissions [] :attempts []
@@ -2245,11 +2281,6 @@
    clutch's operator (`:open-operator`), which owns the Jobs a person's verb run in no Job opens."
   #{:job :workstream :unit-of-work :session :operator})
 
-(def ^:private type-exclusives
-  "The catalogue's exclusives a client Job of a JobType requests whoever opens it: a landing the
-   merge lane, one landing at a time [exclusive-not-capacity]."
-  {:landing ["merge-lane"]})
-
 (def ^:private service-lifetime
   "A session service Job's Timeouts: no clock — it runs until its Session goes down or its
    process ends [service-jobs]."
@@ -2284,6 +2315,8 @@
       (refuse :owner-not-held :owner owner)
       (and (:operator-stream state) (not (#{:operator :job} (:kind owner)))) (refuse :owner-not-held :owner owner)
       (:closed? state)                          (refuse :workstream-closed)
+      ;; a service Job requests nothing, so a type that takes an exclusive is never one
+      (and (= :session (:kind owner)) (type-exclusives type)) (refuse :service-job-takes-no-exclusive :type type)
       ;; A session service Job: owned by its Session, budgetless, requesting nothing, so admitted
       ;; in the commit that opens it — its program is started where it is handed.
       (= :session (:kind owner))
@@ -2463,11 +2496,15 @@
     (nil? arrival)          (refuse :arrival-needs-an-id)
     :else (accept {:event :arrival-recorded :arrival arrival :summary summary})))
 
-(defmethod decide :hold-unit [state {:keys [unit now]}]
+(defmethod decide :hold-unit [state {:keys [unit now waiting-only?]}]
   (let [u (get-in state [:units unit])]
     (cond
       (nil? u)      (refuse :no-such-unit :unit unit)
       (:held? u)    (refuse :unit-held :unit unit)
+      ;; A caller that means to cancel only work that never began says so, and is answered from
+      ;; the state this commits on: its own read of the job may be older than the job's admission.
+      (and waiting-only? (not-every? never-admitted? (active-jobs state unit)))
+      (refuse :unit-has-active-job :unit unit)
       ;; stamped with the commit's time: the takeover it makes closes its Job's admission there
       :else (accept (cond-> {:event :unit-held :unit unit} now (assoc :at now))))))
 
