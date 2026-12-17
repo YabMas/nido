@@ -81,5 +81,10 @@
         (is (= :system-error (:needs g)))
         (is (= "/operations/schedules" (:href g)))
         (is (re-find #"a1\.\.a3" (:note g)) "names the range from the last green to the failure"))
+      (doseq [none [nil ""]]
+        (reset! red [{:project "nido" :trigger "nightly" :run-id "r4" :subject none :summary nil :green-subject "a1"}])
+        (let [note (:note (first (:gates (work/read-gates))))]
+          (is (re-find #"failed before it reported a subject; it last passed at a1\." note))
+          (is (not (re-find #"a1\.\." note)) "no commit was reached, so no range is claimed")))
       (reset! red [])
       (is (empty? (:gates (work/read-gates))) "once it is not red, the card is gone"))))

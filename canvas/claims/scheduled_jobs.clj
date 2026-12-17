@@ -30,7 +30,7 @@
   {:evidence "round" :owner schedule/poll-once! :reads [schedule/poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim schedule-cursor-after-delivery
-  "A poll that fires an instant advances the :schedule source's persisted cursor only through deliver-advancing!, once deliver! answered other than :failed for that instant."
+  "A poll moves the :schedule source's persisted cursor past an instant it fires only once deliver! answered other than :failed for that instant."
   {:evidence "round" :owner schedule/poll-once! :reads [schedule/poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim schedule-cursor-past-the-missed
@@ -223,8 +223,16 @@
   "A Job is admitted from Starved only once every one of its Requests fits."
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues] :kind "guarantee" :source "judged"})
 
+(Claim unnarrowed-run-is-the-full-suite
+  "Run outside every session with no narrowing, bb nido:test runs nido's own full suite of the loaded tree."
+  {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
+
+(Claim full-suite-jobs-owned-by-env-job
+  "Every Job bb nido:test opens for nido's own full suite is owned by the Job its environment names, when it names one."
+  {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
+
 (Claim full-suite-is-a-job
-  "Run outside every session with no narrowing, bb nido:test runs nido's own full suite of the loaded tree as :test-suite Jobs, one for each bb shard and one for the JVM suite, each opened through the job client under the Job its environment names."
+  "bb nido:test runs nido's own full suite as :test-suite Jobs, one for each bb shard and one for the JVM suite."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim full-suite-holds-the-slot
@@ -259,6 +267,10 @@
 
 (Claim red-schedule-asks-the-person
   "read-gates answers one :system-error card for each scheduled trigger red answers, carrying what red names for it."
+  {:evidence "round" :owner work/read-gates :reads [work/read-gates] :kind "guarantee" :source "judged"})
+
+(Claim red-card-without-a-subject
+  "The card read-gates answers for a red scheduled trigger whose failed run reported no :subject says that the run reported none."
   {:evidence "round" :owner work/read-gates :reads [work/read-gates] :kind "guarantee" :source "judged"})
 
 (Claim schedules-card-on-operations

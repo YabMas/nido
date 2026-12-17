@@ -2312,7 +2312,8 @@
 (defn- red-schedule-gate
   "The :system-error card of red scheduled trigger `r` (`schedules/red`), which is no workstream's:
    it names the trigger, the subject its failed run reported and the subject of its newest run that
-   completed before it — the range a person reads from — and links to the schedules page."
+   completed before it — the range a person reads from — and links to the schedules page. A run
+   that failed before it reported a subject reached none, so its card says that and names no range."
   [{:keys [project trigger run-id subject summary green-subject]}]
   {:ws-id        (str "schedule/" trigger)
    :project      project
@@ -2327,10 +2328,12 @@
    :doing        nil
    :status       nil
    :owes         nil
-   :note         (str "The scheduled " trigger " failed at " (or subject "an unreported subject")
+   :note         (str "The scheduled " trigger " failed "
+                      (if (str/blank? subject) "before it reported a subject" (str "at " subject))
                       (if green-subject
                         (str "; it last passed at " green-subject
-                             " — the cause is in " green-subject ".." (or subject "?"))
+                             (when-not (str/blank? subject)
+                               (str " — the cause is in " green-subject ".." subject)))
                         "; it has not passed before")
                       (when summary (str " — " summary)) ".")
    :report       nil
