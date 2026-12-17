@@ -73,11 +73,13 @@
       :else
       (let [reading (read project w)
             newest  (drain/newest-census w)
-            same    [:bound :remaining :due :exempt :unbound]]
+            ;; a census records :unbound only when some instance is, and a reading always carries it
+            read-as (fn [c] (update (select-keys c [:bound :remaining :due :exempt :unbound])
+                                    :unbound (fnil vec [])))]
         (cond
           (= :no-claim (:failed reading)) {:skipped :no-claim}
           (:failed reading) reading
-          (and newest (= (select-keys newest same) (select-keys reading same))
+          (and newest (= (read-as newest) (read-as reading))
                (not (landed-since? project w newest)))
           {:unchanged (:seq newest)}
           :else {:census (drain/record-census! project ws-id (assoc reading :recipe v))})))))

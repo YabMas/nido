@@ -66,6 +66,9 @@
         (is (contains? (sd/take-census! p d (counting 4)) :unchanged))
         (is (contains? (sd/take-census! p d (counting 3)) :census))
         (is (= [4 3] (map :remaining (drain/censuses (ws/read-ws p d)))))
+        (testing "a reading with no instance unbound reads the same as the census that recorded it"
+          (let [none (fn [_ _] (assoc (census 3) :unbound []))]
+            (is (contains? (sd/take-census! p d none) :unchanged))))
         (testing "a failed reading appends nothing"
           (is (= :reading-failed (:failed (sd/take-census! p d (fn [_ _] {:failed :reading-failed})))))
           (is (= 2 (count (drain/censuses (ws/read-ws p d))))))))))
