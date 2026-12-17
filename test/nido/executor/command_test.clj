@@ -44,11 +44,11 @@
 
 (defn- admitted-run
   "A command run `id` whose first Job runs `argv` in `cwd`, opened and admitted now."
-  [id argv cwd]
+  [id argv cwd & [extra]]
   (let [now (System/currentTimeMillis)
         s (step! d/empty-state {:command :start-unit-of-work :now now
                                 :unit-of-work {:id id :project "p" :goal "g"}
-                                :spec {:executor :command :argv argv :cwd cwd}})
+                                :spec (merge {:executor :command :argv argv :cwd cwd} extra)})
         s (step! s (merge {:command :start-job :now now} (first (d/first-jobs-owed s))))]
     (step! s {:command :admit-job :job (key (first (:jobs s))) :now now})))
 
@@ -67,9 +67,9 @@
     (loop []
       (or (pred) (when (< (System/currentTimeMillis) until) (Thread/sleep 50) (recur))))))
 
-(defn- run-command [script]
+(defn- run-command [script & [extra]]
   (let [root   (str (core/nido-root))
-        state  (atom (admitted-run "u" ["sh" "-c" script] root))
+        state  (atom (admitted-run "u" ["sh" "-c" script] root extra))
         runner (turn/start {:root root :executors (registry/executors {}) :default-executor :claude
                             :submit (writer state) :check-ms 60000})]
     (try
@@ -93,7 +93,13 @@
 (deftest a-command-its-clock-ended-keeps-its-report
   (let [ex (command/executor {})
         o  (#'turn/recorded-outcome ex "/tmp/none" {:stdout "NIDO-REPORT {:subject \"abc\"}\nrunning…\n"}
-                                    {:ended :clock :clock :deadline})]
+                                    {:ended :clock :clock :start-to-close})]
     (is (= :cancelled (:outcome o)) "a clock that ran out cancels it")
-    (is (= {:ended :clock :clock :deadline} (:launched o)) "carrying the launcher's Outcome, so its Job is Aborted")
+    (is (= {:ended :clock :clock :start-to-close} (:launched o)) "carrying the launcher's Outcome, so its Job is Aborted")
     (is (= {:subject "abc"} (:output o)) "and the report it printed before the clock ran out")))
+
+(deftest a-command-run-past-its-deadline-keeps-its-report
+  (let [s (run-command "echo 'NIDO-REPORT {:subject \"c3\"}'; exec sleep 60" {:deadline-ms 2000})
+        t (first (vals (:jobs s)))]
+    (is (= {:reason :deadline} (:detail t)) "the launcher's clock ended it")
+    (is (= {:subject "c3"} (:output (d/summary s))) "its run still says what it was about")))
