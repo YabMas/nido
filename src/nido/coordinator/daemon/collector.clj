@@ -152,9 +152,13 @@
   (+ due (* every (inc (quot (max 0 (- end due)) every)))))
 
 (defn- last-agents-pass
-  "The time of the newest :agents pass the store at `root` holds — its `agent-pass` point — or nil."
+  "The time of the newest :agents pass the store at `root` holds — its `agent-pass` point — or nil.
+   Read through the `agent-pass` unit alone: every other unit's rows are passed over unparsed, so
+   the lookup costs a scan of the store, never a parse of every point the machine recorded."
   [root]
-  (some-> (store/latest root (System/currentTimeMillis)) (get "agent-pass") :agent/pass (get nil) :t))
+  (let [now (System/currentTimeMillis)]
+    (some-> (store/read-span root now (inc now) {:tier :raw :unit-prefix "agent-pass"})
+            :before (get ["agent-pass" :agent/pass nil]) :t)))
 
 (defn- pass-loop
   "Run `kind` every `every` ms from now while `running` holds. An :agents pass is handed, as
@@ -197,15 +201,23 @@
                   (:agents? opts)
                   (try (store/agents-clutch? (clutch/clutches) (clutch/current)) (catch Exception _ false)))
         root (or (:root opts) (store-root))
-        last-pass (when agents? (try (last-agents-pass root) (catch Exception _ nil)))
-        kept (when last-pass (kept-unread root))
-        ;; With no record of which files had failed their read as of the last pass, every
-        ;; conversation is read whole once, rather than one read past.
-        since (atom (when kept last-pass))
-        unread (atom (or kept #{}))
+        since (atom nil)
+        unread (atom #{})
+        ;; Where the last kept :agents pass left off, read on the :agents thread before its first
+        ;; pass, never here: on a store of many units the read takes minutes, and `start!` runs on
+        ;; the intake host's own thread, ahead of its first heartbeat. With no record of which files
+        ;; had failed their read as of the last pass, every conversation is read whole once, rather
+        ;; than one read past.
+        resume! (fn []
+                  (let [last-pass (try (last-agents-pass root) (catch Exception _ nil))
+                        kept (when last-pass (kept-unread root))]
+                    (reset! since (when kept last-pass))
+                    (reset! unread (or kept #{}))))
         kinds (cond-> (merge cadence (:cadence opts)) (not agents?) (dissoc :agents :census))
         threads (vec (for [[kind every] kinds]
-                       (doto (Thread. ^Runnable (fn [] (pass-loop kind every opts running since unread))
+                       (doto (Thread. ^Runnable (fn []
+                                                  (when (= :agents kind) (resume!))
+                                                  (pass-loop kind every opts running since unread))
                                       (str "nido-collector-" (name kind)))
                          (.setDaemon true)
                          (.start))))]
