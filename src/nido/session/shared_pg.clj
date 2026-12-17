@@ -779,11 +779,11 @@
             (fs/delete-tree tmp)))))))
 
 (defn- jj-lines
-  "The lines jj prints for `args`, run in `repo` without touching its working copy. Throws,
-   naming `what`, on a non-zero exit."
+  "The lines jj prints for `args`, read from `repo` — named by -R and started in it — without
+   touching its working copy. Throws, naming `what`, on a non-zero exit."
   [repo what & args]
   (let [res (launch/sh! {:dir (str repo) :timeout-ms jj-ms}
-                   "jj" "--ignore-working-copy" args)]
+                   "jj" "--ignore-working-copy" "-R" (str repo) args)]
     (when-not (zero? (:exit res))
       (throw (ex-info (str "jj " what " failed in " repo ": " (str/trim (:err res)))
                       {:error (:err res) :repo (str repo) :args (vec args)})))
@@ -819,7 +819,7 @@
         bytes   (fn [r path]
                   (let [f   (fs/create-temp-file {:prefix "nido-migration-" :suffix ".bytes"})
                         res (launch/sh! {:dir (str repo) :timeout-ms jj-ms :out-file (str f)}
-                                        "jj" "--ignore-working-copy" "file" "show" "-r" r
+                                        "jj" "--ignore-working-copy" "-R" (str repo) "file" "show" "-r" r
                                         (str "root:" path))]
                     (try
                       (when-not (zero? (:exit res))

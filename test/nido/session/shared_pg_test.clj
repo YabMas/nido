@@ -394,3 +394,28 @@
         (is (= {:port 6000} res))
         (is (= 1 (count @lock-calls))
             "ensure-ready! itself takes exactly one lock around advance+role")))))
+
+(deftest every-jj-read-of-the-migrations-names-its-repo
+  ;; [jj-reads-name-the-repo]: which repository and revision a migration reading reads never
+  ;; depends on the calling process's working directory — every jj command names it by -R.
+  (let [repo  "/repos/brian"
+        calls (atom [])
+        jj    (fn [opts & argv]
+                (let [argv (mapv str (flatten argv))]
+                  (swap! calls conj argv)
+                  (when-let [f (:out-file opts)] (spit f (str (last argv))))
+                  {:exit 0 :err ""
+                   :out (cond (some #{"log"} argv)  "abc123\n"
+                              (some #{"list"} argv) "resources/db/migrations/V1__a.sql\n"
+                              (some #{"diff"} argv) "resources/db/migrations/V1__a.sql\n"
+                              :else                 "select 1;")}))]
+    (with-redefs [nido.platform.launch/sh! jj]
+      (shared/list-main-migration-files repo)
+      (shared/materialize-one! repo (str (fs/create-temp-dir)) "V1__a.sql")
+      (shared/main-commit repo)
+      (shared/offending-migrations repo "@"))
+    (is (some #(some #{"show"} %) @calls) "the reading compared file contents too")
+    (doseq [argv @calls]
+      (is (= "jj" (first argv)))
+      (is (= repo (second (drop-while #(not= "-R" %) argv)))
+          (str "names its repo: " (str/join " " argv))))))
