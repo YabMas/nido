@@ -693,21 +693,30 @@
           (some? (deref (:settled proc) child-stop-wait-ms nil)))))
 
 (defn- snapshot-report!
-  "Set `h`'s report, when its run has set none, to the SuiteReport of what the children it started
-   reported so far — each one's exit where it exited, nil where it did not — under exit 2: a run
-   ended before every child exited (an interrupt, a throw) still names every failure a child
-   reported. `release!` takes it once the children have ended and before it removes the machine
-   directories their reports are written in."
+  "Set `h`'s report, when its run has set none of its own, to the SuiteReport of what the children
+   it started reported so far — each one's exit where it exited, nil where it did not — under exit
+   2: a run ended before every child exited (an interrupt, a throw) still names every failure a
+   child reported. A snapshot replaces an earlier snapshot, never the run's own report, so the one
+   `release!` takes before it ends the children is there however long ending them takes, and the
+   one it takes once they have ended — before it removes the machine directories their reports are
+   written in — names what they reported meanwhile."
   [h]
   (let [started @(:started h)]
     (when (seq started)
-      (compare-and-set!
-       (:report h) nil
-       (suite-report 2 (mapv (fn [{:keys [proc out] :as c}]
-                               (assoc c
-                                      :exit (let [r (:run proc)] (when (and r (realized? r)) @r))
-                                      :text (try (slurp out) (catch Exception _ ""))))
-                             started))))))
+      (let [snap (with-meta
+                   (suite-report 2 (mapv (fn [{:keys [proc out] :as c}]
+                                           (assoc c
+                                                  :exit (let [r (:run proc)] (when (and r (realized? r)) @r))
+                                                  :text (try (slurp out) (catch Exception _ ""))))
+                                         started))
+                   {::snapshot true})]
+        (swap! (:report h) (fn [r] (if (or (nil? r) (::snapshot (meta r))) snap r)))))))
+
+(defn- release-wait-ms
+  "The longest `release!` of `h` can take: each child it ends waits at most twice
+   child-stop-wait-ms, one after another, and removing the machine directories after."
+  [h]
+  (+ (* 3 child-stop-wait-ms) (* 2 child-stop-wait-ms (count (:procs @(:held h))))))
 
 (defn- release!
   "Let go of everything `h` holds, once: end every child — cancelling a launch still queued — and
@@ -727,6 +736,8 @@
         ;; put back after
         (let [interrupted? (Thread/interrupted)
               {:keys [procs machines]} @(:held h)]
+          ;; what the children reported so far, before ending them can take its time
+          (try (snapshot-report! h) (catch Exception _ nil))
           (if (every? identity (doall (for [proc procs]
                                         (try (stop-child! proc) (catch Exception _ false)))))
             (do
@@ -838,7 +849,7 @@
   (let [h (assoc (holdings) :report report)]
     ;; the report's writer, from an interrupt's shutdown hook, waits for this run's release, which
     ;; sets the report from what the children reported before it removes their machine directories
-    (alter-meta! report assoc ::released (:released h))
+    (alter-meta! report assoc ::released (:released h) ::release-wait-ms #(release-wait-ms h))
     (let [n (sweep-orphans!)]
       (when (pos? n)
         (binding [*out* *err*]
@@ -876,9 +887,12 @@
                                                  (or (ex-message e) (str (class e)))))))))))
             ;; shutdown hooks run at once: wait for the run's own release (`run-children!`), which
             ;; sets the report from what its children reported, before writing it
-            hook    (Thread. ^Runnable #(do (some-> (::released (meta report))
-                                                    (deref (* 4 child-stop-wait-ms) nil))
-                                            (write! 2)))]
+            ;; however long it waits, what the release has set by then is what is written: the
+            ;; release snapshots what the children reported before it ends them
+            hook    (Thread. ^Runnable #(let [m (meta report)]
+                                          (some-> (::released m)
+                                                  (deref (if-let [w (::release-wait-ms m)] (w) (* 4 child-stop-wait-ms)) nil))
+                                          (write! 2)))]
         (.addShutdownHook (Runtime/getRuntime) hook)
         (let [exit (try (f report)
                         (catch Throwable t (write! 2) (throw t)))]

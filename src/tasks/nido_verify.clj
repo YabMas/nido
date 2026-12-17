@@ -95,15 +95,20 @@
             {:failed (str "jj could not make a workspace at " (short-id c) ": " err)})))
     (catch Exception e {:failed (str "the workspace could not be made: " (or (ex-message e) (str (class e))))})))
 
+(def ^:private tries
+  "How many times a step that must happen — a cleanup, the verdict's recording — is tried before
+   it is given up, each try waiting twice as long as the one before (0.2s … 12.8s, ~25s in all)."
+  8)
+
 (defn- attempt
-  "Try `f` up to three times, a moment apart, until it answers nil: nil once it did, or the reason
-   the last try gave."
+  "Try `f` up to `tries` times, each a while after the last, the wait doubling, until it answers
+   nil: nil once it did, or the reason the last try gave."
   [f]
   (loop [n 1]
     (let [why (try (f) (catch Exception e (or (ex-message e) (str (class e)))))]
-      (cond (nil? why) nil
-            (< n 3)    (do (Thread/sleep (* 200 n)) (recur (inc n)))
-            :else      why))))
+      (cond (nil? why)   nil
+            (< n tries)  (do (Thread/sleep (* 200 (bit-shift-left 1 (dec n)))) (recur (inc n)))
+            :else        why))))
 
 (defn- forget-workspace! [checkout name]
   (attempt #(let [r (jj/jj! checkout "--ignore-working-copy" "workspace" "forget" name)]
@@ -115,7 +120,7 @@
 (defn- forget!
   "Forget workspace `ws` and remove its directory, however its run ended: each step is tried even
    when the other failed, and tried again when it fails; one that still fails is said on stderr and
-   left to the sweep the next verification starts with (`sweep!`)."
+   left to the sweep the verification ends with, and the one the next starts with (`sweep!`)."
   [checkout {:keys [name dir]}]
   (when name
     (when-let [why (forget-workspace! checkout name)]
@@ -344,11 +349,20 @@
                   (cond first-failing (str " · first fails at " (short-id first-failing))
                         unbisected    (str " · not bisected: " unbisected))))))
 
+(declare verdict-of-run*)
+
 (defn- verdict-of-run
   "The Verdict of verifying `commit` in a workspace of `checkout`'s own under `hold-env`: the whole
    own suite and the design check, then, for a red one, each failing test bisected."
   [checkout commit hold-env]
   (sweep! checkout)
+  ;; and again at the end, still under the slot: whatever workspace of this run a cleanup step
+  ;; could not clean is tried once more before the run ends
+  (try (verdict-of-run* checkout commit hold-env)
+       (finally (sweep! checkout))))
+
+(defn- verdict-of-run*
+  [checkout commit hold-env]
   (let [t0      (System/currentTimeMillis)
         ran     (in-workspace checkout commit
                               (fn [wdir]
@@ -393,7 +407,13 @@
                     kept      (atom nil)
                     ;; a resolved commit is recorded once whatever happens after: the first verdict
                     ;; handed here is recorded, and every later one answers it instead
-                    record!   (fn [v] (locking lock (or @kept (do (verdict/record! v) (reset! kept v)))))
+                    ;; tried again while it fails (a full disk, a moment's lock): a run that resolved its
+                    ;; commit gives up recording it only once every try has failed
+                    record!   (fn [v] (locking lock
+                                        (or @kept
+                                            (if-let [why (attempt #(do (verdict/record! v) nil))]
+                                              (throw (ex-info (str "the verdict could not be recorded: " why) {:verdict v}))
+                                              (reset! kept v)))))
                     disarm!   (on-shutdown!
                                #(when-not @kept
                                   (try (record! (undecided "the verification was ended before it recorded a verdict"))
@@ -410,7 +430,7 @@
                             (record! (try (verdict-of-run dir commit (test-slot/hold-env hold))
                                           (catch Exception e (undecided (failed "the verification failed: " e)))))))
                         (catch Exception e
-                          (record! (undecided (failed "the test slot could not be held: " e)))))]
+                          (record! (undecided (failed "the verification ended without a verdict: " e)))))]
                 (disarm!)
                 (print-verdict v)
                 (case (:verdict v) :green 0 :red 1 2)))))))))

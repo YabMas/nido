@@ -323,6 +323,19 @@
           (swap! (:started h2) conj {:label "x" :failures-file ff :out out :proc {:run (promise)}})
           (#'nido-test/snapshot-report! h2)
           (is (= {:exit 0 :children [] :failing []} @(:report h2)))))
+      (testing "a later snapshot replaces an earlier one, naming what was reported meanwhile"
+        (let [h3   (#'nido-test/holdings)
+              ff3  (str (fs/path dir "failures3.edn"))
+              run  (promise)]
+          (spit ff3 (str (pr-str [:start "b-test"]) "\n"))
+          (swap! (:started h3) conj {:label "bb shard 1/1" :failures-file ff3 :out out :proc {:run run}})
+          (#'nido-test/snapshot-report! h3)
+          (is (= [{:ns "b-test" :test nil}] (:failing @(:report h3))))
+          (spit ff3 (str (pr-str [:fail "b-test" "t2"]) "\n" (pr-str [:end "b-test"]) "\n") :append true)
+          (deliver run 1)
+          (#'nido-test/snapshot-report! h3)
+          (is (= [{:ns "b-test" :test "t2"}] (:failing @(:report h3))))
+          (is (= [1] (mapv :exit (:children @(:report h3)))))))
       (finally (fs/delete-tree dir)))))
 
 (deftest the-jvm-suite-names-its-failures-from-its-output
