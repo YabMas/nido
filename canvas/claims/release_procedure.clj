@@ -59,8 +59,12 @@
   "Every jj workspace bb nido:verify made is forgotten and its directory removed by the run that made it, or by the next bb nido:verify run."
   {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
 
-(Claim verify-records-one-verdict
-  "Every bb nido:verify run that resolved its commit records at most one Verdict for that commit, and exactly one whenever the verdict store can be written."
+(Claim verify-records-at-most-one-verdict
+  "A bb nido:verify run records at most one Verdict."
+  {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
+
+(Claim verify-records-a-verdict
+  "Every bb nido:verify run that does not refuse records a Verdict for the commit it verifies whenever the verdict store can be written."
   {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
 
 (Claim verify-red-when
@@ -68,7 +72,11 @@
   {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
 
 (Claim verify-undecided-when
-  "bb nido:verify records a commit undecided, saying why, when nothing it ran found the commit red and its workspace could not be made, the suite did not run to an exit, or the design check did not exit 0 or 1."
+  "When the suite did not run to an exit or the design check did not exit 0 or 1, bb nido:verify records the commit undecided unless what it ran found the commit red."
+  {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
+
+(Claim verify-undecided-says-why
+  "An undecided Verdict bb nido:verify records says in :why why the verification could not answer."
   {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
 
 (Claim verify-exit-codes
