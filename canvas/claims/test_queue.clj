@@ -48,7 +48,7 @@
   {:evidence "round" :owner project/platform-project :reads [project/test-command project/TestCommand] :kind "guarantee" :source "judged"})
 
 (Claim full-run-sized-for-machine
-  "Unless :shards says otherwise, a full nido suite run, which holds the slot, splits its bb suite across processors − 1 shards (one processor left to the JVM suite), and a narrowed run, which does not, across min(10, processors − 2); neither ever more shards than namespaces nor fewer than one."
+  "Unless :shards says otherwise, a full nido suite run, which holds the slot, splits its bb suite across half of the processors less two shards, rounded down, and a narrowed run, which does not, across the same and at most 10; neither ever more shards than namespaces nor fewer than one. Each shard requests one core and the JVM suite beside them two, so a suite requests about half the machine, and the rest is left to the turns, judges and checks that share it."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim suite-children-isolated-from-slot

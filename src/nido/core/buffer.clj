@@ -401,8 +401,13 @@
    CPU that is not nested in a lease is asked of it in that pass, so a large request is never
    overtaken by a stream of smaller ones [cpu-admission]; a nested one is still asked, since its
    parent waits on it. The refused Job can always fit at last: the gate clamps a request to its
-   capacity and admits one whatever it reads while nothing reserves CPU."
-  [states now hold!]
+   capacity and admits one whatever it reads while nothing reserves CPU.
+
+   A Job that `ended?` (fn [ws job]) says has ended since `states` was read is passed over: no lease
+   is taken for it and no command issued. What it requests is counted all the same, since it may
+   have been admitted first and its unit or stream hold that still; the next pass, over the state
+   it ended in, counts what is really held."
+  [states now hold! & [ended?]]
   (let [waiting (remove (fn [[ws t]]
                           ;; A Dispose Job waits out its backoff unadmitted, holding no lease.
                           (and (nil? (:unit t)) (nil? (:owner t)) (backing-off? (:state (states ws)) now)))
@@ -432,17 +437,24 @@
                        (pos? (given-back t)) (str "/g" (given-back t)))]
            ;; The machine's memory and CPU are asked last, once every count fits, so no lease is
            ;; taken for a Job that would starve on a count anyway.
-           (let [counted? (job/fits? reqs free)
-                 leased?  (and counted? (not behind?)
+           (let [count-in #(reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) % reqs)
+                 over?    (boolean (and ended? (ended? ws (:id t))))
+                 counted? (job/fits? reqs free)
+                 leased?  (and (not over?) counted? (not behind?)
                                (or (nil? start)
                                    (hold! (lease-key ws (update-in t [:machine :admissions] conj {}))
                                           (cond-> start parent (assoc :parent parent)))))]
-             (if leased?
+             (cond
+               over?
+               (recur more (count-in held) out cpu-refused?)
+
+               leased?
                (recur more
-                      (reduce (fn [h {:keys [resource amount]}] (update h resource (fnil + 0) amount)) held reqs)
+                      (count-in held)
                       (conj out (checked state now {:ws ws :key (str "dispatch/admit/" ws "/" k)
                                                     :command {:command :admit-job :job (:id t)}}))
                       cpu-refused?)
+               :else
                (recur more held
                       (conj out (when (= :pending (get-in t [:machine :state]))
                                   (checked state now {:ws ws :key (str "dispatch/starve/" ws "/" k)
@@ -1311,6 +1323,33 @@
            (apply min)
            (+ (- now) 1)))
 
+(defn- pending-batches
+  "Every batch queue `q` holds now after `x`, the one just taken (nil when the wait for it ran
+   out), as {:batches :stop?}: the batches in the order they were published, up to the stop where
+   one is among them. The machine's gate is asked once for them all, over the newest states they
+   leave, however many commits the pass before fell behind."
+  [^java.util.concurrent.LinkedBlockingQueue q x]
+  (let [batches (java.util.ArrayList.)]
+    (when (some? x) (.add batches x))
+    (.drainTo q batches)
+    (let [[before stop] (split-with #(not= ::stop %) batches)]
+      {:batches (vec before) :stop? (boolean (seq stop))})))
+
+(defn- ended-since?
+  "Whether Job `job` of stream `ws` has ended — its machine terminal, or the Job gone — in the
+   newest state queue `q` holds for that stream, false where it holds none: what a pass reads
+   before it asks the machine's gate for a Job, since an ask takes long enough for the Job to end
+   meanwhile and a lease taken for an ended Job holds cores nothing uses."
+  [^java.util.concurrent.LinkedBlockingQueue q ws job]
+  (let [newest (->> (iterator-seq (.iterator q))
+                    (remove #(= ::stop %))
+                    (into [] (comp cat (filter #(= ws (:ws %)))))
+                    (sort-by :pos)
+                    last)]
+    (boolean (and newest
+                  (contains? #{nil :succeeded :failed :aborted :cancelled}
+                             (get-in newest [:state :jobs job :machine :state]))))))
+
 (defn ^{:malli/schema [:=> [:cat :map] :map]} start
   "Start the rules over committed changes. Options:
      :submit        (fn [envelope]) a command to the writer
@@ -1355,43 +1394,47 @@
                                                           (when (memory-waiting? @states) memory-retry-ms)
                                                           (when withheld? withheld-retry-ms)]
                                                          (remove nil?) seq (apply min))]
-                                       (or (.poll q (long (- ms (- (System/currentTimeMillis) decided)))
-                                                  java.util.concurrent.TimeUnit/MILLISECONDS)
-                                           [])
-                                       (.take q))]
-                               (when-not (= ::stop x)
-                                 (doseq [{:keys [ws state pos]} x
-                                         ;; Never replaced by an older snapshot: a start's seed
-                                         ;; read before a publish it is handed after.
-                                         :when (not (some-> (@states ws) :pos (> pos)))]
-                                   (swap! states assoc ws {:state state :pos pos})
-                                   (doseq [envelope (try (decisions (assoc opts :wakes? false) ws state pos)
-                                                         (catch Throwable e (log! ws e) nil))]
-                                     (submit envelope)))
-                                 ;; One observation time for this pass: the watches that fire, the
-                                 ;; wakes, and — carried as `decided` — the next moment waited for,
-                                 ;; so a deadline crossed during the pass is still due on the next.
-                                 (let [now (System/currentTimeMillis)]
+                                       (.poll q (long (- ms (- (System/currentTimeMillis) decided)))
+                                              java.util.concurrent.TimeUnit/MILLISECONDS)
+                                       (.take q))
+                                   {:keys [batches stop?]} (pending-batches q x)
+                                   ;; One observation time for this pass: the watches that fire, the
+                                   ;; wakes, and — carried as `decided` — the next moment waited for,
+                                   ;; so a deadline crossed during the pass is still due on the next.
+                                   now (System/currentTimeMillis)]
+                               (when-not (and stop? (empty? batches))
+                                 (doseq [changes (or (seq batches) [[]])]
+                                   (doseq [{:keys [ws state pos]} changes
+                                           ;; Never replaced by an older snapshot: a start's seed
+                                           ;; read before a publish it is handed after.
+                                           :when (not (some-> (@states ws) :pos (> pos)))]
+                                     (swap! states assoc ws {:state state :pos pos})
+                                     (doseq [envelope (try (decisions (assoc opts :wakes? false) ws state pos)
+                                                           (catch Throwable e (log! ws e) nil))]
+                                       (submit envelope)))
                                    ;; Every watch that fires now, over the states as committed —
-                                   ;; on the commit that set it too, so one set while its condition
-                                   ;; already holds fires at once.
+                                   ;; on every commit, the one that set it too, so one set while
+                                   ;; its condition already holds fires at once and one whose
+                                   ;; condition a later commit of the same backlog ends still fires.
                                    (doseq [envelope (try (fires-due @states now)
                                                          (catch Throwable e (log! "watches" e) nil))]
+                                     (submit envelope)))
+                                 ;; The dispatcher: admit, starve and expire over every stream.
+                                 ;; The machine's leases follow the Jobs as committed first:
+                                 ;; what a Hold or an end released frees memory for this pass.
+                                 (try (some-> (:sync! machine) (as-> f (f (machine-held @states))))
+                                      (catch Throwable e (log! "machine leases" e)))
+                                 (doseq [envelope (try (remove nil? (dispatch @states now (or (:hold! machine) (constantly true))
+                                                                                #(ended-since? q %1 %2)))
+                                                       (catch Throwable e (log! "dispatch" e) nil))]
+                                   (submit envelope))
+                                 (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
+                                   (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))
+                                 (let [ws (try (wakes (assoc opts :now now) @states @owed-order)
+                                               (catch Throwable e (log! "wakes" e) nil))]
+                                   (doseq [envelope (remove :withheld? ws)]
                                      (submit envelope))
-                                   ;; The dispatcher: admit, starve and expire over every stream.
-                                   ;; The machine's leases follow the Jobs as committed first:
-                                   ;; what a Hold or an end released frees memory for this pass.
-                                   (try (some-> (:sync! machine) (as-> f (f (machine-held @states))))
-                                        (catch Throwable e (log! "machine leases" e)))
-                                   (doseq [envelope (try (remove nil? (dispatch @states now (or (:hold! machine) (constantly true))))
-                                                         (catch Throwable e (log! "dispatch" e) nil))]
-                                     (submit envelope))
-                                   (let [owing (set (filter #(wake-owed? (:state (@states %)) max-failures) (keys @states)))]
-                                     (swap! owed-order #(into (vec (filter owing %)) (remove (set %) (sort owing)))))
-                                   (let [ws (try (wakes (assoc opts :now now) @states @owed-order)
-                                                 (catch Throwable e (log! "wakes" e) nil))]
-                                     (doseq [envelope (remove :withheld? ws)]
-                                       (submit envelope))
+                                   (when-not stop?
                                      (recur now (boolean (some :withheld? ws)))))))))
                          "nido-buffer")
             (.setDaemon true) (.start))]

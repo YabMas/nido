@@ -251,6 +251,81 @@
         (is (= ["p/ws-1/c/1" "p/ws-1/u/1"] @asked)
             "the nested child first; the :unit Job refused, the :background one behind it is not asked")))))
 
+(defn- await-until [pred]
+  (let [until (+ (System/currentTimeMillis) 5000)]
+    (loop [] (cond (pred) true (> (System/currentTimeMillis) until) false :else (do (Thread/sleep 10) (recur))))))
+
+(deftest a-backlog-of-commits-is-one-pass-and-a-job-it-ended-is-never-asked-of-the-gate
+  ;; The gate is slow and commits keep coming: the Job that ended while the gate was asked for
+  ;; another is passed over in that same pass, and what piled up behind it is decided on at once.
+  (let [own  {:kind :workstream :id "p/ws-1"}
+        ws   (assoc d/empty-state :identity {:project :p :created-at "2026-12-10T00:00:00Z"})
+        open (fn [s job now] (step! s {:command :open-job :job job :type :review :owner own :budget-ms 60000 :spec {} :now now}))
+        t0   (System/currentTimeMillis)
+        s1   (-> ws (open "a" t0) (open "b" (+ 1 t0)))
+        s2   (step! s1 {:command :record-outcome :job "b" :outcome :cancelled :now (+ 2 t0)})
+        asked (atom []), syncs (atom 0), submitted (atom [])
+        in-a  (promise), go (promise)
+        machine {:sync! (fn [_] (swap! syncs inc))
+                 :hold! (fn [k _]
+                          (swap! asked conj k)
+                          (when (= "p/ws-1/a/1" k) (deliver in-a true) (deref go 5000 nil))
+                          true)}
+        buf (b/start {:submit #(swap! submitted conj %) :spec-fn (constantly nil) :machine machine})]
+    (try
+      (b/changed! buf [{:ws "p/ws-1" :pos 1 :state s1}])
+      (is (deref in-a 5000 false) "the gate is being asked for a")
+      (b/changed! buf [{:ws "p/ws-1" :pos 2 :state s2}])
+      (dotimes [i 50] (b/changed! buf [{:ws (str "p/other-" i) :pos (+ 3 i) :state ws}]))
+      (deliver go true)
+      (is (await-until #(= 2 @syncs)))
+      (Thread/sleep 100)
+      (is (not-any? #{"p/ws-1/b/1"} @asked) "b ended while a was asked for: no lease is taken for it")
+      (is (some #(= {:command :admit-job :job "a"} (:command %)) @submitted))
+      (is (not-any? #(= "b" (:job (:command %))) @submitted))
+      (is (< @syncs 5) "fifty-one commits behind is one pass, not fifty-one")
+      (finally (deliver go true) (b/stop! buf)))))
+
+(deftest an-admission-published-mid-pass-still-counts-against-its-cap
+  ;; The pass reads a state from before A's admission was published; the admission — and, the second
+  ;; time, A's end, its unit still open — lands in the queue while the pass is under way. B must not
+  ;; take the one unit A holds.
+  (doseq [ended? [false true]]
+    (testing (if ended? "admitted, then ended" "admitted")
+      (let [a0   (fire "a" 100 in-flight-1)
+            job  (key (first (:jobs a0)))
+            a1   (step! a0 {:command :admit-job :job job :now 110})
+            a2   (cond-> a1 ended? (assoc-in [:jobs job :machine :state] :failed))
+            b0   (fire "b" 200 in-flight-1)
+            sync (promise), go (promise), submitted (atom [])
+            buf  (b/start {:submit #(swap! submitted conj %) :spec-fn (constantly nil)
+                           :machine {:sync! (fn [_] (deliver sync true) (deref go 5000 nil))
+                                     :hold! (constantly true)}})]
+        (try
+          (b/changed! buf [{:ws "work:p/a" :pos 1 :state a0} {:ws "work:p/b" :pos 2 :state b0}])
+          (is (deref sync 5000 false))
+          (b/changed! buf [{:ws "work:p/a" :pos 3 :state a2}])
+          (deliver go true)
+          (Thread/sleep 300)
+          (is (not-any? #(and (= "work:p/b" (:ws %)) (= :admit-job (:command (:command %)))) @submitted))
+          (finally (deliver go true) (b/stop! buf)))))))
+
+(deftest a-stop-behind-a-backlog-is-heard-once-what-came-before-it-is-decided
+  (let [s   (fire "a" 100 nil)
+        submitted (atom [])
+        go  (promise)
+        buf (b/start {:submit #(swap! submitted conj %) :spec-fn (constantly nil)
+                      :machine {:sync! (fn [_] (deref go 5000 nil)) :hold! (constantly true)}})]
+    (b/changed! buf [{:ws "work:p/z" :pos 1 :state d/empty-state}])
+    (Thread/sleep 50)
+    (b/changed! buf [{:ws "work:p/a" :pos 2 :state s}])
+    (b/stop! buf)
+    (b/changed! buf [{:ws "work:p/b" :pos 3 :state (fire "b" 100 nil)}])
+    (deliver go true)
+    (.join ^Thread (:thread buf) 5000)
+    (is (not (.isAlive ^Thread (:thread buf))))
+    (is (= ["work:p/a"] (distinct (keep #(when (= :admit-job (:command (:command %))) (:ws %)) @submitted))))))
+
 (deftest the-machine-port-takes-one-lease-per-key-never-nested-by-thread
   (let [calls (atom [])
         port  (#'nido.core.release/machine-port (constantly nil))]

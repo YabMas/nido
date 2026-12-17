@@ -64,19 +64,26 @@
     (not (zero? (:exit res))) (str what " exited " (:exit res) ": " (str/trim (str (:err res))))))
 
 (defn- processes
-  "Every process `ps` lists, as {:pid :ppid :pgid :tag} — :tag the Enclosure id its environment
-   carries, nil when it shows none — or {:why …} when ps did not answer."
+  "Every process `ps` lists, as {:pid :ppid :pgid :rss-bytes :cpu-pct :tag} — :tag the Enclosure id
+   its environment carries, nil when it shows none — or {:why …} when ps did not answer. The one
+   command every reading of this driver makes, always the same, so a caller reading several
+   Enclosures through a call that answers a repeated command from its first answer lists the
+   processes once."
   [call]
   (let [res (call (if (mac?)
-                    ["ps" "-axwwE" "-o" "pid=,ppid=,pgid=,command="]
+                    ["ps" "-axwwE" "-o" "pid=,ppid=,pgid=,rss=,%cpu=,command="]
                     ;; procps: BSD `e` prints the environment after the command.
-                    ["ps" "axwwe" "-o" "pid=,ppid=,pgid=,command="])
+                    ["ps" "axwwe" "-o" "pid=,ppid=,pgid=,rss=,%cpu=,command="])
                   {:timeout-ms call-ms})]
     (if-let [why (why-not "ps" res)]
       {:why why}
       {:procs (vec (keep (fn [line]
-                           (when-let [[_ pid ppid pgid rest] (re-matches #"\s*(\d+)\s+(\d+)\s+(\d+)\s(.*)" line)]
+                           ;; ps prints %cpu with the locale's decimal sign, a comma in some
+                           (when-let [[_ pid ppid pgid rss cpu rest]
+                                      (re-matches #"\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([\d.,]+)\s(.*)" line)]
                              {:pid (parse-long pid) :ppid (parse-long ppid) :pgid (parse-long pgid)
+                              :rss-bytes (* 1024 (parse-long rss))
+                              :cpu-pct (or (parse-double (str/replace cpu "," ".")) 0.0)
                               :tag (second (re-find (re-pattern (str "(?:^|\\s)" tag "=(\\S+)")) rest))}))
                          (str/split-lines (:out res))))})))
 
@@ -146,23 +153,17 @@
                              :why (str "members still live after SIGKILL: " (pr-str (:members m)))})))))))))
 
 (defn- sample
-  "Resident memory and CPU of the members now. Resident memory is not a peak and membership is
-   reconstructed, so every figure is partial."
+  "Resident memory and CPU of the members now, from the listing that finds them. Resident memory is
+   not a peak and membership is reconstructed, so every figure is partial."
   [call id]
-  (let [m (members call id)]
+  (let [{:keys [procs why]} (processes call)
+        member? (when-not why (set (members-of procs id)))
+        rows    (filter (comp (or member? #{}) :pid) procs)]
     (cond
-      (:unavailable m) m
-      (empty? (:members m)) {:usage {}}
-      :else
-      (let [res (call ["ps" "-o" "rss=,%cpu=" "-p" (str/join "," (:members m))] {:timeout-ms call-ms})]
-        ;; ps exits 1 when a listed pid went in between; whatever it printed is still a reading.
-        (if (or (:timed-out res) (:not-started res) (and (not (zero? (:exit res))) (str/blank? (:out res))))
-          {:unavailable true :why (or (why-not "ps" res) "ps printed nothing")}
-          (let [rows (keep #(when-let [[_ rss cpu] (re-matches #"\s*(\d+)\s+([\d.]+)\s*" %)]
-                              [(* 1024 (parse-long rss)) (parse-double cpu)])
-                           (str/split-lines (:out res)))]
-            {:usage {:mem-bytes {:value (reduce + 0 (map first rows)) :partial true}
-                     :cpu-pct   {:value (long (reduce + 0.0 (map second rows))) :partial true}}}))))))
+      why           {:unavailable true :why why}
+      (empty? rows) {:usage {}}
+      :else         {:usage {:mem-bytes {:value (reduce + 0 (map :rss-bytes rows)) :partial true}
+                             :cpu-pct   {:value (long (reduce + 0.0 (map :cpu-pct rows))) :partial true}}})))
 
 (defn- live [call]
   (let [{:keys [procs why]} (processes call)]

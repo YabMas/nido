@@ -209,6 +209,23 @@
       (is (not-any? #{"-axwwE"} @seen) "and reads membership with procps' own flags")
       (finally (System/setProperty "os.name" was)))))
 
+(deftest the-userland-driver-samples-an-enclosure-from-the-listing-that-finds-its-members
+  (let [d     @(requiring-resolve 'nido.platform.enclosure.darwin/driver)
+        id    "nido-enc-job-0000000000000000"
+        calls (atom 0)
+        ;; the %cpu column as ps prints it under a locale whose decimal sign is a comma
+        out   (str "  10     1    10   2048   1,5 /bin/a NIDO_ENCLOSURE=" id "\n"
+                   "  11    10    10   1024   0.7 /bin/b\n"
+                   "  12     1    12   4096   9.0 /bin/c\n")
+        call  (fn [_ _] (swap! calls inc) {:exit 0 :out out :err ""})]
+    (is (= {:members [10 11]} ((:members d) call id)))
+    (reset! calls 0)
+    (is (= {:usage {:mem-bytes {:value (* 3 1024 1024) :partial true} :cpu-pct {:value 2 :partial true}}}
+           ((:sample d) call id)))
+    (is (= 1 @calls) "one listing, not one to find the members and one to measure them")
+    (is (= {:usage {}} ((:sample d) call "nido-enc-job-1111111111111111")) "no member, nothing used")
+    (is (:unavailable ((:sample d) (constantly {:timed-out true}) id)) "a listing that did not answer says so")))
+
 (deftest a-bounded-call-ends-what-it-left-in-its-group-whatever-it-was-seen-to-start
   (let [marker (str *root* "/left-pid")
         r      (launch/call! ["sh" "-c" (str "sleep 30 & echo $! > " marker)] {:timeout-ms 1500})]

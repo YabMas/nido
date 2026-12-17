@@ -2781,6 +2781,15 @@
     (review-claim state)           (refuse :review-claim-held :holder (review-claim state))
     :else (decide-append state command)))
 
+(defn- moved-jobs
+  "The [id Job] entries of `state` that `other` does not hold as the very same value: every Job the
+   events between the two touched, found without looking inside the rest. A stream keeps every Job
+   it ever opened, and a commit moves one or two of them."
+  [state other]
+  (let [theirs (:jobs other)]
+    (when-not (identical? (:jobs state) theirs)
+      (remove (fn [[id t]] (identical? t (get theirs id))) (:jobs state)))))
+
 (defn ^{:malli/schema [:=> [:cat :map [:sequential :map]] [:sequential :map]]} owner-ended-events
   "The events ending every client Job of `state` whose Owner `events` end — a Job active in
    `state` that is no longer active in the state they fold to, however they ended it, or the
@@ -2795,17 +2804,19 @@
         ;; explicit :job-ended ends.
         after   (reduce evolve state events)
         ended   (into (set (for [{:keys [event job]} events :when (#{:job-ended :job-expired} event)] job))
-                      (for [t (vals (:jobs state))
+                      (for [[_ t] (moved-jobs state after)
                             :when (and (active-statuses (:status t))
                                        (not (active-statuses (get-in after [:jobs (:id t) :status]))))]
                         (:id t)))]
     (loop [owners ended, seen ended, acc [], first? true]
-      (let [kids (sort (for [t (vals (:jobs state))
-                             :let [{:keys [kind id]} (:owner t)]
-                             :when (and (client-job? t) (active-statuses (:status t)) (not (seen (:id t)))
-                                        (or (and (= :job kind) (owners id))
-                                            (and first? closed? (= :workstream kind))))]
-                         (:id t)))]
+      (let [closing? (and first? closed?)
+            kids (when (or closing? (seq owners))
+                   (sort (for [t (vals (:jobs state))
+                               :let [{:keys [kind id]} (:owner t)]
+                               :when (and (client-job? t) (active-statuses (:status t)) (not (seen (:id t)))
+                                          (or (and (= :job kind) (owners id))
+                                              (and closing? (= :workstream kind))))]
+                           (:id t))))]
         (if (empty? kids)
           acc
           (recur (set kids) (into seen kids)
@@ -2948,7 +2959,7 @@
   [before after events command]
   (let [now   (or (:now command) (some :at events))
         owner (stream-owner after (:stream command))
-        jobs  (for [[id t] (:jobs after)
+        jobs  (for [[id t] (moved-jobs after before)
                     :when (and (job-ended? t) (not (job-ended? (get-in before [:jobs id]))))]
                 [id (legacy-machine t now)])]
     (concat

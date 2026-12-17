@@ -17,8 +17,9 @@
       slot.
 
    A live hold named in the environment decides only whether a run waits, never which of these it
-   does. :shards <n> sets how many bb processes nido's bb suite is split across; unset, a full run
-   — which has the machine to itself — takes processors − 1 and a narrowed run min(10, processors − 2).
+   does. :shards <n> sets how many bb processes nido's bb suite is split across; unset, half
+   of the processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine
+   to what else runs on it.
 
    Every child runs against a nido home of its own. A test that reaches the home it
    was given — a coordinator tick, a session lookup, a registry prune — acts on
@@ -235,25 +236,23 @@
                                  env)
                           (str (fs/path machine "test-slot"))))
 
-(def ^:private default-shards
-  "How many bb processes a narrowed run splits its bb suite across when :shards does not say, at
-   most: never more than the host's processors less two, never fewer than one. A narrowed run
-   holds no test slot, so it shares the host with whatever else runs; each shard is a bb process
-   whose tests also start jj, git, bb and sh children of their own, and the JVM suite runs beside
-   them on what is left."
+(def ^:private narrowed-shards-max
+  "The most bb processes a narrowed run splits its bb suite across when :shards does not say. It
+   holds no test slot, so several may share the host."
   10)
 
 (defn- shard-count
   "The shard count `opts` gives a run, or nil when it gives a :shards that is not a positive
-   integer. Unset, a `full?` run — which holds the test slot, so no other suite shares the machine
-   — takes processors − 1, one left to the JVM suite; a narrowed one min(10, processors − 2). Never
-   fewer than one; `shard-plan` makes no more shards than namespaces."
+   integer. Unset, half of the processors less two: each shard requests one core and the JVM suite
+   beside them two, so a suite holds about half the host and the rest stays free for the turns,
+   judges and checks that share it; a narrowed run, not `full?`, at most `narrowed-shards-max`.
+   Never fewer than one; `shard-plan` makes no more shards than namespaces."
   [opts full?]
   (if (contains? opts :shards)
     (let [n (:shards opts)]
       (when (and (int? n) (pos? n)) n))
-    (let [procs (.availableProcessors (Runtime/getRuntime))]
-      (max 1 (if full? (dec procs) (min default-shards (- procs 2)))))))
+    (let [n (max 1 (quot (- (.availableProcessors (Runtime/getRuntime)) 2) 2))]
+      (if full? n (min narrowed-shards-max n)))))
 
 (def ^:private child-band-size
   "How many ports each child's clutch is given — a band reserve-band! holds for it in the clutch

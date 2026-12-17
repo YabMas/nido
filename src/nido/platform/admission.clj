@@ -567,6 +567,12 @@
           (let [s (try (some-> h .info .startInstant (.orElse nil) .toEpochMilli) (catch Exception _ nil))]
             (or (nil? start) (nil? s) (<= (Math/abs (long (- (long start) (long s)))) 1000)))))))
 
+(def ^:private ^:dynamic *container-call*
+  "The bounded call a container is read through. A read of every description (`read-descriptions`)
+   binds one that answers a repeated command from its first answer, so every container it reads is
+   read from one listing of the processes, however many starts hold."
+  (fn [argv opts] (launch/call! argv opts)))
+
 (defn- ^:dynamic *read-container*
   "What the kernel says of a cgroup or Enclosure `container` now: `{:live? bool :used-bytes n
    :members [pid…]}`. A {:cgroup path} lives while it or a cgroup beneath it holds a process, and
@@ -586,14 +592,14 @@
                           (catch Exception _ nil))}))
 
     (:enclosure container)
-    (let [m (try (enclosure/members launch/call! (:enclosure container))
+    (let [m (try (enclosure/members *container-call* (:enclosure container))
                  (catch Exception e {:unavailable true :why (ex-message e)}))]
       (cond
         (:unavailable m)      {:live? true}
         (empty? (:members m)) {:live? false}
         :else {:live?      true
                :members    (:members m)
-               :used-bytes (try (get-in (enclosure/sample launch/call! (:enclosure container))
+               :used-bytes (try (get-in (enclosure/sample *container-call* (:enclosure container))
                                         [:usage :mem-bytes :value])
                                 (catch Exception _ nil))}))
 
@@ -757,19 +763,23 @@
   []
   (let [dir  (io/file (str (*root*)))
         now  (System/currentTimeMillis)
-        read (->> (or (.listFiles dir) [])
-                  (keep (fn [^File f]
-                          (let [n (.getName f)]
-                            (when (str/ends-with? n ".edn")
-                              (let [id   (subs n 0 (- (count n) 4))
-                                    text (try (slurp f) (catch Exception _ nil))]
-                                (when text
-                                  (if-let [rec (parse-description text)]
-                                    (if-let [r (reading-of rec now)]
-                                      (assoc rec ::reading r)
-                                      (do (forget! id) nil))
-                                    {::unparsed n})))))))
-                  vec)
+        ;; Every file before any container: the listing the containers are read from is then newer
+        ;; than every description, so one that names an Enclosure is never judged by a listing
+        ;; from before its process ran, and deleted as stale.
+        files (into [] (keep (fn [^File f]
+                               (let [n (.getName f)]
+                                 (when (str/ends-with? n ".edn")
+                                   (when-let [text (try (slurp f) (catch Exception _ nil))]
+                                     [n (subs n 0 (- (count n) 4)) text])))))
+                    (.listFiles dir))
+        read (binding [*container-call* (memoize launch/call!)]
+               (into [] (keep (fn [[n id text]]
+                                (if-let [rec (parse-description text)]
+                                  (if-let [r (reading-of rec now)]
+                                    (assoc rec ::reading r)
+                                    (do (forget! id) nil))
+                                  {::unparsed n})))
+                     files))
         recs (sort-by (juxt :arrival :id) (remove ::unparsed read))
         live (set (keep #(when (= :admitted (:state %)) (:id %)) recs))]
     {:records  (mapv #(cond-> % (and (:nested-in %) (not (live (:nested-in %)))) (assoc :nested-in nil)) recs)

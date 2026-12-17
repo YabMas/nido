@@ -42,8 +42,8 @@
   (Operation run
     "The `run` entry point, dispatching as the module says. For nido's own suite: refuse a :shards
      that is not a positive integer before planning or starting any child; a full run takes the
-     slot first and defaults to processors − 1 shards, a narrowed run takes none and defaults to
-     min(10, processors − 2); plan the selected bb test namespaces into shards with `shard-plan`,
+     slot first, a narrowed run takes none, and each defaults to half of the processors less two
+     shards, a narrowed run at most 10; plan the selected bb test namespaces into shards with `shard-plan`,
      from the per-namespace timings the previous run recorded, and run every shard and the JVM
      suite at once, each in a child process of its own. Every child is given its own machine
      directory and, in it, the home of the one clutch registered there with platform-clutch's

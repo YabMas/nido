@@ -144,6 +144,50 @@
           (admission/release! @second))
         (admission/release! l)))))
 
+(deftest the-gate-lists-the-processes-once-however-many-starts-hold
+  ;; Each ask reads every start's container; one listing per container would make a pass over the
+  ;; gate's waiters slower with every start that holds.
+  (let [ids   (mapv #(str "nido-enc-job-000000000000000" %) (range 5))
+        calls (atom 0)
+        call  (fn [_ _]
+                (swap! calls inc)
+                {:exit 0 :err ""
+                 :out (apply str (map-indexed (fn [i id] (str " " (+ 100 i) " 1 " (+ 100 i) " 1024 0.0 /bin/x NIDO_ENCLOSURE=" id "\n"))
+                                              ids))})]
+    (with-redefs [nido.platform.launch/call! call]
+      (let [leases  (mapv #(admission/contain! (admission/admit! :light {}) {:enclosure %}) ids)
+            _       (reset! calls 0)
+            records (#'admission/read-records)]
+        (is (= (set (map :id leases)) (set (map :id records))) "every one of them holds")
+        (is (= #{1048576} (set (map #(get-in % [:nido.platform.admission/reading :used-bytes]) records)))
+            "each read by what its own member uses")
+        (is (= 1 @calls)))
+      (#'admission/read-records)
+      (is (= 2 @calls) "the next read lists them again: a listing is never kept past the read it was made for"))))
+
+(deftest a-description-is-read-before-the-listing-it-is-judged-by
+  ;; A read without the gate's lock, under way while Enclosures start and are named on their leases:
+  ;; as soon as it has listed the processes, the rest start. A description read after that listing
+  ;; names an Enclosure the listing does not hold, and would be deleted though its work runs.
+  (let [ls    (into {} (map (fn [_] (let [l (admission/admit! :light {})] [(:id l) l]))) (range 4))
+        ;; in the order the directory lists them, so the one read first is the one that lists
+        order (keep #(second (re-matches #"(.+)\.edn" (.getName ^java.io.File %))) (.listFiles (fs/file @root)))
+        enc   (zipmap order (map #(str "nido-enc-job-000000000000000" %) (range)))
+        live  (atom #{}), rest-started? (atom true)
+        name! (fn [id] (swap! live conj (enc id)) (admission/contain! (ls id) {:enclosure (enc id)}))
+        call  (fn [_ _]
+                (let [out (apply str (map-indexed (fn [i e] (str " " (+ 100 i) " 1 " (+ 100 i) " 1 0.0 /bin/x NIDO_ENCLOSURE=" e "\n"))
+                                                  (sort @live)))]
+                  (when (compare-and-set! rest-started? false true)
+                    (run! name! (rest order)))
+                  {:exit 0 :err "" :out out}))]
+    (with-redefs [nido.platform.launch/call! call]
+      (name! (first order))
+      (reset! rest-started? false)
+      (#'admission/read-records)
+      (is @rest-started? "the rest started while it read")
+      (is (= (set (keys ls)) (set (map :id (#'admission/read-records)))) "no live lease was deleted"))))
+
 (deftest a-start-whose-top-process-is-killed-holds-while-its-cgroup-has-a-process
   ;; The surviving child: the process that took the lease is gone, a child lives on in its cgroup.
   (let [kernel (atom {:live? true :used-bytes 0})

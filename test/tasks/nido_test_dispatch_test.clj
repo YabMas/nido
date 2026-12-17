@@ -28,21 +28,23 @@
       (let [code (binding [*err* (java.io.StringWriter.)] (dispatch args))]
         (assoc @seen :exit code)))))
 
-(def ^:private procs (.availableProcessors (Runtime/getRuntime)))
+(def ^:private half
+  "The shards a suite takes unless told: half of the processors less two."
+  (max 1 (quot (- (.availableProcessors (Runtime/getRuntime)) 2) 2)))
 
 (deftest a-narrowed-run-takes-no-slot-wherever-it-runs
   (doseq [session [nil {:project "brian" :session "x" :worktree "/w"}]]
     (let [r (observed [":only" "nido.platform"] {:session session :test-command {:project-command :ci}})]
       (is (= 0 (:held r)) "no slot is taken, in a session or outside one")
       (is (= "nido.platform" (str (:only (:suite r)))) "nido's own suite, narrowed")
-      (is (= (max 1 (min 10 (- procs 2))) (:shards r)))))
+      (is (= (min 10 half) (:shards r)))))
   (is (= 0 (:held (observed [":namespaces" "[a.b-test]"] {:session nil})))))
 
 (deftest a-full-run-of-nidos-own-suite-holds-the-slot-and-sizes-for-the-machine
   (testing "outside every session"
     (let [r (observed [] {:session nil})]
       (is (= 1 (:held r)))
-      (is (= (max 1 (dec procs)) (:shards r)))))
+      (is (= half (:shards r)) "the rest of the machine is left to what else runs on it")))
   (testing ":suite :own, even from a session whose project declares something else"
     (let [r (observed [":suite" ":own"] {:session {:project "brian" :session "x" :worktree "/w"}
                                          :test-command {:project-command :ci}})]
