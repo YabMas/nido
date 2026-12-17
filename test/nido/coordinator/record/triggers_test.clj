@@ -214,6 +214,15 @@
             (is (= :queue (:intake t))))))
       (finally (fs/delete-tree tmp)))))
 
+(deftest a-command-trigger-cannot-be-queued
+  ;; A queued fire is penned as a workstream a promote opens a skill's turn on; a command has neither.
+  (let [command {:name :nightly :source {:type :manual} :command ["true"] :limits {:budget "1h"}}
+        skill   {:name :triage :source {:type :manual} :skill :triage-bug :payload "x" :limits {:budget "1h"}}]
+    (is (m/validate triggers/Trigger command))
+    (is (m/validate triggers/Trigger (assoc command :intake :spawn)))
+    (is (not (m/validate triggers/Trigger (assoc command :intake :queue))))
+    (is (m/validate triggers/Trigger (assoc skill :intake :queue)))))
+
 (deftest a-path-an-event-wrote-under-another-home-renders-under-this-one
   ;; An envelope queued before home-ref, carried here whole by adopt, names the legacy home.
   (with-redefs [nido.platform.clutch/current (constantly [:clutch {:name "mothership" :home "/m-mothership"

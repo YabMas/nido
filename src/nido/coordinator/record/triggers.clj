@@ -121,6 +121,9 @@
    [:on-promote          {:optional true} [:map-of keyword? any?]]]
    [:fn {:error/message "a trigger runs exactly one of :skill and :command"}
     (fn [{:keys [skill command]}] (not= (some? skill) (some? command)))]
+   ;; A queued fire is penned as a workstream, and a command has no ledger to be one on.
+   [:fn {:error/message "a :command trigger is never queued: it starts as its event arrives"}
+    (fn [{:keys [command intake]}] (not (and command (= :queue intake))))]
    [:fn {:error/message "a :skill trigger declares its :payload template"}
     (fn [{:keys [skill payload]}] (or (nil? skill) (string? payload)))]
    ;; A trigger on the :schedule source is kept only with a cadence and a missed-fire policy the
