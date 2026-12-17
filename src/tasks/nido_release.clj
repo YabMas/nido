@@ -98,6 +98,28 @@
                         :timeout-ms (* 6 60 60 1000)}
                        "bb" "--config" (str src "/bb.edn") "nido:verify" ":rev" commit))))
 
+(defn- publish-tag!
+  "Make tag `tag` on `commit` in checkout `dir`, push it to origin and fetch: {} once origin holds
+   it there, else {:failed why}. `tag` is a name origin does not hold, so a local tag of that name
+   is what an earlier release whose push failed left, and is moved; a tag origin did not take is
+   deleted again, so no later release finds it in the way."
+  [dir tag commit]
+  (let [set  (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit "--allow-move")
+        push (when (zero? (:exit set))
+               (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
+        _    (jj/fetch-origin! dir {:ignore-working-copy? true})
+        held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
+    (cond
+      (not (zero? (:exit set)))
+      {:failed (str "the tag " tag " could not be made: " (:err set))}
+
+      (not= commit held)
+      (do (jj/jj! dir "--ignore-working-copy" "tag" "delete" (str "exact:" tag))
+          {:failed (str "origin does not hold " tag " on " (short-id commit)
+                        (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))})
+
+      :else {})))
+
 (defn- failing-words [{:keys [failing why]}]
   (str (when why (str " — " why))
        (when (seq failing)
@@ -134,21 +156,9 @@
                       (if named
                         (do (say "REFUSED — " (short-id commit) " is released already as " named) 2)
                         (let [tag (next-tag (str (java.time.LocalDate/now)) (keys tags))
-                              set (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit)
-                              push (when (zero? (:exit set))
-                                     (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
-                              _    (jj/fetch-origin! dir {:ignore-working-copy? true})
-                              held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
-                          (cond
-                            (not (zero? (:exit set)))
-                            (do (say "FAILED — the tag " tag " could not be made: " (:err set)) 1)
-
-                            (not= commit held)
-                            (do (say "FAILED — origin does not hold " tag " on " (short-id commit)
-                                     (when-not (zero? (:exit push)) (str ": " (:err push))))
-                                1)
-
-                            :else
+                              {:keys [failed]} (publish-tag! dir tag commit)]
+                          (if failed
+                            (do (say "FAILED — " failed) 1)
                             (do (say "released " (short-id commit) " as " tag) 0)))))))))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
