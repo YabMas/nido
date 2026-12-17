@@ -519,6 +519,10 @@
          (ev/unresolved-of-change {:flags {:unresolved ["sim.board/gone"]} :digests {"design:held" "h"}}
                                   {:flags {:unresolved ["sim.board/gone" "sim.board/later" "design:held" "design:new"]}}))
       "never one main leaves unanswered, nor one main holds a node by")
+  (is (= []
+         (ev/unresolved-of-change {:flags {:unresolved []} :names #{"sim.board/taken"}}
+                                  {:flags {:unresolved ["sim.board/taken"]}}))
+      "nor one main's design mentions and answered, whatever mentions it")
   (is (= ["sim.board/gone"]
          (ev/unresolved-of-main {:flags {:unresolved ["sim.board/gone" "sim.board/answered-since"]}}
                                 {:flags {:unresolved ["sim.board/gone" "sim.board/later"]}})))

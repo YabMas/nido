@@ -434,3 +434,33 @@
                 "the review and the design reading fingerprint unchanged code alike, so a verdict
                  traced at one is valid in the other"))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-name-only-a-role-gives-the-code-of-is-the-changes-once-that-code-is-gone
+  ;; main's design has no element and no claim at sim.store: a role alone names a function there as
+  ;; its player, so main's reading carries neither its digest nor a realization of it
+  (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+        wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
+        src  #(str (fs/path wt "src" "sim" %))]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (src "queue.clj") "(ns sim.queue \"The queue.\")\n(defn size \"How many.\" [q] (count q))\n")
+      (spit (src "store.clj") "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n")
+      (jj! wt "git" "init")
+      (jj! wt "describe" "-m" "main")
+      (jj! wt "bookmark" "create" "main" "-r" "@")
+      (jj! wt "new")
+      (fs/delete (src "store.clj"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (rf/fold-design! "p" {:roles {"keepers" {:doc "What keeps a run." :plays ["sim.store/put!"]}}})
+          (let [design {:scope ["sim.queue"]
+                        :design {:elements {"queue" {:doc "The queue." :code "sim.queue"}}}}
+                rd     (ev/read! "p" "ws-1" wt intent design)
+                owed   (set (keep #(when (= :unresolved (:why %)) (:id %)) (:designer (ev/route rd "ws-1" intent design))))]
+            (is (nil? (:base-error rd)) (str (:base-error rd)))
+            (is (some #{"sim.store/put!"} (map #(str/replace % #"^design:" "") (get-in rd [:flags :unresolved]))) (pr-str (:flags rd)))
+            (is (= [] (:main-unresolved rd)) "main answered it")
+            (is (= [] (:own-unresolved rd)) "the change did not bring it")
+            (is (seq owed) (pr-str (:flags rd))))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))

@@ -451,6 +451,12 @@
   [dir nss]
   (filterv #(seq (design/reading-src dir {:scope [%]})) (distinct nss)))
 
+(defn- names-in-facts
+  "Every string the facts of `planes` hold in their slots, however deep: each name a design nido
+   holds mentions is one of them, whatever mentions it."
+  [planes]
+  (into #{} (comp cat (map :slots) (mapcat #(tree-seq coll? seq %)) (filter string?)) (vals planes)))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :string :string [:sequential :string] [:sequential :string] :string] :map]}
   read-base!
   "The project's own design as it stood at `base`, the commit `worktree`'s change left main at,
@@ -458,10 +464,14 @@
    its canvas at that commit, or the design nido holds — never a workstream's delta, which is the
    change's — with the standing intent and an empty ledger, since only its digests and flags are
    read. A file the base does not hold is left out. It carries the digest of every function of the
-   namespaces of `probe` the base holds (`probe-facts`). Its facts are written under `label`."
+   namespaces of `probe` the base holds (`probe-facts`), and, as `:names`, every name main's design
+   mentions where nido holds it: one of them it does not leave unanswered is one it answered. A
+   canvas is code, and what it names is not read from its text: there `:names` is empty. Its facts are written under
+   `label`."
   [project worktree base src probe label]
   (let [h     (home project worktree)
         held  (when (= :facts h) (rf/read-design project))
+        own   (with-standing project h (if held {"design" (design-facts held)} {}))
         ;; every file the base holds under its own classpath roots is held beside `src`,
         ;; never read as code: a vocabulary in `src` lists shapes from namespaces it requires,
         ;; which fukan reads where their files are. deps.edn is the base's in both trees: the
@@ -473,13 +483,13 @@
         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
     (try
       (if dir
-        (without-probes
-         (design/liveness project dir
-                          {:ledger [empty]
-                           :src    (filterv #(fs/exists? (fs/path dir %)) src)
-                           :facts  (into {} (for [[plane nodes] (merge (with-standing project h (if held {"design" (design-facts held)} {}))
-                                                                       (probe-facts (probed-nss dir probe)))]
-                                              [plane [(rf/write-project-facts! project (str label "." plane) nodes)]]))}))
+        (assoc (without-probes
+                (design/liveness project dir
+                                 {:ledger [empty]
+                                  :src    (filterv #(fs/exists? (fs/path dir %)) src)
+                                  :facts  (into {} (for [[plane nodes] (merge own (probe-facts (probed-nss dir probe)))]
+                                                     [plane [(rf/write-project-facts! project (str label "." plane) nodes)]]))}))
+               :names (names-in-facts own))
         {:status :undecidable :error (str "the base " base " could not be read")})
       (finally
         (when dir (fs/delete-tree dir))
@@ -516,14 +526,16 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
   unresolved-of-change
   "The names the `tip` reading's design mentions that nothing answers to and that are the change's:
-   main's design (the `base` reading) neither leaves the name unanswered nor holds a node by it nor
-   accounts for code by it (`:realized`, which holds code outside the scope that carries no digest) —
-   the change's design brought it, for code not written yet. A name main answered is one the
-   change took the answer from, and is not among these."
+   main's design (the `base` reading) neither mentions the name (`:names`, where nido holds the
+   design) nor holds a node by it nor accounts for code by it (`:realized`) — the change's design
+   brought it, for code not written yet.
+   A name main's design mentions and does not leave unanswered is one the change took the answer
+   from, and is not among these; nor is one main left unanswered."
   [base tip]
-  (let [was (set (get-in base [:flags :unresolved])) bd (:digests base) acc (:realized base)]
+  (let [was (set (get-in base [:flags :unresolved])) bd (:digests base) acc (:realized base)
+        named (set (:names base))]
     (vec (sort (for [x (get-in tip [:flags :unresolved])
-                     :when (and (not (was x)) (nil? (get bd x)) (not (contains? acc x)))]
+                     :when (not (or (was x) (named x) (contains? bd x) (contains? acc x)))]
                  x)))))
 
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
