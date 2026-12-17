@@ -19,6 +19,7 @@
             [canvas.core.executor-command :as command]
             [canvas.core.executor-registry :as registry]
             [canvas.core.job :as job]
+            [canvas.core.turn :as turn]
             [canvas.tasks.nido-test :as nido-test]
             [canvas.ui.surface :as surface]))
 
@@ -29,7 +30,11 @@
   {:evidence "round" :owner schedule/poll-once! :reads [schedule/poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim schedule-cursor-after-delivery
-  "The :schedule source advances its persisted cursor past the instants a poll settles only through deliver-advancing!, once deliver! answered other than :failed for the instant it fires."
+  "A poll that fires an instant advances the :schedule source's persisted cursor only through deliver-advancing!, once deliver! answered other than :failed for that instant."
+  {:evidence "round" :owner schedule/poll-once! :reads [schedule/poll-once!] :kind "guarantee" :source "judged"})
+
+(Claim schedule-cursor-past-the-missed
+  "A poll that fires no instant advances the :schedule source's persisted cursor to the newest instant it records as missed, and leaves it where it was when it records none."
   {:evidence "round" :owner schedule/poll-once! :reads [schedule/poll-once!] :kind "guarantee" :source "judged"})
 
 (Claim schedule-never-before-cursor
@@ -117,7 +122,7 @@
   {:evidence "round" :owner intake/dispatch! :reads [intake/dispatch!] :kind "guarantee" :source "judged"})
 
 (Claim open-breaker-holds-the-fire
-  "dispatch! writes a first fire whose trigger's breaker is open to the held-fires store."
+  "dispatch! writes a first fire whose trigger's breaker is open to the held-fires store, unless the trigger declares :dry-run? true."
   {:evidence "round" :owner intake/dispatch! :reads [intake/dispatch!] :kind "guarantee" :source "judged"})
 
 (Claim dry-run-starts-nothing
@@ -140,6 +145,10 @@
 
 (Claim command-is-an-argv
   "load-for-project keeps a trigger declaring :command only when its :command is a non-empty vector of strings."
+  {:evidence "round" :owner triggers/load-for-project :reads [triggers/load-for-project] :kind "guarantee" :source "judged"})
+
+(Claim command-trigger-never-queued
+  "load-for-project keeps no trigger declaring both :command and :intake :queue."
   {:evidence "round" :owner triggers/load-for-project :reads [triggers/load-for-project] :kind "guarantee" :source "judged"})
 
 (Claim command-fire-is-a-run
@@ -187,8 +196,8 @@
   {:evidence "round" :owner command/executor :reads [command/executor] :kind "guarantee" :source "judged"})
 
 (Claim command-ended-with-its-job
-  "The command executor ends its argv's process, and every process it started, when its Job is Aborted or cancelled."
-  {:evidence "round" :owner command/executor :reads [command/executor] :kind "guarantee" :source "judged"})
+  "When a command Job is Aborted or cancelled, start's executor ends its Attempt's process and every descendant of that process that is a member of the Attempt's own Enclosure."
+  {:evidence "round" :owner turn/start :reads [turn/start] :kind "guarantee" :source "judged"})
 
 (Claim client-job-owned-by-env-job
   "launch!, called with no Owner, opens its Job owned by the Job its process's environment names."
@@ -211,11 +220,11 @@
   {:evidence "round" :owner domain/decide :reads [domain/decide] :kind "guarantee" :source "judged"})
 
 (Claim starved-until-requests-fit
-  "A Job leaves Starved only once every one of its Requests fits."
+  "A Job is admitted from Starved only once every one of its Requests fits."
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues] :kind "guarantee" :source "judged"})
 
 (Claim full-suite-is-a-job
-  "Run outside every session with no narrowing, bb nido:test runs nido's own full suite of the loaded tree as a :test-suite Job opened through the job client under the Job its environment names."
+  "Run outside every session with no narrowing, bb nido:test runs nido's own full suite of the loaded tree as :test-suite Jobs, one for each bb shard and one for the JVM suite, each opened through the job client under the Job its environment names."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim full-suite-holds-the-slot
@@ -307,7 +316,7 @@
   {:evidence "round" :owner intake/boot-intake :reads [intake/boot-intake] :kind "guarantee" :source "judged"})
 
 (Claim nightly-workspace-at-origin-main
-  "The jj workspace the :nightly-suite trigger's :command makes sits at exactly the commit its NIDO-REPORT line after the fetch names."
+  "The jj workspace the :nightly-suite trigger's :command makes is created with an empty working-copy commit whose only parent is the commit its NIDO-REPORT line after the fetch names."
   {:evidence "round" :owner intake/boot-intake :reads [intake/boot-intake] :kind "guarantee" :source "judged"})
 
 (Claim nightly-forgets-its-workspace

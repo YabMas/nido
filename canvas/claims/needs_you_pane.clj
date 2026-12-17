@@ -8,7 +8,7 @@
             [canvas.ui.surface :refer [ui-views ui-server needs-page needs-fragment derive-screen workstream-pane]]))
 
 (Claim home-opens-the-pane-in-place
-  "GET / renders needs-page: the needs-you list beside a pane column. With ?sel= naming a workstream — <project>:<ws-id>, or <project>/<ws-id>, which view-state parses alike — it answers 200 and the pane column is workstream-pane over that workstream, the same render the Scratch page hosts; without one it is the pane's empty placeholder. Every list row links to /?sel=<project>:<ws-id>, its own workstream's pane, a slice's and a drain's alike. The selected row is marked, and the list's poll carries the selection so the mark survives a refresh."
+  "GET / renders needs-page: the needs-you list beside a pane column. With ?sel= naming a workstream — <project>:<ws-id>, or <project>/<ws-id>, which view-state parses alike — it answers 200 and the pane column is workstream-pane over that workstream, the same render the Scratch page hosts; without one it is the pane's empty placeholder. Every list row of a workstream links to /?sel=<project>:<ws-id>, its own workstream's pane, a slice's and a drain's alike; the row of a card no workstream holds links to the page that card names. The selected row is marked, and the list's poll carries the selection so the mark survives a refresh."
   {:evidence "round" :owner ui-views :reads [needs-page needs-fragment] :kind "guarantee" :source "judged"})
 
 (Claim selection-detail-on-needs-and-workstreams

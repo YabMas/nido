@@ -31,7 +31,7 @@
   {:evidence "round" :owner core-buffer :reads [canvas.core.buffer/conductor-spec-fn core-buffer] :kind "guarantee" :source "judged"})
 
 (Claim spec-names-no-executor-work
-  "coordinator-work writes a turn spec's executor only when a person's configuration (a trigger's :agent) names one."
+  "coordinator-work writes an agent turn spec's executor only when a person's configuration (a trigger's :agent) names one; a :command trigger's Job runs no agent turn, and its spec names the command executor [command-fire-is-a-run]."
   {:evidence "round" :owner coordinator-work :reads [coordinator-work] :kind "guarantee" :source "judged"})
 
 (Claim one-shot-call-seam

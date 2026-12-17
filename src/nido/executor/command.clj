@@ -3,9 +3,10 @@
    declares (`:argv`), in the directory the spec names (`:cwd`), with the environment every core
    Attempt is given — which names the Attempt's Job, so a Job the command opens through the job
    client is owned by this one and admitted as any Job is. No agent runs, nothing is asked, and an
-   Attempt is never resumed: a second Attempt runs the argv again. The launcher ends the argv's
-   process and everything it started when its Job is Aborted or cancelled, as it ends any
-   Attempt's.
+   Attempt is never resumed: a second Attempt runs the argv again. When its Job is
+   Aborted or cancelled, its process and that process's descendants in the Attempt's own Enclosure
+   are ended, as any Attempt's are; a Job the command opened runs in an Enclosure of its own and ends
+   with its owner.
 
    Its outcome is the process's: exit 0 is :completed and any other end is :failed. The output it
    carries is the command's report (`read-report`): the last line of its stdout that starts

@@ -86,7 +86,7 @@
   {:evidence "round" :owner job/core-job :reads [job/core-job] :kind "guarantee" :source "judged"})
 
 (Claim whole-request-admission
-  "A Job leaves Starved only when every one of its Requests fits at once: capacity gates are resources of one catalogue — machine-scope ones (memory, CPU, the test slot) held through Platform's cross-process mechanisms because several clutches share a machine, clutch-scope ones (pipeline WIP, a trigger's in-flight count, the catalogue's exclusives, conductor wakes, PG connections, the review claim) counted by the core — and a Job is admitted on all of its Requests or on none, only once every count fits."
+  "A Job is admitted from Starved only when every one of its Requests fits at once: capacity gates are resources of one catalogue — machine-scope ones (memory, CPU, the test slot) held through Platform's cross-process mechanisms because several clutches share a machine, clutch-scope ones (pipeline WIP, a trigger's in-flight count, the catalogue's exclusives, conductor wakes, PG connections, the review claim) counted by the core — and a Job is admitted on all of its Requests or on none, only once every count fits."
   {:evidence "round" :owner buffer/core-buffer :reads [buffer/core-buffer buffer/queues buffer/machine-scope?] :kind "guarantee" :source "judged"})
 
 (Claim whole-request-admission-one-machine-start
