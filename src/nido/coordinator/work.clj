@@ -14,6 +14,7 @@
    [clojure.string :as str]
    [cognitect.transit :as transit]
    [malli.core :as m]
+   [nido.platform.jj :as jj]
    [nido.platform.clutch :as clutch]
    [nido.platform.config :as config]
    [nido.platform.core :as core]
@@ -3792,6 +3793,23 @@
              :cwd      (str (:directory (project/get-project (name project))))}
       budget (assoc :deadline-ms budget))))
 
+(defn- with-start-subject
+  "The payload a run of `trigger` in `project` is recorded with: `payload`, carrying as :subject
+   what the trigger declares its runs are about — :main, the commit main@origin names in the
+   project's checkout now — so a run that ends before it reports one still has it. Throws, so the
+   run is not started and its envelope is dispatched again, when that commit cannot be read."
+  [project trigger payload]
+  (if-not (= :main (:subject trigger))
+    payload
+    (let [dir (str (:directory (project/get-project (name project))))
+          {:keys [exit out err]} (jj/jj! dir "--ignore-working-copy" "log" "--no-graph" "-r" "main@origin" "-T" "commit_id")
+          tip (str/trim (str out))]
+      (if (and (= 0 exit) (re-matches #"[0-9a-f]{40,}" tip))
+        (assoc payload :subject tip)
+        (throw (ex-info (str "the run of " (name (:name trigger)) " is not started: main@origin could not be read in " dir
+                             " — " (str/trim (str err)))
+                        {:project project :trigger (:name trigger) :exit exit}))))))
+
 (defn- run-spec [project trigger payload id]
   (if (:command trigger)
     (command-spec project trigger)
@@ -3819,7 +3837,8 @@
    rendered payload, offered no ask tool, in a session of the trigger's profile; a command
    trigger's one Job runs its argv on the command executor in the project's directory, with no
    session and no agent (`command-spec`). Either's Jobs carry the trigger's limits, its :limits
-   :budget as each one's :budget Timeout. Answers {:result :opened|:refused :run-id}, :run-id the run the core recorded under
+   :budget as each one's :budget Timeout, and a trigger declaring :subject has it recorded in its
+   run's payload first (`with-start-subject`). Answers {:result :opened|:refused :run-id}, :run-id the run the core recorded under
    that key — the one an earlier dispatch admitted, when one did — else the one it named; throws
    when the core committed nothing (`wcore/committed!`). Given `id`, the run it names is that one
    — a retry attempt's recorded target."
@@ -3836,7 +3855,7 @@
                        :key     (fire-key "run" project tname routed (or (:id payload) id))
                        :command {:command :start-unit-of-work
                                  :unit-of-work (cond-> {:id id :project (name project) :trigger tname :goal goal
-                                                   :payload payload :fired-at (str (java.time.Instant/now))}
+                                                   :payload (with-start-subject project trigger payload) :fired-at (str (java.time.Instant/now))}
                                             (and (:session-profile trigger) (not (:command trigger)))
                                             (assoc :profile (:session-profile trigger))
                                             (trigger-limits project trigger payload) (assoc :limits (trigger-limits project trigger payload)))

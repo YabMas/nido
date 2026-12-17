@@ -53,6 +53,9 @@
    [:skill          {:optional true} keyword?]
    [:command        {:optional true} [:vector {:min 1} string?]]
    [:payload        {:optional true} string?]
+   ;; What each run of it is about before it reports anything: :main, the commit main@origin names
+   ;; in the project's jj checkout as the run starts. Such a run starts only once that is read.
+   [:subject        {:optional true} [:enum :main]]
    [:filter      {:optional true} [:map-of keyword? any?]]
    ;; ⚠ INERT, as :preprocess is: configured triggers carry it and a closed schema would reject
    ;; them, but nothing reads it — every event's id is the key a fire of it is admitted under.

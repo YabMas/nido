@@ -177,6 +177,7 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
   {:name          :nightly-suite
    :source        {:type :schedule :at "00:00"}
    :command       ["bash" "-c" nightly-script]
+   :subject       :main
    :max-in-flight 1
    :limits        {:budget "3h" :max-failures 3}})
 

@@ -67,6 +67,14 @@
     (with-world {:runs [(run "r2" :failed "2026-12-15T00:00:01Z" "a2") (run "r3" :done "2026-12-16T00:00:01Z" "a3")]
                  :triggers [nightly]}
       (is (= [] (schedules/red :nido)))))
+  (testing "a run that reported no subject is about the one it was started with"
+    (with-world {:runs [(run "r1" :done "2026-12-14T00:00:01Z" "a1")
+                        (assoc-in (run "r2" :failed "2026-12-15T00:00:01Z" nil) [:run :payload :subject] "m2")]
+                 :triggers [nightly]}
+      (is (= ["m2" "a1"] ((juxt :subject :green-subject) (first (schedules/red :nido))))))
+    (with-world {:runs [(-> (run "r2" :failed "2026-12-15T00:00:01Z" "a2") (assoc-in [:run :payload :subject] "m2"))]
+                 :triggers [nightly]}
+      (is (= "a2" (:subject (first (schedules/red :nido)))) "what it reported wins")))
   (testing "never green before: no green subject"
     (with-world {:runs [(run "r2" :failed "2026-12-15T00:00:01Z" "a2")] :triggers [nightly]}
       (is (nil? (:green-subject (first (schedules/red :nido))))))))

@@ -14,6 +14,7 @@
    [nido.core.client :as core-client]
    [nido.core.domain :as d]
    [nido.platform.core :as core]
+   [nido.platform.jj :as jj]
    [nido.platform.project :as project]
    [nido.test.fake-core :as fake-core]))
 
@@ -79,3 +80,21 @@
           (deliver! "2026-12-21T00:00:00Z")
           (is (re-find #"would fire" (with-out-str (intake/dispatch-claims! {:nido [(assoc nightly :dry-run? true)]}))))
           (is (= 2 (count (runs c))))))))
+
+(deftest a-run-of-a-trigger-declaring-its-subject-starts-with-it-or-not-at-all
+  (with-home "/c/nido"
+    (fn [c]
+      (let [tbp {:nido [(assoc nightly :subject :main)]}
+            tip (apply str (repeat 40 "a"))]
+        (deliver! "2026-12-17T00:00:00Z")
+        (testing "main@origin unreadable: nothing starts, and the envelope waits"
+          (with-redefs [jj/jj! (fn [& _] {:exit 1 :out "" :err "no such revision"})]
+            (intake/dispatch-claims! tbp))
+          (is (empty? (runs c))))
+        (testing "read on the next pass: the run carries it before its command printed anything"
+          (with-redefs [jj/jj! (fn [dir & args]
+                                 (is (= "/c/nido" dir))
+                                 (is (some #{"main@origin"} args))
+                                 {:exit 0 :out tip :err ""})]
+            (intake/dispatch-claims! tbp))
+          (is (= [tip] (map #(get-in % [:unit-of-work :payload :subject]) (vals (runs c))))))))))

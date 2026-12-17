@@ -6,7 +6,9 @@
    Pure read model: it writes nothing.
 
    A run's report is the output its Job's newest ended Attempt carried, whether it completed or
-   failed — a command's NIDO-REPORT — read opaquely: only its :subject and :summary are shown.
+   failed — a command's NIDO-REPORT — read opaquely: only its :subject and :summary are shown. A
+   run whose report names no :subject is about the one its payload carries, recorded as it started
+   where its trigger declares :subject.
 
    A scheduled trigger is RED when its newest finished run failed. What a red trigger asks of the
    person is derived from its runs alone: the subject its failed run reported, and the subject of
@@ -35,14 +37,16 @@
   (assoc (:source trigger) :project p))
 
 (defn- run-of
-  "One run as a row names it: its id, status, when it fired, and its report's subject and summary."
+  "One run as a row names it: its id, status, when it fired, its report's summary, and its subject:
+   its report's, else the one it was started with."
   [r]
-  (cond-> {:run-id   (:id r)
-           :status   (:status r)
-           :fired-at (get-in r [:run :fired-at])
-           :instant  (get-in r [:run :payload :instant])}
-    (get-in r [:output :subject]) (assoc :subject (str (get-in r [:output :subject])))
-    (get-in r [:output :summary]) (assoc :summary (str (get-in r [:output :summary])))))
+  (let [subject (some not-empty (map str [(get-in r [:output :subject]) (get-in r [:run :payload :subject])]))]
+    (cond-> {:run-id   (:id r)
+             :status   (:status r)
+             :fired-at (get-in r [:run :fired-at])
+             :instant  (get-in r [:run :payload :instant])}
+      subject (assoc :subject subject)
+      (get-in r [:output :summary]) (assoc :summary (str (get-in r [:output :summary]))))))
 
 (defn- trigger-runs
   "The runs of trigger `tname` among `runs`, newest fired first."
@@ -112,8 +116,8 @@
 (defn ^{:malli/schema [:=> [:cat :project/id] [:vector :map]]}
   red
   "The scheduled triggers of `project` that are red — whose newest finished run failed — each as
-   {:project :trigger :run-id :subject :summary :green-subject}: the failed run, the subject and
-   summary its report carries, and the subject of its newest run that completed before it, nil when
+   {:project :trigger :run-id :subject :summary :green-subject}: the failed run, its subject and
+   the summary its report carries, and the subject of its newest run that completed before it, nil when
    none did. Throws when the core cannot answer for the project's runs."
   [project]
   (let [ts (scheduled-triggers project)]

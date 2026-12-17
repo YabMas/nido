@@ -14,8 +14,8 @@
    and the runs the core holds for the trigger. Pure read model: it writes nothing.
 
    A scheduled trigger is RED when its newest finished run failed. What a red trigger asks of the
-   person is derived from its runs alone: the subject its failed run reported, and the subject of
-   its newest run that completed before it, if any. It is no longer red once a later run of it
+   person is derived from its runs alone: the subject of its failed run — the one it reported, else
+   the one it was started with — and the subject of its newest run that completed before it, if any. It is no longer red once a later run of it
    completes, so nothing has to be dismissed."
   (Operation schedules
     "Every scheduled trigger of every registered project, each with its next fire, its last fire's

@@ -17,6 +17,7 @@
             [canvas.coordinator.view.schedules :as schedules]
             [canvas.integration.notion :refer [NotionToken]]
             [canvas.platform.clutch :as clutch]
+            [canvas.platform.jj :as jj]
             [canvas.session.casualties :as casualties]
             [canvas.session.lifecycle :as lifecycle]
             [canvas.session.state :as sstate]
@@ -475,14 +476,15 @@
      trigger one turn of the trigger's skill with no ask tool, in a session of the trigger's
      profile, told where its artifacts go; for a command trigger one Job of the command executor
      running the trigger's argv in the project's directory, with no session and no agent, under the
-     trigger's budget;
+     trigger's budget; a trigger declaring :subject has it read and recorded in its run's payload
+     first, and starts no run while it cannot be read;
      keyed by the trigger and the fire's event identity so an envelope dispatched again starts no
      second run, its id named from that key and nothing else of the trigger's config — or, given
      one, the run a retry attempt recorded. Answers {:result :opened|:refused :run-id}, :run-id the
      run the core recorded under the key, so a dispatch again names the run its key admitted."
     {:signature [:function [:=> [:catn [:routed :map]] :map]
                  [:=> [:catn [:routed :map] [:id :string]] :map]]
-     :delegates [fire-key]})
+     :delegates [fire-key jj/jj!]})
   (Operation start-run!
     "`start-reaction!`, answering its :result."
     {:signature [:=> [:catn [:routed :map]] :keyword] :delegates [start-reaction!]})

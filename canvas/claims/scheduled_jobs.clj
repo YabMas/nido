@@ -155,6 +155,10 @@
   "For a trigger declaring :command, start-reaction! starts a run whose first Job's spec names the command executor, the trigger's argv, the project's registered directory and the trigger's :limits :budget."
   {:evidence "round" :owner work/start-reaction! :reads [work/start-reaction!] :kind "guarantee" :source "judged"})
 
+(Claim run-starts-with-its-subject
+  "start-reaction! starts a run of a trigger declaring :subject :main only with the commit main@origin names in the project's checkout recorded as its payload's :subject."
+  {:evidence "round" :owner work/start-reaction! :reads [work/start-reaction!] :kind "guarantee" :source "judged"})
+
 (Claim run-keyed-by-event
   "start-reaction! admits a fire carrying an event identity under a core command key made of the trigger and that identity, so a second dispatch of the same envelope starts no second run."
   {:evidence "round" :owner work/start-reaction! :reads [work/start-reaction!] :kind "guarantee" :source "judged"})
@@ -250,7 +254,7 @@
   {:evidence "round" :owner schedules/schedules :reads [schedules/schedules] :kind "guarantee" :source "judged"})
 
 (Claim schedules-row-last-run
-  "A row schedules answers carries the trigger's newest run with its status and the :subject its report carries."
+  "A row schedules answers carries the trigger's newest run with its status and its subject."
   {:evidence "round" :owner schedules/schedules :reads [schedules/schedules] :kind "guarantee" :source "judged"})
 
 (Claim schedules-unread-is-not-empty
@@ -262,15 +266,19 @@
   {:evidence "round" :owner schedules/red :reads [schedules/red] :kind "guarantee" :source "judged"})
 
 (Claim red-names-the-range
-  "red names, for each trigger it answers, the :subject its failed run's report carries and the :subject of the newest run of the trigger that completed before it, if any."
+  "red names, for each trigger it answers, the subject of its failed run and the subject of the newest run of the trigger that completed before it, if any."
   {:evidence "round" :owner schedules/red :reads [schedules/red] :kind "guarantee" :source "judged"})
 
 (Claim red-schedule-asks-the-person
   "read-gates answers one :system-error card for each scheduled trigger red answers, carrying what red names for it."
   {:evidence "round" :owner work/read-gates :reads [work/read-gates] :kind "guarantee" :source "judged"})
 
+(Claim run-subject-is-reported-else-started-with
+  "view-schedules reads a run's subject as the :subject its report carries, or, where its report carries none, the :subject its payload carries."
+  {:evidence "round" :owner schedules/view-schedules :reads [schedules/schedules schedules/red] :kind "guarantee" :source "judged"})
+
 (Claim red-card-without-a-subject
-  "The card read-gates answers for a red scheduled trigger whose failed run reported no :subject says that the run reported none."
+  "The card read-gates answers for a red scheduled trigger whose failed run has no subject names no commit range."
   {:evidence "round" :owner work/read-gates :reads [work/read-gates] :kind "guarantee" :source "judged"})
 
 (Claim schedules-card-on-operations
@@ -313,6 +321,10 @@
 
 (Claim nightly-suite-built-in
   "In a home whose registry holds the nido project, the intake host's built-in triggers include the nido project's :nightly-suite, on a :schedule source due daily at 00:00 under :catch-up."
+  {:evidence "round" :owner intake/boot-intake :reads [intake/boot-intake] :kind "guarantee" :source "judged"})
+
+(Claim nightly-declares-its-subject
+  "The :nightly-suite trigger declares :subject :main."
   {:evidence "round" :owner intake/boot-intake :reads [intake/boot-intake] :kind "guarantee" :source "judged"})
 
 (Claim nightly-runs-the-full-suite
