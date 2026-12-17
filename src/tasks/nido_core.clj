@@ -624,7 +624,11 @@
                     ;; what this clutch follows: origin's main on the mothership, the newest release
                     ;; tag elsewhere [follows-main-or-releases]
                     (let [tgt  (control-release/target source)
-                          main (when tgt (:out (jj/jj! source "log" "--no-graph" "-r" tgt "-T" "commit_id")))
+                          main? (= "main@origin" tgt)
+                          ;; origin's commit of the target: a release tag qualified by origin, so a
+                          ;; local tag of that name pointing elsewhere is never it
+                          main (when tgt (:out (jj/jj! source "log" "--no-graph" "-r"
+                                                       (if main? tgt (str tgt "@origin")) "-T" "commit_id")))
                           own  (try (own-copied-changes source) (catch Exception e (ex-message e)))]
                       (cond
                         (nil? tgt)        [nil nil "origin holds no release tag, and this clutch follows releases"]

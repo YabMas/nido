@@ -2919,12 +2919,12 @@
 
 (defn ^{:malli/schema [:=> [:cat [:maybe :ReleaseStanding] [:maybe :UpdateOutcome]] :string]}
   release-fragment
-  "The clutch's nido release: which release runs, the main commit it contains, origin's main as
-   last fetched and when, how far behind it is, how the newest update went, and — while the
+  "The clutch's nido release: which release runs, the main commit it contains, the release tag it
+   follows when it follows releases, origin's main as last fetched and when, how far behind it is, how the newest update went, and — while the
    release is behind and no update runs — the action that starts one, which POSTs
    /operations/release/update."
   [standing last-update]
-  (let [{:keys [reading release base main source fetched-at behind part why target]} standing
+  (let [{:keys [reading release base main origin-main source fetched-at behind part why target]} standing
         short #(when % (subs % 0 (min 12 (count %))))
         running? (= :running (:outcome last-update))]
     (str
@@ -2945,8 +2945,9 @@
           [:table
            [:tr [:th "release"] [:td.mono release]]
            [:tr [:th "contains main at"] [:td.mono (short base)]]
-           [:tr [:th (if (= "main" (target-words target)) "origin's main" (str "follows " target))]
-            [:td.mono (short main)]]
+           (when-not (= "main" (target-words target))
+             [:tr [:th (str "follows " target)] [:td.mono (short main)]])
+           [:tr [:th "origin's main"] [:td.mono (or (short origin-main) "could not be read")]]
            [:tr [:th "origin fetched"] [:td (fetched-words fetched-at)]]
            [:tr [:th "checkout"] [:td.mono source]]]))
        (when last-update

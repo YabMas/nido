@@ -16,6 +16,7 @@
    nowhere. Its parts are read in order — the release, the main commit it records as its base, the
    checkout it came from, the target there — and each needs the ones before it. Read: all four,
    :target naming the revision followed (`main@origin` or the release tag) and :main its commit,
+   :origin-main origin's main whatever is followed (nil when the checkout cannot say; no count rests on it),
    when the checkout last fetched origin successfully (nil when that cannot be told), :fresh, whether
    that was within ten minutes, and :behind, the commits of that main the release lacks — 0 meaning
    current only while :fresh. Unreadable: the first part that could not be read and
@@ -23,7 +24,8 @@
    origin holds no release tag is unreadable at :main."
   [:or
    [:map {:closed true} [:reading [:= :read]] [:release :string] [:base :string] [:source :string]
-    [:target :string] [:main :string] [:fetched-at [:maybe :int]] [:fresh :boolean] [:behind [:int {:min 0}]]]
+    [:target :string] [:main :string] [:origin-main [:maybe :string]]
+    [:fetched-at [:maybe :int]] [:fresh :boolean] [:behind [:int {:min 0}]]]
    [:map {:closed true} [:reading [:= :unreadable]] [:part [:= :release]] [:why :string]]
    [:map {:closed true} [:reading [:= :unreadable]] [:part [:enum :base :source :main]] [:why :string]
     [:release :string]]])

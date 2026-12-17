@@ -15,6 +15,7 @@
 
 (def ^:private read-standing
   {:reading :read :release "20261205-r" :base "aaaaaaaaaaaaaaaa" :source "/c" :main "bbbbbbbbbbbbbbbb"
+   :origin-main "bbbbbbbbbbbbbbbb"
    :fetched-at (System/currentTimeMillis) :fresh true :behind 0})
 
 (deftest the-release-card-says-current-only-for-a-fresh-reading-at-main
@@ -52,3 +53,11 @@
     (is (= "4 behind release/2026-12-16-2" (card s)))
     (is (= "4 behind main" (card (assoc s :target "main@origin"))))
     (is (str/includes? (views/release-fragment s nil) "Update to release/2026-12-16-2 (4 behind)"))))
+
+(deftest the-page-shows-origins-main-whatever-the-clutch-follows
+  (let [row (fn [standing]
+              (second (re-find #"<th>origin&apos;s main</th><td[^>]*>([^<]*)</td>"
+                               (str (views/release-fragment standing nil)))))]
+    (is (= "bbbbbbbbbbbb" (row read-standing)))
+    (is (= "could not be read" (row (assoc read-standing :target "release/2026-12-16-2" :origin-main nil))))
+    (is (= "cccccccccccc" (row (assoc read-standing :target "release/2026-12-16-2" :origin-main "cccccccccccccccc"))))))

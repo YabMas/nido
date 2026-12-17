@@ -372,6 +372,25 @@
     (is (not (str/blank? (sh! co "jj" "log" "--no-graph" "-r" "main@origin & ::@" "-T" "commit_id")))
         "the checkout holds origin's main")))
 
+(deftest an-update-follows-origins-release-tag-not-a-local-one-that-moved
+  (let [{:keys [co seed]} (update-repo! {"docs/note.md" "mine"})
+        tag "release/2026-12-16-1"]
+    ;; origin's release is main's first commit; the checkout's own tag of that name names main
+    (sh! seed "jj" "tag" "set" tag "-r" "@--")
+    (sh! seed "jj" "git" "push" "--tag" (str "exact:" tag))
+    (sh! co "jj" "git" "fetch")
+    (sh! co "jj" "tag" "set" tag "-r" "main@origin" "--allow-move")
+    (let [release (sh! co "jj" "log" "--no-graph" "-r" (str tag "@origin") "-T" "commit_id")
+          {:keys [out code]} (with-redefs [clutch/current (constantly [:clutch {:name "devbox" :home "/tmp/x"
+                                                                               :band [1 2] :mothership? false}])]
+                               (run-update co 0))]
+      (is (= 0 code) out)
+      (is (str/includes? out (str "rebasing onto " tag " " (subs release 0 12))) out)
+      (is (not (str/blank? (sh! co "jj" "log" "--no-graph" "-r" (str release " & ::@-") "-T" "commit_id")))
+          "the checkout sits on origin's release")
+      (is (str/blank? (sh! co "jj" "log" "--no-graph" "-r" "main@origin & ::@" "-T" "commit_id"))
+          "and not on the commit the local tag names"))))
+
 (deftest an-update-whose-upgrade-fails-puts-the-checkout-back
   (let [{:keys [co]} (update-repo! {"docs/note.md" "mine"})
         before (sh! co "jj" "log" "--no-graph" "-r" "@" "-T" "commit_id")

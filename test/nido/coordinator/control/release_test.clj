@@ -230,7 +230,7 @@
     s))
 
 (deftest a-release-following-clutch-is-behind-the-tag-not-main
-  (let [{:keys [co first]} (tagged! ["release/2026-12-16-1"])]
+  (let [{:keys [co first main]} (tagged! ["release/2026-12-16-1"])]
     (with-redefs [clutch/current (constantly satellite)]
       (with-release {:home (str (fs/create-temp-dir)) :co co} (commit-id co "main@origin--")
         (fn []
@@ -238,4 +238,17 @@
             (is (= :read (:reading r)) (pr-str r))
             (is (= "release/2026-12-16-1" (:target r)))
             (is (= first (:main r)))
+            (is (= main (:origin-main r)) "and still says where origin's main is")
             (is (= 1 (:behind r)) "one commit to the release, though main is two ahead")))))))
+
+(deftest a-local-tag-that-moved-does-not-move-the-target
+  (let [{:keys [co first main]} (tagged! ["release/2026-12-16-1"])]
+    (sh! co "jj" "tag" "set" "release/2026-12-16-1" "-r" "main@origin" "--allow-move")
+    (is (= main (commit-id co "release/2026-12-16-1")) "the local tag now names main")
+    (with-redefs [clutch/current (constantly satellite)]
+      (with-release {:home (str (fs/create-temp-dir)) :co co} (commit-id co "main@origin--")
+        (fn []
+          (let [r (control-release/standing)]
+            (is (= :read (:reading r)) (pr-str r))
+            (is (= first (:main r)) "origin's release, not the local tag")
+            (is (= 1 (:behind r)))))))))

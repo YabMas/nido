@@ -95,6 +95,19 @@
       "main@origin"
       (some->> (seq (origin-release-tags dir)) (sort-by release-tag-key) last))))
 
+(defn- origin-rev
+  "The revset naming target `tgt` as origin holds it: `main@origin` as it is, and a release tag
+   qualified by origin (`<tag>@origin`), so a local tag of the same name that points elsewhere is
+   never what the target resolves to."
+  [tgt]
+  (if (= "main@origin" tgt) tgt (str tgt "@origin")))
+
+(defn- origin-main
+  "The commit of origin's main as checkout `dir` last fetched it, or nil when it cannot say."
+  [dir]
+  (try (not-empty (jj-read dir "log" "--no-graph" "-r" "main@origin" "-T" "commit_id"))
+       (catch Exception _ nil)))
+
 (defn- unreadable [part why & [rel]]
   (cond-> {:reading :unreadable :part part :why why} rel (assoc :release rel)))
 
@@ -106,7 +119,8 @@
    release tag) — and at the first that cannot be read it answers {:reading :unreadable :part
    :why}, with :release once that was read: no count; a clutch following releases while origin
    holds none is unreadable at :main. Otherwise :target names the revision followed and :main its
-   commit, and :behind is the number of commits of base..that commit, counted by jj in that checkout,
+   commit, :origin-main is origin's main whatever is followed (nil when the checkout cannot say —
+   no count rests on it), and :behind is the number of commits of base..that commit, counted by jj in that checkout,
    and :fresh says whether that checkout last fetched origin successfully within ten minutes, so 0
    means current only while :fresh. When no fetch of origin there was started within those ten
    minutes, whether or not it succeeded, it starts one in the background and answers without
@@ -137,7 +151,7 @@
                     _       (step #(fetch-in-background! source (max (or (:started record) 0) (or success 0))))
                     tgt     (step #(target source))
                     main    (when (string? tgt)
-                              (step #(jj-read source "log" "--no-graph" "-r" tgt "-T" "commit_id")))]
+                              (step #(jj-read source "log" "--no-graph" "-r" (origin-rev tgt) "-T" "commit_id")))]
                 (cond
                   (::threw tgt)
                   (unreadable :main (str "what the release follows could not be read in " source ": " (::threw tgt)) rel)
@@ -158,6 +172,7 @@
                     (if (::threw behind)
                       (unreadable :base (str "the base " base " the release records is not known to " source ": " (::threw behind)) rel)
                       {:reading :read :release rel :base base :source source :target tgt :main main
+                       :origin-main (if (= "main@origin" tgt) main (origin-main source))
                        :fetched-at success
                        :fresh (boolean (and success (<= (- (System/currentTimeMillis) success) fresh-ms)))
                        :behind behind})))))))))))
