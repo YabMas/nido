@@ -193,6 +193,9 @@
       (when-let [e (:base-error r)]
         (println (str "main's design could not be read (" e ") — every claim is judged as main's, and"
                       " every unaccounted function in scope is owed")))
+      (when-let [xs (seq (:main-unresolved (:reading r)))]
+        (println (str "main's own design names what nothing answers to — main's, not owed by this change: "
+                      (str/join ", " xs))))
       (case (:status r)
         :cleared
         (let [res (clear! project ws-id (:seq design) r)]

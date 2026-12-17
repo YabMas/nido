@@ -263,7 +263,140 @@
             (testing "a name the change's design brings for code not written yet waits on the build"
               (is (= ["sim.queue/later"] (:own-unresolved rd)))
               (is (not-any? #(= "sim.queue/later" (:id %)) (:designer r))))
-            (testing "one main's design names and nothing answers is the designer's as before"
+            (testing "one main's design names and nothing answers is not this change's to answer"
               (is (some #{"sim.queue/gone"} (get-in rd [:flags :unresolved])) (pr-str (:flags rd)))
-              (is (some #(= {:id "sim.queue/gone" :why :unresolved} %) (:designer r)))))))
+              (is (= ["sim.queue/gone"] (:main-unresolved rd)))
+              (is (not-any? #(= "sim.queue/gone" (:id %)) (:designer r)))))))
       (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-change-is-read-beside-main-over-the-same-code
+  ;; the held design names sim.store, which is outside the change's scope and which the scope's
+  ;; code calls: read at one end only, every caller's digest would differ for the reading's sake
+  (let [home  (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+        wt    (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
+        queue "(ns sim.queue \"The queue.\" (:require [sim.store :as store]))\n(defn enqueue \"Adds a run.\" [r] (store/put! r))\n(defn size \"How many.\" [] (count (store/all)))\n"]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "queue.clj")) queue)
+      (spit (str (fs/path wt "src" "sim" "store.clj"))
+            "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n(defn all \"Every one.\" [] [])\n")
+      (jj! wt "git" "init")
+      (jj! wt "describe" "-m" "main")
+      (jj! wt "bookmark" "create" "main" "-r" "@")
+      (jj! wt "new")
+      (spit (str (fs/path wt "src" "sim" "queue.clj"))
+            (str queue "(defn any-run? \"Whether it holds one.\" [] (boolean (seq (store/all))))\n"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (rf/fold-design! "p" {:elements {"store" {:doc "Where runs are kept." :code "sim.store"}}})
+          (rf/stand! "p" "store")
+          (let [design {:scope ["sim.queue"]
+                        :design {:elements {"queue-any" {:doc "Whether a run waits." :code "sim.queue/any-run?"}}}}
+                rd     (ev/read! "p" "ws-1" wt intent design)
+                r      (ev/route rd "ws-1" intent design)]
+            (is (= :read (:status rd)) (pr-str (:error rd)))
+            (is (nil? (:base-error rd)) (str (:base-error rd)))
+            (is (= ["sim.queue/enqueue" "sim.queue/size"] (:main-unaccounted rd))
+                "functions the change left alone are main's, whatever they call")
+            (is (empty? (get-in rd [:flags :unresolved]))
+                "the stood holder and its code are both answered")
+            (is (not-any? #(#{:unaccounted :unresolved} (:why %)) (:designer r)) (pr-str (:designer r))))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-name-whose-code-the-change-deleted-is-the-changes
+  ;; main's design names two namespaces: one the change deletes, one main had already lost
+  (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+        wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))]
+    (try
+      (fs/create-dirs (fs/path wt "src" "sim"))
+      (spit (str (fs/path wt "src" "sim" "queue.clj"))
+            "(ns sim.queue \"The queue.\")\n(defn size \"How many.\" [q] (count q))\n")
+      (spit (str (fs/path wt "src" "sim" "store.clj"))
+            "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n")
+      (jj! wt "git" "init")
+      (jj! wt "describe" "-m" "main")
+      (jj! wt "bookmark" "create" "main" "-r" "@")
+      (jj! wt "new")
+      (fs/delete (fs/path wt "src" "sim" "store.clj"))
+      (with-redefs [state/nido-root     (constantly home)
+                    project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+        (binding [design/*runner* run]
+          (rf/fold-design! "p" {:elements {"store" {:doc "Where runs are kept." :code "sim.store"}
+                                           "lost"  {:doc "What main lost." :code "sim.lost"}}})
+          (let [design {:scope ["sim.queue"]
+                        :design {:elements {"queue" {:doc "The queue." :code "sim.queue"}}}}
+                rd     (ev/read! "p" "ws-1" wt intent design)
+                owed   (set (keep #(when (= :unresolved (:why %)) (:id %)) (:designer (ev/route rd "ws-1" intent design))))]
+            (is (nil? (:base-error rd)) (str (:base-error rd)))
+            (is (= #{"sim.store" "sim.lost"} (set (get-in rd [:flags :unresolved]))) (pr-str (:flags rd)))
+            (is (= ["sim.lost"] (:main-unresolved rd)))
+            (is (= #{"sim.store"} owed) "main answered it until the change deleted its file"))))
+      (finally (fs/delete-tree home) (fs/delete-tree wt)))))
+
+(deftest a-name-at-the-code-an-element-was-moved-from-is-the-changes-once-that-code-is-gone
+  ;; main's design holds the store at sim.store and a claim reads a function there; the change moves
+  ;; the store to sim.new, outside its scope, and leaves the claim as it was
+  (doseq [gone? [true false]]
+    (testing (if gone? "the old code deleted" "the old code kept")
+      (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+            wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
+            src  #(str (fs/path wt "src" "sim" %))]
+        (try
+          (fs/create-dirs (fs/path wt "src" "sim"))
+          (spit (src "queue.clj") "(ns sim.queue \"The queue.\")\n(defn size \"How many.\" [q] (count q))\n")
+          (spit (src "store.clj") "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n")
+          (jj! wt "git" "init")
+          (jj! wt "describe" "-m" "main")
+          (jj! wt "bookmark" "create" "main" "-r" "@")
+          (jj! wt "new")
+          (spit (src "new.clj") "(ns sim.new \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n")
+          (when gone? (fs/delete (src "store.clj")))
+          (with-redefs [state/nido-root     (constantly home)
+                        project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+            (binding [design/*runner* run]
+              (rf/fold-design! "p" {:elements {"store" {:doc "Where runs are kept." :code "sim.store"}}
+                                    :claims   {"store-keeps" {:doc "Putting a run returns it."
+                                                              :owner "store" :reads ["sim.store/put!"]}}})
+              (let [design {:scope ["sim.queue"]
+                            :design {:elements {"store" {:doc "Where runs are kept." :code "sim.new"}}}}
+                    rd     (ev/read! "p" "ws-1" wt intent design)
+                    owed   (set (keep #(when (= :unresolved (:why %)) (:id %)) (:designer (ev/route rd "ws-1" intent design))))]
+                (is (nil? (:base-error rd)) (str (:base-error rd)))
+                (is (= [] (:main-unresolved rd)) "main answered it")
+                (is (= (if gone? #{"sim.store/put!"} #{}) owed) (pr-str (:flags rd))))))
+          (finally (fs/delete-tree home) (fs/delete-tree wt)))))))
+
+(deftest a-name-only-a-claim-gives-the-code-of-is-read-at-both-ends
+  ;; no element of main's design has sim.store as its code: a claim alone names a function there,
+  ;; outside the change's scope
+  (doseq [[root deps] [["src" nil] ["lib" "{:paths [\"lib\"]}"] ["tools" "{:paths [\"src\"] :aliases {:dev {:extra-paths [\"tools\"]}}}"]]
+          gone? [true false]]
+    (testing (str "under " root (if gone? ", the code deleted" ", the code kept"))
+      (let [home (str (fs/create-temp-dir {:prefix "nido-envision-home"}))
+            wt   (str (fs/create-temp-dir {:prefix "nido-envision-wt"}))
+            src  #(str (fs/path wt root "sim" %))]
+        (try
+          (fs/create-dirs (fs/path wt root "sim"))
+          (when deps (spit (str (fs/path wt "deps.edn")) deps))
+          (spit (src "queue.clj") "(ns sim.queue \"The queue.\")\n(defn size \"How many.\" [q] (count q))\n")
+          (spit (src "store.clj") "(ns sim.store \"The store.\")\n(defn put! \"Keeps one.\" [r] r)\n")
+          (jj! wt "git" "init")
+          (jj! wt "describe" "-m" "main")
+          (jj! wt "bookmark" "create" "main" "-r" "@")
+          (jj! wt "new")
+          (when gone? (fs/delete (src "store.clj")))
+          (with-redefs [state/nido-root     (constantly home)
+                        project/get-project (constantly {:design {:cmd (fukan-cmd) :spec-dirs ["canvas"]}})]
+            (binding [design/*runner* run]
+              (rf/fold-design! "p" {:elements {"runs" {:doc "What keeps runs."}}
+                                    :claims   {"runs-kept" {:doc "Putting a run returns it."
+                                                            :owner "runs" :reads ["sim.store/put!"]}}})
+              (let [design {:scope ["sim.queue"]
+                            :design {:elements {"queue" {:doc "The queue." :code "sim.queue"}}}}
+                    rd     (ev/read! "p" "ws-1" wt intent design)
+                    owed   (set (keep #(when (= :unresolved (:why %)) (:id %)) (:designer (ev/route rd "ws-1" intent design))))]
+                (is (nil? (:base-error rd)) (str (:base-error rd)))
+                (is (= [] (:main-unresolved rd)) "main answered it")
+                (is (= (if gone? #{"sim.store/put!"} #{}) owed) (pr-str (:flags rd))))))
+          (finally (fs/delete-tree home) (fs/delete-tree wt)))))))

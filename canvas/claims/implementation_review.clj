@@ -52,3 +52,7 @@
 (Claim a-judgement-stands-only-under-the-rule-it-read
   "A judge's verdict on a claim it was shown something raised against is traced, beside what the claim reads, at the digest of the judge's rule for what was raised, which every reading carries as a node; the failing evidence that verdict puts on each finding is traced at it too. So when the rule's words change, review-cmd asks the judge again of exactly those claims, and of no claim judged with nothing raised. A verdict recorded with a finding open against the claim when it was given — raised before it and answered by no failing evidence before it — and no such trace does not stand: the claim is the judge's again, live or failed, shown those findings again."
   {:evidence "round" :owner canvas.tasks.nido-envision/review-cmd :reads [canvas.tasks.nido-envision/review-cmd] :kind "guarantee" :source "judged"})
+
+(Claim a-change-owes-the-names-it-took-the-answer-from
+  "When main's design could be read at the commit the change left main at, converge-cmd owes a change, of the names its design mentions that nothing answers to, exactly those main's design answered there — a name whose code the change deleted or moved away among them. A name main's design already left unanswered there is main's, printed as such and owed by no change; one main's design does not hold is the change's own, for code not written yet, and waits on the build."
+  {:evidence "round" :owner canvas.tasks.nido-envision/converge-cmd :reads [canvas.tasks.nido-envision/converge-cmd] :kind "guarantee" :source "judged"})

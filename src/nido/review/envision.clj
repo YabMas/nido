@@ -51,7 +51,8 @@
    workstream is live or due only because the change's own claims wait on the build
    (`obligation-clears?`), and no assumption it rests on is rebutted. An assumption the person has
    not yet accepted does not hold clearance back unless an obligation rests on it."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
             [babashka.fs :as fs]
             [cheshire.core :as json]
             [clojure.string :as str]
@@ -195,13 +196,15 @@
   []
   {"judge" [{:sort :fukan.common.vocab.grouping/Grouping :id rule-id :doc raised-rule}]})
 
-(defn ^{:malli/schema [:=> [:cat :project/id [:map-of :string [:vector :map]]] [:map-of :string [:vector :map]]]}
+(defn ^{:malli/schema [:=> [:cat :project/id [:enum :canvas :facts] [:map-of :string [:vector :map]]] [:map-of :string [:vector :map]]]}
   with-standing
   "`planes` with what every reading carries beside its own facts: the project's standing intent
-   (`standing-facts`) on the \"intent\" plane, and the judge's rule (`rule-facts`) — a reading
-   without it would read every judgement traced at that rule as one whose words are gone."
-  [project planes]
-  (let [st (standing-facts (rf/read-standing project))]
+   (`standing-facts`) on the \"intent\" plane, its holders named as a reading in `home` names them
+   (`element-id` — a drain stands a holder by the bare name its design gives it), and the judge's
+   rule (`rule-facts`) — a reading without it would read every judgement traced at that rule as one
+   whose words are gone."
+  [project home planes]
+  (let [st (standing-facts (map #(element-id home %) (rf/read-standing project)))]
     (cond-> (merge planes (rule-facts)) (seq st) (update "intent" (fnil into []) st))))
 
 (defn ^{:malli/schema [:=> [:cat :map] [:vector :map]]}
@@ -301,28 +304,76 @@
   [project worktree]
   (if (design/design-of project worktree) :canvas :facts))
 
+(defn- source-roots
+  "The directories, relative to it, the code of the tree at `dir` may live in: the conventional ones,
+   and every path its `deps.edn` declares, its aliases' included."
+  [dir]
+  (let [f    (fs/path dir "deps.edn")
+        deps (when (fs/regular-file? f) (try (edn/read-string (slurp (fs/file f))) (catch Exception _ nil)))
+        all  (mapcat #(concat (:paths %) (:extra-paths %))
+                     (cons deps (filter map? (vals (:aliases deps)))))]
+    (vec (distinct (concat ["src" "src/main" "src/clj" "dev"]
+                           (design/source-dirs dir)
+                           (for [p all :when (string? p)
+                                 :let [p (str/replace p #"^(\./)+|/+$" "")]
+                                 :when (not (or (str/blank? p) (= "." p) (str/starts-with? p "/") (str/includes? p "..")))]
+                             p))))))
+
 (defn- ns->path
-  "The source file `ns-name` lives in under `worktree`'s source roots, relative to it, or nil."
-  [worktree ns-name]
+  "The source file `ns-name` lives in, relative to the tree `{:holds? :roots}`, or nil when the tree
+   holds none."
+  [{:keys [holds? roots]} ns-name]
   (let [rel (str (-> ns-name (str/replace "-" "_") (str/replace "." "/")))]
     (some (fn [root]
-            (some (fn [ext] (let [p (str root "/" rel ext)] (when (fs/exists? (fs/path worktree p)) p)))
+            (some (fn [ext] (let [p (str root "/" rel ext)] (when (holds? p) p)))
                   [".clj" ".cljc" ".cljs"]))
-          ["src" "src/main" "src/clj" "dev"])))
+          roots)))
 
-(defn ^{:malli/schema [:=> [:cat :string [:enum :canvas :facts] [:maybe :map] [:maybe :map]] [:vector :string]]}
+(defn- code-namespaces
+  "Every namespace `x`, a design or a part of one, may name code in: that of each string in it
+   outside its prose (`:doc`, `:because`), wherever it stands — an element's code, a claim's owner or
+   what it reads, a role's players, a selection, a premise. A string that names a design node and no
+   code is among them: no source file answers to it, so it selects none (`ns->path`)."
+  [x]
+  (cond
+    (map? x)    (mapcat code-namespaces (concat (keys x) (vals (dissoc x :doc :because))))
+    (coll? x)   (mapcat code-namespaces x)
+    (string? x) (when-not (str/starts-with? x "design:") [(first (str/split x #"/"))])
+    :else       nil))
+
+(defn ^{:malli/schema [:=> [:cat [:map [:holds? ifn?] [:roots [:vector :string]]] [:enum :canvas :facts] [:maybe :map] [:sequential [:maybe :map]]] [:vector :string]]}
   code-paths
-  "The code a reading extracts, relative to `worktree`: in a canvas project the whole source root,
+  "The code a reading extracts, relative to `tree` — which paths it `:holds?`, and the `:roots` its
+   code lives under (`held-by`, `held-at`): in a canvas project the whole source root,
    which its correspondence reads whole; in a project nido holds the design for, the files of the
-   change's scope and of every namespace the design names as code, so a large codebase is read
-   only where the design and the change reach."
-  [worktree home design store]
+   change's scope, of every namespace its own links and arguments name, and of every namespace any
+   of the designs `stores` names (`code-namespaces`), so a large codebase is read only where the
+   design and the change reach."
+  [tree home design stores]
   (if (= :canvas home)
-    (vec (filter #(fs/exists? (fs/path worktree %)) ["src"]))
-    (let [nss (into (set (:scope design))
-                    (keep (fn [[_ {:keys [code]}]] (when code (first (str/split code #"/")))))
-                    (:elements store))]
-      (vec (sort (distinct (keep #(ns->path worktree %) nss)))))))
+    (vec (filter (:holds? tree) ["src"]))
+    (let [nss (into (set (map str (:scope design)))
+                    (code-namespaces [(select-keys design [:serves :establishes :argue]) stores]))]
+      (vec (sort (distinct (keep #(when (seq %) (ns->path tree %)) nss)))))))
+
+(defn- held-by
+  "The working copy at `worktree`, as `code-paths` reads a tree."
+  [worktree]
+  {:holds? #(fs/exists? (fs/path worktree %)) :roots (source-roots worktree)})
+
+(defn- held-at
+  "Commit `rev` of `worktree`, as `code-paths` reads a tree: its paths are the files it holds and the
+   directories it holds files under, its roots those its own deps.edn declares. Throws when jj cannot
+   list the commit."
+  [worktree rev]
+  (let [{:keys [exit out err]} (jj/jj! worktree "file" "list" "-r" rev "-T" "path ++ \"\\n\"")]
+    (when-not (zero? (long exit))
+      (throw (ex-info (str "jj file list -r " rev ": " err) {:dir worktree})))
+    (let [files (set (str/split-lines (str out)))
+          dir   (or (jj/materialize-files! worktree rev [] ["deps.edn"])
+                    (throw (ex-info (str "the deps.edn of " rev " could not be read") {:dir worktree})))]
+      {:holds? #(or (contains? files %) (boolean (some (fn [f] (str/starts-with? f (str % "/"))) files)))
+       :roots  (try (source-roots dir) (finally (fs/delete-tree dir)))})))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id [:maybe :map]] :map]}
   design-delta
@@ -443,14 +494,15 @@
    read. A file the base does not hold is left out. It carries the digest of every function of the
    namespaces of `probe` the base holds (`probe-facts`). Its facts are written under `label`."
   [project worktree base src probe label]
-  (let [held  (when (= :facts (home project worktree)) (rf/read-design project))
+  (let [h     (home project worktree)
+        held  (when (= :facts h) (rf/read-design project))
         ;; every file the base holds under its own classpath roots is held beside `src`,
         ;; never read as code: a vocabulary in `src` lists shapes from namespaces it requires,
         ;; which fukan reads where their files are. deps.edn is the base's in both trees: the
         ;; roots, and the classpath fukan reads them on, are the base's
         dir   (when-let [d (jj/materialize-files! worktree base [] ["deps.edn"])]
                 (let [roots (try (design/source-dirs d) (finally (fs/delete-tree d)))]
-                  (jj/materialize-files! worktree base (into (vec (design/spec-dirs project)) roots)
+                  (jj/materialize-files! worktree base (-> (vec (design/spec-dirs project)) (into roots) (into src))
                                          (vec (concat src ["deps.edn"])))))
         empty (str (fs/create-temp-file {:prefix "nido-base-ledger-" :suffix ".edn"}))]
     (try
@@ -459,7 +511,7 @@
          (design/liveness project dir
                           {:ledger [empty]
                            :src    (filterv #(fs/exists? (fs/path dir %)) src)
-                           :facts  (into {} (for [[plane nodes] (merge (with-standing project (if held {"design" (design-facts held)} {}))
+                           :facts  (into {} (for [[plane nodes] (merge (with-standing project h (if held {"design" (design-facts held)} {}))
                                                                        (probe-facts (probed-nss dir probe)))]
                                               [plane [(rf/write-project-facts! project (str label "." plane) nodes)]]))}))
         {:status :undecidable :error (str "the base " base " could not be read")})
@@ -498,26 +550,57 @@
 (defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
   unresolved-of-change
   "The names the `tip` reading's design mentions that nothing answers to and that are the change's:
-   main's design (the `base` reading) neither leaves the name unanswered nor holds a node by it —
-   the change's design brought it, for code not written yet. A name main mentions, answered or
-   not, stays main's."
+   main's design (the `base` reading) neither leaves the name unanswered nor holds a node by it nor
+   accounts for code by it (`:realized`, which holds code outside the scope that carries no digest) —
+   the change's design brought it, for code not written yet. A name main answered is one the
+   change took the answer from, and is not among these."
   [base tip]
-  (let [was (set (get-in base [:flags :unresolved])) bd (:digests base)]
-    (vec (sort (for [x (get-in tip [:flags :unresolved]) :when (and (not (was x)) (nil? (get bd x)))] x)))))
+  (let [was (set (get-in base [:flags :unresolved])) bd (:digests base) acc (:realized base)]
+    (vec (sort (for [x (get-in tip [:flags :unresolved])
+                     :when (and (not (was x)) (nil? (get bd x)) (not (contains? acc x)))]
+                 x)))))
+
+(defn ^{:malli/schema [:=> [:cat :map :map] [:vector :string]]}
+  unresolved-of-main
+  "The names the `tip` reading's design mentions that nothing answers to and that main's design (the
+   `base` reading) already left unanswered: no change made them so, and none is owed for them."
+  [base tip]
+  (vec (sort (filter (set (get-in base [:flags :unresolved])) (get-in tip [:flags :unresolved])))))
+
+(defn- design-store
+  "The design the workstream reads where nido holds it — the project's, with the workstream's delta
+   over it — or nil in a project whose `home` is its canvas."
+  [project ws-id home design]
+  (when (= :facts home) (rf/overlay (rf/read-design project) (design-delta project ws-id design))))
+
+(defn- designs-read
+  "The designs whose code both readings of a change cover, where nido holds the design: main's, and
+   `store`, the one the workstream reads. The change may have moved an element to other code, and a
+   claim may still name the code main's design had it at; with only `store`'s code read, main would
+   seem never to have answered that name. Empty in a project whose `home` is its canvas."
+  [project home store]
+  (if (= :facts home) [(rf/read-design project) store] []))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :string [:maybe :map]] :map]}
   design-base!
-  "Main's design for the workstream's change at `worktree`: `read-base!` over the files of the
-   design's `:scope` (`nido.design.check/reading-src`) — what its claims say there, the digests of
-   the scope's functions and which of them it accounted for. A reading whose `:status` is not
-   `:read`, with its `:error`, when it could not be read — the worktree is no jj workspace, or fukan
-   did not answer."
+  "Main's design for the workstream's change at `worktree`: `read-base!` over the files the
+   workstream's own reading reads (`code-paths`), as main had them, and the files main held for the
+   same namespaces that the change deleted or moved — what its claims say there, the
+   digests of the scope's functions and which of them it accounted for. A node's digest counts its
+   outgoing relations, so over fewer files a function calling into one left out would read as
+   altered, and a name the design holds for it as unanswered, though the change moved neither; and
+   a name whose code the change deleted would read as one main never answered. A
+   reading whose `:status` is not `:read`, with its `:error`, when it could not be read — the
+   worktree is no jj workspace, or fukan did not answer."
   [project ws-id worktree design]
   (try
-    (let [scope (mapv str (:scope design))]
-      (read-base! project worktree (base-of worktree)
-                  (design/reading-src worktree {:changed [] :scope scope :held []})
-                  scope
+    (let [h     (home project worktree)
+          base  (base-of worktree)
+          reads (designs-read project h (design-store project ws-id h design))
+          paths #(code-paths % h design reads)]
+      (read-base! project worktree base
+                  (vec (sort (distinct (concat (paths (held-by worktree)) (paths (held-at worktree base))))))
+                  (mapv str (:scope design))
                   (str ws-id ".design-base")))
     (catch Exception e {:status :undecidable :error (or (ex-message e) (str e))})))
 
@@ -532,16 +615,17 @@
    Read beside main's design (`base`: a `design-base!` reading, read here when not given), it
    carries `:own` — the claims the change states itself (`own-claims`) — `:main-unaccounted`, the
    unaccounted functions in scope that are main's rather than the change's
-   (`unaccounted-of-change`), and `:own-unresolved`, the names the change's design brings for code
-   not written yet (`unresolved-of-change`). With `base` false, or a base that could not be read
+   (`unaccounted-of-change`), `:own-unresolved`, the names the change's design brings for code
+   not written yet (`unresolved-of-change`), and `:main-unresolved`, the names main's design
+   already left unanswered (`unresolved-of-main`). With `base` false, or a base that could not be read
    (said in `:base-error`), it carries none of them, and `route` reads every claim, unaccounted
    function in scope and unresolved name as owed as before."
   ([project ws-id worktree intent design]
    (read! project ws-id worktree intent design nil))
   ([project ws-id worktree intent design base]
    (let [h       (home project worktree)
-         store   (when (= :facts h) (rf/overlay (rf/read-design project) (design-delta project ws-id design)))
-         planes  (merge (with-standing project
+         store   (design-store project ws-id h design)
+         planes  (merge (with-standing project h
                                        (cond-> (workstream-facts ws-id intent design h)
                                          store (assoc "design" (design-facts store))))
                         (when-not (false? base) (probe-facts (probed-nss worktree (map str (:scope design))))))
@@ -550,7 +634,8 @@
          reading (assoc (with-unruled
                          (without-probes
                           (design/liveness project worktree {:ledger ledger :facts facts
-                                                             :src (code-paths worktree h design store)}))
+                                                             :src (code-paths (held-by worktree) h design
+                                                                              (designs-read project h store))}))
                          (concat (rf/read-records project ws-id) (rf/read-project-records project)))
                         :home h)
          base    (if (nil? base) (when (= :read (:status reading)) (design-base! project ws-id worktree design)) base)
@@ -563,7 +648,8 @@
                (assoc reading
                       :own (own-claims base reading)
                       :main-unaccounted (vec (sort (remove mine (filter in-scope? (get-in reading [:flags :unaccounted])))))
-                      :own-unresolved (unresolved-of-change base reading)))))))
+                      :own-unresolved (unresolved-of-change base reading)
+                      :main-unresolved (unresolved-of-main base reading)))))))
 
 (defn- census-holders
   "The claim's `holders` as `reading` names them: in a design nido holds, `design:<name>` for a bare
@@ -704,14 +790,17 @@
      accounting for.
    - a name the change's design brings for code not written yet (`:own-unresolved`) waits on the
      build like its own claims; the implementation review owes it if the build never answers it.
+     One main's design already left unanswered (`:main-unresolved`) is not this change's to answer.
+     The designer answers for the rest: a name main's design had an answer to, and the change took
+     the answer away.
 
-   A reading that carries neither reads every claim as main's and every unaccounted function in
-   scope as owed."
+   A reading that carries none of these reads every claim as main's, and every unaccounted function
+   in scope and unresolved name as owed."
   [reading ws-id intent design]
   (let [rows      (:nodes reading)
         own       (set (:own reading))
         was-unacc (set (:main-unaccounted reading))
-        own-unres (set (:own-unresolved reading))
+        unowed    (into (set (:own-unresolved reading)) (:main-unresolved reading))
         by-id     (into {} (map (juxt :node identity)) rows)
         ws-obs    (into (sorted-map)
                         (for [r rows :when (and (= :obligation (:kind r))
@@ -760,7 +849,7 @@
                    (for [f (get-in reading [:flags :unaccounted])
                          :when (and (scope (first (str/split f #"/"))) (not (was-unacc f)))]
                      {:id f :why :unaccounted})
-                   (for [x (get-in reading [:flags :unresolved]) :when (not (own-unres x))] {:id x :why :unresolved}))
+                   (for [x (get-in reading [:flags :unresolved]) :when (not (unowed x))] {:id x :why :unresolved}))
         person    (for [r assum :when (= :person (actor r))] (:node r))
         routed    (set (concat judge-truth judge-form judge-just (map :id designer) person))
         waiting   (for [r claims :when (and (due? r) (not (routed (:node r))))] (:node r))

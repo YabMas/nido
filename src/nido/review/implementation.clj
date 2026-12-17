@@ -258,7 +258,7 @@
                     (design/liveness project worktree
                                      {:ledger ledger :src src
                                       :facts (write-facts! project (str label ".tip")
-                                                           (merge (ev/with-standing project
+                                                           (merge (ev/with-standing project home
                                                                                     (merge (design-of tip-st)
                                                                                            (when (seq keeps) (change-facts worktree keeps))))
                                                                   (ev/probe-facts (ev/probed-nss worktree probe))))})))
@@ -697,7 +697,7 @@
                                                   ws-id (conj (rf/touch-ledger! project ws-id)))
                                         :src    (tip-src dir)
                                         :facts  (write-facts! project (str (subs (goal-id worktree) 7) ".at-base")
-                                                              (ev/with-standing project
+                                                              (ev/with-standing project home
                                                                                 (merge (when held {"design" (ev/design-facts held)})
                                                                                        (change-facts worktree ids))))})
               sort-out (fn [reading]

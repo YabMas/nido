@@ -212,7 +212,7 @@
 
 (deftest every-reading-carries-the-judge-s-rule
   (let [planes (with-redefs [nido.coordinator.record.fabric/read-standing (constantly [])]
-                 (ev/with-standing "p" {"intent" []}))]
+                 (ev/with-standing "p" :facts {"intent" []}))]
     (is (= [{:sort :fukan.common.vocab.grouping/Grouping :id ev/rule-id :doc ev/raised-rule}]
            (get planes "judge"))
         "the rule is a node of the reading, so a judgement can be traced at its digest")
@@ -394,7 +394,14 @@
   (is (= [] (ev/standing-facts [])))
   (let [[root & links] (ev/standing-facts ["design:rule"])]
     (is (= "standing" (:id root)))
-    (is (= [{:lower "design:rule" :upper "standing"}] (map :slots links)))))
+    (is (= [{:lower "design:rule" :upper "standing"}] (map :slots links))))
+  (testing "a holder a drain stood by its bare name is named as the reading names it"
+    (let [lowers (fn [home stood]
+                   (with-redefs [nido.coordinator.record.fabric/read-standing (constantly stood)]
+                     (keep (comp :lower :slots) (get (ev/with-standing "p" home {}) "intent"))))]
+      (is (= ["design:rule"] (lowers :facts ["rule"])))
+      (is (= ["design:rule"] (lowers :facts ["design:rule" "rule"])) "once, however it was stood")
+      (is (= ["canvas.review/rule"] (lowers :canvas ["canvas.review/rule"]))))))
 
 
 ;; ── the change's own claims: argued here, judged true once built ──────────────
@@ -512,13 +519,16 @@
          (ev/unresolved-of-change {:flags {:unresolved ["sim.board/gone"]} :digests {"design:held" "h"}}
                                   {:flags {:unresolved ["sim.board/gone" "sim.board/later" "design:held" "design:new"]}}))
       "never one main leaves unanswered, nor one main holds a node by")
+  (is (= ["sim.board/gone"]
+         (ev/unresolved-of-main {:flags {:unresolved ["sim.board/gone" "sim.board/answered-since"]}}
+                                {:flags {:unresolved ["sim.board/gone" "sim.board/later"]}})))
   (let [rd (-> (reading (assoc claim :status :live) (held-argument) (obligation :live))
-               (assoc-in [:flags :unresolved] ["sim.board/later" "sim.board/gone"])
-               (assoc :own-unresolved ["sim.board/later"]))
+               (assoc-in [:flags :unresolved] ["sim.board/later" "sim.board/gone" "sim.board/removed"])
+               (assoc :own-unresolved ["sim.board/later"] :main-unresolved ["sim.board/gone"]))
         r  (ev/route rd ws one-part design)]
-    (is (= [{:id "sim.board/gone" :why :unresolved}] (filter #(= :unresolved (:why %)) (:designer r)))
-        "main's unanswered name is the designer's; the change's waits")
-    (is (true? (:cleared? (ev/route (update-in rd [:flags :unresolved] (partial remove #{"sim.board/gone"}))
+    (is (= [{:id "sim.board/removed" :why :unresolved}] (filter #(= :unresolved (:why %)) (:designer r)))
+        "one whose answer the change took away is the designer's; main's is nobody's, the change's waits")
+    (is (true? (:cleared? (ev/route (update-in rd [:flags :unresolved] (partial remove #{"sim.board/removed"}))
                                     ws one-part design))))))
 
 (deftest an-argument-is-judged-on-its-premises-as-if-true
@@ -542,3 +552,17 @@
         "the census binds the generic's instances")
     (is (= ["database-connection"] (#'ev/census-holders (assoc reading :home :canvas) holders))
         "a canvas names its holders as written")))
+
+(deftest the-code-read-is-every-namespace-the-designs-name-wherever-they-name-it
+  (let [tree  #{"src/s/scope.clj" "src/s/element.clj" "src/s/owner.clj" "src/s/reads.clj" "src/s/plays.clj"
+                "src/s/generic.clj" "src/s/select.clj" "src/s/derive.clj" "src/s/serves.clj"
+                "src/s/premise.clj" "src/s/prose.clj" "src/s/unnamed.clj"}
+        store {:elements {"e" {:doc "s.prose/f" :code "s.element"}}
+               :claims   {"c" {:doc "Holds." :owner "s.owner/f" :reads ["e" "s.reads/f"]}}
+               :roles    {"r" {:doc "Players." :plays ["s.plays/f"] :derive '[[?p :entity/id "s.derive"]]}}
+               :generics {"g" {:doc "Each." :owner "s.generic/f" :select '[[?x :entity/id "s.select/f"]]}}}
+        design {:scope ["s.scope"] :serves {"s.serves/f" [1]}
+                :argue [{:element "e" :part 1 :premises ["s.premise/f"] :because "s.prose/f"}]}]
+    (is (= (vec (sort (disj tree "src/s/prose.clj" "src/s/unnamed.clj")))
+           (ev/code-paths {:holds? tree :roots ["src"]} :facts design [store nil]))
+        "never one only prose mentions")))
