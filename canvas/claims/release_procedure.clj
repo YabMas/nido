@@ -185,6 +185,10 @@
   "bb nido:release exits 0 only once origin holds, on the released commit, the tag next-tag names."
   {:evidence "round" :owner nido-release/nido-release :reads [nido-release/release nido-release/next-tag] :kind "guarantee" :source "judged"})
 
+(Claim release-keeps-published-tags
+  "bb nido:release never moves or deletes a release tag origin already holds, whatever other release publishes at the same time."
+  {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
+
 (Claim release-prints-the-tag
   "bb nido:release prints the tag it pushed."
   {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
