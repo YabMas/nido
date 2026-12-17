@@ -8,7 +8,8 @@
    [nido.platform.config :as config]
    [nido.platform.core :as core]
    [nido.platform.enclosure]
-   [tasks.nido-test :as nido-test]))
+   [tasks.nido-test :as nido-test]
+   [tasks.nido-test-hold :as hold]))
 
 (def ^:private real-home
   (str (fs/path (System/getProperty "user.home") ".nido")))
@@ -150,31 +151,36 @@
 (deftest an-interrupted-run-leaves-nothing-behind
   ;; The runner itself, in a process of its own on a small slice — one bb namespace and one JVM
   ;; one — acting for a home made here and making its children's machine directories in a
-  ;; directory made here, so what the run leaves is told apart from any other run's. It is
-  ;; signalled once its children are up; neither a child process, nor a machine directory with
+  ;; directory made here, so what the run leaves is told apart from any other run's. Both
+  ;; namespaces hold in a directory made here until it is removed (tasks.nido-test-hold), and the
+  ;; runner is signalled once each child reports itself there: neither can have finished, however
+  ;; slowly a loaded machine started it. Neither a child process, nor a machine directory with
   ;; the home and temp dir inside it, nor a band survives it.
   (let [base     (fs/create-temp-dir {:prefix "interrupted-"})
         home     (str (fs/create-dirs (fs/path base "home")))
         machine  (str (fs/create-dirs (fs/path base "machine")))
         machines (str (fs/create-dirs (fs/path base "children")))
+        holding  (str (fs/create-dirs (fs/path base "holding")))
         root     (core/nido-source-dir)
         env      (-> (into {} (System/getenv))
                      ;; not a shard: the nested runner is the parent of its own run
                      (dissoc "NIDO_TEST_HOME" "NIDO_TEST_TIMINGS_OUT")
-                     (assoc "NIDO_HOME" home "NIDO_MACHINE" machine "NIDO_TEST_MACHINE_ROOT" machines))
+                     (assoc "NIDO_HOME" home "NIDO_MACHINE" machine "NIDO_TEST_MACHINE_ROOT" machines
+                            hold/hold-env holding))
         proc     (p/process {:dir root :env env :out :string :err :out}
                             "bb" "--config" (str (fs/path root "bb.edn")) "nido:test"
-                            ":namespaces" "[nido.platform.task-args-test nido.core.store-test]"
-                            ":shards" "1")
-        children (fn [] (filter #(and (fs/directory? %) (str/starts-with? (str (fs/file-name %)) "nt-"))
-                               (fs/list-dir machines)))]
+                            ":namespaces" "[tasks.nido-test-hold-test tasks.nido-test-hold-jvm-test]"
+                            ":shards" "1")]
     (try
-      (let [up?    (wait-until 120000
-                               #(and (= 2 (count (children)))
-                                     (every? (fn [m] (fs/exists? (fs/path m "out.log"))) (children))))
-            ;; everything below the runner just before it is signalled, grandchildren included
-            below  (vec (iterator-seq (.iterator (.descendants (.toHandle ^Process (:proc proc))))))
-            _      (is up? (str "both children started — the runner said: "
+      (let [;; answers as soon as both are held, or the runner has ended without holding them
+            _      (wait-until 300000 #(or (= 2 (count (hold/held holding))) (not (p/alive? proc))))
+            up?    (let [hs (hold/held holding)]
+                     (and (= 2 (count hs)) (every? (fn [h] (.isAlive h)) hs)))
+            ;; everything below the runner just before it is signalled, grandchildren included, and
+            ;; the two held children, whose launcher need not be below it
+            below  (into (hold/held holding)
+                         (iterator-seq (.iterator (.descendants (.toHandle ^Process (:proc proc))))))
+            _      (is up? (str "both children are held in their tests — the runner said: "
                                 (when-not up? (do (p/destroy-tree proc) (:out @proc)))))
             _      (is (some #(.isAlive %) below)
                        "a child was still running when the runner was signalled")
