@@ -235,6 +235,28 @@
       (is (= ["j1"] (map :job rows)))
       (is (= "p/w" (:ws (first rows)))))))
 
+(deftest a-command-jobs-report-outlives-its-jobs-end-before-its-process
+  ;; Its budget ran out, which ends the Job before its process has gone, so the report that process
+  ;; printed arrives with the Attempt's exit alone.
+  (let [spec {:executor :command :argv ["bb" "x"] :cwd "/c"}
+        job  "n-1 first"
+        ws   "work:n-1"]
+    (with-store [s home]
+      (doseq [[k c] {"a" {:command :start-unit-of-work :spec spec
+                          :unit-of-work {:id "n-1" :project "nido" :trigger "n" :goal "g" :payload {:id "i"}
+                                         :limits {:budget-ms 1000}}}
+                     "b" {:command :start-job :job job :unit "n-1" :spec spec}
+                     "c" {:command :admit-job :job job}
+                     "d" {:command :expire-job :job job :clock :budget}
+                     "e" {:command :record-outcome :job job :attempt 1 :outcome :cancelled
+                          :output {:subject "abc"}}}]
+        (is (nil? (last (commit! s ws k c :now (if (#{"d" "e"} k) 9000 1000)))) k))
+      (is (= :cancelled (get-in (store/state s ws) [:jobs job :status])))
+      (is (= {:subject "abc"} (get-in (store/state s ws) [:jobs job :output])) "live")
+      (let [r (store/open-reader (db-of home))]
+        (try (is (= {:subject "abc"} (get-in (store/state r ws) [:jobs job :output])) "and replayed")
+             (finally (store/close r)))))))
+
 ;; ── a store the log does not hold whole ──────────────────────────────────────
 
 (deftest an-old-store-the-log-does-not-hold-is-refused

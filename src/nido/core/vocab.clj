@@ -65,7 +65,8 @@
                      :outcome :any :detail :any :actions-unknown [:maybe :boolean] :launched :any
                      :output [:maybe :blob] :exit :any}
    :attempt         {:job :string :attempt :int :op :keyword :at :any :enclosure :any :bound :any
-                     :executor-state :any :reason :any :conversation :any :tokens :any :usage :any}
+                     :executor-state :any :reason :any :conversation :any :tokens :any :usage :any
+                     :output [:maybe :blob]}
    :call-resolution {:job :string :how :keyword :body :blob}
    :operator-ask    {:ask :string :op :keyword :binds [:maybe [:vector :string]] :concerns :any
                      :content [:maybe :blob] :answer [:maybe :blob] :reason :any :by :any :at :any}

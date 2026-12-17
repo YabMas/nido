@@ -21,6 +21,13 @@
 (deftest schema-rejects-missing-name
   (is (not (m/validate triggers/Trigger (dissoc minimal-trigger :name)))))
 
+(deftest schema-rejects-a-schedule-interval-of-zero
+  (let [valid? (fn [source]
+                 (m/validate triggers/Trigger (assoc minimal-trigger :source (assoc source :type :schedule))))]
+    (is (valid? {:at "00:00" :poll "30s"}))
+    (is (not (valid? {:at "00:00" :poll "0s"})) "a poll of zero would end the source's worker")
+    (is (not (valid? {:every "0h"})))))
+
 (deftest schema-accepts-optional-fields
   (let [t (merge minimal-trigger
                  {:filter      {:priority ["P0"]}

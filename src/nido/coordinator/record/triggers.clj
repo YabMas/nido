@@ -37,8 +37,8 @@
     [:poll     {:optional true} [:re duration]]]
    [:fn {:error/message "a :schedule source declares exactly one cadence: :at (with :on for weekly) or :every"}
     (fn [{:keys [at on every]}] (if every (and (nil? at) (nil? on)) (some? at)))]
-   [:fn {:error/message "an :every interval is longer than zero"}
-    (fn [{:keys [every]}] (or (nil? every) (pos? (parse-long (re-find #"\d+" every)))))]])
+   [:fn {:error/message "an :every or :poll interval is longer than zero"}
+    (fn [source] (every? #(pos? (parse-long (re-find #"\d+" %))) (keep source [:every :poll])))]])
 
 (def ^:private schedule-source-valid? (m/validator ScheduleSource))
 

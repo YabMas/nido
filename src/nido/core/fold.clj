@@ -121,7 +121,7 @@
         [(case (:op r)
            :recorded (ev :attempt-recorded (merge a (select-keys r [:at :enclosure :bound :executor-state])))
            :stuck    (ev :attempt-stuck (assoc a :reason (:reason r)))
-           :exited   (ev :attempt-exited a)
+           :exited   (ev :attempt-exited (assoc a :output (g (:output r))))
            :metered  (ev :attempt-metered (merge a (select-keys r [:at :conversation :tokens :usage]))))])
       :call-resolution
       [(case (:how r)

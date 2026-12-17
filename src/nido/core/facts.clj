@@ -183,7 +183,7 @@
                                     :enclosure (:enclosure e) :bound (:bound e)
                                     :executor-state (:executor-state e)}]]
       :attempt-stuck    [[:attempt {:job (:job e) :attempt (:attempt e) :op :stuck :reason (:reason e)}]]
-      :attempt-exited   [[:attempt {:job (:job e) :attempt (:attempt e) :op :exited}]]
+      :attempt-exited   [[:attempt {:job (:job e) :attempt (:attempt e) :op :exited :output (b (:output e))}]]
       :attempt-metered  [[:attempt {:job (:job e) :attempt (:attempt e) :op :metered :at (:at e)
                                     :conversation (:conversation e) :tokens (:tokens e)
                                     :usage (:usage e)}]]
