@@ -29,7 +29,12 @@
   (is (= ["2026-12-16T06:00:00Z" "2026-12-16T12:00:00Z"]
          (s/instants-between {:every "6h"} "2026-12-16T01:00:00Z" "2026-12-16T12:00:00Z")))
   (is (= "2026-12-16T18:00:00Z" (s/next-instant {:every "6h"} "2026-12-16T12:00:00Z"))
-      "the next instant is strictly after"))
+      "the next instant is strictly after")
+  (doseq [after ["2026-12-16T12:00:00Z" "2026-12-30T00:00:00Z" "2027-01-01T00:00:00Z"]]
+    (let [at #(quot (.toEpochMilli (java.time.Instant/parse %)) (* 720 3600 1000))
+          n  (s/next-instant {:every "720h"} after)]
+      (is (= (inc (at after)) (at n)) "an interval longer than a week still has a next instant")
+      (is (zero? (mod (.toEpochMilli (java.time.Instant/parse n)) (* 720 3600 1000)))))))
 
 (deftest catch-up-fires-the-latest-passed-instant-once
   (testing "by default, the latest fires and every earlier one is missed"

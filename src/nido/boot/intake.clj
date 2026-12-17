@@ -329,8 +329,11 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
           (held/supersede! (:project routed) tname (:id (work/external-ref (:payload routed))) eid))
         (cond
           (= :newer (arrival routed))
+          ;; A dry run's newer change takes the retry over too, and is attempted only once the
+          ;; trigger is no longer one (`retry-pass!`).
           (do (retry/supersede! (reaction-of routed (retry/policy (-> routed :trigger :retry))))
-              (println "nido intake:" label "newer change takes over its retry" (:event-id routed)))
+              (if dry? (say-dry! "a newer change; takes over its item's retry")
+                  (println "nido intake:" label "newer change takes over its retry" (:event-id routed))))
           ;; A dry run's fire is only ever said, held or not.
           (and dry? (breakers/tripped? (:project routed) tname)) (say-dry! "its breaker is open; not held")
           (breakers/tripped? (:project routed) tname) (hold-fire! routed label)

@@ -99,11 +99,16 @@
   next-instant
   "The first instant `source-config`'s cadence names after instant `after`."
   [source-config after]
-  (let [a (Instant/parse after)]
-    ;; Every cadence names an instant within eight days of any other: a weekly one at the latest.
-    (or (first (instants-between source-config after (str (.plus a 8 ChronoUnit/DAYS))))
-        (throw (ex-info "the cadence names no instant within eight days" {:source-config source-config
-                                                                           :after after})))))
+  (let [a       (Instant/parse after)
+        ;; An interval names one instant in every window of its own length; a weekly cadence, the
+        ;; sparsest of the others, one in every eight days.
+        horizon (if-let [every (:every source-config)]
+                  (.plusMillis a (long (sources/duration-ms every)))
+                  (.plus a 8 ChronoUnit/DAYS))]
+    (or (first (instants-between source-config after (str horizon)))
+        (throw (ex-info "the cadence names no instant" {:source-config source-config
+                                                        :after after
+                                                        :until (str horizon)})))))
 
 (defn- policy
   "The missed-fire policy `source-config` declares: :catch-up when it declares none."

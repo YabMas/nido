@@ -138,7 +138,9 @@
             (is (= turns (turns-of c k)) "and no turn is started")
             (sources/emit-broadcast! {:type :test-src :source-config {:type :test-src :view :bugs :project :brian}
                                       :event-id "page-1@E2" :payload {:id "BR-9" :title "Crash"}})
-            (intake/dispatch-claims! dry)
+            (is (re-find #"dry run — brian/watch would fire .*page-1@E2"
+                         (with-out-str (intake/dispatch-claims! dry)))
+                "the newer change is said as a fire the trigger would make")
             (intake/retry-pass! dry)
             (is (= :superseded (:state (retry/record "brian" "watch" "page-1@E1"))))
             (is (= 0 (:ordinal (retry/record "brian" "watch" "page-1@E2")))

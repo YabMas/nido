@@ -1144,6 +1144,8 @@
     {:path "/operations/recovery" :title "Session recovery"}
     {:path "/operations/machine" :title "Machine"}
     {:path "/operations/queues" :title "Queues"}
+    {:path "/operations/schedules" :title "Schedules"}
+    {:path "/operations/spend" :title "Spend"}
     {:path "/operations/review-queue" :title "Review queue"}
     {:path "/operations/release" :title "nido release"}
     {:path "/structure" :title "Structure"}
