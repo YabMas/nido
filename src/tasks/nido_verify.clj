@@ -10,8 +10,8 @@
    HIDES the workspace the verification runs in (a jj workspace of the nido project's registered
    checkout, at the commit, in a directory of its own under the checkout's ignored
    `.cpcache/nido-verify/` — inside the checkout, so `bb nido:design:check` there reads it as the
-   nido project's — forgotten and removed however the run ends, and any an earlier run left
-   swept before the next one starts), the order of its steps, how it reads which tests failed (the SuiteReport
+   nido project's — forgotten and removed by the run, or swept by the next one when it could
+   not), the order of its steps, how it reads which tests failed (the SuiteReport
    `bb nido:test :report` writes), and how it bisects."
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]

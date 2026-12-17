@@ -19,8 +19,8 @@
   "`bb nido:verify [:rev <commit>]`: verify a commit of origin's main and record its verdict.
 
    HIDES the workspace the verification runs in (a jj workspace of the nido project's registered
-   checkout, at the commit, in a temporary directory of its own, forgotten and removed however the
-   run ends), the order of its steps, how it reads which tests failed (the suite report
+   checkout, at the commit, in a temporary directory of its own, forgotten and removed by the
+   run, or by the next one when it could not), the order of its steps, how it reads which tests failed (the suite report
    `bb nido:test :report` writes), and how it bisects."
   (Operation verify
     "Fetch origin in the nido project's registered checkout; resolve :rev (main@origin when not
