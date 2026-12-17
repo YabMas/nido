@@ -245,21 +245,40 @@
             str/replace #"\{\{path/([^}]+)\}\}" (fn [[m n]] (or (some-> (get paths n) str) m)))
     spec))
 
+(defn- enclosure-ended?
+  "End what is left in Enclosure `id`, and whether it is confirmed to hold no process: a reading or
+   an end not answered confirms nothing."
+  [id]
+  (try (let [m (enclosure/members launch/call! id)]
+         (or (and (not (:unavailable m)) (empty? (:members m)))
+             (true? (:ended (enclosure/end! launch/call! id)))))
+       (catch Throwable t (report! (str "ending Enclosure " id) t) false)))
+
 (defn- await!
-  "On a thread of its own, await the started Attempt `started` of Job `job` of stream `ws` and
-   report its outcome."
-  [{:keys [live] :as runner} executor ws job n dir started]
+  "On a thread of its own, await the started Attempt `started`, in Enclosure `enc-id`, of Job `job`
+   of stream `ws` and report its outcome. One that was ended — by a clock, or because its Job was
+   cancelled or it settled — has its Enclosure ended too, again every reaper :retry-ms until that is
+   confirmed: the launcher ends only the members it could read. The outcome waits for the first try
+   alone, so a reading that never answers holds no Job open."
+  [{:keys [live] :as runner} executor ws job n dir enc-id started]
   (let [k [ws job n]
         t (Thread. ^Runnable
                    (fn []
                      (try
                        (let [ended (launch/await-outcome! started)
                              _     (Thread/interrupted)
+                             left? (and (not= :exited (:ended ended)) (not (enclosure-ended? enc-id)))
                              kept  (launch/kept-record (launch-key ws job) n)]
                          (swap! live dissoc k)
+                         ;; an end asked for during that first try has nothing left to interrupt
+                         (Thread/interrupted)
                          (submit-outcome! runner ws job n
                                           (assoc (recorded-outcome executor dir kept ended)
-                                                 :measured (measured executor kept))))
+                                                 :measured (measured executor kept)))
+                         (when left?
+                           (loop []
+                             (Thread/sleep (long (policy/of [:reaper :retry-ms])))
+                             (when-not (enclosure-ended? enc-id) (recur)))))
                        (catch Throwable e (report! (str "awaiting " k) e))))
                    (str "nido-attempt-" job "-" n))]
     (.setDaemon t true)
@@ -352,7 +371,7 @@
                                                enc))]
           (cond
             (:started started)
-            (await! runner executor ws job n dir started)
+            (await! runner executor ws job n dir (:id enc) started)
 
             ;; The host's gate did not admit it before its record: nothing was committed, and the
             ;; Job, admitted and unrecorded, gives its admission back to wait at the gate, rather

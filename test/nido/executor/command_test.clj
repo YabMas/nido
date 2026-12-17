@@ -8,6 +8,7 @@
             [nido.core.turn :as turn]
             [nido.executor.command :as command]
             [nido.executor.registry :as registry]
+           [nido.platform.enclosure :as enclosure]
             [nido.platform.core :as core]))
 
 (deftest the-report-is-the-last-marked-line-that-reads-as-a-map
@@ -103,3 +104,23 @@
         t (first (vals (:jobs s)))]
     (is (= {:reason :deadline} (:detail t)) "the launcher's clock ended it")
     (is (= {:subject "c3"} (:output (d/summary s))) "its run still says what it was about")))
+
+(deftest a-cut-short-command-s-enclosure-is-ended-until-confirmed
+  ;; The launcher ends the members it can read; while no reading answers it can name none. The
+  ;; executor ends the Enclosure itself, and asks again until the end is confirmed.
+  (let [members enclosure/members
+        end!    enclosure/end!
+        asked   (atom 0)
+        blind?  (atom true)
+        child   (str (core/nido-root) "/child")]
+    (with-redefs [enclosure/members (fn [call id] (if @blind? {:unavailable true :why "blind"} (members call id)))
+                  enclosure/end!    (fn [call id]
+                                      (if (= 1 (swap! asked inc))
+                                        {:ended false :why "blind"}
+                                        (do (reset! blind? false) (end! call id))))]
+      ;; a child its parent leaves behind, of a program that shows its Enclosure's tag
+      (run-command (str "bb -e '(Thread/sleep 60000)' & echo $! > " child "; wait") {:deadline-ms 2000})
+      (let [pid    (parse-long (first (fs/read-all-lines child)))
+            alive? #(boolean (some-> (java.lang.ProcessHandle/of pid) (.orElse nil) .isAlive))]
+        (is (await-until #(and (<= 2 @asked) (not (alive?))) 30000)
+            "the descendant the launcher could not name is ended by the executor")))))
