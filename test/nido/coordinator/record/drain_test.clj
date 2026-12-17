@@ -508,9 +508,25 @@
     (testing "an instance the reading flags unbound — it left its role while holding — is named, and
               only of the drain's own generics"
       (is (= ["pure@gone"]
-             (:unbound (drain/census-of (assoc reading :flags {:unbound [{:instance "pure@gone" :generic "pure"}
-                                                                         {:instance "other@x" :generic "other"}]})
+             (:unbound (drain/census-of (assoc reading :flags {:unbound [{:instance "pure@gone" :generic "pure" :held-at 100}
+                                                                         {:instance "other@x" :generic "other" :held-at 100}]})
                                         ["rule"])))))))
+
+(deftest an-instance-of-a-changed-claim-is-retired-not-unbound
+  ;; CR: :unbound is a fix taking a player out of an UNCHANGED role; an instance that stopped being
+  ;; produced because the person approved a claim change went with the old claim
+  (let [reading {:generics [{:generic "pure" :holder "rule" :doc "Pure."}]
+                 :nodes    []
+                 :flags    {:unbound [{:instance "pure@fixed" :generic "pure" :held-at 300}
+                                      {:instance "pure@old-claim" :generic "pure" :held-at 100}
+                                      {:instance "pure@unknown" :generic "pure"}]}}]
+    (is (= ["pure@fixed"] (:unbound (drain/census-of reading ["rule"] 200)))
+        "held after the newest approval: the role lost it to a fix")
+    (is (= ["pure@fixed" "pure@old-claim"] (:unbound (drain/census-of reading ["rule"])))
+        "with no approval instant, every instance held at a known instant counts")
+    (is (= [] (:unbound (drain/census-of reading [] 200))) "no holder, nothing unbound")
+    (is (not-any? #{"pure@unknown"} (:unbound (drain/census-of reading ["rule"] 200)))
+        "a held verdict at no known instant is not newer than the approval: never unbound")))
 
 (deftest an-unbound-instance-holds-the-drain-open
   ;; CR decision 3: an unstable role means the claim no longer says what was drained

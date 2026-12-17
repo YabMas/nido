@@ -469,7 +469,8 @@
   [row]
   (seq (mapcat :by (filter #(= :rebutted (:because %)) (:why row)))))
 
-(defn ^{:malli/schema [:=> [:cat :map [:sequential :string]] :map]}
+(defn ^{:malli/schema [:function [:=> [:cat :map [:sequential :string]] :map]
+                       [:=> [:cat :map [:sequential :string] [:maybe :int]] :map]]}
   census-of
   "Drain reading `reading` — the fabric's liveness reading of main — as a census over `holders`:
    the drain's generics are those `reading` lists whose holder is one of them (whether the claim
@@ -477,9 +478,15 @@
    `:bound` counts them; an instance due, or unread, and disputed by an open rebuttal is exempt
    (D7), each with why; one due otherwise is `:due`, and `:remaining` counts those. `:unbound`
    names the instances of those generics the reading flags as having left their role while
-   holding — counted in no other figure. `:generics` carries each generic's statement, for the
-   briefs that list instances."
-  [reading holders]
+   holding — counted in no other figure — of the CURRENT claim only: an instance counts only when
+   its held verdict (`:held-at`) is known and newer than `approved-at`, the instant (ms) of the
+   drain's newest claim approval (nil: none approved, so any held verdict is newer). One last held
+   before it, or held at no known instant, was retired with the claim the person changed (D15:
+   every change to a generic's or a role's text, or a description, is a claim approval), not
+   unbound by a fix. `:generics` carries each
+   generic's statement, for the briefs that list instances."
+  ([reading holders] (census-of reading holders nil))
+  ([reading holders approved-at]
   (let [hs   (set holders)
         gens (filter #(hs (str (:holder %))) (:generics reading))
         gid  (set (map (comp str :generic) gens))
@@ -493,9 +500,13 @@
      :exempt    (vec (sort-by :instance (for [r ex] {:instance (str (:node r))
                                                      :why (str "disputed by an open rebuttal: "
                                                                (str/join ", " (rebutted r)))})))
-     :unbound   (vec (sort (for [u (get-in reading [:flags :unbound]) :when (gid (str (:generic u)))]
+     :unbound   (vec (sort (for [u (get-in reading [:flags :unbound])
+                                 :when (and (gid (str (:generic u)))
+                                            (some? (:held-at u))
+                                            (or (nil? approved-at)
+                                                (> (long (:held-at u)) (long approved-at))))]
                              (str (:instance u)))))
-     :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))}))
+     :generics  (into (sorted-map) (for [g gens] [(str (:generic g)) (str (:doc g))]))})))
 
 (defn ^{:malli/schema [:=> [:cat :any] [:vector :string]]}
   newly-unbound

@@ -38,8 +38,9 @@
     "The holders the drain's approved claim establishes — the elements its :design names in `:establishes` — sorted; none while no claim is approved."
     {:signature [:=> [:catn [:w :any]] [:vector :string]]})
   (Operation census-of
-    "A drain reading — the fabric's liveness reading of main — as a census over `holders`: the drain's generics are those the reading lists whose holder is one of them, its instances their claim rows. :bound counts them; one due or unread and disputed by an open rebuttal is exempt, with why; one due otherwise is :due, and :remaining counts those. :unbound names the instances of those generics the reading flags as having left their role while holding. :generics carries each generic's statement."
-    {:signature [:=> [:catn [:reading :map] [:holders [:sequential :string]]] :map]})
+    "A drain reading — the fabric's liveness reading of main — as a census over `holders`: the drain's generics are those the reading lists whose holder is one of them, its instances their claim rows. :bound counts them; one due or unread and disputed by an open rebuttal is exempt, with why; one due otherwise is :due, and :remaining counts those. :unbound names the instances of those generics the reading flags as having left their role while holding — of the current claim only: one whose held verdict is older than the drain's newest claim approval was retired with the changed claim. :generics carries each generic's statement."
+    {:signature [:function [:=> [:catn [:reading :map] [:holders [:sequential :string]]] :map]
+                 [:=> [:catn [:reading :map] [:holders [:sequential :string]] [:approved-at [:maybe :int]]] :map]]})
   (Operation claim-approval
     "The drain's newest :claim-approved, stamped with :seq, or nil while none is."
     {:signature [:=> [:catn [:w :any]] :any]})

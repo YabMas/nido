@@ -624,7 +624,8 @@
               intent  (some->> (get-in d [:intent :seq]) (ws/entry-at-seq project (:id w)))
               reading (read! project (:id w) (str main) intent d)]
           (if (= :read (:status reading))
-            (drain/census-of reading (census-holders reading (drain/claim-holders w)))
+            (drain/census-of reading (census-holders reading (drain/claim-holders w))
+                             (some-> (drain/claim-approval w) :at str java.time.Instant/parse .toEpochMilli))
             {:failed :reading-failed :detail (str (:error reading))}))
         (catch Exception e
           {:failed :reading-failed :detail (or (ex-message e) (str (class e)))})))))
