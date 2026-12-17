@@ -8,8 +8,8 @@
             [nido.core.turn :as turn]
             [nido.executor.command :as command]
             [nido.executor.registry :as registry]
-           [nido.platform.enclosure :as enclosure]
-            [nido.platform.core :as core]))
+            [nido.platform.core :as core]
+            [nido.platform.enclosure :as enclosure]))
 
 (deftest the-report-is-the-last-marked-line-that-reads-as-a-map
   (is (= {:subject "b"} (command/read-report "x\nNIDO-REPORT {:subject \"a\"}\nmid\nNIDO-REPORT {:subject \"b\"}\ntail\n")))

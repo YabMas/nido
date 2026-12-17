@@ -3174,7 +3174,9 @@
      (for [a open :when (and (empty? (:binds a)) (not= :conductor-stopped (:kind a)))]
        {:violation :open-ask-binds-nothing :ask (:id a)})
      (for [t jobs
-           :when (and (:unit t) (= :running (:status t)))
+           ;; a UnitOfWork's command Job owes no session: it runs where its spec says
+           :when (and (:unit t) (= :running (:status t))
+                      (not (and (:unit-of-work state) (command-spec? (:spec t)))))
            :let [s (get-in state [:units (:unit t) :session])]
            :when (or (not= :ready (:status s)) (not= (:cwd s) (get-in t [:spec :cwd])))]
        {:violation :unit-job-outside-its-session :job (:id t)})

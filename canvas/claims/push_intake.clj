@@ -190,8 +190,24 @@
   {:evidence "round" :owner tasks-nido-coordinator/nido-coordinator :reads [tasks-nido-coordinator/nido-coordinator tasks-nido-coordinator/status] :kind "guarantee" :source "judged"})
 
 (Claim breaker-holds-first-fire
-  "A first fire the trigger's breaker holds back — auto-tripped or paused by a person — is stored, never dropped: dispatch! writes it to the held-fires store before the envelope's dispatch returns, so an envelope retires only once its fire is stored, and one cut off before the write is dispatched again as dispatch-at-least-once states. Holding is an outcome of dispatch, not an admission: the queue still takes the event once (event-id-taken-once), nothing is re-enqueued or re-delivered to hold or to release it, and an envelope dispatched again for an identity that already holds a record, in any state, stores nothing new and starts nothing, whether or not the breaker is open; the one fire started for such an identity is the intake host's release of a :firing record a person chose (held-fire-decided). A held fire is not a retry: holding arms no retry record and the retry rule neither reads nor writes the held-fires store; a retry attempt the breaker holds back waits in its own record as failed-reaction-retried states and is never stored as a held fire. A dry-run trigger's fire is still only said."
+  "dispatch! writes a first fire that its trigger's open breaker holds back, unless the trigger is a dry run, to the held-fires store before it returns."
+  {:evidence "round" :owner boot-intake/dispatch! :reads [boot-intake/dispatch!] :kind "guarantee" :source "judged"})
+
+(Claim breaker-holds-first-fire-once
+  "dispatch! neither starts nor stores anything for a fire whose identity already holds a held-fire record under its trigger, whatever that record's state and the breaker's."
+  {:evidence "round" :owner boot-intake/dispatch! :reads [boot-intake/dispatch!] :kind "guarantee" :source "judged"})
+
+(Claim breaker-holds-first-fire-never-requeued
+  "The intake host enqueues nothing to the source queue to hold a first fire or to release one."
   {:evidence "round" :owner boot-intake/boot-intake :reads [boot-intake/dispatch! boot-intake/held-pass!] :kind "guarantee" :source "judged"})
+
+(Claim breaker-holds-first-fire-arms-no-retry
+  "A first fire dispatch! holds back for an open breaker arms no retry record."
+  {:evidence "round" :owner boot-intake/dispatch! :reads [boot-intake/dispatch!] :kind "guarantee" :source "judged"})
+
+(Claim breaker-holds-first-fire-not-a-retry
+  "The intake host stores no retry attempt as a held fire."
+  {:evidence "round" :owner boot-intake/retry-pass! :reads [boot-intake/retry-pass!] :kind "guarantee" :source "judged"})
 
 (Claim breaker-holds-first-fire-held-record
   "The held-fires store keeps one HeldFire per (project, trigger, envelope identity) — the identity fire-key-from-event keys the fire by — under nido's home at coordinator/held/, apart from the source queue, the retry store and every adapter's state, holding the trigger, the identity, the item's ref, the payload, when it was held, and one state of :held, :firing, :fired, :discarded or :superseded."

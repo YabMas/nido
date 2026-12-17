@@ -171,6 +171,10 @@
   "session-want answers nil for a UnitOfWork whose first Job's spec names the command executor."
   {:evidence "round" :owner domain/session-want :reads [domain/session-want] :kind "guarantee" :source "judged"})
 
+(Claim command-job-legal-without-session
+  "violations names no Job running on the command executor in a UnitOfWork as outside its unit's session."
+  {:evidence "round" :owner domain/violations :reads [domain/violations] :kind "guarantee" :source "judged"})
+
 (Claim run-done-when-its-job-completed
   "unit-of-work-status answers :done for a finished UnitOfWork of one Job exactly when that Job completed."
   {:evidence "round" :owner domain/unit-of-work-status :reads [domain/unit-of-work-status] :kind "guarantee" :source "judged"})
@@ -200,8 +204,12 @@
   {:evidence "round" :owner command/read-report :reads [command/read-report] :kind "guarantee" :source "judged"})
 
 (Claim command-output-is-its-report
-  "The command executor reports as a finished Attempt's output exactly what read-report answers for its stdout."
+  "The outcome the command executor answers for a finished Attempt carries as its output exactly what read-report answers for the stdout it is handed."
   {:evidence "round" :owner command/executor :reads [command/executor] :kind "guarantee" :source "judged"})
+
+(Claim overrun-attempt-keeps-its-output
+  "start's executor submits, for an Attempt a clock ended, the output its executor reads off the stdout the Attempt wrote before that, when it reads one."
+  {:evidence "round" :owner turn/start :reads [turn/start] :kind "guarantee" :source "judged"})
 
 (Claim command-env-names-its-job
   "The command executor starts its argv with the environment every core Attempt is given, which names the Attempt's Job."

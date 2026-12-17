@@ -875,6 +875,7 @@
       (let [s2 (command-run-up)]
         (is (= :running (d/unit-of-work-status s2)))
         (is (= "/c/nido" (get-in s2 [:jobs "nightly-suite-ab12 first" :spec :cwd])))
+        (is (empty? (d/violations s2)) "and the state it runs in is legal")
         (is (empty? (d/first-jobs-owed s2)))))
     (testing "once over, still no session is owed"
       (let [[s3] (d/step (command-run-up) {:command :record-outcome :job "nightly-suite-ab12 first" :outcome :completed})]
