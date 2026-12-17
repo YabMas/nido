@@ -1,8 +1,11 @@
 (ns tasks.nido-verify-test
   (:require [babashka.fs]
+            [babashka.process :as p]
+            [clojure.edn :as edn]
             [clojure.test :refer [deftest is testing]]
             [nido.boot.jobs]
             [nido.platform.jj]
+            [nido.platform.test-slot]
             [nido.platform.verdict]
             [tasks.nido-verify]))
 
@@ -119,3 +122,190 @@
       (#'tasks.nido-verify/sweep! co))
     (is (= ["nido-verify-abc"] @forgot) "only a verification's workspaces")
     (is (not (babashka.fs/exists? left)))))
+
+;; ── what a run records however it ends ──────────────────────────────────────
+
+(def ^:private commit "0123456789abcdef0123456789abcdef01234567")
+
+(def ^:private red-suite
+  {:exit 1 :wall-ms 5 :report {:exit 1 :failing [{:ns "a-test" :test "t"}] :children []}})
+
+(defn- verifying
+  "Run `verify*` of `commit` with the machine stubbed out of it — no jj, no Job, no slot, no real
+   shutdown hook — under `stubs` ({:suite :design :green-base :bisect-all :sweep :record :slot}, each a
+   function standing in for the verification's own), and answer {:exit :recorded}: its exit code,
+   or what it threw, and every verdict it kept, in order. `stubs`'s :suite and :design are handed
+   `interrupt!`, which does what a signal would: it runs the registered hooks."
+  [{:keys [suite design green-base bisect-all sweep record slot]}]
+  (let [recorded   (atom [])
+        hooks      (atom [])
+        interrupt! #(doseq [f @hooks] (f))]
+    (with-redefs [tasks.nido-verify/nido-checkout       (constantly {:dir "/co"})
+                  tasks.nido-verify/resolve-main-commit (constantly {:commit commit})
+                  tasks.nido-verify/in-workspace        (fn [_ _ f] (f "/ws/tree"))
+                  tasks.nido-verify/sweep!              (or sweep (constantly nil))
+                  tasks.nido-verify/suite!              (fn [& _] (suite interrupt!))
+                  tasks.nido-verify/design-check!       (fn [_] (design interrupt!))
+                  tasks.nido-verify/green-base          (or green-base (constantly nil))
+                  tasks.nido-verify/bisect-all          (or bisect-all @#'tasks.nido-verify/bisect-all)
+                  tasks.nido-verify/on-shutdown!        (fn [f] (let [once (let [d (delay (f))] (fn [] @d))]
+                                                                  (swap! hooks conj once)
+                                                                  once))
+                  tasks.nido-verify/tries               1
+                  nido.platform.jj/fetch-origin!        (constantly {:exit 0})
+                  nido.platform.test-slot/with-slot     (or slot (fn [_ _ f] (f {:id "h"})))
+                  nido.platform.test-slot/hold-env      (constantly {})
+                  nido.platform.verdict/record!         (fn [v] (when record (record v)) (swap! recorded conj v) v)]
+      (let [exit (atom nil)]
+        (with-out-str (reset! exit (try (#'tasks.nido-verify/verify* nil) (catch Throwable t t))))
+        {:exit @exit :recorded @recorded}))))
+
+(defn- red-with-its-failing-test? [{:keys [recorded]}]
+  (is (= 1 (count recorded)) "one verdict, no more")
+  (let [v (first recorded)]
+    (is (= :red (:verdict v)) (str "recorded " (pr-str v)))
+    (is (= 1 (:exit (:suite v))))
+    (is (= [["a-test" "t"]] (mapv (juxt :ns :test) (:failing v))) "what the report named is kept")
+    (is (every? #(or (:unbisected %) (:first-failing %)) (:failing v)))))
+
+(deftest a-red-found-before-the-run-failed-is-recorded-red
+  (testing "the design check threw after the suite failed"
+    (let [r (verifying {:suite (constantly red-suite) :design (fn [_] (throw (ex-info "boom" {})))})]
+      (red-with-its-failing-test? r)
+      (is (= 1 (:exit r)))
+      (is (re-find #"boom" (:why (first (:recorded r)))) "and says how the run ended")))
+  (testing "an Error, not only an Exception"
+    (let [r (verifying {:suite (constantly red-suite) :design (fn [_] (throw (AssertionError. "boom")))})]
+      (red-with-its-failing-test? r)
+      (is (= 1 (:exit r)))))
+  (testing "reading the green ancestor, bisecting or the closing sweep threw"
+    (let [boom (fn [& _] (throw (ex-info "boom" {})))
+          swept (atom 0)]
+      (red-with-its-failing-test? (verifying {:suite (constantly red-suite) :design (constantly 0) :green-base boom}))
+      (red-with-its-failing-test? (verifying {:suite (constantly red-suite) :design (constantly 0)
+                                              :green-base (constantly "base") :bisect-all boom}))
+      (red-with-its-failing-test? (verifying {:suite (constantly red-suite) :design (constantly 0)
+                                              :sweep (fn [_] (when (= 2 (swap! swept inc)) (boom)))}))))
+  (testing "the store refused it at first"
+    (let [n (atom 0)]
+      (red-with-its-failing-test? (verifying {:suite (constantly red-suite) :design (constantly 0)
+                                              :record (fn [_] (when (= 1 (swap! n inc)) (throw (ex-info "disk full" {}))))}))))
+  (testing "the store took it only on the run's last try: the exit code still answers for it"
+    (let [n (atom 0)
+          r (verifying {:suite (constantly red-suite) :design (constantly 0)
+                        :record (fn [_] (when (<= (swap! n inc) 2) (throw (ex-info "disk full" {}))))})]
+      (red-with-its-failing-test? r)
+      (is (= 1 (:exit r)))))
+  (testing "the design check found the violation"
+    (let [r (verifying {:suite (constantly {:exit 0 :wall-ms 5 :report {:exit 0 :failing []}}) :design (constantly 1)
+                        :green-base (fn [& _] (throw (ex-info "boom" {})))})]
+      (is (= [:red] (mapv :verdict (:recorded r))))
+      (is (= {:exit 1} (:design (first (:recorded r))))))))
+
+(deftest a-red-found-before-the-run-was-interrupted-is-recorded-red
+  (let [r (verifying {:suite (constantly red-suite) :design (fn [interrupt!] (interrupt!) 0)
+                      :green-base (constantly "base")
+                      :bisect-all (fn [& _] (throw (ex-info "the process is ending" {})))})]
+    (red-with-its-failing-test? r)
+    (is (= "base" (:green-base (first (:recorded r)))))))
+
+(deftest a-run-that-found-nothing-red-is-recorded-undecided-once
+  (doseq [[label stubs] {"the suite threw"        {:suite (fn [_] (throw (ex-info "boom" {}))) :design (constantly 0)}
+                         "interrupted in the suite" {:suite (fn [interrupt!] (interrupt!) red-suite) :design (constantly 0)}
+                         "the design check threw" {:suite (constantly {:exit 0 :wall-ms 5 :report nil})
+                                                   :design (fn [_] (throw (ex-info "boom" {})))}}]
+    (testing label
+      (let [{:keys [recorded exit]} (verifying stubs)]
+        (is (= [:undecided] (mapv :verdict recorded)))
+        (is (not-empty (:why (first recorded))) "saying why")
+        (is (= 2 exit))))))
+
+(deftest every-attempt-to-record-is-made-while-the-slot-is-held
+  (let [holding  (atom false)
+        attempts (atom [])
+        slot     (fn [_ _ f] (reset! holding true) (try (f {:id "h"}) (finally (reset! holding false))))
+        run      (fn [takes?]
+                   (reset! attempts [])
+                   (verifying {:suite (constantly red-suite) :design (constantly 0) :slot slot
+                               :record (fn [_]
+                                         (swap! attempts conj @holding)
+                                         (when-not (takes? (count @attempts)) (throw (ex-info "disk full" {}))))}))]
+    (testing "a store that never takes it"
+      (let [{:keys [exit recorded]} (run (constantly false))]
+        (is (= [] recorded))
+        (is (re-find #"disk full" (str (ex-message exit))) "the run fails, saying why nothing was recorded")
+        (is (seq @attempts))
+        (is (every? true? @attempts) (pr-str @attempts))))
+    (testing "a store that takes it on a later try"
+      (doseq [n [2 3]]
+        (let [{:keys [exit recorded]} (run #(>= % n))]
+          (is (= [:red] (mapv :verdict recorded)))
+          (is (= 1 exit))
+          (is (every? true? @attempts) (pr-str @attempts)))))))
+
+(deftest an-interrupt-after-the-slot-is-released-records-nothing
+  (let [holding  (atom false)
+        attempts (atom [])
+        late     (atom nil)
+        {:keys [recorded]}
+        (verifying {:suite  (fn [interrupt!] (reset! late interrupt!) red-suite) :design (constantly 0)
+                    ;; the hook has begun, and its attempt comes only once the hold has ended
+                    :slot   (fn [_ _ f]
+                              (reset! holding true)
+                              (try (f {:id "h"}) (finally (reset! holding false) (@late))))
+                    :record (fn [_] (swap! attempts conj @holding) (throw (ex-info "disk full" {})))})]
+    (is (= [] recorded))
+    (is (every? true? @attempts) (pr-str @attempts))))
+
+(deftest a-slot-never-granted-is-recorded-undecided
+  (let [{:keys [recorded exit]} (verifying {:suite (fn [_] (throw (ex-info "never started" {}))) :design (constantly 0)
+                                            :slot  (fn [& _] (throw (ex-info "the line could not be joined" {})))})]
+    (is (= [:undecided] (mapv :verdict recorded)))
+    (is (re-find #"the line could not be joined" (:why (first recorded))))
+    (is (= 2 exit))))
+
+(deftest a-run-that-resolved-no-commit-refuses
+  (let [recorded (atom [])
+        boom     (fn [& _] (throw (ex-info "jj ran out of its time" {})))]
+    (with-redefs [tasks.nido-verify/nido-checkout (constantly {:dir "/co"})
+                  nido.platform.jj/fetch-origin!  boom
+                  nido.platform.verdict/record!   #(swap! recorded conj %)]
+      (let [exit (atom nil)
+            out  (with-out-str (reset! exit (#'tasks.nido-verify/verify* nil)))]
+        (is (= 2 @exit))
+        (is (re-find #"REFUSED — .*jj ran out of its time" out))
+        (is (= [] @recorded))))))
+
+(deftest a-signalled-verification-keeps-the-red-it-found
+  ;; A process of its own, ended by SIGTERM while its design check runs: the hook's recording, for
+  ;; real, into a store of its own.
+  (let [home   (str (babashka.fs/create-temp-dir {:prefix "verify-signal"}))
+        in     (str (babashka.fs/path home "in-design-check"))
+        file   (str (babashka.fs/path home "verdicts" (str commit ".edn")))
+        script (pr-str
+                `(do (require 'tasks.nido-verify)
+                     (with-redefs [tasks.nido-verify/nido-checkout       (constantly {:dir "/co"})
+                                   tasks.nido-verify/resolve-main-commit (constantly {:commit ~commit})
+                                   tasks.nido-verify/in-workspace        (fn [a# b# f#] (f# "/ws/tree"))
+                                   tasks.nido-verify/sweep!              (constantly nil)
+                                   tasks.nido-verify/suite!              (constantly ~red-suite)
+                                   tasks.nido-verify/design-check!       (fn [a#] (spit ~in "") (Thread/sleep 60000) 0)
+                                   tasks.nido-verify/green-base          (constantly nil)
+                                   nido.platform.jj/fetch-origin!        (constantly {:exit 0})
+                                   nido.platform.test-slot/with-slot     (fn [a# b# f#] (f# {:id "h"}))
+                                   nido.platform.test-slot/hold-env      (constantly {})
+                                   nido.platform.clutch/current          (constantly [:legacy ~home])]
+                       (tasks.nido-verify/verify))))
+        proc   (p/process {:out :string :err :out :shutdown nil}
+                          "bb" "--config" (str (babashka.fs/absolutize "bb.edn")) "-e" script)
+        until  (System/currentTimeMillis)]
+    (try
+      (while (and (p/alive? proc) (not (babashka.fs/exists? in)) (< (- (System/currentTimeMillis) until) 60000))
+        (Thread/sleep 50))
+      (is (babashka.fs/exists? in) (str "it reached its design check" (when-not (p/alive? proc) (str ": " (:out @proc)))))
+      (p/shell {:continue true} "kill" "-TERM" (str (.pid ^Process (:proc proc))))
+      (is (deref proc 30000 nil) "it ended once signalled")
+      (is (= :red (:verdict (edn/read-string (slurp file)))))
+      (finally
+        (when (p/alive? proc) (p/destroy-tree proc))
+        (babashka.fs/delete-tree home)))))

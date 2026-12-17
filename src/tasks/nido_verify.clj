@@ -286,12 +286,14 @@
           (fails? r t)   (recur lo mid)
           :else          (recur mid hi))))))
 
+(def ^:private no-green-base "no green ancestor is recorded")
+
 (defn- bisect-all
   "Each failing test of a red verdict of `c`, with its :first-failing over green-base..c, or why it
-   was not bisected."
-  [checkout c base failing hold-env]
+   was not bisected, each handed to `note!`, when given, as soon as it is answered."
+  [checkout c base failing hold-env & [note!]]
   (if (nil? base)
-    (mapv #(assoc % :unbisected "no green ancestor is recorded") failing)
+    (mapv #(assoc % :unbisected no-green-base) failing)
     (let [range  (lines (jj-out checkout "log" "--no-graph" "--reversed" "-r"
                                 (str "first_ancestors(" c ") ~ ::" base)
                                 "-T" "commit_id ++ \"\\n\""))
@@ -309,8 +311,11 @@
                          r)))]
       (if (or (empty? range) (not= c (peek range)))
         (mapv #(assoc % :unbisected (str "the commits after " (short-id base) " up to " (short-id c) " could not be listed")) failing)
-        (mapv (fn [t] (merge t (try (bisect range t run-at)
-                                    (catch Exception e {:unbisected (str "the bisection failed: " (or (ex-message e) (str (class e))))}))))
+        (mapv (fn [t]
+                (let [b (merge t (try (bisect range t run-at)
+                                      (catch Exception e {:unbisected (str "the bisection failed: " (or (ex-message e) (str (class e))))})))]
+                  (when note! (note! b))
+                  b))
               failing)))))
 
 (defn- red-why
@@ -349,91 +354,168 @@
                   (cond first-failing (str " · first fails at " (short-id first-failing))
                         unbisected    (str " · not bisected: " unbisected))))))
 
-(declare verdict-of-run*)
+;; What a verification has found so far is a map in an atom, `found`, each part noted as soon as it
+;; is known, so a run that ends early still has it: :no-workspace, why its workspace could not be
+;; made; :suite, the suite's {:exit :wall-ms :report}; :design, {:exit} of the design check; :base,
+;; the green base of a red one; :bisected, the failing tests answered so far.
+
+(defn- judged
+  "`judge` of what `found` holds: a part it does not hold did not run to an exit."
+  [{:keys [no-workspace suite design]}]
+  (judge no-workspace (:exit suite) (:exit design)))
+
+(defn- red? [found] (= :red (:verdict (judged found))))
+
+(defn- failing-tests
+  "The tests `found`'s suite report names failing, each once."
+  [found]
+  (vec (distinct (map #(select-keys % [:ns :test]) (:failing (:report (:suite found)))))))
+
+(defn- verdict-from
+  "The Verdict of `commit` from what its verification `found`. `ended` is nil for a verification
+   that went through, else why it ended early: such a run is red when what it had found was red —
+   keeping each failing test, one it had not bisected saying so — and undecided, for that reason,
+   otherwise."
+  [commit {:keys [suite design base bisected] :as found} ended]
+  (let [j        (judged found)
+        red      (red? found)
+        answered (into {} (map (juxt (juxt :ns :test) identity)) bisected)
+        why      (cond
+                   red   (not-empty (str/join "; " (remove nil? [(red-why (assoc suite :design (:exit design))) ended])))
+                   ended ended
+                   :else (:why j))]
+    (cond-> {:commit commit :at (System/currentTimeMillis)
+             :verdict (cond red :red ended :undecided :else (:verdict j))
+             :suite {:exit (:exit suite) :wall-ms (:wall-ms suite)}
+             :design {:exit (:exit design)}
+             :failing (if red
+                        (mapv #(or (answered [(:ns %) (:test %)])
+                                   (assoc % :unbisected (if (and ended (or base (not (contains? found :base))))
+                                                          (str "the run ended before it was: " ended)
+                                                          no-green-base)))
+                              (failing-tests found))
+                        [])
+             :green-base (when red base)}
+      why (assoc :why why))))
+
+(defn- note-base!
+  "Note in `found` the green base of `commit`, once what it holds is red and it has none noted."
+  [checkout commit found]
+  (when (and (red? @found) (not (contains? @found :base)))
+    (swap! found assoc :base (green-base checkout commit))))
+
+(defn- ended-verdict
+  "The Verdict of a verification of `commit` that ended early, for the reason `ended`, from what it
+   had `found`. A red one's green base is read now when the run had not read it; one that cannot be
+   read is said in the verdict's :why and never costs the red."
+  [checkout commit found ended]
+  (let [unread (try (note-base! checkout commit found) nil
+                    (catch Throwable e (str "its green base could not be read: " (or (ex-message e) (str (class e))))))]
+    (verdict-from commit @found (str/join "; " (remove nil? [ended unread])))))
+
+(defn- examine!
+  "Run the whole own suite and the design check on `commit` in a workspace of `checkout`'s own under
+   `hold-env`, then, when they found it red, bisect each failing test, noting all of it in `found`."
+  [checkout commit hold-env found]
+  (let [ran (in-workspace checkout commit
+                          (fn [wdir]
+                            (say "running the whole own suite in " wdir)
+                            (swap! found assoc :suite (suite! wdir hold-env))
+                            ;; read before the design check, so a run interrupted in it has it
+                            (note-base! checkout commit found)
+                            (say "running the design check")
+                            (swap! found assoc :design {:exit (design-check! wdir)})
+                            nil))]
+    (when-let [why (:failed ran)] (swap! found assoc :no-workspace why))
+    (note-base! checkout commit found)
+    (when-let [failing (and (red? @found) (seq (failing-tests @found)))]
+      (swap! found assoc :bisected
+             (bisect-all checkout commit (:base @found) failing hold-env
+                         #(swap! found update :bisected (fnil conj []) %))))))
 
 (defn- verdict-of-run
-  "The Verdict of verifying `commit` in a workspace of `checkout`'s own under `hold-env`: the whole
-   own suite and the design check, then, for a red one, each failing test bisected."
-  [checkout commit hold-env]
+  "The Verdict of verifying `commit` in a workspace of `checkout`'s own under `hold-env`, what it
+   finds noted in `found` as it goes (`examine!`)."
+  [checkout commit hold-env found]
   (sweep! checkout)
   ;; and again at the end, still under the slot: whatever workspace of this run a cleanup step
   ;; could not clean is tried once more before the run ends
-  (try (verdict-of-run* checkout commit hold-env)
-       (finally (sweep! checkout))))
+  (try (examine! checkout commit hold-env found)
+       (finally (sweep! checkout)))
+  (verdict-from commit @found nil))
 
-(defn- verdict-of-run*
-  [checkout commit hold-env]
-  (let [t0      (System/currentTimeMillis)
-        ran     (in-workspace checkout commit
-                              (fn [wdir]
-                                (say "running the whole own suite in " wdir)
-                                (let [s (suite! wdir hold-env)]
-                                  (say "running the design check")
-                                  (assoc s :design (design-check! wdir)))))
-        ws-fail (:failed ran)
-        j       (judge ws-fail (:exit ran) (:design ran))
-        red?    (= :red (:verdict j))
-        failing (if red?
-                  (vec (distinct (map #(select-keys % [:ns :test]) (:failing (:report ran)))))
-                  [])
-        why     (or (:why j) (when red? (red-why ran)))
-        base    (when red? (green-base checkout commit))
-        failing (if (seq failing) (bisect-all checkout commit base failing hold-env) failing)]
-    (cond-> {:commit commit :at (System/currentTimeMillis)
-             :verdict (:verdict j)
-             :suite {:exit (:exit ran) :wall-ms (when-not ws-fail (or (:wall-ms ran) (- (System/currentTimeMillis) t0)))}
-             :design {:exit (:design ran)}
-             :failing failing
-             :green-base base}
-      why (assoc :why why))))
+(defn- to-verify
+  "What a verification of `rev` (main@origin when nil) verifies, once origin is fetched in the nido
+   project's registered checkout: {:dir :commit}, or {:refused why} — a step that threw refuses
+   too, since it resolved no commit to verify."
+  [rev]
+  (try
+    (let [{:keys [dir refused]} (nido-checkout)]
+      (if refused
+        {:refused refused}
+        (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})]
+          (if (zero? exit)
+            (merge {:dir dir} (resolve-main-commit dir rev))
+            {:refused (str "origin could not be fetched in " dir ": " err)}))))
+    (catch Exception e
+      {:refused (str "no commit could be resolved: " (or (ex-message e) (str (class e))))})))
 
 (defn- verify*
   "The verification of `rev` (main@origin when nil): its exit code."
   [rev]
-  (let [{:keys [dir refused]} (nido-checkout)]
+  (let [{:keys [dir commit refused]} (to-verify rev)]
     (if refused
       (do (say "REFUSED — " refused) 2)
-      (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})]
-        (if-not (zero? exit)
-          (do (say "REFUSED — origin could not be fetched in " dir ": " err) 2)
-          (let [{:keys [commit refused]} (resolve-main-commit dir rev)]
-            (if refused
-              (do (say "REFUSED — " refused) 2)
-              (let [undecided (fn [why]
-                                {:commit commit :at (System/currentTimeMillis) :verdict :undecided
-                                 :suite {:exit nil :wall-ms nil} :design {:exit nil} :failing []
-                                 :green-base nil :why why})
-                    lock      (Object.)
-                    kept      (atom nil)
-                    ;; a resolved commit is recorded once whatever happens after: the first verdict
-                    ;; handed here is recorded, and every later one answers it instead
-                    ;; tried again while it fails (a full disk, a moment's lock): a run that resolved its
-                    ;; commit gives up recording it only once every try has failed
-                    record!   (fn [v] (locking lock
-                                        (or @kept
-                                            (if-let [why (attempt #(do (verdict/record! v) nil))]
-                                              (throw (ex-info (str "the verdict could not be recorded: " why) {:verdict v}))
-                                              (reset! kept v)))))
-                    disarm!   (on-shutdown!
-                               #(when-not @kept
-                                  (try (record! (undecided "the verification was ended before it recorded a verdict"))
-                                       (catch Throwable _ nil))))
-                    failed    #(str % (or (ex-message %2) (str (class %2))))
-                    v (try
-                        (test-slot/with-slot
-                          {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree dir
-                           :command (str "bb nido:verify " (short-id commit))}
-                          {}
-                          (fn [hold]
-                            (say "verifying " commit " · holding the test slot")
-                            ;; recorded under the hold, so the slot is held until it is recorded
-                            (record! (try (verdict-of-run dir commit (test-slot/hold-env hold))
-                                          (catch Exception e (undecided (failed "the verification failed: " e)))))))
-                        (catch Exception e
-                          (record! (undecided (failed "the verification ended without a verdict: " e)))))]
-                (disarm!)
-                (print-verdict v)
-                (case (:verdict v) :green 0 :red 1 2)))))))))
+      (let [found     (atom {})
+            ended     #(ended-verdict dir commit found %)
+            lock      (Object.)
+            kept      (atom nil)
+            over?     (atom false)
+            ;; at most one verdict: the first handed here that the store takes is the run's,
+            ;; and every later one answers it instead. Tried again while it fails (a full
+            ;; disk, a moment's lock), given up only once every try has failed — and never
+            ;; tried once the run's hold of the slot is over, whoever asks
+            record!   (fn [v] (locking lock
+                                (or @kept
+                                    (if-let [why (if @over?
+                                                   "the test slot is released"
+                                                   (attempt #(do (verdict/record! v) nil)))]
+                                      (throw (ex-info (str "the verdict could not be recorded: " why) {:verdict v}))
+                                      (reset! kept v)))))
+            disarm!   (on-shutdown!
+                       #(when-not @kept
+                          (try (record! (ended "the verification was ended before it recorded a verdict"))
+                               (catch Throwable _ nil))))
+            failed    #(str % (or (ex-message %2) (str (class %2))))
+            ;; the run's last tries, once `e` ended it with no verdict kept
+            last-try! (fn [e]
+                        (try (record! (ended (failed "the verification ended without a verdict: " e)))
+                             ;; the hook's try is made here, not once this run has chosen its exit
+                             ;; code, so a verdict it does record is the one the code answers for
+                             (catch Throwable e2 (disarm!) (or @kept (throw e2)))))
+            held?     (atom false)
+            v (try
+                (test-slot/with-slot
+                  {:workstream (not-empty (System/getenv "NIDO_CORE_WS")) :worktree dir
+                   :command (str "bb nido:verify " (short-id commit))}
+                  {}
+                  (fn [hold]
+                    (reset! held? true)
+                    (say "verifying " commit " · holding the test slot")
+                    ;; every try at recording is made in here, under the hold
+                    (try
+                      (record! (try (verdict-of-run dir commit (test-slot/hold-env hold) found)
+                                    (catch Throwable e (ended (failed "the verification failed: " e)))))
+                      (catch Throwable e (last-try! e))
+                      (finally (locking lock (reset! over? true))))))
+                (catch Throwable e
+                  (cond @kept  @kept
+                        @held? (throw e)
+                        ;; the slot was never granted, so nothing was started under it
+                        :else  (last-try! e))))]
+        (disarm!)
+        (print-verdict v)
+        (case (:verdict v) :green 0 :red 1 2)))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   verify
@@ -442,14 +524,16 @@
    nothing — one that is not main@origin or an ancestor of it. Holding the machine's test slot for
    the whole verification, make a jj workspace of its own at that commit, run `bb nido:test :suite
    :own` there under that hold with a suite report, then `bb nido:design:check` there, and record
-   the commit's one Verdict. When it is red and the suite named failing tests, bisect each over
+   a Verdict for the commit before letting the slot go: at most one a run, and one whenever the
+   verdict store can be written, a run that fails or is interrupted included — red when what it had found by then was red, else
+   undecided, saying why. When it is red and the suite named failing tests, bisect each over
    the commits after the newest green ancestor up to the verified one, running only its namespace
    at each in a workspace of its own, and record the first commit it fails at, or why it was not
    bisected. Print the verdict, and exit 0 for green, 1 for red, 2 for undecided."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:rev})
         code (try (verify* (some-> (:rev opts) str))
-                  (catch Exception e
+                  (catch Throwable e
                     (say "FAILED — " (or (ex-message e) (str (class e))))
                     2))]
     (System/exit code)))
