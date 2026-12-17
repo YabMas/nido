@@ -171,6 +171,14 @@
   "session-want answers nil for a UnitOfWork whose first Job's spec names the command executor."
   {:evidence "round" :owner domain/session-want :reads [domain/session-want] :kind "guarantee" :source "judged"})
 
+(Claim run-done-when-its-job-completed
+  "unit-of-work-status answers :done for a finished UnitOfWork of one Job exactly when that Job completed."
+  {:evidence "round" :owner domain/unit-of-work-status :reads [domain/unit-of-work-status] :kind "guarantee" :source "judged"})
+
+(Claim run-failed-when-its-job-failed
+  "unit-of-work-status answers :failed for a finished UnitOfWork of one Job when that Job failed or was Aborted."
+  {:evidence "round" :owner domain/unit-of-work-status :reads [domain/unit-of-work-status] :kind "guarantee" :source "judged"})
+
 (Claim command-first-job-owed-without-session
   "first-jobs-owed names the first Job of an open UnitOfWork whose first Job's spec names the command executor whenever no Job of it has started and it owes no rebase, whatever its session's status."
   {:evidence "round" :owner domain/first-jobs-owed :reads [domain/first-jobs-owed] :kind "guarantee" :source "judged"})
@@ -239,6 +247,10 @@
   "bb nido:test runs nido's own full suite as :test-suite Jobs, one for each bb shard and one for the JVM suite."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
+(Claim full-suite-exit-is-every-jobs
+  "Running nido's own full suite, bb nido:test exits 0 exactly when every Job it opened for the suite exited 0."
+  {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
+
 (Claim full-suite-holds-the-slot
   "Run outside every session with no narrowing, bb nido:test runs nido's own full suite holding the machine's test slot."
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
@@ -254,7 +266,15 @@
   {:evidence "round" :owner schedules/schedules :reads [schedules/schedules] :kind "guarantee" :source "judged"})
 
 (Claim schedules-row-last-run
-  "A row schedules answers carries the trigger's newest run with its status and its subject."
+  "A row schedules answers carries the trigger's newest run."
+  {:evidence "round" :owner schedules/schedules :reads [schedules/schedules] :kind "guarantee" :source "judged"})
+
+(Claim schedules-row-last-run-status
+  "The newest run a row schedules answers carries is given with its status."
+  {:evidence "round" :owner schedules/schedules :reads [schedules/schedules] :kind "guarantee" :source "judged"})
+
+(Claim schedules-row-last-run-subject
+  "The newest run a row schedules answers carries is given with its subject, when it has one."
   {:evidence "round" :owner schedules/schedules :reads [schedules/schedules] :kind "guarantee" :source "judged"})
 
 (Claim schedules-unread-is-not-empty
@@ -265,8 +285,12 @@
   "red answers a scheduled trigger exactly when its newest finished run failed."
   {:evidence "round" :owner schedules/red :reads [schedules/red] :kind "guarantee" :source "judged"})
 
+(Claim red-names-the-failed-subject
+  "red names, for each trigger it answers, the subject of its failed run."
+  {:evidence "round" :owner schedules/red :reads [schedules/red] :kind "guarantee" :source "judged"})
+
 (Claim red-names-the-range
-  "red names, for each trigger it answers, the subject of its failed run and the subject of the newest run of the trigger that completed before it, if any."
+  "red names, for each trigger it answers, the subject of the newest run of the trigger that completed before its failed run, if any."
   {:evidence "round" :owner schedules/red :reads [schedules/red] :kind "guarantee" :source "judged"})
 
 (Claim red-schedule-asks-the-person
@@ -329,6 +353,10 @@
 
 (Claim nightly-runs-the-full-suite
   "The :nightly-suite trigger's :command runs bb nido:test with no narrowing, outside every session."
+  {:evidence "round" :owner intake/boot-intake :reads [intake/boot-intake] :kind "guarantee" :source "judged"})
+
+(Claim nightly-exits-as-the-suite
+  "Once it runs bb nido:test, in the workspace it made, the :nightly-suite trigger's :command exits with that run's exit code, unless a signal ends it."
   {:evidence "round" :owner intake/boot-intake :reads [intake/boot-intake] :kind "guarantee" :source "judged"})
 
 (Claim nightly-fetches-origin
