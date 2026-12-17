@@ -72,7 +72,3 @@
 (Claim unreadable-admits-and-says-so
   "A host reading the gate cannot take waives only its own condition: an unreadable MemAvailable never by itself holds a start back, nor does an unreadable pressure reading, while a reading that was taken still refuses as [admit-on-observed-headroom] and [pressure-pauses-never-kills] say; the status then says the gate is unmeasured, naming the readings it could not take."
   {:evidence "round" :owner admission/platform-admission :reads [admission/admit! admission/status admission/GateStatus] :kind "guarantee" :source "judged"})
-
-(Claim waiters-in-order
-  "Waiters are admitted strictly in one order: every start nested in a live lease — one made from inside a process that lease holds or contains, or naming it as the lease it is nested in — before every start that is not, then by admission class within each of those two groups — :person, :unit, :background [order-is-class-then-arrival] — then by arrival; a waiter is never admitted while one ahead of it in that order still waits, so a large start is not starved by starts after it."
-  {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission] :kind "guarantee" :source "judged"})

@@ -2,8 +2,11 @@
   "nido's ladder of three levels, as the fabric reads it (fukan.fabric.level; W5 of the fabric
    rollout). nido decides nothing by it yet: it is read in shadow.
 
-   - `intent`, the top: what a workstream is for. Its claims are per workstream and never in the
-     canvas — a producer puts them on the \"intent\" plane from each workstream's intent record.
+   - `intent`, the top: what an area and a workstream are for. An area's STANDING requirements —
+     with the world elements they are about and the assumptions about what is given — live in the
+     canvas, as members here (the admission area's, in `canvas.requirements.admission`); a
+     workstream's intent is per workstream and stays out of the canvas — a producer puts it on the
+     \"intent\" plane from each workstream's intent record.
    - `design`: the declared elements. Its members are the modules, listed; the fabric places every
      element a module contains at the module's level by containment (F5), so an Operation made a
      claim's owner, or an element a generic's selector binds, needs no line of its own here — only a
@@ -118,6 +121,7 @@
             [canvas.platform.project :as platform-project]
             [canvas.platform.secrets :as platform-secrets]
             [canvas.platform.test-slot :as platform-test-slot]
+            [canvas.requirements.admission :as requirements-admission]
             [canvas.review.merge :as review-merge]
             [canvas.review.passes :as review-passes]
             [canvas.review.tree :as review-tree]
@@ -165,8 +169,10 @@
             [canvas.ui.surface :as ui-surface]))
 
 (Level intent
-  "What a workstream is for: its Done-when, as claims produced per workstream."
-  {:produced-on "intent"})
+  "What the work is for: an area's standing requirements and the world they are about, declared
+   here, and a workstream's Done-when, as claims produced per workstream."
+  {:produced-on "intent"
+   :member      [requirements-admission/HeavyStart requirements-admission/Host requirements-admission/Person]})
 
 (Level design
   "The declared design: the elements the canvas names."
