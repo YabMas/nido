@@ -285,7 +285,11 @@
   []
   (try
     (when-let [line (some #(when (str/starts-with? % "0::") %)
-                          (str/split-lines (slurp "/proc/self/cgroup")))]
+                          ;; read as bytes: slurp's buffered stream throws on a /proc file under babashka
+                          (str/split-lines
+                           (String. (java.nio.file.Files/readAllBytes
+                                     (java.nio.file.Paths/get "/proc/self/cgroup" (make-array String 0)))
+                                    "UTF-8")))]
       (refusals-above "/sys/fs/cgroup" (subs line 3)))
     (catch Exception _ nil)))
 

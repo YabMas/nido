@@ -19,6 +19,14 @@
   (:require [clojure.java.io :as io]
             [clojure.string :as str]))
 
+(defn- read-proc
+  "A /proc file's contents, or nil where it cannot be read. Read as bytes, never with slurp: a
+   /proc file reports size 0, and the buffered stream slurp opens on it throws \"Invalid argument\"
+   under babashka (JDK 25's FileInputStream.available on Linux 7)."
+  [path]
+  (try (String. (java.nio.file.Files/readAllBytes (java.nio.file.Paths/get (str path) (make-array String 0))) "UTF-8")
+       (catch Exception _ nil)))
+
 (def ^:private capabilities
   {:enforcement :kernel :measures #{:mem-peak :cpu :io} :membership :exact})
 
@@ -97,7 +105,7 @@
   "Whether this host has systemd-run and a user manager to ask: the user bus socket is there."
   []
   (boolean (and (systemd-run)
-                (let [uid (some->> (try (slurp "/proc/self/status") (catch Exception _ nil))
+                (let [uid (some->> (read-proc "/proc/self/status")
                                    (re-find #"(?m)^Uid:\s+(\d+)") second)
                       rt  (or (System/getenv "XDG_RUNTIME_DIR") (when uid (str "/run/user/" uid)))]
                   (and rt (.exists (io/file rt "bus")))))))
@@ -295,8 +303,8 @@
                               {:timeout-ms call-ms}))]
         (if-let [why (:why r)]
           {:adopted [] :failed (into gone (map (fn [p] {:pid p :why why})) live)}
-          (let [in-scope? (fn [p] (try (str/includes? (slurp (str "/proc/" p "/cgroup")) (str "/" unit))
-                                       (catch Exception _ false)))]
+          (let [in-scope? (fn [p] (boolean (some-> (read-proc (str "/proc/" p "/cgroup"))
+                                                         (str/includes? (str "/" unit)))))]
             (loop [n 0] (when (and (< n 20) (not (every? in-scope? live))) (Thread/sleep 50) (recur (inc n))))
             (let [{moved true missed false} (group-by (comp boolean in-scope?) live)
                   rank (ranks class)
