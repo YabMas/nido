@@ -158,7 +158,7 @@ tip=$(jj --ignore-working-copy log -r 'main@origin' --no-graph -T commit_id 2>/d
 echo \"NIDO-REPORT {:subject \\\"$tip\\\"}\"
 jj --ignore-working-copy workspace list -T 'name ++ \"\\n\"' 2>/dev/null | grep '^nido-nightly-' |
   while read -r w; do jj --ignore-working-copy workspace forget \"$w\" >/dev/null 2>&1; done
-jj --ignore-working-copy git fetch || { echo 'nightly: the fetch of origin failed'; exit 2; }
+jj --ignore-working-copy git fetch --remote origin || { echo 'nightly: the fetch of origin failed'; exit 2; }
 tip=$(jj --ignore-working-copy log -r 'main@origin' --no-graph -T commit_id) || exit 2
 echo \"NIDO-REPORT {:subject \\\"$tip\\\"}\"
 root=$(mktemp -d \"${TMPDIR:-/tmp}/nido-nightly.XXXXXX\") || exit 2

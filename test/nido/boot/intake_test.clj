@@ -515,6 +515,9 @@
         (sh! origin "git" "add" "f")
         (sh! origin "git" "-c" "user.name=t" "-c" "user.email=t@t" "commit" "-qm" "two")
         (sh! tmp "jj" "git" "clone" (str origin) (str clone))
+        ;; a repo whose default fetch names another remote: the nightly fetches origin regardless
+        (sh! clone "jj" "git" "remote" "add" "other" (str origin))
+        (sh! clone "jj" "config" "set" "--repo" "git.fetch" "other")
         (let [old (sh! origin "git" "rev-parse" "HEAD")]
           ;; origin moves on after the clone: the fetch must see it
           (spit (str (fs/path origin "f")) "2")
