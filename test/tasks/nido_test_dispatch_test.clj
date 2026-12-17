@@ -4,6 +4,8 @@
    [babashka.process :as p]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
+   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.record.workstream :as cws]
    [nido.platform.core :as core]
    [nido.platform.project :as project]
    [nido.platform.test-slot :as test-slot]
@@ -12,12 +14,16 @@
 
 (def ^:private dispatch #'tasks.nido-test/dispatch)
 
+(def ^:private unbuildable #'tasks.nido-test/unbuildable)
+
 (defn- observed
   "Run `(dispatch args)` with nothing real started: which suite ran, with what options and shard
    count, whether it held the slot, and what a declared command was handed."
-  [args {:keys [session test-command]}]
+  [args {:keys [session test-command why]}]
   (let [seen (atom {:held 0})]
     (with-redefs [tasks.nido-test/session-here     (constantly session)
+                  tasks.nido-test/unbuildable      (constantly why)
+                  tasks.nido-test/run-argv         (fn [_ argv] (test-slot/with-slot {} {} (fn [_] (swap! seen assoc :argv argv) 0)))
                   tasks.nido-test/run-children!    (fn [opts n] (swap! seen assoc :suite opts :shards n) 0)
                   project/test-command             (fn [_] test-command)
                   test-slot/with-slot              (fn [_ _ f] (swap! seen update :held inc)
@@ -72,6 +78,69 @@
           (is (= 0 (:held r)))
           (is (nil? (:declared r)))
           (is (nil? (:suite r))))))))
+
+(deftest a-session-whose-design-may-not-be-built-waits-for-no-slot
+  (let [s {:project "nido" :session "feat" :worktree "/w"}
+        in {:session s :test-command ["bb" "x"]}]
+    (doseq [args [[] [":suite" ":own"] ["--" "bb" "ci"]]]
+      (testing (pr-str args)
+        (let [r (observed args (assoc in :why "the design is not cleared"))]
+          (is (= 2 (:exit r)))
+          (is (= 0 (:held r)) "refused before it queues")
+          (is (= {:held 0 :exit 2} r) "and nothing runs"))
+        (is (= 1 (:held (observed args in))) "once it may be built, it runs")
+        (is (= 1 (:held (observed args (assoc in :session nil :why "x"))))
+            "outside every session no design is asked about")))
+    (is (= 0 (:exit (observed [":only" "nido.platform"] (assoc in :why "x"))))
+        "a narrowed run is never held")))
+
+(deftest a-full-suite-asks-whether-the-design-may-be-built
+  (let [ask (fn [{:keys [ws entries design standing]}]
+              (with-redefs [cws/turn-ws               (constantly nil)
+                            cws/of-session            (fn [p n] (when (= [:nido "feat"] [p n]) ws))
+                            cws/read-ws               (constantly {:entries entries})
+                            standing/governing-design (constantly design)
+                            standing/of-design        (constantly standing)]
+                (unbuildable {:project "nido" :session "feat" :worktree "/w"})))
+        ws        "ws-1"
+        design    {:seq 4}
+        activated [{:kind :activated}]]
+    (is (nil? (ask {:ws nil})) "a session no workstream owns")
+    (is (nil? (ask {:ws ws})) "a plain workstream with no design")
+    (is (re-find #"holds no design" (ask {:ws ws :entries activated})))
+    (is (re-find #"entry 4 of ws-1 is not cleared \(not-cleared\)"
+                 (ask {:ws ws :design design :standing {:buildable? false}})))
+    (is (re-find #"premise-retracted"
+                 (ask {:ws ws :entries activated :design design
+                       :standing {:buildable? false :blocked {:reason :premise-retracted}}})))
+    (is (nil? (ask {:ws ws :entries activated :design design :standing {:buildable? true :cleared? false}}))
+        "a person's grant lets it be built, so tested")
+    (is (nil? (ask {:ws ws :entries [{:kind :activated} {:kind :deactivated}] :design design
+                    :standing {:buildable? false}}))
+        "a deactivated recipe holds nothing")))
+
+(deftest a-session-the-registry-does-not-hold-is-asked-about-too
+  (let [root (fs/create-temp-dir {:prefix "nido-test-unregistered"})
+        wts  (fs/path root "p-worktrees")]
+    (try
+      (fs/create-dirs (fs/path root "p" ".jj"))
+      (fs/create-dirs (fs/path wts "stopped" ".jj"))
+      (fs/create-sym-link (fs/path wts "lite") (fs/path root "p"))
+      (doseq [session ["stopped" "lite"]]
+        (testing session
+          (let [held (atom 0)]
+            (with-redefs [nido.platform.config/read-projects      (constantly {"p" {:directory (str (fs/path root "p"))}})
+                          nido.session.lifecycle/session-from-cwd (constantly nil)
+                          tasks.nido-test/cwd                     (constantly (str (fs/path wts session)))
+                          cws/turn-ws                             (constantly nil)
+                          cws/of-session                          (fn [p n] (when (= [:p session] [p n]) "ws-1"))
+                          cws/read-ws                             (constantly {:entries [{:kind :activated}]})
+                          standing/governing-design               (constantly {:seq 4})
+                          standing/of-design                      (constantly {:buildable? false})
+                          test-slot/with-slot                     (fn [_ _ _] (swap! held inc) 0)]
+              (is (= 2 (binding [*err* (java.io.StringWriter.)] (dispatch ["--" "bb" "ci"]))))
+              (is (= 0 @held))))))
+      (finally (fs/delete-tree root)))))
 
 (deftest a-stopped-session-is-still-the-session-its-worktree-is
   (let [root (fs/create-temp-dir {:prefix "nido-test-stopped"})

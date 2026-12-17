@@ -7,6 +7,7 @@
    work plane and make it shallow."
   (:require [fukan.common.vocab.code.module :refer [Module]]
             [fukan.common.vocab.code.operation :refer [Operation]]
+            [canvas.coordinator.record.standing :as standing]
             [canvas.platform.clutch :as clutch]
             [canvas.platform.process :as process]
             [canvas.platform.project :as project]
@@ -28,7 +29,8 @@
    project-command by run-command-in-session! for that session, with its declared :checkout —
    refused by name when the project declares none or one platform-project refuses; otherwise, outside every session, nido's own full suite
    of the loaded tree, holding the slot. A live hold decides only whether a run waits, never which
-   of these it does. A suite of
+   of these it does. A run that would hold the slot is refused before it queues in a session whose
+   workstream's design may not be built yet, read from record-standing. A suite of
    nido's is the unit tests under test/ and test-jvm/, each child process against a nido home made
    for it — never the caller's — and a slot of its own."
   (Operation shard-plan
@@ -58,7 +60,7 @@
      :delegates [shard-plan worst-exit clutch/register! clutch/home-of clutch/child-env clutch/remove-machine!
                  process/reserve-band! process/release-ports!
                  test-slot/with-slot test-slot/hold-env test-slot/isolated-env
-                 project/test-command misc/run-command-in-session!]})
+                 standing/governing project/test-command misc/run-command-in-session!]})
   (Operation worst-exit
     "The exit code a run of children answers: 0 only when every child exited 0; else the largest
      positive exit among them, or 1 where none exited positive — a child whose Job did not run to

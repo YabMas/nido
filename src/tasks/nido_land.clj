@@ -704,10 +704,44 @@
       (conflicted-paths cwd "main@origin..@")
       (str "jj refused the rebase, so the worktree is where it was: " (str/trim (str err))))))
 
+(defn- ledger-check
+  "The part of the landing check its workstream's ledger alone answers — whether the design stands
+   and a slice may land — read in this process for `cwd`'s workstream: 0, or a refusal's code."
+  [cwd]
+  (let [ws (or (lifecycle/worktree-from-cwd cwd) cwd)]
+    (max (standing-check ws ws) (slice-check ws ws))))
+
+(defn- objections
+  "The ids of the fabric `records` that object to a claim: a finding against it, or a judgement
+   that it does not hold."
+  [records]
+  (into #{} (comp (remove #(= :holds (:verdict %))) (map :id)) records))
+
+(defn- review-seen
+  "What reviews have said by now that could turn the landing check of the tree at `dir`, landed for
+   `cwd`, into a refusal: the newest `:outcome` of a review of its change, which a review writes as
+   it ends, and the `:objections` in the project's fabric ledger and the workstream's, which it
+   writes as it goes. What cannot be read is a value equal to no other, so whoever compares two of
+   them checks again."
+  [dir cwd]
+  (try
+    (let [ws (or (lifecycle/worktree-from-cwd cwd) cwd)]
+      (when-let [[project worktree] (coords dir ws)]
+        (let [[p ws-id] (rcwd/project+ws-from-cwd ws)]
+          {:outcome    (impl/outcome-of project (impl/change-key (str worktree) (impl/change (str worktree))))
+           :objections (objections (concat (rf/read-project-records project)
+                                           (when ws-id (rf/read-records p ws-id))))})))
+    (catch Exception _ (Object.))))
+
 (defn- land-copies!
-  "Test, check and push the copies `copies` of a landing's arc from workspace `ws`, abandoning them
-   on any refusal. {:landed <commit>} or {:refused :way-out}."
-  [cwd {:keys [dir]} copies]
+  "Check, test and push the copies `copies` of a landing's arc from workspace `ws`, abandoning them
+   on any refusal. `onto` is the commit of origin's main they were copied onto. The check runs
+   before the suite, and not at all when it passed these copies' tree already: `checked` is what an
+   earlier pass of this landing was checked on, the main it was copied `:onto` and what reviews had
+   said then, `:review` (`review-seen`). An outcome or an objection recorded since has the check
+   run again before the push. `check-only?` stops once the check has passed, testing and pushing
+   nothing. {:landed <commit>}, {:checked {:onto :review}} or {:refused :way-out}."
+  [cwd {:keys [dir]} copies onto {:keys [check-only? checked]}]
   (let [;; present(): a copy the gate abandoned as empty no longer resolves, and a refusal after
         ;; that abandons what is left.
         set*      (str/join "|" (map #(str "present(" % ")") copies))
@@ -746,24 +780,45 @@
           (refuse {:refused (str "the landing's tree could not be built from the copies"
                                  (when (not= 1 (count tips)) (str ": they have " (count tips) " heads, not one")))
                    :way-out "check `jj log` in the worktree, then run it again"})
-          (let [fp (classify dir l)]
-            (if (:surface-only? fp)
-              (step "the arc is Surface-only · running the " (count (:tests fp))
-                    " test namespaces that reach Surface at " (short-id l))
-              (step "the arc is not Surface-only (" (:why fp) ") · running bb nido:test at " (short-id l)))
+          (let [fp         (delay (classify dir l))
+                run-suite! (fn []
+                             (if (:surface-only? @fp)
+                               (step "the arc is Surface-only · running the " (count (:tests @fp))
+                                     " test namespaces that reach Surface at " (short-id l))
+                               (step "the arc is not Surface-only (" (:why @fp) ") · running bb nido:test at " (short-id l)))
+                             (run-tests dir (when (:surface-only? @fp) (:tests @fp))))
+                check!     (fn []
+                             (step "running bb nido:land:check at " (short-id l))
+                             (zero? (run-check dir cwd)))
+                checked?   (= onto (:onto checked))
+                ;; read before the check runs, so what a review says while it does is newer
+                review     (if checked? (:review checked) (review-seen dir cwd))
+                check-refused {:refused "bb nido:land:check refused the tip" :way-out "clear what it names above, then run it again"}]
             (cond
-              (not (zero? (run-tests dir (when (:surface-only? fp) (:tests fp)))))
+              (not (or checked? (check!)))
+              (refuse check-refused)
+
+              check-only?
+              (do (abandon!) {:checked {:onto onto :review review}})
+
+              (not (zero? (run-suite!)))
               (refuse {:refused "bb nido:test is red at the tip" :way-out "fix what it reports; a red landing is a red main for everyone"})
 
-              (do (step "running bb nido:land:check") (not (zero? (run-check dir cwd))))
-              (refuse {:refused "bb nido:land:check refused the tip" :way-out "clear what it names above, then run it again"})
+              ;; The check is as old as the wait for the slot and the suite. What the ledger says
+              ;; now is asked again, at little cost; the whole check only when a review has ended on
+              ;; this change or objected to any claim since, which the check could not have read.
+              (not (zero? (ledger-check cwd)))
+              (refuse check-refused)
+
+              (not (or (= review (review-seen dir cwd)) (check!)))
+              (refuse check-refused)
 
               :else
               (let [_ (step "pushing main to " (short-id l))
                     {:keys [outcome detail]} (lifecycle/advance-remote! dir "main" l)]
                 (if (#{:advanced :already-there} outcome)
                   (do (println (str "land pushed · " l)) (flush)
-                      {:landed l :footprint fp})
+                      {:landed l :footprint @fp})
                   (refuse {:refused (str "origin did not take the push (" (name outcome) ")" (when detail (str ": " detail)))
                            :way-out "main probably moved: run it again, which lands onto the new main"}))))))))))
 
@@ -805,8 +860,8 @@
   gate!
   "Land one revision on origin's main, or refuse: `rev` when the caller names it, else the
    worktree's tip, read once. Fetch, copy the arc origin's main..rev onto origin's main in a jj
-   workspace of the landing's own, drop each copy main's content empties, run bb nido:test and
-   bb nido:land:check as processes in that workspace, push main to the copy of the tip, print
+   workspace of the landing's own, drop each copy main's content empties, run bb nido:land:check and
+   then bb nido:test as processes in that workspace, push main to the copy of the tip, print
    `land pushed · <commit>`, and forget the workspace. Returns {:landed <commit id> :footprint <its
    classification>} or {:refused <why> :way-out <what to do>}, printing a `land · ` line as each
    step starts.
@@ -829,11 +884,14 @@
 
    Before anything else it refuses unless the clutch it runs for is the mothership — or the legacy
    home on a machine not yet adopted — which alone holds the nido project and lands nido's main.
-   Then, before it fetches, it takes the machine's test slot (`holding-slot`), waiting its turn
-   behind any suite or landing that holds it, and holds it until origin has answered its push or it
-   refuses; its inner bb nido:test runs under that hold. No other landing on the machine pushes
-   main between this one's fetch and its push. What the caller does after — recording the landing,
-   putting the services onto it — runs with the slot released."
+   Then it goes over the arc twice. First without the machine's test slot: it copies the arc, runs
+   bb nido:land:check and abandons the copies, so a landing the check refuses neither waits for the
+   slot nor runs a suite. Then it takes the slot (`holding-slot`), waiting its turn behind any suite
+   or landing that holds it, and holds it until origin has answered its push or it refuses: it
+   fetches and copies again, checks again only when main moved since or, before its push, when a
+   review has said something new, and runs bb nido:test under that hold. No other landing
+   on the machine pushes main between that fetch and its push. What the caller does after —
+   recording the landing, putting the services onto it — runs with the slot released."
   ([cwd] (or (not-the-mothership) (gate-held cwd nil)))
   ([cwd rev] (or (not-the-mothership) (gate-held cwd rev))))
 
@@ -841,11 +899,15 @@
   [cwd rev]
   ;; The target is read before the first `land ·` line — a wait for the slot prints one — so
   ;; nothing written after it reaches the arc.
-  (let [target (change/one-commit cwd (or rev (change/tip-of "@")))]
-    (holding-slot cwd #(gate* cwd rev target))))
+  (let [target (change/one-commit cwd (or rev (change/tip-of "@")))
+        {:keys [checked] :as early} (gate* cwd rev target {:check-only? true})]
+    (if checked
+      (holding-slot cwd #(gate* cwd rev target {:checked checked}))
+      early)))
 
 (defn- gate*
-  [cwd rev target]
+  "One pass of the gate over `target`, from its fetch on, as `opts` narrows it (`land-copies!`)."
+  [cwd rev target opts]
    (let [named?  (some? rev)
          _       (step "fetching origin")
          fetched (jj/fetch-origin! cwd)]
@@ -869,9 +931,10 @@
        (if-let [ws (landing-workspace! cwd)]
          (try
            (step "copying " (short-id target) " onto origin's main")
-           (let [copies (duplicate! (:dir ws) target)
+           (let [onto   (resolve-rev (:dir ws) "main@origin")
+                 copies (when onto (duplicate! (:dir ws) target))
                  result (if (seq copies)
-                          (land-copies! cwd ws copies)
+                          (land-copies! cwd ws copies onto opts)
                           {:refused "the change could not be copied onto origin's main"
                            :way-out "check `jj log` in the worktree, then run it again"})]
              (if (and (:landed result) (not named?))

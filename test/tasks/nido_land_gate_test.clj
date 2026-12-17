@@ -6,7 +6,10 @@
             [clojure.edn]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
+            [nido.coordinator.record.fabric :as rf]
             [nido.platform.jj :as jj]
+            [nido.review.cwd :as rcwd]
+            [nido.review.implementation :as impl]
             [babashka.http-client :as http]
             [nido.platform.process :as proc]
             [nido.test.repos :as repos]
@@ -81,11 +84,16 @@
 (defn- run-gate
   "Run the gate over `wt`, `r` the revision named (nil for none). `on-test` runs in place of
    bb nido:test with the landing's directory and returns its exit code."
-  [wt r & {:keys [on-test check-exit tests] :or {on-test (constantly 0) check-exit 0}}]
+  [wt r & {:keys [on-test on-check check-exit tests ledger review]
+           :or {on-test (constantly 0) on-check (constantly nil) check-exit 0 ledger (constantly 0)
+                review (constantly nil)}}]
   (let [checked (atom nil)
         result  (atom nil)
         out     (with-redefs [land/run-tests (fn [dir ts] (when tests (reset! tests ts)) (on-test dir))
-                              land/run-check (fn [dir ws-cwd] (reset! checked [dir ws-cwd]) check-exit)]
+                              land/run-check (fn [dir ws-cwd] (reset! checked [dir ws-cwd]) (on-check dir)
+                                               (if (fn? check-exit) (check-exit) check-exit))
+                              land/ledger-check ledger
+                              land/review-seen review]
                   (with-out-str (reset! result (if r (land/gate! wt r) (land/gate! wt)))))]
     {:result @result :out out :checked @checked}))
 
@@ -118,10 +126,89 @@
     (is (fs/exists? (fs/path wt "late.txt")) "the late edit is still in the worktree")
     (is (= #{"default"} (workspaces wt)) "the landing's workspace is forgotten")))
 
+(deftest a-landing-the-check-refuses-takes-no-slot-and-runs-no-suite
+  (let [wt     (repo!)
+        before (rev wt "main@origin")
+        tested (atom 0)
+        {:keys [result out]} (run-gate wt nil :check-exit 1 :on-test (fn [_] (swap! tested inc) 0))]
+    (is (= "bb nido:land:check refused the tip" (:refused result)))
+    (is (= 0 @tested))
+    (is (not (str/includes? out "test slot")))
+    (is (= before (rev wt "main@origin")))
+    (is (= #{"default"} (workspaces wt)) "the landing's workspace is forgotten")))
+
+(deftest a-landing-is-checked-once-unless-main-moved-before-it-held-the-slot
+  (doseq [[moves? checks] [[false 1] [true 2]]]
+    (testing (if moves? "main moved" "main stood still")
+      (let [wt     (repo!)
+            events (atom [])
+            hold   @#'land/holding-slot
+            {:keys [result out]}
+            (with-redefs [land/holding-slot (fn [cwd f]
+                                              (swap! events conj :slot)
+                                              (when moves? (main-moves! wt "m.txt" "m\n"))
+                                              (hold cwd f))]
+              (run-gate wt nil
+                        :on-check (fn [_] (swap! events conj :check))
+                        :on-test  (fn [dir]
+                                    (when moves? (is (fs/exists? (fs/path dir "m.txt")) "the suite runs on main as it is now"))
+                                    (swap! events conj :test) 0)))]
+        (is (:landed result) out)
+        (is (= (if moves? [:check :slot :check :test] [:check :slot :test]) @events))
+        (is (= checks (count (filter #{:check} @events))))))))
+
+(deftest a-design-that-stopped-standing-during-the-suite-is-not-pushed
+  (let [wt     (repo!)
+        before (rev wt "main@origin")
+        {:keys [result]} (run-gate wt nil :ledger (constantly 1))]
+    (is (= "bb nido:land:check refused the tip" (:refused result)))
+    (is (= before (rev wt "main@origin")))))
+
+(deftest a-review-recorded-during-the-suite-is-read-before-the-push
+  (doseq [[refuses? code] [[true 1] [false 0]]]
+    (testing (if refuses? "it found something" "it found nothing")
+      (let [wt     (repo!)
+            before (rev wt "main@origin")
+            newest (atom {:run "r1"})
+            events (atom [])
+            {:keys [result]}
+            (run-gate wt nil
+                      :review     (fn [_ _] @newest)
+                      :on-check   (fn [_] (swap! events conj :check))
+                      :check-exit #(if (= "r2" (:run @newest)) code 0)
+                      :on-test    (fn [_] (swap! events conj :test) (reset! newest {:run "r2"}) 0))]
+        (is (= [:check :test :check] @events))
+        (if refuses?
+          (do (is (= "bb nido:land:check refused the tip" (:refused result)))
+              (is (= before (rev wt "main@origin"))))
+          (is (:landed result)))))))
+
+(deftest what-reviews-have-said-changes-with-an-objection-and-not-with-an-approval
+  (let [records (atom [{:id "e1" :subject "c" :verdict :holds}])
+        seen    (fn []
+                  (with-redefs [land/coords              (constantly ["p" "/w"])
+                                rcwd/project+ws-from-cwd (constantly [:p "ws-1"])
+                                impl/change              (constantly {:files []})
+                                impl/outcome-of          (constantly nil)
+                                rf/read-project-records  (fn [_] @records)
+                                rf/read-records          (constantly [])]
+                    (#'land/review-seen "/w" "/w")))
+        before  (seen)]
+    (is (= {:outcome nil :objections #{}} before))
+    (swap! records conj {:id "e2" :subject "d" :verdict :holds})
+    (is (= before (seen)) "an approval refuses no landing")
+    (doseq [r [{:id "e3" :subject "c" :verdict :fails} {:id "f1" :aim "c" :against :truth}]]
+      (let [was (seen)]
+        (swap! records conj r)
+        (is (not= was (seen)) (pr-str r))))
+    (testing "what cannot be read has the check run again"
+      (with-redefs [land/coords (fn [& _] (throw (ex-info "x" {})))]
+        (is (not= (#'land/review-seen "/w" "/w") (#'land/review-seen "/w" "/w")))))))
+
 (deftest a-landing-holds-the-test-slot-from-before-its-fetch-to-its-push
   ;; The slot here is the suite child's own (NIDO_TEST_SLOT_ROOT), never the machine's. Another
-  ;; holder has it first: the landing waits, saying so, fetches nothing meanwhile, and once
-  ;; admitted hands its hold to its inner test run.
+  ;; holder has it first: the landing checks, then waits, saying so; main moves meanwhile, and once
+  ;; admitted it fetches again, so it lands onto that, and hands its hold to its inner test run.
   (let [wt       (repo!)
         before   (rev wt "main@origin")
         release  (promise)
@@ -142,11 +229,13 @@
                   (> n 250) false
                   :else (do (Thread/sleep 20) (recur (inc n)))))
           (str "the landing says whom it waits behind: " out))
-      (is (not (str/includes? (str out) "fetching origin")) "and fetches nothing while it waits")
+      (is (str/includes? (str out) "running bb nido:land:check") "having been checked already")
+      (main-moves! wt "m.txt" "m\n")
       (deliver release true) @other
       (let [result (deref landing 120000 nil)]
         (is (:landed result) (str out))
         (is (not= before (rev wt "main@origin")))
+        (is (= "m" (jj wt "file" "show" "-r" "main@origin" "m.txt")) "onto the main it fetched holding the slot")
         (is (str/includes? (str out) "land · holding the test slot"))
         (is (seq (get @handed "NIDO_TEST_SLOT_LEASE")) "its inner bb nido:test runs under its hold")
         (is (= [] (#'test-slot/read-records)) "and the slot is released once the push is answered"))

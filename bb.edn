@@ -481,7 +481,7 @@
   nido:land
   {:admission :light
    :requires ([tasks.nido-land :as nido-land])
-   :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. Fetch, copy its arc onto origin's main in a workspace of the landing's own, bb nido:test and bb nido:land:check there, push main, record the landing on the worktree's workstream, then rebase the services' checkout onto main and upgrade the core from it (bb nido:core:upgrade). An arc that changes only the Surface band — classified from its paths and the bands canvas/ declares — runs only the tests that reach Surface and is reloaded in the running dashboard instead, with no core upgrade; a reload the dashboard does not confirm ends that dashboard and upgrades the core. Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Refuses, naming the way out, before pushing anything it cannot show green. [:cwd <dir>] [:rev <revision>]"
+   :doc "Land a revision on nido's main: :rev when given, else the worktree's tip. Fetch, copy its arc onto origin's main in a workspace of the landing's own, bb nido:land:check and then bb nido:test there, push main, record the landing on the worktree's workstream, then rebase the services' checkout onto main and upgrade the core from it (bb nido:core:upgrade). An arc that changes only the Surface band — classified from its paths and the bands canvas/ declares — runs only the tests that reach Surface and is reloaded in the running dashboard instead, with no core upgrade; a reload the dashboard does not confirm ends that dashboard and upgrades the core. Without :rev the worktree is brought onto the new main; with it, the worktree is left as it was. Refuses, naming the way out, before pushing anything it cannot show green. [:cwd <dir>] [:rev <revision>]"
    :task (apply nido-land/land-cmd *command-line-args*)}
 
   nido:land:check
@@ -565,7 +565,7 @@
   nido:test
   {:admission :light
    :requires ([tasks.nido-test :as nido-test])
-   :doc "The verb every full test suite starts through, holding the machine's one test slot (first come first served). `-- <argv…>` runs that command holding the slot. From a session, runs its project's declared :test-command (projects.edn) holding the slot; elsewhere, or with :suite :own, nido's own unit tests, bb and JVM, at once — the bb suite split across shards beside the JVM suite, each child in a nido home made for it. :only <ns-prefix> or :namespaces [ns …] narrows nido's own suite and takes no slot; :shards <n> sets the shard count (default: half of the processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine free)."
+   :doc "The verb every full test suite starts through, holding the machine's one test slot (first come first served); refused, before it queues, in a session whose workstream's design is not cleared to be built. `-- <argv…>` runs that command holding the slot. From a session, runs its project's declared :test-command (projects.edn) holding the slot; elsewhere, or with :suite :own, nido's own unit tests, bb and JVM, at once — the bb suite split across shards beside the JVM suite, each child in a nido home made for it. :only <ns-prefix> or :namespaces [ns …] narrows nido's own suite and takes no slot; :shards <n> sets the shard count (default: half of the processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine free)."
    :task (apply nido-test/run *command-line-args*)}
 
 

@@ -17,7 +17,9 @@
       slot.
 
    A live hold named in the environment decides only whether a run waits, never which of these it
-   does. :shards <n> sets how many bb processes nido's bb suite is split across; unset, half
+   does. A run that would hold the slot (2, 4 and 5) is refused, exit 2, before it waits for it when
+   it starts in a session whose workstream's design may not be built yet (`unbuildable`): the suite
+   would test code whose premise is still open. :shards <n> sets how many bb processes nido's bb suite is split across; unset, half
    of the processors less two, at most 10 for a narrowed run, so a suite leaves about half the machine
    to what else runs on it.
 
@@ -39,6 +41,8 @@
    [clojure.test :as t]
    [nido.boot.jobs :as jobs]
    [nido.coordinator.agent :as agent]
+   [nido.coordinator.record.standing :as standing]
+   [nido.coordinator.record.workstream :as cws]
    [nido.core.client :as client]
    [nido.platform.clutch :as clutch]
    [nido.platform.core :as core]
@@ -808,6 +812,32 @@
         (some-> (lifecycle/session-from-cwd here) (select-keys [:project :session :worktree]))
         (retained-session here))))
 
+(defn- unbuildable
+  "Why the workstream of the session `s` (as `session-here` names it) may not run a full suite yet,
+   or nil: its governing design has no clearance and no person's grant, or no longer stands, or
+   nido's recipe runs on it and it holds no design. `:buildable?` — what lets the code be written —
+   and not the confirmed premises a landing asks for besides. A workstream whose recipe a person
+   deactivated, a plain one with no design, and a session no workstream owns run theirs. The
+   workstream is the core turn's this process runs in, else the open one `s` belongs to, found by
+   the session's name and never its directory, so a stopped or :lite session is asked about too. A
+   core that cannot answer throws: the suite's own Jobs need it as well."
+  [{:keys [project session]}]
+  (when-let [[project ws-id] (or (cws/turn-ws)
+                                 (when-let [id (cws/of-session (keyword project) session)]
+                                   [(keyword project) id]))]
+    (let [w (cws/read-ws project ws-id)
+          {:keys [design standing]} (when-not (some-> w standing/deactivated?)
+                                      (standing/governing project ws-id))
+          tell (fn [why]
+                 (str why " — a full suite waits until the design may be built. `nido owed` says what"
+                      " comes next (bb nido:review:design clears a design); a narrowed run"
+                      " (:only <ns-prefix> or :namespaces [ns …]) takes no slot and is not held"))]
+      (cond
+        (:buildable? standing) nil
+        design (tell (str "the design at entry " (:seq design) " of " ws-id " is not cleared ("
+                          (name (:reason (:blocked standing) :not-cleared)) ")"))
+        (some-> w standing/activated?) (tell (str "nido's recipe runs on " ws-id ", which holds no design"))))))
+
 (defn- who
   "What the slot is told about a start: the workstream when the turn running it names one, the
    worktree it runs in, the command it runs."
@@ -885,18 +915,21 @@
   (if-let [after (some->> args (drop-while #(not= "--" %)) seq rest)]
     (if (empty? after)
       (refuse "`--` names no command to run")
-      (run-argv (cwd) (vec after)))
+      (if-let [why (some-> (session-here) unbuildable)]
+        (refuse why)
+        (run-argv (cwd) (vec after))))
     (let [opts (second (task-args/split-args args))]
       (cond
         (or (contains? opts :only) (contains? opts :namespaces)) (own-suite opts false)
-        (contains? opts :suite)
-        (if (= :own (:suite opts))
-          (own-suite (dissoc opts :suite) true)
-          (refuse (str ":suite names nido's own suite as :own, not " (pr-str (:suite opts)))))
+        (not (contains? #{nil :own} (:suite opts)))
+        (refuse (str ":suite names nido's own suite as :own, not " (pr-str (:suite opts))))
         :else
-        (if-let [s (session-here)]
-          (run-declared s)
-          (own-suite opts true))))))
+        (let [s (session-here)]
+          (if-let [why (some-> s unbuildable)]
+            (refuse why)
+            (if (and s (not= :own (:suite opts)))
+              (run-declared s)
+              (own-suite (dissoc opts :suite) true))))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   run [& args]

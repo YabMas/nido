@@ -259,14 +259,18 @@ From a session worktree, the whole landing:
 jj git fetch                                  # main moves under you; other sessions land too
 jj rebase -s <bottom-change-id> -d main       # replay the arc onto main's tip
 jj resolve --list                             # exits 2 with "No conflicts" in the CLEAN case
-bb nido:test                                  # green BEFORE it lands — nothing gates it after
 bb nido:land:check                            # the design stands, and the code still obeys it
+bb nido:test                                  # green BEFORE it lands — nothing gates it after
 jj bookmark set main -r <top-change-id>       # fast-forward
 jj git push -b main
 bb nido:land:record                           # close the workstream and record the landing
 (cd ~/Code/nido && jj rebase -b @ -d main@origin)  # the services load the ROOT checkout
 (cd ~/Code/nido && bb nido:core:upgrade)      # …and read src/ only at startup
 ```
+
+The check comes before the suite because it is the cheaper refusal: `bb nido:land` runs it before it
+queues for the machine's test slot, and `bb nido:test` refuses a full run in a session whose
+workstream's design is not cleared to be built (a narrowed run — `:only`, `:namespaces` — is never held).
 
 `bb nido:land` runs those steps as one verb and refuses, naming the way out,
 before pushing anything it could not show green — a rebase that conflicts is

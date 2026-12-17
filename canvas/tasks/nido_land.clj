@@ -45,11 +45,12 @@
   (Operation gate!
     "Land one revision — the one named, else the cwd's tip read once — on origin's main or refuse:
      refused before anything else unless the clutch it runs for is the mothership, or the legacy
-     home on a machine not yet adopted; then take platform-test-slot's slot — saying it is queued,
-     and behind whom, while it waits — and holding it, fetch, duplicate its arc onto origin's main in a jj workspace of its own (the duplicate
+     home on a machine not yet adopted; then fetch, duplicate its arc onto origin's main in a jj workspace of its own (the duplicate
      abandoned on a conflict, and each copy main's content empties dropped — none left is nothing
-     to land, refused), bb nido:test there and the landing check over that workspace's files on the
-     cwd's workstream, push, and release the slot once origin has answered the push, then forget
+     to land, refused) and run the landing check over that workspace's files on the cwd's
+     workstream; then take platform-test-slot's slot — saying it is queued, and behind whom, while
+     it waits — and holding it, fetch and duplicate again, check again only when origin's main moved
+     since, bb nido:test there, ask the workstream's ledger once more whether the design stands, push, and release the slot once origin has answered the push, then forget
      the workspace. Its inner bb nido:test runs under the landing's hold (hold-env), never waiting
      on it. When no revision was named, a push origin
      took is followed by rebasing the cwd's arc onto origin's main, dropping what main's content

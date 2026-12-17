@@ -115,8 +115,8 @@
       :props {:title   "What a landing runs"
               :trigger (open-button "Landing steps")
               :body    (apply prose (for [step ["fetch main" "rebase the arc onto main's tip"
-                                                "check for conflicts" "run bb nido:test"
-                                                "run bb nido:land:check" "fast-forward main"
+                                                "check for conflicts" "run bb nido:land:check"
+                                                "run bb nido:test" "fast-forward main"
                                                 "push main" "record the landing"
                                                 "rebase the root checkout" "owe the daemon a restart"]]
                                       (str step " — and if it refuses, nothing after it runs.")))
