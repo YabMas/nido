@@ -5,9 +5,11 @@
    [clojure.test :refer [deftest is]]
    [nido.platform.core :as core]
    [nido.coordinator.control :as control]
+   [nido.coordinator.record.records :as records]
    [nido.coordinator.view.schedules :as schedules-view]
    [nido.platform.admission :as admission]
    [nido.platform.host :as host]
+   [nido.platform.project :as project]
    [nido.ui.server :as server]))
 
 (defn- with-root
@@ -64,6 +66,15 @@
           (is (str/includes? body "nido/nightly-suite")))
         (is (str/includes? (page "/operations") "href=\"/operations/schedules\"")
             "the home's card links to it")))))
+
+;; The dashboard is not the intake host, and its process loads the built-ins all the same: a
+;; schedule nobody declared has its row too.
+(deftest the-dashboard-s-schedules-include-the-built-in-ones
+  (with-root
+    (fn []
+      (with-redefs [project/list-projects (fn [] {"nido" {:directory "/c"}})
+                    records/runs          (constantly [])]
+        (is (= ["nightly-suite"] (map :trigger (:schedules (schedules-view/schedules)))))))))
 
 (deftest a-failed-host-read-is-not-retried-inside-the-interval
   (let [readings @#'server/host-readings

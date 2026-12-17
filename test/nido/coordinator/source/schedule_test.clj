@@ -196,3 +196,45 @@
           (is (<= 3 n 7) "once at its start and at each interval after it")
           (Thread/sleep 150)
           (is (= n @passes) "no pass runs once :stop! has returned"))))))
+
+;; The clock is all the source reads, so nothing the poller brakes a platform's source on holds a
+;; poll back: not failures enough to open the breaker, nor a pending delivery that fails again.
+(deftest no-interval-goes-without-its-poll
+  (testing "an open breaker skips no pass"
+    (with-instance [poll! daily now delivered answer states]
+      (poll!)
+      (reset! now "2026-12-16T00:00:30Z")
+      (reset! answer :failed)
+      (dotimes [_ 4] (poll!))
+      (is (= :open (:breaker (get @states (sources/state-key daily)))))
+      (reset! answer :delivered)
+      (poll!)
+      (is (= ["2026-12-16T00:00:00Z"] (map :event-id @delivered)) "delivered by the very next poll")))
+  (testing "a pending delivery that fails again leaves its instant to the poll"
+    (with-instance [poll! daily now delivered answer states]
+      (poll!)
+      (swap! states assoc-in [(sources/state-key daily) :pending]
+             {:event {:event-id "2026-12-16T00:00:00Z"} :advance [[[:cursor] "2026-12-16T00:00:00Z"]]})
+      (reset! now "2026-12-16T00:00:30Z")
+      (reset! answer :failed)
+      (let [polls (atom 0) poll-once s/poll-once!]
+        (with-redefs [s/poll-once! (fn [sc d] (swap! polls inc) (poll-once sc d))]
+          (poll!)
+          (is (= 1 @polls))))
+      (is (= "2026-12-15T12:00:00Z" (:cursor (get @states (sources/state-key daily)))))
+      (reset! answer :delivered)
+      (poll!)
+      (is (= ["2026-12-16T00:00:00Z"] (map :event-id @delivered)))))
+  (testing "a poll due while another still ran follows it at once"
+    (let [states (atom {}) at (atom [])]
+      (with-redefs [sst/read-state   (fn [k] (get @states k))
+                    sst/write-state! (fn [k st] (swap! states assoc k st))
+                    clock/now-iso    (fn [] "2026-12-15T12:00:00Z")
+                    s/poll-once!     (fn [_ _]
+                                       (swap! at conj (System/nanoTime))
+                                       (when (= 1 (count @at)) (Thread/sleep 400))
+                                       {:policy :catch-up})]
+        (let [h (s/start-instance! daily (fn [_] :delivered) {:poll-ms 100})]
+          (Thread/sleep 480)
+          ((:stop! h))
+          (is (<= 4 (count @at)) "the polls due during the first are run after it"))))))

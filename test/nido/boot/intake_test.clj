@@ -337,6 +337,10 @@
                 "the instance delivers when it decides to, through deliver!"))
           (#'intake/reconcile-sources! {:brian []})
           (is (= 1 @stopped) "a source no trigger wants any more is stopped")
+          (let [[[sc deliver]] @started]
+            (is (= :failed (deliver {:type :test-push :source-config sc :event-id "e2"
+                                     :payload {:id "BR-10"}}))
+                "a pass its adapter still had in flight delivers nothing once it is stopped"))
           (doseq [k (keys @@#'intake/!sources)] (#'intake/stop-source! k)))))))
 
 (deftest a-lane-consumer-receives-its-projects-events-whether-or-not-a-trigger-matches

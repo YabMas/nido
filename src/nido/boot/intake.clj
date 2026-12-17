@@ -858,8 +858,22 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
            (into {} (map (fn [p] [p (with-builtins p (ts p) opts)]))
                  projects))))))
 
-(defn- stop-source! [k]
-  (when-let [{:keys [stop!]} (get @!sources k)] (try (stop!) (catch Exception _ nil)))
+(defn- gated
+  "`deliver` behind a gate of one instance's own: [deliver! close!]. Once close! has returned,
+   deliver! answers :failed and delivers nothing — a delivery under way finishes first — so a pass
+   still in flight in an adapter that was stopped delivers nothing more, and its cursor, which moves
+   only past what was delivered, leaves the event to the instance started after it."
+  [deliver]
+  (let [gate (Object.) open? (atom true)]
+    [(fn [event] (locking gate (if @open? (deliver event) :failed)))
+     (fn [] (locking gate (reset! open? false)))]))
+
+(defn- stop-source!
+  "Stop instance `k`: ask its adapter to, then close its gate, after which it delivers nothing."
+  [k]
+  (when-let [{:keys [stop! close!]} (get @!sources k)]
+    (try (stop!) (catch Exception _ nil))
+    (close!))
   (swap! !sources dissoc k))
 
 (defn- fingerprint [s]
@@ -916,8 +930,9 @@ bb nido:test 2>&1 | sed -u 's/^NIDO-REPORT/(suite) NIDO-REPORT/'")
     (doseq [[k sc] want :when (and (not (contains? @!sources k)) (claimed? sc))]
       ;; Push-shaped: an instance is handed deliver! and decides for itself when it delivers.
       ;; The host only ever starts and stops one.
-      (let [handle ((:start! (sources/lookup (:type sc))) sc sources/emit-broadcast!)]
-        (swap! !sources assoc k {:stop! (:stop! handle) :source-config sc})))))
+      (let [[deliver! close!] (gated sources/emit-broadcast!)
+            handle ((:start! (sources/lookup (:type sc))) sc deliver!)]
+        (swap! !sources assoc k {:stop! (:stop! handle) :close! close! :source-config sc})))))
 
 ;; ── throttled passes ─────────────────────────────────────────────────────────
 
