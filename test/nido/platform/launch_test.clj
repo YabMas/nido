@@ -487,3 +487,36 @@
         (is (= 0 (:exit call)) (pr-str call))
         (is (= "ran" (str/trim (str (:out call))))))
       (finally (fs/delete-tree start) (fs/delete-tree home)))))
+
+(defn- call-after-removing-own-directory
+  "Run a bb process whose working directory is a fresh directory, which it removes — and, with
+   `remake?`, makes again at the same path — before a bounded call of `pwd` given no :dir. Answers
+   the directory, and the call's answer as the child printed it."
+  [remake?]
+  (let [dir  (str (fs/canonicalize (fs/create-temp-dir {:prefix "launch-cwd"})))
+        conf (str (fs/absolutize "bb.edn"))
+        form (pr-str `(do (require '[nido.platform.launch :as ~'l] '[babashka.fs :as ~'fs])
+                          (fs/delete-tree ~dir)
+                          ~@(when remake? [`(fs/create-dirs ~dir)])
+                          (prn (nido.platform.launch/sh! {:timeout-ms 10000} "pwd"))))
+        out  (launch/sh! {:timeout-ms 120000 :dir dir
+                          :env {"NIDO_ENCLOSURE" "nido-enc-test-launch-cwd"}}
+                         bb-path "--config" conf "-e" form)]
+    (try [dir (read-string (str/trim (:out out)))]
+         (finally (fs/delete-tree dir)))))
+
+(defn- canonical-out [r] (str (fs/canonicalize (str/trim (str (:out r))))))
+
+(deftest a-process-whose-directory-is-gone-still-starts-what-it-calls
+  ;; [started-in-an-existing-directory]
+  (testing "removed: the call runs in the user's home"
+    (let [[_ r] (call-after-removing-own-directory false)]
+      (is (= 0 (:exit r)) (pr-str r))
+      (is (= (str (fs/canonicalize (System/getProperty "user.home"))) (canonical-out r)))))
+  (testing "removed and made again at its path: the call runs in the one made again"
+    (let [[dir r] (call-after-removing-own-directory true)]
+      (is (= 0 (:exit r)) (pr-str r))
+      (is (= dir (canonical-out r)))))
+  (testing "a directory the caller gives is the one it runs in"
+    (let [r (launch/call! ["pwd"] {:timeout-ms 5000 :dir *root*})]
+      (is (= (str (fs/canonicalize *root*)) (canonical-out r)) (pr-str r)))))

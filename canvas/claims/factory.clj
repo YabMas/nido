@@ -225,10 +225,6 @@
   "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime], and for the host's one probe of how it encloses, which every Enclosure waits on — refuses, as :unenclosed, to run anywhere else in none, and is ended with every descendant it has at its deadline."
   {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
 
-(Claim started-in-an-existing-directory
-  "A process platform-launch starts without a directory named for it runs in the directory its caller was started in, entered again by that path, and in the person's home directory where that path no longer names a directory — never in a working directory that has been removed."
-  {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
-
 (Claim relative-program-checked-where-it-runs
   "A bounded call looks for a program named by a relative path in the directory it will run in — the one named for it, else its caller's start directory, else the person's home directory [started-in-an-existing-directory] — so a program the call would start is never refused as missing for being looked for elsewhere."
   {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
