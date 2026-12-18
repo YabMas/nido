@@ -233,13 +233,54 @@
   "How long `pg_ctl start -w` may take before its start is ended: its own wait is 60s."
   (* 5 60 1000))
 
+(def ^:private end-rounds
+  "How many times a deadline's end is tried before its starter is answered, the rest of the tries
+   going on behind it."
+  3)
+
+(defn- with-descendants
+  "Process handles `phs` and every live descendant of each, read from the kernel with no command."
+  [phs]
+  (into (set phs)
+        (mapcat #(iterator-seq (.iterator (.descendants ^java.lang.ProcessHandle %))))
+        phs))
+
+(defn- try-end!
+  "One try at ending Enclosure `id` through its driver; a throw answers as an end not confirmed."
+  [id]
+  (try (enclosure/end! launch/call! id)
+       (catch Exception e {:ended false :why (or (ex-message e) (str e))})))
+
+(defn- end-whole!
+  "End Enclosure `id`, whose starter's wrapper is `ph`, not giving up when its driver cannot. The
+   wrapper's process tree is read before the first try, while the postmaster is still below
+   `pg_ctl`; where a try is not confirmed — a driver that cannot list members signals none — that
+   tree is killed by its handles, which needs no command, and the driver is asked again. Answers
+   the last try's Ended; one still unconfirmed after `end-rounds` is tried on in the background,
+   for as long as this process lives, until the driver confirms it."
+  [id ph]
+  (let [tree (with-descendants [ph])]
+    (loop [n 1]
+      (let [end (try-end! id)]
+        (if (:ended end)
+          end
+          (do (doseq [^java.lang.ProcessHandle p (with-descendants tree)] (.destroyForcibly p))
+              (if (< n end-rounds)
+                (do (Thread/sleep 200) (recur (inc n)))
+                (do (future (loop [] (when-not (:ended (try-end! id)) (Thread/sleep 5000) (recur))))
+                    end))))))))
+
 (defn ^{:malli/schema [:=> [:cat :map [:map-of :string :string] [:sequential :string] :int]
                         [:map [:exit :int] [:out :string] [:err :string]]]}
   run-in-enclosure!
   "Run `argv` with `env` added to its environment in `enclosure` through platform-launch's
    start-owned!, to its exit or `timeout-ms`, as {:exit :out :err} — exit 124 when the deadline
    ended it, 127 when it did not start, each with why on :err. What it forks stays in the
-   Enclosure past its exit, whatever ends this one."
+   Enclosure past its exit. A deadline ends the whole Enclosure — every member, the postmaster
+   `pg_ctl` may have forked among them — never only the wrapper, which would leave what it ran
+   alive [never-kills-to-make-room-stops-for-own-reasons]; where the driver cannot, the process
+   tree is killed directly and the end retried until confirmed (`end-whole!`), and an end not yet
+   confirmed is said on :err."
   [enclosure env argv timeout-ms]
   (let [sp (launch/start-owned! enclosure (launch/argv-in nil env argv)
                                 {:in :kept :out :pipe :err :pipe} :enclosure)]
@@ -250,8 +291,11 @@
             ph  (.orElse (java.lang.ProcessHandle/of (:pid sp)) nil)
             ended (when ph (deref (.onExit ^java.lang.ProcessHandle ph) timeout-ms nil))]
         (if (and ph (nil? ended))
-          (do (.destroyForcibly ^java.lang.ProcessHandle ph)
-              {:exit 124 :out "" :err (str (first argv) " did not end within " timeout-ms " ms")})
+          (let [end (end-whole! (:enclosure sp) ph)]
+            {:exit 124 :out ""
+             :err  (str (first argv) " did not end within " timeout-ms " ms"
+                        (when-not (:ended end)
+                          (str "; its Enclosure " (:enclosure sp) " was not confirmed ended, and is still being ended: " (:why end))))})
           (let [x (loop [n 0]
                     (let [e (:exit (launch/exit-of (str (:enclosure sp) "/" (:pid sp))))]
                       (if (or (int? e) (> n 50)) e (do (Thread/sleep 20) (recur (inc n))))))]

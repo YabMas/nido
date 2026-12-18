@@ -100,6 +100,10 @@
   "No start of a kind the intent names (agent turns, unit and session provisions, on-demand JVMs, review and design runs, fukan checks, tests) begins around the gate: every operation that starts a process of such a kind is a declared launcher, reached only through platform-admission's wrap or enter or from inside an allocation [nested-work-runs-on-its-allocation]; every nido verb enters admission at its process's start unless bb.edn declares it light, and a light verb — nido's long-running services (the core, the intake host, the dashboard, the TUI) among them, which are not admitted themselves — reaches a declared launcher only through platform-admission, so each chat agent or explorer a service starts queues on its own. Prior art: the kubelet as the one way work reaches a cgroup on a node; a fail-closed default for what nobody classified."
   {:evidence "round" :owner admission/platform-admission :reads [admission/platform-admission admission/wrap-command admission/admit!] :kind "guarantee" :source "judged"})
 
+(Claim deadline-ends-the-whole-pg-start
+  "A pg_ctl start run-in-enclosure! ends at its deadline is ended through its Enclosure's own end, never by its wrapper alone, so pg_ctl and every process in its tree — the postmaster it forked among them — end with it; where the driver cannot confirm that end, the tree read before it is killed directly and the driver asked again until it confirms, and until then the end is reported unconfirmed in its error. A process that deliberately leaves the tree, its group and its Enclosure's markers is outside this guarantee: pg_ctl starts none."
+  {:evidence "round" :owner postgres/run-in-enclosure! :reads [postgres/run-in-enclosure!] :kind "guarantee" :source "judged"})
+
 (Claim bypass-is-closed-undeclared-launch-refused
   "Every operation that reaches platform-process's process-starting primitive is declared either a launcher or a tool call (git, jj, systemctl and the like), so a new launch path fails the landing until it is declared."
   {:evidence "round" :owner process/platform-process :reads [process/platform-process] :kind "guarantee" :source "judged"})
