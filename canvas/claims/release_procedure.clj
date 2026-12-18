@@ -139,7 +139,7 @@
 
 (Claim bisect-inconclusive-is-no-pass
   "A bisection run that does not report the failing test failing, and that failed, itself or in any child, naming no failing test, leaves that test :unbisected."
-  {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify nido-test/SuiteReport] :kind "guarantee" :source "judged"})
+  {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
 
 (Claim failures-persist
   "Over the commits of main after a green commit up to a red one, a test of nido's that fails at one of them fails at every later one of them."
