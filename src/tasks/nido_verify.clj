@@ -449,16 +449,20 @@
    project's registered checkout: {:dir :commit}, or {:refused why} — a step that threw refuses
    too, since it resolved no commit to verify."
   [rev]
-  (try
-    (let [{:keys [dir refused]} (nido-checkout)]
-      (if refused
-        {:refused refused}
-        (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})]
-          (if (zero? exit)
-            (merge {:dir dir} (resolve-main-commit dir rev))
-            {:dir dir :refused (str "origin could not be fetched in " dir ": " err)}))))
-    (catch Exception e
-      {:refused (str "no commit could be resolved: " (or (ex-message e) (str (class e))))})))
+  ;; the checkout, once known, is kept on a refusal however it came, so the refusal still sweeps
+  (let [known (atom nil)]
+    (try
+      (let [{:keys [dir refused]} (nido-checkout)]
+        (if refused
+          {:refused refused}
+          (do (reset! known dir)
+              (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})]
+                (if (zero? exit)
+                  (merge {:dir dir} (resolve-main-commit dir rev))
+                  {:dir dir :refused (str "origin could not be fetched in " dir ": " err)})))))
+      (catch Exception e
+        (cond-> {:refused (str "no commit could be resolved: " (or (ex-message e) (str (class e))))}
+          @known (assoc :dir @known))))))
 
 (defn- verify*
   "The verification of `rev` (main@origin when nil): its exit code."

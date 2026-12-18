@@ -887,18 +887,22 @@
       (let [report  (atom nil)
             lock    (Object.)
             written (atom false)
+            ;; tried again while it fails (a moment's lock, a full disk being freed), the wait
+            ;; doubling; the in-place write is the fallback for a failed atomic rename
             write!  (fn [exit]
                       (locking lock
                         (when (compare-and-set! written false true)
                           (let [r (or @report {:exit exit :children [] :failing []})]
-                            (try (write-report! file r)
-                                 (catch Exception _
-                                   ;; the atomic rename failed: write it in place instead
-                                   (try (spit (str (fs/absolutize file)) (pr-str r))
-                                        (catch Exception e
-                                          (binding [*out* *err*]
-                                            (println (str "bb nido:test: its report could not be written to " file ": "
-                                                          (or (ex-message e) (str (class e))))))))))))))
+                            (loop [n 1]
+                              (let [why (try (write-report! file r) nil
+                                             (catch Exception _
+                                               (try (spit (str (fs/absolutize file)) (pr-str r)) nil
+                                                    (catch Exception e (or (ex-message e) (str (class e)))))))]
+                                (cond (nil? why) nil
+                                      (< n 8)    (do (Thread/sleep (* 200 (bit-shift-left 1 (dec n)))) (recur (inc n)))
+                                      :else      (do (reset! written ::failed)
+                                                     (binding [*out* *err*]
+                                                       (println (str "bb nido:test: its report could not be written to " file ": " why)))))))))))
             ;; shutdown hooks run at once: wait for the run's own release (`run-children!`), which
             ;; sets the report from what its children reported, before writing it
             ;; however long it waits, what the release has set by then is what is written: the
@@ -912,7 +916,8 @@
                         (catch Throwable t (write! 2) (throw t)))]
           (write! (if (int? exit) exit 2))
           (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _ nil))
-          exit)))))
+          ;; a report that could not be written is never a green run: whoever reads it sees none
+          (if (= ::failed @written) 2 exit))))))
 
 ;; ── Which suite, and the slot ───────────────────────────────────────────────
 
