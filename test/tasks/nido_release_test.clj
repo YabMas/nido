@@ -65,11 +65,16 @@
       (finally (fs/delete-tree root)))))
 
 (deftest a-release-tag-origin-did-not-take-is-not-kept-locally
-  (let [{:keys [root origin co main]} (released-repo!)
-        tag "release/2026-12-17-1"]
+  (let [{:keys [root co main]} (released-repo!)
+        tag "release/2026-12-17-1"
+        jj! jj/jj!]
     (try
-      (fs/delete-tree origin)
-      (let [{:keys [failed]} (#'release/publish-tag! co tag main)]
+      ;; origin refuses the push, and is read again
+      (let [{:keys [failed]} (with-redefs [jj/jj! (fn [d & args]
+                                                    (if (some #{"push"} args)
+                                                      {:exit 1 :out "" :err "origin refused the push"}
+                                                      (apply jj! d args)))]
+                               (#'release/publish-tag! co tag main))]
         (is (str/includes? (str failed) (str "origin does not hold " tag)) failed))
       (testing "the local tag is deleted again, so a later release does not find it in the way"
         (is (str/blank? (local-tag co tag))))
@@ -282,7 +287,7 @@
         (other))
       (apply jj! d args))))
 
-(deftest a-commit-released-under-another-date-at-the-same-time-is-left-with-one-tag
+(deftest a-commit-released-under-another-date-at-the-same-time-is-refused-and-keeps-both-tags
   (let [{:keys [root origin co co2 main]} (released-repo!)
         other "release/2026-12-17-1"
         mine  "release/2026-12-18-1"]
@@ -290,10 +295,10 @@
       (let [seen (#'release/origin-tags co)
             r    (with-redefs [jj/jj! (publish-meanwhile co #(is (= {} (#'release/publish-tag! co2 other main))))]
                    (#'release/publish-release! co main "2026-12-18" seen))]
-        (is (= {:released-as other :withdrawn mine} r)))
-      (is (= [other] (origin-release-tags origin)) "only the other release's tag names the commit")
+        (is (= {:released-as other :kept mine} r)))
+      (is (= [other mine] (origin-release-tags origin)) "no published tag is deleted")
       (is (= main (origin-tag origin other)))
-      (is (str/blank? (local-tag co mine)) "this checkout keeps no tag origin does not hold")
+      (is (= main (origin-tag origin mine)))
       (finally (fs/delete-tree root)))))
 
 (deftest a-whole-release-that-finds-its-commit-released-at-the-same-time-says-which-tag
@@ -305,6 +310,29 @@
         (let [{:keys [exit err]} (run-release co locks green nil)]
           (is (= 2 exit))
           (is (str/includes? err (str "released meanwhile as " other)) err)
-          (is (str/includes? err "withdrawn") err)))
-      (is (= [other] (origin-release-tags origin)) "the commit is left with one release tag")
+          (is (str/includes? err "both tags stay") err)))
+      (is (= 2 (count (origin-release-tags origin))) "neither published tag is deleted")
+      (finally (fs/delete-tree root)))))
+
+(deftest a-release-whose-fetch-of-origin-fails-after-its-push-fails
+  (let [{:keys [root co main]} (released-repo!)
+        fetch jj/fetch-origin!
+        calls (atom 0)]
+    (try
+      (with-redefs [jj/fetch-origin! (fn [& args]
+                                       (if (> (swap! calls inc) 1)
+                                         {:exit 1 :out "" :err "no route to origin"}
+                                         (apply fetch args)))]
+        (let [r (#'release/publish-release! co main "2026-12-18" (#'release/origin-tags co))]
+          (is (:failed r) (pr-str r))
+          (is (str/includes? (:failed r) "could not be fetched") (pr-str r))))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-release-whose-fetch-of-origin-fails-before-its-push-pushes-nothing
+  (let [{:keys [root origin co main]} (released-repo!)]
+    (try
+      (with-redefs [jj/fetch-origin! (constantly {:exit 1 :out "" :err "no route to origin"})]
+        (let [r (#'release/publish-release! co main "2026-12-18" {})]
+          (is (str/includes? (str (:failed r)) "could not be fetched") (pr-str r))))
+      (is (empty? (origin-release-tags origin)))
       (finally (fs/delete-tree root)))))

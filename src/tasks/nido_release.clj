@@ -143,10 +143,13 @@
    and is replaced; one this push did not place on origin is left as origin holds it
    (`forget-local-tag!`)."
   [dir tag commit]
-  (jj/fetch-origin! dir {:ignore-working-copy? true})
-  (let [before (try (origin-tags dir) (catch Exception _ nil))
-        named  (some (fn [[n c]] (when (= c commit) n)) before)]
+  (let [fetched (jj/fetch-origin! dir {:ignore-working-copy? true})
+        before  (when (zero? (:exit fetched)) (try (origin-tags dir) (catch Exception _ nil)))
+        named   (some (fn [[n c]] (when (= c commit) n)) before)]
     (cond
+      (not (zero? (:exit fetched)))
+      {:failed (str "origin could not be fetched before publishing " tag ": " (:err fetched))}
+
       named             {:released-as named}
       (get before tag)  (do (forget-local-tag! dir tag) {:taken (get before tag)})
       :else
@@ -155,9 +158,15 @@
             set  (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit)
             push (when (zero? (:exit set))
                    (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
-            _    (jj/fetch-origin! dir {:ignore-working-copy? true})
-            held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
+            again (jj/fetch-origin! dir {:ignore-working-copy? true})
+            held (when (zero? (:exit again)) (try (get (origin-tags dir) tag) (catch Exception _ nil)))]
         (cond
+          ;; what origin holds is unknown: it may hold another release's tag on the commit
+          (not (zero? (:exit again)))
+          {:failed (str "origin could not be fetched after pushing " tag
+                        (when (and push (not (zero? (:exit push)))) (str " (the push failed: " (:err push) ")"))
+                        ": " (:err again))}
+
           ;; origin holds it on the commit by this push only when the push succeeded and pushed
           (and (= commit held) push (zero? (:exit push)) (not (nothing-pushed? push))) {}
 
@@ -179,48 +188,30 @@
               {:failed (str "origin does not hold " tag " on " (short-id commit)
                             (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))}))))))
 
-(defn- withdraw-tag!
-  "Delete tag `tag` from origin and from checkout `dir`, by a push that deletes it only while origin
-   holds it where `dir` last saw it — on the commit this release pushed it to. nil once origin holds
-   no `tag`, else why it still does."
-  [dir tag]
-  (let [del  (jj/jj! dir "--ignore-working-copy" "tag" "delete" (str "exact:" tag))
-        push (when (zero? (:exit del))
-               (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
-        _    (jj/fetch-origin! dir {:ignore-working-copy? true})
-        held (try (get (origin-tags dir) tag) (catch Exception _ ::unread))]
-    (when held
-      (str "origin still holds " tag
-           (cond (not (zero? (:exit del))) (str ": the local tag could not be deleted: " (:err del))
-                 (and push (not (zero? (:exit push)))) (str ": " (:err push))
-                 (= ::unread held) ": its tags could not be read again")))))
-
 (defn- one-release-per-commit!
   "Having published `tag` on `commit` from checkout `dir`, read origin's tags again: another release
    that published the commit under another name at the same time — a checkout of its own, a date of
    its own — went unseen by every check made before the push. {:tag tag} when no other release tag
-   names the commit; otherwise `tag` is withdrawn from origin, so the commit is never left released
-   twice: {:released-as other :withdrawn tag}, or {:failed why} when `tag` could not be withdrawn,
-   when origin's tags could not be read again, or when the other was withdrawn meanwhile too and the
-   commit is left untagged."
+   names the commit; otherwise {:released-as other :kept tag}, a refusal — neither tag is moved or
+   deleted, since another clutch may already have read either. {:failed why} when origin could not
+   be fetched or its tags read again, so that whether another names the commit is unknown."
   [dir tag commit]
-  (jj/fetch-origin! dir {:ignore-working-copy? true})
-  (let [tags (try (origin-tags dir) (catch Exception e {::unread (ex-message e)}))]
-    (if-let [why (get tags ::unread)]
+  (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})
+        tags (when (zero? exit) (try (origin-tags dir) (catch Exception e {::unread (ex-message e)})))]
+    (cond
+      (not (zero? exit))
+      {:failed (str tag " was published on " (short-id commit) ", but origin could not be fetched again to see "
+                    "that no other release tag names it: " err)}
+
+      (get tags ::unread)
       {:failed (str tag " was published on " (short-id commit) ", but origin's tags could not be read again to see "
-                    "that no other release tag names it: " why)}
+                    "that no other release tag names it: " (get tags ::unread))}
+
+      :else
       (let [others (sort (keep (fn [[n c]] (when (and (= c commit) (not= n tag)) n)) tags))]
         (if (empty? others)
           {:tag tag}
-          (if-let [why (withdraw-tag! dir tag)]
-            {:failed (str (short-id commit) " was released by another release as " (str/join ", " others)
-                          " while this one published " tag ", which could not be withdrawn — " why)}
-            (let [left (try (filter #(= commit (get (origin-tags dir) %)) others) (catch Exception _ others))]
-              (if (seq left)
-                {:released-as (first left) :withdrawn tag}
-                {:failed (str "another release published " (short-id commit) " as " (str/join ", " others)
-                              " at the same time as this one published " tag ", and both withdrew theirs: "
-                              (short-id commit) " is left untagged until the release is run again")}))))))))
+          {:released-as (first others) :kept tag})))))
 
 (def ^:private max-publish-attempts 10)
 
@@ -229,9 +220,9 @@
    origin held when `dir` last read them ({name commit}): {:tag name} once origin holds it on the
    commit; {:released-as name} when another release published the commit meanwhile; else
    {:failed why}. A name another release published first is left as origin holds it, and the next
-   one is taken, read from origin's tags again. Once published, the tag is withdrawn again when
+   one is taken, read from origin's tags again. Once published, the release is refused when
    another release published the commit under another name at the same time
-   (`one-release-per-commit!`): {:released-as name :withdrawn tag}."
+   (`one-release-per-commit!`): {:released-as name :kept tag}, both tags left as origin holds them."
   [dir commit date tags]
   (loop [tags tags attempt 1]
     (let [tag (next-tag date (keys tags))
@@ -422,12 +413,13 @@
                     named (some (fn [[n c]] (when (= c commit) n)) tags)]
                 (if named
                   (do (complain "REFUSED — " (short-id commit) " is released already as " named) 2)
-                  (let [{:keys [tag released-as withdrawn failed]}
+                  (let [{:keys [tag released-as kept failed]}
                         (publish-release! dir commit (str (java.time.LocalDate/now)) tags)]
                     (cond
                       failed      (do (complain "FAILED — " failed) 1)
                       released-as (do (complain "REFUSED — " (short-id commit) " was released meanwhile as " released-as
-                                                (when withdrawn (str "; the tag " withdrawn " this release pushed is withdrawn")))
+                                                (when kept (str " while this release published " kept
+                                                                " — both tags stay, since a published tag is never moved or deleted")))
                                       2)
                       :else       (do (say "released " (short-id commit) " as " tag) 0))))))))))))
 
@@ -457,9 +449,10 @@
    all ten were taken, fail, exit 1, saying on stderr that no free name could be found, the commit
    left untagged. Once the tag is published, read origin's tags again: when another release tag
    names the commit — another release, from another checkout and on another date, published it at
-   the same time — withdraw the tag this one pushed and refuse, exit 2, naming the tag that released
-   the commit. Print the tag; exit 0 only once origin holds it, and no other release tag, on the
-   commit. Refusals and failures are said on stderr."
+   the same time — refuse, exit 2, naming the tag that released the commit, and leave both tags as
+   origin holds them: a published tag is never moved or deleted. A fetch of origin that fails, before
+   or after the push, fails the release, exit 1. Print the tag; exit 0 only once origin holds it, and
+   no other release tag, on the commit. Refusals and failures are said on stderr."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:rev})
         code (try (release* (some-> (:rev opts) str))
