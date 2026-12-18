@@ -30,10 +30,10 @@
                      :derived {:top {:group [:s] :key [:s] :reads {:a {:rel :ask}}
                                      :fold {:add `fns/max-of :extract `fns/max-extract
                                             :needs-rows true :order `fns/ask-v}}}}))))
-  (testing "a fold over a derived relation, which retracts whenever its input changes"
+  (testing "a fold over a derived relation that can retract: a select over one that can"
     (is (= {:refused :fold-needs-retract :rel :n}
            (refusal {:base base
-                     :derived {:c {:select {:from :entry :where `fns/live?}}
+                     :derived {:c {:select {:from :ask :where `fns/live?}}
                                :n {:group [:s] :key [:s] :reads {:c {:rel :c}}
                                    :fold {:init {:count 0} :add `fns/count-add :extract `fns/count-extract}}}}))))
   (testing "a fold over an append-only base relation needs none"
@@ -292,3 +292,26 @@
     (is (:ok (vocab/vocabulary (assoc-in decl [:derived :f] (assoc fold :reads {:x {:rel :ab}})))))
     (is (= :fold-needs-retract
            (:refused (vocab/vocabulary (assoc-in decl [:derived :f] (assoc fold :reads {:x {:rel :ac}}))))))))
+
+(defn odd-n? [row] (odd? (:n row)))
+
+(deftest a-select-over-an-append-only-relation-is-append-only
+  (let [decl {:base {:a {:key [:s :n] :attrs {:s :string :n :int} :append-only true}
+                     :c {:key [:s :n] :attrs {:s :string :n :int}}}
+              :derived {:a-odd {:select {:from :a :where `odd-n?}}
+                        :c-odd {:select {:from :c :where `odd-n?}}
+                        :u {:union [:a-odd :a] :key [:s :n]}}}
+        fold {:group [:s] :key [:s] :fold {:init 0 :add `clojure.core/+ :extract `clojure.core/vector}}
+        ordered (assoc fold :fold {:init 0 :add `clojure.core/+ :extract `clojure.core/vector :order `clojure.core/vals})]
+    (testing "a fold over it needs no :retract"
+      (is (:ok (vocab/vocabulary (assoc-in decl [:derived :f] (assoc fold :reads {:x {:rel :a-odd}}))))))
+    (testing "an ordered fold keeping no rows may read it, and a union of it"
+      (is (:ok (vocab/vocabulary (assoc-in decl [:derived :f] (assoc ordered :reads {:x {:rel :a-odd}})))))
+      (is (:ok (vocab/vocabulary (assoc-in decl [:derived :f] (assoc ordered :reads {:x {:rel :u}}))))))
+    (testing "a select over a relation that can retract can retract"
+      (is (= :fold-needs-retract
+             (:refused (vocab/vocabulary (assoc-in decl [:derived :f] (assoc fold :reads {:x {:rel :c-odd}}))))))
+      (is (= :ordered-fold-needs-append-only
+             (:refused (vocab/vocabulary (assoc-in decl [:derived :f]
+                                                   (assoc ordered :reads {:x {:rel :c-odd}}
+                                                          :fold (assoc (:fold ordered) :retract `clojure.core/-))))))))))

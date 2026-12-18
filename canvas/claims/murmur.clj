@@ -37,7 +37,7 @@
   {:evidence "round" :owner lib/vocabulary :reads [lib/vocabulary] :kind "guarantee" :source "judged"})
 
 (Claim fold-retraction-declared
-  "Declaring a fold whose input can retract — any input but a base relation declared append-only — without :retract is refused at definition time with an error naming the relation, whether or not it declares :needs-rows; so is a group function over a slice neither declared bounded nor derived by a fold. Tests assert each refusal, that a retraction on a fold's input is undone by its :retract, and that a :needs-rows fold stays correct under retraction."
+  "Declaring a fold whose input can retract — any input but a base relation declared append-only, or a union or :select of such — without :retract is refused at definition time with an error naming the relation, whether or not it declares :needs-rows; so is a group function over a slice neither declared bounded nor derived by a fold. Tests assert each refusal, that a retraction on a fold's input is undone by its :retract, and that a :needs-rows fold stays correct under retraction."
   {:evidence "round" :owner lib/murmur-vocab :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
 
 (Claim early-cutoff

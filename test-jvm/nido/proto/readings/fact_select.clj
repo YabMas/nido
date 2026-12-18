@@ -1,6 +1,6 @@
 (ns nido.proto.readings.fact-select
-  "L2a's first step, with no library change but one vocabulary rule: a `:select` on the stream key
-   upstream of the `:fact` union (`fact-select`), so that the facts of a stream no reading reads —
+  "L2a's first step: a `:select` on the stream key upstream of the `:fact` union (`fact-select`), so
+   that the facts of a stream no reading reads —
    `operator:clutch`, whose Jobs no L3 reading reads — reach neither the union nor the `:ws-state`
    fold. Measured alone (`measure :variant fact-select`) before anything else is built.
 
@@ -39,33 +39,14 @@
                   (map (fn [f] [(read-rel f) {:select {:from f :where `fact-read?}}]))
                   fams))))
 
-;; ── the vocabulary, with a select of an append-only input read as append-only ──
-
-(def ^:private append-only-var #'mv/append-only?)
-
-(defn- append-only-with-selects
-  "The library's `append-only?` (an :append-only base relation, or a union of such), extended by
-   one rule: a :select over an append-only input is append-only. Its predicate is a function of the
-   row alone and a row of its input never leaves or changes, so nothing it passes on leaves it."
-  [orig]
-  (fn self [decl rel]
-    (or (orig decl rel)
-        (when-let [from (get-in decl [:derived rel :select :from])]
-          (self decl from))
-        (let [u (get-in decl [:derived rel :union])]
-          (boolean (and (vector? u) (seq u) (every? #(self decl %) u)))))))
+;; ── the vocabulary ─────────────────────────────────────────────────────────
 
 (defn checked
-  "`decl` checked as `murmur.vocab/vocabulary` checks it, with one rule the library lacks: a
-   :select over an append-only input is append-only (`append-only-with-selects`). The vocabulary
-   refuses an ordered fold that keeps no rows over anything else, and `:ws-state` is one, so
-   `fact-select` cannot be declared today without it. SIMULATED: the bench applies the rule by
-   redefining the library's private `append-only?` while the vocabulary is checked — the library
-   change it stands for is that one rule (L2b). The engine never reads it while stepping."
+  "`decl` checked as `murmur.vocab/vocabulary` checks it. A :select over an append-only input is
+   append-only there (L2b), so `:ws-state`, an ordered fold keeping no rows, may read `fact-select`'s
+   union."
   [decl]
-  (let [orig @append-only-var
-        r (with-redefs-fn {append-only-var (append-only-with-selects orig)}
-            #(mv/vocabulary decl))]
+  (let [r (mv/vocabulary decl)]
     (or (:ok r) (throw (ex-info (str "the vocabulary is refused: " (pr-str r)) r)))))
 
 ;; ── reading what the engine holds ────────────────────────────────────────────

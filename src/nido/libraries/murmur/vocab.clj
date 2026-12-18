@@ -33,7 +33,7 @@
    that order, unique within a group — a row ordered at or before one it was handed already is
    refused — and its input must be append-only, since it cannot take back a row it no longer
    holds. A fold needs a :retract unless what it reads is append-only: an :append-only base
-   relation, or a union of them.
+   relation, or a union or :select of such.
 
    A relation's definition hash is the SHA-256 of its declaration together with the hash of every
    relation it reads, so a changed base relation moves every hash downstream of it. Functions are
@@ -194,12 +194,15 @@
 (defn- fold-relation? [plans rel] (= :fold (get-in plans [rel :kind])))
 
 (defn- append-only?
-  "Whether no row of `rel` ever leaves it: an :append-only base relation, or a union of such —
-   which only passes on what its inputs add."
+  "Whether no row of `rel` ever leaves it: an :append-only base relation, a union of such — which
+   only passes on what its inputs add — or a :select over such, since its predicate is a function
+   of the row alone and a row of its input never leaves or changes."
   [decl rel]
   (or (true? (get-in decl [:base rel :append-only]))
+      (when-let [from (get-in decl [:derived rel :select :from])]
+        (append-only? decl from))
       (let [u (get-in decl [:derived rel :union])]
-        (and (vector? u) (seq u) (every? #(append-only? decl %) u)))))
+        (boolean (and (vector? u) (seq u) (every? #(append-only? decl %) u))))))
 
 (defn- check-plan! [decl plans rel {:keys [kind group key reads tier fold operator]}]
   ;; Every plan's attribute vectors, a user's and an operator's alike (a group-by's :by, a join's
