@@ -222,19 +222,50 @@
         repo (some #(let [d (fs/path root %)] (when (fs/directory? d) d)) [".jj" ".git"])]
     (fs/path (or repo root) "nido-release.lock")))
 
-(defn- lock-holder
-  "The release that last took lock file `path`, as {:pid :label :since}, read from what it wrote
-   there; nil when it holds none. Read only while that lock is refused, under its gate, it is the
-   release holding it — or, when it let go since, the one that held it — whether or not its process
-   still lives."
+(defn- holder-path
+  "The file naming the release that holds lock file `path`: written whole, locked by its writer and
+   only then put in place, so whoever finds it locked has read the record of the run locking it."
   [path]
-  (let [owner (try (edn/read-string (slurp (fs/file path))) (catch Exception _ nil))]
-    (when (and (map? owner) (int? (:pid owner))) owner)))
+  (fs/path (str path ".holder")))
+
+(defn- read-record
+  "The holder record channel `ch` reads, as {:pid :label :since}, or nil."
+  [^FileChannel ch]
+  (let [buf (ByteBuffer/allocate (int (.size ch)))]
+    (loop [] (when (and (.hasRemaining buf) (pos? (.read ch buf (long (.position buf))))) (recur)))
+    (let [owner (try (edn/read-string (String. (.array buf) "UTF-8")) (catch Exception _ nil))]
+      (when (and (map? owner) (int? (:pid owner))) owner))))
+
+(defn- lock-holder
+  "The release that last took lock file `path`, as {:pid :label :since}, read from its holder file;
+   nil when none ever did. What a holder wrote stays once it lets go, until the next holder's
+   record replaces it."
+  [path]
+  (let [hp (holder-path path)]
+    (when (fs/exists? hp)
+      (try (with-open [ch (FileChannel/open hp (into-array OpenOption [StandardOpenOption/READ]))]
+             (read-record ch))
+           (catch Exception _ nil)))))
+
+(defn- holder-now
+  "Whether another process holds lock file `path`'s holder record locked now, and if so its record:
+   {:held? true :holder rec} or {:held? false}. The record is read and its lock tried through the one
+   open file, so the record is the one its locker wrote. Takes nothing: a lock it could take is let
+   go at once, by closing the file."
+  [path]
+  (let [hp (holder-path path)
+        ch (try (FileChannel/open hp (into-array OpenOption [StandardOpenOption/READ StandardOpenOption/WRITE]))
+                (catch java.nio.file.NoSuchFileException _ nil))]
+    (if-not ch
+      {:held? false}
+      (try (let [rec (read-record ch)
+                 lk  (try (.tryLock ch) (catch IllegalStateException _ nil))]
+             (if lk {:held? false} {:held? true :holder (or rec {})}))
+           (finally (.close ch))))))
 
 (defn- gate-path
   "The file whose lock is held, briefly, around taking the release lock `path` and writing its
-   holder, and around reading the holder when refused: so a release refused the lock reads the
-   holder that refused it."
+   holder, so that no two releases take it at once."
   [path]
   (fs/path (str path ".gate")))
 
@@ -251,62 +282,68 @@
   (let [g (open-rw (gate-path path))]
     (try (.lock g) (f) (finally (.close g)))))
 
-(defn- held?
-  "Whether another process holds lock file `path` now. Takes nothing: a lock it could take is let
-   go at once, by closing the file."
-  [path]
-  (let [ch (open-rw path)]
-    (try (nil? (try (.tryLock ch) (catch IllegalStateException _ nil)))
-         (finally (.close ch)))))
+(defn- write-holder!
+  "Write this process's holder record for lock file `path`, lock it and put it in place: the locked
+   record file's channel. The record is complete and locked before any release can open it."
+  ^FileChannel [path]
+  (let [hp  (holder-path path)
+        _   (fs/create-dirs (fs/parent hp))
+        tmp (fs/create-temp-file {:dir (fs/parent hp) :prefix "nido-release.holder-"})
+        ch  (open-rw tmp)]
+    (try
+      (.write ch (ByteBuffer/wrap (.getBytes (pr-str {:pid   (.pid (java.lang.ProcessHandle/current))
+                                                      :label "bb nido:release"
+                                                      :since (str (java.time.Instant/now))})
+                                             "UTF-8")))
+      (.force ch true)
+      (when-not (.tryLock ch) (throw (ex-info (str "the release's holder record " tmp " could not be locked") {})))
+      (fs/move tmp hp {:replace-existing true :atomic-move true})
+      ch
+      (catch Exception e (.close ch) (fs/delete-if-exists tmp) (throw e)))))
 
 (defn- try-lock!*
-  "Lock file `path` for this process and write the holder into it, or nil when another holds it.
-   Run under the gate."
+  "Take lock file `path` for this process: [{:lock ch :holder ch} nil], or, when another holds it,
+   [nil holder-record]. Run under the gate."
   [path]
-  (let [ch (open-rw path)
-        lk (try (.tryLock ch) (catch IllegalStateException _ nil))]
-    (if-not lk
-      (do (.close ch) nil)
-      (do (.truncate ch 0)
-          (.write ch (ByteBuffer/wrap (.getBytes (pr-str {:pid   (.pid (java.lang.ProcessHandle/current))
-                                                          :label "bb nido:release"
-                                                          :since (str (java.time.Instant/now))})
-                                                 "UTF-8")))
-          (.force ch true)
-          ch))))
+  (let [{:keys [held? holder]} (holder-now path)]
+    (if held?
+      [nil holder]
+      (let [ch (open-rw path)
+            lk (try (.tryLock ch) (catch IllegalStateException _ nil))]
+        (if-not lk
+          ;; its holder is letting go: its record is the last one written
+          (do (.close ch) [nil (or (lock-holder path) {})])
+          (try [{:lock ch :holder (write-holder! path)} nil]
+               (catch Exception e (.close ch) (throw e))))))))
 
 (defn- try-lock!
   "Lock file `path` for this process, or nil when another holds it. The lock is the operating
    system's on the open file: taking it is atomic, and it is let go when its holder's process ends,
    however it ends, so a killed release leaves nothing locked and no live holder's lock is ever
-   broken. The holder writes itself into the file under the gate, before any release refused the
-   lock can read it, and leaves it there: only the next holder overwrites it, under the gate."
+   broken. The holder's record is a file of its own, locked by it before it is put in place, so a
+   release refused reads the record of the run that refused it."
   [path]
-  (with-gate path #(try-lock!* path)))
+  (first (with-gate path #(try-lock!* path))))
 
 (defn- unlock!
-  "Let go of the lock `ch` holds on lock file `path`. What its holder wrote stays, so a release it
-   refused still reads who that was. It takes no gate, so letting go never waits on another release."
-  [_path ^FileChannel ch]
-  (.close ch))
+  "Let go of the lock `held` holds on lock file `path`. The holder record stays, so a release it
+   refused still reads who that was."
+  [_path {:keys [^FileChannel lock ^FileChannel holder]}]
+  (try (.close holder) (finally (.close lock))))
 
 (defn- with-checkout-lock
   "Run `(f)` holding the release lock of checkout `dir`, released however `f` leaves, and answer
    what it answers; when another release holds it, take nothing, wait for nothing and answer 2,
-   having said who holds it. Whether another holds it is read first, waiting on nothing, so a
-   release started while another holds the lock is refused even if that one lets go a moment later.
-   Otherwise taking the lock, or being refused it and reading its holder, is one step under the
-   gate. A refused release reads the holder under the gate, where it has always written itself."
+   naming it. Whether another holds it is read first, waiting on nothing, from the holder record
+   and its lock read through one open file, so the run named is the one holding the lock. Otherwise
+   taking the lock, or being refused it and reading its holder, is one step under the gate."
   [dir f]
-  (let [path      (checkout-lock dir)
-        [ch held] (if (held? path)
-                    [nil (with-gate path #(or (lock-holder path) {}))]
-                    (with-gate path #(if-let [ch (try-lock!* path)]
-                                       [ch nil]
-                                       [nil (or (lock-holder path) {})])))]
-    (if ch
-      (try (f) (finally (unlock! path ch)))
-      (let [{:keys [pid since label]} held]
+  (let [path (checkout-lock dir)
+        {:keys [held? holder]} (holder-now path)
+        [held refused] (if held? [nil holder] (with-gate path #(try-lock!* path)))]
+    (if held
+      (try (f) (finally (unlock! path held)))
+      (let [{:keys [pid since label]} refused]
         (complain "REFUSED — another release is running in " dir
                   (if pid
                     (str " (" (or label "bb nido:release") ", pid " pid ", since " since ")")

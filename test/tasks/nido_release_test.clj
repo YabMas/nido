@@ -183,19 +183,15 @@
   (remove str/blank? (str/split-lines (sh! origin "git" "tag" "-l" "release/*"))))
 
 (defn- hold-lock!
-  "Start another process that takes the release lock file `path` as a release does and keeps it:
-   its babashka process, once the lock holds its pid."
+  "Start another process that takes the release lock file `path` as a release does — through the
+   release's own take — and keeps it: its babashka process, once the lock holds its pid."
   [path]
-  (let [script (str "(import '[java.nio.channels FileChannel] '[java.nio.file OpenOption StandardOpenOption])"
-                    "(let [ch (FileChannel/open (.toPath (java.io.File. " (pr-str (str path)) "))"
-                    "          (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/WRITE StandardOpenOption/READ]))]"
-                    "  (.tryLock ch) (.truncate ch 0)"
-                    "  (.write ch (java.nio.ByteBuffer/wrap (.getBytes (pr-str {:pid (.pid (java.lang.ProcessHandle/current))"
-                    "                                                          :label \"bb nido:release\" :since \"2026-12-18T10:00:00Z\"}))))"
-                    "  (.force ch true) (Thread/sleep 60000))")
-        p      (process/process ["bb" "-e" script])
+  (let [script (str "(require 'tasks.nido-release)"
+                    "(when-not (#'tasks.nido-release/try-lock! " (pr-str (str path)) ") (System/exit 3))"
+                    "(Thread/sleep 60000)")
+        p      (process/process ["bb" "--config" (str (fs/absolutize "bb.edn")) "-e" script])
         pid    (.pid ^java.lang.Process (:proc p))
-        until  (+ (System/currentTimeMillis) 30000)]
+        until  (+ (System/currentTimeMillis) 60000)]
     (loop []
       (cond
         (= pid (:pid (#'release/lock-holder path))) p
