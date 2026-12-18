@@ -30,7 +30,7 @@
 
 (deftest murmur-reaches-nothing-outside-itself
   (let [srcs (sources)]
-    (is (= #{"blob" "client" "engine" "groups" "log" "ops" "replay" "serve" "store" "trace" "vocab" "zset"}
+    (is (= #{"blob" "client" "engine" "groups" "guard" "log" "ops" "replay" "serve" "store" "trace" "vocab" "zset"}
            (set (map (comp module-of first) srcs))))
     (doseq [[f text] srcs
             :let [form (ns-form text)]]
@@ -40,6 +40,6 @@
                   (contains? #{"clojure.string" "clojure.edn" "clojure.set"} (str r)))
               (str f " requires " r)))
         (doseq [i (imported form)]
-          (is (str/starts-with? i "java.") (str f " imports " i)))
+          (is (or (str/starts-with? i "java.") (str/starts-with? i "javax.")) (str f " imports " i)))
         (when-not (contains? sqlite-modules (module-of f))
           (is (not (re-find #"java\.sql|jdbc:sqlite|org\.sqlite" text)) (str f " reaches SQLite")))))))

@@ -10,7 +10,7 @@
 
 (Claim murmur-reaches-no-band
   "No namespace under nido.libraries.murmur requires a namespace outside nido.libraries.murmur, nor any third-party library but sqlite-jdbc, which only the log, blob, groups, store and replay modules reach; a test in nido's suite reads every Murmur namespace's requires and fails on any other."
-  {:evidence "round" :reads [lib/murmur-log lib/murmur-blob lib/murmur-vocab lib/murmur-zset lib/murmur-engine lib/murmur-ops lib/murmur-trace lib/murmur-groups lib/murmur-store lib/murmur-serve lib/murmur-client lib/murmur-replay] :kind "guarantee" :source "judged"})
+  {:evidence "round" :reads [lib/murmur-log lib/murmur-blob lib/murmur-vocab lib/murmur-zset lib/murmur-engine lib/murmur-ops lib/murmur-trace lib/murmur-groups lib/murmur-guard lib/murmur-store lib/murmur-serve lib/murmur-client lib/murmur-replay] :kind "guarantee" :source "judged"})
 
 (Claim log-is-the-only-essential-state
   "The log and the blobs its transactions name are the only state Murmur cannot rebuild: every derived row, trace, index and group the per-group store keeps is a function of a log prefix, the vocabulary and the keys a read has named under an :admission — a set the store keeps, whose loss costs no fact, since a key is admitted again when next read — and the engine's flush! keeps that store apart, never in the log's database."
@@ -108,3 +108,7 @@
   "A read declared :broadcast is accepted only on a relation that names a tier predicate — a derived relation over the same group key, below it in height, that reads no :broadcast input itself; any other :broadcast read is refused at definition time with an error naming the relation, and a test asserts it. Whether a read is :broadcast, and which predicate tiers it, are part of the declaration its definition hash is computed from."
   {:evidence "round" :owner lib/murmur-vocab :reads [lib/murmur-vocab] :kind "guarantee" :source "judged"})
 
+
+(Claim heap-guard-halts-and-restarts
+  "A guard trips when the old generation's usage after a collection crosses its hard threshold; at the next step boundary tick! halts the engine — it drops its derived state, refuses to step and answers every read :unavailable — and runs every halt hook; derivation stays halted until the old generation after a collection is under the soft budget and a backoff doubling at each trip has passed, then restarts from the engine's store and answers as an engine that never halted; soften! evicts the coldest resident keys while the heap after a collection is over the soft budget."
+  {:evidence "round" :owner lib/murmur-guard :reads [lib/guard lib/tick! lib/soften! lib/after-collection-mb] :kind "guarantee" :source "judged"})

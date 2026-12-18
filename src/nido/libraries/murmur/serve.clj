@@ -281,6 +281,24 @@
                        ::rebuild)))]
             (if (= ::rebuild r) (recur) r))))))
 
+(defn ^{:malli/schema [:=> [:cat :map] :int]}
+  cut-off-all!
+  "Cut every subscriber off — each sent a :cut-off naming the position to resume from — and drop
+   what the server retains: its subscribers, their queues' owners, its history of deltas. What a
+   halted engine's server does, so nothing it held outlives the halt. Answers how many were cut
+   off."
+  [server]
+  (locking (:lock server)
+    (let [subs (vals @(:subs server))]
+      (doseq [{:keys [^ArrayBlockingQueue queue last-pos]} subs]
+        (.clear queue)
+        (.offer queue {:type :cut-off :resume-from @last-pos}))
+      (reset! (:subs server) {})
+      (reset! (:history server) clojure.lang.PersistentQueue/EMPTY)
+      ;; whatever the engine answers next, no view from before the cut is carried forward to it
+      (reset! (:since server) {})
+      (count subs))))
+
 (defn ^{:malli/schema [:=> [:cat :map :int] [:maybe :map]]}
   take!
   "The subscription's next message, waiting up to `timeout-ms` for one; nil when none came."

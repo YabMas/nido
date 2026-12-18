@@ -15,7 +15,8 @@
    Rebuilding a running engine onto a changed vocabulary is blue/green: the relations whose hash
    moved, and so everything that reads them, are computed beside the engine from the state it held
    when the rebuild began, while the old relations keep serving; then the new state is stepped over
-   whatever the engine applied meanwhile and swapped in at once. A base relation redefined is
+   whatever the engine applied meanwhile and swapped in at once. Keys away in the store are made
+   resident first, since a relation is computed whole from every row it reads. A base relation redefined is
    refused here — the log has to be read again under its new declaration, which is a cold start.
 
    The policies themselves — :eager, :lazy with its eviction, :none — are the engine's to honour;
@@ -50,11 +51,19 @@
    it was."
   [engine vocab]
   (loop []
-    (let [{old :vocab :keys [policies state] :as v} (engine/value engine)
-          changed (vec (filter #(not= (get-in old [:hashes %]) (get-in vocab [:hashes %])) (:order vocab)))
+    (let [v (engine/value engine)
+          changes #(vec (filter (fn [rel] (not= (get-in % [:vocab :hashes rel]) (get-in vocab [:hashes rel]))) (:order vocab)))
+          v (if (and (seq (changes v)) (seq (get-in v [:state :evicted])))
+              (do (engine/admit! engine (vec (get-in v [:state :evicted]))) (engine/value engine))
+              v)
+          {old :vocab :keys [policies state]} v
+          changed (changes v)
           r (engine/rebuilt vocab policies state (:hashes old))]
-      (if (:failed r)
-        r
+      (cond
+        ;; a sweep came between making the keys resident and reading the engine's value
+        (= :evicted-keys (get-in r [:failed :rule])) (recur)
+        (:failed r) r
+        :else
         (let [a (engine/adopt! engine {:vocab vocab :state (:ok r) :expect v})]
           (cond
             (= :adopt-conflict (get-in a [:failed :rule])) (recur)

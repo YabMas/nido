@@ -90,9 +90,11 @@
 (defn- policy-of [policies rel] (get-in policies [rel :policy] :eager))
 
 (defn- maintained-set
-  "The derived relations kept at every step: the :eager ones and every one another relation reads."
+  "The derived relations kept at every step: the :eager ones, every one another relation reads, and
+   every pass-through union — it holds no group a policy could leave out."
   [vocab policies]
-  (into #{} (filter #(or (= :eager (policy-of policies %)) (seq (get-in vocab [:readers %]))))
+  (into #{} (filter #(or (= :eager (policy-of policies %)) (seq (get-in vocab [:readers %]))
+                         (get-in vocab [:plans % :pass-through])))
         (:order vocab)))
 
 (defn- check-policies! [vocab policies]
@@ -585,9 +587,11 @@
           (gkey-from group rd (zipmap by vals)))))
 
 (defn- drop-rel
-  "The state without anything it holds for the derived relation `rel`."
+  "The state without anything it holds for the derived relation `rel`, its groups noted for the
+   next flush to delete from a store."
   [state rel]
-  (-> state
+  (-> (cond-> state
+        (:track state) (update :dirty (fnil into #{}) (map (fn [gkey] [rel gkey])) (keys (get-in state [:rels rel]))))
       (update :rels dissoc rel)
       (update :idx #(into {} (remove (fn [[[r] _]] (= r rel))) %))
       (update :hot #(into {} (remove (fn [[[r] _]] (= r rel))) %))))
@@ -676,11 +680,11 @@
   [{:keys [log vocab policies state store]}]
   (check-policies! vocab policies)
   (let [maintained (maintained-set vocab policies)
+        tracked #(cond-> % store (assoc :track true))
         st (if state
-             (let [r (rebuilt vocab policies state (:hashes vocab))]
+             (let [r (rebuilt vocab policies (tracked state) (:hashes vocab))]
                (if-let [f (:failed r)] (throw (ex-info (:why f) {:failure f})) (:ok r)))
-             (assoc empty-state :maintained maintained))
-        st (cond-> st store (assoc :track true))
+             (tracked (assoc empty-state :maintained maintained)))
         db (atom {:vocab vocab :policies (or policies {}) :state (ensure-indexes vocab st)})
         e {:log log :lock (Object.) :db db :store store}]
     (assoc e :explain (explain-support e))))
@@ -959,52 +963,79 @@
    would leave it. Any other key is simply admitted. A key that names further keys not resident
    makes them resident in turn, and its own history is applied with theirs."
   [{lg :log g :store} {:keys [vocab policies state] :as v} ks]
-  (loop [state state ks (set ks)]
-    (let [attr (get-in vocab [:admission :attr])
-          rels (set (filter #(= attr (first (get-in vocab [:relations % :key]))) (:base vocab)))
-          pos (:pos state)
-          [state recompute] (reduce (fn [[st rc] k]
-                                      (if (contains? (:evicted st) k)
-                                        (if-let [st' (and g (restored-state vocab g st k))]
-                                          [st' rc]
-                                          (do (when g (groups/delete-owner! g k))
-                                              [(-> (without-owner vocab st k)
-                                                   (update :evicted disj k) (update :unread (fnil conj #{}) k))
-                                               (conj rc k)]))
-                                        [st (cond-> rc (contains? (:unread st) k) (conj k))]))
-                                    [state #{}] ks)
-          rows (reduce (fn [m {:keys [op rel key row]}]
-                         (if (= op :assert) (assoc m [rel key] row) (dissoc m [rel key])))
-                       {}
-                       (sort-by :pos (mapcat #(log/of-key lg rels % pos) recompute)))
-          changes (vec (for [[[rel key] row] rows] {:op :assert :rel rel :key key :row row}))
+  (loop [state state ks (set ks) unread #{}]
+    (let [pos (:pos state)
+          unread (into unread (filter #(contains? (:unread state) %)) ks)
           state (-> state
                     (update :admitted (fnil into #{}) (remove #((or (get-in vocab [:admission :admits]) (constantly true)) %) ks))
                     (update :unread #(apply disj (or % #{}) ks)))
+          state (reduce (fn [st k]
+                          (or (when-not (contains? (:stale st) k) (restored-state vocab g st k))
+                              (recomputed-state lg g vocab st k)))
+                        state (filter #(contains? (:evicted state) %) ks))
+          changes (into [] (mapcat #(key-history lg vocab % pos)) unread)
           r (if (empty? changes)
               {:ok [state {:deltas {}}]}
               (try {:ok (advance vocab policies state pos changes)}
                    (catch clojure.lang.ExceptionInfo e
-                     (if-let [more (:murmur/admit (ex-data e))] [:admit more] (throw e)))))]
-      (if (= :admit (first r))
-        (recur state (second r))
-        (assoc v :state (first (second r)))))))
+                     (if-let [more (:murmur/admit (ex-data e))] {:admit more} (throw e)))))]
+      (if-let [more (:admit r)]
+        (recur state more unread)
+        (let [[state out] (:ok r)]
+          [(assoc v :state state) (:deltas out)])))))
+
+(defn- admitted-entries [ks]
+  (for [k ks] {:rel :murmur/admitted :gkey [k] :defkey "" :owner nil :state true}))
+
+(defn- publish-value!
+  "Make `v` the engine's database value. Which keys a read has named is the one thing a store's cut
+   and the log after it do not say, so a key newly admitted is written to the store first."
+  [{:keys [db store]} v]
+  (let [before (get-in @db [:state :admitted] #{})
+        now (get-in v [:state :admitted] #{})]
+    (when (and store (not= (count before) (count now)))
+      (groups/write! store (admitted-entries (remove before now)) [] nil))
+    (reset! db v)))
+
+(defn- made-resident
+  "The engine value `v` with the keys `ks` made resident outside a step, kept as the engine's while
+   it still holds `v`. Each relation it changed is counted under :admission-n, with the deltas since
+   the last step under :admission-rows: a subscriber's view at this position lacks them."
+  [engine v ks]
+  (locking (:lock engine)
+    (let [[v' deltas] (admitted-value engine v ks)
+          v' (update v' :state
+                     #(reduce-kv (fn [s rel delta]
+                                   (-> s
+                                       (update-in [:admission-n rel] (fnil inc 0))
+                                       (update-in [:admission-rows rel] (fnil conj []) delta)))
+                                 % deltas))]
+      (when (identical? v @(:db engine)) (publish-value! engine v'))
+      v')))
 
 (defn- apply-one
   "Apply the transaction `tx` to the engine's database value, answering the new value and what the
    position emitted, or the Failure. A read during it naming a key not resident, or a fact written
-   to one, makes that key resident (`admitted-value`) and applies the transaction again."
-  [engine {:keys [vocab policies state] :as v} {:keys [pos changes] :as tx}]
-  (let [r (try
-            (let [[s out] (advance vocab policies state pos changes)]
-              [(assoc v :state s) out])
-            (catch clojure.lang.ExceptionInfo e
-              (cond
-                (:murmur/admit (ex-data e)) [::admit (:murmur/admit (ex-data e))]
-                :else (if-let [f (failure-of e pos :step)] [nil f] (throw e)))))]
-    (if (= ::admit (first r))
-      (recur engine (admitted-value engine v (second r)) tx)
-      r)))
+   to one, makes that key resident (`admitted-value`) and applies the transaction again; what that
+   emitted is part of what the position emits."
+  [engine v {:keys [pos changes]}]
+  (let [attempt (fn [f] (try (f)
+                             (catch clojure.lang.ExceptionInfo e
+                               (if-let [ks (:murmur/admit (ex-data e))]
+                                 [::admit ks]
+                                 (if-let [f (failure-of e pos :step)] [nil f] (throw e))))))]
+    (loop [v v admitted {}]
+      (let [[s out :as r] (attempt #(advance (:vocab v) (:policies v) (:state v) pos changes))]
+        (cond
+          (nil? s) r
+          (= ::admit s) (let [[v' deltas :as r] (attempt #(admitted-value engine v out))]
+                          (if v' (recur v' (composed admitted deltas)) r))
+          :else [(assoc v :state (dissoc s :admission-rows))
+                 (cond-> out (seq admitted) (update :deltas #(composed admitted %)))])))))
+
+(defn- halted-failure [state]
+  {:pos (:pos state) :rel :engine :rule :unavailable
+   :why "the engine is halted; it steps nothing until restarted"})
 
 (defn ^{:malli/schema [:=> [:cat :any] StepResult]}
   step!
@@ -1014,6 +1045,8 @@
    it. Each position is published whole: the engine is at the last position that applied."
   [engine]
   (locking (:lock engine)
+    (if (:halted (:state @(:db engine)))
+      {:failed (halted-failure (:state @(:db engine))) :applied []}
     (loop [applied []]
       (let [txs (log/read-from (:log engine) (get-in @(:db engine) [:state :pos]) {:limit 256})]
         (if (empty? txs)
@@ -1021,25 +1054,34 @@
           (let [r (reduce (fn [applied tx]
                             (let [[v out] (apply-one engine @(:db engine) tx)]
                               (if v
-                                (do (reset! (:db engine) v) (conj applied out))
+                                (do (publish-value! engine v) (conj applied out))
                                 (reduced {:failed out :applied applied}))))
                           applied txs)]
-            (if (map? r) r (recur r))))))))
+            (if (map? r) r (recur r)))))))))
+
+(defn- batch-to!
+  "`batch!` over the transactions up to the position `to`, or over every one when it is nil."
+  [engine to]
+  (locking (:lock engine)
+    (let [{:keys [pos halted] :as state} (:state @(:db engine))
+          txs (when-not halted
+                (log/read-from (:log engine) pos (if to {:limit (max 0 (- to pos))} {})))]
+      (cond
+        halted {:failed (halted-failure state) :applied []}
+        (empty? txs) {:ok []}
+        :else
+        (let [[v out] (apply-one engine @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs))})]
+          (if v
+            (do (publish-value! engine v) {:ok [out]})
+            {:failed out :applied []}))))))
 
 (defn ^{:malli/schema [:=> [:cat :any] StepResult]}
   batch!
   "Apply every transaction after the engine's position as one batch: their changes netted
    together, in order, and every group they reach repaired once, as one step stamped with the last
-   position. A cold start folds its log this way."
+   position. A cold start folds its log this way. A halted engine refuses, as it does a step."
   [engine]
-  (locking (:lock engine)
-    (let [txs (log/read-from (:log engine) (get-in @(:db engine) [:state :pos]))]
-      (if (empty? txs)
-        {:ok []}
-        (let [[v out] (apply-one engine @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs))})]
-          (if v
-            (do (reset! (:db engine) v) {:ok [out]})
-            {:failed out :applied []}))))))
+  (batch-to! engine nil))
 
 (defn ^{:malli/schema [:=> [:cat :map :map :map :map] :map]}
   rebuilt
@@ -1047,7 +1089,8 @@
    vocabulary `vocab` under `policies`: every relation whose hash is unchanged is kept as it is,
    and every other one the policies maintain is computed whole from its inputs, as one batch,
    beside them. Answers `{:ok state}`, or `{:failed f}` — with the rule :base-redefined when a base
-   relation's hash differs, since then the log itself has to be folded again."
+   relation's hash differs, since then the log itself has to be folded again, and :evicted-keys
+   when a relation has to be computed while some keys' rows are away in a store."
   [vocab policies state hashes]
   (let [pos (:pos state 0)]
     (if-let [[b] (seq (filter #(not= (get hashes %) (get-in vocab [:hashes %])) (:base vocab)))]
@@ -1062,10 +1105,13 @@
             held (into #{} (filter kept) (:maintained state))
             fill (filter #(and (contains? maintained %) (not (contains? held %))) (:order vocab))
             state (normalize vocab (assoc state :maintained held))]
-        (try
-          {:ok (assoc (reduce #(fill-rel vocab %1 %2) state fill) :maintained maintained)}
-          (catch clojure.lang.ExceptionInfo e
-            (if-let [f (failure-of e pos :rebuild)] {:failed f} (throw e))))))))
+        (if (and (seq fill) (seq (:evicted state)))
+          {:failed {:pos pos :rel (first fill) :rule :evicted-keys
+                    :why (str (first fill) " cannot be computed whole while keys are evicted; make them resident first")}}
+          (try
+            {:ok (assoc (reduce #(fill-rel vocab %1 %2) state fill) :maintained maintained)}
+            (catch clojure.lang.ExceptionInfo e
+              (if-let [f (failure-of e pos :rebuild)] {:failed f} (throw e)))))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :map] :map]}
   adopt!
@@ -1075,25 +1121,41 @@
    reads keep being answered from the old state until the swap. With `:expect`, the engine value
    (`value`) the state was built from, the swap is made only if no other adoption has replaced the
    engine's vocabulary or policies since — steps alone it catches up over — and is otherwise
-   refused with the rule :adopt-conflict, so a caller builds again from the value now. Answers
+   refused with the rule :adopt-conflict, so a caller builds again from the value now. A key the
+   engine admitted since is admitted in the new state too. A halted engine refuses. Answers
    `{:ok pos}`, or the failure, leaving the engine as it was."
   [engine {:keys [vocab policies state expect]}]
   (locking (:lock engine)
     (let [cur @(:db engine)
           target (get-in cur [:state :pos])]
-      (if (and expect (not (and (identical? (:vocab cur) (:vocab expect))
-                                (identical? (:policies cur) (:policies expect)))))
+      (cond
+        (:halted (:state cur)) {:failed (halted-failure (:state cur))}
+        (and expect (not (and (identical? (:vocab cur) (:vocab expect))
+                              (identical? (:policies cur) (:policies expect)))))
         {:failed {:pos target :rel :engine :rule :adopt-conflict
                   :why "another adoption replaced the engine's vocabulary or policies since the state was built"}}
+        :else
         (let [v {:vocab (or vocab (:vocab cur)) :policies (or policies (:policies cur)) :state state}
               _ (check-policies! (:vocab v) (:policies v))
               r (reduce (fn [v tx]
                           (let [[v' out] (apply-one engine v tx)]
                             (if v' v' (reduced {:failed out}))))
-                        v (log/read-from (:log engine) (:pos state) {:limit (max 0 (- target (:pos state)))}))]
+                        v (log/read-from (:log engine) (:pos state) {:limit (max 0 (- target (:pos state)))}))
+              since (when-not (:failed r) (remove (get-in r [:state :admitted] #{}) (get-in cur [:state :admitted])))
+              r (if (seq since)
+                  (try (first (admitted-value engine r since))
+                       (catch clojure.lang.ExceptionInfo e
+                         (if-let [f (failure-of e target :rebuild)] {:failed f} (throw e))))
+                  r)
+              same-hash (fn [[rel _]] (= (get-in cur [:vocab :hashes rel]) (get-in (:vocab v) [:hashes rel])))]
           (if (:failed r)
             r
-            (do (reset! (:db engine) r) {:ok target})))))))
+            (do (publish-value! engine
+                                ;; what the engine admitted outside a step is still to be told its subscribers
+                                (update r :state assoc
+                                        :admission-n (get-in cur [:state :admission-n] {})
+                                        :admission-rows (into {} (filter same-hash) (get-in cur [:state :admission-rows]))))
+                {:ok target})))))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Residency verbs
@@ -1248,6 +1310,71 @@
             (let [r (batch-to! e to)]
               (if (:failed r) {:failed (:failed r)} (caught-up e (:pos meta))))))))))
 
+(defn ^{:malli/schema [:=> [:cat :any] :nil]}
+  halt!
+  "Drop everything the engine holds of its derived state — its groups, indexes, base rows — keeping
+   only its position: a halted engine refuses to step and answers every read :unavailable until
+   `restart!`. What a heap guard does when the heap crosses its threshold."
+  [engine]
+  (locking (:lock engine)
+    (swap! (:db engine) update :state (fn [st] {:pos (:pos st) :halted true :maintained #{}})))
+  nil)
+
+(defn ^{:malli/schema [:=> [:cat :any] :boolean]}
+  halted?
+  "Whether the engine is halted (`halt!`)."
+  [engine]
+  (boolean (:halted (:state @(:db engine)))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :map]}
+  restart!
+  "Restart a halted engine from its store's last cut (`from-store`): what must be resident read
+   back, every other key left to be faulted in, the log from the cut to the position it halted at
+   folded as one batch. What was posted while it was halted is left to `step!`: the keys a read
+   names depend on the steps, and those it had named by the halt are in the store. The engine stays
+   the same engine to whoever holds it. Answers {:ok pos}, the position it halted at, or the
+   failure."
+  [engine]
+  (locking (:lock engine)
+    (let [{:keys [vocab policies state]} @(:db engine)
+          r (from-store {:log (:log engine) :vocab vocab :policies policies :to (:pos state)
+                         :store (or (:store engine) (no-store!))})]
+      (if-let [f (:failed r)]
+        {:failed f}
+        (do (reset! (:db engine) @(:db (:ok r)))
+            {:ok (get-in @(:db engine) [:state :pos])})))))
+
+(defn- charge
+  "An estimate of the heap bytes value `x` holds, by a walk of its structure: a 16-byte header per
+   object, 4-byte references, a string's chars as bytes, a collection's entries; keywords and
+   symbols, interned, nothing."
+  ^long [x]
+  (cond
+    (nil? x) 0
+    (or (keyword? x) (symbol? x) (boolean? x)) 0
+    (string? x) (+ 40 (.length ^String x))
+    (number? x) 24
+    (map? x) (+ 48 (* 8 (count x)) (reduce-kv (fn [^long n k v] (+ n (charge k) (charge v))) 0 x))
+    (coll? x) (+ 48 (* 4 (count x)) (reduce (fn [^long n v] (+ n (charge v))) 0 x))
+    :else 32))
+
+(defn ^{:malli/schema [:=> [:cat :any] :map]}
+  charges
+  "Per resident key, a structural estimate of the bytes its groups and base rows hold — what a soft
+   budget evicts by, coldest first. {key {:bytes n :last-pos p}}"
+  [engine]
+  (let [{:keys [vocab state]} @(:db engine)
+        add (fn [m k n] (if k (update-in m [k :bytes] (fnil + 0) n) m))
+        m (reduce-kv (fn [m _ gs] (reduce-kv (fn [m gkey g] (add m (owner-of state gkey) (charge (dissoc g :trace)))) m gs))
+                     {} (:rels state))
+        m (reduce (fn [m rel]
+                    (if (base-owned? vocab rel)
+                      (reduce-kv (fn [m k row] (add m (first k) (charge row))) m (get-in state [:base rel]))
+                      m))
+                  m (:base vocab))]
+    (into {} (for [[k v] m :when (not (contains? (:evicted state) k))]
+               [k (assoc v :last-pos (get-in state [:dir k :last-pos] 0))]))))
+
 ;; ---------------------------------------------------------------------------------------------
 ;; Reading
 
@@ -1350,16 +1477,31 @@
    the failure and keeps nothing."
   ([engine rel] (read-rel engine rel {}))
   ([engine rel where]
-   (when-let [attr (get-in (value engine) [:vocab :admission :attr])]
-     (when (contains? where attr)
-       (admit! engine [(get where attr)])))
-   (read-value engine (value engine) rel where)))
+   (if (and (:store engine) (seq (get-in (value engine) [:state :evicted])))
+     ;; the store answers for what is evicted, and must not move on meanwhile
+     (locking (:lock engine) (read-value engine (value engine) rel where))
+     (read-value engine (value engine) rel where))))
+
+(defn- not-resident
+  "The keys a read of `rel`'s slice `where` at the engine value `v` needs resident that are not: one
+   the slice names, by the admission attribute or as a group's owner, and — for a read naming none —
+   every evicted key whose stored groups another definition computed."
+  [{:keys [vocab state]} rel where]
+  (when-let [attr (get-in vocab [:admission :attr])]
+    (let [evicted? #(contains? (:evicted state) %)
+          owner (some->> (covered-gkey (get-in vocab [:plans rel :group]) where) (owner-of state))]
+      (cond
+        (contains? where attr) (let [k (get where attr)]
+                                 (when (or (evicted? k) (not (admitted-key? vocab state k))) [k]))
+        (some? owner) (when (evicted? owner) [owner])
+        (contains? (:base vocab) rel) nil
+        :else (seq (:stale state))))))
 
 (defn ^{:malli/schema [:=> [:cat :any :map :keyword :map] ReadResult]}
   read-value
   "`read-rel` at the engine value `v` (`value`), its rows those of `v`'s position. The :lazy groups
    it computes are kept only while the engine still holds `v`'s position, vocabulary and
-   policies, and still does not maintain `rel`."
+   policies, and still does not maintain `rel`; so is a key the read made resident."
   [engine v rel where]
    (let [{:keys [vocab policies state]} v
          asked where
@@ -1367,6 +1509,8 @@
          pos (:pos state)
          plan (get-in vocab [:plans rel])]
      (cond
+       (:halted state)
+       {:failed {:pos pos :rel rel :rule :unavailable :why "the engine is halted; it answers nothing until restarted"}}
        (not (map? where))
        {:failed {:pos pos :rel rel :rule :shape
                  :why (str "the slice " (pr-str asked) " is not a map of attributes to plain values")}}
@@ -1396,7 +1540,8 @@
            (when (= :lazy (policy-of policies rel))
              (swap! (:db engine)
                     (fn [v]
-                      (if (and (= pos (get-in v [:state :pos]))
+                      ;; a read begun before a halt keeps nothing: a halted engine holds no group
+                      (if (and (not (:halted (:state v))) (= pos (get-in v [:state :pos]))
                                (identical? vocab (:vocab v)) (identical? policies (:policies v))
                                (not (contains? (get-in v [:state :maintained]) rel)))
                         (update v :state
@@ -1409,7 +1554,12 @@
                         v))))
            {:ok (where-rows (reduce (fn [acc g] (into acc (:out g))) {} (vals groups)) where)})
          (catch clojure.lang.ExceptionInfo e
-           (if-let [f (failure-of e pos rel)] {:failed f} (throw e)))))))
+           (if-let [ks (:murmur/admit (ex-data e))]
+             (let [r (try (made-resident engine v ks)
+                          (catch clojure.lang.ExceptionInfo e
+                            (if-let [f (failure-of e pos rel)] {:failed f} (throw e))))]
+               (if (:failed r) r (read-value engine r rel where)))
+             (if-let [f (failure-of e pos rel)] {:failed f} (throw e))))))))
 
 (defn- explain-support
   "What explain needs of an engine, handed to it as capabilities so the trace module never reaches
@@ -1430,10 +1580,12 @@
                      (:failed r) r
                      (not (contains? (:ok r) k)) {:absent k}
                      :else {:gkey (mapv gm group) :key k :row (get (:ok r) k)})))))
-   :rerun (fn [v rel gkey record]
+   :rerun (fn rerun [v rel gkey record]
             (let [{:keys [vocab state]} v
                   plan (get-in vocab [:plans rel])]
               (try
                 {:ok (:out (:group (compute-group vocab state rel plan gkey record))) :pos (:pos state)}
                 (catch clojure.lang.ExceptionInfo e
-                  (if-let [f (failure-of e (:pos state) rel)] {:failed f} (throw e))))))})
+                  (if-let [ks (:murmur/admit (ex-data e))]
+                    (rerun (made-resident engine v ks) rel gkey record)
+                    (if-let [f (failure-of e (:pos state) rel)] {:failed f} (throw e)))))))})

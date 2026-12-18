@@ -298,12 +298,50 @@
   (Operation sweep!
     "Evict every key the residency ends now."
     {:signature [:=> [:catn [:engine :any]] :map]})
+  (Operation halt!
+    "Drop everything the engine holds of its derived state, keeping its position: a halted engine
+     refuses to step and answers every read :unavailable until restarted."
+    {:signature [:=> [:catn [:engine :any]] :nil]})
+  (Operation halted?
+    "Whether the engine is halted."
+    {:signature [:=> [:catn [:engine :any]] :boolean]})
+  (Operation restart!
+    "Restart a halted engine from its store's last cut, the same engine to whoever holds it."
+    {:signature [:=> [:catn [:engine :any]] :map]})
+  (Operation charges
+    "Per resident key, a structural estimate of the bytes its groups and base rows hold, with its
+     newest position: what a soft budget evicts by, coldest first."
+    {:signature [:=> [:catn [:engine :any]] :map]})
   (Operation from-store
     "An engine started from its per-group store's last cut: what must be resident read back, every
      other key left in the store to be faulted in, the log after the cut folded as one batch; a
      store under another declaration of a resident relation or a base relation cleared and the
      whole log folded."
     {:signature [:=> [:catn [:opts :map]] :map]}))
+
+(Module murmur-guard
+  "The heap guard.
+
+   HIDES how an engine's heap is watched and what derivation gives back: a hard collection-usage
+   threshold on the old generation that halts the engine at its next step boundary and runs its halt
+   hooks, the hysteresis that keeps it halted until the heap after a collection is under the soft
+   budget, the doubling backoff, the restart from the store, and the soft eviction of the coldest
+   keys while the heap is over the soft budget."
+  (Operation guard
+    "A guard over an engine, armed: the threshold set and its listener registered."
+    {:signature [:=> [:catn [:opts :map]] :map]})
+  (Operation disarm!
+    "Unregister the guard's listener."
+    {:signature [:=> [:catn [:g :map]] :nil]})
+  (Operation tick!
+    "At a step boundary: halt on a trip, restart once under the soft budget and past the backoff."
+    {:signature [:=> [:catn [:g :map]] :keyword]})
+  (Operation soften!
+    "While the heap after a collection is over the soft budget, evict the coldest resident keys."
+    {:signature [:=> [:catn [:g :map]] :map]})
+  (Operation after-collection-mb
+    "The old generation's usage after its last collection."
+    {:signature [:=> [:catn] [:maybe :int]]}))
 
 (Module murmur-groups
   "The per-group store.
@@ -429,6 +467,9 @@
   (Operation take!
     "A subscription's next message, waiting a bounded time for one."
     {:signature [:=> [:catn [:sub :map] [:timeout-ms :int]] [:maybe :map]]})
+  (Operation cut-off-all!
+    "Cut every subscriber off with the position to resume from, and drop what the server retains."
+    {:signature [:=> [:catn [:server :map]] :int]})
   (Operation unsubscribe!
     "Stop serving a subscription."
     {:signature [:=> [:catn [:server :map] [:sub :map]] :nil]}))

@@ -251,7 +251,7 @@
   "The guard's test (`nido.proto.readings.guard`) in a JVM under the core's production flags
    (-Xmx4g, G1 with a periodic collection every 60 s, `nido_core.clj`), not the bench alias's 16 GB:
    java on the :readings-bench classpath, held apart from every live home as `run` is."
-  [args]
+  [main args]
   (refuse-root-inside-a-home!)
   ;; one exec through the launch seam: the shell asks clojure for the classpath and replaces
   ;; itself with java; $@ are the guard's arguments
@@ -259,7 +259,7 @@
                        (str "exec java --enable-native-access=ALL-UNNAMED -Xmx4g -XX:+UseG1GC"
                             " -XX:G1PeriodicGCInterval=60000 -Djava.io.tmpdir=/tmp"
                             " -cp \"$(clojure -Spath -A:readings-bench)\""
-                            " clojure.main -m nido.proto.readings.guard \"$@\"")
+                            " clojure.main -m " main " \"$@\"")
                        "sh"]
                       (absolute-paths args))
                 root))
@@ -275,7 +275,8 @@
     "l2a" (run-bench! "l2a" (rest args))
     "l2b" (run-bench! "l2b" (rest args))
     "props" (run-bench! "props" (rest args))
-    "guard" (run-guard! (rest args))
+    "guard" (run-guard! "nido.proto.readings.guard" (rest args))
+    "guard-lib" (run-guard! "nido.proto.readings.l2b-guard" (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")
         (println "       bb nido:bench:readings copy :clutch <name> :host <ssh host> [:home <its home there>]")
         (println "       bb nido:bench:readings run :home <copy> [:at <pos> ...] [:out <file>] [:variant jobs-split] [:renewals simulated]")

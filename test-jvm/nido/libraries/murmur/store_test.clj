@@ -157,3 +157,25 @@
       (engine/step! e)
       (is (= {:ok {:rebuilt [:standing :summary]}} (store/rebuild! e v2)))
       (is (= (batch-of lg v2) (all-rows e v2))))))
+
+(deftest a-store-and-a-log-never-share-a-database
+  (let [dir (tmp-dir)]
+    (log/close! (log/open (str dir "/log.db") checked))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"holds a Murmur log" (groups/open-store (str dir "/log.db"))))
+    (groups/close-store! (store-at dir))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"per-group store" (log/open (str dir "/store.db") checked)))))
+
+(deftest a-policy-changed-between-starts-computes-what-it-now-maintains
+  (let [lg (log/in-memory checked) g (store-at (tmp-dir))]
+    (doseq [t txs] (log/append! lg t))
+    (engine/flush! (:ok (store/cold-start {:log lg :vocab checked :policies {:summary {:policy :none}} :store g})))
+    (is (= (batch-of lg checked) (all-rows (:ok (store/cold-start {:log lg :vocab checked :store g})) checked)))))
+
+(deftest a-changed-declaration-of-a-relation-with-no-stored-group-is-seen
+  (let [closed (:ok (vocab/vocabulary {:base (:base fns/decl) :derived {:r {:select {:from :unit :where `fns/closed?}}}}))
+        live (:ok (vocab/vocabulary {:base (:base fns/decl) :derived {:r {:select {:from :unit :where `fns/live?}}}}))
+        lg (log/in-memory closed) g (store-at (tmp-dir))]
+    (log/append! lg [{:op :assert :rel :unit :key ["a"] :row {:closed false}}])
+    (engine/flush! (:ok (store/cold-start {:log lg :vocab closed :store g})))
+    (is (= {["a"] {:s "a" :closed false}}
+           (:ok (engine/read-rel (:ok (store/cold-start {:log lg :vocab live :store g})) :r))))))
