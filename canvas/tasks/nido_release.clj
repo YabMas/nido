@@ -22,7 +22,7 @@
   (Operation release
     "Refuse, exit 2, outside the mothership (or the legacy home). Run the rest holding the release
      lock of the nido project's registered checkout: while another release holds it, refuse, exit 2,
-     naming that release. Fetch origin in that checkout; resolve :rev (main@origin when not given) to a full commit id,
+     naming that release, having fetched and published nothing. Fetch origin in that checkout; resolve :rev (main@origin when not given) to a full commit id,
      refusing one that is not an ancestor of main@origin. Read its verdict; when it has none, run
      `bb nido:verify :rev <commit>` as a child and read the verdict it recorded. Refuse, naming the
      verdict and its failing tests or why, unless that verdict is green. Refuse a commit a release
