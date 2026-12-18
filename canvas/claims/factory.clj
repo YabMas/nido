@@ -205,6 +205,10 @@
   "A bounded call refuses to run without a deadline, runs inside its caller's Enclosure — in none only for one the desk makes on a machine that holds no clutch [desk-owned-by-its-lifetime], and for the host's one probe of how it encloses, which every Enclosure waits on — refuses, as :unenclosed, to run anywhere else in none, and is ended with every descendant it has at its deadline."
   {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
 
+(Claim started-in-an-existing-directory
+  "A process platform-launch starts without a directory named for it runs in the directory its caller was started in, entered again by that path, and in the person's home directory where that path no longer names a directory — never in a working directory that has been removed."
+  {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
+
 (Claim spawn-classified
   "After fukan PR #53 merges and the person moves the fukan pin onto it — both the person's to do, and neither a condition of this landing — fukan's effect classifier attributes :spawn to every babashka.process function that starts a process, to clojure.java.shell, to ProcessBuilder construction and to Runtime.exec, and a fixture shows the job-launch law naming an offender of each of those four kinds outside the seam; it is checked then, and until then the job-launch law reads only what the pinned fukan attributes."
   {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})

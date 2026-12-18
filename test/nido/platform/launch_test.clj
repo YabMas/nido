@@ -2,6 +2,7 @@
   "The job-launch floor (the factory design, ws-20261205-0d3cbd): the launcher and the Enclosure
    port, run for real on the host's driver, and the systemd driver's argv read as a value."
   (:require [babashka.fs :as fs]
+            [babashka.process :as p]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing use-fixtures]]
@@ -421,3 +422,45 @@
     (is (= [10 11 12] (members-of procs a)))
     (is (= [20 21 22] (members-of procs b)))
     (is (= [30 31] (members-of procs s)))))
+
+(defn- calls-from-a-removed-start-dir
+  "What a child bb, started in a fresh directory that it then removes — and, with `recreate?`, makes
+   again at the same path — reads back from /bin/pwd run through both of the launcher's starts."
+  [recreate?]
+  (let [start (str (fs/canonicalize (fs/create-temp-dir {:prefix "launch-start"})))
+        bb    (.orElse (.command (.info (java.lang.ProcessHandle/current))) "bb")
+        cp    ((requiring-resolve 'babashka.classpath/get-classpath))
+        script (pr-str
+                `(do (require '[nido.platform.launch])
+                     (let [d# (System/getProperty "user.dir")]
+                       (.delete (java.io.File. d#))
+                       (when ~recreate? (.mkdir (java.io.File. d#))))
+                     (let [called#  (@#'nido.platform.launch/run-call ["/bin/pwd"] {:timeout-ms 10000} {})
+                           spawned# (@#'nido.platform.launch/spawn! ["/bin/pwd"] {} nil
+                                     {:in :pipe :out :pipe :err :pipe})]
+                       (prn {:call  (select-keys called# [:exit :out :err :not-started :message])
+                             :spawn {:exit (.waitFor ^Process spawned#)
+                                     :out  (slurp (.getInputStream ^Process spawned#))}}))))]
+    (try
+      (let [r @(p/process {:dir start :out :string :err :string} bb "-cp" cp "-e" script)]
+        (assoc (try (read-string (:out r)) (catch Exception _ {:unreadable (str (:out r) (:err r))}))
+               :start start))
+      (finally (fs/delete-tree start)))))
+
+(deftest a-process-started-with-no-directory-runs-where-its-caller-was-started-or-at-home
+  ;; [started-in-an-existing-directory]: a child inheriting a removed working directory cannot
+  ;; read it back (/bin/pwd exits 1); the launcher enters its caller's start directory again by
+  ;; path, and the person's home directory where that path names none.
+  (testing "the caller's start directory was removed: the child runs at home"
+    (let [{:keys [call spawn] :as r} (calls-from-a-removed-start-dir false)
+          home (str (fs/canonicalize (System/getProperty "user.home")))]
+      (is (= 0 (:exit call)) (pr-str r))
+      (is (= home (str/trim (str (:out call)))))
+      (is (= 0 (:exit spawn)) (pr-str r))
+      (is (= home (str/trim (str (:out spawn)))))))
+  (testing "the caller's start directory was made again at its path: the child runs in it"
+    (let [{:keys [call spawn start] :as r} (calls-from-a-removed-start-dir true)]
+      (is (= 0 (:exit call)) (pr-str r))
+      (is (= start (str/trim (str (:out call)))))
+      (is (= 0 (:exit spawn)) (pr-str r))
+      (is (= start (str/trim (str (:out spawn))))))))

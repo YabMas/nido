@@ -310,13 +310,21 @@
     :inherit ProcessBuilder$Redirect/INHERIT
     :kept    ProcessBuilder$Redirect/DISCARD))
 
+(defn- start-dir
+  "The directory a process started with no directory of its own runs in: the one this process was
+   started in, entered again by its path — a child inheriting the directory itself would run in it
+   even once it has been removed —, or the person's home directory where that path names none."
+  ^File []
+  (let [d (io/file (System/getProperty "user.dir"))]
+    (if (.isDirectory d) d (io/file (System/getProperty "user.home")))))
+
 (defn- spawn!
   "Start `argv` with `env` added (a nil value removing the variable), in `dir`, its streams per `streams` ({:in :out :err}); the
    Process, or {:host-refused why}."
   [argv env dir {:keys [in out err]}]
   (try
     (let [pb (ProcessBuilder. ^java.util.List (vec argv))]
-      (when dir (.directory pb (io/file dir)))
+      (.directory pb (if dir (io/file dir) (start-dir)))
       (let [e (.environment pb)]
         (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v)))))
       (.redirectInput pb (cond (= :kept in)        (ProcessBuilder$Redirect/from (io/file "/dev/null"))
@@ -638,7 +646,7 @@
                                    (:env wrapped))
                     pb      (ProcessBuilder. ^java.util.List (into (if (= :inherit in) inherit-group-prefix group-prefix)
                                                                    (or (:argv wrapped) argv)))]
-                (when dir (.directory pb (io/file (str dir))))
+                (.directory pb (if dir (io/file (str dir)) (start-dir)))
                 (let [e (.environment pb)]
                   (when clear-env? (.clear e))
                   (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v))))
