@@ -127,39 +127,58 @@
     (when (local-tag-target dir tag)
       (jj/jj! dir "--ignore-working-copy" "tag" "delete" (str "exact:" tag)))))
 
+(defn- nothing-pushed?
+  "Whether jj push result `push` says it pushed nothing: it saw origin already holding what it
+   would push."
+  [{:keys [out err]}]
+  (str/includes? (str out err) "Nothing changed"))
+
 (defn- publish-tag!
   "Make tag `tag` on `commit` in checkout `dir`, push it to origin and fetch. `tag` is a name origin
    held when `dir` last read it, so the push only creates: jj pushes a tag against where it last
    saw origin's, and origin refuses it when it gained that name since. {} once origin holds `tag` on
-   `commit`; {:taken held} when origin holds it on another commit, which another release published
-   first; else {:failed why}. A local tag of that name origin does not hold is what an earlier
-   release whose push failed left, and is replaced; one this push did not place on origin is left
-   as origin holds it (`forget-local-tag!`)."
+   `commit` by this push; {:released-as name} when origin holds a release tag on `commit` that this
+   push did not place there, which another release published meanwhile; {:taken held} when origin
+   holds `tag` on another commit, which another release published first; else {:failed why}. A
+   local tag of that name origin does not hold is what an earlier release whose push failed left,
+   and is replaced; one this push did not place on origin is left as origin holds it
+   (`forget-local-tag!`)."
   [dir tag commit]
-  (let [left (local-tag-target dir tag)
-        _    (when left (forget-local-tag! dir tag))
-        set  (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit)
-        push (when (zero? (:exit set))
-               (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
-        _    (jj/fetch-origin! dir {:ignore-working-copy? true})
-        held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
+  (jj/fetch-origin! dir {:ignore-working-copy? true})
+  (let [before (try (origin-tags dir) (catch Exception _ nil))
+        named  (some (fn [[n c]] (when (= c commit) n)) before)]
     (cond
-      (= commit held) {}
-
-      ;; Origin holding the name on another commit is a collision whether or not the local tag
-      ;; could be set: a tag another release published from this same checkout is kept as origin
-      ;; holds it, and setting it to `commit` without moving it fails.
-      held
-      (do (forget-local-tag! dir tag)
-          {:taken held})
-
-      (not (zero? (:exit set)))
-      {:failed (str "the tag " tag " could not be made: " (:err set))}
-
+      named             {:released-as named}
+      (get before tag)  (do (forget-local-tag! dir tag) {:taken (get before tag)})
       :else
-      (do (forget-local-tag! dir tag)
-          {:failed (str "origin does not hold " tag " on " (short-id commit)
-                        (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))}))))
+      (let [left (local-tag-target dir tag)
+            _    (when left (forget-local-tag! dir tag))
+            set  (jj/jj! dir "--ignore-working-copy" "tag" "set" tag "-r" commit)
+            push (when (zero? (:exit set))
+                   (jj/jj! dir "--ignore-working-copy" "git" "push" "--remote" "origin" "--tag" (str "exact:" tag)))
+            _    (jj/fetch-origin! dir {:ignore-working-copy? true})
+            held (try (get (origin-tags dir) tag) (catch Exception _ nil))]
+        (cond
+          ;; origin holds it on the commit by this push only when the push succeeded and pushed
+          (and (= commit held) push (zero? (:exit push)) (not (nothing-pushed? push))) {}
+
+          ;; on the commit, but not by this push: another release published it meanwhile
+          (= commit held) {:released-as tag}
+
+          ;; Origin holding the name on another commit is a collision whether or not the local tag
+          ;; could be set: a tag another release published from this same checkout is kept as origin
+          ;; holds it, and setting it to `commit` without moving it fails.
+          held
+          (do (forget-local-tag! dir tag)
+              {:taken held})
+
+          (not (zero? (:exit set)))
+          {:failed (str "the tag " tag " could not be made: " (:err set))}
+
+          :else
+          (do (forget-local-tag! dir tag)
+              {:failed (str "origin does not hold " tag " on " (short-id commit)
+                            (when (and push (not (zero? (:exit push)))) (str ": " (:err push))))}))))))
 
 (def ^:private max-publish-attempts 10)
 
@@ -172,9 +191,10 @@
   [dir commit date tags]
   (loop [tags tags attempt 1]
     (let [tag (next-tag date (keys tags))
-          {:keys [taken failed]} (publish-tag! dir tag commit)]
+          {:keys [taken failed released-as]} (publish-tag! dir tag commit)]
       (cond
         failed {:failed failed}
+        released-as {:released-as released-as}
         (nil? taken) {:tag tag}
         :else
         (let [tags  (try (origin-tags dir) (catch Exception _ (assoc tags tag taken)))
@@ -202,8 +222,7 @@
 
 (defn- lock-holder
   "The release holding lock file `path`, as {:pid :label :since}, read from what it wrote there;
-   nil when it names no live process (not held, held and not yet written, or what a killed
-   holder left before the next one wrote itself)."
+   nil when it names no live process (not held, or what a killed holder left)."
   [path]
   (let [owner (try (edn/read-string (slurp (fs/file path))) (catch Exception _ nil))
         pid   (when (map? owner) (:pid owner))]
@@ -211,16 +230,31 @@
                (some-> (java.lang.ProcessHandle/of (long pid)) (.orElse nil) (.isAlive)))
       owner)))
 
-(defn- try-lock!
-  "Lock file `path` for this process, or nil when another holds it. The lock is the operating
-   system's on the open file: taking it is atomic, and it is let go when its holder's process ends,
-   however it ends, so a killed release leaves nothing locked and no live holder's lock is ever
-   broken. The holder then writes itself into the file; letting go empties it first."
+(defn- gate-path
+  "The file whose lock is held, briefly, around taking the release lock `path` and writing its
+   holder, around reading the holder when refused, and around emptying it and letting it go: so a
+   release refused the lock always reads the holder that refused it."
   [path]
+  (fs/path (str path ".gate")))
+
+(defn- open-rw ^FileChannel [path]
   (fs/create-dirs (fs/parent path))
-  (let [ch (FileChannel/open (fs/path path) (into-array OpenOption [StandardOpenOption/CREATE
-                                                                     StandardOpenOption/WRITE
-                                                                     StandardOpenOption/READ]))
+  (FileChannel/open (fs/path path) (into-array OpenOption [StandardOpenOption/CREATE
+                                                           StandardOpenOption/WRITE
+                                                           StandardOpenOption/READ])))
+
+(defn- with-gate
+  "Run `(f)` holding the gate of lock file `path` (waiting the moment another holds it), and answer
+   what it answers. The gate is the operating system's lock, let go when its holder's process ends."
+  [path f]
+  (let [g (open-rw (gate-path path))]
+    (try (.lock g) (f) (finally (.close g)))))
+
+(defn- try-lock!*
+  "Lock file `path` for this process and write the holder into it, or nil when another holds it.
+   Run under the gate."
+  [path]
+  (let [ch (open-rw path)
         lk (try (.tryLock ch) (catch IllegalStateException _ nil))]
     (if-not lk
       (do (.close ch) nil)
@@ -232,35 +266,40 @@
           (.force ch true)
           ch))))
 
-(defn- unlock!
-  "Let go of the lock `ch` holds: empty what its holder wrote, then close it, which lets it go."
-  [^FileChannel ch]
-  (try (.truncate ch 0) (.force ch true) (finally (.close ch))))
+(defn- try-lock!
+  "Lock file `path` for this process, or nil when another holds it. The lock is the operating
+   system's on the open file: taking it is atomic, and it is let go when its holder's process ends,
+   however it ends, so a killed release leaves nothing locked and no live holder's lock is ever
+   broken. The holder writes itself into the file under the gate, before any release refused the
+   lock can read it; letting go empties it first, under the gate too."
+  [path]
+  (with-gate path #(try-lock!* path)))
 
-(def ^:private holder-read-ms
-  "How long a release refused the lock keeps reading for who holds it, while the holder has taken
-   it and not yet written itself, or let it go and so frees it."
-  60000)
+(defn- unlock!
+  "Let go of the lock `ch` holds on lock file `path`: empty what its holder wrote, then close it,
+   which lets it go — both under the gate, so no refused release reads it emptied and still held."
+  [path ^FileChannel ch]
+  (with-gate path #(try (.truncate ch 0) (.force ch true) (finally (.close ch)))))
 
 (defn- with-checkout-lock
   "Run `(f)` holding the release lock of checkout `dir`, released however `f` leaves, and answer
    what it answers; when another release holds it, take nothing, wait for nothing and answer 2,
-   having said who holds it."
+   having said who holds it. Taking the lock, or being refused it and reading its holder, is one
+   step under the gate: the holder read is the one holding the lock when it was refused."
   [dir f]
-  (let [path     (checkout-lock dir)
-        deadline (+ (System/currentTimeMillis) holder-read-ms)]
-    (loop []
-      (if-let [ch (try-lock! path)]
-        (try (f) (finally (unlock! ch)))
-        (let [held (lock-holder path)]
-          (if (or held (> (System/currentTimeMillis) deadline))
-            (let [{:keys [pid since]} held]
-              (complain "REFUSED — another release is running in " dir
-                        (if pid (str " (pid " pid ", since " since ")") " (it has not said which)")
-                        "; run this one again once it has finished")
-              2)
-            ;; held, and its holder has not written itself yet or is letting go: look again
-            (do (Thread/sleep 50) (recur))))))))
+  (let [path (checkout-lock dir)
+        [ch held] (with-gate path #(if-let [ch (try-lock!* path)]
+                                     [ch nil]
+                                     [nil (or (lock-holder path) {})]))]
+    (if ch
+      (try (f) (finally (unlock! path ch)))
+      (let [{:keys [pid since label]} held]
+        (complain "REFUSED — another release is running in " dir
+                  (if pid
+                    (str " (" (or label "bb nido:release") ", pid " pid ", since " since ")")
+                    " (it has not said which)")
+                  "; run this one again once it has finished")
+        2))))
 
 (defn- release-locked
   "The release of `rev` (main@origin when nil) from checkout `dir`, run under its release lock:
@@ -314,7 +353,8 @@
    given) to a full commit id, refusing one that is not main@origin or an ancestor of it. Read its
    verdict; when it has none, run `bb nido:verify :rev <commit>` as a child and read the verdict it
    recorded. Refuse, naming the verdict and its failing tests or why, unless that verdict is green.
-   Refuse a commit a release tag already names. Otherwise publish the tag `next-tag` names on the
+   Refuse a commit a release tag already names — also when another release publishes it while this
+   one runs, before or under the name this one was about to take. Otherwise publish the tag `next-tag` names on the
    commit by a push that only creates, so no tag origin holds is moved or deleted; a release that
    lost the name to another reads origin's tags again and takes the next one, up to ten names; when
    all ten were taken, fail, exit 1, saying on stderr that no free name could be found, the commit

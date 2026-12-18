@@ -75,6 +75,8 @@
         (is (str/blank? (local-tag co tag))))
       (finally (fs/delete-tree root)))))
 
+(declare origin-release-tags)
+
 (defn- origin-tag
   "The commit origin's own repository names by tag `tag`, read from origin, not from a checkout."
   [origin tag]
@@ -132,6 +134,27 @@
       (is (= older (origin-tag origin t1)) "origin's first tag is unmoved")
       (is (= main (origin-tag origin t2)))
       (is (= older (#'release/local-tag-target co t1)) "the checkout holds t1 as origin does")
+      (finally (fs/delete-tree root)))))
+
+;; another release publishes the same commit under the name this one is about to take, between
+;; this release's own check and its push: origin holds the name on the commit, not by this push
+(deftest a-commit-another-release-published-meanwhile-under-the-same-name-is-refused
+  (let [{:keys [root co co2 main]} (released-repo!)
+        tag "release/2026-12-17-1"]
+    (try
+      (is (= {} (#'release/publish-tag! co2 tag main)) "the other release publishes it")
+      (is (= {:released-as tag} (#'release/publish-tag! co tag main))
+          "this one, which read origin's tags before that, is told the commit is released already")
+      (finally (fs/delete-tree root)))))
+
+(deftest a-commit-already-released-under-another-name-is-not-tagged-again
+  (let [{:keys [root origin co co2 main]} (released-repo!)
+        date "2026-12-17"
+        seen (#'release/origin-tags co)]
+    (try
+      (is (= {:tag "release/2026-12-17-1"} (#'release/publish-release! co2 main date seen)))
+      (is (= {:released-as "release/2026-12-17-1"} (#'release/publish-release! co main date seen)))
+      (is (= ["release/2026-12-17-1"] (origin-release-tags origin)) "no second tag names it")
       (finally (fs/delete-tree root)))))
 
 ;; ── a whole release, in a checkout of the test's own ─────────────────────────
@@ -205,7 +228,7 @@
   (let [{:keys [root co]} (released-repo!)
         locks (str (fs/path root "locks"))
         path  (with-redefs [lock/locks-dir (constantly (fs/path locks))] (#'release/checkout-lock co))
-        free? #(when-let [ch (#'release/try-lock! path)] (#'release/unlock! ch) true)]
+        free? #(when-let [ch (#'release/try-lock! path)] (#'release/unlock! path ch) true)]
     (try
       (is (= 2 (:exit (run-release co locks (constantly nil) nil))) "refused: no verdict")
       (is (free?))
