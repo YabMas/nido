@@ -196,6 +196,32 @@
     (str ws-id " (plan " plan ") — " (name (or at :unplaceable))
          (when (source-drain/landed? project ws-id) ", landed"))))
 
+(def ^:private position-text
+  "How the brief says where a slice filling the in-flight cap stands on the slice recipe
+   (record-drain's `slice-position`) — whose move it waits on."
+  {:slice-landing     "its landing is under way"
+   :slice-autonomous  "cleared, nido's to land"
+   :slice-cleared     "cleared, waiting on the person to land it"
+   :slice-reviewed    "reviewed, waiting on you to clear it"
+   :slice-implemented "implemented, in review"
+   :implementing      "building"
+   :slice-started     "started"})
+
+(defn- hold-text
+  "What the brief says holds an open plan from starting now — source-drain's `plan-holds` reading
+   of it, `h` — naming, for the cap, each slice filling it and where it stands."
+  [project h]
+  (case (:hold h)
+    nil          "nothing holds it: nido starts it next"
+    :refused     "held: its start was refused — replace or withdraw it"
+    :unstartable (str "held: the drain can start no slice — " (:reason h))
+    :rests       (str "held: rests on plans " (str/join ", " (:plans h)) ", not yet standing as its start asks")
+    :cap         (str "held: the in-flight cap of " (:cap h) " is full — "
+                      (str/join "; " (for [s (:slices h)
+                                           :let [sw (ws/read-ws project s)]]
+                                       (str s " " (or (some-> sw (->> (drain/slice-position project)) position-text)
+                                                      "unplaceable")))))))
+
 (defn- mode-text
   "What the coordinator brief says of drain mode `m` (record-drain's `autonomy`): who lands a
    slice and closes the drain, and — in either mode — that a recipe is the person's to approve or
@@ -237,8 +263,11 @@
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id] :any]}
   coordinator-brief
   "Drain `drain-id`'s coordinator brief, composed from the drain's records — its charter, its
-   recipe and pending proposals, its census series, its plans, its slices and their positions, its
-   misfits and residue, and its open escalations as record-drain reads them — and, through
+   recipe and pending proposals, its census series, its plans — each open one beside what holds it
+   from starting now, source-drain's `plan-holds` under the polling source's cap, the cap naming
+   each slice filling it and where that slice stands — its slices and their positions, its
+   misfits and residue (due instances neither a started batch nor an open plan holds), and its
+   open escalations as record-drain reads them — and, through
    lane-establish's `conclusion-text`, the conclusion of the Establish workstream the charter names
    as having established its pattern, where one did; and the levers it pulls, each printed with nido's config so it runs from the core's workstream directory. The
    drain's conductor turn is told it when it starts (`nido:drain:brief`), beside the core's own
@@ -248,7 +277,10 @@
   (let [w   (ws/read-ws project drain-id)
         ch  (drain/charter w)
         cs  (drain/censuses w)
-        bl  (drain/open-escalations w)]
+        bl  (drain/open-escalations w)
+        ;; each open plan's hold under the cap of the source that polls the drain
+        holds   (source-drain/plan-holds project w nil)
+        planned (into #{} (mapcat #(drain/batch-held w %)) (drain/open-plans w))]
     (str "You coordinate drain " drain-id " of " (name project) ". You occupy no seat and write no code. "
          "You plan the roll-out slice by slice as the census moves, never once up front; you answer "
          "each slice's turn end with exactly one decision — instructing the slice, or asking the "
@@ -283,15 +315,17 @@
                        ". Restate the role so a fix keeps its player, or dispute the instance.\n"))))
          "Plans:\n" (if-let [ps (seq (drain/plans w))]
                       (bullet-list (map #(str "#" (:seq %) " " (name (:state %)) " " (pr-str (drain/batch-held w %))
-                                              (when (seq (:rests-on %)) (str " rests on " (:rests-on %))))
+                                              (when (seq (:rests-on %)) (str " rests on " (:rests-on %)))
+                                              (when (contains? holds (:seq %))
+                                                (str " — " (hold-text project (holds (:seq %))))))
                                         ps))
                       "- none") "\n"
          "Slices:\n" (if-let [ss (seq (drain/slices w))] (bullet-list (map #(slice-line project %) ss)) "- none") "\n"
          "Open misfits:\n" (if-let [ms (seq (drain/open-misfits w))]
                              (bullet-list (map #(str "#" (:seq %) " " (:slice %) " at " (or (:instance %) (:site %)) ": " (:note %)) ms))
                              "- none") "\n"
-         "Residue — due instances no started batch holds:\n"
-         (if-let [rs (seq (drain/unbatched project w))]
+         "Residue — due instances no started batch nor open plan holds:\n"
+         (if-let [rs (seq (remove planned (drain/unbatched project w)))]
            (let [to (drain/moved-to w)]
              (bullet-list (map #(str % (when-let [t (to %)] (str " (moved " (if (map? t) (str "to plan " (:plan t)) (name t)) ")"))) rs)))
            "- none") "\n"

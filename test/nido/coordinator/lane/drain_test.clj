@@ -1030,3 +1030,47 @@
                       (lane/approve-claim! p d {:design dsn :commit "abcdef12"}))))))
           (finally (fs/delete-tree checkout)))))))
 
+
+(deftest the-brief-prints-each-open-plans-hold
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)
+            c   (:seq (drain/newest-census (ws/read-ws p d)))
+            a   (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            b   (drain/plan-slice! p d {:instances ["g@b"] :rests-on [a] :start :after-landing :census c})
+            x   (drain/plan-slice! p d {:instances ["g@x"] :rests-on [] :census c})
+            plan-line (fn [brief n] (some #(when (str/starts-with? % (str "- #" n " ")) %) (str/split-lines brief)))]
+        (drain/refuse-start! p d x :base-failed "conflict")
+        (let [brief (lane/coordinator-brief p d)]
+          (is (str/includes? (plan-line brief a) "nothing holds it: nido starts it next"))
+          (is (str/includes? (plan-line brief b) (str "held: rests on plans " a)))
+          (is (str/includes? (plan-line brief x) "held: its start was refused")))
+        (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe (assoc a-recipe :steps ["t"])}))
+        (is (str/includes? (plan-line (lane/coordinator-brief p d) a) "held: the drain can start no slice — the drain has no census"))))))
+
+(deftest a-plan-the-cap-holds-names-each-slice-filling-it-and-is-no-residue
+  ;; Reported from clutch brian: a plan whose rest was met sat behind the cap of 2, one slot a
+  ;; cleared slice whose landing had fallen to the person, and the brief listed its instance only
+  ;; as residue no started batch holds.
+  (with-tmp
+    (fn []
+      (let [[d _] (coordinated-drain)
+            c     (:seq (drain/newest-census (ws/read-ws p d)))
+            base  (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            one   (drain/plan-slice! p d {:instances ["g@b"] :rests-on [] :census c})
+            two   (drain/plan-slice! p d {:instances ["g@c"] :rests-on [] :census c})
+            held  (drain/plan-slice! p d {:instances ["g@quiz"] :rests-on [base] :start :after-landing :census c})
+            sb    (drain/start-slice! p d base :nido)
+            _     (landed! sb)
+            s1    (drain/start-slice! p d one :nido)
+            s2    (drain/start-slice! p d two :nido)]
+        (passed-review! s1)
+        (drain/clear-slice! p d s1)
+        (let [brief   (lane/coordinator-brief p d)
+              line    (some #(when (str/starts-with? % (str "- #" held " ")) %) (str/split-lines brief))
+              residue (second (re-find #"(?s)Residue[^\n]*\n(.*?)\nOpen escalations" brief))]
+          (is (str/includes? line "held: the in-flight cap of 2 is full"))
+          (is (str/includes? line (str s1 " cleared, waiting on the person to land it")))
+          (is (str/includes? line (str s2 " started")))
+          (is (not (str/includes? residue "g@quiz")) "the held plan's instance is no residue")
+          (is (str/includes? residue "g@x") "an instance no plan holds still is"))))))
