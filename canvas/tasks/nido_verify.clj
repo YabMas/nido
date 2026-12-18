@@ -19,8 +19,8 @@
   "`bb nido:verify [:rev <commit>]`: verify a commit of origin's main and record its verdict.
 
    HIDES the workspace the verification runs in (a jj workspace of the nido project's registered
-   checkout, at the commit, in a temporary directory of its own, forgotten and removed by the
-   run, or by the next one when it could not), the order of its steps, how it reads which tests failed (the suite report
+   checkout, at the commit, in a temporary directory of its own, which the run tries to forget and
+   remove and a later run tries again where it could not), the order of its steps, how it reads which tests failed (the suite report
    `bb nido:test :report` writes), and how it bisects."
   (Operation verify
     "Fetch origin in the nido project's registered checkout; resolve :rev (main@origin when not
@@ -31,8 +31,8 @@
      red and the suite named failing tests, read the newest ancestor of the commit holding a green
      verdict and, for each failing test's namespace, bisect the commits after that green commit up
      to the verified one, running only that namespace at each, in a workspace of its own, and record
-     against each failing test the first commit it fails at — or why it was not bisected, when no
-     green ancestor is recorded. Print the verdict, and exit 0 for green, 1 for red, 2 for
+     against each failing test the first commit it fails at — or why it was not bisected: no
+     green ancestor is recorded, or a bisection run could not say whether the test fails. Print the verdict, and exit 0 for green, 1 for red, 2 for
      undecided."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [jj/fetch-origin! jj/jj! project/get-project test-slot/with-slot test-slot/hold-env

@@ -56,7 +56,19 @@
   {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
 
 (Claim verify-cleans-its-workspaces
-  "Every jj workspace bb nido:verify made is forgotten and its directory removed by the run that made it, or by the next bb nido:verify run."
+  "A bb nido:verify run that no signal ends tries, a bounded number of times, to clean up every jj workspace it made, forgetting it and removing its directory, before the run ends."
+  {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
+
+(Claim verify-retries-leftover-workspaces
+  "Every bb nido:verify run granted the test slot first tries again to clean up each verification workspace an earlier run left in the checkout it verifies from."
+  {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
+
+(Claim verify-names-uncleaned-workspaces
+  "bb nido:verify names on stderr, with the reason, every workspace and workspace directory whose cleanup it gave up on."
+  {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
+
+(Claim verify-verdict-ignores-cleanup
+  "No failure to clean up a workspace changes the verdict bb nido:verify records."
   {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
 
 (Claim verify-records-at-most-one-verdict
@@ -122,8 +134,12 @@
   {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
 
 (Claim bisect-says-why-not
-  "A failing test of a red verdict that bb nido:verify did not bisect — no green ancestor is recorded, or a bisection run did not run to an exit — carries :unbisected saying why, and no :first-failing."
+  "A failing test of a red verdict for which bb nido:verify found no first failing commit carries :unbisected, saying why."
   {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify] :kind "guarantee" :source "judged"})
+
+(Claim bisect-inconclusive-is-no-pass
+  "A bisection run that does not report the failing test failing, and that failed, itself or in any child, naming no failing test, leaves that test :unbisected."
+  {:evidence "round" :owner nido-verify/verify :reads [nido-verify/verify nido-test/SuiteReport] :kind "guarantee" :source "judged"})
 
 (Claim failures-persist
   "Over the commits of main after a green commit up to a red one, a test of nido's that fails at one of them fails at every later one of them."
