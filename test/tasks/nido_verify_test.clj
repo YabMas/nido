@@ -2,6 +2,7 @@
   (:require [babashka.fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
+            [clojure.string]
             [clojure.test :refer [deftest is testing]]
             [nido.boot.jobs]
             [nido.platform.jj]
@@ -110,6 +111,30 @@
 
 (deftest a-workspace-is-made-inside-the-checkout-where-it-is-ignored
   (is (= "/co/.cpcache/nido-verify" (#'tasks.nido-verify/workspace-root "/co"))))
+
+(deftest a-workspace-holds-every-file-of-the-commit-whatever-the-checkout-leaves-out
+  (let [co  (str (babashka.fs/create-temp-dir {:prefix "sparse"}))
+        jj! (fn [& args]
+              (let [r (apply nido.platform.jj/jj! co args)]
+                (is (zero? (:exit r)) (str args " " (:err r)))))]
+    (try
+      (jj! "git" "init")
+      (doseq [f ["src/a.clj" "test-jvm/a_test.clj"]]
+        (babashka.fs/create-dirs (babashka.fs/parent (babashka.fs/path co f)))
+        (spit (str (babashka.fs/path co f)) "(ns a)"))
+      (jj! "commit" "-m" "both")
+      (jj! "sparse" "set" "--clear" "--add" "src")
+      (is (not (babashka.fs/exists? (babashka.fs/path co "test-jvm/a_test.clj"))) "the checkout leaves it out")
+      (let [{:keys [name dir failed] :as ws} (#'tasks.nido-verify/workspace! co "@-")
+            listed #(:out (nido.platform.jj/jj! co "workspace" "list" "-T" "name ++ \"\\n\""))]
+        (is (nil? failed))
+        (is (babashka.fs/exists? (babashka.fs/path (str dir) "src/a.clj")))
+        (is (babashka.fs/exists? (babashka.fs/path (str dir) "test-jvm/a_test.clj")))
+        (is (= #{"default" name} (set (clojure.string/split-lines (listed)))))
+        (#'tasks.nido-verify/forget! co ws)
+        (is (= "default" (listed)))
+        (is (not (babashka.fs/exists? (str dir)))))
+      (finally (babashka.fs/delete-tree co {:force true})))))
 
 (deftest the-sweep-forgets-and-removes-what-an-earlier-run-left
   (let [co     (str (babashka.fs/create-temp-dir {:prefix "sweep"}))

@@ -82,13 +82,16 @@
 
 (defn- workspace!
   "A jj workspace of `checkout`'s repository at commit `c`, in a directory made for it under
-   `workspace-root`: {:name :dir}, or {:failed why}."
+   `workspace-root`: {:name :dir}, or {:failed why}. It holds every file of the commit, whatever
+   sparse patterns the checkout carries: the suite runs the tests it finds on disk.
+   jj makes no workspace under `--ignore-working-copy`, so this one command goes without it."
   [checkout c]
   (try
     (let [root (doto (workspace-root checkout) fs/create-dirs)
           dir  (str (fs/path (fs/create-temp-dir {:dir root :prefix ws-prefix}) "tree"))
           name (str ws-prefix (subs (str (random-uuid)) 0 8))
-          {:keys [exit err]} (jj/jj! checkout "--ignore-working-copy" "workspace" "add" "--name" name "-r" c dir)]
+          {:keys [exit err]} (jj/jj! checkout "workspace" "add" "--name" name
+                                        "--sparse-patterns" "full" "-r" c dir)]
       (if (zero? exit)
         {:name name :dir dir}
         (do (try (fs/delete-tree (fs/parent dir)) (catch Exception _ nil))
