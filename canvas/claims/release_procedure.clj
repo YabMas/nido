@@ -22,7 +22,7 @@
   {:evidence "round" :owner nido-test/run :reads [nido-test/run] :kind "guarantee" :source "judged"})
 
 (Claim report-always-written
-  "bb nido:test :report <file>, on a run of nido's own suite, writes a SuiteReport to that file before it exits, whatever the run's outcome."
+  "Every full-suite run of `bb nido:test :report <file>` writes its SuiteReport to that file whenever the file is writable; when the write still fails after its retries, the run says so on stderr and exits 2, so it is red and never passes silently."
   {:evidence "round" :owner nido-test/nido-test :reads [nido-test/run nido-test/SuiteReport] :kind "guarantee" :source "judged"})
 
 (Claim report-names-every-failure

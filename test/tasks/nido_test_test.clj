@@ -301,6 +301,20 @@
       (is (= 0 (#'nido-test/reporting {} (fn [_] 0))) "no :report, nothing written")
       (finally (fs/delete-tree dir)))))
 
+(deftest a-report-that-cannot-be-written-is-red-and-said
+  (let [dir     (str (fs/create-temp-dir))
+        blocker (str (fs/path dir "a-file"))
+        file    (str (fs/path blocker "report.edn"))]
+    (spit blocker "")
+    (try
+      (with-redefs [nido-test/report-retry-ms 1]
+        (let [err  (java.io.StringWriter.)
+              exit (binding [*err* err] (#'nido-test/reporting {:report file} (fn [_] 0)))]
+          (is (= 2 exit) "a green run whose report could not be written exits 2")
+          (is (re-find #"could not be written to" (str err)) "and says so on stderr")
+          (is (not (fs/exists? file)))))
+      (finally (fs/delete-tree dir)))))
+
 (deftest a-namespace-that-does-not-load-is-its-one-error
   (let [reported (atom [])
         r        (binding [clojure.test/report #(swap! reported conj (:type %))]

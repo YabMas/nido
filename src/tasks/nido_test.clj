@@ -680,6 +680,10 @@
     (spit tmp (pr-str report))
     (fs/move tmp f {:replace-existing true :atomic-move true})))
 
+(def ^:private report-retry-ms
+  "The wait before a report write's second try; it doubles before each try after, eight in all."
+  200)
+
 (defn- secs [ms] (format "%.1fs" (/ ms 1000.0)))
 
 (def ^:private child-stop-wait-ms
@@ -879,7 +883,9 @@
    once its children have all exited — and answer its exit code, writing a SuiteReport to
    `opts`'s :report file, when it names one, before the run ends however it ends: the run's own
    when it set one, else one naming no child and no failure under the run's exit — 2 for a run
-   that refused, threw or was ended by an interrupt (whose shutdown hook writes it). Written once."
+   that refused, threw or was ended by an interrupt (whose shutdown hook writes it). Written once.
+   A write that still fails after its retries is said on stderr, and a run that returns answers 2
+   for it, so a run whose report is missing is never green."
   [opts f]
   (let [file (some-> (:report opts) str not-empty)]
     (if-not file
@@ -899,7 +905,7 @@
                                                (try (spit (str (fs/absolutize file)) (pr-str r)) nil
                                                     (catch Exception e (or (ex-message e) (str (class e)))))))]
                                 (cond (nil? why) nil
-                                      (< n 8)    (do (Thread/sleep (* 200 (bit-shift-left 1 (dec n)))) (recur (inc n)))
+                                      (< n 8)    (do (Thread/sleep (* report-retry-ms (bit-shift-left 1 (dec n)))) (recur (inc n)))
                                       :else      (do (reset! written ::failed)
                                                      (binding [*out* *err*]
                                                        (println (str "bb nido:test: its report could not be written to " file ": " why)))))))))))
