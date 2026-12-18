@@ -276,3 +276,85 @@
         (is (= b (:seq (sd/next-start p (ws/read-ws p d) 5))) "a started: b may start on top of it")
         (ws/append-entry! p s {:kind :closed} (pr-str {:format :closed :outcome :dismissed :note "given up"}))
         (is (nil? (sd/next-start p (ws/read-ws p d) 5)) "a closed without landing: b never starts")))))
+
+;; ── plan-holds: what holds each open plan from starting now ────────────────
+
+(deftest plan-holds-reads-one-hold-per-open-plan
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 4))
+            a (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            b (drain/plan-slice! p d {:instances ["g@b"] :rests-on [] :census c})
+            holds #(sd/plan-holds p (ws/read-ws p d) %)]
+        (is (= {a nil b nil} (holds 5)) "every open plan is answered, and nothing holds either")
+        (let [s (drain/start-slice! p d a :nido)]
+          (is (= {b nil} (holds 5)) "a started plan is no open plan, and is not answered")
+          (testing "the cap — reached, naming every slice in flight"
+            (is (= {b {:hold :cap :cap 1 :slices [s]}} (holds 1)))
+            (is (nil? (sd/next-start p (ws/read-ws p d) 1)) "and the scheduler starts nothing")))))))
+
+(deftest plan-holds-reads-a-refused-start-first
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 4))
+            a (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            b (drain/plan-slice! p d {:instances ["g@b"] :rests-on [a] :census c})]
+        (drain/refuse-start! p d b :base-failed "conflict")
+        (is (= {:hold :refused} (get (sd/plan-holds p (ws/read-ws p d) 0) b))
+            "refused, before its unmet rest and the full cap")
+        (is (= a (:seq (sd/next-start p (ws/read-ws p d) 5))))))))
+
+(deftest plan-holds-reads-a-drain-that-can-start-none
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 4))
+            a (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})]
+        ;; a new recipe version: no census cites it yet
+        (drain/approve-recipe! p d (drain/propose-recipe! p d {:reason "again" :recipe (assoc a-recipe :steps ["t"])}))
+        (let [h (get (sd/plan-holds p (ws/read-ws p d) 0) a)]
+          (is (= :unstartable (:hold h)) "before the cap of zero")
+          (is (re-find #"no census" (:reason h))))
+        (is (nil? (sd/next-start p (ws/read-ws p d) 5)))))))
+
+(deftest plan-holds-names-each-unmet-rest
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 4))
+            a (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            b (drain/plan-slice! p d {:instances ["g@b"] :rests-on [] :census c})
+            e (drain/plan-slice! p d {:instances ["g@e0"] :rests-on [a b] :start :after-landing :census c})
+            holds #(get (sd/plan-holds p (ws/read-ws p d) %) e)]
+        (is (= {:hold :rests :plans [a b]} (holds 0)) "neither started — rests come before the cap")
+        (let [sa (drain/start-slice! p d a :nido)]
+          (landed! sa)
+          (is (= {:hold :rests :plans [b]} (holds 5)) "a landed; b is all that holds it")
+          (let [sb (drain/start-slice! p d b :nido)]
+            (landed! sb)
+            (is (nil? (holds 5)) "both landed: nothing holds it")
+            (is (= e (:seq (sd/next-start p (ws/read-ws p d) 5))))))))))
+
+(deftest a-met-rest-held-by-a-cap-a-cleared-slice-fills-reads-as-the-cap
+  ;; Reported from clutch brian: plan 85 rested on 71, whose slice had landed; the cap of 2 was full,
+  ;; one slot a cleared slice whose landing had fallen to the person. Nothing said what held 85.
+  (with-tmp
+    (fn [_]
+      (let [d (with-recipe)
+            {c :census} (sd/take-census! p d (counting 5))
+            base   (drain/plan-slice! p d {:instances ["g@a"] :rests-on [] :census c})
+            first* (drain/plan-slice! p d {:instances ["g@b"] :rests-on [] :census c})
+            second (drain/plan-slice! p d {:instances ["g@e0"] :rests-on [] :census c})
+            held   (drain/plan-slice! p d {:instances ["g@e1"] :rests-on [base] :start :after-landing :census c})
+            sb (drain/start-slice! p d base :nido)
+            _  (landed! sb)
+            s1 (drain/start-slice! p d first* :nido)
+            s2 (drain/start-slice! p d second :nido)]
+        (reviews/review! p s1 :converged)
+        (drain/clear-slice! p d s1)
+        (is (= :slice-cleared (drain/slice-position p (ws/read-ws p s1))) "s1 waits on the person to land it")
+        (is (= {held {:hold :cap :cap 2 :slices [s1 s2]}} (sd/plan-holds p (ws/read-ws p d) 2))
+            "its rest is met: the cap holds it, naming both slices filling it")
+        (is (nil? (sd/next-start p (ws/read-ws p d) 2)) "and that is what the scheduler decides on")))))

@@ -17,7 +17,8 @@
 
    It PLANS NOTHING. The coordinator plans; this source schedules what was planned: the oldest open
    plan whose rested-on slices stand as its plan asks (started, for :on-top; landed, for
-   :after-landing), while fewer of the drain's slices are in flight than the source's cap. Or,
+   :after-landing), while fewer of the drain's slices are in flight than the source's cap — the
+   oldest `plan-holds` reads with no hold, the reading that says of every other what holds it. Or,
    when the census reading failed, that failure. Each fire is a broadcast like every source's,
    {:kind start-slice|census-failed :adapter :drain :id … :project :drain …} (`events`), consumed by
    lane-drain; repeating a fire starts nothing twice, because a consumed plan starts no slice."
@@ -101,16 +102,17 @@
               (and sw (not (landed? project (:ws-id %))) (nil? (ws/closure sw))))
            (drain/slices w)))
 
-(defn- rests-satisfied?
-  "Whether every plan `plan` rests on stands as its :start asks: started and not closed without
-   landing, for :on-top; started and landed, for :after-landing."
+(defn- unmet-rests
+  "The seqs of the plans `plan` rests on whose slice does not stand as its :start asks: started and
+   not closed without landing, for :on-top; started and landed, for :after-landing. A rested-on
+   plan never started — withdrawn, replaced or still open — is unmet."
   [project by-seq plan]
-  (every? (fn [r]
-            (when-let [slice (:slice (by-seq r))]
-              (or (landed? project slice)
-                  (and (= :on-top (:start plan))
-                       (nil? (some-> (ws/read-ws project slice) ws/closure))))))
-          (:rests-on plan)))
+  (filterv (fn [r]
+             (not (when-let [slice (:slice (by-seq r))]
+                    (or (landed? project slice)
+                        (and (= :on-top (:start plan))
+                             (nil? (some-> (ws/read-ws project slice) ws/closure)))))))
+           (:rests-on plan)))
 
 (defn- drain-states
   "Every drain source instance's last persisted poll, as `start-instance!` wrote it."
@@ -132,22 +134,47 @@
       default-cap))
 
 (defn ^{:malli/schema [:=> [:cat :project/id :any :any] :any]}
-  next-start
-  "The open plan of drain `w` a slice should start from now, or nil: the oldest whose rested-on
-   plans stand as it asks — started for :on-top, landed for :after-landing, so a plan resting on a
-   withdrawn plan or on a slice closed without landing is never started — and whose start
-   lane-drain has not refused (`drain/refused-plans` — a replacing plan is a new one), while fewer
-   than `cap` of the drain's slices are in flight and the drain could start one at all
-   (`drain/startable`). What the source starts, and what the drains surfaces say it would start.
-   `cap` nil is the cap of the source that polls the drain (`configured-cap`)."
+  plan-holds
+  "What holds each open plan of drain `w` from starting now, keyed by plan seq — every open plan
+   and no other. The first that applies of:
+     {:hold :refused}                     lane-drain refused its start (`drain/refused-plans`)
+     {:hold :unstartable :reason r}       the drain could start no slice (`drain/startable`)
+     {:hold :rests :plans [seq …]}        each rested-on plan whose slice does not stand as the
+                                          plan's :start asks (`unmet-rests`)
+     {:hold :cap :cap n :slices [ws-id …]} at least `n` of the drain's slices are in flight, every
+                                          one of them named
+   or nil, nothing holds it. `cap` nil is the cap of the source that polls the drain
+   (`configured-cap`). The one reading `next-start` and the coordinator brief share, so what is
+   reported holding a plan is what the scheduler decides on."
   [project w cap]
   (let [by-seq  (into {} (map (juxt :seq identity)) (drain/plans w))
-        refused (drain/refused-plans w)]
-    (when (< (count (in-flight project w)) (or cap (configured-cap project (:id w))))
-      (first (filter #(and (nil? (drain/startable w (:seq %)))
-                           (not (refused (:seq %)))
-                           (rests-satisfied? project by-seq %))
-                     (drain/open-plans w))))))
+        refused (drain/refused-plans w)
+        n       (or cap (configured-cap project (:id w)))
+        flying  (delay (mapv :ws-id (in-flight project w)))]
+    (into {}
+          (map (fn [{s :seq :as plan}]
+                 [s (if (refused s)
+                      {:hold :refused}
+                      (if-let [why (drain/startable w s)]
+                        {:hold :unstartable :reason why}
+                        (let [unmet (unmet-rests project by-seq plan)]
+                          (cond
+                            (seq unmet)            {:hold :rests :plans unmet}
+                            (>= (count @flying) n) {:hold :cap :cap n :slices @flying}))))]))
+          (drain/open-plans w))))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :any :any] :any]}
+  next-start
+  "The open plan of drain `w` a slice should start from now, or nil: the oldest that `plan-holds`
+   reads with no hold — whose start lane-drain has not refused (a replacing plan is a new one),
+   which the drain could start at all, whose rested-on plans stand as it asks (started for :on-top,
+   landed for :after-landing, so a plan resting on a withdrawn plan or on a slice closed without
+   landing is never started), while fewer than `cap` of the drain's slices are in flight. What the
+   source starts, and what the drains surfaces say it would start. `cap` nil is the cap of the
+   source that polls the drain (`configured-cap`)."
+  [project w cap]
+  (let [holds (plan-holds project w cap)]
+    (first (filter #(nil? (holds (:seq %))) (drain/open-plans w)))))
 
 (defn ^{:malli/schema [:=> [:cat :project/id] :any]}
   open-drains
