@@ -221,15 +221,26 @@
 
 ;; ── accept ───────────────────────────────────────────────────────────────────
 
-(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
-  accept-cmd
-  "Record the person's acceptance of the assumption `:claim` — and of every finding open against
-   it — as residual risk, at the digest the design reads now."
-  [& args]
-  (let [{:keys [cwd claim]} (opts-of args)
-        {:keys [project ws-id worktree]} (or (resolve-ws cwd) (fail! 2 "accept: no session workstream at this directory"))
-        _       (when-not claim (fail! 2 "accept: name the assumption, :claim <id>"))
-        {:keys [design intent]} (records-of project ws-id)
+(defn- accept-in-project!
+  "Accept `claim` for the change at `cwd` that no workstream holds: read as the implementation
+   review reads it, written to the project's fabric ledger."
+  [cwd claim]
+  (let [given (or (some-> cwd str) (System/getProperty "user.dir"))
+        [project worktree] (or (nido-design/coords (or (lifecycle/worktree-from-cwd given) given))
+                               (fail! 2 "accept: this directory belongs to no project nido knows"))
+        r       (impl/read-change! {:project project :worktree (str worktree)})
+        reading (:tip r)
+        row     (when-not (:error r) ((by-node reading) (str claim)))]
+    (cond
+      (:error r)              (fail! 1 (str "accept: " (:error r)))
+      (not (:assumption row)) (fail! 2 (str "accept: " claim " is not an assumption the change reads"))
+      :else (println (str "accepted " claim ": "
+                          (count (ev/accept-in-project! project reading (str claim))) " record(s) written")))))
+
+(defn- accept-in-ws!
+  "Accept `claim` on the workstream `ws-id`, at the digest its design reads now."
+  [project ws-id worktree claim]
+  (let [{:keys [design intent]} (records-of project ws-id)
         reading (ev/read! project ws-id worktree intent design false)
         row     ((by-node reading) (str claim))]
     (cond
@@ -238,6 +249,16 @@
       :else (println (str "accepted " claim ": "
                           (count (ev/accept! project ws-id reading (str claim))) " record(s) written")))))
 
+(defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
+  accept-cmd
+  "Record the person's acceptance of the assumption `:claim` — and of every finding open against
+   it — as residual risk, at the digest the design reads now."
+  [& args]
+  (let [{:keys [cwd claim]} (opts-of args)
+        _       (when-not claim (fail! 2 "accept: name the assumption, :claim <id>"))]
+    (if-let [{:keys [project ws-id worktree]} (resolve-ws cwd)]
+      (accept-in-ws! project ws-id worktree claim)
+      (accept-in-project! cwd claim))))
 
 ;; ── implementation review ────────────────────────────────────────────────────
 

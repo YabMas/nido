@@ -1058,15 +1058,29 @@
                   (assoc routed :status :stalled :rounds round :reading reading)
                   (recur (inc round)))))))))))
 
+(defn ^{:malli/schema [:=> [:cat :map :string] [:vector :map]]}
+  acceptances
+  "The records by which the person accepts the assumption `id` at `reading`'s digest — and every
+   finding open against it — as residual risk."
+  [reading id]
+  (let [n   (by-node reading)
+        dg  (:digests reading)
+        at  (now)
+        ids (cons id (mapcat :by (filter #(= :rebutted (:because %)) (:why (n id)))))]
+    (vec (for [[k x] (map-indexed vector ids) :let [d (get dg x)] :when d]
+           {:id (str "ac-" (.getTime at) "-" k) :of x :read d :by "person" :at at}))))
+
 (defn ^{:malli/schema [:=> [:cat :project/id :workstream/id :map :string] [:vector :map]]}
   accept!
   "The person accepts the assumption `id` at `reading`'s digest — and every finding open against it
    — as residual risk: the acceptances written."
   [project ws-id reading id]
-  (let [n   (by-node reading)
-        dg  (:digests reading)
-        at  (now)
-        ids (cons id (mapcat :by (filter #(= :rebutted (:because %)) (:why (n id)))))]
-    (rf/write-records! project ws-id
-                       (vec (for [[k x] (map-indexed vector ids) :let [d (get dg x)] :when d]
-                              {:id (str "ac-" (.getTime at) "-" k) :of x :read d :by "person" :at at})))))
+  (rf/write-records! project ws-id (acceptances reading id)))
+
+(defn ^{:malli/schema [:=> [:cat :project/id :map :string] [:vector :map]]}
+  accept-in-project!
+  "As `accept!`, for a change no workstream holds: the acceptances written to the project's
+   fabric ledger, which every reading of the project reads."
+  [project reading id]
+  (let [rs (acceptances reading id)]
+    (rf/write-project-records! project (str "accept-" (:id (first rs) "none")) rs)))
