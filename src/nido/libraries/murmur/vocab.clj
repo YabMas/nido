@@ -9,6 +9,7 @@
 
        {:path-resolver ns/sym                                       ; optional, see `resolve-paths`
         :base    {rel {:key [attr …] :attrs {attr type} :append-only bool}}
+        :admission {:attr attr :admits fq-symbol}   ; optional: which keys are derived (below)
         :derived {rel {:group [attr …] :key [attr …]
                        :reads {name {:rel r :by [attr …] :on [attr …] :bounded n :broadcast bool}}
                        :paths [attr …]                                ; optional: attrs holding paths
@@ -34,6 +35,12 @@
    refused — and its input must be append-only, since it cannot take back a row it no longer
    holds. A fold needs a :retract unless what it reads is append-only: an :append-only base
    relation, or a union or :select of such.
+
+   An :admission names which keys the engine derives: a base relation keyed first by its :attr
+   holds a row only for a key its :admits predicate admits, or one a read has named since — a slice
+   read by that attribute, or a read whose slice names it, admits the key, and the engine
+   recomputes its rows from the log. A base relation no derived relation reads holds no row under
+   an admission. Without one, every key is derived and every base row held.
 
    A relation's definition hash is the SHA-256 of its declaration together with the hash of every
    relation it reads, so a changed base relation moves every hash downstream of it. Functions are
@@ -441,6 +448,10 @@
                         plans)]
         {:relations relations
          :path-resolver (when-let [r (:path-resolver decl)] (resolve-fn! :vocabulary ":path-resolver" r))
+         :admission (when-let [{:keys [attr admits] :as a} (:admission decl)]
+                      (when-not (and (map? a) (keyword? attr) (qualified-symbol? admits))
+                        (refuse :shape :vocabulary ":admission is {:attr <attribute> :admits <qualified symbol>}"))
+                      {:attr attr :admits (resolve-fn! :vocabulary ":admits" admits)})
          :heights heights
          :hashes hashes
          :base (set (keys base))

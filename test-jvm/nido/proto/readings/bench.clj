@@ -1418,6 +1418,9 @@
       "measure" (let [r ((requiring-resolve 'nido.proto.readings.measure/run) (parse-args (rest args)))]
                   (shutdown-agents)
                   (System/exit (if (seq (:failures r)) 1 0)))
+      "l2b" (let [r ((requiring-resolve 'nido.proto.readings.l2b/run) (parse-args (rest args)))]
+              (shutdown-agents)
+              (System/exit (if (pos? (:unexplained r 0)) 1 0)))
       "l2a" (let [r ((requiring-resolve 'nido.proto.readings.l2a/run) (parse-args (rest args)))]
               (shutdown-agents)
               (System/exit (if (pos? (:unexplained r 0)) 1 0)))

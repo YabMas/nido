@@ -143,6 +143,10 @@
                  (subvec v start end)))
      :held?  (fn [rel k] (contains? @held [rel k]))
      :position (fn [rel k] (get @held [rel k]))
+     :of-key (fn [rels v upto]
+               (vec (for [{:keys [pos changes]} @txs :when (<= pos upto)
+                          c changes :when (and (contains? rels (:rel c)) (= v (first (:key c))))]
+                      (assoc c :pos pos))))
      :last   (fn [] (count @txs))
      :close  (fn [] nil)}))
 
@@ -218,6 +222,31 @@
                                              (recur (update acc (.getLong rs 1) (fnil conj []) c)))
                                            acc))))]
                        (mapv (fn [p] {:pos p :changes (get changes p [])}) positions))))))
+     :of-key (fn [rels v upto]
+               ;; a key's canonical form begins with its first value's: a key of `v` alone is that
+               ;; form, and every longer key starting with `v` begins with that form open and a comma:
+               ;; those and no others lie from there up to the same with a dash, the next character
+               (let [c (client/canonical [v])
+                     open (subs c 0 (dec (count c)))]
+                 (locking lock
+                   (with-open [st (.prepareStatement
+                                   conn (str "SELECT pos, rel, k, op, row FROM murmur_change"
+                                             " WHERE rel = ? AND (k = ? OR (k >= ? AND k < ?)) AND pos <= ? ORDER BY pos, idx"))]
+                     (vec (mapcat (fn [rel]
+                                    (.setString st 1 (rel-str rel))
+                                    (.setString st 2 c)
+                                    (.setString st 3 (str open ","))
+                                    (.setString st 4 (str open "-"))
+                                    (.setLong st 5 upto)
+                                    (with-open [^ResultSet rs (.executeQuery st)]
+                                      (loop [acc []]
+                                        (if (.next rs)
+                                          (let [op (keyword (.getString rs 4))]
+                                            (recur (conj acc (cond-> {:pos (.getLong rs 1) :op op :rel (keyword (.getString rs 2))
+                                                                      :key (read-edn (.getString rs 3))}
+                                                               (= op :assert) (assoc :row (read-edn (.getString rs 5)))))))
+                                          acc))))
+                                  (sort rels)))))))
      :held?  (fn [rel k]
                (locking lock
                  (with-open [st (.prepareStatement conn (str "SELECT 1 FROM murmur_change"
@@ -314,6 +343,15 @@
    none did: read off the log's one index, on a change's relation and key."
   [log rel key]
   ((get-in log [:storage :position]) rel key))
+
+(defn ^{:malli/schema [:=> [:cat :any [:set :keyword] :any :int] [:sequential :map]]}
+  of-key
+  "Every change to the relations `rels` whose key's first value is `v`, at positions up to `upto`,
+   in log order — each a change as appended (a SQLite log adds its :pos, in an order of its own
+   between relations; a caller applying them orders by position). What a reader that starts reading
+   one key late reads its history from."
+  [log rels v upto]
+  ((get-in log [:storage :of-key]) rels v upto))
 
 (defn ^{:malli/schema [:=> [:cat :any :int [:? :map]] [:sequential :map]]}
   read-from

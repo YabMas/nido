@@ -261,11 +261,13 @@
   (when-let [v (first (name-new! h vals))] (fault! v)))
 
 (defn- checking-slice [orig]
-  (fn [state rel by vals]
+  ;; the engine's slice takes [vocab state rel by vals] since L2b's admission; vals come last
+  (fn [& args]
     (when-let [h *host*]
-      (when-let [s (away-in @(:away h) vals)] (fault! s))
-      (note-named! h vals))
-    (orig state rel by vals)))
+      (let [vals (last args)]
+        (when-let [s (away-in @(:away h) vals)] (fault! s))
+        (note-named! h vals)))
+    (apply orig args)))
 
 (defn- checking-repair [orig]
   (fn [vocab state pos rel plan gkey ops]

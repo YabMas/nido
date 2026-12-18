@@ -146,7 +146,32 @@
                    (if (seq merged) (assoc out rel merged) (dissoc out rel))))
                a b)))
 
-(defn- slice [state rel by vals] (get-in state [:idx [rel by] vals] {}))
+;; ---------------------------------------------------------------------------------------------
+;; Admission
+
+(defn- admitted-key?
+  "Whether the engine derives the key `v` of its admission attribute: the declared predicate admits
+   it, or a read named it."
+  [vocab state v]
+  (let [{:keys [admits]} (:admission vocab)]
+    (or (nil? admits) (admits v) (contains? (:admitted state) v))))
+
+(defn- admit-check
+  "A read of a slice whose attributes `by` include the admission attribute, at a value no key
+   admitted yet, starts that key being read: it fails what is being computed with the rule :admit
+   naming it, and the engine admits it — recomputing its rows from the log — and computes again."
+  [vocab state by vals]
+  (when-let [attr (get-in vocab [:admission :attr])]
+    (let [i (.indexOf ^java.util.List by attr)]
+      (when-not (neg? i)
+        (let [v (nth vals i)]
+          (when-not (admitted-key? vocab state v)
+            (throw (ex-info (str "a read names " (pr-str v) ", not yet read")
+                            {:murmur/rule :admit :murmur/admit #{v}}))))))))
+
+(defn- slice [vocab state rel by vals]
+  (admit-check vocab state by vals)
+  (get-in state [:idx [rel by] vals] {}))
 
 (defn- specs-of [vocab rel] (filter #(= rel (first %)) (:index-specs vocab)))
 
@@ -195,7 +220,7 @@
 (defn- cold?
   "Whether `rel`'s tier reads the group `gkey` as cold: the tier relation holds a row in it."
   [vocab state {:keys [tier]} gkey]
-  (boolean (and tier (seq (slice state tier (get-in vocab [:plans tier :group]) gkey)))))
+  (boolean (and tier (seq (slice vocab state tier (get-in vocab [:plans tier :group]) gkey)))))
 
 (defn- group-reads
   "The slices the group `gkey` of `plan` reads now, as `{name {:slice [rel by vals] :rows rows}}`,
@@ -207,7 +232,7 @@
                  (if (and broadcast cold)
                    acc
                    (let [vals (mapv gm on)
-                         rows (slice state in by vals)]
+                         rows (slice vocab state in by vals)]
                      (when (and bounded (< bounded (count rows)))
                        (fail! :bound-exceeded rel
                               (str rel "'s slice " n " of " in " at " (pr-str vals) " holds "
@@ -338,7 +363,7 @@
   [vocab state rel {:keys [kind compute fold group tier] :as plan} gkey record]
   (let [rs (group-reads vocab state rel plan gkey)
         ex (exists? plan rs)
-        _ (when tier (record :murmur/tier (slice state tier (get-in vocab [:plans tier :group]) gkey)))]
+        _ (when tier (record :murmur/tier (slice vocab state tier (get-in vocab [:plans tier :group]) gkey)))]
     {:reads rs
      :exists? ex
      :group
@@ -440,12 +465,30 @@
                   state))]
     [(update-hot state rel plan gkey (and ex (not (cold? vocab state plan gkey)))) delta]))
 
+(defn- admitted-changes
+  "The changes of a transaction the engine holds, and the keys whose changes it dropped: under an
+   admission, a change to a relation keyed first by the admission attribute is held only for an
+   admitted key, and a base relation no derived relation reads is not held at all."
+  [vocab state changes]
+  (if-let [{:keys [attr]} (:admission vocab)]
+    (reduce (fn [[kept unread] {:keys [rel key] :as c}]
+              (cond
+                (not (seq (get-in vocab [:readers rel]))) [kept unread]
+                (and (= attr (first (get-in vocab [:relations rel :key])))
+                     (not (admitted-key? vocab state (first key))))
+                [kept (conj unread (first key))]
+                :else [(conj kept c) unread]))
+            [[] #{}] changes)
+    [changes #{}]))
+
 (defn- advance
   "The state after applying `changes` at position `pos`, with what the position emitted:
    `[state {:pos pos :deltas {rel delta} :repaired n}]`. Throws ex-info carrying :murmur/rule on
    a failure."
   [vocab policies state pos changes]
   (let [maintained (:maintained state)
+        [changes unread] (admitted-changes vocab state changes)
+        state (cond-> state (seq unread) (update :unread (fnil into #{}) unread))
         base-delta (zset/net vocab (:base state) changes)
         state (reduce-kv (fn [s rel d]
                            (-> (update-in s [:base rel] zset/apply-delta d)
@@ -589,15 +632,46 @@
         e {:log log :lock (Object.) :db db}]
     (assoc e :explain (explain-support e))))
 
+(defn- admitted-value
+  "The engine's database value `v` with the keys `ks` admitted: each key's rows recomputed from
+   the log `lg` up to the value's position — its history read by key (`log/of-key`) and applied as
+   one transaction at that position — so everything they reach is repaired as a batch would leave
+   it. A key that names further keys not yet read admits them in turn."
+  [lg {:keys [vocab policies state] :as v} ks]
+  (loop [state state ks (set ks)]
+    (let [attr (get-in vocab [:admission :attr])
+          rels (set (filter #(= attr (first (get-in vocab [:relations % :key]))) (:base vocab)))
+          pos (:pos state)
+          rows (reduce (fn [m {:keys [op rel key row]}]
+                         (if (= op :assert) (assoc m [rel key] row) (dissoc m [rel key])))
+                       {}
+                       (sort-by :pos (mapcat #(when (contains? (:unread state) %) (log/of-key lg rels % pos)) ks)))
+          changes (vec (for [[[rel key] row] rows] {:op :assert :rel rel :key key :row row}))
+          state (-> state
+                    (update :admitted (fnil into #{}) ks)
+                    (update :unread #(apply disj (or % #{}) ks)))
+          r (try [:ok (advance vocab policies state pos changes)]
+                 (catch clojure.lang.ExceptionInfo e
+                   (if-let [more (:murmur/admit (ex-data e))] [:admit more] (throw e))))]
+      (if (= :admit (first r))
+        (recur state (second r))
+        (assoc v :state (first (second r)))))))
+
 (defn- apply-one
   "Apply the transaction `tx` to the engine's database value, answering the new value and what the
-   position emitted, or the Failure."
-  [{:keys [vocab policies state] :as v} {:keys [pos changes]}]
-  (try
-    (let [[s out] (advance vocab policies state pos changes)]
-      [(assoc v :state s) out])
-    (catch clojure.lang.ExceptionInfo e
-      (if-let [f (failure-of e pos :step)] [nil f] (throw e)))))
+   position emitted, or the Failure. A read during it naming a key not yet read admits that key
+   (`admitted-value`, from the log `lg`) and applies the transaction again."
+  [lg {:keys [vocab policies state] :as v} {:keys [pos changes] :as tx}]
+  (let [r (try
+            (let [[s out] (advance vocab policies state pos changes)]
+              [(assoc v :state s) out])
+            (catch clojure.lang.ExceptionInfo e
+              (cond
+                (:murmur/admit (ex-data e)) [::admit (:murmur/admit (ex-data e))]
+                :else (if-let [f (failure-of e pos :step)] [nil f] (throw e)))))]
+    (if (= ::admit (first r))
+      (recur lg (admitted-value lg v (second r)) tx)
+      r)))
 
 (defn ^{:malli/schema [:=> [:cat :any] StepResult]}
   step!
@@ -612,7 +686,7 @@
         (if (empty? txs)
           {:ok applied}
           (let [r (reduce (fn [applied tx]
-                            (let [[v out] (apply-one @(:db engine) tx)]
+                            (let [[v out] (apply-one (:log engine) @(:db engine) tx)]
                               (if v
                                 (do (reset! (:db engine) v) (conj applied out))
                                 (reduced {:failed out :applied applied}))))
@@ -629,7 +703,7 @@
     (let [txs (log/read-from (:log engine) (get-in @(:db engine) [:state :pos]))]
       (if (empty? txs)
         {:ok []}
-        (let [[v out] (apply-one @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs))})]
+        (let [[v out] (apply-one (:log engine) @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs))})]
           (if v
             (do (reset! (:db engine) v) {:ok [out]})
             {:failed out :applied []}))))))
@@ -681,7 +755,7 @@
         (let [v {:vocab (or vocab (:vocab cur)) :policies (or policies (:policies cur)) :state state}
               _ (check-policies! (:vocab v) (:policies v))
               r (reduce (fn [v tx]
-                          (let [[v' out] (apply-one v tx)]
+                          (let [[v' out] (apply-one (:log engine) v tx)]
                             (if v' v' (reduced {:failed out}))))
                         v (log/read-from (:log engine) (:pos state) {:limit (max 0 (- target (:pos state)))}))]
           (if (:failed r)
@@ -744,6 +818,20 @@
     (when (and (= :fold (get-in vocab [:plans rel :kind])) (contains? (:maintained state) rel))
       (get-in state [:rels rel (log/admitted gkey) :acc]))))
 
+(defn ^{:malli/schema [:=> [:cat :any [:sequential :any]] :nil]}
+  admit!
+  "Start reading the keys `ks` of the vocabulary's admission attribute — a reading that newly reads
+   them, or a read naming them: each not admitted yet is recomputed from the log
+   (`admitted-value`). A vocabulary declaring no admission reads every key already. A halted engine
+   derives nothing: it notes the keys in its store, and reads them once restarted."
+  [engine ks]
+  (locking (:lock engine)
+    (let [v @(:db engine)
+          new (remove #(admitted-key? (:vocab v) (:state v) %) ks)]
+      (when (seq new)
+        (reset! (:db engine) (admitted-value (:log engine) v new)))))
+  nil)
+
 (defn ^{:malli/schema [:=> [:cat :any :keyword [:? :map]] ReadResult]}
   read-rel
   "The rows of `rel` at the engine's position, row key to row, those whose attributes equal
@@ -751,7 +839,11 @@
    empty — and kept; a :none relation is computed and never kept; a computation that fails answers
    the failure and keeps nothing."
   ([engine rel] (read-rel engine rel {}))
-  ([engine rel where] (read-value engine (value engine) rel where)))
+  ([engine rel where]
+   (when-let [attr (get-in (value engine) [:vocab :admission :attr])]
+     (when (contains? where attr)
+       (admit! engine [(get where attr)])))
+   (read-value engine (value engine) rel where)))
 
 (defn ^{:malli/schema [:=> [:cat :any :map :keyword :map] ReadResult]}
   read-value

@@ -273,6 +273,7 @@
     "measure" (run-bench! "measure" (rest args))
     "holds" (run-bench! "holds" (rest args))
     "l2a" (run-bench! "l2a" (rest args))
+    "l2b" (run-bench! "l2b" (rest args))
     "props" (run-bench! "props" (rest args))
     "guard" (run-guard! (rest args))
     (do (println "usage: bb nido:bench:readings copy :clutch mothership")
