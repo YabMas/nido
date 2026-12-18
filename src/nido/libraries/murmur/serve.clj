@@ -11,13 +11,18 @@
      position, or a :progress marker when nothing in it changed;
    - every `:digest-every` steps, right after that step's message, the :digest of its slice at
      that step's position, computed by the client's own canonical serialization, so a client whose
-     view disagrees resyncs;
+     view disagrees resyncs — computed once per relation, slice, position and definition within a
+     publish, and shared by every subscriber it is due to;
    - and, should its queue fill or its relation be redefined or stop being maintained, a :cut-off
      naming the position to resume from, after which it is dropped. A full queue never blocks a
      step.
 
-   Snapshot builds run at most `:max-builds` at a time, and identical ones — same relation, slice,
-   position and definition hash — are built once and shared. Subscribing to a relation the engine does not keep at
+   A key the engine starts reading outside a step changes a relation at a position already served:
+   a live subscriber whose slice it changed is sent a fresh :snapshot at that position, and a view at
+   that position is never resumed from the deltas after it.
+
+   Every snapshot build, whoever it is for, runs at most `:max-builds` at a time, and identical ones — same relation, slice,
+   position and definition hash — are built once and shared; none runs under the engine's lock. Subscribing to a relation the engine does not keep at
    every step first has it kept (its policy made :eager).
 
    The transport is the caller's: the server steps the engine with `publish!`, and each subscriber
@@ -31,7 +36,14 @@
 
 (def ^:private defaults {:retain 1024 :digest-every 16 :queue 256 :max-builds 4})
 
-(declare ^:private sync-since!)
+(declare ^:private sync-since! ^:private slice-delta)
+
+(def ^:private ^:dynamic *shared*
+  "Within one publish: what one subscriber computed that another of the same relation, slice and
+   definition, at the same position, would compute again — the slice's rows and its digests — keyed
+   [what rel where pos hash]. A digest is a pure function of those, so it is computed once and
+   shared, as identical snapshot builds are."
+  nil)
 
 (defn ^{:malli/schema [:=> [:cat :any [:? :map]] :map]}
   server
@@ -48,28 +60,45 @@
      (locking (:lock eng) (sync-since! s (engine/value eng)))
      s)))
 
+(defn- cut-off!
+  "Tell `sub` the position to resume from, and drop it."
+  [server {:keys [^ArrayBlockingQueue queue id last-pos]}]
+  (.offer queue {:type :cut-off :resume-from @last-pos})
+  (swap! (:subs server) dissoc id))
+
 (defn- sync-since!
-  "Bring up to date, from the engine value `v`, each maintained relation's span: `{:from p :hash h}`,
+  "Bring up to date, from the engine value `v`, each maintained relation's span: `{:from p :hash h
+   :admissions n}`,
    the definition hash `h` its retained deltas were emitted under and the position `p` they start
    at — the position at which it was last made maintained or redefined; positions before it hold
    none of its deltas, or another definition's. The span is the one key every judgement of a view
    reads: a resume or a snapshot is carried forward only within it, and a live subscriber whose
    relation's span changed — redefined, at whatever position, or no longer maintained — is cut
-   off with the position to resume from, which then answers it a fresh snapshot. Run under the
-   engine's lock, before stepping, so no step falls between."
+   off with the position to resume from, which then answers it a fresh snapshot. A span also starts
+   again when the engine admitted keys into the relation outside a step, `n` counting how often:
+   there a live subscriber whose slice those changed is owed its snapshot anew, not cut off: answers
+   those, for the caller to send `v`'s rows (`send-snapshots!`) once it has let the engine's lock go
+   and before any later step reaches them. Run under the engine's lock, before stepping, so no step
+   falls between."
   [server v]
   (let [{:keys [vocab state]} v
         pos (:pos state)
         span @(:since server)
         span' (into {} (map (fn [rel]
-                              (let [h (get-in vocab [:hashes rel])]
-                                [rel (if (= h (:hash (get span rel))) (get span rel) {:from pos :hash h})])))
+                              (let [now {:hash (get-in vocab [:hashes rel]) :admissions (get-in state [:admission-n rel] 0)}]
+                                [rel (if (= now (dissoc (get span rel) :from)) (get span rel) (assoc now :from pos))])))
                     (:maintained state))]
     (reset! (:since server) span')
-    (doseq [{:keys [id rel ^ArrayBlockingQueue queue last-pos]} (vals @(:subs server))
-            :when (not (and (contains? span' rel) (= (get span rel) (get span' rel))))]
-      (.offer queue {:type :cut-off :resume-from @last-pos})
-      (swap! (:subs server) dissoc id))))
+    (reduce (fn [owed {:keys [rel where] :as sub}]
+              (let [was (get span rel) is (get span' rel)]
+                (cond
+                  (= was is) owed
+                  (and was is (= (:hash was) (:hash is)))
+                  (let [deltas (get-in state [:admission-rows rel])]
+                    (cond-> owed
+                      (or (empty? deltas) (some #(seq (slice-delta where %)) deltas)) (conj sub)))
+                  :else (do (cut-off! server sub) owed))))
+            [] (vals @(:subs server)))))
 
 (defn- matches? [where row] (every? (fn [[a v]] (= v (get row a))) where))
 
@@ -101,30 +130,34 @@
 (defn- offer!
   "Queue `msg` for `sub`, or — when its queue has no room left but the one slot kept for it — cut
    it off with the position to resume from. Answers false once the subscriber is cut off."
-  [server {:keys [^ArrayBlockingQueue queue id last-pos]} msg]
+  [server {:keys [^ArrayBlockingQueue queue last-pos] :as sub} msg]
   (if (< 1 (.remainingCapacity queue))
     (do (.offer queue msg)
         (when-let [p (:pos msg)] (reset! last-pos p))
         true)
-    (do (.offer queue {:type :cut-off :resume-from @last-pos})
-        (swap! (:subs server) dissoc id)
-        false)))
+    (do (cut-off! server sub) false)))
 
 (defn- send-step! [server {:keys [rel where] :as sub} {:keys [pos deltas]}]
   (let [d (slice-delta where (get deltas rel {}))]
     (offer! server sub (if (seq d) {:type :delta :pos pos :delta d} {:type :progress :pos pos}))))
 
+(defn- shared [k f]
+  (if-let [a *shared*]
+    (if-let [e (find @a k)] (val e) (let [v (f)] (swap! a assoc k v) v))
+    (f)))
+
 (defn- rows-at
   "The rows of `rel` in the slice `where` at the engine value `v`'s position."
   [server v rel where]
-  (let [r (engine/read-value (:engine server) v rel where)]
-    (if (:failed r) (throw (ex-info (:why (:failed r)) {:failure (:failed r)})) (:ok r))))
+  (shared [:rows rel where (get-in v [:state :pos]) (get-in v [:vocab :hashes rel])]
+          #(let [r (engine/read-value (:engine server) v rel where)]
+             (if (:failed r) (throw (ex-info (:why (:failed r)) {:failure (:failed r)})) (:ok r)))))
 
 (defn- publish-to!
   "Send `sub` every step of `applied`, and after each step that completes `:digest-every` of its
    steps the digest of its slice at that step's position — the rows at the last step, `rows`,
    taken back step by step to it."
-  [server {:keys [rel where steps] :as sub} applied rows digest-every]
+  [server {:keys [rel where steps] :as sub} applied rows digest-every hash]
   (let [n0 @steps
         n (count applied)
         due (set (filter #(zero? (mod (+ n0 (inc %)) digest-every)) (range n)))
@@ -141,7 +174,9 @@
         (let [step (nth applied i)]
           (when (and (send-step! server sub step)
                      (or (not (due i))
-                         (offer! server sub {:type :digest :pos (:pos step) :digest (client/digest (get views i))})))
+                         (offer! server sub {:type :digest :pos (:pos step)
+                                             :digest (shared [:digest rel where (:pos step) hash]
+                                                             #(client/digest (get views i)))})))
             (recur (inc i))))))))
 
 (defn- deliver!
@@ -152,7 +187,49 @@
   (let [digest-every (get-in server [:opts :digest-every])]
     (publish-to! server sub applied
                  (when (<= digest-every (+ @steps (count applied))) (rows-at server v rel where))
-                 digest-every)))
+                 digest-every (get-in v [:vocab :hashes rel]))))
+
+(defn- snapshot-of
+  "The rows of `rel` in the slice `where` at the engine value `v`, with its position, the definition
+   hash of `rel` they were computed under and how often keys were admitted into it outside a step;
+   built once for every identical request in flight — the same relation, slice, position and
+   definition — and never more than `:max-builds` at a time. Waits for a build that may need the
+   engine's lock, so is never called under it. A build in flight that came before keys were
+   admitted at the same position is shared too: its :admissions say so."
+  [server v rel where]
+  (let [pos (get-in v [:state :pos])
+        hash (get-in v [:vocab :hashes rel])
+        k [rel where pos hash]
+        build (delay (let [^Semaphore s (:builds server)]
+                       (.acquire s)
+                       (try {:pos pos :hash hash :admissions (get-in v [:state :admission-n rel] 0)
+                             :rows (rows-at server v rel where)}
+                            (finally (.release s)))))
+        d (get (swap! (:inflight server) #(if (contains? % k) % (assoc % k build))) k)]
+    (try @d (finally (swap! (:inflight server) #(if (identical? (get % k) d) (dissoc % k) %))))))
+
+(defn- snapshot-at
+  "`snapshot-of` at the engine's value now."
+  [server rel where]
+  (snapshot-of server (engine/value (:engine server)) rel where))
+
+(defn- send-snapshots!
+  "Send each of `subs` the snapshot of its slice at the engine value `v`, the keys admitted by then
+   in it, one build (`snapshot-of`) for each slice. Run under the server's lock and not the engine's.
+   Where the rows cannot be read — the engine halted meanwhile — the subscribers are cut off."
+  [server v subs]
+  (doseq [[[rel where] subs] (group-by (juxt :rel :where) subs)
+          :let [admissions (get-in v [:state :admission-n rel] 0)
+                built (try (loop []
+                             (let [built (snapshot-of server v rel where)]
+                               ;; one begun before the admission lacks its rows: built again
+                               (if (< (:admissions built) admissions) (recur) built)))
+                           (catch clojure.lang.ExceptionInfo e
+                             (when-not (:failure (ex-data e)) (throw e))))]
+          sub subs]
+    (if built
+      (offer! server sub {:type :snapshot :pos (:pos built) :rows (:rows built)})
+      (cut-off! server sub))))
 
 (defn ^{:malli/schema [:=> [:cat :map] :map]}
   publish!
@@ -161,34 +238,23 @@
   [server]
   (locking (:lock server)
     (let [eng (:engine server)
-          [r v] (locking (:lock eng)
-                  (sync-since! server (engine/value eng))
-                  (let [r (engine/step! eng)] [r (engine/value eng)]))
+          [before owed r v] (locking (:lock eng)
+                              (let [before (engine/value eng)
+                                    owed (sync-since! server before)
+                                    r (engine/step! eng)]
+                                [before owed r (engine/value eng)]))
           applied (vec (or (:ok r) (:applied r)))
           {:keys [retain]} (:opts server)]
       (when (seq applied)
         ;; A queue, so a step costs the deltas it adds and drops, never a walk of what is retained.
-        (swap! (:history server) #(loop [q (into % applied)] (if (< retain (count q)) (recur (pop q)) q)))
-        (doseq [sub (vals @(:subs server))]
-          (deliver! server sub applied v)))
+        (swap! (:history server) #(loop [q (into % applied)] (if (< retain (count q)) (recur (pop q)) q))))
+      (send-snapshots! server before owed)
+      (when (seq applied)
+        ;; every subscriber of one slice is sent one digest, computed once
+        (binding [*shared* (atom {})]
+          (doseq [sub (vals @(:subs server))]
+            (deliver! server sub applied v))))
       r)))
-
-(defn- snapshot-at
-  "The rows of `rel` in the slice `where` at the engine's position now, with that position and the
-   definition hash of `rel` they were computed under, all taken from one engine value; built once
-   for every identical request in flight — the same relation, slice, position and definition, the
-   whole of what the rows are a function of — and never more than `:max-builds` at a time."
-  [server rel where]
-  (let [v (engine/value (:engine server))
-        pos (get-in v [:state :pos])
-        hash (get-in v [:vocab :hashes rel])
-        k [rel where pos hash]
-        build (delay (let [^Semaphore s (:builds server)]
-                       (.acquire s)
-                       (try {:pos pos :hash hash :rows (rows-at server v rel where)}
-                            (finally (.release s)))))
-        d (get (swap! (:inflight server) #(if (contains? % k) % (assoc % k build))) k)]
-    (try @d (finally (swap! (:inflight server) #(if (identical? (get % k) d) (dissoc % k) %))))))
 
 (defn- admit-keys!
   "Have the engine make the keys `ks` resident, for the relation `rel`, at the position `pos`. Throws
@@ -255,25 +321,32 @@
         ;; definition the view was computed by, for every step after `p` — within `rel`'s span
         ;; (`sync-since!`). A view after the span's start was computed under the span's
         ;; definition; a view at its start only when its definition hash `h` is known and is the
-        ;; span's — a client's position alone does not say, so it is resumed only from after it.
-        retained-after? (fn [v p h]
+        ;; span's, and so is the count of keys admitted into it — a client's position alone says
+        ;; neither, so it is resumed only from after it.
+        retained-after? (fn [v p built]
                           (let [hist @(:history server)
                                 now (get-in v [:state :pos])
-                                {since :from span-hash :hash :as span} (get @(:since server) rel)]
+                                {since :from :as span} (get @(:since server) rel)]
                             (and span (<= p now)
-                                 (if h
-                                   (and (= h span-hash) (<= since p))
-                                   (< since p))
+                                 (or (< since p)
+                                     (and (= since p) (some? built)
+                                          (= (:admissions built) (:admissions span))))
+                                 (or (nil? built) (= (:hash built) (:hash span)))
                                  (or (= p now) (and (seq hist) (<= (:pos (first hist)) (inc p)))))))
         catch-up! (fn [v p] (deliver! server sub (filterv #(< p (:pos %)) @(:history server)) v))
-        under-locks (fn [f] (locking (:lock server)
+        under-locks (fn [f]
+                      (locking (:lock server)
+                        (let [[v owed r thrown]
                               (locking (:lock eng)
-                                (let [v (engine/value eng)]
-                                  (sync-since! server v)
-                                  (try (f v)
+                                (let [v (engine/value eng)
+                                      owed (sync-since! server v)]
+                                  (try [v owed (f v) nil]
                                        (catch Throwable t
                                          (swap! (:subs server) dissoc id)
-                                         (throw t)))))))]
+                                         [v owed nil t]))))]
+                          ;; what others are owed, before the server's lock lets a step reach them
+                          (send-snapshots! server v owed)
+                          (if thrown (throw thrown) r))))]
     (or (when (int? from)
           ;; A resume reads its slice as a snapshot does: the key the slice names is made resident
           ;; first. One not read before moves the relation's span to the position now, so a view
@@ -289,15 +362,15 @@
                (catch-up! v from)
                sub))))
         ;; Every snapshot is built by `snapshot-at` — admitted under :max-builds and shared with
-        ;; identical builds in flight — and never under the server's or the engine's lock. One
+        ;; identical builds in flight — and never under the engine's lock. One
         ;; that cannot be carried forward to the engine's position now (its relation redefined or
         ;; no longer maintained since, its history gone) is built again, the locks released first.
         (loop []
           (keep-maintained! server rel)
-          (let [{:keys [pos hash rows]} (snapshot-at server rel where)
+          (let [{:keys [pos rows] :as built} (snapshot-at server rel where)
                 r (under-locks
                    (fn [v]
-                     (if (retained-after? v pos hash)
+                     (if (retained-after? v pos built)
                        (do (swap! (:subs server) assoc id sub)
                            (when (offer! server sub {:type :snapshot :pos pos :rows rows})
                              (catch-up! v pos))

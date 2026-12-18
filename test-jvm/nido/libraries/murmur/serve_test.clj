@@ -264,3 +264,21 @@
 (comment
   ;; Regenerate the fixture after a change to what the engine serves:
   (spit "test/nido/libraries/murmur/client_fixture.edn" (pr-str (fixture-now))))
+
+(deftest a-digest-due-to-many-subscribers-of-one-slice-is-computed-once
+  (let [w (world {} {:digest-every 2})
+        _ (apply tx! w (first script))
+        subs (vec (repeatedly 5 #(serve/subscribe! (:server w) :standing {})))
+        other (serve/subscribe! (:server w) :standing {:where {:s "a"}})
+        calls (atom 0)
+        orig client/digest]
+    (with-redefs [client/digest (fn [rows] (swap! calls inc) (orig rows))]
+      (apply tx! w (nth script 1))
+      (apply tx! w (nth script 2)))
+    (testing "one digest for the five subscribers of the whole relation, one for the slice of a"
+      (is (= 2 @calls)))
+    (testing "and every subscriber is sent it, and agrees with it"
+      (doseq [s (conj subs other)]
+        (let [msgs (drain s)]
+          (is (some #(= :digest (:type %)) msgs))
+          (is (map? (apply-all {:pos 0 :rows {}} msgs))))))))

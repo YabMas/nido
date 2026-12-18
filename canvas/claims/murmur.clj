@@ -89,7 +89,7 @@
   {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/read-rel] :kind "guarantee" :source "judged"})
 
 (Claim subscription-contract
-  "A subscription answers a snapshot at a position, then the deltas of each step that changed its slice stamped with that step's position, and progress markers between; it resumes from any position within retained history and otherwise sends a fresh snapshot, and every N steps it sends the digest of the subscribed set. Snapshot builds are bounded, and identical snapshot builds — same relation, slice, position and definition hash — are coalesced into one; live subscriptions are served each apart; a subscriber whose bounded queue fills is cut off with the position to resume from."
+  "A subscription answers a snapshot at a position, then the deltas of each step that changed its slice stamped with that step's position, and progress markers between; it resumes from any position within retained history and otherwise sends a fresh snapshot, and every N steps it sends the digest of the subscribed set, computed once per relation, slice, position and definition within a publish and shared by every subscriber it is due to. Snapshot builds are bounded, and identical snapshot builds — same relation, slice, position and definition hash — are coalesced into one; live subscriptions are served each apart; a subscriber whose bounded queue fills is cut off with the position to resume from."
   {:evidence "round" :owner lib/murmur-serve :reads [lib/subscribe! lib/publish!] :kind "guarantee" :source "judged"})
 
 (Claim subscription-contract-client-resyncs

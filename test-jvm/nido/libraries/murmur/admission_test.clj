@@ -231,6 +231,53 @@
           (is (= (now {}) (view-of (now {}) all)))
           (is (= (now {:s "w2"}) (view-of (assoc o0 :pos 2) one))))))))
 
+(deftest a-snapshot-an-admission-owes-is-built-under-the-bound-and-once
+  (let [lg (log/in-memory admitting)
+        e (engine/engine {:log lg :vocab admitting})
+        srv (serve/server e {:max-builds 1})
+        tx! (fn [& cs] (log/append! lg (vec cs)) (assert (:ok (serve/publish! srv))))
+        builds ^java.util.concurrent.Semaphore (:builds srv)
+        reads (atom [])
+        read engine/read-value]
+    (tx! (ev "x2" 1 6) (ev "w2" 2 1))
+    (let [subs (vec (repeatedly 2 #(serve/subscribe! srv :st {})))
+          v0 (mapv #(view-of {:pos 0 :rows {}} %) subs)]
+      (engine/read-rel e :st {:s "x2"})
+      (let [at-1 (:ok (engine/read-rel e :st {}))]
+        (with-redefs [engine/read-value (fn [& args]
+                                          (swap! reads conj (.availablePermits builds))
+                                          (apply read args))]
+          (.acquire builds)
+          (log/append! lg [(ev "w2" 3 1)])
+          (let [published (future (serve/publish! srv))]
+            (is (= ::waiting (deref published 300 ::waiting)) "it waits for the one build slot")
+            (is (empty? @reads) "and reads nothing meanwhile")
+            (is (= 2 (get-in (engine/value e) [:state :pos])) "the step it took is not held up")
+            (.release builds)
+            (is (:ok (deref published 10000 nil)))))
+        (is (= [0] @reads) "one build for the two, holding the slot")
+        (doseq [[view sub] (map vector v0 subs)
+                :let [snap (serve/take! sub 0)]]
+          (is (= {:type :snapshot :pos 1 :rows at-1} snap))
+          (is (= {:pos 2 :rows (:ok (engine/read-rel e :st {}))}
+                 (view-of (:ok (client/apply-message view snap)) sub))))))))
+
+(defn count-ns [{:keys [id]} {:keys [a]}] [{:id id :n (count a)}])
+
+(deftest a-key-s-history-holds-every-key-it-begins-whatever-follows
+  (let [decl {:base {:a {:key [:id :k] :attrs {:id :string :k :any}}}
+              :derived {:c {:group [:id] :key [:id] :fn `count-ns :reads {:a {:rel :a :bounded 10}}}}}
+        v (:ok (vocab/vocabulary (assoc decl :admission {:attr :id :admits `admits?})))
+        ks [(symbol "\ud83d\ude00") (symbol "\uffff") 1 "\ud83d\ude00" 'z [] nil]]
+    (doseq [lg [(log/in-memory v) (log/open (str (tmp) "/log.db") v)]
+            :let [e (engine/engine {:log lg :vocab v})]]
+      (is (:ok (log/append! lg (into [{:op :assert :rel :a :key ["xy" 1] :row {}}]
+                                     (for [k ks] {:op :assert :rel :a :key ["x" k] :row {}})))))
+      (engine/step! e)
+      (is (= {["x"] {:id "x" :n (count ks)}} (:ok (engine/read-rel e :c {:id "x"}))))
+      (is (= (set (for [k ks] ["x" k])) (set (keys (:ok (engine/read-rel e :a {}))))))
+      (log/close! lg))))
+
 (deftest a-resume-of-a-slice-naming-an-unread-key-reads-it
   (doseq [from [1 2]]
     (testing (str "from " from)
