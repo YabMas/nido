@@ -9,7 +9,9 @@
    - :select  groups by its input's key, so a group is one input row; it is kept only while the
      predicate holds of that row — a refused row holds no group (`:drop-empty`);
    - :union   groups by the output key, reading each input's rows at that key — two inputs
-     holding one key is a failure, never a choice between them;
+     holding one key is a failure, never a choice between them. A union of base relations alone is
+     PASS-THROUGH (`:pass-through`, marked by the vocabulary): it holds no group, its rows are its
+     inputs', and the engine passes their deltas on as its own;
    - :join    groups by the join attributes of its left side, reading both sides' rows at those
      values. The per-key indexes a join needs are the slices themselves: the engine keeps every
      relation's rows indexed by the attributes some reader slices it by;
@@ -53,6 +55,7 @@
                 (when (< 1 (count rows))
                   (fail! :duplicate-key (str "two inputs of the union " rel " hold a row at one key")))
                 rows))
+   :inputs rels
    :rel rel})
 
 (defn- join-reads

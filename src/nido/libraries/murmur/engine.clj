@@ -106,11 +106,45 @@
 ;; Rows, slices and indexes
 
 (defn- rows-of
-  "Every row of `rel` the state holds, row key to row."
+  "Every row of `rel` the state holds, row key to row — a pass-through union's being its inputs'."
   [vocab state rel]
-  (if (contains? (:base vocab) rel)
-    (get-in state [:base rel] {})
-    (reduce (fn [acc g] (into acc (:out g))) {} (vals (get-in state [:rels rel])))))
+  (cond
+    (contains? (:base vocab) rel) (get-in state [:base rel] {})
+    (get-in vocab [:plans rel :pass-through])
+    (reduce (fn [acc in] (into acc (get-in state [:base in] {}))) {} (get-in vocab [:plans rel :pass-through]))
+    :else (reduce (fn [acc g] (into acc (:out g))) {} (vals (get-in state [:rels rel])))))
+
+(defn- pass-through-delta
+  "The delta a pass-through union `rel` emits: its inputs' deltas merged, a key that left one input
+   for another compared by the row it held before and the row it holds after. Two inputs holding one
+   key once the step is applied fail it, as a union's group would."
+  [state rel inputs pending]
+  (reduce (fn [delta k]
+            (let [[holder & others] (filter #(contains? (get-in state [:base %]) k) inputs)
+                  before (some (fn [in]
+                                 (let [{:keys [op before change]} (get-in pending [in k])]
+                                   (case op :removed before :changed (first change) nil)))
+                               inputs)]
+              (when others
+                (fail! :duplicate-key rel (str "two inputs of the union " rel " hold a row at one key")))
+              (into delta (zset/diff (if before {k before} {})
+                                     (if holder {k (get-in state [:base holder k])} {})))))
+          {} (into #{} (mapcat #(keys (get pending %))) inputs)))
+
+(defn- composed
+  "The per-relation deltas `a` then `b` as one: each key's row before `a` against its row after `b`."
+  [a b]
+  (let [ends (fn [{:keys [op before after change]}]
+               (case op :added [nil after] :removed [before nil] :changed change))]
+    (reduce-kv (fn [out rel delta]
+                 (let [merged (reduce-kv (fn [m k entry]
+                                           (let [[before after] (ends entry)
+                                                 before (if-let [p (get m k)] (first (ends p)) before)]
+                                             (into (dissoc m k) (zset/diff (if before {k before} {})
+                                                                           (if after {k after} {})))))
+                                         (get out rel {}) delta)]
+                   (if (seq merged) (assoc out rel merged) (dissoc out rel))))
+               a b)))
 
 (defn- slice [state rel by vals] (get-in state [:idx [rel by] vals] {}))
 
@@ -422,8 +456,16 @@
         (if-not (contains? maintained (first rels))
           (recur (rest rels) state pending out repaired)
           (let [rel (first rels)
-                plan (get-in vocab [:plans rel])
-                touched (touched-groups vocab state rel plan pending)
+                plan (get-in vocab [:plans rel])]
+            (if-let [inputs (:pass-through plan)]
+              ;; no group: the inputs' deltas are the union's, indexed for its readers
+              (let [delta (pass-through-delta state rel inputs pending)
+                    state (if (seq delta) (index-delta vocab state rel delta pos) state)]
+                (recur (rest rels) state
+                       (cond-> pending (seq delta) (assoc rel delta))
+                       (cond-> out (seq delta) (assoc rel delta))
+                       repaired))
+            (let [touched (touched-groups vocab state rel plan pending)
                 [state delta] (reduce-kv (fn [[state delta] gkey ops]
                                            (let [[s d] (repair vocab state pos rel plan gkey ops)]
                                              [s (merge delta d)]))
@@ -432,7 +474,7 @@
             (recur (rest rels) state
                    (cond-> pending (seq delta) (assoc rel delta))
                    (cond-> out (seq delta) (assoc rel delta))
-                   (+ repaired (count touched)))))
+                   (+ repaired (count touched)))))))
         [state {:pos pos :deltas out :repaired repaired}]))))
 
 ;; ---------------------------------------------------------------------------------------------
@@ -457,8 +499,13 @@
       (update :hot #(into {} (remove (fn [[[r] _]] (= r rel))) %))))
 
 (defn- fill-rel
-  "The state with every group of `rel` computed whole at the state's position."
+  "The state with every group of `rel` computed whole at the state's position — a pass-through
+   union's none, only its index."
   [vocab state rel]
+  (if-let [inputs (get-in vocab [:plans rel :pass-through])]
+    (do (when (< (count (rows-of vocab state rel)) (reduce + (map #(count (get-in state [:base %])) (distinct inputs))))
+          (fail! :duplicate-key rel (str "two inputs of the union " rel " hold a row at one key")))
+        (ensure-indexes vocab (drop-rel state rel)))
   (let [plan (get-in vocab [:plans rel])
         pos (:pos state)
         state (drop-rel state rel)
@@ -471,7 +518,7 @@
                                 (update-hot rel plan gkey (not (cold? vocab state plan gkey))))
                             state)))
                       state (group-keys state plan))]
-    (ensure-indexes vocab state)))
+    (ensure-indexes vocab state))))
 
 (defn- rows-held
   "The sorted rows a maintained :needs-rows fold group `gkey` of `rel` holds: its keyed read's
@@ -489,7 +536,8 @@
    positions at which slices moved are kept, so a kept lazy group's staleness still reads true."
   [vocab state]
   (let [state (merge empty-state (dissoc state :hot :idx))
-        state (update state :rels #(select-keys % (keys (:plans vocab))))
+        state (update state :rels #(select-keys % (remove (fn [r] (get-in vocab [:plans r :pass-through]))
+                                                         (keys (:plans vocab)))))
         state (update state :rels (fn [rels] (update-vals rels (fn [groups] (update-vals groups #(dissoc % :ms))))))
         state (ensure-indexes vocab state)
         state (reduce (fn [s rel]
@@ -723,7 +771,7 @@
        (contains? (:base vocab) rel) {:ok (where-rows (get-in state [:base rel] {}) where)}
        (nil? plan) {:failed {:pos pos :rel rel :rule :unknown-relation :why (str "no relation " rel " is declared")}}
        (contains? (:maintained state) rel)
-       {:ok (where-rows (if-let [gkey (covered-gkey (:group plan) where)]
+       {:ok (where-rows (if-let [gkey (and (not (:pass-through plan)) (covered-gkey (:group plan) where))]
                           (get-in state [:rels rel gkey :out] {})
                           (rows-of vocab state rel))
                         where)}

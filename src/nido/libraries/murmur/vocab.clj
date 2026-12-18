@@ -428,7 +428,17 @@
                                                {:derived (dissoc (get derived rel) :paths)
                                                 :reads (into {} (map (fn [d] [d (get hs d)]))
                                                              (deps-of (get plans rel)))})))))
-                           {} (concat (sort-by str (keys base)) order))]
+                           {} (concat (sort-by str (keys base)) order))
+            ;; a union of base relations keyed as it is, attribute for attribute in order, is
+            ;; pass-through: it holds no group, so it reads no slice of its inputs by key — the engine
+            ;; indexes it from the deltas it passes on, comparing its inputs' keys as they are
+            plans (into {} (map (fn [[rel p]]
+                                  [rel (if (and (:operator p) (:inputs p)
+                                                (every? #(and (contains? base %) (= (:key p) (get-in relations [% :key])))
+                                                        (:inputs p)))
+                                         (assoc p :pass-through (vec (:inputs p)))
+                                         p)]))
+                        plans)]
         {:relations relations
          :path-resolver (when-let [r (:path-resolver decl)] (resolve-fn! :vocabulary ":path-resolver" r))
          :heights heights
@@ -436,7 +446,8 @@
          :base (set (keys base))
          :order (vec order)
          :plans plans
-         :index-specs (into (set (for [[_ p] plans [_ {:keys [rel by]}] (:reads p)] [rel by]))
+         :index-specs (into (set (for [[_ p] plans :when (not (:pass-through p))
+                                       [_ {:keys [rel by]}] (:reads p)] [rel by]))
                             (for [[_ {:keys [tier]}] plans :when tier] [tier (get-in plans [tier :group])]))
          :readers (reduce (fn [m [rel p]]
                             (reduce #(update %1 %2 (fnil conj #{}) rel) m (deps-of p)))

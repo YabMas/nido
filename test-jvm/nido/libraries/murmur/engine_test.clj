@@ -385,3 +385,52 @@
       (tx! w {:op :retract :rel :unit :key ["a"]})
       (is (= #{["b"]} (groups :closed)))
       (is (= #{["b"] ["c"]} (set (keys (rows w :units))))))))
+
+(deftest a-union-of-base-relations-passes-through-holding-no-group
+  (let [w (fresh)
+        entry (fn [s n] {:op :assert :rel :entry :key [s n] :row {:kind :note}})
+        mark (fn [s n] {:op :assert :rel :mark :key [s n] :row {}})]
+    (is (= [:entry :mark] (get-in checked [:plans :history :pass-through])))
+    (let [r (tx! w (entry "a" 1) (mark "a" 10) (entry "b" 2))]
+      (testing "the inputs' deltas are the union's"
+        (is (= #{["a" 1] ["a" 10] ["b" 2]} (set (keys (:history (deltas r))))))))
+    (testing "it holds no group, and its rows are its inputs'"
+      (is (empty? (get-in @(:db (:engine w)) [:state :rels :history])))
+      (is (= #{["a" 1] ["a" 10] ["b" 2]} (set (keys (rows w :history)))))
+      (is (= {["a" 10] {:s "a" :n 10}} (rows w :history {:s "a" :n 10}))))
+    (testing "a fold over it is folded from the deltas"
+      (is (= {["a"] {:s "a" :count 2} ["b"] {:s "b" :count 1}} (rows w :history-count))))
+    (testing "two inputs holding one key fail the step, as a union's group would"
+      (is (= {:rel :history :rule :duplicate-key}
+             (select-keys (:failed (tx! w (mark "b" 2))) [:rel :rule]))))))
+
+(deftest a-pass-through-union-answers-its-inputs-rows-under-any-policy
+  (doseq [policy [:eager :lazy :none]]
+    (let [v (:ok (vocab/vocabulary (update fns/decl :derived dissoc :history-count)))
+          w (fresh v {:history {:policy policy}})]
+      (tx! w (entry "a" 1) {:op :assert :rel :mark :key ["a" 2] :row {}})
+      (is (= #{["a" 1] ["a" 2]} (set (keys (rows w :history)))) (str policy))
+      (is (= :duplicate-key (get-in (tx! w {:op :assert :rel :mark :key ["a" 1] :row {}}) [:failed :rule])) (str policy)))))
+
+(deftest a-key-may-leave-one-input-of-a-pass-through-union-for-another
+  (let [attrs {:k :string :v :int}
+        v (:ok (vocab/vocabulary {:base {:a {:key [:k] :attrs attrs} :b {:key [:k] :attrs attrs}}
+                                  :derived {:u {:union [:a :b] :key [:k]}
+                                            :n {:group-by {:from :u :by [:v] :agg {:n :count}}}}}))
+        w (fresh v {})]
+    (tx! w {:op :assert :rel :a :key ["x"] :row {:v 1}})
+    (let [r (tx! w {:op :assert :rel :b :key ["x"] :row {:v 2}} {:op :retract :rel :a :key ["x"]})]
+      (is (= {["x"] {:op :changed :change [{:k "x" :v 1} {:k "x" :v 2}]}} (:u (deltas r)))))
+    (is (= {[2] {:v 2 :n 1}} (rows w :n)))
+    (testing "holding the row it held, it has no entry"
+      (is (not (contains? (deltas (tx! w {:op :retract :rel :b :key ["x"]} {:op :assert :rel :a :key ["x"] :row {:v 2}})) :u))))))
+
+(deftest a-union-whose-inputs-order-its-key-otherwise-holds-groups
+  (let [v (:ok (vocab/vocabulary {:base {:a {:key [:x :y] :attrs {:x :string :y :string}}
+                                         :b {:key [:y :x] :attrs {:x :string :y :string}}}
+                                  :derived {:u {:union [:a :b] :key [:x :y]}}}))
+        w (fresh v {})]
+    (is (nil? (get-in v [:plans :u :pass-through])))
+    (tx! w {:op :assert :rel :b :key ["2" "1"] :row {}})
+    (is (= #{["1" "2"]} (set (keys (rows w :u)))))
+    (is (= :duplicate-key (get-in (tx! w {:op :assert :rel :a :key ["1" "2"] :row {}}) [:failed :rule])))))

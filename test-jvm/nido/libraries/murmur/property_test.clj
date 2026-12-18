@@ -100,6 +100,9 @@
   (gen/one-of
    [(gen/let [s s-gen n (gen/choose 0 6) kind (gen/elements [:note :ask])]
       {:op :assert :rel :entry :key [s n] :row {:kind kind}})
+    ;; a mark: the pass-through union's other input, at keys no entry holds
+    (gen/let [s s-gen n (gen/choose 10 14)]
+      {:op :assert :rel :mark :key [s n] :row {}})
     (gen/let [s s-gen id (gen/choose 0 3) open gen/boolean v (gen/choose 0 9)]
       {:op :assert :rel :ask :key [s id] :row {:open open :v v}})
     (gen/let [s s-gen id (gen/choose 0 3)]

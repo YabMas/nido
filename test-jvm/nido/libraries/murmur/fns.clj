@@ -91,7 +91,8 @@
   {:base {:entry {:key [:s :n] :attrs {:s :string :n :int :kind :keyword} :append-only true}
           :ask   {:key [:s :id] :attrs {:s :string :id :int :open :boolean :v :int}}
           :unit  {:key [:s] :attrs {:s :string :project :string :closed :boolean}}
-          :main  {:key [:project] :attrs {:project :string :rev :int}}}
+          :main  {:key [:project] :attrs {:project :string :rev :int}}
+          :mark  {:key [:s :n] :attrs {:s :string :n :int} :append-only true}}
    :derived
    {:entry-count {:group [:s] :key [:s] :reads {:e {:rel :entry}}
                   :fold {:init {:count 0} :add `count-add :extract `count-extract}}
@@ -101,6 +102,10 @@
     :max-ask     {:group [:s] :key [:s] :reads {:a {:rel :ask}}
                   :fold {:init nil :add `max-of :retract `max-of :extract `max-extract
                          :needs-rows true :order `ask-v}}
+    ;; a union of base relations: pass-through, holding no group
+    :history     {:union [:entry :mark] :key [:s :n]}
+    :history-count {:group [:s] :key [:s] :reads {:h {:rel :history}}
+                    :fold {:init {:count 0} :add `count-add :extract `count-extract}}
     :closed      {:select {:from :unit :where `closed?}}
     :live        {:select {:from :unit :where `live?}}
     :units       {:union [:closed :live] :key [:s]}
