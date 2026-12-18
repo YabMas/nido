@@ -359,6 +359,9 @@
                              {:exit 0 :out (if conflicts? "abc" "") :err ""}
                              (some #(str/ends-with? (str %) "& ::@") args)
                              {:exit 0 :out (if holds? "tip" "") :err ""}
+                             ;; nothing of origin's main past the destination under the working copy
+                             (some #(str/starts-with? (str %) "heads((::@ ~ ::") args)
+                             {:exit 0 :out "" :err ""}
                              :else {:exit 0 :out "op1" :err ""}))
                   land/resolve-rev (fn [_ _] (when holds? "tip"))
                   nido.platform.launch/sh! (fn [opts & argv]
@@ -377,7 +380,10 @@
   (let [env (atom nil)]
     (with-redefs [land/mothership-checkout (constantly "/root")
                   nido.coordinator.daemon.supervisor/with-service (fn [_ _] {:installed? true})
-                  jj/jj! (fn [_ & args] {:exit 0 :out (if (some #{"(main@origin..@) & conflicts()"} args) "" "op1") :err ""})
+                  jj/jj! (fn [_ & args] {:exit 0 :err ""
+                                          :out (if (some #(or (= "(main@origin..@) & conflicts()" %)
+                                                              (str/starts-with? (str %) "heads((::@ ~ ::")) args)
+                                                 "" "op1")})
                   land/resolve-rev (fn [_ _] "tip")
                   nido.core.release/with-upgrade-lock (fn [_ f] (f))
                   nido.platform.clutch/current (constantly [:clutch {:name "mothership" :mothership? true
