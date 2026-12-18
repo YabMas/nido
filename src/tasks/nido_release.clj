@@ -11,11 +11,13 @@
    HIDES how the tag is made and pushed (jj's tag, pushed by name against where jj last saw
    origin's, so the push only creates), and how the next tag's name is read from the release tags
    origin already holds — read again when another release published that name first."
-  (:require [clojure.string :as str]
+  (:require [babashka.fs :as fs]
+            [clojure.string :as str]
             [nido.platform.clutch :as clutch]
             [nido.platform.core :as core]
             [nido.platform.jj :as jj]
             [nido.platform.launch :as launch]
+            [nido.platform.lock :as lock]
             [nido.platform.task-args :as task-args]
             [nido.platform.project :as project]
             [nido.platform.verdict :as verdict]))
@@ -34,6 +36,11 @@
     (str "release/" date "-" (inc (reduce max 0 ns)))))
 
 (defn- say [& parts] (println (apply str "release · " parts)) (flush))
+
+(defn- complain
+  "Say a refusal or a failure, on stderr."
+  [& parts]
+  (binding [*out* *err*] (apply say parts)))
 
 (defn- short-id [c] (subs (str c) 0 (min 12 (count (str c)))))
 
@@ -171,7 +178,8 @@
           (cond
             named {:released-as named}
             (>= attempt max-publish-attempts)
-            {:failed (str "another release published each of the " attempt " names tried, last " tag)}
+            {:failed (str "no free release tag name could be found: another release published each of the "
+                          attempt " names tried, last " tag " — " (short-id commit) " stays untagged until the release is run again")}
             :else
             (do (say tag " was published by another release on " (short-id taken) " — taking the next name")
                 (recur (assoc tags tag taken) (inc attempt)))))))))
@@ -181,58 +189,87 @@
        (when (seq failing)
          (str " — failing: " (str/join ", " (map (fn [{:keys [ns test]}] (str ns (when test (str "/" test)))) failing))))))
 
+(defn- checkout-lock
+  "The name of the lock a release holds on checkout `dir` while it runs."
+  [dir]
+  (str "nido-release-" (str (fs/canonicalize dir))))
+
+(defn- with-checkout-lock
+  "Run `(f)` holding the release lock of checkout `dir`, released however `f` leaves, and answer
+   what it answers; when another release holds it, take nothing, wait for nothing and answer 2,
+   having said who holds it."
+  [dir f]
+  (let [lk (checkout-lock dir)]
+    (if (lock/acquire! lk "bb nido:release" {})
+      (try (f) (finally (lock/release! lk)))
+      (let [{:keys [pid since]} (lock/holder lk)]
+        (complain "REFUSED — another release is running in " dir
+                  (if pid (str " (pid " pid ", since " since ")") "")
+                  "; run this one again once it has finished")
+        2))))
+
+(defn- release-locked
+  "The release of `rev` (main@origin when nil) from checkout `dir`, run under its release lock:
+   its exit code."
+  [dir rev]
+  (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})]
+    (if-not (zero? exit)
+      (do (complain "REFUSED — origin could not be fetched in " dir ": " err) 2)
+      (let [{:keys [commit refused]} (resolve-main-commit dir rev)]
+        (if refused
+          (do (complain "REFUSED — " refused) 2)
+          (let [v (or (verdict/verdict-of commit)
+                      (do (say "no verdict is kept for " (short-id commit) " — verifying it first")
+                          (verify-child! commit)
+                          (verdict/verdict-of commit)))]
+            (cond
+              (nil? v)
+              (do (complain "REFUSED — " (short-id commit) " has no verdict: its verification recorded none") 2)
+
+              (not= :green (:verdict v))
+              (do (complain "REFUSED — " (short-id commit) " is " (name (:verdict v)) (failing-words v)) 1)
+
+              :else
+              (let [tags  (origin-tags dir)
+                    named (some (fn [[n c]] (when (= c commit) n)) tags)]
+                (if named
+                  (do (complain "REFUSED — " (short-id commit) " is released already as " named) 2)
+                  (let [{:keys [tag released-as failed]}
+                        (publish-release! dir commit (str (java.time.LocalDate/now)) tags)]
+                    (cond
+                      failed      (do (complain "FAILED — " failed) 1)
+                      released-as (do (complain "REFUSED — " (short-id commit) " was released meanwhile as " released-as) 2)
+                      :else       (do (say "released " (short-id commit) " as " tag) 0))))))))))))
+
 (defn- release*
   "The release of `rev` (main@origin when nil): its exit code."
   [rev]
   (if-let [why (not-the-mothership)]
-    (do (say "REFUSED — " why) 2)
+    (do (complain "REFUSED — " why) 2)
     (let [{:keys [dir refused]} (nido-checkout)]
       (if refused
-        (do (say "REFUSED — " refused) 2)
-        (let [{:keys [exit err]} (jj/fetch-origin! dir {:ignore-working-copy? true})]
-          (if-not (zero? exit)
-            (do (say "REFUSED — origin could not be fetched in " dir ": " err) 2)
-            (let [{:keys [commit refused]} (resolve-main-commit dir rev)]
-              (if refused
-                (do (say "REFUSED — " refused) 2)
-                (let [v (or (verdict/verdict-of commit)
-                            (do (say "no verdict is kept for " (short-id commit) " — verifying it first")
-                                (verify-child! commit)
-                                (verdict/verdict-of commit)))]
-                  (cond
-                    (nil? v)
-                    (do (say "REFUSED — " (short-id commit) " has no verdict: its verification recorded none") 2)
-
-                    (not= :green (:verdict v))
-                    (do (say "REFUSED — " (short-id commit) " is " (name (:verdict v)) (failing-words v)) 1)
-
-                    :else
-                    (let [tags  (origin-tags dir)
-                          named (some (fn [[n c]] (when (= c commit) n)) tags)]
-                      (if named
-                        (do (say "REFUSED — " (short-id commit) " is released already as " named) 2)
-                        (let [{:keys [tag released-as failed]}
-                              (publish-release! dir commit (str (java.time.LocalDate/now)) tags)]
-                          (cond
-                            failed      (do (say "FAILED — " failed) 1)
-                            released-as (do (say "REFUSED — " (short-id commit) " was released meanwhile as " released-as) 2)
-                            :else       (do (say "released " (short-id commit) " as " tag) 0)))))))))))))))
+        (do (complain "REFUSED — " refused) 2)
+        (with-checkout-lock dir #(release-locked dir rev))))))
 
 (defn ^{:malli/schema [:=> [:cat [:* :any]] :any]}
   release
   "`bb nido:release [:rev <commit>]`: refuse, exit 2, outside the mothership (or the legacy home).
-   Fetch origin in the nido project's registered checkout; resolve :rev (main@origin when not
+   Run the rest holding the release lock of the nido project's registered checkout, so no two
+   releases there overlap: while another release holds it, refuse, exit 2, naming that release,
+   having fetched, read and published nothing. Fetch origin in that checkout; resolve :rev (main@origin when not
    given) to a full commit id, refusing one that is not main@origin or an ancestor of it. Read its
    verdict; when it has none, run `bb nido:verify :rev <commit>` as a child and read the verdict it
    recorded. Refuse, naming the verdict and its failing tests or why, unless that verdict is green.
    Refuse a commit a release tag already names. Otherwise publish the tag `next-tag` names on the
    commit by a push that only creates, so no tag origin holds is moved or deleted; a release that
-   lost the name to another reads origin's tags again and takes the next one. Print the tag; exit 0
-   only once origin holds it on the commit."
+   lost the name to another reads origin's tags again and takes the next one, up to ten names; when
+   all ten were taken, fail, exit 1, saying on stderr that no free name could be found, the commit
+   left untagged. Print the tag; exit 0 only once origin holds it on the commit. Refusals and
+   failures are said on stderr."
   [& args]
   (let [[_ opts] (task-args/split-args args #{:rev})
         code (try (release* (some-> (:rev opts) str))
                   (catch Exception e
-                    (say "FAILED — " (or (ex-message e) (str (class e))))
+                    (complain "FAILED — " (or (ex-message e) (str (class e))))
                     1))]
     (System/exit code)))

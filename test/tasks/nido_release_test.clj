@@ -3,6 +3,9 @@
             [babashka.process :as process]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
+            [nido.platform.jj :as jj]
+            [nido.platform.lock :as lock]
+            [nido.platform.verdict :as verdict]
             [nido.test.repos :as repos]
             [tasks.nido-release :as release]))
 
@@ -23,7 +26,8 @@
     (str/trim out)))
 
 (defn- build-repo!
-  "Fill `root` with a checkout `co` of `origin.git`, whose main holds two commits."
+  "Fill `root` with a checkout `co` of `origin.git`, whose main holds two commits, and a second
+   checkout `co2` of it, as a second release would run in."
   [root]
   (let [origin (str (fs/path root "origin.git"))
         co     (str (fs/path root "co"))]
@@ -34,7 +38,8 @@
     (spit (str (fs/path co "b.txt")) "b")
     (sh! co "jj" "commit" "-m" "two")
     (sh! co "jj" "bookmark" "set" "main" "-r" "@-")
-    (sh! co "jj" "git" "push" "-b" "main")))
+    (sh! co "jj" "git" "push" "-b" "main")
+    (sh! root "jj" "git" "clone" origin (str (fs/path root "co2")))))
 
 (defn- released-repo!
   "A test's own copy of a checkout of an origin whose main holds two commits, built once a process:
@@ -42,7 +47,7 @@
   []
   (let [root (repos/copy! ::repo build-repo!)
         co   (str (fs/path root "co"))]
-    {:root root :origin (str (fs/path root "origin.git")) :co co
+    {:root root :origin (str (fs/path root "origin.git")) :co co :co2 (str (fs/path root "co2"))
      :main  (sh! co "jj" "log" "--no-graph" "-r" "main@origin" "-T" "commit_id")
      :older (sh! co "jj" "log" "--no-graph" "-r" "main@origin-" "-T" "commit_id")}))
 
@@ -77,16 +82,8 @@
                                      "git" "rev-parse" "--verify" "--quiet" (str "refs/tags/" tag "^{commit}"))]
     (not-empty (str/trim (str out)))))
 
-(defn- second-checkout!
-  "Another checkout of `origin` beside the test's first, as a second release would run in."
-  [root origin]
-  (let [co2 (str (fs/path root "co2"))]
-    (sh! root "jj" "git" "clone" origin co2)
-    co2))
-
 (deftest two-releases-racing-for-one-name-both-end-tagged-and-the-first-tag-stays
-  (let [{:keys [root origin co main older]} (released-repo!)
-        co2  (second-checkout! root origin)
+  (let [{:keys [root origin co co2 main older]} (released-repo!)
         date "2026-12-17"
         t1   "release/2026-12-17-1"
         t2   "release/2026-12-17-2"]
@@ -109,8 +106,7 @@
       (finally (fs/delete-tree root)))))
 
 (deftest two-releases-published-at-the-same-time-each-hold-a-tag-of-their-own
-  (let [{:keys [root origin co main older]} (released-repo!)
-        co2   (str (second-checkout! root origin))
+  (let [{:keys [root origin co co2 main older]} (released-repo!)
         date  "2026-12-17"
         seen  (#'release/origin-tags co)
         [r1 r2] (mapv deref [(future (#'release/publish-release! co older date seen))
@@ -136,4 +132,82 @@
       (is (= older (origin-tag origin t1)) "origin's first tag is unmoved")
       (is (= main (origin-tag origin t2)))
       (is (= older (#'release/local-tag-target co t1)) "the checkout holds t1 as origin does")
+      (finally (fs/delete-tree root)))))
+
+;; ── a whole release, in a checkout of the test's own ─────────────────────────
+
+(defn- run-release
+  "Run a whole release of `rev` from checkout `co` as the mothership, with locks kept under
+   `locks`, the verdict `verdict-of` answers and whatever `redefs` replaces besides:
+   {:exit :out :err :fetched}, where :fetched counts the fetches of origin it made."
+  [co locks verdict-of rev]
+  (let [out (java.io.StringWriter.) err (java.io.StringWriter.) fetched (atom 0)
+        fetch jj/fetch-origin!]
+    (with-redefs [lock/locks-dir                 (constantly (fs/path locks))
+                  release/not-the-mothership     (constantly nil)
+                  release/nido-checkout          (constantly {:dir co})
+                  release/verify-child!          (constantly 0)
+                  verdict/verdict-of             verdict-of
+                  jj/fetch-origin!               (fn [& args] (swap! fetched inc) (apply fetch args))]
+      (let [exit (binding [*out* out *err* err] (#'release/release* rev))]
+        {:exit exit :out (str out) :err (str err) :fetched @fetched}))))
+
+(def ^:private green (constantly {:verdict :green}))
+
+(defn- origin-release-tags
+  "The release tags origin's own repository holds, read from origin."
+  [origin]
+  (remove str/blank? (str/split-lines (sh! origin "git" "tag" "-l" "release/*"))))
+
+(deftest a-release-while-another-holds-the-checkout-is-refused-and-touches-nothing
+  (let [{:keys [root origin co main]} (released-repo!)
+        locks  (str (fs/path root "locks"))
+        other  (process/process "sleep" "60")
+        pid    (.pid ^java.lang.Process (:proc other))]
+    (try
+      ;; another release, a live process of its own, holds this checkout's release lock
+      (fs/create-dirs locks)
+      (with-redefs [lock/locks-dir (constantly (fs/path locks))]
+        (spit (str (#'lock/lock-path (#'release/checkout-lock co)))
+              (pr-str {:pid pid :label "bb nido:release" :since "2026-12-18T10:00:00Z"})))
+      (let [{:keys [exit err fetched]} (run-release co locks green nil)]
+        (is (= 2 exit))
+        (is (str/includes? err "another release is running") err)
+        (is (str/includes? err (str "pid " pid)) "it names the release that holds the lock")
+        (is (zero? fetched) "it fetched nothing")
+        (is (empty? (origin-release-tags origin)) "it published nothing"))
+      (testing "once the other release has finished, a release runs"
+        (.destroy ^java.lang.Process (:proc other))
+        @other
+        (let [{:keys [exit out]} (run-release co locks green nil)]
+          (is (zero? exit) out)
+          (is (= [main] (vals (#'release/origin-tags co))))))
+      (finally (.destroy ^java.lang.Process (:proc other)) (fs/delete-tree root)))))
+
+(deftest a-release-leaves-the-checkout-unlocked-however-it-ends
+  (let [{:keys [root co]} (released-repo!)
+        locks (str (fs/path root "locks"))]
+    (try
+      (is (= 2 (:exit (run-release co locks (constantly nil) nil))) "refused: no verdict")
+      (with-redefs [lock/locks-dir (constantly (fs/path locks))]
+        (is (nil? (lock/holder (#'release/checkout-lock co)))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"boom"
+                            (run-release co locks (fn [_] (throw (ex-info "boom" {}))) nil))
+          "a throw, which `release` turns into a failure")
+      (with-redefs [lock/locks-dir (constantly (fs/path locks))]
+        (is (nil? (lock/holder (#'release/checkout-lock co)))))
+      (finally (fs/delete-tree root)))))
+
+(deftest a-release-that-finds-no-free-name-fails-loudly-and-tags-nothing
+  (let [{:keys [root origin co main older]} (released-repo!)
+        locks (str (fs/path root "locks"))]
+    (try
+      ;; every name it tries, another release has just published, on another commit
+      (with-redefs [release/publish-tag! (fn [_ _ _] {:taken older})]
+        (let [{:keys [exit err]} (run-release co locks green nil)]
+          (is (= 1 exit))
+          (is (str/includes? err "no free release tag name could be found") err)
+          (is (str/includes? err "10 names tried") err)))
+      (is (not-any? #{main} (vals (#'release/origin-tags co))) "the green commit stays untagged")
+      (is (empty? (origin-release-tags origin)))
       (finally (fs/delete-tree root)))))

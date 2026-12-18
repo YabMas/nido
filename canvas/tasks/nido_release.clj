@@ -20,15 +20,17 @@
    HIDES how the tag is made and pushed, and how the next tag's name is read from the release tags
    origin already holds."
   (Operation release
-    "Refuse, exit 2, outside the mothership (or the legacy home). Fetch origin in the nido
-     project's registered checkout; resolve :rev (main@origin when not given) to a full commit id,
+    "Refuse, exit 2, outside the mothership (or the legacy home). Run the rest holding the release
+     lock of the nido project's registered checkout: while another release holds it, refuse, exit 2,
+     naming that release. Fetch origin in that checkout; resolve :rev (main@origin when not given) to a full commit id,
      refusing one that is not an ancestor of main@origin. Read its verdict; when it has none, run
      `bb nido:verify :rev <commit>` as a child and read the verdict it recorded. Refuse, naming the
      verdict and its failing tests or why, unless that verdict is green. Refuse a commit a release
      tag already names. Otherwise publish the tag `next-tag` names on the commit, by a push that
      only creates: origin refuses it when it holds that name already, and a release that lost the
-     name to another reads origin's tags again and takes the next one. Print the tag; exit 0 only
-     once origin holds it on the commit."
+     name to another reads origin's tags again and takes the next one, up to ten names; when all ten
+     were taken, fail, exit 1, saying on stderr that no free name could be found. Print the tag;
+     exit 0 only once origin holds it on the commit."
     {:signature [:=> [:catn [:args [:* :any]]] :any]
      :delegates [next-tag clutch/current jj/fetch-origin! jj/jj! project/get-project verdict/verdict-of]})
   (Operation next-tag

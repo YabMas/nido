@@ -8,7 +8,8 @@
             [nido.platform.clutch :as clutch]
             [nido.platform.jj :as jj]
             [nido.platform.kept-run :as kept-run]
-            [nido.platform.launch :as launch]))
+            [nido.platform.launch :as launch]
+            [nido.test.repos :as repos]))
 
 (defn- sh! [dir & args]
   (let [{:keys [exit out err]} (apply p/shell {:dir (str dir) :out :string :err :string :continue true} args)]
@@ -180,14 +181,12 @@
 
 ;; ── what a clutch follows ───────────────────────────────────────────────────
 
-(defn- tagged!
-  "A checkout of an origin with two commits on main, its first tagged on origin with every name of
-   `tags` and its second untagged, fetched; answers the checkout and both commits."
-  [tags]
-  (let [root   (fs/create-temp-dir {:prefix "target"})
-        origin (str (fs/path root "origin.git"))
-        seed   (str (fs/path root "seed"))
-        co     (str (fs/path root "co"))]
+(defn- build-tagged!
+  "Fill `root` with an origin with two commits on main, its first tagged on origin with every name
+   of `tags` and its second untagged, and a checkout `co` of it, fetched."
+  [tags root]
+  (let [origin (str (fs/path root "origin.git"))
+        seed   (str (fs/path root "seed"))]
     (sh! root "git" "init" "--bare" "-b" "main" origin)
     (sh! root "jj" "git" "clone" origin seed)
     (spit (str (fs/path seed "a.txt")) "a")
@@ -199,7 +198,15 @@
     (doseq [t tags]
       (sh! seed "jj" "tag" "set" t "-r" "@--")
       (sh! seed "jj" "git" "push" "--tag" (str "exact:" t)))
-    (sh! root "jj" "git" "clone" origin co)
+    (sh! root "jj" "git" "clone" origin (str (fs/path root "co")))))
+
+(defn- tagged!
+  "A test's own copy of a checkout of an origin with two commits on main, its first tagged on
+   origin with every name of `tags` and its second untagged, built once a process for each `tags`;
+   answers the checkout and both commits."
+  [tags]
+  (let [root (repos/copy! [::tagged tags] (partial build-tagged! tags))
+        co   (str (fs/path root "co"))]
     {:co co :first (commit-id co "main@origin-") :main (commit-id co "main@origin")}))
 
 (def ^:private satellite [:clutch {:name "devbox" :home "/tmp/x" :band [1 2] :mothership? false}])

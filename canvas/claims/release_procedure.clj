@@ -178,7 +178,7 @@
   {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
 
 (Claim release-tags-a-green-commit
-  "For a commit of main whose verdict is green and that no release tag names, bb nido:release, acting for the mothership, leaves origin holding the tag next-tag names on that commit."
+  "For a commit of main whose verdict is green and that no release tag names, bb nido:release, acting for the mothership, either leaves origin holding the tag next-tag names on that commit, or exits non-zero saying on stderr that it could not find a free release tag name."
   {:evidence "round" :owner nido-release/nido-release :reads [nido-release/release nido-release/next-tag] :kind "guarantee" :source "judged"})
 
 (Claim release-pushes-the-tag
@@ -187,6 +187,18 @@
 
 (Claim release-keeps-published-tags
   "bb nido:release never moves or deletes a release tag origin already holds, whatever other release publishes at the same time."
+  {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
+
+(Claim release-one-at-a-time
+  "No two runs of bb nido:release on the nido project's registered checkout overlap."
+  {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
+
+(Claim release-refuses-while-another-runs
+  "A run of bb nido:release started while another run holds the registered checkout's release lock exits 2."
+  {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
+
+(Claim release-names-the-running-release
+  "A run of bb nido:release refused because another run holds the registered checkout's release lock names that run."
   {:evidence "round" :owner nido-release/release :reads [nido-release/release] :kind "guarantee" :source "judged"})
 
 (Claim release-prints-the-tag
