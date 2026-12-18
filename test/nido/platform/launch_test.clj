@@ -464,3 +464,26 @@
       (is (= start (str/trim (str (:out call)))))
       (is (= 0 (:exit spawn)) (pr-str r))
       (is (= start (str/trim (str (:out spawn))))))))
+
+(deftest a-relative-program-is-found-in-the-directory-the-call-runs-in
+  ;; [started-in-an-existing-directory]: with its caller's start directory removed, a bounded call
+  ;; runs at home, and a program named relative to it is looked for there, not where it was started.
+  (let [start (str (fs/canonicalize (fs/create-temp-dir {:prefix "launch-start"})))
+        home  (str (fs/canonicalize (fs/create-temp-dir {:prefix "launch-home"})))
+        tool  (fs/file home "tool")
+        bb    (.orElse (.command (.info (java.lang.ProcessHandle/current))) "bb")
+        cp    ((requiring-resolve 'babashka.classpath/get-classpath))
+        script (pr-str
+                `(do (require '[nido.platform.launch])
+                     (System/setProperty "user.home" ~home)
+                     (.delete (java.io.File. (System/getProperty "user.dir")))
+                     (prn (select-keys (@#'nido.platform.launch/run-call ["./tool"] {:timeout-ms 10000} {})
+                                       [:exit :out :not-started :message]))))]
+    (spit tool "#!/bin/sh\necho ran\n")
+    (.setExecutable tool true)
+    (try
+      (let [r @(p/process {:dir start :out :string :err :string} bb "-cp" cp "-e" script)
+            call (try (read-string (:out r)) (catch Exception _ {:unreadable (str (:out r) (:err r))}))]
+        (is (= 0 (:exit call)) (pr-str call))
+        (is (= "ran" (str/trim (str (:out call))))))
+      (finally (fs/delete-tree start) (fs/delete-tree home)))))

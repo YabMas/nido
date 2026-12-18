@@ -555,8 +555,9 @@
        (catch Exception _ nil)))
 
 (defn- runnable?
-  "Whether `prog` names a program an exec would start: a path (relative to `dir`) to an executable
-   file, else an executable of that name on `path`, the PATH the call runs under."
+  "Whether `prog` names a program an exec would start: a path (relative to `dir`, the directory the
+   call runs in) to an executable file, else an executable of that name on `path`, the PATH the
+   call runs under."
   [prog dir path]
   (let [exe? #(let [f ^File %] (and (.isFile f) (.canExecute f)))]
     (if (str/includes? prog "/")
@@ -652,7 +653,8 @@
                 (let [e (.environment pb)]
                   (when clear-env? (.clear e))
                   (doseq [[k v] env] (if (nil? v) (.remove e (str k)) (.put e (str k) (str v))))
-                  (when-not (runnable? (str (first argv)) dir (.get e "PATH"))
+                  ;; checked against the directory it will run in, the fallback included
+                  (when-not (runnable? (str (first argv)) (.directory pb) (.get e "PATH"))
                     (throw (ex-info (str "Cannot run program \"" (first argv) "\": no such executable") {}))))
                 (cond (nil? in)        (.redirectInput pb (ProcessBuilder$Redirect/from (io/file "/dev/null")))
                       (= :inherit in)  (.redirectInput pb ProcessBuilder$Redirect/INHERIT))

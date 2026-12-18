@@ -24,26 +24,23 @@
             [canvas.session.service :as service]))
 
 (Claim one-spawn-seam
-  "Only nido.platform.launch starts an operating-system process; every other namespace that needs one has it started through it, whoever owns the process and whatever ends it — a Job's Attempt, an owned process, a bounded call or the desk's tethered process [desk-owned-by-its-lifetime] — and the SpawnSeam law job-launch is the only seam declared."
+  "Only nido.platform.launch starts an operating-system process; every other namespace that needs one has it started through it, whoever owns the process and whatever ends it — a Job's Attempt, an owned process, a bounded call or the desk's tethered process [desk-owned-by-its-lifetime]."
   {:evidence "law" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "computed"})
 
 (defrelation :factory-spawn-seam-breached
   "The claim `?c`, one-spawn-seam, and something breaks it: a function that starts an
-   operating-system process in a namespace no SpawnSeam names, or a SpawnSeam other than job-launch.
-   The first is what the SpawnSeam law :launch/spawn-outside-seam finds, read again here so a rule
-   answers the claim rather than leaving it to no one."
+   operating-system process in a namespace no SpawnSeam names. That is what the SpawnSeam law
+   :launch/spawn-outside-seam finds, read again here so a rule answers the claim rather than
+   leaving it to no one."
   [?c]
   [(identity ?c "canvas.claims.factory/one-spawn-seam")
-   (or-join [?x]
-     (and (is ?x :fukan.common.extraction.clojure.operation/Fn)
-          (performs ?x ?e) [?e :val/name "spawn"]
-          (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?x)
-          (not-join [?nse]
-            (is ?nse :fukan.common.extraction.clojure.module/Ns) (named ?nse ?n)
-            (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px)
-            [?px :val/value ?n]))
-     (and (is ?x :canvas.vocab.launch/SpawnSeam)
-          (not (identity ?x "canvas.platform.launch/job-launch"))))])
+   (is ?x :fukan.common.extraction.clojure.operation/Fn)
+   (performs ?x ?e) [?e :val/name "spawn"]
+   (is ?nse :fukan.common.extraction.clojure.module/Ns) (contains ?nse ?x)
+   (not-join [?nse]
+     (is ?nse :fukan.common.extraction.clojure.module/Ns) (named ?nse ?n)
+     (is ?s :canvas.vocab.launch/SpawnSeam) (names ?s ?px)
+     [?px :val/value ?n])])
 
 (defrelation :factory-spawn-seam-fails
   "one-spawn-seam fails: something breaks it."
@@ -56,6 +53,29 @@
   (:sub :fabric-computed-holds)
   [?c ?c]
   [(identity ?c "canvas.claims.factory/one-spawn-seam") (not (factory-spawn-seam-breached ?c))])
+
+(Claim job-launch-only-seam
+  "The SpawnSeam law job-launch is the only SpawnSeam declared."
+  {:evidence "law" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "computed"})
+
+(defrelation :factory-only-seam-breached
+  "The claim `?c`, job-launch-only-seam, and a SpawnSeam other than job-launch is declared."
+  [?c]
+  [(identity ?c "canvas.claims.factory/job-launch-only-seam")
+   (is ?x :canvas.vocab.launch/SpawnSeam)
+   (not (identity ?x "canvas.platform.launch/job-launch"))])
+
+(defrelation :factory-only-seam-fails
+  "job-launch-only-seam fails: another SpawnSeam is declared."
+  (:sub :fabric-computed-fails)
+  [?c ?c]
+  [(factory-only-seam-breached ?c)])
+
+(defrelation :factory-only-seam-holds
+  "job-launch-only-seam holds: job-launch is the only SpawnSeam."
+  (:sub :fabric-computed-holds)
+  [?c ?c]
+  [(identity ?c "canvas.claims.factory/job-launch-only-seam") (not (factory-only-seam-breached ?c))])
 
 (Claim owned-before-it-exists
   "No process nido starts for a Job or an Enclosure starts until the launcher's recorder port has answered that its Owner is durable in the core store; a launch the core refused, or could not be reached for, is refused, never run unrecorded. Exempt by name: the command a person types to set up a clutch, which nido does not start and which may run before that clutch's store exists; and, on a machine that holds no clutch only, every process the desk starts [desk-owned-by-its-lifetime]."
@@ -207,6 +227,10 @@
 
 (Claim started-in-an-existing-directory
   "A process platform-launch starts without a directory named for it runs in the directory its caller was started in, entered again by that path, and in the person's home directory where that path no longer names a directory — never in a working directory that has been removed."
+  {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
+
+(Claim relative-program-checked-where-it-runs
+  "A bounded call looks for a program named by a relative path in the directory it will run in — the one named for it, else its caller's start directory, else the person's home directory [started-in-an-existing-directory] — so a program the call would start is never refused as missing for being looked for elsewhere."
   {:evidence "round" :owner launch/platform-launch :reads [launch/platform-launch] :kind "guarantee" :source "judged"})
 
 (Claim spawn-classified
