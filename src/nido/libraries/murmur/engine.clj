@@ -35,7 +35,9 @@
    What of the state is kept beyond memory is `persisted`; the rest — indexes, hot groups, each
    fold group's sorted rows — is derived from the rows and rebuilt whenever the engine is handed a
    state, so a state restored is held exactly as the state persisted from."
-  (:require [nido.libraries.murmur.client :as client]
+  (:require [clojure.edn :as edn]
+            [nido.libraries.murmur.client :as client]
+            [nido.libraries.murmur.groups :as groups]
             [nido.libraries.murmur.log :as log]
             [nido.libraries.murmur.trace :as trace]
             [nido.libraries.murmur.zset :as zset]))
@@ -158,15 +160,16 @@
 
 (defn- admit-check
   "A read of a slice whose attributes `by` include the admission attribute, at a value no key
-   admitted yet, starts that key being read: it fails what is being computed with the rule :admit
-   naming it, and the engine admits it — recomputing its rows from the log — and computes again."
+   admitted yet or one evicted, makes that key resident: it fails what is being computed with the
+   rule :admit naming it, and the engine admits it — restoring it from the store, or recomputing its
+   rows from the log — and computes again."
   [vocab state by vals]
   (when-let [attr (get-in vocab [:admission :attr])]
     (let [i (.indexOf ^java.util.List by attr)]
       (when-not (neg? i)
         (let [v (nth vals i)]
-          (when-not (admitted-key? vocab state v)
-            (throw (ex-info (str "a read names " (pr-str v) ", not yet read")
+          (when (or (not (admitted-key? vocab state v)) (contains? (:evicted state) v))
+            (throw (ex-info (str "a read names " (pr-str v) ", not resident")
                             {:murmur/rule :admit :murmur/admit #{v}}))))))))
 
 (defn- slice [vocab state rel by vals]
@@ -220,7 +223,9 @@
 (defn- cold?
   "Whether `rel`'s tier reads the group `gkey` as cold: the tier relation holds a row in it."
   [vocab state {:keys [tier]} gkey]
-  (boolean (and tier (seq (slice vocab state tier (get-in vocab [:plans tier :group]) gkey)))))
+  ;; read without the admission check: a group's own keyed reads name its key first, and restoring
+  ;; or evicting a key reads its tiers while the key is still away
+  (boolean (and tier (seq (get-in state [:idx [tier (get-in vocab [:plans tier :group])] gkey])))))
 
 (defn- group-reads
   "The slices the group `gkey` of `plan` reads now, as `{name {:slice [rel by vals] :rows rows}}`,
@@ -463,7 +468,9 @@
                 (if (contains? (get-in state [:rels rel]) gkey)
                   (update-in state [:rels rel] dissoc gkey)
                   state))]
-    [(update-hot state rel plan gkey (and ex (not (cold? vocab state plan gkey)))) delta]))
+    [(cond-> (update-hot state rel plan gkey (and ex (not (cold? vocab state plan gkey))))
+       (:track state) (update :dirty (fnil conj #{}) [rel gkey]))
+     delta]))
 
 (defn- admitted-changes
   "The changes of a transaction the engine holds, and the keys whose changes it dropped: under an
@@ -471,15 +478,55 @@
    admitted key, and a base relation no derived relation reads is not held at all."
   [vocab state changes]
   (if-let [{:keys [attr]} (:admission vocab)]
-    (reduce (fn [[kept unread] {:keys [rel key] :as c}]
-              (cond
-                (not (seq (get-in vocab [:readers rel]))) [kept unread]
-                (and (= attr (first (get-in vocab [:relations rel :key])))
-                     (not (admitted-key? vocab state (first key))))
-                [kept (conj unread (first key))]
-                :else [(conj kept c) unread]))
-            [[] #{}] changes)
+    (let [evicted (or (:evicted state) #{})
+          keyed? #(= attr (first (get-in vocab [:relations % :key])))
+          ;; a fact landing in an evicted key's slice makes it resident first (fault-in on write)
+          back (into #{} (keep (fn [{:keys [rel key]}] (when (and (keyed? rel) (contains? evicted (first key))) (first key))))
+                     changes)]
+      (when (seq back)
+        (throw (ex-info (str "a transaction writes to " (pr-str back) ", not resident")
+                        {:murmur/rule :admit :murmur/admit back})))
+      (reduce (fn [[kept unread] {:keys [rel key] :as c}]
+                (cond
+                  (not (seq (get-in vocab [:readers rel]))) [kept unread]
+                  (and (keyed? rel) (not (admitted-key? vocab state (first key))))
+                  [kept (conj unread (first key))]
+                  :else [(conj kept c) unread]))
+              [[] #{}] changes))
     [changes #{}]))
+
+(defn- note-dirty
+  "State with the owners and base relations a transaction's held changes move noted, for the next
+   flush to write their base rows."
+  [vocab kept]
+  (fn [state]
+    (let [attr (get-in vocab [:admission :attr])]
+      (reduce (fn [state {:keys [rel key]}]
+                (if (and attr (= attr (first (get-in vocab [:relations rel :key]))))
+                  (update state :dirty-owners (fnil conj #{}) (first key))
+                  (update state :dirty-base (fnil conj #{}) rel)))
+              state kept))))
+
+(defn- note-residency
+  "State `state` with its residency directory moved by a transaction at `pos` whose changes are
+   `all` (`kept`, those held): the log's clock its :clock reads off `all`, and, for each key whose
+   facts it holds, its newest position and clock and whether its newest end fact ends it — :ends
+   answers :end or :reopen of a base row."
+  [vocab pos all kept]
+  (fn [state]
+    (let [{:keys [ends clock]} (:residency vocab)
+          attr (get-in vocab [:admission :attr])
+          at (when clock (clock all))
+          state (cond-> state at (update :clock (fn [c] (cond-> (assoc c :at at) (nil? (:first-at c)) (assoc :first-at at)))))]
+      (reduce (fn [state {:keys [rel key row]}]
+                (if (= attr (first (get-in vocab [:relations rel :key])))
+                  (let [k (first key) end (when ends (ends rel row))]
+                    (update-in state [:dir k] (fn [d] (cond-> (assoc d :last-pos pos)
+                                                        at (assoc :last-at at)
+                                                        (= :end end) (assoc :ended? true)
+                                                        (= :reopen end) (dissoc :ended?)))))
+                  state))
+              state kept))))
 
 (defn- advance
   "The state after applying `changes` at position `pos`, with what the position emitted:
@@ -487,8 +534,12 @@
    a failure."
   [vocab policies state pos changes]
   (let [maintained (:maintained state)
+        all-changes changes
         [changes unread] (admitted-changes vocab state changes)
-        state (cond-> state (seq unread) (update :unread (fnil into #{}) unread))
+        state (cond-> state
+                (seq unread) (update :unread (fnil into #{}) unread)
+                (:track state) ((note-dirty vocab changes))
+                (:residency vocab) ((note-residency vocab pos all-changes changes)))
         base-delta (zset/net vocab (:base state) changes)
         state (reduce-kv (fn [s rel d]
                            (-> (update-in s [:base rel] zset/apply-delta d)
@@ -555,7 +606,8 @@
         state (reduce (fn [state gkey]
                         (let [{:keys [group exists? reads]} (compute-group vocab state rel plan gkey (fn [_ r] r))]
                           (if (kept? plan exists? (:out group))
-                            (-> (assoc-in state [:rels rel gkey]
+                            (-> (cond-> state (:track state) (update :dirty (fnil conj #{}) [rel gkey]))
+                                (assoc-in [:rels rel gkey]
                                           (assoc group :trace (trace/record (trace-reads vocab state plan reads gkey)
                                                                             (get-in vocab [:hashes rel]) pos nil true)))
                                 (update-hot rel plan gkey (not (cold? vocab state plan gkey))))
@@ -604,7 +656,7 @@
    restored then steps as the state persisted from would have. An ordered fold's group keeps the
    :order value of the last row it was handed, so that value must be one the store gives back."
   [state]
-  (-> (dissoc state :idx :hot)
+  (-> (dissoc state :idx :hot :dirty :dirty-owners :dirty-base :track :admission-n :admission-rows)
       (update :rels (fn [rels] (update-vals rels (fn [groups] (update-vals groups #(dissoc % :ms))))))))
 
 ;; ---------------------------------------------------------------------------------------------
@@ -621,47 +673,328 @@
    state of `policies`, whatever materialization it was kept under: a relation they maintain and it
    does not is computed whole, and one they declare :none is dropped. Throws ex-info carrying the
    `:failure` when computing one fails."
-  [{:keys [log vocab policies state]}]
+  [{:keys [log vocab policies state store]}]
   (check-policies! vocab policies)
   (let [maintained (maintained-set vocab policies)
         st (if state
              (let [r (rebuilt vocab policies state (:hashes vocab))]
                (if-let [f (:failed r)] (throw (ex-info (:why f) {:failure f})) (:ok r)))
              (assoc empty-state :maintained maintained))
+        st (cond-> st store (assoc :track true))
         db (atom {:vocab vocab :policies (or policies {}) :state (ensure-indexes vocab st)})
-        e {:log log :lock (Object.) :db db}]
+        e {:log log :lock (Object.) :db db :store store}]
     (assoc e :explain (explain-support e))))
 
+;; ---------------------------------------------------------------------------------------------
+;; Residency: the per-group store, eviction and fault-in
+
+(defn- owner-of
+  "The key of the admission attribute group key `gkey` names first — one the engine has held rows
+   of — or nil: the group's owner, evicted and faulted in with it."
+  [state gkey]
+  (some #(when (or (contains? (:dir state) %) (contains? (:evicted state) %)) %) gkey))
+
+(defn- readers-of [vocab rel]
+  (for [[r p] (:plans vocab) [n rd] (:reads p) :when (= rel (:rel rd))] [r n rd]))
+
+(defn- row-less-fold? [vocab rel]
+  (let [p (get-in vocab [:plans rel])]
+    (and (= :fold (:kind p)) (not (get-in p [:fold :needs-rows])))))
+
+(defn- unions-of
+  "The pass-through unions `rel` is an input of: its rows are theirs, and leave and return with them."
+  [vocab rel]
+  (for [[u p] (:plans vocab) :when (some #{rel} (:pass-through p))] u))
+
+(defn- evictable?
+  "THE READERS RULE: whether a group of `rel` whose owner sits at the group attributes `sattrs` may
+   be evicted — every read of `rel`, and of a pass-through union holding its rows, slices by every
+   one of them, so a read of its rows names its owner and faults it in, or is a fold that keeps no
+   rows and reads them only as operations."
+  [vocab rel sattrs]
+  (and (every? (fn [[r _ {:keys [by]}]] (or (row-less-fold? vocab r) (every? (set by) sattrs)))
+               (readers-of vocab rel))
+       (every? #(evictable? vocab % sattrs) (unions-of vocab rel))))
+
+(defn- owner-attrs [vocab state rel gkey]
+  (let [group (if (contains? (:base vocab) rel) [(get-in vocab [:admission :attr])] (get-in vocab [:plans rel :group]))]
+    (set (keep-indexed (fn [i v] (when (or (contains? (:dir state) v) (contains? (:evicted state) v)) (nth group i))) gkey))))
+
+(defn- broadcast-ok?
+  "Whether group `gkey` of `plan` may go cold with the keys `ks`: every broadcast read it holds
+   slices at values naming one of them, or its tier reads it cold (it is handed no broadcast)."
+  [vocab state plan gkey ks]
+  (let [gm (zipmap (:group plan) gkey)]
+    (every? (fn [[_ {:keys [broadcast on]}]]
+              (or (not broadcast) (some ks (mapv gm on)) (cold? vocab state plan gkey)))
+            (:reads plan))))
+
+(defn- stored-group
+  "Group `g` as the store keeps it: a fold's sorted rows kept as the vector of their entries."
+  [g]
+  (if-let [ms (:ms g)] (-> g (dissoc :ms) (assoc :ms-entries (vec ms))) g))
+
+(defn- held-group
+  "A stored group as the engine holds it."
+  [g]
+  (if-let [es (:ms-entries g)] (-> g (dissoc :ms-entries) (assoc :ms (into (sorted-map) es))) g))
+
+(defn- index-rows
+  "State `st` with `rows` (row key → row) of `rel` added to (`add?`) or removed from every index of
+   it, no slice marked as moved."
+  [vocab st rel rows add?]
+  (reduce (fn [st [_ by :as spec]]
+            (reduce-kv (fn [st k row]
+                         (let [v (mapv row by)]
+                           (if add?
+                             (assoc-in st [:idx spec v k] row)
+                             (prune-index (update-in st [:idx spec v] dissoc k) spec v))))
+                       st rows))
+          st (specs-of vocab rel)))
+
+(defn- index-base-rows
+  "`index-rows` for the base relation `rel` and every pass-through union its rows are rows of."
+  [vocab st rel rows add?]
+  (reduce #(index-rows vocab %1 %2 rows add?) st (cons rel (unions-of vocab rel))))
+
+(defn- base-owned? [vocab rel]
+  (= (get-in vocab [:admission :attr]) (first (get-in vocab [:relations rel :key]))))
+
+(defn- owned-rel?
+  "Whether every group of `rel` is owned by the key its rows come from: it is grouped by the
+   admission attribute, and everything it reads is sliced by that attribute and so owned too."
+  [vocab rel]
+  (let [attr (get-in vocab [:admission :attr])
+        {:keys [group reads pass-through]} (get-in vocab [:plans rel])]
+    (cond
+      (contains? (:base vocab) rel) (base-owned? vocab rel)
+      pass-through (every? #(base-owned? vocab %) pass-through)
+      :else (and (some #{attr} group)
+                 (every? (fn [{:keys [rel by on broadcast]}]
+                           (and (not broadcast) (some #{[attr attr]} (map vector by on)) (owned-rel? vocab rel)))
+                         (vals reads))))))
+
+(defn- recomputable-by-key?
+  "Whether a changed definition of `rel` concerns only groups that leave and return with their
+   owner, so each key's are recomputed when it is faulted in; any other relation may hold a
+   group that must be resident."
+  [vocab rel]
+  (boolean (and (:residency vocab) (owned-rel? vocab rel) (evictable? vocab rel #{(get-in vocab [:admission :attr])}))))
+
+(defn- store-meta [vocab state]
+  {:hashes (:hashes vocab) :admission (get-in vocab [:admission :declared]) :maintained (or (:maintained state) #{}) :resident? (boolean (:residency vocab))
+   :stale (or (:stale state) #{}) :pos (:pos state) :admitted (or (:admitted state) #{}) :unread (or (:unread state) #{})
+   :evicted (or (:evicted state) #{}) :dir (or (:dir state) {}) :clock (:clock state)})
+
+(defn- flushed
+  "State `state` written to the store `g`: every group a step repaired since the last write (or its
+   deletion, where it is gone), the base rows of every key whose facts it held since — their
+   deletion, where its last row of a relation is gone — and of every base relation no key owns that
+   moved, and what the engine keeps of itself — one transaction, so
+   the store is one cut, at the state's position. Answers the state with nothing dirty."
+  [vocab g state]
+  (let [dirty (or (:dirty state) #{})
+        {live true gone false} (group-by (fn [[rel gkey]] (boolean (get-in state [:rels rel gkey]))) dirty)
+        ;; an evicted key's base rows are the store's already: a pinned group of its may be dirty
+        owners (into #{} (remove #(contains? (:evicted state) %))
+                     (concat (:dirty-owners state) (keep (fn [[_ gkey]] (owner-of state gkey)) dirty)))
+        owned (into {} (for [rel (:base vocab) :when (base-owned? vocab rel)]
+                         [rel (group-by (comp first key) (get-in state [:base rel]))]))
+        emptied (for [[rel by-owner] owned k owners :when (not (contains? by-owner k))] [rel [k :murmur/base]])
+        base (concat
+              (for [[rel by-owner] owned [k rows] by-owner :when (contains? owners k)]
+                {:rel rel :gkey [k :murmur/base] :defkey "" :owner k :state (into {} rows)})
+              (for [rel (:dirty-base state)]
+                {:rel rel :gkey [:murmur/base] :defkey "" :owner nil :state (get-in state [:base rel] {})}))]
+    (groups/write! g
+                   (concat (for [[rel gkey] live]
+                             {:rel rel :gkey gkey :defkey (get-in vocab [:hashes rel]) :owner (owner-of state gkey)
+                              :state (stored-group (dissoc (get-in state [:rels rel gkey]) :trace))})
+                           base)
+                   (concat gone emptied)
+                   (store-meta vocab state))
+    (dissoc state :dirty :dirty-owners :dirty-base)))
+
+(defn- moved-of [state ks]
+  (reduce-kv (fn [acc [_ _ vals :as k] p] (if-let [o (some ks vals)] (assoc-in acc [o k] p) acc)) {} (:moved state)))
+
+(defn- evicted-state
+  "State `state` with the resident keys `ks` evicted to the store `g`, after a flush (so the store
+   stays one cut): every group a key owns, of a relation the readers rule lets go and whose
+   broadcasts allow it, dropped with its rows in every index; its base rows and the positions its
+   slices moved at kept beside them; the rest pinned — written, and kept. Answers the state."
+  [vocab g state ks]
+  (let [state (flushed vocab g state)
+        picked (for [[rel gs] (:rels state) [gkey grp] gs
+                     :let [o (owner-of state gkey)] :when (contains? ks o)]
+                 [rel gkey grp o])
+        {go true pin false} (group-by (fn [[rel gkey]]
+                                        (boolean (and (evictable? vocab rel (owner-attrs vocab state rel gkey))
+                                                      (broadcast-ok? vocab state (get-in vocab [:plans rel]) gkey ks))))
+                                      picked)
+        base (for [rel (:base vocab) :when (base-owned? vocab rel)
+                   [k row] (get-in state [:base rel]) :when (contains? ks (first k))]
+               [rel k row])
+        moved (moved-of state ks)]
+    (groups/write! g
+                   (concat
+                    (for [[rel gkey grp o] (concat go pin)]
+                      {:rel rel :gkey gkey :defkey (get-in vocab [:hashes rel]) :owner o :state (stored-group grp)})
+                    (for [[[rel k] rows] (group-by (fn [[rel k]] [rel (first k)]) base)]
+                      {:rel rel :gkey [k :murmur/base] :defkey "" :owner k :state (into {} (map (fn [[_ kk row]] [kk row])) rows)})
+                    (for [[o m] moved] {:rel :murmur/moved :gkey [o] :defkey "" :owner o :state m}))
+                   [] nil)
+    (let [state (reduce (fn [st [rel gkey grp]]
+                          (-> (index-rows vocab st rel (:out grp) false)
+                              (update-in [:rels rel] dissoc gkey)
+                              (update-hot rel (get-in vocab [:plans rel]) gkey false)))
+                        state go)
+          state (reduce (fn [st [rel k row]]
+                          (-> (index-base-rows vocab st rel {k row} false) (update-in [:base rel] dissoc k)))
+                        state (filter (fn [[rel]] (evictable? vocab rel #{(get-in vocab [:admission :attr])})) base))
+          state (update state :moved #(reduce (fn [m [_ kmap]] (apply dissoc m (keys kmap))) % moved))]
+      (-> state
+          (update :evicted (fnil into #{}) ks)
+          (assoc :pinned (+ (:pinned state 0) (count pin)))))))
+
+(defn- restored-state
+  "State `state` with the evicted key `k` resident again from the store `g`: its base rows and moved
+   positions, then its groups in the vocabulary's order — each with its rows in every index — then
+   the hot sets and, for a fold keeping its rows, those rows. A group the engine holds already
+   (pinned) is not restored. Answers nil when a stored group was computed under another definition
+   key: the key is then recomputed from the log instead."
+  [vocab g state k]
+  (let [entries (groups/of-owner g k)
+        state (update state :evicted disj k)]
+    (when-not (some (fn [{:keys [rel defkey]}] (and (contains? (:plans vocab) rel) (not= defkey (get-in vocab [:hashes rel]))))
+                    entries)
+      (let [order (into {} (map-indexed (fn [i r] [r i])) (:order vocab))
+            {base true grps false} (group-by #(boolean (or (= :murmur/moved (:rel %)) (contains? (:base vocab) (:rel %)))) entries)
+            state (reduce (fn [st {:keys [rel state]}]
+                            (if (= :murmur/moved rel)
+                              (update st :moved #(merge-with max state %))
+                              (-> (index-base-rows vocab st rel (apply dissoc state (keys (get-in st [:base rel]))) true)
+                                  (update-in [:base rel] merge state))))
+                          state base)
+            todo (->> grps (remove #(get-in state [:rels (:rel %) (:gkey %)])) (sort-by #(order (:rel %)))
+                      (map #(update % :state held-group)))
+            state (reduce (fn [st {:keys [rel gkey state]}]
+                            (index-rows vocab (assoc-in st [:rels rel gkey] state) rel (:out state) true))
+                          state todo)
+            state (reduce (fn [st {:keys [rel gkey]}]
+                            (let [plan (get-in vocab [:plans rel])
+                                  st (update-hot st rel plan gkey (not (cold? vocab st plan gkey)))]
+                              (if (and (get-in plan [:fold :needs-rows]) (nil? (get-in st [:rels rel gkey :ms])))
+                                (assoc-in st [:rels rel gkey :ms] (rows-held vocab st rel gkey))
+                                st)))
+                          state todo)]
+        state))))
+
+(defn- key-history
+  "The rows the key `k` holds at position `pos`, from the log: one :assert for each, in log order."
+  [lg vocab k pos]
+  (let [rels (set (filter #(base-owned? vocab %) (:base vocab)))
+        changes (map-indexed #(assoc %2 ::i %1) (sort-by :pos (log/of-key lg rels k pos)))
+        newest (reduce (fn [m {:keys [rel key] :as c}] (assoc m [rel key] c)) {} changes)]
+    (mapv #(select-keys % [:op :rel :key :row])
+          (sort-by ::i (filter #(= :assert (:op %)) (vals newest))))))
+
+(defn- recomputed-state
+  "State `state` with the evicted key `k` resident again, recomputed instead of restored: its base
+   rows read from the log, then every group it owns computed whole in the vocabulary's order. What
+   no key owns holds its rows already, and is left as it is. Every entry the store `g` holds of it
+   is noted for the next flush to write over or delete."
+  [lg g vocab state k]
+  (let [entries (groups/of-owner g k)
+        pos (:pos state)
+        rows (reduce (fn [m {:keys [rel key row]}] (assoc-in m [rel key] row))
+                     {} (filter #(seq (get-in vocab [:readers (:rel %)])) (key-history lg vocab k pos)))
+        state (-> state
+                  (update :evicted disj k)
+                  (update :stale #(disj (or % #{}) k))
+                  (update :moved #(reduce (fn [m e] (merge-with max m (:state e))) %
+                                          (filter (comp #{:murmur/moved} :rel) entries)))
+                  (update :dirty-owners (fnil conj #{}) k)
+                  (update :dirty (fnil into #{}) (map (juxt :rel :gkey)) entries))
+        state (reduce-kv (fn [st rel rs]
+                           (-> (index-base-rows vocab st rel (apply dissoc rs (keys (get-in st [:base rel]))) true)
+                               (update-in [:base rel] merge rs)))
+                         state rows)]
+    (first
+     (reduce
+      (fn [[state rows] rel]
+        (let [{:keys [group reads pass-through] :as plan} (get-in vocab [:plans rel])]
+          (if pass-through
+            [state (assoc rows rel (into {} (map rows) pass-through))]
+            (let [gkeys (into #{}
+                              (comp (mapcat (fn [{:keys [rel broadcast] :as rd}]
+                                              (when-not broadcast (map #(gkey-from group rd %) (vals (get rows rel))))))
+                                    (filter #(= k (owner-of state %))))
+                              (vals reads))]
+              (reduce
+               (fn [[state rows] gkey]
+                 (if-let [held (get-in state [:rels rel gkey])]
+                   [state (update rows rel merge (:out held))]
+                   (let [{g :group :keys [exists? reads]}
+                         (binding [*repairing* rel] (compute-group vocab state rel plan gkey (fn [_ r] r)))]
+                     (if (kept? plan exists? (:out g))
+                       [(-> (index-rows vocab state rel (:out g) true)
+                            (assoc-in [:rels rel gkey]
+                                      (assoc g :trace (trace/record (trace-reads vocab state plan reads gkey)
+                                                                    (get-in vocab [:hashes rel]) pos nil true)))
+                            (update-hot rel plan gkey (not (cold? vocab state plan gkey)))
+                            (update :dirty conj [rel gkey]))
+                        (update rows rel merge (:out g))]
+                       [state rows]))))
+               [state rows] gkeys)))))
+      [state rows] (filter (:maintained state) (:order vocab))))))
+
 (defn- admitted-value
-  "The engine's database value `v` with the keys `ks` admitted: each key's rows recomputed from
-   the log `lg` up to the value's position — its history read by key (`log/of-key`) and applied as
-   one transaction at that position — so everything they reach is repaired as a batch would leave
-   it. A key that names further keys not yet read admits them in turn."
-  [lg {:keys [vocab policies state] :as v} ks]
+  "The engine's database value `v` with the keys `ks` made resident, and the deltas that emitted:
+   `[v deltas]`. An evicted key is restored from the engine's store (`restored-state`), or
+   recomputed from the log when its stored groups were computed under another definition
+   (`recomputed-state`): the engine's answers held its rows all along, so neither emits anything. A
+   key held unread is recomputed from the log — its history read by key (`log/of-key`) and applied
+   as one transaction at the value's position, so everything it reaches is repaired as a batch
+   would leave it. Any other key is simply admitted. A key that names further keys not resident
+   makes them resident in turn, and its own history is applied with theirs."
+  [{lg :log g :store} {:keys [vocab policies state] :as v} ks]
   (loop [state state ks (set ks)]
     (let [attr (get-in vocab [:admission :attr])
           rels (set (filter #(= attr (first (get-in vocab [:relations % :key]))) (:base vocab)))
           pos (:pos state)
+          [state recompute] (reduce (fn [[st rc] k]
+                                      (if (contains? (:evicted st) k)
+                                        (if-let [st' (and g (restored-state vocab g st k))]
+                                          [st' rc]
+                                          (do (when g (groups/delete-owner! g k))
+                                              [(-> (without-owner vocab st k)
+                                                   (update :evicted disj k) (update :unread (fnil conj #{}) k))
+                                               (conj rc k)]))
+                                        [st (cond-> rc (contains? (:unread st) k) (conj k))]))
+                                    [state #{}] ks)
           rows (reduce (fn [m {:keys [op rel key row]}]
                          (if (= op :assert) (assoc m [rel key] row) (dissoc m [rel key])))
                        {}
-                       (sort-by :pos (mapcat #(when (contains? (:unread state) %) (log/of-key lg rels % pos)) ks)))
+                       (sort-by :pos (mapcat #(log/of-key lg rels % pos) recompute)))
           changes (vec (for [[[rel key] row] rows] {:op :assert :rel rel :key key :row row}))
           state (-> state
-                    (update :admitted (fnil into #{}) ks)
+                    (update :admitted (fnil into #{}) (remove #((or (get-in vocab [:admission :admits]) (constantly true)) %) ks))
                     (update :unread #(apply disj (or % #{}) ks)))
-          r (try [:ok (advance vocab policies state pos changes)]
-                 (catch clojure.lang.ExceptionInfo e
-                   (if-let [more (:murmur/admit (ex-data e))] [:admit more] (throw e))))]
+          r (if (empty? changes)
+              {:ok [state {:deltas {}}]}
+              (try {:ok (advance vocab policies state pos changes)}
+                   (catch clojure.lang.ExceptionInfo e
+                     (if-let [more (:murmur/admit (ex-data e))] [:admit more] (throw e)))))]
       (if (= :admit (first r))
         (recur state (second r))
         (assoc v :state (first (second r)))))))
 
 (defn- apply-one
   "Apply the transaction `tx` to the engine's database value, answering the new value and what the
-   position emitted, or the Failure. A read during it naming a key not yet read admits that key
-   (`admitted-value`, from the log `lg`) and applies the transaction again."
-  [lg {:keys [vocab policies state] :as v} {:keys [pos changes] :as tx}]
+   position emitted, or the Failure. A read during it naming a key not resident, or a fact written
+   to one, makes that key resident (`admitted-value`) and applies the transaction again."
+  [engine {:keys [vocab policies state] :as v} {:keys [pos changes] :as tx}]
   (let [r (try
             (let [[s out] (advance vocab policies state pos changes)]
               [(assoc v :state s) out])
@@ -670,7 +1003,7 @@
                 (:murmur/admit (ex-data e)) [::admit (:murmur/admit (ex-data e))]
                 :else (if-let [f (failure-of e pos :step)] [nil f] (throw e)))))]
     (if (= ::admit (first r))
-      (recur lg (admitted-value lg v (second r)) tx)
+      (recur engine (admitted-value engine v (second r)) tx)
       r)))
 
 (defn ^{:malli/schema [:=> [:cat :any] StepResult]}
@@ -686,7 +1019,7 @@
         (if (empty? txs)
           {:ok applied}
           (let [r (reduce (fn [applied tx]
-                            (let [[v out] (apply-one (:log engine) @(:db engine) tx)]
+                            (let [[v out] (apply-one engine @(:db engine) tx)]
                               (if v
                                 (do (reset! (:db engine) v) (conj applied out))
                                 (reduced {:failed out :applied applied}))))
@@ -703,7 +1036,7 @@
     (let [txs (log/read-from (:log engine) (get-in @(:db engine) [:state :pos]))]
       (if (empty? txs)
         {:ok []}
-        (let [[v out] (apply-one (:log engine) @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs))})]
+        (let [[v out] (apply-one engine @(:db engine) {:pos (:pos (peek txs)) :changes (vec (mapcat :changes txs))})]
           (if v
             (do (reset! (:db engine) v) {:ok [out]})
             {:failed out :applied []}))))))
@@ -755,12 +1088,165 @@
         (let [v {:vocab (or vocab (:vocab cur)) :policies (or policies (:policies cur)) :state state}
               _ (check-policies! (:vocab v) (:policies v))
               r (reduce (fn [v tx]
-                          (let [[v' out] (apply-one (:log engine) v tx)]
+                          (let [[v' out] (apply-one engine v tx)]
                             (if v' v' (reduced {:failed out}))))
                         v (log/read-from (:log engine) (:pos state) {:limit (max 0 (- target (:pos state)))}))]
           (if (:failed r)
             r
             (do (reset! (:db engine) r) {:ok target})))))))
+
+;; ---------------------------------------------------------------------------------------------
+;; Residency verbs
+
+(defn- no-store! []
+  (throw (ex-info "the engine keeps no store: residency needs one (`:store`)" {:murmur/rule :no-store})))
+
+(defn ^{:malli/schema [:=> [:cat :any] :int]}
+  flush!
+  "Write to the engine's store every group a step repaired since the last write, the base rows of
+   every key whose facts it held since, and what the engine keeps of itself — one cut, at its
+   position. Answers the position written. A halted engine has nothing to write: the store keeps the
+   cut it is restarted from, whose position is answered."
+  [engine]
+  (locking (:lock engine)
+    (let [{:keys [vocab state]} @(:db engine) g (or (:store engine) (no-store!))]
+      (if (:halted state)
+        (:pos (groups/meta-of g) 0)
+        (do (swap! (:db engine) assoc :state (flushed vocab g state))
+            (:pos state))))))
+
+(defn ^{:malli/schema [:=> [:cat :any [:sequential :any]] :map]}
+  evict!
+  "Evict the resident keys `ks` to the engine's store (`evicted-state`): a flush, then every group
+   they own that the readers rule lets go, with their base rows and moved positions, dropped from
+   memory; the groups it does not let go are pinned. Answers {:evicted n :pinned n}."
+  [engine ks]
+  (locking (:lock engine)
+    (let [{:keys [vocab state]} @(:db engine) g (or (:store engine) (no-store!))
+          ks (set (remove #(contains? (:evicted state) %) ks))
+          before (:pinned state 0)]
+      (if (or (:halted state) (empty? ks))
+        {:evicted 0 :pinned 0}
+        (let [st (evicted-state vocab g state ks)]
+          (swap! (:db engine) assoc :state st)
+          {:evicted (count ks) :pinned (- (:pinned st 0) before)})))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :map]}
+  due
+  "The resident keys the vocabulary's residency ends now: every one whose newest end fact ends it,
+   and — with an :idle-ms — every one with no fact for that long of the log's clock (one whose last
+   fact predates the clock is idle since the clock began). {:ended [k …] :idle [k …]}"
+  [engine]
+  (let [{:keys [vocab state]} @(:db engine)
+        idle-ms (get-in vocab [:residency :idle-ms])
+        {:keys [at first-at]} (:clock state)
+        evicted (or (:evicted state) #{})]
+    (reduce-kv (fn [acc k {:keys [ended? last-at]}]
+                 (cond
+                   (contains? evicted k) acc
+                   ended? (update acc :ended conj k)
+                   (and idle-ms at (< (+ (or last-at first-at at) idle-ms) at)) (update acc :idle conj k)
+                   :else acc))
+               {:ended [] :idle []} (:dir state))))
+
+(defn ^{:malli/schema [:=> [:cat :any] :map]}
+  sweep!
+  "Evict every key the residency ends now (`due`). Answers what `due` named, with the counts."
+  [engine]
+  (let [d (due engine)]
+    (merge d (evict! engine (concat (:ended d) (:idle d))))))
+
+(declare value admit!)
+
+(defn- eager-entry?
+  "Whether a stored entry must be resident from a cold start on, not faulted in with its owner: a
+   group no key owns, or whose owner is not one left evicted, or one eviction pins — of a relation some reader does not slice by its owner,
+   or holding a broadcast read, which a group not resident would miss; or base rows no key owns, or
+   of a relation eviction pins."
+  [vocab state {:keys [rel gkey owner]}]
+  (if (contains? (:base vocab) rel)
+    (or (not (contains? (:evicted state) owner)) (not (evictable? vocab rel #{(get-in vocab [:admission :attr])})))
+    (when-let [plan (get-in vocab [:plans rel])]
+      (or (not (contains? (:evicted state) owner))
+          (some :broadcast (vals (:reads plan)))
+          (not (evictable? vocab rel (owner-attrs vocab state rel gkey)))))))
+
+(defn ^{:malli/schema [:=> [:cat :map] :map]}
+  from-store
+  "An engine over `(:log opts)` for the checked vocabulary `(:vocab opts)` under `(:policies opts)`,
+   started from its store `(:store opts)` (a `groups` store): at the position of the store's last
+   cut, every entry that must be resident (`eager-entry?`) read back — one row at a time, parsed
+   only when kept — and every key it owns otherwise left evicted, to be faulted in when a fact lands
+   in it or a read names it; then the log after that position folded as one batch; then every key
+   the store says a read had named and the engine does not read yet admitted. A store written under
+   another :admission, or under another declaration of a relation that may hold a group that must be resident, or of any base
+   relation, is cleared and the whole log folded instead; under another declaration of a relation
+   whose groups come and go with their owner (`recomputable-by-key?`), every key is :stale:
+   recomputed from the log, not restored, when it is faulted in. Answers `{:ok engine :from pos}` — 0 when folded whole —
+   or `{:failed f}`. With `(:to opts)`, a position at or after the cut, the log is folded up to it
+   and the rest left to be stepped."
+  [{:keys [log vocab policies store to]}]
+  (let [meta (groups/meta-of store)
+        dir (or (:dir meta) {})
+        probe {:dir dir :evicted (into (or (:evicted meta) #{}) (keys dir))}
+        stale? (fn [{:keys [rel defkey]}] (and (contains? (:plans vocab) rel) (not= defkey (get-in vocab [:hashes rel]))))
+        {:keys [eager named outdated]}
+        (groups/reduce-entries store
+                               (fn [acc {:keys [rel gkey owner] :as e}]
+                                 (cond
+                                   (= :murmur/admitted rel) (update acc :named conj (first gkey))
+                                   (eager-entry? vocab probe e) (update acc :eager conj e)
+                                   (stale? e) (update acc :outdated conj owner)
+                                   :else acc))
+                               {:eager [] :named #{} :outdated #{}})
+        moved? #(not= (get-in meta [:hashes %]) (get-in vocab [:hashes %]))
+        changed (filter moved? (:order vocab))
+        usable? (and (:pos meta) (:maintained meta)
+                     (not-any? moved? (:base vocab))
+                     ;; which keys were derived is the admission's: a cut taken under another one
+                     ;; holds another set of keys' history, so it is folded again from the log
+                     (= (:admission meta) (get-in vocab [:admission :declared]))
+                     (or (empty? changed) (and (:resident? meta) (every? #(recomputable-by-key? vocab %) changed)))
+                     (not-any? stale? eager))
+        named (into named (:admitted meta))
+        caught-up (fn [e from]
+                    (try (admit! e named)
+                         (swap! (:db e) update :state dissoc :admission-n :admission-rows)
+                         {:ok e :from from}
+                         (catch clojure.lang.ExceptionInfo ex
+                           (if-let [f (failure-of ex (get-in (value e) [:state :pos]) :engine)] {:failed f} (throw ex)))))
+        start (fn [state]
+                (try (engine {:log log :vocab vocab :policies policies :state state :store store})
+                     (catch clojure.lang.ExceptionInfo ex
+                       (if-let [f (:failure (ex-data ex))] {:failed f} (throw ex)))))]
+    (if-not usable?
+      (do (when (:pos meta)
+            (groups/clear! store)
+            (groups/write! store (admitted-entries named) [] nil))
+          (let [e (start nil)]
+            (if (:failed e) e
+                (let [r (batch-to! e to)] (if (:failed r) {:failed (:failed r)} (caught-up e 0))))))
+      (let [eager (map #(assoc % :state (held-group (edn/read-string (:state-text %)))) eager)
+            {base true grps false} (group-by #(contains? (:base vocab) (:rel %)) eager)
+            st {:pos (:pos meta) :moved {} :clock (:clock meta)
+                ;; a key named after the cut was written unread: it is admitted once caught up
+                :admitted (into #{} (remove (:unread meta)) named) :unread (:unread meta)
+                :dir dir :evicted (:evicted probe)
+                :stale (if (seq changed) (:evicted probe) (into (or (:stale meta) #{}) outdated))
+                :base (reduce (fn [m {:keys [rel state]}] (if (seq state) (update m rel merge state) m)) {} base)
+                :rels (reduce (fn [m {:keys [rel gkey state]}] (assoc-in m [rel gkey] state)) {} grps)
+                :maintained (into (:maintained meta) changed)}
+            e (start st)]
+        (if (:failed e)
+          e
+          (do
+            ;; the engine rebuilds a fold's sorted rows from its slice, which holds only what is
+            ;; resident: the stored rows are put back over them
+            (swap! (:db e) update :state
+                   (fn [s] (reduce (fn [s {:keys [rel gkey state]}] (if (:ms state) (assoc-in s [:rels rel gkey :ms] (:ms state)) s))
+                                   s grps)))
+            (let [r (batch-to! e to)]
+              (if (:failed r) {:failed (:failed r)} (caught-up e (:pos meta))))))))))
 
 ;; ---------------------------------------------------------------------------------------------
 ;; Reading
@@ -827,10 +1313,34 @@
   [engine ks]
   (locking (:lock engine)
     (let [v @(:db engine)
-          new (remove #(admitted-key? (:vocab v) (:state v) %) ks)]
+          new (filter #(or (not (admitted-key? (:vocab v) (:state v) %)) (contains? (:evicted (:state v)) %)) ks)]
       (when (seq new)
-        (reset! (:db engine) (admitted-value (:log engine) v new)))))
+        (if (:halted (:state v))
+          (when-let [g (:store engine)] (groups/write! g (vec (admitted-entries (distinct new))) [] nil))
+          (made-resident engine v new)))))
   nil)
+
+(defn- stored-rows
+  "The rows of `rel` the evicted keys of the engine value `v` hold in the engine's store: each
+   evicted group's output not held in memory, a base relation's rows, a pass-through union's
+   inputs'. A group computed under another definition is never read (`read-value` has its key
+   recomputed first)."
+  [engine {:keys [vocab state]} rel]
+  (let [evicted (:evicted state)
+        g (:store engine)
+        base-rows (fn [r] (for [{:keys [gkey owner] stored :state} (groups/of-rel g r)
+                                :when (and (contains? evicted owner) (= :murmur/base (peek gkey)))
+                                kv stored]
+                            kv))]
+    (cond
+      (contains? (:base vocab) rel) (base-rows rel)
+      (get-in vocab [:plans rel :pass-through]) (mapcat base-rows (get-in vocab [:plans rel :pass-through]))
+      :else (let [held (get-in state [:rels rel])]
+              (for [{:keys [gkey owner defkey] stored :state} (groups/of-rel g rel)
+                    :when (and (contains? evicted owner) (= defkey (get-in vocab [:hashes rel])))
+                    :when (not (contains? held gkey))
+                    kv (:out stored)]
+                kv)))))
 
 (defn ^{:malli/schema [:=> [:cat :any :keyword [:? :map]] ReadResult]}
   read-rel
@@ -860,12 +1370,24 @@
        (not (map? where))
        {:failed {:pos pos :rel rel :rule :shape
                  :why (str "the slice " (pr-str asked) " is not a map of attributes to plain values")}}
-       (contains? (:base vocab) rel) {:ok (where-rows (get-in state [:base rel] {}) where)}
+       (not-resident v rel where)
+       (let [r (try (made-resident engine v (not-resident v rel where))
+                    (catch clojure.lang.ExceptionInfo e
+                      (if-let [f (failure-of e pos rel)] {:failed f} (throw e))))]
+         (if (:failed r) r (read-value engine r rel where)))
+       (contains? (:base vocab) rel)
+       {:ok (where-rows (cond-> (get-in state [:base rel] {})
+                          (and (:store engine) (seq (:evicted state))) (into (stored-rows engine v rel)))
+                        where)}
        (nil? plan) {:failed {:pos pos :rel rel :rule :unknown-relation :why (str "no relation " rel " is declared")}}
        (contains? (:maintained state) rel)
        {:ok (where-rows (if-let [gkey (and (not (:pass-through plan)) (covered-gkey (:group plan) where))]
                           (get-in state [:rels rel gkey :out] {})
-                          (rows-of vocab state rel))
+                          (cond-> (rows-of vocab state rel)
+                            ;; an evicted key's rows are still the relation's: read from the store —
+                            ;; a group's output, or for a pass-through union its inputs' base rows
+                            (and (:store engine) (seq (:evicted state)))
+                            (into (stored-rows engine v rel))))
                         where)}
        :else
        (try
@@ -879,7 +1401,9 @@
                                (not (contains? (get-in v [:state :maintained]) rel)))
                         (update v :state
                                 #(evict (reduce-kv (fn [s gkey g]
-                                                     (if g (assoc-in s [:rels rel gkey] g) (update-in s [:rels rel] dissoc gkey)))
+                                                     (cond-> (if g (assoc-in s [:rels rel gkey] g) (update-in s [:rels rel] dissoc gkey))
+                                                       ;; a lazy group kept, or gone, is the store's to know too
+                                                       (:track s) (update :dirty (fnil conj #{}) [rel gkey])))
                                                    % computed)
                                         rel (get-in policies [rel :evict :max-groups])))
                         v))))

@@ -10,6 +10,7 @@
        {:path-resolver ns/sym                                       ; optional, see `resolve-paths`
         :base    {rel {:key [attr …] :attrs {attr type} :append-only bool}}
         :admission {:attr attr :admits fq-symbol}   ; optional: which keys are derived (below)
+        :residency {:ends fq-symbol :clock fq-symbol :idle-ms n}   ; optional: when keys leave memory
         :derived {rel {:group [attr …] :key [attr …]
                        :reads {name {:rel r :by [attr …] :on [attr …] :bounded n :broadcast bool}}
                        :paths [attr …]                                ; optional: attrs holding paths
@@ -41,6 +42,12 @@
    read by that attribute, or a read whose slice names it, admits the key, and the engine
    recomputes its rows from the log. A base relation no derived relation reads holds no row under
    an admission. Without one, every key is derived and every base row held.
+
+   A :residency, beside an admission, says when a key's groups leave memory for the engine's
+   store: once its newest end fact ends it (:ends answers :end or :reopen of a base row), or once it
+   has had no fact for :idle-ms of the log's clock (:clock reads a transaction's time off its
+   changes). The engine evicts on `sweep!` and faults a key back in when a fact lands in it or a
+   read names it.
 
    A relation's definition hash is the SHA-256 of its declaration together with the hash of every
    relation it reads, so a changed base relation moves every hash downstream of it. Functions are
@@ -451,7 +458,17 @@
          :admission (when-let [{:keys [attr admits] :as a} (:admission decl)]
                       (when-not (and (map? a) (keyword? attr) (qualified-symbol? admits))
                         (refuse :shape :vocabulary ":admission is {:attr <attribute> :admits <qualified symbol>}"))
-                      {:attr attr :admits (resolve-fn! :vocabulary ":admits" admits)})
+                      {:attr attr :admits (resolve-fn! :vocabulary ":admits" admits) :declared {:attr attr :admits admits}})
+         :residency (when-let [{:keys [ends clock idle-ms] :as r} (:residency decl)]
+                      (when-not (:admission decl)
+                        (refuse :shape :vocabulary ":residency keys its residents by the :admission attribute; declare one"))
+                      (when-not (and (map? r) (or (nil? ends) (qualified-symbol? ends)) (or (nil? clock) (qualified-symbol? clock))
+                                     (or (nil? idle-ms) (pos-int? idle-ms)))
+                        (refuse :shape :vocabulary ":residency is {:ends <qualified symbol> :clock <qualified symbol> :idle-ms <ms>}"))
+                      (cond-> {}
+                        ends (assoc :ends (resolve-fn! :vocabulary ":ends" ends))
+                        clock (assoc :clock (resolve-fn! :vocabulary ":clock" clock))
+                        idle-ms (assoc :idle-ms idle-ms)))
          :heights heights
          :hashes hashes
          :base (set (keys base))

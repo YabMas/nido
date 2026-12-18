@@ -43,6 +43,7 @@
             [nido.core.store :as store]
             [nido.libraries.murmur.client :as client]
             [nido.libraries.murmur.engine :as engine]
+            [nido.libraries.murmur.groups :as groups]
             [nido.libraries.murmur.serve :as serve]
             [nido.libraries.murmur.store :as mstore]
             [nido.libraries.murmur.trace :as trace]
@@ -323,6 +324,9 @@
   "Heap at the engine's position with the parse service full and emptied, the service's metrics,
    its charge against the heap it held, and the tiers."
   [e svc]
+  ;; what a step repaired since the last write is held until written: written first, so the heap
+  ;; is the engine's own
+  (when (:store e) (engine/flush! e))
   (let [full (bench/heap-mb)
         m (blobcache/metrics svc)
         _ (blobcache/clear! svc)
@@ -413,67 +417,46 @@
       (java.nio.file.Files/setPosixFilePermissions (.toPath ^java.io.File d) perms))))
 
 (defn- snapshot-to!
-  "Write the engine's snapshot into `dir` as `murmur.store/snapshot!` writes it — the persisted
-   state printed, read back and checked to hold every value as the engine holds it, then written —
-   timing each part: {:pos :bytes :print-ms :verify-ms :write-ms :ms}."
+  "Write the engine's derived state to its per-group store (`engine/flush!`: what a step repaired
+   since the last write, each state checked to read back as held) and copy the store as of that cut
+   into `dir` (`groups/copy-to!`), for a cold start to read, timing each part:
+   {:pos :bytes :flush-ms :copy-ms :ms}."
   [e dir]
   (private-dirs! (.getParent (io/file dir)) dir)
-  (let [{:keys [vocab state]} (engine/value e)
-        pos (:pos state)
-        data {:murmur/snapshot 1 :pos pos :hashes (:hashes vocab) :state (engine/persisted state)}
-        [s t-print] (timed #(@#'mstore/printed data))
-        [ok t-verify] (timed #(@#'mstore/reads-back? data s))
-        f (io/file dir (format "snapshot-%020d.edn" pos))
-        [_ t-write] (timed #(when ok (spit f s)))]
-    (cond-> {:pos pos :bytes (when ok (.length f)) :print-ms t-print :verify-ms t-verify :write-ms t-write
-             :ms (+ t-print t-verify t-write)}
-      (not ok) (assoc :failed "the snapshot does not read back as the state it holds"))))
+  (let [f (io/file dir "store.db")
+        [r t-flush] (timed #(try (engine/flush! e) (catch clojure.lang.ExceptionInfo x {:failed (ex-message x)})))
+        [_ t-copy] (timed #(when-not (:failed r) (groups/copy-to! (:store e) (str f))))]
+    (cond-> {:pos (get-in (engine/value e) [:state :pos]) :bytes (when (.exists f) (.length f))
+             :flush-ms t-flush :copy-ms t-copy :ms (+ t-flush t-copy)}
+      (:failed r) (assoc :failed (:failed r)))))
 
 (defn cold-start
   "A cold start over the copy's log to `head`, as `murmur.store/cold-start` makes one — from the
-   newest usable snapshot in `dir` (nil: none, the whole log folded as one batch) — with the parse
-   service emptied first (a restarted core holds no parse), timing apart reading the snapshot, the
-   engine made from it and the batch over the tail. Checked against the stepped engine's board-row
-   and standing digests — and every other relation `digests` names (its :ws-state and :ws-core, and
-   under the jobs split its :ws-jobs, the split's stamping applied to the batch as to stepping).
-   Answers [result engine]."
+   store copied into `dir` (nil: an empty one, the whole log folded as one batch) — with the parse
+   service emptied first (a restarted core holds no parse). Timed whole: reading back what must be
+   resident, making the engine and the batch over the tail. Checked against the stepped engine's
+   board-row and standing digests — and every other relation `digests` names. Answers
+   [result engine]."
   [home vocab posts head dir digests svc split?]
   (blobcache/clear! svc)
-  ;; the previous engine's last accumulator, held by the completed cache, would sit in the baseline
   (reset! @#'rv/completed-cache [nil nil])
   (let [stamp (atom nil)
         {:keys [log cap fetch]} (open-capped home vocab posts stamp)
         _ (reset! cap head)
         h0 (bench/heap-mb)
         before (blobcache/counts svc)
-        [snap t-read] (timed #(when dir
-                                (some (fn [f] (@#'mstore/usable log vocab f))
-                                      (when (.isDirectory (io/file dir)) (@#'mstore/snapshot-files dir)))))
-        [e t-engine] (with-fetch fetch (timed #(engine/engine {:log log :vocab vocab :policies {} :state (:state snap)})))
-        ;; the jobs split stamps every fact with the Jobs it moves, as stepping did: the batch reads
-        ;; its whole tail before applying any of it, so the stamping carries each stream's
-        ;; accumulator forward itself, from the engine's state at the snapshot (`rv/running-stamp`)
-        stamp-ns (atom 0)
-        _ (when split?
-            (let [v0 (engine/value e)
-                  f (rv/running-stamp #(engine/fold-accumulator v0 :ws-state [%]))]
-              (reset! stamp (fn [changes]
-                              (let [t (System/nanoTime) r (f changes)]
-                                (swap! stamp-ns + (- (System/nanoTime) t))
-                                r)))))
-        [r t-batch] (with-fetch fetch (timed #(engine/batch! e)))
-        ;; the stamping closure holds every stream's accumulator it carried and the engine state it
-        ;; started from: bench scratch, dropped before any heap is read
-        _ (reset! stamp nil)
-        ok (not (:failed r))
-        agrees (when ok (into (sorted-map) (for [[rel d] digests] [rel (= d (digest-of e rel))])))]
-    [{:from (:pos snap 0) :tail (- head (:pos snap 0))
-      :ms (+ t-read t-engine t-batch) :read-snapshot-ms t-read :engine-ms t-engine :batch-ms t-batch
+        path (if dir (str (io/file dir "store.db")) (str home "-r4-empty-store-" (System/currentTimeMillis) ".db"))
+        g (groups/open-store path)
+        [r t] (with-fetch fetch (timed #(mstore/cold-start {:log log :vocab vocab :policies {} :store g})))
+        e (:ok r)
+        ok (some? e)
+        agrees (when ok (with-fetch fetch (into (sorted-map) (for [[rel d] digests] [rel (= d (digest-of e rel))]))))]
+    (when-not dir (doseq [x ["" "-wal" "-shm"]] (.delete (io/file (str path x)))))
+    [{:from (:from r 0) :tail (- head (:from r 0)) :ms t
       :failed (:failed r)
+      :resident-after (when ok (let [st (:state (engine/value e))] (count (remove (or (:evicted st) #{}) (keys (:dir st))))))
       :parse (blobcache/since svc before)
       :heap-mb (when ok (- (bench/heap-mb) h0))
-      :stamp-ms (when split? (quot @stamp-ns 1000000))
-      ;; every relation the stepped engine's rows were digested for (`run`'s `digests`)
       :agrees agrees
       :board-row-agrees (when ok (:board-row agrees))
       :standing-agrees (when ok (:standing agrees))}
@@ -596,7 +579,8 @@
         decl (cond-> across/declaration
                (= "no-tiers" variant) without-tiers
                split? rv/jobs-split
-               (= "fact-select" variant) fact-select/fact-select)
+               (= "fact-select" variant) fact-select/fact-select
+               (= "l2b" variant) ((constantly @(requiring-resolve 'nido.proto.readings.l2b/declaration))))
         vocab (fact-select/checked decl)
         posts (posts-for home head)
         svc (blobcache/declare-readers! (blobcache/service budget) blob-readers)
@@ -610,7 +594,9 @@
         msgs-out (str (str/replace out #"\.edn$" "") "-messages.edn")
         _ (println "measure over" home "head" head "tail" tail "budget" (quot budget 1048576) "MB variant" (or variant "r3")
                    "only" (sort only) "load" (load-avg))
-        e (engine/engine {:log log :vocab vocab :policies {}})
+        _ (private-dirs! (.getParent (io/file dir)) dir)
+        live (groups/open-store (str dir "/live.db"))
+        e (engine/engine {:log log :vocab vocab :policies {} :store live})
         _ (reset! eref e)
         _ (when split?
             (reset! stamp (fn [changes]
@@ -623,7 +609,9 @@
         t0 (System/nanoTime)
         res (atom {:home home :head head :tail tail :variant (or variant "r3") :budget-mb (quot budget 1048576)
                    :load-start (load-avg)})
-        step! (fn [target] (with-fetch fetch (swap! acc #(@#'bench/step-to! e cap last-ws target %))))]
+        ;; under a residency the engine is swept every 1,000 positions, outside the timing
+        sweep (when (:residency vocab) (fn [p] (when (zero? (mod p 1000)) (engine/sweep! e))))
+        step! (fn [target] (with-fetch fetch (swap! acc #(@#'bench/step-to! e cap last-ws target % sweep))))]
     (try
       (step! stop-a)
       (swap! res assoc :snapshot-a (when (:cold only) (snapshot-to! e (str dir "/a"))))

@@ -234,3 +234,22 @@
           (is (= [4] (map :pos (:ok (engine/step! e))))))
         (is (= before (rows-of e))))
       (finally (groups/close-store! g)))))
+
+(defn admits-all? [_] true)
+
+(deftest a-store-cut-under-another-admission-is-folded-again
+  (let [all (:ok (vocab/vocabulary (assoc decl :admission {:attr :s :admits `admits-all?})))
+        lg (log/in-memory admitting)
+        g (groups/open-store (str (tmp) "/store.db"))]
+    (try
+      (log/append! lg [(ev "x1" 1 5) (ev "w1" 2 1)])
+      (let [e (:ok (store/cold-start {:log lg :vocab admitting :store g}))]
+        (engine/flush! e)
+        (is (= #{["w1"]} (set (keys (:st (rows-of e)))))))
+      (testing "the keys the wider admission derives have their history, as a fold of the log gives"
+        (let [wide (:ok (store/cold-start {:log lg :vocab all :store g}))]
+          (is (= #{["x1"] ["w1"]} (set (keys (:st (rows-of wide))))))
+          (let [g2 (groups/open-store (str (tmp) "/store.db"))]
+            (try (is (= (rows-of (:ok (store/cold-start {:log lg :vocab all :store g2}))) (rows-of wide)))
+                 (finally (groups/close-store! g2))))))
+      (finally (groups/close-store! g)))))

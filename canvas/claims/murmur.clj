@@ -9,12 +9,12 @@
             [fukan.common.typing.malli]))
 
 (Claim murmur-reaches-no-band
-  "No namespace under nido.libraries.murmur requires a namespace outside nido.libraries.murmur, nor any third-party library but sqlite-jdbc, which only the log, blob, store and replay modules reach; a test in nido's suite reads every Murmur namespace's requires and fails on any other."
-  {:evidence "round" :reads [lib/murmur-log lib/murmur-blob lib/murmur-vocab lib/murmur-zset lib/murmur-engine lib/murmur-ops lib/murmur-trace lib/murmur-store lib/murmur-serve lib/murmur-client lib/murmur-replay] :kind "guarantee" :source "judged"})
+  "No namespace under nido.libraries.murmur requires a namespace outside nido.libraries.murmur, nor any third-party library but sqlite-jdbc, which only the log, blob, groups, store and replay modules reach; a test in nido's suite reads every Murmur namespace's requires and fails on any other."
+  {:evidence "round" :reads [lib/murmur-log lib/murmur-blob lib/murmur-vocab lib/murmur-zset lib/murmur-engine lib/murmur-ops lib/murmur-trace lib/murmur-groups lib/murmur-store lib/murmur-serve lib/murmur-client lib/murmur-replay] :kind "guarantee" :source "judged"})
 
 (Claim log-is-the-only-essential-state
-  "The log and the blobs its transactions name are the only state Murmur cannot rebuild: every derived row, trace, index and snapshot the store keeps is a function of a log prefix and the vocabulary, and snapshot! keeps snapshots in a store of their own, never in the log's database."
-  {:evidence "round" :owner lib/murmur-store :reads [lib/snapshot! lib/cold-start lib/rebuild!] :kind "guarantee" :source "judged"})
+  "The log and the blobs its transactions name are the only state Murmur cannot rebuild: every derived row, trace, index and group the per-group store keeps is a function of a log prefix, the vocabulary and the keys a read has named under an :admission — a set the store keeps, whose loss costs no fact, since a key is admitted again when next read — and the engine's flush! keeps that store apart, never in the log's database."
+  {:evidence "round" :owner lib/murmur-store :reads [lib/cold-start lib/rebuild!] :kind "guarantee" :source "judged"})
 
 (Claim changes-net-by-key
   "step! applies its transaction's changes in order to the rows their keys held at the position before it — an assert sets its key's row, a retract removes it — and emits, per relation, a delta keyed by row key holding one entry for each key whose row before the step differs from its row after: :added with the row after, :removed with the row before, or :changed with the [before after] pair; a key whose changes leave it holding the row it held before has no entry."
@@ -73,8 +73,20 @@
   {:evidence "round" :owner lib/murmur-store :reads [lib/murmur-store] :kind "guarantee" :source "judged"})
 
 (Claim snapshots-and-blue-green
-  "Snapshots are plain data keyed by the vocabulary's definition hashes, base relations' included, and position, written and read by the library with no eval, and written only when they read back holding every value as the engine holds it — a state that would come back merely = to it is refused before anything is written, naming its relations. A cold start loads the newest snapshot whose hashes all match and folds only the log after it as one batch, and steps as the engine that wrote it would; a derived relation whose hash changed in a running engine is rebuilt beside the old one, which keeps serving, computed whole from the state the engine held and caught up before the two are swapped atomically; a base relation whose hash changed is refused there and needs a cold start."
+  "Derived state is kept in a per-group store, one row per group keyed by relation and group key and holding the definition key it was computed under, written by the library with no eval, incrementally — what a step repaired, at each flush, and what a key owns, when it is evicted — and only when it reads back holding every value as the engine holds it: a state that would come back merely = to it is refused before anything is written, naming its relations. A cold start reads back what must be resident from the store's last cut, folds only the log after it as one batch and steps as the engine that wrote it would; a store holding a resident relation, or any base relation, under another declaration is cleared and the whole log folded; a key whose stored groups were computed under another definition is recomputed from the log when faulted in; a derived relation whose hash changed in a running engine is rebuilt beside the old one, which keeps serving, computed whole from the state the engine held and caught up before the two are swapped atomically; a base relation whose hash changed is refused there and needs a cold start."
   {:evidence "round" :owner lib/murmur-store :reads [lib/murmur-store] :kind "guarantee" :source "judged"})
+
+(Claim admission-derives-what-is-read
+  "Under a vocabulary's :admission, a base relation keyed first by its attribute holds rows only for a key the predicate admits or a read has named, and a base relation no derived relation reads holds none; a read that slices by the attribute at a key not yet read — while a step is applied, or a keyed read — admits it, and the engine reads that key's history from the log and applies it as one transaction at its position, so at every position an admitting engine derives what a plain one derives over the log restricted to the keys read."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/admit! lib/step! lib/read-rel] :kind "guarantee" :source "judged"})
+
+(Claim residency-evicts-and-faults-in
+  "Under a :residency, sweep! evicts every key whose newest end fact ends it or that is idle past :idle-ms of the log's clock: after a flush, every group it owns whose every reader slices it by its owner, or reads it only as a fold keeping no rows, and whose broadcasts name it or whose tier reads it cold, leaves memory for the store with its base rows and moved positions, and every other is pinned; a fact landing in an evicted key, or a read naming it, restores it before the step or read goes on, and a whole read answers the evicted groups' rows from the store — so at every position, under any eviction and after any cold start, the engine answers every read as one that never evicted would."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/sweep! lib/evict! lib/due lib/flush! lib/from-store] :kind "guarantee" :source "judged"})
+
+(Claim pass-through-union
+  "A union whose inputs are all base relations keyed as it is, attribute for attribute in order, holds no group: its delta at each step is its inputs' deltas merged, its rows are its inputs', and two inputs holding one key fail the step as :duplicate-key; a :select keeps a group only while its predicate admits the row, and a :select over an append-only relation is append-only."
+  {:evidence "round" :owner lib/murmur-engine :reads [lib/step! lib/read-rel] :kind "guarantee" :source "judged"})
 
 (Claim subscription-contract
   "A subscription answers a snapshot at a position, then the deltas of each step that changed its slice stamped with that step's position, and progress markers between; it resumes from any position within retained history and otherwise sends a fresh snapshot, and every N steps it sends the digest of the subscribed set. Snapshot builds are bounded, and identical snapshot builds — same relation, slice, position and definition hash — are coalesced into one; live subscriptions are served each apart; a subscriber whose bounded queue fills is cut off with the position to resume from."

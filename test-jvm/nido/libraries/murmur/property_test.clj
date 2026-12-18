@@ -13,6 +13,7 @@
             [clojure.test.check.properties :as prop]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.fns :as fns]
+            [nido.libraries.murmur.groups :as groups]
             [nido.libraries.murmur.log :as log]
             [nido.libraries.murmur.store :as store]
             [nido.libraries.murmur.vocab :as vocab])
@@ -156,23 +157,30 @@
 
 (defn- restores-as-held?
   "At every position: the running engine's state — its lazy groups read and kept first — is
-   snapshotted, an engine cold-started from that snapshot, and the restored state must hold every
-   part of it as the running one holds it, by `same-representation?`, not only `=`: accumulators,
-   each fold's sorted rows, traces, indexes, hot groups, the positions slices moved at, its own."
+   flushed to its per-group store, an engine cold-started from that store, and the restored state
+   must hold every group, every base row and the engine's position as the running one holds them,
+   by `same-representation?`, not only `=`: accumulators, each fold's sorted rows, traces aside
+   (the store keeps a group's state, not when it was last verified)."
   [policies txs]
   (let [lg (log/in-memory checked)
-        snaps (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/snapshots")
-        e (assoc (engine/engine {:log lg :vocab checked :policies policies}) :snapshots snaps)]
-    (every? (fn [changes]
-              (when (:ok (log/append! lg changes)) (engine/step! e))
-              (doseq [rel (keys policies)] (engine/read-rel e rel))
-              (store/snapshot! e)
-              (let [{r :ok from :from} (store/cold-start {:log lg :vocab checked :policies policies :snapshots snaps})
-                    held (:state (engine/value e))
-                    back (:state (engine/value r))]
-                (or (and (= from (:pos held)) (same-representation? held back))
-                    (do (println "restored otherwise at" (:pos held) "\n held" held "\n back" back) false))))
-            txs)))
+        g (groups/open-store (str (Files/createTempDirectory "murmur" (make-array FileAttribute 0)) "/store.db"))
+        e (engine/engine {:log lg :vocab checked :policies policies :store g})
+        ;; an empty relation entry and an absent one hold the same: no group, no row
+        non-empty #(into {} (filter (comp seq val)) %)
+        view (fn [st] {:pos (:pos st) :base (non-empty (:base st))
+                       :rels (non-empty (update-vals (:rels st) (fn [gs] (update-vals gs #(dissoc % :trace)))))})]
+    (try
+      (every? (fn [changes]
+                (when (:ok (log/append! lg changes)) (engine/step! e))
+                (doseq [rel (keys policies)] (engine/read-rel e rel))
+                (engine/flush! e)
+                (let [{r :ok from :from} (store/cold-start {:log lg :vocab checked :policies policies :store g})
+                      held (view (:state (engine/value e)))
+                      back (view (:state (engine/value r)))]
+                  (or (and (= from (:pos held)) (same-representation? held back))
+                      (do (println "restored otherwise at" (:pos held) "\n held" held "\n back" back) false))))
+              txs)
+      (finally (groups/close-store! g)))))
 
 (deftest a-restored-engine-holds-what-the-running-one-held
   (doseq [policies [{:summary {:policy :lazy}}

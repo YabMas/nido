@@ -263,7 +263,7 @@
             integration-notion/notion-client
             integration-slack/slack-client integration-slack/slack-socket
             libraries-dock/libraries-dock-frame
-            libraries-murmur/murmur-client libraries-murmur/murmur-engine libraries-murmur/murmur-replay libraries-murmur/murmur-serve libraries-murmur/murmur-store libraries-murmur/murmur-trace libraries-murmur/murmur-vocab
+            libraries-murmur/murmur-client libraries-murmur/murmur-engine libraries-murmur/murmur-groups libraries-murmur/murmur-replay libraries-murmur/murmur-serve libraries-murmur/murmur-store libraries-murmur/murmur-trace libraries-murmur/murmur-vocab
             libraries-ui/libraries-ui-action libraries-ui/libraries-ui-block libraries-ui/libraries-ui-catalog-page libraries-ui/libraries-ui-names libraries-ui/libraries-ui-style libraries-ui/libraries-ui-wire
             metrology-sample/metrology-sample
             metrology-series/metrology-series

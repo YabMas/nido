@@ -168,6 +168,12 @@
 (defn- sqlite-storage [path read-only? bulk?]
   (let [conn (sqlite-connection path read-only?)
         lock (Object.)]
+    (when (with-open [st (.createStatement conn)
+                      rs (.executeQuery st "SELECT 1 FROM sqlite_master WHERE name = 'murmur_group'")]
+            (.next rs))
+      (.close conn)
+      (throw (ex-info (str path " holds a Murmur per-group store; a log's database holds the log alone")
+                      {:murmur/rule :store-in-log})))
     (if read-only?
       (exec! conn "PRAGMA query_only = 1")
       (do (exec! conn "PRAGMA journal_mode = WAL")

@@ -130,6 +130,10 @@
     "Append one transaction, its attributes parsed against the vocabulary's declared types, at the
      next position; answers that position, or a failure naming the change that does not parse."
     {:signature [:=> [:catn [:log :any] [:changes [:sequential Change]]] AppendResult]})
+  (Operation of-key
+    "Every change to some relations whose key's first value is one value, up to a position, in log
+     order: what a reader that starts reading one key late reads its history from."
+    {:signature [:=> [:catn [:log :any] [:rels [:set :keyword]] [:v :any] [:upto :int]] [:sequential :map]]})
   (Operation read-from
     "The transactions after a position, in position order, up to an optional limit."
     {:signature [:=> [:catn [:log :any] [:from :int] [:opts [:? :map]]] [:sequential :map]]})
@@ -272,7 +276,86 @@
      over every position the engine applied since; reads are answered from the old state until
      the swap. Given the value the state was built from, the swap is refused as :adopt-conflict
      when another adoption replaced the vocabulary or policies since."
-    {:signature [:=> [:catn [:engine :any] [:opts :map]] :map]}))
+    {:signature [:=> [:catn [:engine :any] [:opts :map]] :map]})
+  (Operation admit!
+    "Start reading keys of the vocabulary's admission attribute — a reading that newly reads them:
+     each not yet resident is restored from the engine's store or recomputed from the log."
+    {:signature [:=> [:catn [:engine :any] [:ks [:sequential :any]]] :nil]})
+  (Operation flush!
+    "Write to the engine's per-group store every group a step repaired since the last write, the
+     base rows of every key whose facts it held since, and what the engine keeps of itself — one
+     cut, at its position."
+    {:signature [:=> [:catn [:engine :any]] :int]})
+  (Operation evict!
+    "Evict resident keys to the engine's store: a flush, then every group they own that the
+     readers rule lets go dropped from memory with its rows, base rows and moved positions; the
+     groups it does not let go pinned."
+    {:signature [:=> [:catn [:engine :any] [:ks [:sequential :any]]] :map]})
+  (Operation due
+    "The resident keys the vocabulary's residency ends now: those whose newest end fact ends them,
+     and those idle past :idle-ms of the log's clock."
+    {:signature [:=> [:catn [:engine :any]] :map]})
+  (Operation sweep!
+    "Evict every key the residency ends now."
+    {:signature [:=> [:catn [:engine :any]] :map]})
+  (Operation from-store
+    "An engine started from its per-group store's last cut: what must be resident read back, every
+     other key left in the store to be faulted in, the log after the cut folded as one batch; a
+     store under another declaration of a resident relation or a base relation cleared and the
+     whole log folded."
+    {:signature [:=> [:catn [:opts :map]] :map]}))
+
+(Module murmur-groups
+  "The per-group store.
+
+   HIDES how derived state is kept beyond the engine's memory: a SQLite table of groups keyed by
+   relation and group key, each holding its definition key, its owner and its state as printed EDN
+   that reads back holding every value as it is held — a batch holding one that would not is
+   refused whole — and a table of what the engine keeps of itself beside them. Never in the log's
+   database."
+  (Operation open-store
+    "The store in a SQLite database, created when absent."
+    {:signature [:=> [:catn [:path :string]] :map]})
+  (Operation close-store!
+    "Release the store."
+    {:signature [:=> [:catn [:g :map]] :nil]})
+  (Operation write!
+    "Write groups, delete groups and keep the engine's own record, in one transaction, refusing a
+     state that does not read back as held."
+    {:signature [:=> [:catn [:g :map] [:puts [:sequential :map]] [:deletes [:sequential :any]] [:meta [:maybe :map]]] :int]})
+  (Operation clear!
+    "Remove every group and the engine's record."
+    {:signature [:=> [:catn [:g :map]] :nil]})
+  (Operation delete-owner!
+    "Remove every group a key owns."
+    {:signature [:=> [:catn [:g :map] [:owner :any]] :nil]})
+  (Operation of-owner
+    "Every group a key owns, read back."
+    {:signature [:=> [:catn [:g :map] [:owner :any]] [:sequential :map]]})
+  (Operation of-rel
+    "Every group of a relation, read back."
+    {:signature [:=> [:catn [:g :map] [:rel :keyword]] [:sequential :map]]})
+  (Operation reduce-entries
+    "Reduce over every group one row at a time, its state still printed."
+    {:signature [:=> [:catn [:g :map] [:f :any] [:init :any]] :any]})
+  (Operation meta-of
+    "What the engine kept of itself at its last write."
+    {:signature [:=> [:catn [:g :map]] :map]})
+  (Operation copy-to!
+    "A consistent copy of the store, as of its last write, in a new database."
+    {:signature [:=> [:catn [:g :map] [:path :string]] :nil]})
+  (Operation size
+    "How many groups the store holds, and their printed bytes."
+    {:signature [:=> [:catn [:g :map]] :map]})
+  (Operation printed
+    "A value as the EDN the store keeps."
+    {:signature [:=> [:catn [:x :any]] :string]})
+  (Operation same-representation?
+    "Whether one value holds every value another holds as it holds it, at every depth."
+    {:signature [:=> [:catn [:x :any] [:y :any]] :boolean]})
+  (Operation reads-back?
+    "Whether EDN reads back as a value, held as it holds it."
+    {:signature [:=> [:catn [:x :any] [:s :string]] :boolean]}))
 
 (Module murmur-ops
   "Keyed relational operators across groups.
@@ -313,16 +396,12 @@
   "Materialization.
 
    HIDES where derived state is kept and for how long: the declared :eager, :lazy and :none
-   policies, eviction, the secondary indexes a policy declares, snapshots written as plain data
-   keyed by the vocabulary's definition hashes, base relations' included, and position, and the blue/green rebuild that brings a changed
-   definition up beside the old one before swapping. Its snapshots live in a store of their own,
-   never in the log's."
-  (Operation snapshot!
-    "Write the engine's materialized state at its position, keyed by definition hashes."
-    {:signature [:=> [:catn [:engine :any]] :any]})
+   policies, eviction, the secondary indexes a policy declares, the per-group store a cold start
+   reads back from its last cut, and the blue/green rebuild that brings a changed definition up
+   beside the old one before swapping. Its store lives apart, never in the log's database."
   (Operation cold-start
-    "An engine from the newest snapshot whose definition hashes, base and derived, all match the
-     vocabulary's, with the log after it folded as one batch; with no such snapshot, the whole
+    "An engine from its per-group store's last cut, with the log after it folded as one batch;
+     with a store under another declaration of a resident relation or a base relation, the whole
      log folded as one batch."
     {:signature [:=> [:catn [:opts :map]] :map]})
   (Operation rebuild!

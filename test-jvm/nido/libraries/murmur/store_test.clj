@@ -1,14 +1,14 @@
 (ns nido.libraries.murmur.store-test
-  "Snapshots, cold start and blue/green rebuild (snapshots-and-blue-green,
+  "The per-group store, cold start and blue/green rebuild (snapshots-and-blue-green,
    materialization-declared-apart, definitions-hashed-from-declarations)."
   (:require [clojure.test :refer [deftest is testing]]
             [nido.libraries.murmur.engine :as engine]
             [nido.libraries.murmur.fns :as fns]
+            [nido.libraries.murmur.groups :as groups]
             [nido.libraries.murmur.log :as log]
             [nido.libraries.murmur.store :as store]
             [nido.libraries.murmur.vocab :as vocab])
-  (:import (java.io File)
-           (java.nio.file Files)
+  (:import (java.nio.file Files)
            (java.nio.file.attribute FileAttribute)))
 
 (def checked (:ok (vocab/vocabulary fns/decl)))
@@ -34,70 +34,75 @@
 (defn- batch-of [lg v]
   (let [e (engine/engine {:log lg :vocab v})] (engine/batch! e) (all-rows e v)))
 
-(deftest cold-start-from-a-snapshot
+(defn- store-at [dir] (groups/open-store (str dir "/store.db")))
+
+(deftest cold-start-from-the-store
   (let [dir (tmp-dir)
         lg (log/open (str dir "/log.db") checked)
-        snaps (str dir "/snapshots")]
+        g (store-at dir)]
     (doseq [t (take 3 txs)] (log/append! lg t))
-    (let [{e :ok} (store/cold-start {:log lg :vocab checked :snapshots snaps})]
-      (is (= 3 (store/snapshot! e))))
+    (let [{e :ok} (store/cold-start {:log lg :vocab checked :store g})]
+      (is (= 3 (engine/flush! e))))
     (doseq [t (drop 3 txs)] (log/append! lg t))
-    (testing "the snapshot is plain EDN in a directory of its own"
-      (is (= ["snapshot-00000000000000000003.edn"] (vec (.list (File. snaps))))))
-    (testing "a cold start loads it and folds only the log after it"
+    (testing "the store is a SQLite table of groups, beside the log, never in it"
+      (is (pos? (:groups (groups/size g)))))
+    (testing "a cold start reads it back and folds only the log after it"
       (let [seen (atom [])
-            {e :ok from :from} (store/cold-start {:log (recording-reads lg seen) :vocab checked :snapshots snaps})]
+            {e :ok from :from} (store/cold-start {:log (recording-reads lg seen) :vocab checked :store g})]
         (is (= 3 from))
-        (is (every? #(<= 2 %) @seen) "nothing before the snapshot's position is read again")
+        (is (every? #(<= 2 %) @seen) "nothing before the store's cut is read again")
         (is (= (batch-of lg checked) (all-rows e checked)))))
-    (testing "a snapshot written under another derived declaration is never loaded"
+    (testing "a store written under another derived declaration is never read back"
       (let [v2 (:ok (vocab/vocabulary (assoc-in fns/decl [:derived :summary :fn] `fns/summary-v2)))
-            {e :ok from :from} (store/cold-start {:log lg :vocab v2 :snapshots snaps})]
+            {e :ok from :from} (store/cold-start {:log lg :vocab v2 :store g})]
         (is (= 0 from))
         (is (every? #(= 2 (:v %)) (vals (:ok (engine/read-rel e :summary)))))
         (is (= (batch-of lg v2) (all-rows e v2)))))
-    (testing "a snapshot written under another base declaration is never loaded"
-      (let [v3 (:ok (vocab/vocabulary (assoc-in fns/decl [:base :main :attrs :note] :string)))
-            {e :ok from :from} (store/cold-start {:log lg :vocab v3 :snapshots snaps})]
-        (is (= 0 from))
-        (is (= (batch-of lg v3) (all-rows e v3)))))
+    (testing "nor one written under another base declaration"
+      (let [g2 (store-at (tmp-dir))]
+        (let [{e :ok} (store/cold-start {:log lg :vocab checked :store g2})] (engine/flush! e))
+        (let [v3 (:ok (vocab/vocabulary (assoc-in fns/decl [:base :main :attrs :note] :string)))
+              {e :ok from :from} (store/cold-start {:log lg :vocab v3 :store g2})]
+          (is (= 0 from))
+          (is (= (batch-of lg v3) (all-rows e v3))))))
     (log/close! lg)))
 
-(deftest a-snapshot-reads-back-equal-to-what-was-written
-  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :string :x :number}}}}))
+(deftest the-store-reads-back-equal-to-what-was-written
+  (let [v (:ok (vocab/vocabulary {:base {:m {:key [:k] :attrs {:k :string :x :number}}}
+                                  :derived {:n {:group-by {:from :m :by [:k] :agg {:c :count}}}}}))
         lg (log/in-memory v)
-        snaps (str (tmp-dir) "/snapshots")]
+        g (store-at (tmp-dir))]
     (log/append! lg [{:op :assert :rel :m :key ["a"] :row {:x (float 1.1)}}
                      {:op :assert :rel :m :key ["b"] :row {:x 1.25M}}])
-    (let [{e :ok} (store/cold-start {:log lg :vocab v :snapshots snaps})]
-      (is (= 1 (store/snapshot! e))))
-    (let [{e :ok from :from} (store/cold-start {:log lg :vocab v :snapshots snaps})]
+    (let [{e :ok} (store/cold-start {:log lg :vocab v :store g})]
+      (is (= 1 (engine/flush! e))))
+    (let [{e :ok from :from} (store/cold-start {:log lg :vocab v :store g})]
       (is (= 1 from))
       (is (= {["a"] {:k "a" :x (float 1.1)} ["b"] {:k "b" :x 1.25M}} (:ok (engine/read-rel e :m)))))))
 
-(deftest a-state-that-would-not-read-back-is-never-snapshotted
+(deftest a-state-that-would-not-read-back-is-never-stored
   (let [v (:ok (vocab/vocabulary {:base {:e {:key [:s :n] :attrs {:s :string :n :int} :append-only true}}
                                   :derived {:r {:group [:s] :key [:s] :reads {:e {:rel :e}}
                                                 :fold {:init nil :add `fns/rec-add :extract `fns/rec-extract}}}}))
         lg (log/in-memory v)
-        snaps (str (tmp-dir) "/snapshots")]
+        g (store-at (tmp-dir))]
     (log/append! lg [{:op :assert :rel :e :key ["a" 1] :row {}}])
-    (let [{e :ok} (store/cold-start {:log lg :vocab v :snapshots snaps})]
+    (let [{e :ok} (store/cold-start {:log lg :vocab v :store g})]
       (is (= {["a"] {:s "a"}} (:ok (engine/read-rel e :r))))
       (testing "a fold accumulator holding a record is refused before anything is written"
-        (let [ex (try (store/snapshot! e) nil (catch clojure.lang.ExceptionInfo x x))]
+        (let [ex (try (engine/flush! e) nil (catch clojure.lang.ExceptionInfo x x))]
           (is (= :unrepresentable (:murmur/rule (ex-data ex))))
           (is (= [:r] (:murmur/rels (ex-data ex))))
-          (is (empty? (filter #(.endsWith ^String % ".edn") (vec (.list (File. snaps)))))))))))
+          (is (zero? (:groups (groups/size g)))))))))
 
 (defn- fold-vocab [add extract]
   (:ok (vocab/vocabulary {:base {:e {:key [:s :n] :attrs {:s :string :n :int} :append-only true}}
                           :derived {:r {:group [:s] :key [:s] :reads {:e {:rel :e}}
                                         :fold {:init nil :add add :extract extract}}}})))
 
-(deftest a-snapshot-is-refused-where-reading-it-back-changes-a-type
+(deftest the-store-refuses-what-reading-back-would-change-the-type-of
   ;; `=` sees none of these: each accumulator reads back equal to the one written, and behaves
-  ;; otherwise. A snapshot of any of them would restore an engine that is not the one running.
+  ;; otherwise. Keeping any of them would restore an engine that is not the one running.
   (doseq [[what add extract] [["a sorted map, read back as a plain one" `fns/sorted-add `fns/sorted-extract]
                               ["a seq built by cons, read back as a list" `fns/listed-add `fns/listed-extract]
                               ["a Float, read back as a double" `fns/float-add `fns/float-extract]
@@ -105,24 +110,22 @@
     (testing what
       (let [v (fold-vocab add extract)
             lg (log/in-memory v)
-            snaps (str (tmp-dir) "/snapshots")]
+            g (store-at (tmp-dir))]
         (log/append! lg [{:op :assert :rel :e :key ["a" 1] :row {}}])
-        (let [{e :ok} (store/cold-start {:log lg :vocab v :snapshots snaps})
-              ex (try (store/snapshot! e) nil (catch clojure.lang.ExceptionInfo x x))]
-          (is (= :unrepresentable (:murmur/rule (ex-data ex))))
-          (is (= [:r] (:murmur/rels (ex-data ex))))
-          (is (empty? (filter #(.endsWith ^String % ".edn") (vec (.list (File. snaps)))))))))))
+        (let [{e :ok} (store/cold-start {:log lg :vocab v :store g})]
+          (is (= :unrepresentable (:murmur/rule (ex-data (try (engine/flush! e) nil (catch clojure.lang.ExceptionInfo x x))))))
+          (is (zero? (:groups (groups/size g)))))))))
 
-(deftest a-cold-start-steps-as-the-engine-that-wrote-its-snapshot
-  (testing "a sorted-map accumulator: refused, so the cold start replays, and steps as the running engine does"
+(deftest a-cold-start-steps-as-the-engine-that-wrote-the-store
+  (testing "a sorted-map accumulator: refused, so the cold start folds the log, and steps as the running engine does"
     (let [v (fold-vocab `fns/sorted-add `fns/sorted-extract)
           lg (log/in-memory v)
-          snaps (str (tmp-dir) "/snapshots")]
+          g (store-at (tmp-dir))]
       (log/append! lg [{:op :assert :rel :e :key ["a" 1] :row {}}])
-      (let [{e :ok} (store/cold-start {:log lg :vocab v :snapshots snaps})]
-        (is (thrown? clojure.lang.ExceptionInfo (store/snapshot! e))))
+      (let [{e :ok} (store/cold-start {:log lg :vocab v :store g})]
+        (is (thrown? clojure.lang.ExceptionInfo (engine/flush! e))))
       (log/append! lg [{:op :assert :rel :e :key ["a" 2] :row {}}])
-      (let [{e :ok from :from} (store/cold-start {:log lg :vocab v :snapshots snaps})]
+      (let [{e :ok from :from} (store/cold-start {:log lg :vocab v :store g})]
         (is (= 0 from))
         (log/append! lg [{:op :assert :rel :e :key ["a" 3] :row {}}])
         (is (:ok (engine/step! e)))
