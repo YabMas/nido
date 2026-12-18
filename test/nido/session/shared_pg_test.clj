@@ -419,3 +419,30 @@
       (is (= "jj" (first argv)))
       (is (= repo (second (drop-while #(not= "-R" %) argv)))
           (str "names its repo: " (str/join " " argv))))))
+
+(deftest a-relative-repo-is-named-once-by-its-absolute-path
+  ;; [jj-reads-name-the-repo]: a relative repo is resolved once, so jj never resolves it again
+  ;; against the directory it starts in (projects/brian → projects/brian/projects/brian).
+  (let [repo  "projects/brian"
+        abs   (str (fs/normalize (fs/absolutize repo)))
+        calls (atom [])
+        jj    (fn [opts & argv]
+                (let [argv (mapv str (flatten argv))]
+                  (swap! calls conj [opts argv])
+                  (when-let [f (:out-file opts)] (spit f (str (last argv))))
+                  {:exit 0 :err ""
+                   :out (cond (some #{"log"} argv)  "abc123\n"
+                              (some #{"list"} argv) "resources/db/migrations/V1__a.sql\n"
+                              (some #{"diff"} argv) "resources/db/migrations/V1__a.sql\n"
+                              :else                 "select 1;")}))]
+    (with-redefs [nido.platform.launch/sh! jj]
+      (shared/list-main-migration-files repo)
+      (shared/materialize-one! repo (str (fs/create-temp-dir)) "V1__a.sql")
+      (shared/main-commit repo)
+      (shared/offending-migrations repo "@"))
+    (is (seq @calls))
+    (doseq [[opts argv] @calls]
+      (is (= abs (second (drop-while #(not= "-R" %) argv)))
+          (str "names its repo absolutely: " (str/join " " argv)))
+      (is (or (nil? (:dir opts)) (= abs (:dir opts)))
+          (str "starts in no relative repo: " (pr-str opts))))))

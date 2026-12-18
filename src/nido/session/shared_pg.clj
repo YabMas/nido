@@ -681,14 +681,21 @@
    and what `offending-migrations` measures a candidate against."
   "main@origin")
 
+(defn- repo-path
+  "`repo` as the absolute, normalized path every jj read below names it by -R — so jj never
+   resolves a relative path against whatever directory it was started in."
+  ^String [repo]
+  (str (fs/normalize (fs/absolutize (str repo)))))
+
 (defn ^{:malli/schema [:=> [:cat :Path] [:vector :string]]}
   list-main-migration-files
   "Basenames of main@origin's migration files, via jj — one cheap subprocess,
    no per-file `file show`. Fails loud on jj error. (The dir is flat: every
    file lives directly under resources/db/migrations.)"
   [source-repo]
-  (let [res (launch/sh! {:timeout-ms jj-ms}
-                   "jj" "--ignore-working-copy" "-R" source-repo
+  (let [repo (repo-path source-repo)
+        res  (launch/sh! {:timeout-ms jj-ms}
+                   "jj" "--ignore-working-copy" "-R" repo
                    "file" "list" "-r" main-rev (str "root:" migrations-subdir))]
     (when-not (zero? (:exit res))
       (throw (ex-info "jj file list (main@origin migrations) failed"
@@ -704,8 +711,9 @@
    Fails loud on jj error. UTF-8 pinned on the write so the checksum round-trip
    is charset-independent."
   [source-repo dest-dir filename]
-  (let [show (launch/sh! {:timeout-ms jj-ms}
-                    "jj" "--ignore-working-copy" "-R" source-repo
+  (let [repo (repo-path source-repo)
+        show (launch/sh! {:timeout-ms jj-ms}
+                    "jj" "--ignore-working-copy" "-R" repo
                     "file" "show" "-r" main-rev
                     (str "root:" migrations-subdir "/" filename))]
     (when-not (zero? (:exit show))
@@ -779,11 +787,12 @@
             (fs/delete-tree tmp)))))))
 
 (defn- jj-lines
-  "The lines jj prints for `args`, read from `repo` — named by -R and started in it — without
-   touching its working copy. Throws, naming `what`, on a non-zero exit."
+  "The lines jj prints for `args`, read from `repo` — named by -R as the absolute path `repo-path`
+   resolves it to — without touching its working copy. Throws, naming `what`, on a non-zero exit."
   [repo what & args]
-  (let [res (launch/sh! {:dir (str repo) :timeout-ms jj-ms}
-                   "jj" "--ignore-working-copy" "-R" (str repo) args)]
+  (let [repo (repo-path repo)
+        res  (launch/sh! {:timeout-ms jj-ms}
+                   "jj" "--ignore-working-copy" "-R" repo args)]
     (when-not (zero? (:exit res))
       (throw (ex-info (str "jj " what " failed in " repo ": " (str/trim (:err res)))
                       {:error (:err res) :repo (str repo) :args (vec args)})))
@@ -818,8 +827,9 @@
         changed (jj-lines repo "diff" "diff" "--from" main-rev "--to" rev "--name-only" dir)
         bytes   (fn [r path]
                   (let [f   (fs/create-temp-file {:prefix "nido-migration-" :suffix ".bytes"})
-                        res (launch/sh! {:dir (str repo) :timeout-ms jj-ms :out-file (str f)}
-                                        "jj" "--ignore-working-copy" "-R" (str repo) "file" "show" "-r" r
+                        root (repo-path repo)
+                        res (launch/sh! {:timeout-ms jj-ms :out-file (str f)}
+                                        "jj" "--ignore-working-copy" "-R" root "file" "show" "-r" r
                                         (str "root:" path))]
                     (try
                       (when-not (zero? (:exit res))
