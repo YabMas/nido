@@ -788,10 +788,12 @@
 
 (defn- jj-lines
   "The lines jj prints for `args`, read from `repo` — named by -R as the absolute path `repo-path`
-   resolves it to — without touching its working copy. Throws, naming `what`, on a non-zero exit."
+   resolves it to, and run in that directory, so every path jj prints is relative to the
+   repository root whatever directory the caller is in — without touching its working copy.
+   Throws, naming `what`, on a non-zero exit."
   [repo what & args]
   (let [repo (repo-path repo)
-        res  (launch/sh! {:timeout-ms jj-ms}
+        res  (launch/sh! {:timeout-ms jj-ms :dir repo}
                    "jj" "--ignore-working-copy" "-R" repo args)]
     (when-not (zero? (:exit res))
       (throw (ex-info (str "jj " what " failed in " repo ": " (str/trim (:err res)))

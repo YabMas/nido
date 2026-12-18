@@ -446,3 +446,26 @@
           (str "names its repo absolutely: " (str/join " " argv)))
       (is (or (nil? (:dir opts)) (= abs (:dir opts)))
           (str "starts in no relative repo: " (pr-str opts))))))
+
+(deftest the-paths-offending-migrations-compares-are-read-in-the-repo-root
+  ;; [offence-is-add-or-change]: jj prints the paths `file list` and `diff --name-only` answer
+  ;; relative to the directory it runs in, even under -R — so the reads whose paths are compared
+  ;; and prefixed with root: run in the repository root, whatever directory the caller is in.
+  (let [repo  "/repos/brian"
+        calls (atom [])
+        jj    (fn [opts & argv]
+                (let [argv (mapv str (flatten argv))]
+                  (swap! calls conj [opts argv])
+                  (when-let [f (:out-file opts)] (spit f (str (last argv))))
+                  {:exit 0 :err ""
+                   :out (cond (some #{"log"} argv)  "abc123\n"
+                              (some #{"list"} argv) "resources/db/migrations/V1__a.sql\n"
+                              (some #{"diff"} argv) "resources/db/migrations/V1__a.sql\n"
+                              :else                 "select 1;")}))]
+    (with-redefs [nido.platform.launch/sh! jj]
+      (shared/offending-migrations repo "@"))
+    (let [path-reads (filter (fn [[_ argv]] (or (some #{"list"} argv) (some #{"diff"} argv)))
+                             @calls)]
+      (is (= 3 (count path-reads)))
+      (doseq [[opts argv] path-reads]
+        (is (= repo (:dir opts)) (str "runs in the repo root: " (str/join " " argv)))))))
